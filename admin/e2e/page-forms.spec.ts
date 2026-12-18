@@ -10,21 +10,19 @@
  * (Clone, ADR 0018 §2.4).
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
- * whose slugs it types. The pages have no trash yet, so each test's page is
- * moved out of the live pages with `psql` when the test ends
- * (`database.ts`), its copies too: it no longer takes its slug, and no list
- * shows it. Its title holds none of the terms that `pages.spec.ts` searches
- * for at the same time. A test that ends with the history open waits until it
- * shows the revision of its last save (`history.ts`).
+ * whose slugs it types. Each test's page is deleted for good when the test
+ * ends, its copies too (`written-pages.ts`): it no longer takes its slug,
+ * and no list shows it. Its title holds none of the terms that
+ * `pages.spec.ts` searches for at the same time. A test that ends with the
+ * history open waits until it shows the revision of its last save
+ * (`history.ts`).
  */
-import { randomUUID } from "node:crypto"
-
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
+import { purgePages, writtenPage } from "./written-pages.ts"
 
 /** The pages' endpoint. */
 const PAGES_PATH = "/api/admin/pages"
@@ -59,14 +57,10 @@ function inputs(page: Page) {
 /** The ids of the pages that the running test has created. */
 let written: number[] = []
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const ids = written
   written = []
-  for (const id of ids) {
-    await updateOneRow(
-      `UPDATE pages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-    )
-  }
+  await purgePages(page, ids)
 })
 
 /**
@@ -93,17 +87,6 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
     written.push((body as { id: number }).id)
   }
   return { status: response.status(), body }
-}
-
-/**
- * A unique title for a written page, and the slug that the server makes
- * from it.
- *
- * @returns the title, which ends in eight random characters, and its slug.
- */
-function writtenPage(): { title: string; made: string } {
-  const title = `E2E oldal ${randomUUID().slice(0, 8)}`
-  return { title, made: title.toLowerCase().replaceAll(" ", "-") }
 }
 
 /**

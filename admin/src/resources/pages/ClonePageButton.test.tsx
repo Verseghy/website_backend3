@@ -38,6 +38,7 @@ const SOURCE: PageResponse = {
   public_url: "http://localhost:5150/information/menza",
   version: "2026-12-10T08:00:00.000001Z",
   updated_at: "2026-12-10T08:00:00.000001Z",
+  has_menu_item: true,
 }
 
 /** Its copy, as the server answers it: hidden, with the next free slug. */
@@ -49,6 +50,8 @@ const COPY: PageResponse = {
   public_url: "http://localhost:5150/information/menza-1",
   version: "2026-12-10T09:00:00.000001Z",
   updated_at: "2026-12-10T09:00:00.000001Z",
+  // A copy is new: no menu item links it.
+  has_menu_item: false,
 }
 
 /** An invented account with `edit pages`. */

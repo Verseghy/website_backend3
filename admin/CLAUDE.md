@@ -65,6 +65,10 @@ ADR 0005 (bindings) before changing anything here.
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads
   when it opens (`src/data-provider/label-usage-methods.ts`),
+  `getPageMenuItems`, the live menu items that link a page and those under
+  them, which the page form reads when „Közzétéve” of a published page is
+  switched off, so that its warning names every item that leaves the menu
+  (`src/data-provider/page-menu-items-methods.ts`),
   `getSignInLock` and `unlock`, an account's sign-in lock, which no answer of
   its record holds, and „Zárolás feloldása”
   (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a

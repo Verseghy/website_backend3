@@ -87,6 +87,13 @@
 //! `page.clone_slug_taken`, the `409` of a copy whose made slug other saves
 //! took twice at the same moment: a code of its own, because the copy has no
 //! slug input, and its message asks to copy again, not for another URL-név.
+//! The page trash (parity PAGE-01; ADR 0011 §3, §6, ADR 0018 §2.5) adds
+//! `page.has_live_menu_items`, the `409` of a delete while a live menu item
+//! links the page, and `page.has_menu_items`, that of a purge while any menu
+//! item, one in the trash included, does, both naming the items, as the
+//! authors' two codes name the posts; and `page.restore_slug_taken`, the
+//! `409` of a restore whose URL-név a live page has taken meanwhile, which
+//! has no field, as a restore sends none.
 //!
 //! The menu item writes (parity MENU-01, MENU-02; ADR 0018 §3.2) add the
 //! `422`s of the „Információk menü”: `menu.kind_mismatch`, a target field
@@ -443,6 +450,22 @@ pub enum ErrorCode {
     /// `slug`, the slug that the copy would have stored last.
     #[serde(rename = "page.clone_slug_taken")]
     PageCloneSlugTaken,
+    /// `409`: a page cannot be moved to the trash while a menu item that is
+    /// not in the trash links it (ADR 0018 §2.5). `params`: `items`, the
+    /// names of the first few items, and `count`, how many there are.
+    #[serde(rename = "page.has_live_menu_items")]
+    PageHasLiveMenuItems,
+    /// `409`: a page cannot be deleted for good while any menu item links
+    /// it, one in the trash included (ADR 0011 §6). `params`: as for
+    /// `page.has_live_menu_items`.
+    #[serde(rename = "page.has_menu_items")]
+    PageHasMenuItems,
+    /// `409`: a page in the trash cannot be restored while a page that is
+    /// not in the trash has its URL-név (slug) (ADR 0011 §3). `params`:
+    /// `slug`, the URL-név of the page in the trash, and `title`, the title of
+    /// the page that has it (ADR 0018 §2.1).
+    #[serde(rename = "page.restore_slug_taken")]
+    PageRestoreSlugTaken,
     /// `422`: a menu item save sent a value for the target field that its
     /// kind does not use: a `link` for a `page_link`, or a `page_id` for an
     /// `internal_link` or an `external_link`. `field`: the field to clear.
@@ -744,6 +767,9 @@ impl ErrorCode {
             | Self::PostRestoreAuthorTrashed
             | Self::PageSlugTaken
             | Self::PageCloneSlugTaken
+            | Self::PageHasLiveMenuItems
+            | Self::PageHasMenuItems
+            | Self::PageRestoreSlugTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -885,6 +911,15 @@ impl ErrorCode {
             Self::PageSlugTaken => "A page that is not in the trash already has this slug",
             Self::PageCloneSlugTaken => {
                 "Other saves took the slug of the copy meanwhile; nothing was copied, so copy again"
+            }
+            Self::PageHasLiveMenuItems => {
+                "The page cannot be moved to the trash while menu items link it"
+            }
+            Self::PageHasMenuItems => {
+                "The page cannot be deleted for good while menu items, also in the trash, link it"
+            }
+            Self::PageRestoreSlugTaken => {
+                "The page cannot be restored while a page that is not in the trash has its slug"
             }
             // The refusal sends its own text, which names the field
             // (`dtos::admin::menu_items`); these are the fallbacks.
@@ -1153,6 +1188,17 @@ mod tests {
             (ErrorCode::PageSlugInvalid, 422, "page.slug_invalid"),
             (ErrorCode::PageSlugTaken, 409, "page.slug_taken"),
             (ErrorCode::PageCloneSlugTaken, 409, "page.clone_slug_taken"),
+            (
+                ErrorCode::PageHasLiveMenuItems,
+                409,
+                "page.has_live_menu_items",
+            ),
+            (ErrorCode::PageHasMenuItems, 409, "page.has_menu_items"),
+            (
+                ErrorCode::PageRestoreSlugTaken,
+                409,
+                "page.restore_slug_taken",
+            ),
             (ErrorCode::MenuKindMismatch, 422, "menu.kind_mismatch"),
             (
                 ErrorCode::MenuInternalLinkInvalid,
@@ -1281,7 +1327,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

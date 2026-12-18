@@ -2,18 +2,23 @@
 //! PAGE-02; ADR 0018 §2.5): the list, `GET /api/admin/pages`, one page,
 //! `GET /api/admin/pages/{id}`, the two writes of a page's properties,
 //! `POST /api/admin/pages` (create) and `PUT /api/admin/pages/{id}` (edit),
-//! and the copy of a page, `POST /api/admin/pages/{id}/clone` (Clone, ADR
+//! the copy of a page, `POST /api/admin/pages/{id}/clone` (Clone, ADR
 //! 0018 §2.4), a create that takes its values from the source page: a hidden
 //! page with the source's slug and the first free number, which the admin
-//! opens at once.
+//! opens at once, the live menu items that link a page,
+//! `GET /api/admin/pages/{id}/menu-items`, which the page form's warning
+//! names before the editor hides it, and the trash.
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the posts do: the query is checked against
 //! [`crate::domain::pages::LIST`], and a refused one is a `422` envelope that
 //! names the parameter. By default the newest page comes first; `q` searches
-//! the titles, the internal notes and the slugs, and `published` lists the
-//! published or the hidden pages. A page in the trash is neither listed nor
-//! read.
+//! the titles, the internal notes and the slugs, `published` lists the
+//! published or the hidden pages, and `without_menu_item`, „Nincs
+//! menüpontja”, the pages that no live menu item links. Every page answer
+//! says whether one does, `has_menu_item`, „Menüpont” (§2.5). A page in the
+//! trash is neither listed nor read, but for `trashed=true`, the list of the
+//! trash.
 //!
 //! The writes follow the shared write contract (recipe 12), in this order:
 //!
@@ -31,8 +36,20 @@
 //!    an edit of a page that is missing or in the trash `404 not_found`, one
 //!    based on a version that changed meanwhile `409 record_changed`, and a
 //!    `revert_of` that names no revision of the page `422 invalid_revert_of`;
-//! 4. the answer is the saved page, as the record route sends it: `201` for a
-//!    create, `200` for an edit.
+//! 4. the answer is the saved page, as the record route sends it, read again
+//!    in the write's transaction for its `has_menu_item`: `201` for a
+//!    create, `200` for an edit. Hiding a page that menu items link is never
+//!    refused: the form warns first (ADR 0018 §2.5).
+//!
+//! **The trash** follows the shared convention (recipe 13) as the authors'
+//! does (`super::authors`, also for the bulk routes and the global trash,
+//! [`PageTrash`]), with the page's own refusals (ADR 0011 §3, §6, ADR 0018
+//! §2.5): a delete is `409 page.has_live_menu_items` while a live menu item
+//! links the page, and a purge `409 page.has_menu_items` while any item does,
+//! one in the trash included; both name the items. A restore whose slug a
+//! live page has taken meanwhile is `409 page.restore_slug_taken`. The list
+//! of the trash needs [`WRITE`]: the route lets `edit menu` in for the menu
+//! form's page picker, which offers live pages only (ADR 0011 §8).
 //!
 //! Every answer sends [`PageResponse`], without the page's body, which comes
 //! with the content slice, and with the page's public address, which
@@ -43,17 +60,18 @@
 //! Who may call them: the reads ([`READ`]) an account with `edit pages`, or
 //! with `edit menu`, whose menu form picks a page from this list (ADR 0007
 //! §4); the writes ([`WRITE`]), the copy among them ("Clone is a create",
-//! ADR 0007 §4), and the history ([`HISTORY`], served by
-//! `super::history`) `edit pages` only (ADR 0018 §2.5: "Every page operation
-//! requires `edit pages`"). The admin route table checks that before any
-//! handler runs, so a refused account's body is never read. The access map
-//! offers the page screens to `edit pages` alone
+//! ADR 0007 §4), the delete and the restore, the menu items of a page, and
+//! the history ([`HISTORY`], served by `super::history`) `edit pages` only
+//! (ADR 0018 §2.5: "Every page operation requires `edit pages`"); the purge
+//! ([`PURGE`]) the `admin` role (ADR 0011 §6). The admin route table checks
+//! that before any handler runs, so a refused account's body is never read.
+//! The access map offers the page screens to `edit pages` alone
 //! (`crate::domain::authz::RESOURCE_ACCESS`).
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a page (the public API's id rule,
 //! `crate::domain::v1_params::id`), never axum's plain-text `400`; an edit
-//! reads its id before its body, and the copy reads none.
+//! reads its id before its body, and the copy and the trash steps read none.
 
 use axum::{
     Extension, Json,
@@ -65,10 +83,14 @@ use axum::{
 };
 use chrono::Utc;
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -85,13 +107,15 @@ use crate::{
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         pages::{
-            PageRequest, PageResponse, clone_slug_taken_envelope, page_input_envelope,
+            PageMenuItemsResponse, PageRequest, PageResponse, clone_slug_taken_envelope,
+            has_menu_items_envelope, page_input_envelope, restore_slug_taken_envelope,
             slug_taken_envelope,
         },
         write::UpdateRequest,
     },
     models::{
-        pages::{self, PageRow, slug_taken},
+        global_trash::trashed_rows,
+        pages::{self, PageRow, menu_items_in_the_way, slug_taken},
         stale_save,
     },
     settings::Settings,
@@ -103,13 +127,19 @@ pub const READ: Requirement =
     Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
 
 /// What the page writes ask of the account: `edit pages` (ADR 0007 §4,
-/// ADR 0018 §2.5). Publishing a page and hiding it need nothing more.
+/// ADR 0018 §2.5). Publishing a page and hiding it need nothing more, and
+/// neither do the delete, the restore, the list of the trash and the read of
+/// a page's menu items, which only the page form's warning shows.
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditPages);
 
 /// What a page's history asks of the account: `edit pages`, which the access
 /// map offers the page list to (ADR 0007 §4, „Előzmények”), never the menu
 /// picker's `edit menu`. Its routes are the generic ones of `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPages);
+
+/// What the permanent delete of a page asks of the account: the `admin`
+/// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// What the page answers take from the settings. `App::after_context` puts it
 /// into the shared store.
@@ -130,8 +160,9 @@ impl PageLinks {
         }
     }
 
-    /// The wire form of a page: the allow-listed columns only (ADR 0005), and
-    /// its public address.
+    /// The wire form of a page: the allow-listed columns only (ADR 0005), its
+    /// public address and whether a live menu item links it, without
+    /// `deleted`, which only the list of the trash adds.
     ///
     /// - `page`: the stored row.
     #[must_use]
@@ -147,6 +178,8 @@ impl PageLinks {
             published: page.published,
             version: updated_at,
             updated_at,
+            has_menu_item: page.has_menu_item,
+            deleted: None,
         }
     }
 }
@@ -177,28 +210,52 @@ fn page_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> 
 }
 
 /// `GET /api/admin/pages`: one page of the live pages, hidden ones included,
-/// and their total.
+/// and their total, or, with `trashed=true`, of the pages in the trash, each
+/// with `deleted`.
 ///
 /// - `ctx`: the application context; the handler takes the database and the
 ///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its grants decide whether it may
+///   see the trash.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id` and `published` filters and the search `q`
-///   (`crate::domain::pages::LIST`).
+///   `order`, the `id`, `published` and `without_menu_item` filters, the
+///   search `q` and the trash filter `trashed` (`crate::domain::pages::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything, and so does `403 forbidden` for the trash
+/// when the account does not meet [`WRITE`]: the route lets `edit menu` in
+/// for the menu form's page picker, which never shows the trash (ADR 0011
+/// §8).
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails or the handle is
 /// missing.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+pub async fn list(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    RawQuery(raw): RawQuery,
+) -> HandlerResult {
     let links = links(&ctx)?;
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        if !WRITE.is_met_by(&session.grants) {
+            return Ok(error_response(ErrorCode::Forbidden));
+        }
+        let page = pages::Model::list_trashed_page(&ctx.db, &query).await?;
+        let trashed = |(page, deletion)| PageResponse {
+            deleted: Some(deletion_response(deletion)),
+            ..links.response(page)
+        };
+        return Ok(format::json(ListResponse {
+            data: page.rows.into_iter().map(trashed).collect(),
+            total: page.total,
+        })?);
+    }
     let page = pages::Model::list_live_page(&ctx.db, &query).await?;
     Ok(format::json(ListResponse {
         data: page
@@ -306,10 +363,11 @@ pub async fn create(
     let txn = pages::begin_new_page(&ctx.db).await?;
     match pages::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
         Ok(page) => {
+            let row = pages::Model::find_live_row_by_id(&txn, page.id).await?;
             txn.commit().await?;
             Ok(format::render()
                 .status(StatusCode::CREATED)
-                .json(links.response(page.into()))?)
+                .json(links.response(row))?)
         }
         Err(error) => match slug_taken(&error) {
             Some(taken) => {
@@ -385,20 +443,22 @@ pub async fn update(
     // The row stays locked from the version check to the commit, so no other
     // save comes in between (ADR 0064). The edit's `UPDATE` matches only a
     // live row, so a page trashed between the read and the write is a `404`
-    // too.
+    // too. The answer's row is read in the same transaction, for its
+    // `has_menu_item`.
     let saved = async {
         stale_save::lock_and_check::<pages::Entity>(&txn, id, based_on).await?;
         pages::Model::find_live_by_id(&txn, id)
             .await?
             .into_active_model()
             .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
-            .await
+            .await?;
+        pages::Model::find_live_row_by_id(&txn, id).await
     }
     .await;
     let error = match saved {
-        Ok(page) => {
+        Ok(row) => {
             txn.commit().await?;
-            return Ok(format::json(links.response(page.into()))?);
+            return Ok(format::json(links.response(row))?);
         }
         Err(error) => error,
     };
@@ -464,10 +524,11 @@ pub async fn clone_page(
     let txn = pages::begin_new_page(&ctx.db).await?;
     let error = match pages::Model::create_copy(&txn, actor, id, request_id_of(request_id)).await {
         Ok(copy) => {
+            let row = pages::Model::find_live_row_by_id(&txn, copy.id).await?;
             txn.commit().await?;
             return Ok(format::render()
                 .status(StatusCode::CREATED)
-                .json(links.response(copy.into()))?);
+                .json(links.response(row))?);
         }
         Err(error) => error,
     };
@@ -483,5 +544,354 @@ pub async fn clone_page(
             Ok(envelope_response(refusal))
         }
         None => Err(error.into()),
+    }
+}
+
+/// `GET /api/admin/pages/{id}/menu-items`: the live menu items that leave the
+/// public menu while a live page is hidden, for the warning that the page
+/// form shows before the editor hides it: those that link the page, and the
+/// live items under them, which the public menu leaves out with them (ADR
+/// 0018 §2.5, §3.5).
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live page, or that cannot name one, answers
+/// `404 not_found`, as the record route does. It writes nothing, and it reads
+/// the linking items with the query that refuses the page's delete, so the
+/// warning and the refusal name the same items. The route asks for
+/// [`WRITE`], what hiding the page asks, because only the page form shows
+/// them.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn menu_items(
+    State(ctx): State<AppContext>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match pages::Model::live_menu_items(&ctx.db, id).await {
+        Ok(items) => Ok(format::json(PageMenuItemsResponse::new(
+            &items.linking,
+            &items.under,
+        ))?),
+        Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `DELETE /api/admin/pages/{id}`: moves a live page to the trash, with a
+/// `delete` entry and no revision, and answers `200` with the page.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   page's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no live page, or that
+/// cannot name one, and `409 page.has_live_menu_items` while a live menu item
+/// links the page (ADR 0018 §2.5); it names the items. A refused delete
+/// writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let links = links(&ctx)?;
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match delete_page(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(page) => Ok(format::json(links.response(page))?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/pages/{id}/restore`: brings a page back from the trash,
+/// published or hidden as it was, with a `restore` entry and no revision, and
+/// answers `200` with the page.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   page's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no page in the trash,
+/// or that cannot name one, and `409 page.restore_slug_taken` while a live
+/// page has the page's slug, which names that page by its title (ADR 0011
+/// §3, ADR 0018 §2.1). A refused restore writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the restore back.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let links = links(&ctx)?;
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match restore_page(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(page) => Ok(format::json(links.response(page))?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/pages/{id}/purge`, „Végleges törlés”: deletes a page in
+/// the trash for good, with its revisions, writes a `purge` entry, and
+/// answers `204 No Content` (ADR 0011 §6). A page owns no file, so no job
+/// follows.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no page in the trash,
+/// a live page's included, or that cannot name one, and
+/// `409 page.has_menu_items` while a menu item, live or in the trash, links
+/// the page; it names the items. A refused purge writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_page(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// The envelope of a delete or a purge that the model refused: `404
+/// not_found` for a page on the other side of the trash or missing, and a
+/// `409` for menu items in the way.
+///
+/// - `error`: the model's error.
+/// - `has_items`: the step's code for menu items in the way.
+///
+/// # Errors
+///
+/// `error` itself, as an internal error, when it is no refusal.
+fn step_refusal(error: ModelError, has_items: ErrorCode) -> Result<ErrorEnvelope> {
+    if matches!(error, ModelError::EntityNotFound) {
+        return Ok(ErrorEnvelope::new(ErrorCode::NotFound));
+    }
+    match menu_items_in_the_way(&error) {
+        Some(items) => Ok(has_menu_items_envelope(has_items, items)),
+        None => Err(error.into()),
+    }
+}
+
+/// Moves one page to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`PageTrash`]): the deleted page, as the list of
+/// the trash shows it, or the refusal that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the page's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_page(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<PageRow>> {
+    let txn = pages::begin_trash_step(db).await?;
+    let deleted = async {
+        let page = pages::Model::find_live_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .move_to_trash(&txn, actor, request_id)
+            .await?;
+        pages::Model::find_trashed_row_by_id(&txn, page.id).await
+    }
+    .await;
+    match deleted {
+        Ok(page) => {
+            txn.commit().await?;
+            Ok(Ok(page))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::PageHasLiveMenuItems)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Restores one page in a transaction of its own, for [`restore`], the bulk
+/// restore and the global trash ([`PageTrash`]): the restored page, or the
+/// refusal that [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the page's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn restore_page(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<PageRow>> {
+    let txn = pages::begin_trash_step(db).await?;
+    let trashed = match pages::Model::find_trashed_by_id(&txn, id).await {
+        Ok(page) => page,
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // The slug of a page in the trash never changes, so the one read here is
+    // the one that the index refuses.
+    let slug = trashed.slug.clone();
+    let restored = async {
+        let page = trashed
+            .into_active_model()
+            .restore(&txn, actor, request_id)
+            .await?;
+        pages::Model::find_live_row_by_id(&txn, page.id).await
+    }
+    .await;
+    match restored {
+        Ok(page) => {
+            txn.commit().await?;
+            Ok(Ok(page))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+        }
+        Err(ModelError::EntityAlreadyExists) => {
+            // The index's refusal aborted `txn`, so nothing was written, and
+            // the live page is read on the pool after the rollback. It may
+            // have moved to another slug or to the trash since; the slug
+            // then stands for its title.
+            txn.rollback().await?;
+            let title = pages::Model::live_title_by_slug(db, &slug).await?;
+            let title = title.unwrap_or_else(|| slug.clone());
+            Ok(Err(restore_slug_taken_envelope(&slug, &title)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Deletes one page for good in a transaction of its own, for [`purge`] and
+/// for the global trash ([`PageTrash`]), or says why not, as [`purge`]
+/// documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the page's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_page(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = pages::begin_trash_step(db).await?;
+    let purged = match pages::Model::find_trashed_by_id(&txn, id).await {
+        Ok(page) => {
+            page.into_active_model()
+                .purge(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match purged {
+        Ok(_) => {
+            txn.commit().await?;
+            Ok(Ok(()))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::PageHasMenuItems)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// The pages as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for PageTrash {
+    fn resource(&self) -> &'static str {
+        "pages"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<pages::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_page(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_page(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_page(&caller.ctx.db, caller.actor(), request_id, id).await
     }
 }

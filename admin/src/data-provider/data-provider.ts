@@ -60,10 +60,12 @@
  * `POST_LINK_METHODS` (`./post-link-methods.ts`), the copy of a record,
  * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
  * or at least one of several, which the question of a delete shows,
- * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), an account's sign-in
- * lock and its end, `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`),
- * and a resource's whole tree, `TREE_METHODS` (`./tree-methods.ts`,
- * `./tree-handlers.ts`).
+ * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), the live menu items
+ * that link a page, which the page form's warning names before the page is
+ * hidden, `PAGE_MENU_ITEMS_METHODS` (`./page-menu-items-methods.ts`), an
+ * account's sign-in lock and its end, `SIGN_IN_LOCK_METHODS`
+ * (`./sign-in-lock-methods.ts`), and a resource's whole tree, `TREE_METHODS`
+ * (`./tree-methods.ts`, `./tree-handlers.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -98,6 +100,10 @@ import {
   LABEL_USAGE_METHODS,
   type LabelUsageMethods,
 } from "./label-usage-methods"
+import {
+  PAGE_MENU_ITEMS_METHODS,
+  type PageMenuItemsMethods,
+} from "./page-menu-items-methods"
 import { POST_LINK_METHODS, type PostLinkMethods } from "./post-link-methods"
 import {
   SIGN_IN_LOCK_METHODS,
@@ -142,6 +148,7 @@ export const ALL_METHODS = [
   ...POST_LINK_METHODS,
   ...CLONE_METHODS,
   ...LABEL_USAGE_METHODS,
+  ...PAGE_MENU_ITEMS_METHODS,
   ...SIGN_IN_LOCK_METHODS,
   ...TREE_METHODS,
 ] as const
@@ -162,6 +169,7 @@ export type AdminDataProvider = DataProvider &
   PostLinkMethods &
   CloneMethods &
   LabelUsageMethods &
+  PageMenuItemsMethods &
   SignInLockMethods &
   TreeMethods
 

@@ -427,8 +427,9 @@ pub fn table() -> Vec<AdminRoute> {
         // Pages (PAGE-01, PAGE-02): the list and the record, which `edit pages`
         // reads, and so does `edit menu` for the menu form's page picker
         // (ADR 0007 §4); the create, the edit, the copy (Clone is a create,
-        // ADR 0007 §4, ADR 0018 §2.4) and the history, `edit pages` only
-        // (ADR 0018 §2.5).
+        // ADR 0007 §4, ADR 0018 §2.4), the menu items of a page, the trash
+        // and the history, `edit pages` only (ADR 0018 §2.5), and the purge,
+        // the `admin` role only.
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
@@ -438,6 +439,32 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("pages", &[AccessAction::Edit]),
         AdminRoute::post("/pages/{id}/clone", pages::WRITE, pages::clone_page)
             .serving("pages", &[AccessAction::Create]),
+        // The menu items that link the page, which the page form's warning
+        // names before the editor hides it (ADR 0018 §2.5): what hiding the
+        // page asks, an edit.
+        AdminRoute::get("/pages/{id}/menu-items", pages::WRITE, pages::menu_items)
+            .serving("pages", &[AccessAction::Edit]),
+        // The page trash (PAGE-01, NEW-05), as the authors' is: a delete that
+        // a live menu item refuses, and a purge that any menu item refuses,
+        // with the `admin` role only (ADR 0011 §6, ADR 0018 §2.5).
+        AdminRoute::delete("/pages/{id}", pages::WRITE, pages::delete)
+            .serving("pages", &[AccessAction::Delete]),
+        AdminRoute::post("/pages/{id}/restore", pages::WRITE, pages::restore)
+            .serving("pages", &[AccessAction::Restore]),
+        AdminRoute::post("/pages/{id}/purge", pages::PURGE, pages::purge)
+            .serving("pages", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/pages/delete",
+            pages::WRITE,
+            trash::delete_ids::<pages::PageTrash>,
+        )
+        .serving("pages", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/pages/restore",
+            pages::WRITE,
+            trash::restore_ids::<pages::PageTrash>,
+        )
+        .serving("pages", &[AccessAction::Restore]),
         AdminRoute::get(
             "/pages/{id}/revisions",
             pages::HISTORY,
@@ -1478,10 +1505,11 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_read_with_edit_pages_or_edit_menu_and_written_with_edit_pages() {
+    fn pages_are_read_with_edit_pages_or_edit_menu_written_with_edit_pages_and_purged_by_admins() {
         // ADR 0007 §4: `edit menu` for the menu form's page picker, which
         // neither writes a page nor reads its history; ADR 0018 §2.5: every
-        // other page operation needs `edit pages`.
+        // other page operation needs `edit pages`, but the permanent delete,
+        // which asks for the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1493,31 +1521,24 @@ mod tests {
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
         let edit = Requirement::Permission(Permission::EditPages);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/pages".to_owned(), read),
-                (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
-                (Method::POST, "/api/admin/pages".to_owned(), edit),
-                (Method::PUT, "/api/admin/pages/{id}".to_owned(), edit),
-                (Method::POST, "/api/admin/pages/{id}/clone".to_owned(), edit),
-                (
-                    Method::GET,
-                    "/api/admin/pages/{id}/revisions".to_owned(),
-                    edit,
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/pages/{id}/revisions/{no}".to_owned(),
-                    edit,
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/pages/{id}/activity".to_owned(),
-                    edit,
-                ),
-            ]
-        );
+        let expected = [
+            (Method::GET, "", read),
+            (Method::GET, "/{id}", read),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/clone", edit),
+            (Method::GET, "/{id}/menu-items", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/pages{path}"), asks));
+        assert_eq!(declared, expected);
     }
 
     #[test]

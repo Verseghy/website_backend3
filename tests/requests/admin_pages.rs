@@ -4,12 +4,15 @@
 //! Who may read: `edit pages`, or `edit menu` for the menu form's picker;
 //! nobody else (`403`), and nobody without a session (`401`). What the list
 //! answers: the live pages, hidden ones included, as `{data, total}`, the
-//! newest first, without their bodies, with their public addresses. The
-//! record route answers a live page, and `404` for anything else.
-//! `tests/models/pages.rs` covers every sort, and `admin_pages_write.rs` the
-//! writes and the history. Every account and page is invented.
+//! newest first, without their bodies, with their public addresses and
+//! whether a live menu item links each, „Menüpont” (ADR 0018 §2.5), which
+//! „Nincs menüpontja” filters on. The record route answers a live page, and
+//! `404` for anything else. `tests/models/pages.rs` covers every sort,
+//! `admin_pages_write.rs` the writes and the history, and
+//! `admin_pages_trash.rs` the trash. Every account, page and menu item is
+//! invented.
 
-use axum::http::{Method, StatusCode, header::COOKIE};
+use axum::http::{StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
@@ -24,7 +27,6 @@ use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 
 use crate::support::{
-    ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
     with_server,
 };
@@ -51,8 +53,9 @@ async fn get(
     }
 }
 
-/// Writes three pages: the published 1 with every column set, the hidden 2
-/// and the trashed 3.
+/// Writes three pages: the published 1 with every column set, which two live
+/// menu items link, the hidden 2, which only a trashed one links, and the
+/// trashed 3.
 async fn insert_pages(ctx: &AppContext) {
     ctx.db
         .execute_unprepared(
@@ -62,7 +65,11 @@ async fn insert_pages(ctx: &AppContext) {
               '2026-10-24 12:05+00', NULL), \
              (2, 'Terv', 'terv', NULL, '', NULL, false, '2026-12-01 08:00:00.25+00', NULL), \
              (3, 'Lomtár', 'lomtar', NULL, '', NULL, true, '2026-12-01 08:00+00', \
-              '2026-12-07 08:00+00')",
+              '2026-12-07 08:00+00'); \
+             INSERT INTO menu_items (id, name, kind, page_id, position, deleted_at) VALUES \
+             (1, 'Menza', 'page_link', 1, 0, NULL), \
+             (2, 'Ebéd', 'page_link', 1, 1, NULL), \
+             (3, 'Régi terv', 'page_link', 2, 2, '2026-12-07 08:00+00')",
         )
         .await
         .expect("the pages");
@@ -80,6 +87,7 @@ fn canteen() -> Value {
         "public_url": "http://localhost/information/menza",
         "version": "2026-10-24T12:05:00Z",
         "updated_at": "2026-10-24T12:05:00Z",
+        "has_menu_item": true,
     })
 }
 
@@ -154,10 +162,15 @@ async fn edit_pages_or_edit_menu_may_read_pages_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if screens {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
-                Value::Null
+            // The permanent delete is the admin role's alone (ADR 0011 §6).
+            let offered = match (screens, roles.contains(&Role::Admin)) {
+                (false, _) => Value::Null,
+                (true, false) => json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ]),
+                (true, true) => json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ]),
             };
             assert_eq!(me.json::<Value>()["access"]["pages"], offered, "{email}");
         }
@@ -198,6 +211,8 @@ async fn the_list_answers_the_live_pages_the_newest_first_without_their_bodies()
                         "public_url": "http://localhost/information/terv",
                         "version": "2026-12-01T08:00:00.250Z",
                         "updated_at": "2026-12-01T08:00:00.250Z",
+                        // Only a trashed item links it.
+                        "has_menu_item": false,
                     },
                     canteen(),
                 ],
@@ -225,6 +240,10 @@ async fn the_list_searches_filters_and_refuses_as_the_contract_says() {
             ("q=nyitva", json!([1])),
             ("q=lomtar", json!([])),
             ("perPage=100&id=3&id=2", json!([2])),
+            // „Nincs menüpontja”: a trashed item links no page.
+            ("without_menu_item=true", json!([2])),
+            ("without_menu_item=true&published=true", json!([])),
+            ("without_menu_item=true&q=terv", json!([2])),
         ] {
             let response = get(&server, &ctx, &format!("{LIST}?{query}"), Some(&user)).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{query}");
@@ -239,6 +258,11 @@ async fn the_list_searches_filters_and_refuses_as_the_contract_says() {
             ("sort=content", "invalid_sort", "sort"),
             ("hidden=true", "unknown_filter", "hidden"),
             ("published=", "invalid_filter", "published"),
+            (
+                "without_menu_item=false",
+                "invalid_filter",
+                "without_menu_item",
+            ),
             ("q=a%00b", "search.invalid_term", "q"),
         ] {
             assert_envelope(
@@ -268,40 +292,6 @@ async fn the_record_route_answers_a_live_page_and_404_for_anything_else() {
                 "not_found",
                 &Value::Null,
             );
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn pages_have_no_delete_route_yet() {
-    // The trash comes with its own slice, which refuses the delete of a page
-    // that a live menu item links (ADR 0018 §2.5).
-    with_server(|server, ctx| async move {
-        insert_pages(&ctx).await;
-        let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
-        for (method, path) in [
-            (Method::DELETE, format!("{LIST}/1")),
-            (Method::PATCH, format!("{LIST}/1")),
-        ] {
-            let response = server
-                .method(method.clone(), &path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert_eq!(
-                response.status_code(),
-                StatusCode::METHOD_NOT_ALLOWED,
-                "{method} {path}"
-            );
-        }
-        for path in [format!("{LIST}/1/restore"), format!("{LIST}/1/purge")] {
-            let response = server
-                .post(&path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert_eq!(response.status_code(), StatusCode::NOT_FOUND, "{path}");
         }
     })
     .await;

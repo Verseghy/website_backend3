@@ -73,6 +73,7 @@ const PAGE: PageResponse = {
   public_url: "http://localhost:5150/information/tortenet",
   version: "2026-12-01T08:00:00Z",
   updated_at: "2026-12-01T08:00:00Z",
+  has_menu_item: false,
 }
 
 /** An invented account with `edit menu`, which also reads the pages. */

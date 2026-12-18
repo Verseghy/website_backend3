@@ -215,6 +215,7 @@ async fn a_create_answers_201_with_the_trimmed_page_and_writes_its_safety_net() 
                 "published": true,
                 "public_url": format!("{SITE}/information/felveteli-2026"),
                 "updated_at": version,
+                "has_menu_item": false,
             })
         );
 

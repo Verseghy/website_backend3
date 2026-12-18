@@ -3,8 +3,7 @@
  * PAGE-01, PAGE-02; ADR 0018 §2): one form with the page's properties, the
  * title, the URL-név (slug), the internal note, the SEO description and
  * „Közzétéve”. The copy of a page, „Másolat készítése”, is on the rows of the
- * list (`./ClonePageButton.tsx`); the content and the trash come with their
- * own slices.
+ * list (`./ClonePageButton.tsx`); the content comes with its own slice.
  *
  * - The slug of a new page may be left empty: the server then makes it from
  *   the title (ADR 0018 §2.3, "on create"). An edit states the slug, so on
@@ -20,6 +19,13 @@
  *   `domain::public_urls`), as backend1's „Open” button did on each row. The
  *   public site serves only a published page, so the button is disabled,
  *   with a hint, while the stored page is hidden (ADR 0018 §2.5).
+ * - When „Közzétéve” of a published page is switched off, a warning under
+ *   it names the live menu items that link the page and those under them,
+ *   which the public menu then leaves out (`./PageHideWarning.tsx`, ADR 0018
+ *   §2.5, §3.5).
+ * - „Törlés”, beside „Megnyitás a honlapon”, moves the page to the trash; the
+ *   server refuses it while a live menu item links the page, and the notice
+ *   names the items (ADR 0018 §2.5).
  * - „Visszaállítás erre a változatra” loads every field of the version but
  *   „Közzétéve”, which keeps what the form holds, as the post form's switches
  *   do: restoring an old version never hides or publishes a page (ADR 0073,
@@ -46,6 +52,9 @@ import {
   ResourceEdit,
   ResourceForm,
 } from "@/resources/ResourceForms"
+import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
+
+import { PageHideWarning } from "./PageHideWarning"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
@@ -224,11 +233,14 @@ function PageForm({ edit }: { readonly edit: boolean }) {
         rows={3}
         helperText="resources.pages.help.seo_description"
       />
-      <BooleanInput
-        source="published"
-        label={PUBLISHED_LABEL}
-        helperText="resources.pages.help.published"
-      />
+      <div className="flex flex-col gap-1">
+        <BooleanInput
+          source="published"
+          label={PUBLISHED_LABEL}
+          helperText="resources.pages.help.published"
+        />
+        <PageHideWarning />
+      </div>
     </ResourceForm>
   )
 }
@@ -247,14 +259,23 @@ export function PageCreate() {
 }
 
 /**
- * The edit page of the `pages` resource, with „Megnyitás a honlapon” and the
- * page's history.
+ * The edit page of the `pages` resource, with „Megnyitás a honlapon”,
+ * „Törlés” and the page's history.
  *
  * @returns the page.
  */
 export function PageEdit() {
   return (
-    <ResourceEdit actions={<OpenOnSiteButton />}>
+    <ResourceEdit
+      actions={
+        // items-start: a hidden page's „Megnyitás a honlapon” has its hint
+        // under it.
+        <div className="flex flex-wrap items-start justify-end gap-2">
+          <OpenOnSiteButton />
+          <MoveToTrashButton leadsToList />
+        </div>
+      }
+    >
       <PageForm edit />
     </ResourceEdit>
   )

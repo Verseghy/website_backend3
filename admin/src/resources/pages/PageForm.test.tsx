@@ -28,9 +28,11 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 import { movesSlug } from "./PageForm"
+import { answeredMenuItems, hidesPage } from "./PageHideWarning"
 
 /** An invented published page with every field. */
 const PAGE: PageResponse = {
@@ -43,6 +45,18 @@ const PAGE: PageResponse = {
   public_url: "http://localhost:5150/information/menza",
   version: "2026-12-10T08:00:00.000001Z",
   updated_at: "2026-12-10T08:00:00.000001Z",
+  has_menu_item: true,
+}
+
+/**
+ * The live menu items that link {@link PAGE}, as the server reads them, with
+ * none under them.
+ */
+const MENU_ITEMS = {
+  count: 2,
+  items: "„Menza”, „Ebéd”",
+  under_count: 0,
+  under_items: "",
 }
 
 /** An invented account with every page action that this slice offers. */
@@ -80,8 +94,15 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
 }
 
 const { save_and_back, save_and_edit } = hu.app.form
-const { help, slug_change_warning, open_on_site, open_on_site_hidden } =
-  hu.resources.pages
+const {
+  help,
+  slug_change_warning,
+  open_on_site,
+  open_on_site_hidden,
+  hide_warning,
+  hide_warning_failed,
+  hide_warning_under,
+} = hu.resources.pages
 
 /**
  * Mounts the admin at `entry` over a stub that answers `page` to every read
@@ -89,13 +110,27 @@ const { help, slug_change_warning, open_on_site, open_on_site_hidden } =
  *
  * @param entry - the initial path.
  * @param options - `page`: the stored page, {@link PAGE} by default;
- *   `refuse`: the answer to the first save, if it is refused.
- * @returns the memory router, and the saves received so far, each as its
- *   method and path and its body, parsed.
+ *   `refuse`: the answer to the first save, if it is refused; `menuItems`:
+ *   the answer to a read of the page's menu items, {@link MENU_ITEMS} by
+ *   default; `me`: the signed-in account, {@link ME} by default.
+ * @returns the memory router, the saves received so far, each as its
+ *   method and path and its body, parsed, a function that counts the reads
+ *   of the page's menu items so far, and the query client that ra-core
+ *   caches its answers in.
  */
 function mount(
   entry: string,
-  { page = PAGE, refuse }: { page?: PageResponse; refuse?: () => Response } = {}
+  {
+    page = PAGE,
+    refuse,
+    menuItems = () => Response.json(MENU_ITEMS),
+    me = ME,
+  }: {
+    page?: PageResponse
+    refuse?: () => Response
+    menuItems?: () => Response
+    me?: MeResponse
+  } = {}
 ) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -111,7 +146,9 @@ function mount(
     }
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
+      case "/pages/7/menu-items":
+        return menuItems()
       case "/pages":
         return Response.json({ data: [page], total: 1 })
       case "/pages/7":
@@ -134,6 +171,7 @@ function mount(
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -143,7 +181,7 @@ function mount(
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -153,7 +191,11 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves }
+  const menuItemReads = () =>
+    fetch.mock.calls.filter(([input]) =>
+      String(input).endsWith("/pages/7/menu-items")
+    ).length
+  return { router, saves, menuItemReads, queryClient }
 }
 
 /** The title input, once the form is on screen. */
@@ -548,5 +590,149 @@ describe("a refused page", () => {
         overwrite: true,
       }),
     ])
+  })
+})
+
+describe("hidesPage", () => {
+  it.each([
+    ["a published page switched off", { published: true }, false, true],
+    ["a published page left on", { published: true }, true, false],
+    ["a hidden page left off", { published: false }, false, false],
+    ["a hidden page switched on", { published: false }, true, false],
+    ["a new page", undefined, false, false],
+    // react-hook-form holds `null` for an input that it has no value for.
+    ["a switch without a value", { published: true }, null, false],
+    ["a switch with text", { published: true }, "false", false],
+  ])("tells whether the form hides %s", (_what, stored, typed, hides) => {
+    expect(hidesPage(stored, typed)).toBe(hides)
+  })
+})
+
+describe("answeredMenuItems", () => {
+  it("reads the items, and nothing from the empty answer of a sign-out", () => {
+    expect(answeredMenuItems(MENU_ITEMS)).toEqual(MENU_ITEMS)
+    const none = { count: 0, items: "", under_count: 0, under_items: "" }
+    expect(answeredMenuItems(none)).toEqual(none)
+    expect(answeredMenuItems({})).toBeNull()
+    expect(answeredMenuItems({ count: 1 })).toBeNull()
+    expect(answeredMenuItems({ count: 1, items: "„Menza”" })).toBeNull()
+  })
+})
+
+describe("hiding a page (ADR 0018 §2.5)", () => {
+  /** The warning's text for {@link MENU_ITEMS}. */
+  const warning = hide_warning
+    .replace("%{count}", String(MENU_ITEMS.count))
+    .replace("%{items}", MENU_ITEMS.items)
+
+  it("names the live menu items when „Közzétéve” of a published page goes off, and reads them again each time", async () => {
+    const { saves, menuItemReads } = mount("/admin/pages/7")
+    await titleInput()
+    expect(menuItemReads()).toBe(0)
+    await userEvent.click(publishedSwitch())
+    const status = await screen.findByText(warning)
+    expect(status).toHaveAttribute("role", "status")
+    // With no item under them, it is the one line.
+    expect(screen.queryByText(/alájuk tartozó menüpontok is/)).toBeNull()
+    await userEvent.click(publishedSwitch())
+    expect(screen.queryByText(warning)).toBeNull()
+    await userEvent.click(publishedSwitch())
+    expect(await screen.findByText(warning)).toBeInTheDocument()
+    expect(menuItemReads()).toBe(2)
+    // The warning does not stop the save.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["PUT /pages/7", expect.objectContaining({ published: false })],
+      ])
+    })
+  })
+
+  it("names the items under them on a line of its own, since they disappear too (§3.5)", async () => {
+    const under = { ...MENU_ITEMS, under_count: 7, under_items: "„Tablók”, …" }
+    mount("/admin/pages/7", { menuItems: () => Response.json(under) })
+    await titleInput()
+    await userEvent.click(publishedSwitch())
+    const linking = await screen.findByText(warning)
+    const below = screen.getByText(
+      hide_warning_under
+        .replace("%{count}", "7")
+        .replace("%{items}", "„Tablók”, …")
+    )
+    // Two lines of the one status line, the linking items first.
+    expect(linking.parentElement).toBe(below.parentElement)
+    expect(linking.parentElement).toHaveAttribute("role", "status")
+    expect(linking.nextElementSibling).toBe(below)
+  })
+
+  it("warns of nothing when no live menu item links the page", async () => {
+    const { menuItemReads } = mount("/admin/pages/7", {
+      menuItems: () =>
+        Response.json({ count: 0, items: "", under_count: 0, under_items: "" }),
+    })
+    await titleInput()
+    await userEvent.click(publishedSwitch())
+    await waitFor(() => {
+      expect(menuItemReads()).toBe(1)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(/Rejtett oldal/)).toBeNull()
+    expect(screen.queryByText(hide_warning_failed)).toBeNull()
+  })
+
+  it("says when the items could not be read, and still saves", async () => {
+    // ra-core logs the rejection.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const { saves } = mount("/admin/pages/7", {
+      menuItems: () => new Response(null, { status: 500 }),
+    })
+    await titleInput()
+    await userEvent.click(publishedSwitch())
+    expect(await screen.findByText(hide_warning_failed)).toBeInTheDocument()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["PUT /pages/7", expect.objectContaining({ published: false })],
+      ])
+    })
+  })
+
+  it("reads no items for a hidden page, nor for a new one", async () => {
+    const hidden = { ...PAGE, published: false }
+    const { menuItemReads, router } = mount("/admin/pages/7", { page: hidden })
+    await titleInput()
+    await userEvent.click(publishedSwitch())
+    await userEvent.click(publishedSwitch())
+    await router.navigate("/admin/pages/create")
+    expect(
+      await screen.findByRole("heading", { name: "Oldal létrehozása" })
+    ).toBeInTheDocument()
+    await userEvent.click(publishedSwitch())
+    await userEvent.click(publishedSwitch())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(menuItemReads()).toBe(0)
+    expect(screen.queryByText(warning)).toBeNull()
+  })
+})
+
+describe("the edit page's „Törlés”", () => {
+  it("stands beside „Megnyitás a honlapon” for an account that may delete pages", async () => {
+    mount("/admin/pages/7", {
+      me: { ...ME, access: { pages: [...(ME.access.pages ?? []), "delete"] } },
+    })
+    expect(
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    ).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: open_on_site })).toBeVisible()
+  })
+
+  it("is not offered to an account that may not delete pages", async () => {
+    const { queryClient } = mount("/admin/pages/7")
+    await screen.findByRole("link", { name: open_on_site })
+    // A missing button proves nothing until the questions have their answers.
+    await accessChecksAnswered(queryClient)
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
   })
 })

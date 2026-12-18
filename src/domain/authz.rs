@@ -770,12 +770,14 @@ pub struct ResourceAccess {
 ///   and the update do (ADR 0018 §1.2), and `purge`, for the `admin` role.
 ///   Which post an account may edit, move to the trash or restore is a
 ///   record rule, [`may_edit_post`].
-/// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
+/// - `pages`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit pages` (ADR 0018 §2.5), and `purge`, for the
+///   `admin` role (ADR 0011 §6). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
 ///   the labels (D153). The copy of a page (Clone, ADR 0018 §2.4) is a
-///   `create` (ADR 0007 §4) and needs no action of its own. The trash adds
-///   its actions with its routes.
+///   `create` (ADR 0007 §4) and needs no action of its own, and the read of
+///   the menu items that link a page, which the page form's warning names
+///   before the page is hidden, is part of `edit`.
 /// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
 ///   „Információk menü” screen. The tree, the moves and the trash add their
@@ -1015,6 +1017,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditPages)],
             ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditPages)],
@@ -2794,29 +2805,35 @@ mod tests {
     }
 
     #[test]
-    fn the_pages_row_offers_the_screens_to_edit_pages_only() {
+    fn the_pages_row_offers_the_screens_to_edit_pages_and_the_purge_to_admins() {
         // ADR 0007 §4; `edit menu` reads pages only through the menu form's
-        // picker, which is no screen (D153).
+        // picker, which is no screen (D153). The permanent delete asks for
+        // the `admin` role, which no permission stands in for (§2, ADR 0011
+        // §6).
+        let editor = [
+            AccessAction::List,
+            AccessAction::Show,
+            AccessAction::Create,
+            AccessAction::Edit,
+            AccessAction::Delete,
+            AccessAction::Restore,
+            AccessAction::History,
+        ];
+        let with_purge = || BTreeSet::from_iter(editor.into_iter().chain([AccessAction::Purge]));
         for (grants, expected) in [
-            (account(&[Role::Admin], &[]), true),
-            (account(&[], &[Permission::EditPages]), true),
-            (account(&[Role::Supervisor], &[Permission::EditMenu]), false),
-            (account(&[Role::Writer], &[]), false),
-            (AccountGrants::default(), false),
+            (account(&[Role::Admin], &[]), Some(with_purge())),
+            (
+                account(&[], &[Permission::EditPages]),
+                Some(BTreeSet::from(editor)),
+            ),
+            (account(&[], &Permission::ALL), Some(BTreeSet::from(editor))),
+            (account(&[Role::Supervisor], &[Permission::EditMenu]), None),
+            (account(&[Role::Writer], &[]), None),
+            (AccountGrants::default(), None),
         ] {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("pages"),
-                expected
-                    .then(|| {
-                        BTreeSet::from([
-                            AccessAction::List,
-                            AccessAction::Show,
-                            AccessAction::Create,
-                            AccessAction::Edit,
-                            AccessAction::History,
-                        ])
-                    })
-                    .as_ref(),
+                expected.as_ref(),
                 "{grants:?}"
             );
         }
