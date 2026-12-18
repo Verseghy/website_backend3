@@ -19,10 +19,11 @@
 //!   admin flags ([`check_linked_page`]), and the parent must be live, must
 //!   not be the item itself, and must leave the item within
 //!   [`MENU_MAX_DEPTH`] levels ([`check_parent`], [`fits_depth`]).
-//! - The parent that a move names ([`check_move_parent`], ADR 0018 §3.3): so
-//!   far the item's own, because a move only reorders an item among its
-//!   siblings; the members of a move's body are [`MOVE_PARENT_FIELD`] and
-//!   [`MOVE_INDEX_FIELD`].
+//! - Why a move to another parent was refused ([`MenuMoveError`], ADR 0018
+//!   §3.2, §3.3): the generic tree rules of `super::tree` decide, with
+//!   [`MENU_MAX_DEPTH`] as their cap, and [`MenuMoveError::of_tree`] names
+//!   their verdict for the menu; the members of a move's body are
+//!   [`MOVE_PARENT_FIELD`] and [`MOVE_INDEX_FIELD`].
 //! - The revision snapshot of a menu item ([`MenuItemRevision`], version 1),
 //!   which every create and update writes (ADR 0011 §4).
 //!
@@ -31,10 +32,10 @@
 //! The tree screen reads the whole menu at once
 //! (`GET /api/admin/menu-items/tree`, `models::menu_items::Model::live_tree`,
 //! ADR 0018 §3.4). The generic tree functions of ADR 0018 §3.2 live in
-//! `super::tree`: so far the clamped insertion and the dense renumbering of a
-//! move among siblings. The descendants and the cycles through them come with
-//! the move to another parent, which is the only write that changes a
-//! parent, and the trash of menu items with a slice of its own.
+//! `super::tree`: the clamped insertion and the dense renumbering of a move,
+//! and the depth, height, descendants and cycle check of a move to another
+//! parent, which is the only write that changes a parent. The trash of menu
+//! items comes with a slice of its own.
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -43,6 +44,7 @@ use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reference, RevisionSnapshot},
+    tree::TreeMoveError,
 };
 
 /// The name field of a menu item save, as the request DTO spells it
@@ -434,8 +436,8 @@ pub enum MenuParentError {
     /// (`field_unavailable_record`).
     #[error("{PARENT_ID_FIELD} names a menu item that does not exist or is in the trash")]
     Unavailable,
-    /// The parent is the item itself (`menu.cycle`). The moves also refuse
-    /// one of the item's descendants, which needs the tree (ADR 0018 §3.2).
+    /// The parent is the item itself (`menu.cycle`). A move also refuses
+    /// one of the item's descendants, which needs the tree ([`MenuMoveError`]).
     #[error("{PARENT_ID_FIELD} names the menu item itself")]
     Cycle,
     /// Under the parent, the item would be deeper than [`MENU_MAX_DEPTH`]
@@ -472,8 +474,8 @@ pub const fn fits_depth(parent_depth: u8, subtree_height: u8) -> bool {
 ///   has the requested id. A top-level item has no parent to check.
 ///
 /// The item is a single one, of height 1: a create adds one without
-/// children, and only a move, which comes with its own slice, moves a
-/// subtree.
+/// children, and only a move, which checks the whole tree
+/// ([`MenuMoveError`]), moves a subtree.
 ///
 /// # Errors
 ///
@@ -502,36 +504,48 @@ pub const MOVE_PARENT_FIELD: &str = "parentId";
 /// `crate::domain::tree::insertion_index`).
 pub const MOVE_INDEX_FIELD: &str = "index";
 
-/// Why a move of a menu item was refused, by [`check_move_parent`].
+/// Why a move of a menu item to another parent was refused (ADR 0018 §3.2,
+/// §3.3): always for the parent that the move names, so on the move's
+/// [`MOVE_PARENT_FIELD`]. The model reads the rules' verdict from the whole
+/// tree (`crate::domain::tree::plan_tree_move`, with [`MENU_MAX_DEPTH`] as
+/// the cap) and turns it into this with [`MenuMoveError::of_tree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum MenuMoveError {
-    /// The move names another parent than the item's own
-    /// (`menu.parent_change_unsupported`). So far a move only reorders an
-    /// item among its siblings; the move to another parent, with the cycle
-    /// and depth checks of ADR 0018 §3.2, comes with its own slice.
-    #[error(
-        "{MOVE_PARENT_FIELD} must be the item's own parent: a move reorders an item among its siblings"
-    )]
-    ParentChange,
+    /// No live menu item has the id: none has it, or it is in the trash
+    /// (`field_unavailable_record`).
+    #[error("{MOVE_PARENT_FIELD} names a menu item that does not exist or is in the trash")]
+    UnavailableParent,
+    /// The new parent is the item itself or one of the items under it, so
+    /// the item would hang under itself (`menu.cycle`).
+    #[error("{MOVE_PARENT_FIELD} names the menu item itself or one of the items under it")]
+    Cycle,
+    /// Under the new parent, the item or one of the items under it would be
+    /// deeper than [`MENU_MAX_DEPTH`] levels (`menu.max_depth`).
+    #[error("{MOVE_PARENT_FIELD}: the menu has at most {MENU_MAX_DEPTH} levels")]
+    MaxDepth,
 }
 
-/// Checks the parent that a move names (ADR 0018 §3.3): so far it must be
-/// the item's own, because a move only reorders the item among its siblings.
-///
-/// - `current`: the item's stored parent, `None` on the top level.
-/// - `requested`: the parent that the move names, `None` for the top level.
-///
-/// # Errors
-///
-/// [`MenuMoveError::ParentChange`] when the two differ.
-pub fn check_move_parent(
-    current: Option<i64>,
-    requested: Option<i64>,
-) -> Result<(), MenuMoveError> {
-    if current == requested {
-        Ok(())
-    } else {
-        Err(MenuMoveError::ParentChange)
+impl MenuMoveError {
+    /// The menu's refusal for a tree's refusal of a move, `None` for the
+    /// tree's errors that refuse no parent.
+    ///
+    /// - `error`: what `crate::domain::tree::plan_tree_move` refused the
+    ///   move for.
+    ///
+    /// `None` for an item that is not in the tree, which the model answers
+    /// as a missing item, and for stored rows that no move can renumber or
+    /// whose ancestors do not lead to the top level, which are defects in the
+    /// stored data and no fault of the request.
+    #[must_use]
+    pub const fn of_tree(error: &TreeMoveError) -> Option<Self> {
+        match error {
+            TreeMoveError::UnknownParent => Some(Self::UnavailableParent),
+            TreeMoveError::Cycle => Some(Self::Cycle),
+            TreeMoveError::MaxDepth => Some(Self::MaxDepth),
+            TreeMoveError::NotFound
+            | TreeMoveError::BrokenAncestry
+            | TreeMoveError::Positions(_) => None,
+        }
     }
 }
 
@@ -618,6 +632,7 @@ mod tests {
         input::{NUL, char_count, trim},
         list_query::{Collation, FilterValue, ListQueryError, OrderTerm, parse},
         revision::{check_snapshot_type, read_snapshot, snapshot_object},
+        tree::MoveError,
     };
 
     /// The refusal of `rule` on `field`.
@@ -963,23 +978,37 @@ mod tests {
     }
 
     #[test]
-    fn a_move_keeps_the_items_own_parent() {
-        assert_eq!(check_move_parent(None, None), Ok(()));
-        assert_eq!(check_move_parent(Some(7), Some(7)), Ok(()));
-        for (current, requested) in [(None, Some(7)), (Some(7), None), (Some(7), Some(15))] {
-            assert_eq!(
-                check_move_parent(current, requested),
-                Err(MenuMoveError::ParentChange),
-                "{current:?} to {requested:?}"
-            );
-        }
-        // The refusal names the member that the body spells (ADR 0018 §3.3).
+    fn a_tree_refusal_names_the_parent_and_a_defect_names_nothing() {
+        assert_eq!(
+            MenuMoveError::of_tree(&TreeMoveError::UnknownParent),
+            Some(MenuMoveError::UnavailableParent)
+        );
+        assert_eq!(
+            MenuMoveError::of_tree(&TreeMoveError::Cycle),
+            Some(MenuMoveError::Cycle)
+        );
+        assert_eq!(
+            MenuMoveError::of_tree(&TreeMoveError::MaxDepth),
+            Some(MenuMoveError::MaxDepth)
+        );
+        assert_eq!(MenuMoveError::of_tree(&TreeMoveError::NotFound), None);
+        assert_eq!(MenuMoveError::of_tree(&TreeMoveError::BrokenAncestry), None);
+        // The refusals name the member that the body spells (ADR 0018 §3.3).
         assert_eq!(MOVE_PARENT_FIELD, "parentId");
         assert_eq!(MOVE_INDEX_FIELD, "index");
-        assert!(
-            MenuMoveError::ParentChange
-                .to_string()
-                .starts_with(MOVE_PARENT_FIELD)
+        for refusal in [
+            MenuMoveError::UnavailableParent,
+            MenuMoveError::Cycle,
+            MenuMoveError::MaxDepth,
+        ] {
+            assert!(
+                refusal.to_string().starts_with(MOVE_PARENT_FIELD),
+                "{refusal:?}"
+            );
+        }
+        assert_eq!(
+            MenuMoveError::MaxDepth.to_string(),
+            "parentId: the menu has at most 2 levels"
         );
     }
 
@@ -1223,11 +1252,16 @@ mod tests {
         }
 
         #[test]
-        fn a_move_is_taken_exactly_when_it_names_the_items_own_parent(
-            current in proptest::option::of(1..20_i64),
-            requested in proptest::option::of(1..20_i64),
+        fn stored_positions_that_cannot_be_renumbered_refuse_no_parent(
+            position in any::<i32>(),
+            repeated in any::<bool>(),
         ) {
-            prop_assert_eq!(check_move_parent(current, requested).is_ok(), current == requested);
+            let error = if repeated {
+                MoveError::RepeatedPosition { position }
+            } else {
+                MoveError::NegativePosition { position }
+            };
+            prop_assert_eq!(MenuMoveError::of_tree(&TreeMoveError::Positions(error)), None);
         }
 
         #[test]

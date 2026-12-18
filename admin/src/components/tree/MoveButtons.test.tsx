@@ -1,9 +1,13 @@
 /**
- * „Fel” and „Le” of the generic tree screen (`./MoveButtons.tsx`, ADR 0018
- * §3.3, §3.4) in `TreeWithDetails`, over an invented resource, `probes`,
- * and a data provider whose `getTree` and `moveInTree` the test answers
- * when it chooses: the buttons on the selected node only and behind the
- * `edit` gate, disabled at the ends; the move shown before the server
+ * „Fel”, „Le”, „Beljebb” and „Kijjebb” of the generic tree screen
+ * (`./MoveButtons.tsx`, ADR 0018 §3.3, §3.4) in `TreeWithDetails`, over an
+ * invented resource, `probes`, and a data provider whose `getTree` and
+ * `moveInTree` the test answers when it chooses: the buttons on the
+ * selected node only and behind the `edit` gate, disabled where the node
+ * has nowhere to go or where the depth cap rules the move out; a move to
+ * another parent, shown under its new parent at once, with the focus given
+ * back to the remounted node's buttons and the new parent in the status
+ * line; the move shown before the server
  * answers and then the server's tree; the request; the focus that stays on
  * the button; the status line, which speaks only after the server's answer
  * and is cleared by a refusal; presses in a row, one request at a time; and
@@ -93,6 +97,8 @@ const MESSAGE_TREE = {
 
 const UP = hu.tree.move_up
 const DOWN = hu.tree.move_down
+const IN = hu.tree.move_in
+const OUT = hu.tree.move_out
 
 /** A promise that the test settles. */
 interface Deferred<T> {
@@ -164,6 +170,8 @@ interface MountOptions {
   readonly actions?: readonly string[]
   /** The records that every read answers. */
   readonly records?: readonly Probe[]
+  /** The screen's depth cap; none by default. */
+  readonly maxDepth?: number
 }
 
 /**
@@ -179,6 +187,7 @@ function mountTree({
   entry = "/probes/2",
   actions = ["list", "create", "edit"],
   records = PROBES,
+  maxDepth,
 }: MountOptions = {}) {
   const moves: {
     params: TreeMoveParams
@@ -231,6 +240,7 @@ function mountTree({
               element={
                 <TreeWithDetails<Probe>
                   resource={RESOURCE}
+                  maxDepth={maxDepth}
                   messages={MESSAGES}
                   nodeName={(record) => record.name}
                   create={ProbeForm}
@@ -256,8 +266,8 @@ function mountTree({
 }
 
 /** The refusal of a move that ra-core's notification shows in Hungarian. */
-const PARENT_REFUSAL = refusalError(422, {
-  error: "menu.parent_change_unsupported",
+const REFUSAL = refusalError(422, {
+  error: "menu.max_depth",
   description: "English text",
   field: "parentId",
   params: {},
@@ -305,7 +315,7 @@ function nodeItem(name: string): HTMLElement {
 /**
  * The selected node's move button, once it is on screen.
  *
- * @param label - „Fel” or „Le”.
+ * @param label - „Fel”, „Le”, „Beljebb” or „Kijjebb”.
  * @returns the button.
  */
 const findMove = (label: string) => screen.findByRole("button", { name: label })
@@ -464,7 +474,7 @@ describe("MoveButtons", () => {
     // back meanwhile.
     holdReads()
     const before = reads()
-    moves[0].answer.reject(PARENT_REFUSAL)
+    moves[0].answer.reject(REFUSAL)
     await waitFor(() => {
       expect(heldReads).toHaveLength(1)
     })
@@ -472,7 +482,7 @@ describe("MoveButtons", () => {
     expect(await shownOrder()).toEqual(["A", "A1", "A2", "B", "C"])
     expect(queryClient.getQueryData(treeQueryKey(RESOURCE))).toEqual(PROBES)
     expect(await screen.findByTestId("notification")).toHaveTextContent(
-      hu.errors["menu.parent_change_unsupported"]
+      hu.errors["menu.max_depth"]
     )
     // The move did not happen, so the status line says nothing of it.
     expect(screen.getByRole("status")).toBeEmptyDOMElement()
@@ -505,9 +515,9 @@ describe("MoveButtons", () => {
     await waitFor(() => {
       expect(moves).toHaveLength(2)
     })
-    moves[1].answer.reject(PARENT_REFUSAL)
+    moves[1].answer.reject(REFUSAL)
     expect(await screen.findByTestId("notification")).toHaveTextContent(
-      hu.errors["menu.parent_change_unsupported"]
+      hu.errors["menu.max_depth"]
     )
     expect(screen.getByRole("status")).toBeEmptyDOMElement()
     expect(consoleError.mock.calls).toEqual([
@@ -529,7 +539,7 @@ describe("MoveButtons", () => {
     })
     expect(moves).toHaveLength(1)
     const before = reads()
-    moves[0].answer.reject(PARENT_REFUSAL)
+    moves[0].answer.reject(REFUSAL)
     // Back to the tree before the first press: the second press's move,
     // shown on top of the refused one, goes with it.
     await waitFor(async () => {
@@ -537,7 +547,7 @@ describe("MoveButtons", () => {
     })
     expect(queryClient.getQueryData(treeQueryKey(RESOURCE))).toEqual(PROBES)
     expect(await screen.findByTestId("notification")).toHaveTextContent(
-      hu.errors["menu.parent_change_unsupported"]
+      hu.errors["menu.max_depth"]
     )
     // The second move is sent as it was pressed; its answer brings the
     // server's tree, so the refusal reads none.
@@ -578,6 +588,178 @@ describe("MoveButtons", () => {
     )
     expect(consoleError.mock.calls).toEqual([
       [expect.objectContaining({ status: 404 })],
+    ])
+  })
+
+  it.each([
+    // A1 is first under A: nothing above it to go under.
+    ["/probes/2", "A1", undefined, false, true],
+    ["/probes/3", "A2", undefined, true, true],
+    // Under A1 would be a third level.
+    ["/probes/3", "A2", 2, false, true],
+    // B goes under A, which already has items: A has no parent.
+    ["/probes/4", "B", 2, true, false],
+    ["/probes/1", "A", undefined, false, false],
+  ] as const)(
+    "at %s offer %s „Beljebb” and „Kijjebb” as the cap %s allows: %s and %s",
+    async (entry, name, maxDepth, inEnabled, outEnabled) => {
+      mountTree({ entry, maxDepth })
+      const moveIn = await findMove(IN)
+      const out = await findMove(OUT)
+      expect(within(nodeItem(name)).getByRole("button", { name: IN })).toBe(
+        moveIn
+      )
+      expect(moveIn.hasAttribute("disabled")).toBe(!inEnabled)
+      expect(out.hasAttribute("disabled")).toBe(!outEnabled)
+      expect(moveIn).toHaveAttribute(
+        "title",
+        hu.tree.move_in_help.replace("%{name}", name)
+      )
+      expect(out).toHaveAttribute(
+        "title",
+        hu.tree.move_out_help.replace("%{name}", name)
+      )
+    }
+  )
+
+  it("take a node under the sibling above it with „Beljebb”, keep the focus on the remounted buttons, and name the new parent", async () => {
+    const user = userEvent.setup()
+    const { moves } = mountTree({ entry: "/probes/4", maxDepth: 2 })
+    const moveIn = await findMove(IN)
+    moveIn.focus()
+    await user.keyboard("{Enter}")
+    // Shown under A at once, last among its items.
+    await waitFor(() => {
+      expect(
+        within(nodeItem("A")).getByRole("link", { name: "B" })
+      ).toBeInTheDocument()
+    })
+    expect(await shownOrder()).toEqual(["A", "A1", "A2", "B", "C"])
+    expect(moves.map(({ params }) => params)).toEqual([
+      { id: 4, parentId: 1, index: 2 },
+    ])
+    // Its node was mounted anew under A, where it cannot go in any further
+    // under the cap: the focus goes to the first button that is enabled.
+    expect(await findMove(IN)).toBeDisabled()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: UP })).toHaveFocus()
+    })
+    const server = [
+      probe(1, null, 0, "A"),
+      probe(2, 1, 0, "A1"),
+      probe(3, 1, 1, "A2"),
+      probe(4, 1, 2, "B"),
+      probe(5, null, 1, "C"),
+    ]
+    moves[0].answer.resolve({ data: server })
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "„B” új helye: „A” alatt 3. a(z) 3 közül."
+      )
+    })
+  })
+
+  it("take a node out after its parent with „Kijjebb” and say that it is on the top level", async () => {
+    const user = userEvent.setup()
+    const { moves } = mountTree({ entry: "/probes/3", maxDepth: 2 })
+    await user.click(await findMove(OUT))
+    await waitFor(() => {
+      expect(
+        within(nodeItem("A")).queryByRole("link", { name: "A2" })
+      ).toBeNull()
+    })
+    expect(await shownOrder()).toEqual(["A", "A1", "A2", "B", "C"])
+    expect(moves.map(({ params }) => params)).toEqual([
+      { id: 3, parentId: null, index: 1 },
+    ])
+    // On the top level it has no parent to leave: the focus goes to „Fel”.
+    expect(await findMove(OUT)).toBeDisabled()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: UP })).toHaveFocus()
+    })
+    moves[0].answer.resolve({
+      data: [
+        probe(1, null, 0, "A"),
+        probe(2, 1, 0, "A1"),
+        probe(3, null, 1, "A2"),
+        probe(4, null, 2, "B"),
+        probe(5, null, 3, "C"),
+      ],
+    })
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "„A2” új helye: a felső szinten 2. a(z) 4 közül."
+      )
+    })
+  })
+
+  it("give the focus to the first enabled button after „Beljebb”, and send the next press from where the last one left the node", async () => {
+    const user = userEvent.setup()
+    const { moves } = mountTree({
+      entry: "/probes/5",
+      records: [
+        probe(1, null, 0, "A"),
+        probe(4, null, 1, "B"),
+        probe(5, null, 2, "C"),
+      ],
+    })
+    const moveIn = await findMove(IN)
+    moveIn.focus()
+    await user.keyboard("{Enter}")
+    await waitFor(() => {
+      expect(
+        within(nodeItem("B")).getByRole("link", { name: "C" })
+      ).toBeInTheDocument()
+    })
+    // C is alone under B: no item above it to go under and no sibling to
+    // pass, so the focus goes to „Kijjebb”, which takes it back out.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: OUT })).toHaveFocus()
+    })
+    await user.keyboard("{Enter}")
+    await waitFor(() => {
+      expect(
+        within(nodeItem("B")).queryByRole("link", { name: "C" })
+      ).toBeNull()
+    })
+    moves[0].answer.resolve({
+      data: [
+        probe(1, null, 0, "A"),
+        probe(4, null, 1, "B"),
+        probe(5, 4, 0, "C"),
+      ],
+    })
+    await waitFor(() => {
+      expect(moves).toHaveLength(2)
+    })
+    expect(moves.map(({ params }) => params)).toEqual([
+      { id: 5, parentId: 4, index: 0 },
+      { id: 5, parentId: null, index: 2 },
+    ])
+  })
+
+  it("put a refused move to another parent back under its old parent, with the refusal in Hungarian", async () => {
+    const consoleError = muteRejectionLog()
+    const user = userEvent.setup()
+    const { moves } = mountTree({ entry: "/probes/4", maxDepth: 2 })
+    await user.click(await findMove(IN))
+    await waitFor(() => {
+      expect(
+        within(nodeItem("A")).getByRole("link", { name: "B" })
+      ).toBeInTheDocument()
+    })
+    moves[0].answer.reject(REFUSAL)
+    await waitFor(() => {
+      expect(
+        within(nodeItem("A")).queryByRole("link", { name: "B" })
+      ).toBeNull()
+    })
+    expect(await screen.findByTestId("notification")).toHaveTextContent(
+      hu.errors["menu.max_depth"]
+    )
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(consoleError.mock.calls).toEqual([
+      [expect.objectContaining({ status: 422 })],
     ])
   })
 })

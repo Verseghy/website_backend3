@@ -54,14 +54,18 @@
 //!
 //! The move ([`move_item`], ADR 0018 §3.3) reads a [`MenuItemMoveRequest`],
 //! `{parentId, index}`, or `422 invalid_body`; an item that is missing or in
-//! the trash is `404 not_found`, and a `parentId` other than the item's own
-//! parent `422 menu.parent_change_unsupported`, because so far a move only
-//! reorders an item among its siblings. The model renumbers the siblings
-//! under the locks of ADR 0080 §1 and writes the `reorder` entry in one
-//! transaction, without a revision (ADR 0080 §2), and the answer is the
-//! whole tree as the tree route sends it, read in that transaction: the
-//! tree screen replaces what it showed with it (ADR 0018 §3.4, "Server is
-//! authoritative").
+//! the trash is `404 not_found`. A `parentId` other than the item's own
+//! parent takes the item there with the items under it, unless the menu
+//! refuses the parent (ADR 0018 §3.2), each a `422` on `parentId`: a parent
+//! that is missing or in the trash `field_unavailable_record`, the item or
+//! one of the items under it `menu.cycle`, and a parent under which they
+//! would be deeper than the menu's two levels `menu.max_depth`. The model
+//! renumbers the lists that the move touches under its locks (ADR 0080 §1
+//! among siblings, ADR 0090, proposed, to another parent) and writes the
+//! `reorder` entry in one transaction, without a revision (ADR 0080 §2), and
+//! the answer is the whole tree as the tree route sends it, read in that
+//! transaction: the tree screen replaces what it showed with it (ADR 0018
+//! §3.4, "Server is authoritative").
 //!
 //! Who may call them: an account with `edit menu`, every route ([`READ`],
 //! [`WRITE`], [`HISTORY`]; ADR 0018 §3.3: "Every menu operation requires
@@ -463,9 +467,10 @@ pub async fn update(
     }
 }
 
-/// `POST /api/admin/menu-items/{id}/move`: moves a live menu item among its
-/// siblings (ADR 0018 §3.3, parity MENU-03), to the index of the body,
-/// clamped to the list, renumbers the list `0..n-1`, writes the `reorder`
+/// `POST /api/admin/menu-items/{id}/move`: moves a live menu item, with the
+/// items under it, to the index of the body among the live items of the
+/// body's parent (ADR 0018 §3.3, parity MENU-03), clamped to the list,
+/// renumbers each list that the move touches `0..n-1`, writes the `reorder`
 /// entry, and answers `200` with the whole tree as the tree route sends it,
 /// read in the move's transaction, so the answer shows the move.
 ///
@@ -477,9 +482,9 @@ pub async fn update(
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name an
 /// item, `422 invalid_body` (or `413 body_too_large`), `404 not_found` for an
-/// item that is missing or in the trash, and `422
-/// menu.parent_change_unsupported` on `parentId` for a parent that is not
-/// the item's own. A refused move writes nothing. The body states no
+/// item that is missing or in the trash, and a `422` on `parentId` for a
+/// parent that the menu refuses: `field_unavailable_record`, `menu.cycle`
+/// or `menu.max_depth`. A refused move writes nothing. The body states no
 /// version: a move changes no property of an item, moves no version and is
 /// none of the writes that state one (ADR 0080 §2, ADR 0064 §2).
 ///
@@ -511,7 +516,7 @@ pub async fn move_item(
             id: ActiveValue::Set(id),
             ..Default::default()
         }
-        .move_among_siblings(
+        .move_to(
             &txn,
             actor,
             request.parent_id,

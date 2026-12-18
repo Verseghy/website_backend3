@@ -1,15 +1,18 @@
 /**
- * „Fel” and „Le” of the generic tree screen (ADR 0018 §3.4, "Keyboard and
- * buttons"): the selected node moves one place up or down among its
- * siblings, with buttons that the keyboard reaches like any other, so a
- * move needs no mouse. A move to another parent („Beljebb”, „Kijjebb”) and
- * drag and drop come with their own slices.
+ * „Fel”, „Le”, „Beljebb” and „Kijjebb” of the generic tree screen (ADR 0018
+ * §3.4, "Keyboard and buttons"): the selected node moves one place up or
+ * down among its siblings, last under the sibling above it, or right after
+ * its parent, with buttons that the keyboard reaches like any other, so a
+ * move needs no mouse. Each button is disabled where the node has nowhere
+ * to go that way, or where the server would refuse the move: a cycle, or a
+ * subtree deeper than the tree's cap (`nodeMoves` of `./tree-moves.ts`).
+ * Drag and drop comes with its own slice.
  *
  * The move follows ADR 0018 §3.4's "Server is authoritative": the tree shows
- * it at once (`moveAmongSiblings` of `./tree-moves.ts`, the server's own
- * plan of the move), the request goes to the data provider's `moveInTree`,
- * and the whole tree that the server answers replaces what the tree shows.
- * A refused move puts back what the tree showed before it and shows the
+ * it at once (`moveInTree` of `./tree-moves.ts`, the server's own plan of
+ * the move), the request goes to the data provider's `moveInTree`, and the
+ * whole tree that the server answers replaces what the tree shows. A
+ * refused move puts back what the tree showed before it and shows the
  * Hungarian message of the refusal, and the tree is read again.
  *
  * Several presses in a row each show at once, and their requests go one at
@@ -21,11 +24,13 @@
  * meanwhile: its callbacks are the mutation's own options.
  *
  * Focus: React moves the DOM node of a node that goes down past its
- * sibling, which takes the focus from the button that was pressed, and a
- * button at the end of the list becomes disabled. So after each move that
- * took the focus away, the pressed button gets it back, or the other one
- * when the pressed one has nowhere left to go, and a press of Enter or Space
- * can follow the last.
+ * sibling, and mounts it anew under its new parent after „Beljebb” or
+ * „Kijjebb”, which takes the focus from the button that was pressed, and a
+ * button may become disabled. So the screen keeps the last press
+ * ({@link usePressedMove}), which outlives the buttons, and after each move
+ * that took the focus away the pressed button gets it back, or the first
+ * other one that is enabled, and a press of Enter or Space can follow the
+ * last.
  *
  * The screen's polite status line, for a screen reader, says where the node
  * is once the server has moved it, in the tree that the server answered
@@ -34,26 +39,38 @@
  * notification says why.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { ArrowDown, ArrowUp } from "lucide-react"
+import {
+  ArrowDown,
+  ArrowUp,
+  ListIndentDecrease,
+  ListIndentIncrease,
+  type LucideIcon,
+} from "lucide-react"
 import { useDataProvider } from "ra-core"
-import { useCallback, useLayoutEffect, useRef, type FocusEvent } from "react"
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type FocusEvent,
+  type RefObject,
+} from "react"
 
 import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 
-import type { TreeRecord } from "./tree-model"
-import { moveAmongSiblings, type SiblingPlace } from "./tree-moves"
+import { treeKey, type TreeRecord } from "./tree-model"
+import { moveInTree, type NodeMoves, type TreeTarget } from "./tree-moves"
 import { treeMoveKey, treeQueryKey } from "./tree-queries"
 
-/** One press of „Fel” or „Le”. */
+/** One press of a move button. */
 interface Move<R extends TreeRecord> {
   /** The record, as the tree showed it when the button was pressed. */
   readonly record: R
-  /** Where it goes among its siblings, from 0. */
-  readonly index: number
+  /** Where it goes: the parent and the index among its other children. */
+  readonly to: TreeTarget
 }
 
 /** What the tree screen hears of its moves, through {@link useTreeMove}. */
@@ -73,12 +90,14 @@ export interface TreeMoveCallbacks<R extends TreeRecord> {
 /** What {@link useTreeMove} gives the tree screen. */
 export interface TreeMove<R extends TreeRecord> {
   /**
-   * Moves a record to an index among its siblings.
+   * Moves a record to an index among the children of a parent, its own or
+   * another one.
    *
    * @param record - the record, as the tree shows it.
-   * @param index - its new index, from 0.
+   * @param to - its new parent and its index among the parent's other
+   *   children, from 0.
    */
-  readonly move: (record: R, index: number) => void
+  readonly move: (record: R, to: TreeTarget) => void
 }
 
 /**
@@ -112,22 +131,24 @@ export function useTreeMove<R extends TreeRecord>(
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
     gcTime: 0,
-    mutationFn: async ({ record, index }: Move<R>) => {
+    mutationFn: async ({ record, to }: Move<R>) => {
       const { data } = await dataProvider.moveInTree<R>(resource, {
         id: record.id,
-        parentId: record.parent_id,
-        index,
+        parentId: to.parentId,
+        index: to.index,
       })
       return data
     },
-    onMutate: async ({ record, index }: Move<R>) => {
+    onMutate: async ({ record, to }: Move<R>) => {
       // A read that is on its way may hold the tree before the move.
       await queryClient.cancelQueries({ queryKey })
       const before = queryClient.getQueryData<R[]>(queryKey)
+      // The buttons offer only moves within the cap, so the shown move asks
+      // no cap of its own; the server's answer is the one that counts.
       const moved =
         before === undefined
           ? undefined
-          : moveAmongSiblings(before, record.id, index)
+          : moveInTree(before, record.id, to.parentId, to.index, undefined)
       if (moved !== undefined) {
         queryClient.setQueryData(queryKey, moved)
       }
@@ -165,34 +186,88 @@ export function useTreeMove<R extends TreeRecord>(
     },
   })
   const move = useCallback(
-    (record: R, index: number) => {
-      mutate({ record, index })
+    (record: R, to: TreeTarget) => {
+      mutate({ record, to })
     },
     [mutate]
   )
   return { move }
 }
 
+/** Which of the four buttons was pressed. */
+export type MoveDirection = keyof NodeMoves
+
+/** The last press of a tree's move buttons, as the screen keeps it. */
+export interface PressedMove {
+  /** The key of the record whose button was pressed. */
+  readonly key: string
+  /** Which button. */
+  readonly direction: MoveDirection
+}
+
+/**
+ * The screen's memory of the last press of its move buttons, until the
+ * focus goes elsewhere on purpose: the buttons of a node that moves to
+ * another parent are mounted anew, and their own state would be gone.
+ *
+ * @returns the reference that the screen hands every {@link MoveButtons}.
+ */
+export function usePressedMove(): RefObject<PressedMove | null> {
+  return useRef<PressedMove | null>(null)
+}
+
 /** Props of {@link MoveButtons}. */
 export interface MoveButtonsProps<R extends TreeRecord> {
   /** The selected node's record. */
   readonly record: R
-  /** Its place among its siblings. */
-  readonly place: SiblingPlace
+  /** Where each button takes it (`nodeMoves` of `./tree-moves.ts`). */
+  readonly moves: NodeMoves
   /** Its name, for the buttons' tooltips. */
   readonly name: string
   /** The move of the screen's {@link useTreeMove}. */
   readonly move: TreeMove<R>["move"]
+  /** The screen's {@link usePressedMove}: its last press of these buttons. */
+  readonly pressedRef: RefObject<PressedMove | null>
 }
 
-/** Which of the two buttons was pressed. */
-type Direction = "up" | "down"
+/** The four buttons, in their order on the screen. */
+const BUTTONS: readonly {
+  readonly direction: MoveDirection
+  readonly label: MessageKey
+  readonly help: MessageKey
+  readonly Icon: LucideIcon
+}[] = [
+  {
+    direction: "up",
+    label: "tree.move_up",
+    help: "tree.move_up_help",
+    Icon: ArrowUp,
+  },
+  {
+    direction: "down",
+    label: "tree.move_down",
+    help: "tree.move_down_help",
+    Icon: ArrowDown,
+  },
+  {
+    direction: "in",
+    label: "tree.move_in",
+    help: "tree.move_in_help",
+    Icon: ListIndentIncrease,
+  },
+  {
+    direction: "out",
+    label: "tree.move_out",
+    help: "tree.move_out_help",
+    Icon: ListIndentDecrease,
+  },
+]
 
 /**
  * Whether the focus was taken from the buttons: it is on the page's body,
  * nowhere, or on one of them that is now disabled.
  *
- * @param buttons - the two buttons.
+ * @param buttons - the buttons.
  * @returns `true` when the focus is lost.
  */
 function focusLost(buttons: readonly (HTMLButtonElement | null)[]): boolean {
@@ -205,82 +280,80 @@ function focusLost(buttons: readonly (HTMLButtonElement | null)[]): boolean {
 }
 
 /**
- * „Fel” and „Le” of the selected node: one place up or down among its
- * siblings, each disabled where the node has nowhere to go.
+ * „Fel”, „Le”, „Beljebb” and „Kijjebb” of the selected node, each disabled
+ * where the node has nowhere to go that way.
  *
  * @param props - see {@link MoveButtonsProps}.
- * @returns the two buttons.
+ * @returns the four buttons.
  */
 export function MoveButtons<R extends TreeRecord>({
   record,
-  place,
+  moves,
   name,
   move,
+  pressedRef,
 }: MoveButtonsProps<R>) {
   const t = useT()
-  const up = useRef<HTMLButtonElement>(null)
-  const down = useRef<HTMLButtonElement>(null)
-  // The button last pressed, until the focus goes elsewhere on purpose. It
-  // stays while the moves are answered: a refused one puts the node back,
-  // which can take the focus away once more.
-  const pressed = useRef<Direction | null>(null)
+  const buttons = useRef(new Map<MoveDirection, HTMLButtonElement | null>())
+  const key = treeKey(record.id)
+  // Where the buttons lead, which every move changes: a move, or a new
+  // mount, may have taken the focus.
+  const offered = BUTTONS.map(({ direction }) => {
+    const to = moves[direction]
+    return to === undefined ? "-" : `${String(to.parentId)}:${to.index}`
+  }).join(" ")
   useLayoutEffect(() => {
-    const direction = pressed.current
-    if (direction === null || !focusLost([up.current, down.current])) {
+    const last = pressedRef.current
+    const all = BUTTONS.map(({ direction }) => buttons.current.get(direction))
+    if (last?.key !== key || !focusLost(all.map((each) => each ?? null))) {
       return
     }
-    const [wanted, other] =
-      direction === "up"
-        ? [up.current, down.current]
-        : [down.current, up.current]
-    const target = wanted?.disabled === false ? wanted : other
-    if (target?.disabled === false) {
-      target.focus()
+    const wanted = buttons.current.get(last.direction)
+    const target = [wanted, ...all].find(
+      (button) => button !== undefined && button !== null && !button.disabled
+    )
+    target?.focus()
+  }, [key, offered, pressedRef])
+  const press = (direction: MoveDirection) => {
+    const to = moves[direction]
+    if (to === undefined) {
+      return
     }
-  }, [place.index, place.count])
-  const press = (direction: Direction) => {
-    const index = place.index + (direction === "up" ? -1 : 1)
-    pressed.current = direction
-    move(record, index)
+    pressedRef.current = { key, direction }
+    move(record, to)
   }
   const onBlur = (event: FocusEvent<HTMLButtonElement>) => {
     // A focus that leaves for another element was moved by the user; one
     // that leaves for nowhere was taken by the move.
     const next = event.relatedTarget
-    if (next !== null && next !== up.current && next !== down.current) {
-      pressed.current = null
+    if (
+      next !== null &&
+      ![...buttons.current.values()].some((button) => button === next)
+    ) {
+      pressedRef.current = null
     }
   }
   return (
     <>
-      <Button
-        ref={up}
-        type="button"
-        variant="outline"
-        size="sm"
-        className="shrink-0"
-        disabled={place.index <= 0}
-        title={t("tree.move_up_help", { name })}
-        onClick={() => press("up")}
-        onBlur={onBlur}
-      >
-        <ArrowUp aria-hidden />
-        {t("tree.move_up")}
-      </Button>
-      <Button
-        ref={down}
-        type="button"
-        variant="outline"
-        size="sm"
-        className="shrink-0"
-        disabled={place.index >= place.count - 1}
-        title={t("tree.move_down_help", { name })}
-        onClick={() => press("down")}
-        onBlur={onBlur}
-      >
-        <ArrowDown aria-hidden />
-        {t("tree.move_down")}
-      </Button>
+      {BUTTONS.map(({ direction, label, help, Icon }) => (
+        <Button
+          key={direction}
+          ref={(button) => {
+            buttons.current.set(direction, button)
+          }}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          disabled={moves[direction] === undefined}
+          title={t(help, { name })}
+          onClick={() => press(direction)}
+          onBlur={onBlur}
+        >
+          <Icon aria-hidden />
+          {t(label)}
+        </Button>
+      ))}
     </>
   )
 }

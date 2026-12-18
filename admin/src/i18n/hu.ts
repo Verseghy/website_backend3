@@ -663,9 +663,9 @@ export const hu = {
         external_link:
           "Egy másik weboldal teljes címe http:// vagy https:// kezdettel, például https://example.org/.",
         parent_id:
-          "Üresen hagyva a menüpont a felső szintre kerül. Csak felső szintű menüpont lehet menücsoport. Az új menüpont a menücsoport végére kerül.",
+          "A „Felső szint” választásával a menüpont maga lesz menücsoport. Csak felső szintű menüpont lehet menücsoport, ezért a többi nem választható. Az új menüpont a választott szint végére kerül.",
         parent_fixed:
-          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik.",
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik. Áthelyezni a fán, a „Fel”, „Le”, „Beljebb” és „Kijjebb” gombokkal lehet.",
       },
       // In the menücsoport column, for an item without one.
       top_level: "Felső szint",
@@ -1080,15 +1080,31 @@ export const hu = {
     // The disclosure button of a node with children; `name` is the node's.
     // Its state is in aria-expanded, so the label stays the same.
     toggle: "„%{name}” alatti elemek megjelenítése vagy elrejtése",
-    // The moves of the selected node among its siblings (ADR 0018 §3.4,
-    // "Keyboard and buttons"), with what each does in its tooltip.
+    // The moves of the selected node (ADR 0018 §3.4, "Keyboard and
+    // buttons"), with what each does in its tooltip: up and down among its
+    // siblings, in (last under the sibling above it) and out (right after
+    // its parent).
     move_up: "Fel",
     move_up_help: "„%{name}” mozgatása egy hellyel feljebb, a saját szintjén",
     move_down: "Le",
     move_down_help: "„%{name}” mozgatása egy hellyel lejjebb, a saját szintjén",
+    move_in: "Beljebb",
+    move_in_help:
+      "„%{name}” áthelyezése a fölötte lévő elem alá, annak utolsó elemeként",
+    move_out: "Kijjebb",
+    move_out_help:
+      "„%{name}” áthelyezése egy szinttel kijjebb, közvetlenül a mostani szülője után",
     // The status line after a move, which a screen reader reads: where the
-    // node went among how many.
+    // node went among how many; after a move to another parent, also under
+    // which one (`parent` is its name), or that it is on the top level.
     moved: "„%{name}” új helye: %{place}. a(z) %{count} közül.",
+    moved_under:
+      "„%{name}” új helye: „%{parent}” alatt %{place}. a(z) %{count} közül.",
+    moved_top:
+      "„%{name}” új helye: a felső szinten %{place}. a(z) %{count} közül.",
+    // The parent picker of a form (ADR 0018 §3.4, "Parent picker"): an
+    // option that the depth cap rules out says why in its tooltip.
+    parent_over_cap: "Ez alá nem kerülhet új elem: túl mély lenne.",
   },
   // The media library screen (ADR 0015 §5).
   media: {
@@ -1851,16 +1867,11 @@ export const hu = {
       "A belső link perjellel (/) kezdődik, utána nem jöhet még egy perjel vagy fordított perjel, és nem lehet benne szóköz. Például: /misc/colleagues",
     "menu.external_link_invalid":
       "Adj meg egy teljes webcímet http:// vagy https:// kezdettel, például https://example.org/!",
-    // ADR 0018 §3.2 gives both texts. Only the moves of the tree can meet
-    // `menu.cycle`; the code is in the contract already.
+    // ADR 0018 §3.2 gives both texts. A create meets `menu.max_depth`, and a
+    // move to another parent both (on the move's `parentId`).
     "menu.cycle":
       "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
     "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
-    // A move that names another parent than the item's own (ADR 0018 §3.3):
-    // so far a move only reorders an item among its siblings. The tree's
-    // „Fel” and „Le” keep the parent, so only another client meets it.
-    "menu.parent_change_unsupported":
-      "A menüpont csak a saját szintjén belül helyezhető át, a menücsoportja nem változhat.",
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
