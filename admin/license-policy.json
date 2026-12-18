@@ -43,6 +43,11 @@
       "reason": "The Blue Oak Model License 1.0.0, for the reason given for isexe. minimatch is build tooling of the shadcn package. Scoped to this package (ADR 0027)."
     },
     {
+      "package": "@isaacs/nonrecursive-glob-match",
+      "license": "BlueOak-1.0.0",
+      "reason": "The Blue Oak Model License 1.0.0, for the reason given for isexe. minimatch 11 depends on it, and the shadcn package's tooling loads minimatch 11 through ts-morph, so it is build tooling of the shadcn package like minimatch. Scoped to this package (ADR 0027)."
+    },
+    {
       "package": "@fontsource-variable/inter",
       "license": "OFL-1.1",
       "reason": "The Inter variable font that the shadcn base-vega preset imports; its font files ship in admin/dist. FSF lists the SIL Open Font License 1.1 as a free licence for fonts. The font files are separate works served beside the program, an aggregate under AGPL-3.0 §5, not combined with it. Scoped to this package so that no code can arrive under a font licence (ADR 0027)."

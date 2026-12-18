@@ -15,8 +15,12 @@
 //! `create_account` runs by hand only, never in a `CronJob`. Two runs with
 //! the same address leave what one leaves: the second is refused and writes
 //! nothing.
+//!
+//! `events_tz_report` runs by hand only too, for a tz-data bump (ADR 0041 §3
+//! step 5). It writes nothing, so it can run at any time, as often as needed.
 
 pub mod create_account;
+pub mod events_tz_report;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;
 pub mod purge_login_throttle;

@@ -120,8 +120,10 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 that each merged one went into, the rows that a rule of the target \
                                 refuses, the id its sequence gives next, and the checks V1 (row \
                                 count), V2 (ids), V3 (sequence), V4 (column digests; - for a table \
-                                whose step compares none yet) and V7 (the files that its rows name \
-                                exist under storage_root; - for a table whose rows name none) of \
+                                whose step compares none yet), V7 (the files that its rows name \
+                                exist under storage_root; - for a table whose rows name none) and \
+                                V11 (the stored times give back the source's; - for a table whose \
+                                step compares none) of \
                                 data-migration.md §10. A join table has no id, so it has - for the \
                                 next id, V2 and V3, and its dropped rows are those that a rule of \
                                 section 6 leaves out. A dry run goes on without a refused row; \
@@ -478,7 +480,8 @@ struct TableJson {
     next_id: Option<i64>,
     /// `passed`, `failed` or `not_run`, by check id; `V2` and `V3` only for
     /// an entity table, `V4` only for a table whose step compares column
-    /// digests, and `V7` only for a table whose rows name files.
+    /// digests, `V7` only for a table whose rows name files, and `V11` only
+    /// for a table whose step compares its stored times with the source.
     checks: BTreeMap<&'static str, &'static str>,
     /// What V7 looked up, or `null` for a table whose rows name no files.
     files: Option<FilesJson>,
@@ -600,6 +603,9 @@ impl TableJson {
         }
         if let Some(files) = &report.files {
             checks.insert("V7", files.outcome.as_str());
+        }
+        if let Some(times) = report.times {
+            checks.insert("V11", times.as_str());
         }
         Self {
             table: report.table,
@@ -976,7 +982,7 @@ impl RunSummary {
         }
         section.push_str(
             "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 \
-             | V4 | V7 |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+             | V4 | V7 | V11 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for report in &self.parts.tables {
             // A join table has no id, so nothing that is about ids.
@@ -1006,6 +1012,7 @@ impl RunSummary {
                     .files
                     .as_ref()
                     .map_or("-", |files| files.outcome.as_str()),
+                report.times.map_or("-", CheckOutcome::as_str),
             ]));
         }
         if self
@@ -1629,7 +1636,7 @@ mod tests {
         );
         let markdown = run.to_markdown();
         for part in [
-            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - | - |\n",
+            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - | - | - |\n",
             "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
              \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
@@ -1688,7 +1695,7 @@ mod tests {
         );
         let markdown = run.to_markdown();
         for part in [
-            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - | - |\n",
+            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - | - | - |\n",
             "| user\\_roles | role\\_id 1, model\\_id 5 | FOREIGN KEY user\\_roles\\_user\\_id\\_fkey |\n",
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
@@ -1846,7 +1853,7 @@ mod tests {
         let markdown = run.to_markdown();
         for part in [
             "| authors | posts\\_authors | 49 | 0 | 0 | 0 | not set | not\\_run | not\\_run | \
-             not\\_run | - | failed |\n",
+             not\\_run | - | failed | - |\n",
             "\n| Table | Row | Field | Missing file |\n|---|---|---|---|\n\
              | authors | id 5 | image | names a file that is not in authors\\_images/ |\n\
              | authors | id 12 | image | names a file that is not in authors\\_images/ |\n",
@@ -1879,6 +1886,42 @@ mod tests {
             differing: if differs { vec![2, 5] } else { Vec::new() },
             differing_rows: if differs { 5 } else { 0 },
         }
+    }
+
+    #[test]
+    fn the_tables_part_shows_v11_only_for_a_table_that_compares_its_times() {
+        let mut run = summary(Outcome::Completed);
+        let source = SourceTable::from_name("events_data").expect("allow-listed");
+        let mut passed = TableReport::new("events", source, 293);
+        passed.times = Some(CheckOutcome::Passed);
+        let mut failed = TableReport::new("events", source, 293);
+        failed.times = Some(CheckOutcome::Failed);
+        let mut not_run = TableReport::new("events", source, 293);
+        not_run.times = Some(CheckOutcome::NotRun);
+        run.parts.tables = vec![passed, failed, not_run, labels_report()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        for (index, outcome) in ["passed", "failed", "not_run"].into_iter().enumerate() {
+            assert_eq!(json["tables"][index]["checks"]["V11"], outcome);
+        }
+        assert_eq!(
+            json["tables"][3]["checks"],
+            serde_json::json!({ "V1": "passed", "V2": "failed", "V3": "not_run" })
+        );
+        let markdown = run.to_markdown();
+        for outcome in ["passed", "failed", "not\\_run"] {
+            let row = format!(
+                "| events | events\\_data | 293 | 0 | 0 | 0 | not set | not\\_run | not\\_run \
+                 | not\\_run | - | - | {outcome} |\n"
+            );
+            assert!(markdown.contains(&row), "{row} in {markdown}");
+        }
+        assert!(
+            markdown.contains(
+                "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | \
+                 not\\_run | - | - | - |\n"
+            ),
+            "{markdown}"
+        );
     }
 
     #[test]
@@ -1915,9 +1958,9 @@ mod tests {
         let markdown = run.to_markdown();
         for part in [
             "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
-             | failed | - |\n",
+             | failed | - | - |\n",
             "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
-             | not\\_run | - |\n",
+             | not\\_run | - | - |\n",
             "\n| Table | Column | V4 differs in |\n|---|---|---|\n\
              | posts | images | id 2, id 5 and 3 more |\n",
         ] {
@@ -2680,7 +2723,7 @@ mod tests {
                 ),
                 (
                     "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id \
-                     | V1 | V2 | V3 | V4 | V7 |",
+                     | V1 | V2 | V3 | V4 | V7 | V11 |",
                     tables.len(),
                 ),
                 (

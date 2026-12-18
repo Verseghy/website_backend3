@@ -26,7 +26,10 @@ import { useTrashStep } from "./use-trash-step"
 /**
  * How long the notice stays, in milliseconds: longer than the others, since
  * it has a button to read and reach. It also stays while the pointer is on
- * it.
+ * it. Meanwhile the toolbar of a list's selected rows may show at the same
+ * place, and the notice then stands above it
+ * (`src/components/notification-clearance/`), so the toolbar's buttons stay
+ * in reach.
  */
 export const UNDO_NOTICE_DURATION = 10_000
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect } from "react";
 import type { ToasterProps } from "sonner";
 import { Toaster, toast } from "sonner";
 import { useTheme } from "@/components/admin/use-theme";
+import { useNoticeOffsets } from "@/components/notification-clearance/NotificationClearance";
 import {
   CloseNotificationContext,
   useNotificationContext,
@@ -36,6 +37,9 @@ export const Notification = (props: ToasterProps) => {
   const { notifications, takeNotification } = useNotificationContext();
   const takeMutation = useTakeUndoableMutation();
   const { theme } = useTheme();
+  // backend3: the notices at the bottom stand above a toolbar fixed there
+  // (LOCAL_CHANGES.md).
+  const { offset, mobileOffset } = useNoticeOffsets();
 
   useEffect(() => {
     if (notifications.length) {
@@ -112,6 +116,8 @@ export const Notification = (props: ToasterProps) => {
         theme={theme}
         closeButton
         position="bottom-center"
+        offset={offset}
+        mobileOffset={mobileOffset}
         containerAriaLabel={translate("kit.notification.label")}
         toastOptions={{ closeButtonAriaLabel: translate("ra.action.close") }}
         {...props}

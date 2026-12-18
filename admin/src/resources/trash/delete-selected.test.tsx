@@ -3,7 +3,9 @@
  * it, the labels', in the whole admin over the fake admin API of
  * `src/test/labels-admin.tsx`: the question with the number of records, the
  * one „Visszavonás”, what the notice says when the server refuses some
- * records, when the selection empties, and who may select rows.
+ * records, when the selection empties, and who may select rows; and the
+ * notices at the bottom, which stand above the toolbar while it is shown
+ * (`src/components/notification-clearance/`).
  */
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -21,6 +23,8 @@ import {
   refusal,
   type LabelFixture,
 } from "@/test/labels-admin"
+
+import { LASTING_NOTICE } from "./refusal-notice"
 
 /** Three live labels and one in the trash, all invented. */
 const LABELS: readonly LabelFixture[] = [
@@ -383,5 +387,112 @@ describe("the selection of a list", () => {
     await waitFor(() => {
       expect(api.listQueries().slice(before).at(-1)).toContain("sort=color")
     }, AFTER_NAVIGATION)
+  })
+})
+
+describe("the notices beside the toolbar of the selected rows", () => {
+  /** The height of the screen. */
+  const SCREEN = 720
+
+  beforeEach(() => {
+    // jsdom lays nothing out: the toolbar stands 8 pixels above the bottom
+    // edge of a 720-pixel screen, 54 pixels high, as in a 1280 × 720 window.
+    // It computes no `bottom` from the toolbar's classes either, so the
+    // screen is the root element's (NotificationClearance.test.tsx measures
+    // a bar with a `bottom`).
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(
+      SCREEN
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const isToolbar =
+          this.dataset.slot === "card" &&
+          this.textContent?.includes(" elem kijelölve") === true
+        const [top, height] = isToolbar ? [SCREEN - 62, 54] : [0, 0]
+        const box = { x: 0, y: top, top, left: 0, width: 0, height }
+        return { ...box, right: 0, bottom: top + height, toJSON: () => box }
+      }
+    )
+  })
+
+  /**
+   * The bottom offsets of the notices that `shown` stands among, as sonner
+   * applies them.
+   *
+   * @param shown - a notice.
+   * @returns the offset of a wide and of a narrow window.
+   */
+  function offsetsOf(shown: HTMLElement) {
+    const list = shown.closest<HTMLElement>("[data-sonner-toaster]")
+    return [
+      list?.style.getPropertyValue("--offset-bottom"),
+      list?.style.getPropertyValue("--mobile-offset-bottom"),
+    ]
+  }
+
+  it("stand above it while rows are selected, a row's delete with its „Visszavonás” included, and go back down without it", async () => {
+    const { api } = mount()
+    const row = within((await cellOf("Hírek")).closest("tr") as HTMLElement)
+    await userEvent.click(await row.findByRole("button", { name: DELETE }))
+    const dialog = within(await screen.findByRole("dialog"))
+    await userEvent.click(dialog.getByRole("button", { name: DELETE }))
+    const shown = await notice("A lomtárba került: „Hírek”.")
+    expect(shown).toHaveAttribute("data-y-position", "bottom")
+    expect(offsetsOf(shown)).toEqual(["24px", "16px"])
+
+    // The toolbar's 62 pixels on top of sonner's own offsets.
+    await select("Sport", "Zene")
+    await waitFor(() => {
+      expect(offsetsOf(shown)).toEqual(["86px", "78px"])
+    })
+    await toolbar(2)
+    expect(within(shown).getByRole("button", { name: UNDO })).toBeEnabled()
+
+    // The toolbar's „Törlés” deletes beside the open notice, and once
+    // its rows are gone, the notices go back down.
+    await deleteSelected(2)
+    const both = await notice("2 elem a lomtárba került.")
+    expect(api.steps).toEqual([
+      "DELETE /labels/1",
+      "POST /labels/delete labels/2 labels/3",
+    ])
+    await nothingSelected()
+    await waitFor(() => {
+      expect(offsetsOf(both)).toEqual(["24px", "16px"])
+    })
+  })
+
+  it("go back down when the selection is cleared", async () => {
+    mount()
+    await select("Hírek")
+    const bar = await toolbar(1)
+    act(() => {
+      toast("Próba")
+    })
+    const shown = await notice("Próba")
+    await waitFor(() => {
+      expect(offsetsOf(shown)).toEqual(["86px", "78px"])
+    })
+    await userEvent.click(
+      bar.getByRole("button", { name: hu.ra.action.unselect })
+    )
+    await nothingSelected()
+    await waitFor(() => {
+      expect(offsetsOf(shown)).toEqual(["24px", "16px"])
+    })
+  })
+
+  it("at the top, the lasting ones, stay where they are", async () => {
+    mount()
+    await select("Hírek")
+    await toolbar(1)
+    // A lasting notice, as a refused step shows it.
+    act(() => {
+      toast.error("Hosszú", LASTING_NOTICE)
+    })
+    const shown = await notice("Hosszú")
+    expect(shown).toHaveAttribute("data-y-position", "top")
+    const list = shown.closest<HTMLElement>("[data-sonner-toaster]")
+    expect(list?.style.getPropertyValue("--offset-top")).toBe("24px")
   })
 })
