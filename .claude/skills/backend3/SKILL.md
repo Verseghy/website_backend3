@@ -707,7 +707,10 @@ is its specification; each slice adds the step for its own tables.
    (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`,
    `optional_reference`, `text`, `optional_text`, `optional_instant` (a
    `TIMESTAMP`, section 5.2), `utc_datetime` (a `DATETIME` that Laravel wrote
-   in UTC), `optional_date` (a `DATE`), `json` and `boolean` apply the global
+   in UTC), `wall_datetime` (a `DATETIME` that holds a Europe/Budapest wall
+   time, read as it stands: an event's start or end, which the step converts
+   with `input::stored_wall_time`, ADR 0010 point 6), `optional_date` (a
+   `DATE`), `json` and `boolean` apply the global
    rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
    column; a new kind of value gets its rule and its method there.
@@ -746,7 +749,14 @@ is its specification; each slice adds the step for its own tables.
    left out on both sides, section 11.2) and a plain function that gives the
    same columns of a row read back. List both sides' values through one type,
    as `domain::import_mysql::posts::PostColumns` does, so that their orders
-   cannot differ. V7 looks below `storage_root` for every file
+   cannot differ. `TableWriter::write_with_times` adds V11 (section 10) for a
+   step that hands over a `TimesPlan`: the legacy value of every compared
+   time of every added row (`domain::import_mysql::times::ExpectedTimes`, a
+   `SourceTime::BudapestWall` for an event's start or end, which the stored
+   instant must give back in Budapest to the second, and a
+   `SourceTime::Instant` for a UTC column) and a plain function that gives
+   the same columns' instants of a row read back; `events.rs` is the model.
+   V7 looks below `storage_root` for every file
    that a written row names in a column of the file-owner registry
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
    columns are registered needs no code for it; a missing file fails the run
@@ -2356,7 +2366,10 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    goes into `FORBIDDING_CODES` of `use-bulk-trash-step.tsx`, so that a bulk
    step refused with it reads `/auth/me` again. The tick boxes are the
    table's first column: an E2E helper that read a row's first cell reads
-   the second.
+   the second. The notices at the bottom stand above the toolbar of the
+   selected rows by themselves (`components/notification-clearance/`,
+   tested on two lists in `e2e/notices-above-toolbar.spec.ts`), so a list
+   needs nothing for it.
 
 ---
 

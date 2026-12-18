@@ -5,13 +5,16 @@
 //! the trash (ADR 0011 §6).
 //!
 //! An event in the trash has `deleted_at` set. [`Model::find_live`] is the
-//! one place that leaves such rows out, and every other finder here starts
-//! from it, so no read of live events can forget the filter. The word `live`
-//! in their names is what lets the public API call them
+//! one place that leaves such rows out, and every other finder of live events
+//! here starts from it, so no read of live events can forget the filter. The
+//! word `live` in their names is what lets the public API call them
 //! (`tests/architecture.rs`; recipe 2 step 4 of the project skill). The
 //! admin list reads live rows too, unless its trash filter asks for the
 //! trash ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::find_trashed`]
 //! is the opposite select, for the restore and the purge.
+//! [`Model::ending_from_with_trashed`] is the one finder that reads live and
+//! trashed events together, and says so in its name; only the read-only
+//! `events_tz_report` task calls it.
 //!
 //! The start and the end are stored as instants (ADR 0010). This module
 //! reads and writes them only as instants: the wall times of the API are
@@ -240,6 +243,36 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<(Self, Deletion)>> {
         trash::trashed_page::<Entity>(db, query).await
+    }
+
+    /// Every event that ends at or after `from`, those in the trash
+    /// included, by id: what the read-only task `events_tz_report` lists
+    /// (ADR 0010, Consequences; ADR 0041 §3 step 5). A trashed event is read
+    /// too, because its restore brings back its stored instants, whose wall
+    /// times a tz-data bump moves like any other's; its `deleted_at` tells
+    /// it apart. Which events count as the "future events" of those ADRs,
+    /// these and the cut that the task passes as `from`, is the
+    /// maintainer's reading (2026-12-18, DECISIONS R60, D275). Nothing
+    /// that answers a request calls this.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `from`: the earliest end to list.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn ending_from_with_trashed<C>(
+        db: &C,
+        from: chrono::DateTime<chrono::Utc>,
+    ) -> ModelResult<Vec<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Entity::find()
+            .filter(Column::EndsAt.gte(from.fixed_offset()))
+            .order_by_asc(Column::Id)
+            .all(db)
+            .await?)
     }
 
     /// Creates the seed's events that no live event names yet: the invented

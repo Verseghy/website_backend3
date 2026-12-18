@@ -18,7 +18,11 @@
 //! 7. V4, for a table whose step hands over a [`DigestPlan`]
 //!    ([`TableWriter::write_with_digests`]): the digest of every compared
 //!    column of the rows read back equals the digest of what the step
-//!    computed (`domain::import_mysql::digests`).
+//!    computed (`domain::import_mysql::digests`);
+//! 8. V11, for a table whose step hands over a [`TimesPlan`]
+//!    ([`TableWriter::write_with_times`]): every compared time of the rows
+//!    read back gives back the legacy value: an event's start and end their
+//!    Budapest wall time to the second (`domain::import_mysql::times`).
 //!
 //! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
 //! It has no id and no history of its own (its rows are in their parent's
@@ -73,9 +77,10 @@ use crate::{
             source_session::SourceFacts,
             source_tables::SourceTable,
             tables::{
-                ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, TableReport, TableState,
-                TargetRule, import_entry_details, next_id, verify_links, verify_table,
+                CheckOutcome, ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, TableReport,
+                TableState, TargetRule, import_entry_details, next_id, verify_links, verify_table,
             },
+            times::{ExpectedTimes, FoundTimes, verify_times},
             values::RowKey,
         },
         owned_files::{FILE_OWNERS, FileOwner, snapshot_owners},
@@ -196,6 +201,20 @@ pub struct DigestPlan<M> {
     /// `expected`'s columns. A plain function, so that the read-back takes
     /// nothing from the step's own values.
     pub found: fn(&M) -> (i64, Vec<DigestValue>),
+}
+
+/// V11 for an entity table (data-migration.md §10): the legacy value of
+/// every compared time of the rows that the step added, and how a row read
+/// back gives the stored instants of the same columns.
+#[derive(Debug, Clone)]
+pub struct TimesPlan<M> {
+    /// The legacy values of every row the step added. The writer drops those
+    /// of the rows that a dry run left out.
+    pub expected: ExpectedTimes,
+    /// The id and the stored instants of a row read back, in the order of
+    /// `expected`'s columns. A plain function, so that the read-back takes
+    /// nothing from the step's own values.
+    pub found: fn(&M) -> (i64, Vec<DateTime<Utc>>),
 }
 
 /// One row for a join table.
@@ -373,6 +392,42 @@ impl TableWriter<'_> {
                 self.check_digests::<A>(digests, &left_out, &mut report)
                     .await
             }
+            Err(error) => Err(error),
+        };
+        reports.push(report);
+        result
+    }
+
+    /// [`Self::write`], and V11 after V1 to V3 and V7: the rows are read back
+    /// from the table, and every compared time must give back the legacy
+    /// value (`domain::import_mysql::times`).
+    ///
+    /// - `table`: what became of every legacy row.
+    /// - `times`: the legacy values of the added rows, and how a row read
+    ///   back gives its stored instants.
+    /// - `reports`: the run's table reports, which gain this table's, also
+    ///   when it fails.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::write`], and a failed V11, which names the columns
+    /// and the first rows that differ, never a value.
+    pub async fn write_with_times<A, S>(
+        &self,
+        table: EntityTable<A, S>,
+        times: TimesPlan<<A::Entity as EntityTrait>::Model>,
+        reports: &mut Vec<TableReport>,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: RevisionSnapshot + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        // Not run until V1 to V3 have passed.
+        report.times = Some(CheckOutcome::NotRun);
+        let result = match self.write_table(table, &mut report).await {
+            Ok(left_out) => self.check_times::<A>(times, &left_out, &mut report).await,
             Err(error) => Err(error),
         };
         reports.push(report);
@@ -592,6 +647,47 @@ impl TableWriter<'_> {
             }
             Err(failure) => {
                 report.digests = Some(failure.digests.clone());
+                Err(Error::msg(failure))
+            }
+        }
+    }
+
+    /// V11: reads every row of the table back and compares each compared
+    /// time with the legacy value, over the rows that were written.
+    ///
+    /// - `plan`: the legacy values and the read-back.
+    /// - `left_out`: the ids of the legacy rows that were not written.
+    /// - `report`: the table's report, which gains the outcome.
+    async fn check_times<A>(
+        &self,
+        plan: TimesPlan<<A::Entity as EntityTrait>::Model>,
+        left_out: &BTreeSet<i64>,
+        report: &mut TableReport,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let TimesPlan {
+            mut expected,
+            found,
+        } = plan;
+        expected.retain(|id| !left_out.contains(&id));
+        // The table was empty before the import (§4.2), so every row in it
+        // is one that this step wrote.
+        let rows: FoundTimes = A::Entity::find()
+            .all(self.txn)
+            .await?
+            .iter()
+            .map(found)
+            .collect();
+        match verify_times(report.table, &expected, &rows) {
+            Ok(outcome) => {
+                report.times = Some(outcome);
+                Ok(())
+            }
+            Err(failure) => {
+                report.times = Some(CheckOutcome::Failed);
                 Err(Error::msg(failure))
             }
         }

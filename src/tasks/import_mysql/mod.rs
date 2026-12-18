@@ -53,13 +53,14 @@
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
 //!    names), the posts without their bodies and labels ([`posts`], with
 //!    the gallery, date and preview-token rules of §6.1, after D1 and D5
-//!    resolve the dates that are one day early or the 1970 sentinel) and the
-//!    colleagues ([`colleagues`], whose photos V7 looks for). A
-//!    step builds the target rows with pure functions and hands them to the
-//!    shared [`writer`], which writes them with their revisions and activity
-//!    entry, sets the sequence, runs the checks V1 to V3 (and V4 for the
-//!    posts), and looks for the files that the rows name below
-//!    `storage_root` (V7, [`files`]);
+//!    resolve the dates that are one day early or the 1970 sentinel), the
+//!    events ([`events`], whose Budapest wall times become instants by ADR
+//!    0010 point 6) and the colleagues ([`colleagues`], whose photos V7 looks
+//!    for). A step builds the target rows with pure functions and hands them
+//!    to the shared [`writer`], which writes them with their revisions and
+//!    activity entry, sets the sequence, runs the checks V1 to V3 (and V4 for
+//!    the posts, V11 for the events), and looks for the files that the rows
+//!    name below `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -85,6 +86,7 @@
 pub mod accounts;
 pub mod authors;
 pub mod colleagues;
+pub mod events;
 pub mod expected_schema;
 pub mod files;
 pub mod labels;
@@ -254,6 +256,7 @@ pub async fn run(
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
         let legacy_posts = posts::decode(&read)?;
+        let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
         // returns D8's merge map, which the `post_labels` step will take.
@@ -261,6 +264,7 @@ pub async fn run(
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
         posts::import(&writer, &detector, &legacy_posts, new_preview_token, parts).await?;
+        events::import(&writer, &legacy_events, parts).await?;
         colleagues::import(&writer, &legacy_colleagues, parts).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
