@@ -78,6 +78,7 @@ pub mod seed;
 pub mod session;
 pub mod session_cookie;
 pub mod session_jwt;
+pub mod site_settings;
 pub mod slug;
 pub mod stale_save;
 pub mod storage_rules;

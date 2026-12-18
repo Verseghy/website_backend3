@@ -13,4 +13,5 @@ mod pages;
 mod posts;
 mod revisions;
 mod search_support;
+mod site_settings;
 mod users;

@@ -76,6 +76,9 @@
 //!   without an entity.
 //! - [`sign_in_connections`]: the few places under which the sign-ins use the
 //!   application's database pool; a model module without an entity.
+//! - [`site_settings`]: the site's one settings record (ADR 0019 §5), read
+//!   as an empty record until its first save, which writes it under the
+//!   safety net (ADR 0011 §7); it has no trash.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
 //! - [`trash`]: the delete, restore and purge that every entity with a trash
@@ -134,6 +137,7 @@ pub mod revisions;
 pub mod roles;
 pub mod search;
 pub mod sign_in_connections;
+pub mod site_settings;
 pub mod stale_save;
 pub mod task_lock;
 pub mod trash;

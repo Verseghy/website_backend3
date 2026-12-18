@@ -23,6 +23,7 @@ pub mod media;
 pub mod menu_items;
 pub mod pages;
 pub mod posts;
+pub mod site_settings;
 pub mod trash;
 pub mod two_factor;
 pub mod users;

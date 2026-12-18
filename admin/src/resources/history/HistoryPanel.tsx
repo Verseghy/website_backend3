@@ -51,6 +51,8 @@ import { ActorName } from "@/resources/ActorName"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
+import { phoneTexts } from "@/resources/site-settings/phone-texts"
+import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import {
@@ -105,6 +107,17 @@ const IDENTIFIER_FIELDS: ReadonlyMap<
   [DISHES_RESOURCE, new Map([["course", "dish_course"]])],
   [COLLEAGUES_RESOURCE, new Map([["category", "colleague_category"]])],
 ])
+
+/**
+ * The snapshot fields of a shape of their own, with the function that makes
+ * them the texts of {@link fieldText}, by resource: so far the site
+ * settings' phones, each as its number with its label, of which `fieldText`
+ * would write the JSON.
+ */
+const FIELD_TEXTS: ReadonlyMap<
+  string,
+  ReadonlyMap<string, (value: unknown) => unknown>
+> = new Map([[SITE_SETTINGS_RESOURCE, new Map([["phones", phoneTexts]])]])
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
@@ -550,8 +563,9 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  *   name; `value`: the value.
  * @returns the cell; an empty value is named as such, a day has the Hungarian
  *   form (ADR 0021 §5), and a role, a permission, a menu item's kind, a
- *   dish's course or a colleague's category its Hungarian name. One that this
- *   build does not know any more stays as stored.
+ *   dish's course or a colleague's category its Hungarian name, and the site
+ *   settings' phones are each a number with its label. One that this build
+ *   does not know any more stays as stored.
  */
 function ValueCell({
   resource,
@@ -565,6 +579,7 @@ function ValueCell({
   const t = useT()
   const translate = useTranslate()
   const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
+  const texts = FIELD_TEXTS.get(resource)?.get(name)
   let shown = value
   // By the field's name: a title may be the text of a day, and is shown as
   // it was written.
@@ -578,6 +593,8 @@ function ValueCell({
     )
   } else if (names !== undefined && typeof value === "string") {
     shown = translate(`enums.${names}.${value}`, { _: value })
+  } else if (texts !== undefined) {
+    shown = texts(value)
   }
   const text = fieldText(shown, {
     yes: t("ra.boolean.true"),

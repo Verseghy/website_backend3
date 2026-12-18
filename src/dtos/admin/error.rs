@@ -499,6 +499,19 @@ pub enum ErrorCode {
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
     EventEndsBeforeStart,
+    /// `422`: a save of the site settings holds more phone numbers than the
+    /// record takes. `field`: `phones`; `params`: `max`, the limit.
+    #[serde(rename = "site_settings.too_many_phones")]
+    SiteSettingsTooManyPhones,
+    /// `422`: a phone number of the site settings holds a character other
+    /// than the digits, the space and `+ ( ) / -`. `field`: the number's
+    /// path, such as `phones.0.number`.
+    #[serde(rename = "site_settings.phone_invalid")]
+    SiteSettingsPhoneInvalid,
+    /// `422`: the OM identifier of the site settings is not exactly six
+    /// digits. `field`: `om_identifier`.
+    #[serde(rename = "site_settings.om_identifier_invalid")]
+    SiteSettingsOmIdentifierInvalid,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -644,6 +657,10 @@ pub enum ErrorCode {
 impl ErrorCode {
     /// The HTTP status code that goes with this error code (ADR 0021 §4).
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table, not logic: one status per error code, all in one place for review"
+    )]
     pub const fn status(self) -> u16 {
         match self {
             Self::NotFound => 404,
@@ -742,6 +759,9 @@ impl ErrorCode {
             | Self::MenuMaxDepth
             | Self::MenuParentChangeUnsupported
             | Self::EventEndsBeforeStart
+            | Self::SiteSettingsTooManyPhones
+            | Self::SiteSettingsPhoneInvalid
+            | Self::SiteSettingsOmIdentifierInvalid
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -940,6 +960,11 @@ impl ErrorCode {
                 "A move keeps the menu item under its own parent: it reorders the item among its siblings"
             }
             Self::EventEndsBeforeStart => "The event's end is before its start",
+            Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
+            Self::SiteSettingsPhoneInvalid => {
+                "A phone number may hold only the digits, spaces and the characters + ( ) / -"
+            }
+            Self::SiteSettingsOmIdentifierInvalid => "The OM identifier must be exactly six digits",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -1030,7 +1055,8 @@ pub struct ErrorEnvelope {
     /// English free text for script clients and logs.
     pub description: String,
     /// The request field the error belongs to, spelt as the DTO serializes
-    /// it, or `null` for an error on the whole request.
+    /// it, or `null` for an error on the whole request. A field of one item
+    /// of a list is named by its path, such as `phones.0.number`.
     pub field: Option<String>,
     /// Named values for the placeholders of the message; `{}` when none.
     #[ts(type = "Record<string, string | number>")]
@@ -1222,6 +1248,21 @@ mod tests {
                 422,
                 "event.ends_before_start",
             ),
+            (
+                ErrorCode::SiteSettingsTooManyPhones,
+                422,
+                "site_settings.too_many_phones",
+            ),
+            (
+                ErrorCode::SiteSettingsPhoneInvalid,
+                422,
+                "site_settings.phone_invalid",
+            ),
+            (
+                ErrorCode::SiteSettingsOmIdentifierInvalid,
+                422,
+                "site_settings.om_identifier_invalid",
+            ),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
@@ -1327,7 +1368,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

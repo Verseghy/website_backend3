@@ -361,7 +361,15 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    names it, with the changed field names of an update computed against the
    latest revision; set the entry's `label` for a content record only. An
    update takes `revert_of: Option<i32>` (recipe 12 step 3), and
-   `Reason::of_edit(revert_of)` is its reason.
+   `Reason::of_edit(revert_of)` is its reason. A single record that cannot
+   be deleted (the site settings, `models::site_settings`) has one save
+   instead: the migration writes no row, the first save inserts it with the
+   `create` revision, a save that another first save beat is refused as
+   stale, and every later save is an update; its transaction begins under
+   `READ COMMITTED` (`begin_save`, as `pages::begin_new_page` does), so that
+   the save that was beaten reads the other one's row whatever the
+   database's default level; it has no delete, restore or purge, and its
+   history routes follow recipe 14 step 1.
    Delete, restore and purge are the shared ones of `models::trash` (recipe
    13); delete and restore write only the activity entry. An update or restore
    sets `updated_at` (and delete `deleted_at`) to
@@ -2340,8 +2348,7 @@ its activity entries, newest first and a page at a time, and the fields of
 one revision. The handlers are generic over the entity
 (`src/controllers/admin/history.rs`), so a slice writes none.
 
-1. **The routes** (recipe 10), for an entity that joined the trash convention
-   (recipe 13 step 1): `/<resource>/{id}/revisions` with
+1. **The routes** (recipe 10): `/<resource>/{id}/revisions` with
    `history::revisions::<models::<name>::Entity>`, `.../revisions/{no}` with
    `history::revision` and `.../activity` with `history::activity`. All three
    ask for the requirement of the resource's `list` in `RESOURCE_ACCESS`,
@@ -2350,10 +2357,15 @@ one revision. The handlers are generic over the entity
    to the access row and its cases (recipe 10 step 6). The history of a trashed
    record answers `404`, a trashed account's too, although its record route
    still answers it (recipe 11 step 4): only the edit page has the panel. The
-   site settings do not fit the handlers' check that a record exists outside
-   the trash (`models::trash::is_outside_trash`): they have no trash, so no
-   `Trashable` entity (ADR 0011 section 1). Their slice settles the rule and
-   gives the handlers and `assert_history_routes` what it needs.
+   handlers take any `models::history::HistoryOwner`, whose `shows_history`
+   says which records show their history; every other id answers `404`. An
+   entity that joined the trash convention (recipe 13 step 1) is one through
+   the trait's blanket impl over `Trashable`, which shows a record outside
+   the trash (`models::trash::is_outside_trash`), so its slice writes
+   nothing. An entity without a trash implements the trait itself, next to
+   its model, with the rule of its own records: the site settings
+   (`models::site_settings`), one record that cannot be deleted, show
+   record 1 only, also before its first save, when it has no revision yet.
 2. **A rich-text field** may not leave the server as stored: the panel shows
    only the server's sanitised display copy (ADR 0011 §4;
    `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
@@ -2373,9 +2385,11 @@ one revision. The handlers are generic over the entity
    joins `IDENTIFIER_FIELDS` of `HistoryPanel.tsx`, which names them in
    Hungarian; the map goes by the resource and the field's name, because
    two resources may give one name to different fields (an account's `roles`
-   are identifiers, a colleague's free text). A new `Reason` or
-   `Action` does not compile until `hu.ts` names it. The log of all records,
-   „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
+   are identifiers, a colleague's free text). A field that holds a list of
+   objects joins `FIELD_TEXTS` of the same file with a function that writes
+   it as texts, as the site settings' phones do (`phone-texts.ts`). A new
+   `Reason` or `Action` does not compile until `hu.ts` names it. The log of
+   all records, „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
    from a resource that is registered under its `ENTITY_TYPE` (recipe 10
    step 6) with a `recordRepresentation`: it links an entry to the resource's
    edit page, or its show page when there is none, and its type filter offers
@@ -2410,8 +2424,11 @@ one revision. The handlers are generic over the entity
    resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
    loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
-   the resource's request tests. It checks who may read the three routes,
-   their `404`s and the list contract's `422`s. What the answers hold is
+   the resource's request tests, or, for a single record without a trash,
+   `assert_single_record_history_routes`, which checks the same of that
+   record, with the next id's `404` in place of a trashed record's. Either
+   checks who may read the three routes, their `404`s and the list
+   contract's `422`s. What the answers hold is
    tested once, over the labels (`tests/requests/admin_history.rs`), and so is
    the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
    or a picker in its form tests that a revert fills it, in the list's order,

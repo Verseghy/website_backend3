@@ -19,6 +19,7 @@ pub mod post_labels;
 pub mod posts;
 pub mod revisions;
 pub mod roles;
+pub mod site_settings;
 pub mod user_permissions;
 pub mod user_recovery_codes;
 pub mod user_roles;

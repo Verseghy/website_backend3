@@ -21,7 +21,9 @@
 //! the stored version meets that refusal (ADR 0064 §3).
 //!
 //! These tests send their versions themselves; the other request tests send
-//! the stored one (`support::stale_save`). Every account and record is
+//! the stored one (`support::stale_save`). The site settings, whose route has
+//! no id and whose first save states the version of a record that was never
+//! saved, are checked in `admin_site_settings.rs`. Every account and record is
 //! invented.
 
 use std::collections::HashMap;

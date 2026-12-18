@@ -129,7 +129,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    sign_in_lock, totp_reset, totp_step, trash, two_factor, users,
+    sign_in_lock, site_settings, totp_reset, totp_step, trash, two_factor, users,
 };
 use crate::{
     controllers::error::loco_error_response,
@@ -649,6 +649,36 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("canteen_days", &[AccessAction::List]),
         AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
             .serving("canteen_days", &[AccessAction::Show]),
+        // The site settings (NEW-03): the one record and its save, every
+        // route `edit site settings` (ADR 0007 §4), the history included
+        // (ADR 0011 §8). No create and no delete: the record cannot be
+        // deleted, and the first save writes it.
+        AdminRoute::get("/site-settings", site_settings::READ, site_settings::show)
+            .serving("site_settings", &[AccessAction::List]),
+        AdminRoute::put(
+            "/site-settings",
+            site_settings::WRITE,
+            site_settings::update,
+        )
+        .serving("site_settings", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/site-settings/{id}/revisions",
+            site_settings::HISTORY,
+            history::revisions::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
+        AdminRoute::get(
+            "/site-settings/{id}/revisions/{no}",
+            site_settings::HISTORY,
+            history::revision::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
+        AdminRoute::get(
+            "/site-settings/{id}/activity",
+            site_settings::HISTORY,
+            history::activity::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1871,6 +1901,68 @@ mod tests {
                     Method::GET,
                     "/api/admin/dishes/{id}/activity".to_owned(),
                     canteens,
+                    served(&[AccessAction::History]),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_site_settings_are_read_and_saved_with_edit_site_settings_and_never_deleted() {
+        // ADR 0007 §4: `edit site settings` covers every route of the one
+        // record, which has no create and no delete (ADR 0011 §1).
+        use crate::domain::authz::Permission;
+        let settings = Requirement::Permission(Permission::EditSiteSettings);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/site-settings"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let served = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "site_settings",
+                actions,
+            }]
+        };
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/site-settings".to_owned(),
+                    settings,
+                    served(&[AccessAction::List]),
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/site-settings".to_owned(),
+                    settings,
+                    served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/revisions".to_owned(),
+                    settings,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/revisions/{no}".to_owned(),
+                    settings,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/activity".to_owned(),
+                    settings,
                     served(&[AccessAction::History]),
                 ),
             ]

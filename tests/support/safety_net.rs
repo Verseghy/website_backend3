@@ -2,7 +2,9 @@
 //! write methods (ADR 0011 §1, §4, §5, §7 and its "What must be true").
 //!
 //! An entity slice implements [`SafetyNetEntity`] for its model in its
-//! model tests and calls [`assert_safety_net`]; `tests/models/safety_net.rs`
+//! model tests and calls [`assert_safety_net`] (an entity of one record,
+//! whose second create is an update, calls its checks one by one, the failed
+//! create first: `tests/models/site_settings.rs`); `tests/models/safety_net.rs`
 //! proves the helper on the test-only [`super::probe_notes`] entity, and
 //! that it fails for each mistake it is there to catch. The checks:
 //!
@@ -227,7 +229,7 @@ pub async fn assert_create<E: SafetyNetEntity>(
 /// - `entity`: the entity under test.
 /// - `actor`: who saves it.
 /// - `id`: a record with a revision.
-async fn assert_unknown_revert_is_refused<E: SafetyNetEntity>(
+pub async fn assert_unknown_revert_is_refused<E: SafetyNetEntity>(
     db: &DatabaseConnection,
     entity: &E,
     actor: Actor,

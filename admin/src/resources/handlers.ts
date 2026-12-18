@@ -46,6 +46,10 @@ import {
 import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
 import {
+  SITE_SETTINGS_RESOURCE,
+  createSiteSettingsHandlers,
+} from "./site-settings/site-settings-handlers"
+import {
   TRASH_RESOURCE,
   createGlobalTrashHandlers,
 } from "./trash/global-trash-handlers"
@@ -75,5 +79,6 @@ export function createResourceHandlers(): Readonly<
     [MEDIA_RESOURCE]: createMediaHandlers(),
     [TRASH_RESOURCE]: createGlobalTrashHandlers(),
     [ACTIVITY_RESOURCE]: createActivityHandlers(),
+    [SITE_SETTINGS_RESOURCE]: createSiteSettingsHandlers(),
   }
 }

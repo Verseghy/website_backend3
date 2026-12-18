@@ -750,6 +750,33 @@ export const hu = {
       // its name.
       dish: "%{course}: %{name}",
     },
+    // The site settings (parity NEW-03, ADR 0019 §5): one record, what the
+    // public site's footer shows, which the screen edits in place. It has
+    // no singular: the activity log names the record by its type too.
+    site_settings: {
+      name: "Oldalbeállítások |||| Oldalbeállítások",
+      fields: {
+        address: "Postacím",
+        phones: "Telefonszámok",
+        contact_email: "Kapcsolattartási e-mail-cím",
+        footer_email: "Visszajelzési e-mail-cím",
+        om_identifier: "OM-azonosító",
+      },
+      // The two inputs of one phone number in the list.
+      phone: {
+        number: "Telefonszám",
+        label: "Megnevezés",
+      },
+      help: {
+        phones:
+          "A honlap láblécében ebben a sorrendben jelennek meg. A megnevezés, például „Titkárság”, elhagyható.",
+        contact_email: "A honlap láblécében, az elérhetőségek között látszik.",
+        footer_email:
+          "A honlap láblécének alsó sorában látszik, a honlappal kapcsolatos visszajelzésekhez.",
+        om_identifier:
+          "Hat számjegy, a kezdő nullákkal együtt, például 035992.",
+      },
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -1771,6 +1798,14 @@ export const hu = {
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
+    // The site settings' own rules (parity NEW-03), each at its input: the
+    // list of phones, one phone's number, the OM identifier.
+    "site_settings.too_many_phones":
+      "Legfeljebb %{max} telefonszám adható meg.",
+    "site_settings.phone_invalid":
+      "A telefonszámban csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
+    "site_settings.om_identifier_invalid":
+      "Az OM-azonosító pontosan hat számjegy, a kezdő nullákkal együtt, például 035992.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

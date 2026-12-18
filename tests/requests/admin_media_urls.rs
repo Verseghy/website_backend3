@@ -73,6 +73,8 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      INSERT INTO dishes (id, name, course) VALUES (1, 'Gulyásleves', 0); \
      INSERT INTO canteen_days (id, date) VALUES (1, '2026-08-31 22:00:00+00'); \
      INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES (1, 1, 0); \
+     INSERT INTO site_settings (id, address, phones) \
+     VALUES (1, 'Próba utca 1.', '[{\"number\": \"1\", \"label\": null}]'); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
 /// The upload routes of existing records, and the path that the test posts
@@ -104,7 +106,7 @@ const UPLOADS: [(&str, &str); 5] = [
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 7] {
+fn first_revisions() -> [(&'static str, Value); 8] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -159,6 +161,16 @@ fn first_revisions() -> [(&'static str, Value); 7] {
             }),
         ),
         ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
+        (
+            "site_settings",
+            json!({
+                "address": "Próba utca 1.",
+                "phones": [{"number": "1", "label": null}],
+                "contact_email": null,
+                "footer_email": null,
+                "om_identifier": null,
+            }),
+        ),
     ]
 }
 

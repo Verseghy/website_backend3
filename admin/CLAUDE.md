@@ -204,7 +204,20 @@ ADR 0005 (bindings) before changing anything here.
   whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A colour is a `ColorInput`. A field that names other records
+  access gates. A single record that cannot be created or deleted, the site
+  settings (`src/resources/site-settings/`), is edited in place: its
+  `<Resource>` has only `list`, with `hasEdit`, and the list's page is a
+  `ResourceEdit` of record 1 around a `ResourceForm inPlace`, whose toolbar is
+  one „Mentés” that stays on the page; ra-core's list route also matches the
+  edit address that the activity log links. The record has no field that
+  names it, so its `recordRepresentation` is a function that answers the
+  resource's name: with it the activity log's type filter offers the
+  resource, as it offers every resource with a representation (recipe 14
+  step 3 of the project skill). Its routes have no id, so its
+  handlers give `createWriteHandlers` a `recordPath`. A refusal of one item's
+  field in a list input names it by its dotted path (`phones.1.number`), and
+  `createWriteHandlers` shows it at that input when the save sent that item.
+  A colour is a `ColorInput`. A field that names other records
   by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
   autocomplete inputs, which hide an id whose record is in the trash. An
   account's roles and extra permissions are the checklists of

@@ -6,7 +6,8 @@
 //!
 //! The reads of one record take the entity type from the caller, so the
 //! caller first checks that the record is one that the account may see
-//! (`super::trash::is_outside_trash`).
+//! ([`HistoryOwner::shows_history`]: for an entity with a trash,
+//! `super::trash::is_outside_trash`).
 //!
 //! - **A list reads no snapshot.** A post's or a page's holds its whole body,
 //!   so a page of them could be megabytes. [`snapshot_fields`] reads one
@@ -24,6 +25,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     net::IpAddr,
     str::FromStr,
 };
@@ -40,6 +42,7 @@ use serde_json::Value;
 use super::{
     _entities::{activity_log, revisions, users},
     list_page::{self, Page},
+    trash::{Trashable, is_outside_trash},
 };
 use crate::domain::{
     activity::{Action, Actor, media_paths},
@@ -51,6 +54,52 @@ use crate::domain::{
     owned_files::{FILE_OWNERS, column_addresses},
     revision::{Reason, RevisionSnapshot, comparable_snapshot},
 };
+
+/// An entity whose records have a history, „Előzmények”: the three history
+/// routes of `controllers::admin::history` are generic over it (recipe 14 of
+/// the project skill).
+///
+/// Every entity with a trash has it through [`Trashable`]: its records show
+/// a history while they are outside the trash
+/// ([`super::trash::is_outside_trash`]), and a missing or trashed one
+/// answers `404 not_found`. An entity without a trash implements it itself;
+/// the site settings are the first, a single record that cannot be deleted
+/// (`super::site_settings`).
+pub trait HistoryOwner: EntityTrait {
+    /// The entity's revision snapshot type. Its `ENTITY_TYPE`, the table's
+    /// name, names the record's revisions and activity entries.
+    type Snapshot: RevisionSnapshot;
+
+    /// Whether record `id` shows its history: `false` makes every history
+    /// route of the record answer `404 not_found`, as for a record that does
+    /// not exist.
+    ///
+    /// - `db`: the pool.
+    /// - `id`: the id of the request's path.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    fn shows_history(
+        db: &DatabaseConnection,
+        id: i64,
+    ) -> impl Future<Output = ModelResult<bool>> + Send;
+}
+
+/// A record of an entity with a trash shows its history while it is outside
+/// the trash. A trashed account answers `404` here, although its record route
+/// still shows it: only the edit page has the panel, and an account in the
+/// trash has none.
+impl<E: Trashable + Send + Sync> HistoryOwner for E {
+    type Snapshot = <E as Trashable>::Snapshot;
+
+    fn shows_history(
+        db: &DatabaseConnection,
+        id: i64,
+    ) -> impl Future<Output = ModelResult<bool>> + Send {
+        is_outside_trash::<E>(db, id)
+    }
+}
 
 /// A field that a record had at one of its revisions.
 #[derive(Debug, Clone, PartialEq)]

@@ -453,6 +453,34 @@ pub fn email(field: &'static str, raw: &str, max: usize) -> Result<String, Field
     Ok(text)
 }
 
+/// The value of an optional e-mail address field: `raw`, trimmed
+/// ([`trim`]), with its letters' case as written, or `None` (stored as NULL)
+/// when it is absent, empty or only white space (SHR-09).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it, or `None` when the request
+///   sent `null` or left the member out.
+/// - `max`: the most characters the field takes once trimmed.
+///
+/// The address rule is [`email`]'s ([`is_email`]), so an address that one
+/// form takes, another takes too.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`optional_text`], and [`FieldRule::InvalidEmail`]
+/// when the trimmed text is no address ([`is_email`]).
+pub fn optional_email(
+    field: &'static str,
+    raw: Option<&str>,
+    max: usize,
+) -> Result<Option<String>, FieldError> {
+    let text = optional_text(field, raw, max)?;
+    if text.as_deref().is_some_and(|text| !is_email(text)) {
+        return Err(FieldError::new(field, FieldRule::InvalidEmail));
+    }
+    Ok(text)
+}
+
 /// The checks that every non-empty, trimmed text gets: no [`NUL`], and at
 /// most `max` characters.
 fn check_text(field: &'static str, text: &str, max: usize) -> Result<(), FieldError> {
@@ -867,6 +895,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_optional_email_address_is_none_when_empty_and_else_an_address() {
+        for raw in [None, Some(""), Some(" \u{feff}\n")] {
+            assert_eq!(optional_email(FIELD, raw, 254), Ok(None), "{raw:?}");
+        }
+        assert_eq!(
+            optional_email(FIELD, Some(" Iroda@Example.test "), 254),
+            Ok(Some("Iroda@Example.test".to_owned()))
+        );
+        assert_eq!(
+            optional_email(FIELD, Some("iroda"), 254),
+            Err(refused(FieldRule::InvalidEmail))
+        );
+        // The shared rules come first: the character, then the length.
+        assert_eq!(
+            optional_email(FIELD, Some("iroda\0"), 254),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            optional_email(FIELD, Some("ab@example.test"), 14),
+            Err(refused(FieldRule::TooLong { max: 14 }))
+        );
+    }
+
     /// The colour rule written out character by character, as the CHECK's
     /// regular expression reads, to compare [`is_color`] with.
     fn matches_color_check(text: &str) -> bool {
@@ -1074,6 +1126,19 @@ mod tests {
                         Err(budapest::BudapestTimeError::NonexistentWallTime { wall })
                     );
                 }
+            }
+        }
+
+        #[test]
+        fn an_optional_email_is_none_for_blank_text_and_else_the_required_one(
+            raw in "[ a-c@.\t-]{0,12}",
+            max in 1usize..12,
+        ) {
+            let optional = optional_email(FIELD, Some(&raw), max);
+            if trim(&raw).is_empty() {
+                prop_assert_eq!(optional, Ok(None));
+            } else {
+                prop_assert_eq!(optional, email(FIELD, &raw, max).map(Some));
             }
         }
 

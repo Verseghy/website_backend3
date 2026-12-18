@@ -294,13 +294,19 @@ export interface ResourceFormProps extends Omit<
    * has one of its own.
    */
   readonly keepOnRevert?: readonly KeptField[]
+  /**
+   * Whether the form is the one record of a resource without a list, which
+   * its list page edits in place (the site settings): its toolbar then has
+   * „Mentés” alone (`SaveToolbar`'s `inPlace`). Off by default.
+   */
+  readonly inPlace?: boolean
 }
 
 /**
  * The form of a resource's create and edit pages, with the `SaveToolbar`.
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
- *   `resetOptions`, and `keepOnRevert`.
+ *   `resetOptions`, and `keepOnRevert` and `inPlace`.
  * @returns the form, wide enough for the toolbar's four buttons in a row; on
  *   an edit page it starts with the notice of a save refused for a newer
  *   version and the notice of a loaded revision.
@@ -309,6 +315,7 @@ export function ResourceForm({
   className,
   children,
   keepOnRevert,
+  inPlace = false,
   ...props
 }: ResourceFormProps) {
   return (
@@ -316,7 +323,7 @@ export function ResourceForm({
       className={cn("max-w-xl", className)}
       {...props}
       resetOptions={KEEP_TYPED_VALUES}
-      toolbar={<SaveToolbar />}
+      toolbar={<SaveToolbar inPlace={inPlace} />}
     >
       <StaleSaveNotice />
       <LoadedRevisionNotice keeps={keepOnRevert} />
