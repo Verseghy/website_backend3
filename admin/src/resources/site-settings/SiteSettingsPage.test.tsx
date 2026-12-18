@@ -435,6 +435,33 @@ describe("refused site settings", () => {
     expect(saves).toHaveLength(1)
   })
 
+  it("show a number without a digit at its phone, naming the digit it needs", async () => {
+    // The server refuses the allowed punctuation alone with the format's one
+    // code (research: DECISIONS R59 (D267)); the form checks nothing itself.
+    const { saves } = mount("/admin/site_settings", {
+      record: FILLED,
+      refuse: refusal(422, "site_settings.phone_invalid", "phones.1.number"),
+    })
+    expect(await input(fields.address)).toHaveValue(FILLED.address)
+    const { number } = phoneInputs(1)
+    await userEvent.clear(number)
+    await userEvent.type(number, "( )")
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(hu.ra.action.save)
+    await waitFor(() => {
+      expect(phoneInputs(1).number).toHaveAccessibleDescription(
+        expect.stringContaining("legalább egy számjegy")
+      )
+    })
+    expect(saves).toHaveLength(1)
+    expect(saves[0]?.[1].phones[1]).toEqual({ number: "( )", label: null })
+    // Only that phone shows it, and what was typed stays.
+    expect(phoneInputs(0).number).not.toHaveAccessibleDescription(
+      expect.stringContaining("legalább egy számjegy")
+    )
+    expect(phoneInputs(1).number).toHaveValue("( )")
+  })
+
   it("show a list of too many phones at the list", async () => {
     mount("/admin/site_settings", {
       record: FILLED,

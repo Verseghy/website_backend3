@@ -468,6 +468,54 @@ async fn each_rule_is_a_422_on_its_field_and_a_refused_save_writes_nothing() {
 }
 
 #[tokio::test]
+async fn a_phone_number_without_a_digit_is_a_422_at_its_place_and_writes_nothing() {
+    // Research: DECISIONS R59 (D267): the allowed punctuation and spaces
+    // alone are no number. The format's one code, at the number's own path
+    // (ADR 0021 §4), after a valid phone and alone.
+    with_server(|server, ctx| async move {
+        let user = editor(&ctx).await;
+        let phone = |number: &str, label: Value| json!({"number": number, "label": label});
+        for (phones, field) in [
+            (
+                json!([
+                    phone("56/514-953", Value::Null),
+                    phone(" ( ) ", json!("Porta"))
+                ]),
+                json!("phones.1.number"),
+            ),
+            (json!([phone("-", Value::Null)]), json!("phones.0.number")),
+            (
+                json!([phone("+ / -", Value::Null)]),
+                json!("phones.0.number"),
+            ),
+        ] {
+            let mut body = filled();
+            body["phones"] = phones;
+            assert_envelope(
+                &save(&server, &ctx, &user, &body).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "site_settings.phone_invalid",
+                &field,
+                &json!({}),
+                &format!("no digit at {field}"),
+            );
+        }
+        assert_eq!(totals(&ctx).await, [0, 0, 0]);
+        // One digit is enough.
+        let mut body = filled();
+        body["phones"] = json!([phone("( 9 )", Value::Null)]);
+        let saved = save(&server, &ctx, &user, &body).await;
+        saved.assert_status_ok();
+        assert_eq!(
+            saved.json::<Value>()["phones"],
+            json!([{"number": "( 9 )", "label": null}])
+        );
+        assert_eq!(totals(&ctx).await, [1, 1, 1]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_body_that_is_not_the_request_is_refused_whole() {
     // SHR-10, ADR 0064: only the declared members, the version among them.
     with_server(|server, ctx| async move {

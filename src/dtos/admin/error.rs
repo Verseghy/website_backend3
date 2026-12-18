@@ -546,8 +546,9 @@ pub enum ErrorCode {
     #[serde(rename = "site_settings.too_many_phones")]
     SiteSettingsTooManyPhones,
     /// `422`: a phone number of the site settings holds a character other
-    /// than the digits, the space and `+ ( ) / -`. `field`: the number's
-    /// path, such as `phones.0.number`.
+    /// than the digits, the space and `+ ( ) / -`, or holds no digit, such
+    /// as `-` or `( )`. One code for the whole format, whose message states
+    /// it. `field`: the number's path, such as `phones.0.number`.
     #[serde(rename = "site_settings.phone_invalid")]
     SiteSettingsPhoneInvalid,
     /// `422`: the OM identifier of the site settings is not exactly six
@@ -1022,7 +1023,8 @@ impl ErrorCode {
             Self::EventEndsBeforeStart => "The event's end is before its start",
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
-                "A phone number may hold only the digits, spaces and the characters + ( ) / -"
+                "A phone number must hold at least one digit, and only the digits, spaces and the \
+                 characters + ( ) / -"
             }
             Self::SiteSettingsOmIdentifierInvalid => "The OM identifier must be exactly six digits",
             Self::UserEmailTaken => {

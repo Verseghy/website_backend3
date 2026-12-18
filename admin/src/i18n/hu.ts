@@ -1924,11 +1924,13 @@ export const hu = {
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
     // The site settings' own rules (parity NEW-03), each at its input: the
-    // list of phones, one phone's number, the OM identifier.
+    // list of phones, one phone's number, the OM identifier. One code
+    // refuses a number of another character and one without a digit, such
+    // as „-” (research: DECISIONS R59 (D267)), so its message states both.
     "site_settings.too_many_phones":
       "Legfeljebb %{max} telefonszám adható meg.",
     "site_settings.phone_invalid":
-      "A telefonszámban csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
+      "A telefonszámban legalább egy számjegynek kell lennie, és csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
     "site_settings.om_identifier_invalid":
       "Az OM-azonosító pontosan hat számjegy, a kezdő nullákkal együtt, például 035992.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets

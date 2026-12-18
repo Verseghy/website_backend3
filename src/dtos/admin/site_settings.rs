@@ -12,10 +12,11 @@
 //! A refused field is answered with [`site_settings_input_envelope`]: the
 //! shared field envelope for the rules every resource shares, and the
 //! settings' own codes for the phone list's length, a phone number's
-//! characters and the OM identifier's format. A refusal of one phone's field
-//! names it by its path, such as `phones.2.number`, which the admin form
-//! shows the message at (ADR 0021 §4: the request field the error belongs
-//! to, spelt as the DTO serialises it).
+//! format (its characters and its digit) and the OM identifier's format. A
+//! refusal of one phone's field names it by its path, such as
+//! `phones.2.number`, which the admin form shows the message at (ADR 0021
+//! §4: the request field the error belongs to, spelt as the DTO serialises
+//! it).
 
 use std::collections::BTreeMap;
 
@@ -35,7 +36,8 @@ use crate::domain::site_settings::{PHONES_MAX, Phone, PhoneDraft, SiteSettingsIn
 /// A save sends `number` and may leave `label` out or send `null` for a
 /// number without a label; any other member is refused. The server trims
 /// both: the number then has 1 to 32 characters of the digits, the space
-/// and `+ ( ) / -`, the label at most 64 characters.
+/// and `+ ( ) / -`, at least one of them a digit, the label at most 64
+/// characters.
 // The doc comment above is exported into the TypeScript binding. The
 // members are spelt as `domain::site_settings::NUMBER_FIELD` and
 // `LABEL_FIELD`; the tests below hold the two together.
@@ -484,8 +486,8 @@ mod tests {
                 SiteSettingsInputError::PhoneNumberInvalid { index: 2 },
                 json!({
                     "error": "site_settings.phone_invalid",
-                    "description": "phones.2.number may hold only the digits, spaces and the \
-                                    characters + ( ) / -",
+                    "description": "phones.2.number must hold at least one digit, and only the \
+                                    digits, spaces and the characters + ( ) / -",
                     "field": "phones.2.number",
                     "params": {},
                 }),

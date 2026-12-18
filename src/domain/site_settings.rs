@@ -11,9 +11,10 @@
 //! - **the phone numbers** ([`PHONES_FIELD`]): at most [`PHONES_MAX`], in
 //!   display order ([`Phone`]). Each has a number ([`NUMBER_FIELD`]) of 1 to
 //!   [`NUMBER_MAX_CHARS`] characters, of the digits, the space and
-//!   `+ ( ) / -` only ([`is_phone_number`]), as written, for example
-//!   `56/514-953`; and an optional label ([`LABEL_FIELD`]) of at most
-//!   [`LABEL_MAX_CHARS`] characters, for example „Titkárság”;
+//!   `+ ( ) / -` only, at least one of them a digit ([`is_phone_number`]),
+//!   as written, for example `56/514-953`; and an optional label
+//!   ([`LABEL_FIELD`]) of at most [`LABEL_MAX_CHARS`] characters, for
+//!   example „Titkárság”;
 //! - **the contact e-mail** of the footer's contact block
 //!   ([`CONTACT_EMAIL_FIELD`]) and **the website-feedback e-mail** of its
 //!   bottom line ([`FOOTER_EMAIL_FIELD`]): each optional, an address that
@@ -136,17 +137,20 @@ pub const fn is_record(id: i64) -> bool {
 
 /// Whether `text` is a phone number as the record stores it: only the ASCII
 /// digits, the space and the characters `+`, `(`, `)`, `/` and `-`, and at
-/// least one character.
+/// least one ASCII digit among them.
 ///
 /// - `text`: the number, already trimmed.
 ///
 /// The length limit is not part of the rule: [`SiteSettingsInput::check`]
 /// checks it first, with the shared length rule. A digit outside ASCII (a
 /// full-width `１`) and every other white space, a tab or a no-break space,
-/// is refused, so the number reads the same on every screen.
+/// is refused, so the number reads the same on every screen. A text of the
+/// punctuation and spaces alone, such as `-` or `( )`, is refused too: the
+/// footer would show it as a number that nobody can call (research:
+/// DECISIONS R59 (D267)). The digit also makes the text non-empty.
 #[must_use]
 pub fn is_phone_number(text: &str) -> bool {
-    !text.is_empty()
+    text.bytes().any(|byte| byte.is_ascii_digit())
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || b" +()/-".contains(&byte))
@@ -206,13 +210,19 @@ pub enum SiteSettingsInputError {
         /// The refusal of its field ([`NUMBER_FIELD`] or [`LABEL_FIELD`]).
         error: FieldError,
     },
-    /// A phone's number holds a character other than those of
-    /// [`is_phone_number`]. A code of its own
-    /// (`site_settings.phone_invalid`), whose message says which characters
-    /// it takes.
+    /// A phone's number is not [`is_phone_number`]: it holds a character
+    /// other than the digits, the space and `+ ( ) / -`, or no digit. A code
+    /// of its own (`site_settings.phone_invalid`), whose message states the
+    /// whole format, so that it tells the editor what to type in either
+    /// case.
+    // One refusal for the whole format, as the OM identifier's covers its
+    // length and its characters: the editor needs the one message that
+    // says what a number is, not which half of it the typed text missed,
+    // and the contract keeps the code that the admin already shows at the
+    // number's input (research: DECISIONS R59 (D267)).
     #[error(
-        "{PHONES_FIELD}.{index}.{NUMBER_FIELD} may hold only the digits, spaces and the \
-         characters + ( ) / -"
+        "{PHONES_FIELD}.{index}.{NUMBER_FIELD} must hold at least one digit, and only the \
+         digits, spaces and the characters + ( ) / -"
     )]
     PhoneNumberInvalid {
         /// The phone's place in the list, from 0.
@@ -293,7 +303,7 @@ impl SiteSettingsInput {
     ///    (`super::input::required_text` with [`NUMBER_MAX_CHARS`] and
     ///    `super::input::optional_text` with [`LABEL_MAX_CHARS`]), then
     ///    [`SiteSettingsInputError::PhoneNumberInvalid`] for a number that
-    ///    is not [`is_phone_number`];
+    ///    is not [`is_phone_number`] (another character, or no digit);
     /// 4. the contact e-mail and the website-feedback e-mail,
     ///    `super::input::optional_email` with [`EMAIL_MAX_CHARS`];
     /// 5. the OM identifier, `super::input::optional_text` with
@@ -549,7 +559,8 @@ mod tests {
             "56/514-953",
             "+36 (56) 514 953",
             "1",
-            "-",
+            "-1-",
+            "(0)",
             "0123456789 +()/-",
         ] {
             assert!(is_phone_number(number), "{number}");
@@ -576,6 +587,37 @@ mod tests {
             );
         }
         assert!(!is_phone_number(""));
+    }
+
+    #[test]
+    fn a_phone_number_needs_at_least_one_digit() {
+        // Research: DECISIONS R59 (D267). The allowed punctuation and
+        // spaces alone are no number, whatever their order or count.
+        for number in ["-", "+", "/", "( )", "()", "+ ( ) / -", "--", "-  -"] {
+            assert!(!is_phone_number(number), "{number}");
+            assert_eq!(
+                with_phones(&[phone(number, Some("Titkárság"))]),
+                Err(SiteSettingsInputError::PhoneNumberInvalid { index: 0 }),
+                "{number}"
+            );
+        }
+        // A full-width digit is not an allowed character, so it never
+        // counts as the digit: the character rule refuses it first.
+        assert!(!is_phone_number("-１-"));
+        // Spaces alone stay the shared rule's: the trim empties them first.
+        assert_eq!(
+            with_phones(&[phone("   ", None)]),
+            Err(phone_refused(0, NUMBER_FIELD, FieldRule::Required))
+        );
+        // The refusal names the number by its place, after valid ones.
+        assert_eq!(
+            with_phones(&[phone("56/514-953", None), phone(" ( ) ", None)]),
+            Err(SiteSettingsInputError::PhoneNumberInvalid { index: 1 })
+        );
+        // One digit anywhere is enough.
+        for number in ["9 -", "- 9", "( 9 )", "+/-0"] {
+            assert!(is_phone_number(number), "{number}");
+        }
     }
 
     #[test]
@@ -805,7 +847,8 @@ mod tests {
             (
                 SiteSettingsInputError::PhoneNumberInvalid { index: 9 },
                 "phones.9.number",
-                "phones.9.number may hold only the digits, spaces and the characters + ( ) / -",
+                "phones.9.number must hold at least one digit, and only the digits, spaces and \
+                 the characters + ( ) / -",
             ),
             (
                 SiteSettingsInputError::OmIdentifierInvalid,
@@ -951,6 +994,63 @@ mod tests {
                     Err(SiteSettingsInputError::PhoneNumberInvalid { index: 0 })
                 );
             }
+        }
+
+        #[test]
+        fn is_phone_number_is_the_allowed_characters_with_a_digit(
+            // Mostly the allowed characters with one letter, so that most
+            // texts are of allowed characters only and the digit decides,
+            // wherever it stands; proptest picks a class's range before its
+            // character, so each refused neighbour in the class would make
+            // such texts rare. Then the neighbours that are not allowed: a
+            // tab, a no-break space, a full-width digit, a dot.
+            text in prop_oneof![
+                3 => "[0-9 +()/\\-a]{0,12}",
+                1 => "[0-9 +()/\\-a\t\u{a0}１.]{0,12}",
+            ],
+        ) {
+            let allowed = |c: char| c.is_ascii_digit() || " +()/-".contains(c);
+            prop_assert_eq!(
+                is_phone_number(&text),
+                text.chars().all(allowed) && text.chars().any(|c| c.is_ascii_digit())
+            );
+        }
+
+        #[test]
+        fn every_accepted_number_has_a_digit(number in "[0-9 +()/-]{1,32}") {
+            // Within the limit and of the allowed characters only, so the
+            // digit alone decides between the stored number and the refusal,
+            // once the trim left any text.
+            let kept = trim(&number);
+            let checked =
+                with_phones(&[phone(&number, None)]).map(|input| input.phones()[0].number.clone());
+            if kept.is_empty() {
+                prop_assert_eq!(
+                    checked,
+                    Err(phone_refused(0, NUMBER_FIELD, FieldRule::Required))
+                );
+            } else if kept.bytes().any(|byte| byte.is_ascii_digit()) {
+                prop_assert_eq!(checked, Ok(kept.to_owned()));
+            } else {
+                prop_assert_eq!(
+                    checked,
+                    Err(SiteSettingsInputError::PhoneNumberInvalid { index: 0 })
+                );
+            }
+        }
+
+        #[test]
+        fn a_number_of_the_punctuation_and_spaces_alone_is_refused(
+            number in "[ +()/-]{0,31}[+()/-]",
+            before in 0..PHONES_MAX,
+            label in proptest::option::of("[a-zé ]{0,8}"),
+        ) {
+            // Valid numbers before it, so the refusal names its place.
+            let mut phones = vec![phone("56/514-953", None); before];
+            phones.push(phone(&number, label.as_deref()));
+            let refusal = with_phones(&phones).expect_err("no digit");
+            prop_assert_eq!(&refusal, &SiteSettingsInputError::PhoneNumberInvalid { index: before });
+            prop_assert_eq!(refusal.field(), format!("{PHONES_FIELD}.{before}.{NUMBER_FIELD}"));
         }
 
         #[test]
