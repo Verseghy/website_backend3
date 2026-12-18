@@ -135,9 +135,14 @@ beforeAll(async () => {
   outDir = await mkdtemp(join(tmpdir(), "admin-licences-"))
   await promisify(execFile)(
     process.execPath,
+    // --bypass-lock: production-bundle.test.ts may run its own builds in
+    // another Vitest worker at the same moment, and Vite 8.4's CLI lock would
+    // refuse this one; the lock (in node_modules/.vite) ignores the output
+    // directory.
     [
       VITE,
       "build",
+      "--bypass-lock",
       "--outDir",
       outDir,
       "--emptyOutDir",
