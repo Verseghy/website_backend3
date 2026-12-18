@@ -24,6 +24,9 @@
 //!   [`MENU_MAX_DEPTH`] as their cap, and [`MenuMoveError::of_tree`] names
 //!   their verdict for the menu; the members of a move's body are
 //!   [`MOVE_PARENT_FIELD`] and [`MOVE_INDEX_FIELD`].
+//! - What a move's `reorder` entry holds in its `details`
+//!   ([`move_entry_details`], ADR 0090 §2): the old and the new parent of a
+//!   move to another parent, nothing for a move among the siblings.
 //! - The revision snapshot of a menu item ([`MenuItemRevision`], version 1),
 //!   which every create and update writes (ADR 0011 §4).
 //!
@@ -38,6 +41,7 @@
 //! items comes with a slice of its own.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use url::Url;
 
 use super::{
@@ -549,6 +553,44 @@ impl MenuMoveError {
     }
 }
 
+/// The member of a move's `reorder` entry `details` that names the parent
+/// that a move to another parent took the item from: its id, or `null` for
+/// the top level (ADR 0090 §2; research: DECISIONS R61 (D277)).
+pub const MOVE_OLD_PARENT_KEY: &str = "old_parent_id";
+
+/// The member of a move's `reorder` entry `details` that names the parent
+/// that a move to another parent took the item to: its id, or `null` for the
+/// top level.
+pub const MOVE_NEW_PARENT_KEY: &str = "new_parent_id";
+
+/// The `details` of the `reorder` entry of a menu item's move: for a move to
+/// another parent, `{"old_parent_id": <id or null>, "new_parent_id": <id or
+/// null>}`, where `null` is the top level (ADR 0090 §2); `None` for a move
+/// among the siblings, whose entry holds no details (ADR 0080 §2).
+///
+/// - `old_parent`: the item's parent as the move read it under its lock,
+///   `None` for the top level. It is where the item was, which may differ
+///   from the parent that the editor's screen showed (ADR 0090, Q3).
+/// - `new_parent`: the item's parent after the move, `None` for the top
+///   level.
+///
+/// Ids, not names, as the other details of the log hold (a copy's source
+/// page, `super::pages::clone_entry_details`): the entry's label already
+/// names the item, and an id stays a fact of the log when the parent is
+/// renamed or purged later (ADR 0011 §5).
+#[must_use]
+pub fn move_entry_details(
+    old_parent: Option<i64>,
+    new_parent: Option<i64>,
+) -> Option<Map<String, Value>> {
+    (old_parent != new_parent).then(|| {
+        Map::from_iter([
+            (MOVE_OLD_PARENT_KEY.to_owned(), Value::from(old_parent)),
+            (MOVE_NEW_PARENT_KEY.to_owned(), Value::from(new_parent)),
+        ])
+    })
+}
+
 /// The revision snapshot of a menu item (ADR 0011 §4), version 1: what a
 /// save writes, as stored after it, in the order of the menu form.
 ///
@@ -629,9 +671,10 @@ mod tests {
 
     use super::*;
     use crate::domain::{
+        activity::CHANGED_FIELDS_KEY,
         input::{NUL, char_count, trim},
         list_query::{Collation, FilterValue, ListQueryError, OrderTerm, parse},
-        revision::{check_snapshot_type, read_snapshot, snapshot_object},
+        revision::{REVERT_OF_KEY, check_snapshot_type, read_snapshot, snapshot_object},
         tree::MoveError,
     };
 
@@ -1013,6 +1056,35 @@ mod tests {
     }
 
     #[test]
+    fn a_move_to_another_parent_names_both_parents_and_null_is_the_top_level() {
+        // Into a menücsoport from the top level, out of one to the top
+        // level, and from one menücsoport to another (ADR 0090 §2).
+        assert_eq!(
+            move_entry_details(None, Some(4)).map(Value::Object),
+            Some(json!({"old_parent_id": null, "new_parent_id": 4}))
+        );
+        assert_eq!(
+            move_entry_details(Some(4), None).map(Value::Object),
+            Some(json!({"old_parent_id": 4, "new_parent_id": null}))
+        );
+        assert_eq!(
+            move_entry_details(Some(4), Some(7)).map(Value::Object),
+            Some(json!({"old_parent_id": 4, "new_parent_id": 7}))
+        );
+        // A move among the siblings, of the top level or of a menücsoport,
+        // keeps its entry without details (ADR 0080 §2).
+        assert_eq!(move_entry_details(None, None), None);
+        assert_eq!(move_entry_details(Some(4), Some(4)), None);
+        // Neither key is one of a save's own details, the changed fields
+        // that a record's history reads (`crate::domain::history::
+        // changed_fields`) or a revert's source, so the „Előzmények” panel
+        // shows a move as no change of a field.
+        for key in [MOVE_OLD_PARENT_KEY, MOVE_NEW_PARENT_KEY] {
+            assert!(![CHANGED_FIELDS_KEY, REVERT_OF_KEY].contains(&key), "{key}");
+        }
+    }
+
+    #[test]
     fn the_depth_rule_is_adr_0018s_sum() {
         assert_eq!(MENU_MAX_DEPTH, 2);
         // No parent (0) and a top-level parent (1) take a single item.
@@ -1262,6 +1334,26 @@ mod tests {
                 MoveError::NegativePosition { position }
             };
             prop_assert_eq!(MenuMoveError::of_tree(&TreeMoveError::Positions(error)), None);
+        }
+
+        #[test]
+        fn a_moves_entry_has_details_exactly_when_the_parent_changes(
+            old_parent in proptest::option::of(any::<i64>()),
+            other_parent in proptest::option::of(any::<i64>()),
+            same in any::<bool>(),
+        ) {
+            // Half the cases keep the parent, which two random ones rarely
+            // would.
+            let new_parent = if same { old_parent } else { other_parent };
+            let details = move_entry_details(old_parent, new_parent);
+            prop_assert_eq!(details.is_some(), old_parent != new_parent);
+            if let Some(details) = details {
+                // The two parents and nothing else, each an id or null.
+                prop_assert_eq!(
+                    Value::Object(details),
+                    json!({"old_parent_id": old_parent, "new_parent_id": new_parent})
+                );
+            }
         }
 
         #[test]

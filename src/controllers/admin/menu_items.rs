@@ -61,8 +61,9 @@
 //! one of the items under it `menu.cycle`, and a parent under which they
 //! would be deeper than the menu's two levels `menu.max_depth`. The model
 //! renumbers the lists that the move touches under its locks (ADR 0080 §1
-//! among siblings, ADR 0090, proposed, to another parent) and writes the
-//! `reorder` entry in one transaction, without a revision (ADR 0080 §2), and
+//! among siblings, ADR 0090 §1 to another parent) and writes the `reorder`
+//! entry in one transaction, without a revision (ADR 0080 §2, ADR 0090 §2;
+//! a move to another parent names the old and the new parent in it), and
 //! the answer is the whole tree as the tree route sends it, read in that
 //! transaction: the tree screen replaces what it showed with it (ADR 0018
 //! §3.4, "Server is authoritative").

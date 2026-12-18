@@ -1121,11 +1121,16 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      operation has no label: its paths go in `details`, and the trash reads
      a deleted file's former path from there. The table's CHECKs refuse
      the same (ADR 0011 section 5), because a label can never be removed;
-   - `details`: a JSON object, never the changed values. For an update,
+   - `details`: a JSON object, never the changed values but for the one
+     exception below. For an update,
      `changed_fields_details(&changed_field_names(&before, &after))` over
      the revision snapshots before and after (`{"changed_fields": [...]}`);
      for a media operation, `media_details` with the old and new path and the
-     size (`None` for a folder); for a batch, the counts;
+     size (`None` for a folder); for a batch, the counts; for the `reorder`
+     entry of a menu item's move to another parent, `menu::move_entry_details`
+     with the ids of the old and the new parent, `null` for the top level
+     (`{"old_parent_id", "new_parent_id"}`; ADR 0090 §2 amends ADR 0011 §5
+     for it), and none for a move among the siblings;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
@@ -1816,8 +1821,12 @@ no position writes nothing (ADR 0080 §2, an exception to ADR 0011 §2 and
 §4). To another parent, the move first takes `LOCK TABLE menu_items IN
 EXCLUSIVE MODE` and only then reads the whole menu, because the depth rule
 reads more than the two lists that it renumbers; it writes the same
-history (ADR 0090, proposed). A move among the siblings whose item a move to
-another parent took meanwhile rolls back to its savepoint and goes that way.
+history, but its entry's `details` name the old and the new parent,
+`{"old_parent_id", "new_parent_id"}`, ids or `null` for the top level
+(`domain::menu::move_entry_details`; ADR 0090 §2). A move among the siblings
+whose item a move to another parent took meanwhile rolls back to its
+savepoint and goes that way (ADR 0090 §1, Q3), and its entry names the
+parent that the other move gave the item.
 A refused parent is a `422` on `parentId` (`MenuMoveError`:
 `field_unavailable_record`, `menu.cycle`, `menu.max_depth`). The answer is
 the whole tree as the tree route sends it, read in the same transaction.

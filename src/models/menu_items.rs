@@ -103,8 +103,8 @@
 //! refusal is a [`MenuMoveError`], [`refused_move`]). Those rules read more
 //! than the two lists that the move renumbers, so the move first takes
 //! [`PARENT_CHANGE_LOCK`], `LOCK TABLE menu_items IN EXCLUSIVE MODE`, and
-//! only then reads every live item, the read that it plans with (ADR 0090,
-//! proposed, which extends ADR 0080 §1 to this move):
+//! only then reads every live item, the read that it plans with (ADR 0090
+//! §1, which extends ADR 0080 §1 to this move):
 //!
 //! - **Plain reads go on**: the lists, the tree and the forms read as
 //!   before. **Every other writer of menu items waits** until the move
@@ -131,10 +131,12 @@
 //! holds (the snapshot has the properties only), so it writes no revision
 //! and leaves `updated_at` and `updated_by` as they are: the version that an
 //! open form states (ADR 0064) still matches, as after a new preview token
-//! (ADR 0068). A move to another parent does the same for now (ADR 0090,
-//! proposed, asks whether it should). The items that move with the item get
-//! no entry of their own, and a move that leaves every place as stored
-//! writes nothing.
+//! (ADR 0068). A move to another parent does the same (ADR 0090 §2; research:
+//! DECISIONS R61 (D277)), and its entry names the old and the new parent in
+//! its `details`, `null` for the top level
+//! ([`crate::domain::menu::move_entry_details`]), where a move among the
+//! siblings writes none. The items that move with the item get no entry of
+//! their own, and a move that leaves every place as stored writes nothing.
 //!
 //! **The items that link a page** come from one query,
 //! [`Model::page_links`], for everything that a page asks of the menu (ADR
@@ -477,11 +479,16 @@ async fn write_step(
 
 /// Writes a planned move of `item` as `actor`: both steps and the `reorder`
 /// entry, labelled with the item's name, and returns the stored item; a
-/// plan without changes writes nothing and returns `item`.
+/// plan without changes writes nothing and returns `item`. The entry of a
+/// move to another parent names the old and the new parent in its `details`
+/// ([`menu::move_entry_details`], ADR 0090 §2), that of a move among the
+/// siblings holds none (ADR 0080 §2).
 ///
 /// - `txn`: the move's transaction, which holds the locks of the move's way.
 /// - `actor`: who moves it.
-/// - `item`: the item, as read under the lock.
+/// - `item`: the item, as read under the lock, so that its parent is the one
+///   that the move took it from, also when another move changed it after
+///   the editor's screen was drawn (ADR 0090, Q3).
 /// - `plan`: the move's plan.
 /// - `request_id`: Loco's request id, written on the entry.
 ///
@@ -507,6 +514,7 @@ async fn write_move(
         actor,
         Entry {
             entity: Some(EntityRef::record(MenuItemRevision::ENTITY_TYPE, item.id)),
+            details: menu::move_entry_details(item.parent_id, plan.parent),
             label: Some(item.name),
             request_id,
             ..Entry::new(Action::Reorder)

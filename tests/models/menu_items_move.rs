@@ -1,30 +1,35 @@
 //! The move of a menu item, `ActiveModel::move_to` of the `menu_items`
 //! model (parity MENU-03; ADR 0011 §4, §5, ADR 0018 §3.2, §3.3, ADR 0080,
-//! ADR 0090, proposed).
+//! ADR 0090).
 //!
 //! Among its siblings: the item's list gets the positions `0..n-1` in its
 //! new order, with the item at the index, clamped, and no other list
-//! changes; one `reorder` entry names the item, and no revision or audit
-//! column changes; a move to the item's own place writes nothing; a gap and
-//! a trashed sibling's place are left behind; a missing or trashed item and
-//! an active model without an id are refused and write nothing; a refused
-//! entry rolls the move back; the move's transaction is `READ COMMITTED`
-//! whatever the database's default; two moves of one list at the same moment
-//! both count, the second after the first; and neither an edit that holds a
-//! sibling's row nor a create that holds the table and then takes the moved
-//! list's parent for its new item deadlocks with a move.
+//! changes; one `reorder` entry names the item, without details, and no
+//! revision or audit column changes; a move to the item's own place writes
+//! nothing; a gap and a trashed sibling's place are left behind; a missing
+//! or trashed item and an active model without an id are refused and write
+//! nothing; a refused entry rolls the move back; the move's transaction is
+//! `READ COMMITTED` whatever the database's default; two moves of one list
+//! at the same moment both count, the second after the first; and neither an
+//! edit that holds a sibling's row nor a create that holds the table and
+//! then takes the moved list's parent for its new item deadlocks with a
+//! move.
 //!
 //! To another parent: both lists are renumbered, the item takes its new
-//! parent, and the same one `reorder` entry and nothing else is written; a
+//! parent, and the same one `reorder` entry and nothing else is written, its
+//! details naming the old and the new parent, null for the top level; a
 //! parent that is missing or in the trash, the item itself or one under it
 //! (a cycle) and a parent too deep for the menu's two levels are refused and
 //! write nothing; and under its table lock, two such moves cannot together
 //! take items deeper than the cap, a move among siblings waits for it and
 //! then sees its list as it left it, a move among siblings whose item it
-//! took goes where it names, a create under the moved item waits and then
-//! meets the depth it left, it waits for a create under its item and then
-//! counts the new item, and an edit that holds the item's row and the move
-//! both commit. Every name is invented.
+//! took goes where it names and its entry names the parent that it took the
+//! item from, a second move to the parent that it gave the item stays among
+//! that parent's items and its entry names no parent, a create under the
+//! moved item waits and then meets the depth
+//! it left, it waits for a create under its item and then counts the new
+//! item, and an edit that holds the item's row and the move both commit.
+//! Every name is invented.
 
 use backend3::{
     domain::{
@@ -46,6 +51,7 @@ use sea_orm::{
     ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
     EntityTrait, QueryFilter, QueryOrder, Statement, TransactionTrait,
 };
+use serde_json::json;
 
 use crate::support::{
     concurrent::{
@@ -367,8 +373,8 @@ async fn a_move_to_another_parent_renumbers_both_lists_and_writes_one_reorder_en
             [(menu.tortenet, 0), (menu.hirek, 1), (menu.tablok, 2)]
         );
         // A place is no property, under another parent either (ADR 0080 §2,
-        // as ADR 0090 proposes to read it): no revision, and the audit
-        // columns, the version among them (ADR 0064), stay.
+        // ADR 0090 §2): no revision, and the audit columns, the version among
+        // them (ADR 0064), stay.
         assert_eq!(count(db, "revisions").await, revisions_before);
         for (after, before) in rows(db).await.iter().zip(&before) {
             assert_eq!(
@@ -386,7 +392,13 @@ async fn a_move_to_another_parent_renumbers_both_lists_and_writes_one_reorder_en
             (Some("menu_items"), Some(menu.hirek))
         );
         assert_eq!(entry.label.as_deref(), Some("Hírek"));
-        assert_eq!((entry.revision_id, entry.details.as_ref()), (None, None));
+        assert_eq!(entry.revision_id, None);
+        // The entry names where the item came from and went, the top level
+        // as null (ADR 0090 §2; research: DECISIONS R61 (D277)).
+        assert_eq!(
+            entry.details,
+            Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+        );
         assert_eq!(entry.request_id.as_deref(), Some("menu-move"));
 
         // Történet out to the top level, first, at the place that it had:
@@ -414,7 +426,40 @@ async fn a_move_to_another_parent_renumbers_both_lists_and_writes_one_reorder_en
             list(db, Some(menu.rolunk)).await,
             [(menu.hirek, 0), (menu.tablok, 1), (menu.tortenet, 2)]
         );
-        assert_eq!(reorder_entries(db).await.len(), 3);
+        // Tablók from Rólunk to Kapcsolat, from one menücsoport to another.
+        move_item(db, Actor::System, menu.tablok, Some(menu.kapcsolat), 0)
+            .await
+            .expect("the move");
+        assert_eq!(
+            list(db, Some(menu.rolunk)).await,
+            [(menu.hirek, 0), (menu.tortenet, 1)]
+        );
+        assert_eq!(list(db, Some(menu.kapcsolat)).await, [(menu.tablok, 0)]);
+        assert_eq!(
+            reorder_entries(db)
+                .await
+                .into_iter()
+                .map(|entry| (entry.entity_id, entry.details))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Some(menu.hirek),
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (
+                    Some(menu.tortenet),
+                    Some(json!({"old_parent_id": menu.rolunk, "new_parent_id": null}))
+                ),
+                (
+                    Some(menu.tortenet),
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (
+                    Some(menu.tablok),
+                    Some(json!({"old_parent_id": menu.rolunk, "new_parent_id": menu.kapcsolat}))
+                ),
+            ]
+        );
     })
     .await;
 }
@@ -835,13 +880,78 @@ async fn a_move_among_siblings_whose_item_another_move_took_goes_where_it_names(
             list(db, Some(menu.rolunk)).await,
             [(menu.tortenet, 0), (menu.tablok, 1)]
         );
+        // Both moves are logged, and the second names the parent that the
+        // first one gave the item, as read under its lock, not the top
+        // level that its screen showed (ADR 0090, Q3).
         assert_eq!(
             reorder_entries(db)
                 .await
-                .iter()
-                .map(|entry| entry.entity_id)
+                .into_iter()
+                .map(|entry| (entry.entity_id, entry.details))
                 .collect::<Vec<_>>(),
-            [Some(menu.hirek), Some(menu.hirek)]
+            [
+                (
+                    Some(menu.hirek),
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (
+                    Some(menu.hirek),
+                    Some(json!({"old_parent_id": menu.rolunk, "new_parent_id": null}))
+                ),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_move_to_a_parent_that_another_move_gave_the_item_meanwhile_is_a_move_among_siblings() {
+    // Two editors press „Beljebb” on Hírek, both into Rólunk. The second
+    // reads Hírek on the top level and so takes the table lock; while it
+    // waits, the first puts Hírek last under Rólunk. Under the lock the
+    // second reads Hírek already there: its move stays among Rólunk's items
+    // (to the first place that it names), and its entry names no parent,
+    // since the item did not change parent in it. The old parent comes from
+    // that read under the lock, never from the request or the first read
+    // (ADR 0090 §2).
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let menu = menu(db).await;
+        with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
+            let (first, first_pid) = hold_a_move(&pool, menu.hirek, Some(menu.rolunk), 2).await;
+            let end_first = async {
+                until_blocked_by(db, first_pid).await;
+                first.commit().await.expect("commit the first move");
+            };
+            let (moved, ()) = tokio::join!(
+                second_move(&pool, menu.hirek, Some(menu.rolunk), 0),
+                end_first
+            );
+            let moved = moved.expect("the second move");
+            assert_eq!((moved.parent_id, moved.position), (Some(menu.rolunk), 0));
+        })
+        .await;
+        assert_eq!(
+            list(db, Some(menu.rolunk)).await,
+            [(menu.hirek, 0), (menu.tortenet, 1), (menu.tablok, 2)]
+        );
+        assert_eq!(
+            list(db, None).await,
+            [(menu.rolunk, 0), (menu.kapcsolat, 1)]
+        );
+        assert_eq!(
+            reorder_entries(db)
+                .await
+                .into_iter()
+                .map(|entry| (entry.entity_id, entry.details))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Some(menu.hirek),
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (Some(menu.hirek), None),
+            ]
         );
     })
     .await;

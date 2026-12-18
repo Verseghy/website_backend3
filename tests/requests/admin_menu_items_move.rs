@@ -9,7 +9,8 @@
 //! new order, with the item at the index, clamped to the list; one
 //! `reorder` entry that names the item, its actor and the request, and no
 //! revision. A move to another parent answers the same way, with both lists
-//! renumbered. `422 invalid_body` for a body that is not
+//! renumbered, and its entry names the old and the new parent in its
+//! details, null for the top level. `422 invalid_body` for a body that is not
 //! `{parentId, index}`; a `422` on `parentId` for a parent that is missing
 //! or in the trash (`field_unavailable_record`), that is the item or one of
 //! the items under it (`menu.cycle`) or under which they would be deeper
@@ -305,6 +306,9 @@ async fn a_move_answers_the_whole_tree_with_its_list_renumbered_and_writes_one_r
             entry.request_id.as_deref(),
             Some(request_id(&response).as_str())
         );
+        // Among the siblings, the entry holds no details (ADR 0080 §2): only
+        // a move to another parent names parents.
+        assert_eq!(entry.details, None);
 
         // „Le” on Történet, within Rólunk.
         let response = move_item(&server, &ctx, &user, menu.tortenet, Some(menu.rolunk), 1).await;
@@ -395,8 +399,9 @@ async fn a_move_to_another_parent_answers_the_tree_with_both_lists_renumbered() 
             list(&answer, Some(menu.rolunk)),
             [(menu.tablok, 0), (menu.hirek, 1)]
         );
-        // One entry each, and no revision (ADR 0080 §2, as ADR 0090
-        // proposes to read it).
+        // One entry each, and no revision (ADR 0080 §2, ADR 0090 §2). Each
+        // entry names the parent that the item left and the one that it
+        // joined, null for the top level (research: DECISIONS R61 (D277)).
         assert_eq!(
             count(&ctx, "SELECT count(*) FROM revisions").await,
             revisions
@@ -405,11 +410,26 @@ async fn a_move_to_another_parent_answers_the_tree_with_both_lists_renumbered() 
         assert_eq!(
             entries
                 .iter()
-                .map(|entry| (entry.entity_id, entry.actor_id, entry.revision_id))
+                .map(|entry| (
+                    entry.entity_id,
+                    entry.actor_id,
+                    entry.revision_id,
+                    entry.details.clone()
+                ))
                 .collect::<Vec<_>>(),
             [
-                (Some(menu.hirek), Some(user.id), None),
-                (Some(menu.tortenet), Some(user.id), None)
+                (
+                    Some(menu.hirek),
+                    Some(user.id),
+                    None,
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (
+                    Some(menu.tortenet),
+                    Some(user.id),
+                    None,
+                    Some(json!({"old_parent_id": menu.rolunk, "new_parent_id": null}))
+                )
             ]
         );
         assert_eq!(
