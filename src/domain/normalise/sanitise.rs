@@ -229,8 +229,8 @@ const WRITTEN_ALIGNMENTS: &[&str] = &["left", "center", "right", "justify"];
 /// # Errors
 ///
 /// [`NormaliseError::SanitiseRefused`] when the sanitiser refuses the body:
-/// above its size or depth limit, still changing after its passes, or a
-/// broken invariant.
+/// above its size, attribute or depth limit, still changing after its
+/// passes, or a broken invariant.
 pub(super) fn sanitise(
     input: &str,
     sanitizer: &Sanitizer,

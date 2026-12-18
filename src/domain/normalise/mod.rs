@@ -134,10 +134,12 @@
 //! (`image_layout.rs`, "Cost"). The normaliser has no limit of its own,
 //! which is acceptable only because of its two inputs: the import's is the
 //! fixed legacy dump, and backend3's own bodies, which `content_normalize`
-//! reads, hold no `center` and are bounded by the sanitiser's size and
-//! depth limits (editor.md §7.2; research: DECISIONS R11). N7 applies those
-//! limits to the import too, after the rules of the first pass: a deeper or
-//! larger legacy body is refused ([`NormaliseError::SanitiseRefused`]).
+//! reads, hold no `center` and are bounded by the sanitiser's size,
+//! attribute and depth limits (editor.md §7.2; research: DECISIONS R11; ADR
+//! 0093). N7 applies those limits to the import too, after the rules of the
+//! first pass: a deeper or larger legacy body, or one with a tag that has
+//! more attributes than the limit, is refused
+//! ([`NormaliseError::SanitiseRefused`]).
 //! N7 adds a sanitiser run per pass and the N9 run at the end. In each, the
 //! sanitiser's own walks are linear in the body, and so is writing it,
 //! however many characters of a text are escaped (`domain::rich_text`'s
@@ -227,7 +229,8 @@ pub enum NormaliseError {
         passes: usize,
     },
     /// N7's sanitiser refused the body: it is larger or nests deeper than
-    /// the sanitiser's limits, the sanitiser's own passes did not settle,
+    /// the sanitiser's limits, a tag has more attributes than they allow,
+    /// the sanitiser's own passes did not settle,
     /// or the sanitiser broke an invariant ([`SanitizeError::code`] tells
     /// them apart).
     #[error("the sanitiser refused the body: {0}")]
@@ -662,6 +665,8 @@ mod tests {
 
     #[test]
     fn the_sanitisers_limits_refuse_a_legacy_body() {
+        use std::fmt::Write as _;
+
         let deep = format!("{}x", "<div>".repeat(300));
         let Err(NormaliseError::SanitiseRefused(error)) = run(&deep) else {
             panic!("a body deeper than the sanitiser's limit is refused");
@@ -678,6 +683,32 @@ mod tests {
         let actual = growing.len() * "&gt;".len();
         assert_eq!(error, SanitizeError::TooLarge { limit, actual });
         assert_eq!(error.code(), Some("content_too_large"));
+
+        // A tag with more attributes than the limit, after N0: the parse
+        // keeps the first of a repeated name, so only distinct ones count
+        // here (ADR 0093).
+        let names = (0..300).fold(String::new(), |mut names, i| {
+            let _ = write!(names, " data-x{i}=\"1\"");
+            names
+        });
+        let wide = format!("<p>a</p><p{names}>b</p>");
+        let Err(NormaliseError::SanitiseRefused(error)) = run(&wide) else {
+            panic!("a tag with more attributes than the sanitiser's limit is refused");
+        };
+        assert!(
+            matches!(
+                error,
+                SanitizeError::TooManyAttributes {
+                    limit: 256,
+                    actual: 300,
+                    line: 1
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), Some("content_too_large"));
+        let repeated = format!("<p{}>b</p>", " data-x=\"1\"".repeat(300));
+        assert!(run(&repeated).is_ok());
     }
 
     #[test]

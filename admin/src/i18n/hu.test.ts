@@ -246,7 +246,8 @@ describe("hu.ts", () => {
     expect(hu.errors.iframe_content).toBe(
       "A(z) %{index}. beágyazás nem tartalmazhat szöveget."
     )
-    // `actual` and `limit` are filled in as sizes (ADR 0021 §5), so the
+    // `actual` and `limit` are filled in as sizes (ADR 0021 §5), or as
+    // plain counts when `measured` is `attributes` (ADR 0093), so the
     // message carries no unit of its own.
     expect(hu.errors.content_too_large).toBe(
       "A tartalom túl nagy (%{actual}): legfeljebb %{limit} lehet."
@@ -357,9 +358,9 @@ describe("hu.ts", () => {
 
   it("names what editor.md §7.6 asks each rich-text message to name", () => {
     // The position of the image or embed, the limit, and the line. The size
-    // message names the measured size beside its limit, so the two numbers
-    // are always about the same thing (the submitted body, or what the
-    // sanitiser wrote from it).
+    // message names the measured number beside its limit, so the two numbers
+    // are always about the same thing (the submitted body, what the
+    // sanitiser wrote from it, or the attributes of one tag, ADR 0093).
     for (const code of [
       "image_alt_missing",
       "image_src_rejected",
