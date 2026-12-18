@@ -64,8 +64,10 @@
  * that link a page, which the page form's warning names before the page is
  * hidden, `PAGE_MENU_ITEMS_METHODS` (`./page-menu-items-methods.ts`), an
  * account's sign-in lock and its end, `SIGN_IN_LOCK_METHODS`
- * (`./sign-in-lock-methods.ts`), and a resource's whole tree, `TREE_METHODS`
- * (`./tree-methods.ts`, `./tree-handlers.ts`).
+ * (`./sign-in-lock-methods.ts`), a resource's whole tree, `TREE_METHODS`
+ * (`./tree-methods.ts`, `./tree-handlers.ts`), and the move of a record in
+ * a list whose order the editors set by hand, `LIST_ORDER_METHODS`
+ * (`./list-order-methods.ts`, `./list-order-handlers.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -100,6 +102,7 @@ import {
   LABEL_USAGE_METHODS,
   type LabelUsageMethods,
 } from "./label-usage-methods"
+import { LIST_ORDER_METHODS, type ListOrderMethods } from "./list-order-methods"
 import {
   PAGE_MENU_ITEMS_METHODS,
   type PageMenuItemsMethods,
@@ -151,6 +154,7 @@ export const ALL_METHODS = [
   ...PAGE_MENU_ITEMS_METHODS,
   ...SIGN_IN_LOCK_METHODS,
   ...TREE_METHODS,
+  ...LIST_ORDER_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -171,7 +175,8 @@ export type AdminDataProvider = DataProvider &
   LabelUsageMethods &
   PageMenuItemsMethods &
   SignInLockMethods &
-  TreeMethods
+  TreeMethods &
+  ListOrderMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

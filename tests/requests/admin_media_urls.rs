@@ -77,6 +77,8 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      VALUES (1, 'Próba utca 1.', '[{\"number\": \"1\", \"label\": null}]'); \
      INSERT INTO diaktoll_issues (id, title, date, pdf, cover_image) VALUES \
      (1, 'Ősz', '2021-11-14 23:00:00+00', 'uploads/diaktoll/osz.pdf', 'uploads/kep.jpg'); \
+     INSERT INTO banners (id, image, alt, link, position) \
+     VALUES (1, 'uploads/partnerek/logó.png', 'Partner', '/pages/partner', 0); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
 /// The upload routes of existing records, and the path that the test posts
@@ -108,7 +110,7 @@ const UPLOADS: [(&str, &str); 5] = [
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 9] {
+fn first_revisions() -> [(&'static str, Value); 10] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -181,6 +183,17 @@ fn first_revisions() -> [(&'static str, Value); 9] {
                 "pdf": "uploads/diaktoll/osz.pdf",
                 "cover_image": "uploads/kep.jpg",
                 "published": false,
+            }),
+        ),
+        // A media-library path, no address (`domain::banners`).
+        (
+            "banners",
+            json!({
+                "image": "uploads/partnerek/logó.png",
+                "alt": "Partner",
+                "link": "/pages/partner",
+                "height": null,
+                "visible": true,
             }),
         ),
     ]
@@ -258,6 +271,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "GET /api/admin/authors",
                 "GET /api/admin/authors/{id}",
                 "GET /api/admin/authors/{id}/revisions/{no}",
+                "GET /api/admin/banners",
+                "GET /api/admin/banners/{id}",
                 "GET /api/admin/colleagues",
                 "GET /api/admin/colleagues/{id}",
                 "GET /api/admin/colleagues/{id}/revisions/{no}",

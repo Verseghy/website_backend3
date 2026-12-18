@@ -363,6 +363,16 @@ pub const DEFAULT_MAX_NESTING_DEPTH: usize = 256;
 /// confirmed this range as built (item D87, research: DECISIONS R15).
 pub const MAX_NESTING_DEPTH_RANGE: core::ops::RangeInclusive<usize> = 32..=1024;
 
+/// The most attributes one tag of a body may carry, start or end tag, each
+/// attribute counted as it is written, so a repeated name counts each time
+/// (editor.md §7.2). A tag with more is refused before anything is parsed,
+/// with `content_too_large` ([`super::attribute_count`]). content-v1 allows
+/// at most eight attributes on an element (`iframe`), and the editor writes
+/// no more, so the limit leaves ample room for pasted and legacy markup.
+/// It is the maintainer's answer (ADR 0093; research: DECISIONS R41
+/// (D181)), so it is a constant, not a setting of [`SanitizePolicy`].
+pub const MAX_ATTRIBUTES_PER_TAG: usize = 256;
+
 /// The default output limit (editor.md §7.2; research: DECISIONS R11).
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 

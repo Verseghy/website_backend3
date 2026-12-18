@@ -40,8 +40,9 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/media/MediaLibraryPicker.tsx` with the kinds it takes, and
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
   `refuse` shows why a file of those kinds cannot be used. A record field
-  that names a file of the library (a Diáktoll issue's PDF and cover) is a
-  `LibraryFileInput` (`src/resources/LibraryFileInput.tsx`) instead, which
+  that names a file of the library (a Diáktoll issue's PDF and cover, a
+  partner banner's image) is a `LibraryFileInput`
+  (`src/resources/LibraryFileInput.tsx`) instead, which
   stores the entry's `id`, its path below `uploads/`, as the server's
   `domain::library_refs` takes it, and shows it, an image or a link that
   opens the file, through `libraryFileSrc` of
@@ -85,7 +86,10 @@ ADR 0005 (bindings) before changing anything here.
   resource's whole tree, and `moveInTree`, the move of a record among its
   siblings or to another parent, which answers the whole tree
   (`src/data-provider/tree-methods.ts`), registered with
-  `createTreeHandlers`. They are called through
+  `createTreeHandlers`, and `moveInList`, the move of a record to an index of
+  a flat list whose order the editors set by hand, which answers the moved
+  record (`src/data-provider/list-order-methods.ts`), registered with
+  `createListOrderHandlers`. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -129,6 +133,16 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
   with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
   to its pane itself, and ra-core's own routes for them would hide the tree.
+  A flat list whose order the editors set by hand (the partner banners,
+  ADR 0082) shows each record's place in a column of
+  `ListOrderButtons` (`src/resources/ListOrderButtons.tsx`), with „Fel” and
+  „Le” behind the `edit` gate, only in the list's own order (by the place,
+  ascending, with no search, trash or other filter: `inOwnOrder`), where the
+  rows on screen are neighbours; a record of the trash shows no place, since
+  the one it kept may be a live record's by now. A press sends `moveInList`
+  with the index one above or below, holds every row's buttons until the
+  answer, and then reads the resource's lists and the record's history
+  again; a refused move shows its message.
 - **Trash.** A resource with a trash gets its screens from
   `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
   the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the
@@ -223,10 +237,12 @@ ADR 0005 (bindings) before changing anything here.
   with its input's `label` when that is not the field's own: the post form
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
-  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
-  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
-  visszavonása” leaves it alone, and the notice above the form names those
-  whose value differs from the revision's.
+  R49 (D209)), the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)), and the partner banner form keeps `visible` and the
+  Diáktoll issue form `published`, which decide whether the public site shows
+  the record (ADR 0092; research: DECISIONS R59 (D270)). Such a field keeps
+  what the form holds, „Betöltés visszavonása” leaves it alone, and the
+  notice above the form names those whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A single record that cannot be created or deleted, the site

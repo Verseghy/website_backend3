@@ -25,6 +25,7 @@ pub mod admin_path;
 pub mod api_path;
 pub mod authors;
 pub mod authz;
+pub mod banners;
 pub mod base_url;
 pub mod budapest;
 pub mod canteen;

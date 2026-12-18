@@ -19,10 +19,12 @@ import type { ErrorCode } from "./ErrorCode";
  *   `image_alt_missing` (the source as stored), `image_src_rejected` and
  *   `embed_rejected` (as submitted, cut after 100 characters and then
  *   ended with `…`), and is absent when there was none; `iframe_content`
- *   has no detail. `content_too_large` has `limit` and `actual` (numbers,
- *   bytes, which the admin shows as sizes, ADR 0021 §5) and `measured`
- *   (text): `input` when the submitted body is over its limit, `output`
- *   when what the sanitiser wrote from it is. `content_too_deep` has
+ *   has no detail. `content_too_large` has `limit` and `actual` (numbers)
+ *   and `measured` (text): `input` when the submitted body is over its
+ *   limit, `output` when what the sanitiser wrote from it is, both in
+ *   bytes, which the admin shows as sizes (ADR 0021 §5); `attributes` when
+ *   one tag of the submitted body has more attributes than the limit (ADR
+ *   0093), and then both numbers count attributes. `content_too_deep` has
  *   `limit` (levels) and `line`, and `content_not_normalisable` has
  *   `passes`.
  */

@@ -54,9 +54,13 @@
 //! first Europe/Budapest wall time (an event's start) `field_invalid_time`,
 //! since the own
 //! account page `field_invalid_email`, with the first entity image (the
-//! authors') `field_unknown_image` and, with the first field that names other
+//! authors') `field_unknown_image`, with the first field that names other
 //! records (the post's labels, parity POS-H11), `field_unavailable_record`,
-//! each a `422` whose `field` is the request member (`dtos::admin::write`).
+//! and with the partner banners `field_out_of_range` (`params`: `min` and
+//! `max`) for a whole number and `field_invalid_link` for a link that is no
+//! path of the site and no `http(s)` address, each a `422` whose `field` is
+//! the request member (`dtos::admin::write`); the fields that name a file of
+//! the media library have their own `422`s (below, the Diáktoll issues).
 //! Every resource's fields are refused by the same rules, so they are
 //! `snake_case`. So is `invalid_revert_of`, the `422` of an update that names,
 //! as the one it was loaded from, a revision that the record does not have
@@ -254,7 +258,8 @@ pub enum ErrorCode {
     /// `422`: an embed of a rich-text body holds content.
     IframeContent,
     /// `422`: a rich-text body, or the sanitiser's output for it, is larger
-    /// than its limit.
+    /// than its limit, or a tag of the body has more attributes than
+    /// `MAX_ATTRIBUTES_PER_TAG` (ADR 0093).
     ContentTooLarge,
     /// `422`: a rich-text body nests elements deeper than the limit.
     ContentTooDeep,
@@ -384,6 +389,14 @@ pub enum ErrorCode {
     /// `422`: a field of a create or an update names a record that does not
     /// exist or is in the trash. `field`: the field.
     FieldUnavailableRecord,
+    /// `422`: a whole number of a create or an update is outside the range
+    /// that its column takes. `field`: the field; `params`: `min` and `max`,
+    /// both included.
+    FieldOutOfRange,
+    /// `422`: a link of a create or an update is neither a path of the public
+    /// site (`/...`) nor an absolute `http://` or `https://` address.
+    /// `field`: the field.
+    FieldInvalidLink,
     /// `422`: a field that names an image of the media library holds no
     /// path of one: `uploads/`, its folders and a file name with an image's
     /// extension (ADR 0015 §5). `field`: the field.
@@ -524,8 +537,9 @@ pub enum ErrorCode {
     #[serde(rename = "site_settings.too_many_phones")]
     SiteSettingsTooManyPhones,
     /// `422`: a phone number of the site settings holds a character other
-    /// than the digits, the space and `+ ( ) / -`. `field`: the number's
-    /// path, such as `phones.0.number`.
+    /// than the digits, the space and `+ ( ) / -`, or holds no digit, such
+    /// as `-` or `( )`. One code for the whole format, whose message states
+    /// it. `field`: the number's path, such as `phones.0.number`.
     #[serde(rename = "site_settings.phone_invalid")]
     SiteSettingsPhoneInvalid,
     /// `422`: the OM identifier of the site settings is not exactly six
@@ -724,10 +738,10 @@ impl ErrorCode {
             Self::BodyTooLarge => 413,
             // ADR 0021 §4's row for submitted values that fail validation.
             // A body that is not the DTO's JSON is read as such a value
-            // (research: DECISIONS R15 (D74)). The size and depth limits of
-            // a rich-text body are content rules, checked after the request
-            // body limit let the request in, so they are 422 like the other
-            // findings of a body (editor.md §7.6), not 413. So is an
+            // (research: DECISIONS R15 (D74)). The size, attribute and depth
+            // limits of a rich-text body are content rules, checked after the
+            // request body limit let the request in, so they are 422 like the
+            // other findings of a body (editor.md §7.6), not 413. So is an
             // uploaded file that the image rules refuse.
             Self::InvalidBody
             | Self::ImageAltMissing
@@ -767,6 +781,8 @@ impl ErrorCode {
             | Self::FieldInvalidEmail
             | Self::FieldUnknownImage
             | Self::FieldUnavailableRecord
+            | Self::FieldOutOfRange
+            | Self::FieldInvalidLink
             | Self::FieldInvalidLibraryImage
             | Self::FieldInvalidLibraryPdf
             | Self::FieldOutsideLibraryFolder
@@ -914,6 +930,10 @@ impl ErrorCode {
             Self::FieldUnavailableRecord => {
                 "The field names a record that does not exist or is in the trash"
             }
+            Self::FieldOutOfRange => "The number is outside the range that the field takes",
+            Self::FieldInvalidLink => {
+                "The link is neither a path of the site nor an absolute http(s) address"
+            }
             Self::FieldInvalidLibraryImage => "The field names no image of the media library",
             Self::FieldInvalidLibraryPdf => "The field names no PDF file of the media library",
             Self::FieldOutsideLibraryFolder => {
@@ -990,7 +1010,8 @@ impl ErrorCode {
             Self::EventEndsBeforeStart => "The event's end is before its start",
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
-                "A phone number may hold only the digits, spaces and the characters + ( ) / -"
+                "A phone number must hold at least one digit, and only the digits, spaces and the \
+                 characters + ( ) / -"
             }
             Self::SiteSettingsOmIdentifierInvalid => "The OM identifier must be exactly six digits",
             Self::UserEmailTaken => {
@@ -1210,6 +1231,8 @@ mod tests {
                 422,
                 "field_unavailable_record",
             ),
+            (ErrorCode::FieldOutOfRange, 422, "field_out_of_range"),
+            (ErrorCode::FieldInvalidLink, 422, "field_invalid_link"),
             (
                 ErrorCode::FieldInvalidLibraryImage,
                 422,
@@ -1412,7 +1435,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

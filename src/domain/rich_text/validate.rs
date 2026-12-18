@@ -38,11 +38,13 @@
 //! - `content_too_large`, `content_too_deep` and `content_not_normalisable`
 //!   are the sanitiser's own refusals, mapped by [`refusal`]: nothing was
 //!   sanitised then, so there is nothing to validate. `content_too_large`
-//!   covers two limits (research: DECISIONS R11): the submitted body's and
-//!   that of what a sanitiser pass wrote. [`Measured`] says which, because a
-//!   body under the input limit can still expand past the output limit, and
-//!   a message that named only the output limit would quote a number the
-//!   submitted body never reached.
+//!   covers three limits: the submitted body's size and that of what a
+//!   sanitiser pass wrote (research: DECISIONS R11), and the attributes of
+//!   one tag of the submitted body (ADR 0093; research: DECISIONS R41
+//!   (D181)). [`Measured`] says which, because a body under the input limit
+//!   can still expand past the output limit, and a message that named only
+//!   the output limit would quote a number the submitted body never
+//!   reached; for the attributes both numbers count attributes, not bytes.
 //!
 //! # How many findings
 //!
@@ -107,6 +109,10 @@ pub enum Measured {
     /// limit, and the sanitiser leaves editor output unchanged, so only a
     /// body that the sanitiser expands reaches it.
     Output,
+    /// The attributes of one tag of the submitted body, against
+    /// [`MAX_ATTRIBUTES_PER_TAG`](super::policy::MAX_ATTRIBUTES_PER_TAG):
+    /// the limit and the length then count attributes, not bytes.
+    Attributes,
 }
 
 impl Measured {
@@ -116,6 +122,7 @@ impl Measured {
         match self {
             Self::Input => "input",
             Self::Output => "output",
+            Self::Attributes => "attributes",
         }
     }
 }
@@ -163,14 +170,18 @@ pub enum ContentError {
         index: Option<NonZeroUsize>,
     },
     /// `content_too_large`: the input is longer than the policy's
-    /// `max_input_bytes`, or a sanitiser pass wrote more than its
-    /// `max_output_bytes`.
+    /// `max_input_bytes`, a sanitiser pass wrote more than its
+    /// `max_output_bytes`, or a tag of the input has more attributes than
+    /// [`MAX_ATTRIBUTES_PER_TAG`](super::policy::MAX_ATTRIBUTES_PER_TAG).
     ContentTooLarge {
-        /// Which of the two lengths went over its limit.
+        /// Which of the three went over its limit.
         measured: Measured,
-        /// The limit that was exceeded, in bytes.
+        /// The limit that was exceeded, in bytes, or in attributes for
+        /// [`Measured::Attributes`].
         limit: usize,
-        /// The length that exceeded it, in bytes.
+        /// The length that exceeded it, in bytes, or for
+        /// [`Measured::Attributes`] the most attributes that the attribute
+        /// scan counted on one tag.
         actual: usize,
     },
     /// `content_too_deep`: the depth scan counted more nested elements than
@@ -265,6 +276,14 @@ impl fmt::Display for ContentError {
                 f,
                 "the sanitised content would be {actual} bytes long, more than the limit of {limit} bytes"
             ),
+            Self::ContentTooLarge {
+                measured: Measured::Attributes,
+                limit,
+                actual,
+            } => write!(
+                f,
+                "a tag of the content has {actual} attributes, more than the limit of {limit}"
+            ),
             Self::ContentTooDeep { limit, line } => write!(
                 f,
                 "the content nests elements more than {limit} levels deep (line {line})"
@@ -297,6 +316,13 @@ pub const fn refusal(error: &SanitizeError) -> Option<ContentError> {
             limit,
             actual,
         }),
+        SanitizeError::TooManyAttributes { limit, actual, .. } => {
+            Some(ContentError::ContentTooLarge {
+                measured: Measured::Attributes,
+                limit,
+                actual,
+            })
+        }
         SanitizeError::TooDeep { limit, line } => {
             Some(ContentError::ContentTooDeep { limit, line })
         }
@@ -992,6 +1018,18 @@ mod tests {
                 }),
             ),
             (
+                SanitizeError::TooManyAttributes {
+                    limit: 256,
+                    actual: 300,
+                    line: 5,
+                },
+                Some(ContentError::ContentTooLarge {
+                    measured: Measured::Attributes,
+                    limit: 256,
+                    actual: 300,
+                }),
+            ),
+            (
                 SanitizeError::TooDeep {
                     limit: 256,
                     line: 7,
@@ -1055,9 +1093,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_with_too_many_attributes_is_refused_as_too_large() {
+        // ADR 0093: the code and the message of a body that is too large,
+        // with the counts of attributes in place of the sizes.
+        let body = format!("<p{}>x</p>", " title=\"x\"".repeat(300));
+        let error = sanitizer()
+            .sanitize(&body)
+            .expect_err("a tag over the limit");
+        let finding = refusal(&error).expect("a refusal, not a bug");
+        assert_eq!(
+            finding,
+            ContentError::ContentTooLarge {
+                measured: Measured::Attributes,
+                limit: 256,
+                actual: 300,
+            }
+        );
+        assert_eq!(finding.code(), "content_too_large");
+        assert_eq!(finding.index(), None);
+    }
+
+    #[test]
     fn measured_names_are_the_wire_names() {
         assert_eq!(Measured::Input.as_str(), "input");
         assert_eq!(Measured::Output.as_str(), "output");
+        assert_eq!(Measured::Attributes.as_str(), "attributes");
     }
 
     #[test]
@@ -1174,6 +1234,16 @@ mod tests {
                 "content_too_large",
                 None,
                 "the sanitised content would be 9 bytes long, more than the limit of 8 bytes",
+            ),
+            (
+                ContentError::ContentTooLarge {
+                    measured: Measured::Attributes,
+                    limit: 256,
+                    actual: 257,
+                },
+                "content_too_large",
+                None,
+                "a tag of the content has 257 attributes, more than the limit of 256",
             ),
             (
                 ContentError::ContentTooDeep {
@@ -1452,6 +1522,7 @@ mod tests {
             for error in [
                 SanitizeError::TooLarge { limit, actual },
                 SanitizeError::OutputTooLarge { limit, actual },
+                SanitizeError::TooManyAttributes { limit, actual, line },
                 SanitizeError::TooDeep { limit, line },
                 SanitizeError::NotNormalisable { passes },
             ] {
@@ -1459,8 +1530,8 @@ mod tests {
                 prop_assert_eq!(finding.as_ref().map(ContentError::code), error.code());
                 prop_assert_eq!(finding.and_then(|f| f.index()), None);
             }
-            // The two size refusals keep their numbers and say which length
-            // they measured.
+            // The size refusals keep their numbers and say which length they
+            // measured.
             prop_assert_eq!(
                 refusal(&SanitizeError::TooLarge { limit, actual }),
                 Some(ContentError::ContentTooLarge { measured: Measured::Input, limit, actual })
@@ -1468,6 +1539,11 @@ mod tests {
             prop_assert_eq!(
                 refusal(&SanitizeError::OutputTooLarge { limit, actual }),
                 Some(ContentError::ContentTooLarge { measured: Measured::Output, limit, actual })
+            );
+            // The attribute refusal keeps its counts; its line is for the log.
+            prop_assert_eq!(
+                refusal(&SanitizeError::TooManyAttributes { limit, actual, line }),
+                Some(ContentError::ContentTooLarge { measured: Measured::Attributes, limit, actual })
             );
         }
 

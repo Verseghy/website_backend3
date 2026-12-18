@@ -3,8 +3,9 @@
 //! [`SanitizedHtml`] type, and the removal report of each run (editor.md
 //! §7.2, §7.5, ADR 0013 §5).
 //!
-//! [`Sanitizer::sanitize`] first bounds the work (input size, then nesting
-//! depth by a scan of the tags), then repeats one pass, ammonia followed by the
+//! [`Sanitizer::sanitize`] first bounds the work (input size, then the
+//! attributes of each tag and the nesting depth, each by a scan of the tags),
+//! then repeats one pass, ammonia followed by the
 //! structural pass, until a pass returns its own input. That output `z` has
 //! `P(z) == z`, so sanitising it again returns it after one pass: this is
 //! what makes `S(S(x)) == S(x)` hold byte for byte. At most
@@ -89,10 +90,12 @@ use ammonia::rcdom::SerializableHandle;
 use ammonia::{Builder, Document, UrlRelative};
 use html5ever::serialize::{Serialize as _, TraversalScope};
 
+use super::attribute_count::exceeds_attributes;
 use super::attrs;
 use super::depth::exceeds_depth;
 use super::policy::{
-    ELEMENTS, LINK_REL, PolicyError, REMOVED_WITH_CONTENT, SanitizePolicy, URL_SCHEMES, ValueRule,
+    ELEMENTS, LINK_REL, MAX_ATTRIBUTES_PER_TAG, PolicyError, REMOVED_WITH_CONTENT, SanitizePolicy,
+    URL_SCHEMES, ValueRule,
 };
 use super::report::{RemovalReport, explain};
 use super::serialize::HtmlWriter;
@@ -164,6 +167,22 @@ pub enum SanitizeError {
         /// The input's length.
         actual: usize,
     },
+    /// A tag of the input has more attributes than
+    /// [`MAX_ATTRIBUTES_PER_TAG`], as the attribute scan counts them
+    /// ([`super::attribute_count`]). It has the code of an input that is too
+    /// large, as the maintainer decided (ADR 0093; research: DECISIONS R41
+    /// (D181)).
+    #[error(
+        "a tag of the content has {actual} attributes, more than the limit of {limit} (line {line})"
+    )]
+    TooManyAttributes {
+        /// The limit, [`MAX_ATTRIBUTES_PER_TAG`].
+        limit: usize,
+        /// The most attributes the scan counted on one tag of the input.
+        actual: usize,
+        /// The line of the attribute that first went over the limit.
+        line: u64,
+    },
     /// The input nests elements deeper than the policy's
     /// `max_nesting_depth`, as the depth scan counts them. The count can be
     /// too high (implied end tags, and the simpler count after unusual SVG
@@ -210,7 +229,9 @@ impl SanitizeError {
     #[must_use]
     pub const fn code(&self) -> Option<&'static str> {
         match self {
-            Self::TooLarge { .. } | Self::OutputTooLarge { .. } => Some("content_too_large"),
+            Self::TooLarge { .. }
+            | Self::TooManyAttributes { .. }
+            | Self::OutputTooLarge { .. } => Some("content_too_large"),
             Self::TooDeep { .. } => Some("content_too_deep"),
             Self::NotNormalisable { .. } => Some("content_not_normalisable"),
             Self::InvariantViolated(_) => None,
@@ -255,9 +276,11 @@ impl Sanitizer {
     /// # Errors
     ///
     /// - [`SanitizeError::TooLarge`] when `input` is longer than the
-    ///   policy's `max_input_bytes`, and [`SanitizeError::TooDeep`] when it
-    ///   nests deeper than `max_nesting_depth`; both are refused before
-    ///   anything is parsed.
+    ///   policy's `max_input_bytes`, [`SanitizeError::TooManyAttributes`]
+    ///   when a tag has more than [`MAX_ATTRIBUTES_PER_TAG`] attributes, and
+    ///   [`SanitizeError::TooDeep`] when it nests deeper than
+    ///   `max_nesting_depth`; all three are refused in that order, before
+    ///   any parser reads the input.
     /// - [`SanitizeError::OutputTooLarge`] when a pass writes more than
     ///   `max_output_bytes`.
     /// - [`SanitizeError::NotNormalisable`] when the output is still
@@ -270,6 +293,15 @@ impl Sanitizer {
             return Err(SanitizeError::TooLarge {
                 limit,
                 actual: input.len(),
+            });
+        }
+        // Before the depth scan, which runs html5ever's tokenizer: no parser
+        // reads a tag with more attributes than the limit (ADR 0093).
+        if let Some(exceeded) = exceeds_attributes(input, MAX_ATTRIBUTES_PER_TAG) {
+            return Err(SanitizeError::TooManyAttributes {
+                limit: MAX_ATTRIBUTES_PER_TAG,
+                actual: exceeded.count,
+                line: exceeded.line,
             });
         }
         let limit = self.policy.max_nesting_depth;
@@ -1181,6 +1213,78 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_with_too_many_attributes_is_refused_before_parsing() {
+        let paragraph = |attributes: usize| {
+            let names = (0..attributes).fold(String::new(), |mut names, i| {
+                let _ = write!(names, " data-a{i}=\"x\"");
+                names
+            });
+            format!("<p>Bevezető</p>\n<p{names}>Szöveg</p>")
+        };
+        // At the limit the body is sanitised as any other: the attributes
+        // go, the text stays.
+        let result = sanitizer().sanitize(&paragraph(256)).unwrap();
+        assert_eq!(result.html.as_str(), "<p>Bevezető</p>\n<p>Szöveg</p>");
+        assert_eq!(result.report.count(RemovalRule::AttributeNotAllowed), 256);
+        let error = sanitizer().sanitize(&paragraph(257)).unwrap_err();
+        assert_eq!(
+            error,
+            SanitizeError::TooManyAttributes {
+                limit: 256,
+                actual: 257,
+                line: 2
+            }
+        );
+        assert_eq!(error.code(), Some("content_too_large"));
+        assert_eq!(
+            error.to_string(),
+            "a tag of the content has 257 attributes, more than the limit of 256 (line 2)"
+        );
+        // A repeated name counts each time, and so does an end tag's.
+        for input in [
+            format!("<p{}>x</p>", " a".repeat(257)),
+            format!("<p>x</p{}>", " a".repeat(257)),
+        ] {
+            assert!(
+                matches!(
+                    sanitizer().sanitize(&input),
+                    Err(SanitizeError::TooManyAttributes {
+                        limit: 256,
+                        actual: 257,
+                        line: 1
+                    })
+                ),
+                "{input:.20}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_limits_are_checked_in_order() {
+        let attributes = format!("<p{}>", " a".repeat(300));
+        // Size first: an input over the size limit is refused for its size,
+        // whatever its tags hold.
+        let small = Sanitizer::new(SanitizePolicy {
+            max_input_bytes: 1024,
+            ..SanitizePolicy::content_v1()
+        })
+        .unwrap();
+        assert!(matches!(
+            small.sanitize(&format!("{attributes}{}", "a".repeat(1024))),
+            Err(SanitizeError::TooLarge { limit: 1024, .. })
+        ));
+        // Then the attributes, before the depth scan reads any tag.
+        assert!(matches!(
+            sanitizer().sanitize(&format!("{}{attributes}", "<div>".repeat(300))),
+            Err(SanitizeError::TooManyAttributes { actual: 300, .. })
+        ));
+        assert!(matches!(
+            sanitizer().sanitize(&"<div>".repeat(300)),
+            Err(SanitizeError::TooDeep { .. })
+        ));
+    }
+
+    #[test]
     fn deep_input_that_leaves_foreign_content_is_refused_too() {
         // Bodies that leave `svg` for HTML content, where a scan that misread
         // foreign content would count too little (editor.md §7.2).
@@ -1246,6 +1350,14 @@ mod tests {
                 SanitizeError::OutputTooLarge {
                     limit: 1,
                     actual: 2,
+                },
+                Some("content_too_large"),
+            ),
+            (
+                SanitizeError::TooManyAttributes {
+                    limit: 1,
+                    actual: 2,
+                    line: 3,
                 },
                 Some("content_too_large"),
             ),
@@ -1623,6 +1735,7 @@ mod tests {
         fn the_code_ignores_the_numbers(limit in any::<usize>(), actual in any::<usize>(), line in any::<u64>()) {
             prop_assert_eq!(SanitizeError::TooLarge { limit, actual }.code(), Some("content_too_large"));
             prop_assert_eq!(SanitizeError::OutputTooLarge { limit, actual }.code(), Some("content_too_large"));
+            prop_assert_eq!(SanitizeError::TooManyAttributes { limit, actual, line }.code(), Some("content_too_large"));
             prop_assert_eq!(SanitizeError::TooDeep { limit, line }.code(), Some("content_too_deep"));
             prop_assert_eq!(SanitizeError::NotNormalisable { passes: actual }.code(), Some("content_not_normalisable"));
             let violation = SanitizeError::InvariantViolated(Violation::ElementOutsidePolicy { element: limit.to_string() });
@@ -1638,6 +1751,12 @@ mod tests {
             prop_assert!(too_deep.contains(&limit.to_string()) && too_deep.contains(&line.to_string()));
             let output = SanitizeError::OutputTooLarge { limit, actual }.to_string();
             prop_assert!(output.contains(&limit.to_string()) && output.contains(&actual.to_string()));
+            let attributes = SanitizeError::TooManyAttributes { limit, actual, line }.to_string();
+            prop_assert!(
+                attributes.contains(&limit.to_string())
+                    && attributes.contains(&actual.to_string())
+                    && attributes.contains(&line.to_string())
+            );
         }
 
         // The removal report and the validator decide every URL attribute

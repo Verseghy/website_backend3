@@ -2,8 +2,9 @@
  * The site settings, „Oldalbeállítások”, in a real browser against backend3
  * (parity NEW-03; SHR-13; ADR 0064): the one record, opened from the
  * sidebar and edited in place, with its list of phone numbers emptied,
- * filled, saved twice and shown in its history, the phones as text; and a
- * phone number that the server refuses shown at its input in the list.
+ * filled, saved twice and shown in its history, the phones as text; and the
+ * phone numbers that the server refuses, one with letters and one without a
+ * digit, shown at their input in the list.
  *
  * It needs the seed account. The E2E database keeps the record from one run
  * to the next, and every save of a run is based on the version that the page
@@ -23,7 +24,8 @@ const SITE_SETTINGS_PATH = "/api/admin/site-settings"
 /** The admin's path of the screen. */
 const SCREEN = "/admin/site_settings"
 
-// The refusal that the second test provokes: a phone number with letters.
+// The refusals that the last two tests provoke: a phone number with letters
+// and one without a digit.
 test.use({
   expectedHttpErrors: [
     [{ status: 422, path: SITE_SETTINGS_PATH }],
@@ -214,26 +216,34 @@ test.describe("the „Oldalbeállítások”", () => {
     await expect(entries.first()).toContainText("Módosítás")
   })
 
-  test("refuse a phone number with letters at its input, and save nothing", async ({
-    page,
-  }) => {
-    const { numbers } = inputs(page)
-    await signIn(page)
-    await open(page)
-    const stored = await numbers.count()
-    await addPhone(page, "56/514-953 mellék")
-    expect(await save(page)).toMatchObject({
-      status: 422,
-      body: {
-        error: "site_settings.phone_invalid",
-        field: `phones.${String(stored)}.number`,
-      },
+  // A number with letters, and one of the allowed punctuation alone, which
+  // has no digit (research: DECISIONS R59 (D267)): one code and one message
+  // for the whole format.
+  for (const [what, number] of [
+    ["with letters", "56/514-953 mellék"],
+    ["without a digit", "( )"],
+  ] as const) {
+    test(`refuse a phone number ${what} at its input, and save nothing`, async ({
+      page,
+    }) => {
+      const { numbers } = inputs(page)
+      await signIn(page)
+      await open(page)
+      const stored = await numbers.count()
+      await addPhone(page, number)
+      expect(await save(page)).toMatchObject({
+        status: 422,
+        body: {
+          error: "site_settings.phone_invalid",
+          field: `phones.${String(stored)}.number`,
+        },
+      })
+      await expect(numbers.nth(stored)).toHaveAccessibleDescription(
+        /A telefonszámban legalább egy számjegynek kell lennie, és csak számjegy, szóköz és a \+ \( \) \/ - jelek lehetnek/
+      )
+      // Nothing was saved: a reload shows the phones as they were.
+      await page.reload()
+      await expect(numbers).toHaveCount(stored)
     })
-    await expect(numbers.nth(stored)).toHaveAccessibleDescription(
-      /A telefonszámban csak számjegy, szóköz és a \+ \( \) \/ - jelek lehetnek/
-    )
-    // Nothing was saved: a reload shows the phones as they were.
-    await page.reload()
-    await expect(numbers).toHaveCount(stored)
-  })
+  }
 })

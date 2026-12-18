@@ -4,9 +4,10 @@
  * PDF and the cover picked from the media library (`LibraryFileInput`),
  * the picker's refusal of a PDF outside `uploads/diaktoll`, what each save
  * sends, the server's refusals at their inputs, the form without
- * `manage media`, and a revert that loads every field. What every resource
- * form shares is tested with the labels (`labels/LabelForm.test.tsx`). The
- * rules are the server's (`tests/requests/admin_diaktoll_issues_write.rs`,
+ * `manage media`, and a revert that keeps the publishing switch (ADR 0092).
+ * What every resource form shares is tested with the labels
+ * (`labels/LabelForm.test.tsx`). The rules are the server's
+ * (`tests/requests/admin_diaktoll_issues_write.rs`,
  * and `e2e/diaktoll.spec.ts` against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
@@ -480,7 +481,7 @@ describe("editing an issue", () => {
     })
   })
 
-  it("loads every field of a revision, the state included (ADR 0073 §2)", async () => {
+  it("loads a revision but „Közzétéve”, names it in the notice, and saves a revert (ADR 0092)", async () => {
     const { saves } = mount("/admin/diaktoll_issues/7")
     expect(await titleInput()).toHaveValue(ISSUE.title)
     await click(hu.history.title)
@@ -489,7 +490,14 @@ describe("editing an issue", () => {
       expect(await titleInput()).toHaveValue("Ősz")
     })
     expect(dateInput()).toHaveValue("2021. 11. 14.")
-    expect(screen.getByRole("switch", { name: state.published })).toBeChecked()
+    // The revision was published: the issue stays hidden.
+    expect(
+      screen.getByRole("switch", { name: state.published })
+    ).not.toBeChecked()
+    const kept = hu.history.revert.kept
+      .split(" |||| ")[0]
+      ?.replace("%{fields}", state.published)
+    expect(screen.getByText(String(kept))).toBeVisible()
     const cover = await fileField(fields.cover_image)
     expect(within(cover).queryByRole("img")).toBeNull()
     await click(save_and_edit)
@@ -502,7 +510,7 @@ describe("editing an issue", () => {
             date: "2021-11-14",
             pdf: "uploads/diaktoll/osz.pdf",
             cover_image: null,
-            published: true,
+            published: false,
             revert_of: 1,
             version: ISSUE.version,
           },

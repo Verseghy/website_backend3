@@ -32,6 +32,7 @@ const TABLES: &[&str] = &[
     "users",
     "events",
     "diaktoll_issues",
+    "banners",
 ];
 
 /// The table of the records whose routes start with `segment`, of
@@ -191,6 +192,13 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
         ),
         (Method::PUT, "/api/admin/diaktoll_issues/7", None),
         (Method::POST, "/api/admin/diaktoll-issues/7/restore", None),
+        (
+            Method::PUT,
+            "/api/admin/banners/7",
+            Some(("banners", Some(7))),
+        ),
+        // A move states no version (ADR 0082, as ADR 0080 §2 for the menu).
+        (Method::POST, "/api/admin/banners/7/move", None),
         (Method::PUT, "/api/v1/labels/7", None),
     ] {
         assert_eq!(versioned_route(&method, path), expected, "{method} {path}");

@@ -1,13 +1,16 @@
 //! The rules of a field that names a file of the media library by its path
-//! (ADR 0015 §5, ADR 0019 §5): an image, such as a Diáktoll issue's cover,
-//! or a PDF of one folder, such as a Diáktoll issue's PDF.
+//! (ADR 0015 §5, ADR 0019 §5): an image, such as a Diáktoll issue's cover or a
+//! partner banner's image, or a PDF of one folder, such as a Diáktoll issue's
+//! PDF.
 //!
 //! Such a field stores the file's path below `media.root`, the `id` of the
 //! media library's entry (`uploads/diaktoll/2021osz.pdf`), which the admin's
-//! picker hands over, never an address: the admin builds its address with
-//! `super::storage_rules::library_file_url`, the public API with
-//! `media.public_base_url` (public-api.md §2.3). The file is a media-library
-//! file, not an owned file, so no purge removes it (ADR 0011 §6).
+//! picker hands over, never an address: the admin API answers the address
+//! that the admin shows beside it with [`file_src`], over
+//! `super::storage_rules::library_file_url`, and the public API builds its
+//! own with `media.public_base_url` (public-api.md §2.3). The file is a
+//! media-library file, not an owned file, so no purge removes it (ADR 0011
+//! §6).
 //!
 //! **The path is kept byte for byte**, never trimmed or normalised, because
 //! it names a file whose name the library keeps as the volume has it
@@ -50,6 +53,7 @@ use super::{
     library_types::{DOCUMENT_SIGNATURE_BYTES, DocumentExtension},
     media_paths::UploadsPath,
     media_rules::ImageExtension,
+    storage_rules::library_file_url,
 };
 
 /// The most characters of a stored path: Linux's `PATH_MAX`, 4096 bytes,
@@ -215,6 +219,25 @@ pub fn pdf_content(field: &'static str, head: Option<&[u8]>) -> Result<(), Field
     }
 }
 
+/// The root-relative address of a stored file of the media library,
+/// `/storage/uploads/...`, which the admin shows and opens (ADR 0015 §3,
+/// "Media URLs in the admin API"): each segment of the stored path
+/// percent-encoded (`super::storage_rules::library_file_url`).
+///
+/// - `stored`: the stored path, such as `uploads/diaktoll/2021osz.pdf` or
+///   `uploads/partnerek/logo.png`.
+///
+/// `None` for a stored value that is no file's path of the media library,
+/// `uploads` itself included, which no save writes; the admin then shows the
+/// file as missing rather than an address that leads nowhere.
+#[must_use]
+pub fn file_src(stored: &str) -> Option<String> {
+    UploadsPath::parse(stored)
+        .ok()
+        .filter(|path| path.segments().count() >= 2)
+        .map(|path| library_file_url(&path))
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -239,6 +262,7 @@ mod tests {
             // An existing name may be in NFD; it is kept byte for byte.
             "uploads/re\u{301}gi/a.gif",
             "uploads/100%.jpeg",
+            "uploads/x/y/z.JPEG",
         ] {
             assert_eq!(library_image(FIELD, path), Ok(path.to_owned()), "{path}");
             assert_eq!(
@@ -256,6 +280,9 @@ mod tests {
             "uploads/",
             "uploads/docs/level.pdf",
             "uploads/kep",
+            "uploads/png",
+            "uploads/kep.svg",
+            "uploads/kep.png/",
             "uploads/.rejtett.png",
             "uploads/../kep.png",
             "/uploads/kep.png",
@@ -309,6 +336,34 @@ mod tests {
         let longer = format!("{longest}x");
         assert_eq!(
             library_image(FIELD, &longer),
+            refused(FieldRule::TooLong {
+                max: PATH_MAX_CHARS
+            })
+        );
+        // The limit counts characters, not bytes: 4,096 characters of
+        // two-byte „é” segments, each at most 255 bytes as a name on the
+        // volume may be, are nearly twice as many bytes and still accepted.
+        let segment = "é".repeat(100);
+        let mut accented = "uploads".to_owned();
+        while input::char_count(&accented) + 1 + 100 + 4 <= PATH_MAX_CHARS {
+            accented.push('/');
+            accented.push_str(&segment);
+        }
+        let filler = PATH_MAX_CHARS - input::char_count(&accented) - 1 - 4;
+        let accented_file = |extra: usize| format!("{accented}/{}.png", "a".repeat(filler + extra));
+        let longest_accented = accented_file(0);
+        assert_eq!(input::char_count(&longest_accented), PATH_MAX_CHARS);
+        assert!(
+            longest_accented.len() > PATH_MAX_CHARS,
+            "{} bytes",
+            longest_accented.len()
+        );
+        assert_eq!(
+            library_image(FIELD, &longest_accented),
+            Ok(longest_accented.clone())
+        );
+        assert_eq!(
+            library_image(FIELD, &accented_file(1)),
             refused(FieldRule::TooLong {
                 max: PATH_MAX_CHARS
             })
@@ -401,6 +456,39 @@ mod tests {
         assert!(PDF_HEAD_BYTES >= b"%PDF-".len());
     }
 
+    #[test]
+    fn a_stored_file_is_shown_at_its_storage_address() {
+        assert_eq!(
+            file_src("uploads/diaktoll/ujsag_final_2021osz.pdf").as_deref(),
+            Some("/storage/uploads/diaktoll/ujsag_final_2021osz.pdf")
+        );
+        assert_eq!(
+            file_src("uploads/diaktoll/2021 ősz.pdf").as_deref(),
+            Some("/storage/uploads/diaktoll/2021%20%C5%91sz.pdf")
+        );
+        assert_eq!(
+            file_src("uploads/régi képek/Logó (új).PNG").as_deref(),
+            Some("/storage/uploads/r%C3%A9gi%20k%C3%A9pek/Log%C3%B3%20%28%C3%BAj%29.PNG")
+        );
+        assert_eq!(
+            file_src("uploads/a#b?c%.png").as_deref(),
+            Some("/storage/uploads/a%23b%3Fc%25.png")
+        );
+        // A stored value that no save writes shows as a missing file.
+        for stored in [
+            "",
+            "uploads",
+            "uploads/",
+            "diaktoll/a.pdf",
+            "posts_images/a.png",
+            "uploads/../a.pdf",
+            "/uploads/a.png",
+            "uploads/.rejtett.png",
+        ] {
+            assert_eq!(file_src(stored), None, "{stored}");
+        }
+    }
+
     proptest! {
         #[test]
         fn an_accepted_image_is_kept_byte_for_byte_and_holds_every_column_rule(
@@ -468,6 +556,55 @@ mod tests {
                 prop_assert_eq!(judged, Ok(()));
             } else {
                 prop_assert_eq!(judged, refused(FieldRule::NotPdf));
+            }
+        }
+
+        #[test]
+        fn a_stored_file_is_shown_under_storage_or_not_at_all(stored in any::<String>()) {
+            if let Some(src) = file_src(&stored) {
+                prop_assert!(src.starts_with("/storage/uploads/"));
+                prop_assert!(!src.contains(' '));
+            }
+        }
+
+        #[test]
+        fn the_address_of_a_file_decodes_to_its_stored_path(
+            stored in prop_oneof![
+                any::<String>(),
+                (
+                    proptest::collection::vec("[a-zA-Z0-9áéőű ()#?%_-]{1,20}", 0..4),
+                    "[a-zA-Z0-9áéőű _-]{1,30}",
+                )
+                    .prop_map(|(folders, name)| {
+                        let mut path = "uploads".to_owned();
+                        for folder in folders {
+                            path.push('/');
+                            path.push_str(&folder);
+                        }
+                        format!("{path}/{name}.png")
+                    }),
+            ],
+        ) {
+            let file = UploadsPath::parse(&stored)
+                .ok()
+                .filter(|path| path.segments().count() >= 2);
+            match file_src(&stored) {
+                Some(src) => {
+                    prop_assert!(file.is_some());
+                    let rest = src.strip_prefix("/storage/").expect("root-relative");
+                    let decoded = rest
+                        .split('/')
+                        .map(|segment| {
+                            percent_encoding::percent_decode_str(segment)
+                                .decode_utf8()
+                                .expect("UTF-8")
+                                .into_owned()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    prop_assert_eq!(decoded, stored);
+                }
+                None => prop_assert!(file.is_none()),
             }
         }
     }

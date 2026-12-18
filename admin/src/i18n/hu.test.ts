@@ -63,9 +63,9 @@ const UPLOAD_REFUSAL_PARAMS = {
  * Rust tests of those modules, tests/requests/admin_labels_write.rs,
  * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
  * tests/requests/admin_posts_trash.rs, tests/requests/admin_pages_trash.rs,
- * tests/requests/account.rs, tests/requests/auth_change_password.rs,
- * tests/requests/auth_password_step.rs and
- * tests/requests/auth_reset_password.rs pin the same names.
+ * tests/requests/admin_banners.rs, tests/requests/account.rs,
+ * tests/requests/auth_change_password.rs, tests/requests/auth_password_step.rs
+ * and tests/requests/auth_reset_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -78,8 +78,11 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_email: [],
   field_unknown_image: [],
   field_unavailable_record: [],
+  field_out_of_range: ["max", "min"],
+  field_invalid_link: [],
   // A file of the media library that a record names by its path
-  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs).
+  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs;
+  // a partner banner's image: tests/requests/admin_banners.rs).
   field_invalid_library_image: [],
   field_invalid_library_pdf: [],
   field_outside_library_folder: ["folder"],
@@ -242,7 +245,8 @@ describe("hu.ts", () => {
     expect(hu.errors.iframe_content).toBe(
       "A(z) %{index}. beágyazás nem tartalmazhat szöveget."
     )
-    // `actual` and `limit` are filled in as sizes (ADR 0021 §5), so the
+    // `actual` and `limit` are filled in as sizes (ADR 0021 §5), or as
+    // plain counts when `measured` is `attributes` (ADR 0093), so the
     // message carries no unit of its own.
     expect(hu.errors.content_too_large).toBe(
       "A tartalom túl nagy (%{actual}): legfeljebb %{limit} lehet."
@@ -353,9 +357,9 @@ describe("hu.ts", () => {
 
   it("names what editor.md §7.6 asks each rich-text message to name", () => {
     // The position of the image or embed, the limit, and the line. The size
-    // message names the measured size beside its limit, so the two numbers
-    // are always about the same thing (the submitted body, or what the
-    // sanitiser wrote from it).
+    // message names the measured number beside its limit, so the two numbers
+    // are always about the same thing (the submitted body, what the
+    // sanitiser wrote from it, or the attributes of one tag, ADR 0093).
     for (const code of [
       "image_alt_missing",
       "image_src_rejected",
@@ -379,6 +383,16 @@ describe("hu.ts", () => {
     }
     expect(hu.errors.image_too_many_pixels).toContain("kicsinyítsd le")
     expect(hu.errors.image_animation_too_large).toContain("kicsinyítsd le")
+  })
+
+  it("states the whole phone number format in its one refusal", () => {
+    // One code refuses a number of another character and one of the allowed
+    // punctuation alone, such as „-” (research: DECISIONS R59 (D267)), so
+    // the message names the digit that a number needs and the characters it
+    // may hold.
+    const message = hu.errors["site_settings.phone_invalid"]
+    expect(message).toContain("legalább egy számjegy")
+    expect(message).toContain("csak számjegy, szóköz és a + ( ) / - jelek")
   })
 
   it("keeps the ADR 0011 §8 delete question verbatim, also in an account's", () => {

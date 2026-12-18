@@ -45,7 +45,8 @@
 //!   against the `#rrggbb` form of its CHECK ([`is_color`]); a calendar day
 //!   must have a Budapest midnight that can be stored ([`stored_day`]); an
 //!   event's Europe/Budapest wall time must name an instant that the clocks
-//!   show, in whole seconds ([`stored_wall_time`]); and
+//!   show, in whole seconds ([`stored_wall_time`]); a whole number must lie
+//!   in the range of its column's CHECK ([`whole_number`]); and
 //!   the one character a PostgreSQL `text` value cannot hold, U+0000, is
 //!   refused in every text field, where the database would fail the whole
 //!   statement ([`NUL`]).
@@ -108,6 +109,18 @@ pub enum FieldRule {
     UnknownImage,
     /// The field names a record that does not exist or is in the trash.
     UnavailableRecord,
+    /// The whole number is below `min` or above `max` ([`whole_number`]).
+    OutOfRange {
+        /// The least value the field takes.
+        min: i64,
+        /// The greatest value the field takes.
+        max: i64,
+    },
+    /// The link is neither a path of the public site nor an absolute `http`
+    /// or `https` address: the two shapes of a link that the site follows
+    /// (`super::menu::is_internal_link`, `super::menu::is_external_link`).
+    /// A partner banner's link is the first to take either (ADR 0019 §5).
+    InvalidLink,
     /// The text is no path of an image of the media library: `uploads/`,
     /// then the folders and the file name, whose extension is an image's
     /// (`super::library_refs::library_image`). A Diáktoll issue's cover is
@@ -168,6 +181,13 @@ impl fmt::Display for FieldRule {
             Self::UnavailableRecord => {
                 formatter.write_str("names a record that does not exist or is in the trash")
             }
+            Self::OutOfRange { min, max } => {
+                write!(formatter, "is not a whole number from {min} to {max}")
+            }
+            Self::InvalidLink => formatter.write_str(
+                "is neither a path of the public site that starts with a single / nor an \
+                 absolute http:// or https:// address, without white space",
+            ),
             Self::InvalidLibraryImage => formatter.write_str(
                 "is not the path of an image of the media library, uploads/ followed by its \
                  folders and its name",
@@ -501,6 +521,31 @@ pub fn email(field: &'static str, raw: &str, max: usize) -> Result<String, Field
         return Err(FieldError::new(field, FieldRule::InvalidEmail));
     }
     Ok(text)
+}
+
+/// Checks a whole number field against its range.
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `value`: the number as the request sent it. A JSON number that is no
+///   whole number, or that no `i64` holds, never gets here: the request DTO
+///   refuses it whole (`invalid_body`).
+/// - `min`, `max`: the least and the greatest value the field takes, both
+///   included; the table's CHECK allows the same range (ADR 0009).
+///
+/// # Errors
+///
+/// [`FieldRule::OutOfRange`] with `min` and `max` for a value outside them.
+pub fn whole_number(
+    field: &'static str,
+    value: i64,
+    min: i64,
+    max: i64,
+) -> Result<i64, FieldError> {
+    if (min..=max).contains(&value) {
+        Ok(value)
+    } else {
+        Err(FieldError::new(field, FieldRule::OutOfRange { min, max }))
+    }
 }
 
 /// The value of an optional e-mail address field: `raw`, trimmed
@@ -921,6 +966,32 @@ mod tests {
             "starts_at is a Europe/Budapest wall time that cannot be stored: one that the clocks \
              skip when summer time starts, or one that is not a whole second"
         );
+        assert_eq!(
+            FieldError::new("height", FieldRule::OutOfRange { min: 1, max: 1000 }).to_string(),
+            "height is not a whole number from 1 to 1000"
+        );
+        assert_eq!(
+            FieldError::new("link", FieldRule::InvalidLink).to_string(),
+            "link is neither a path of the public site that starts with a single / nor an \
+             absolute http:// or https:// address, without white space"
+        );
+    }
+
+    #[test]
+    fn a_whole_number_is_kept_within_its_range_both_ends_included() {
+        for value in [1, 2, 999, 1000] {
+            assert_eq!(whole_number(FIELD, value, 1, 1000), Ok(value), "{value}");
+        }
+        for value in [i64::MIN, -1, 0, 1001, i64::MAX] {
+            assert_eq!(
+                whole_number(FIELD, value, 1, 1000),
+                Err(FieldError::new(
+                    FIELD,
+                    FieldRule::OutOfRange { min: 1, max: 1000 }
+                )),
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -1204,6 +1275,23 @@ mod tests {
                         Err(budapest::BudapestTimeError::NonexistentWallTime { wall })
                     );
                 }
+            }
+        }
+
+        #[test]
+        fn a_whole_number_is_accepted_exactly_within_its_range(
+            value in any::<i64>(),
+            (min, max) in (any::<i64>(), any::<i64>())
+                .prop_map(|(a, b)| (a.min(b), a.max(b))),
+        ) {
+            let checked = whole_number(FIELD, value, min, max);
+            if min <= value && value <= max {
+                prop_assert_eq!(checked, Ok(value));
+            } else {
+                prop_assert_eq!(
+                    checked,
+                    Err(FieldError::new(FIELD, FieldRule::OutOfRange { min, max }))
+                );
             }
         }
 

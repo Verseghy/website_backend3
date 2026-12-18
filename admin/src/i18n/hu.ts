@@ -358,8 +358,9 @@ export const hu = {
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
       // A file of the media library that a record names by its path, such as
-      // a Diáktoll issue's PDF and cover (`LibraryFileInput`); `path` is the
-      // path. Nothing is uploaded here: the picker offers the library's files.
+      // a Diáktoll issue's PDF and cover or a partner banner's image
+      // (`LibraryFileInput`); `path` is the path. Nothing is uploaded here: the
+      // picker offers the library's files.
       library_file: {
         choose: "Választás a médiatárból",
         replace: "Csere a médiatárból",
@@ -826,6 +827,54 @@ export const hu = {
           "Nem kötelező. Borítóképet csak „Médiatár kezelése” jogosultsággal lehet választani.",
         published: "A honlap csak a közzétett számokat mutatja.",
       },
+    },
+    // The partner banners of the home page (ADR 0019 §5, ADR 0082).
+    banners: {
+      name: "Partnerbanner |||| Partnerbannerek",
+      fields: {
+        // The image of the media library, shown as a thumbnail in the list.
+        image: "Kép",
+        alt: "Alternatív szöveg",
+        // An address on the site or elsewhere: the „link”, as on the menu
+        // item form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        height: "Magasság",
+        visible: "Látható a honlapon",
+        // The place in the list, with „Fel” and „Le” (`order`).
+        position: "Sorrend",
+      },
+      // The help texts under the inputs (SHR-08). The image's button takes
+      // no `aria-required`, so its help says that it is required.
+      help: {
+        image:
+          "Kötelező. A kép a médiatárból választható; új képet előbb a Médiatárba tölts fel.",
+        // For an account without „Médiatár kezelése”: on the edit page, which
+        // holds an image, and on the create page, which holds none.
+        image_no_picker:
+          "Kötelező. Másik képet csak a „Médiatár kezelése” jogosultsággal lehet választani.",
+        image_no_picker_empty:
+          "Kötelező. Képet csak a „Médiatár kezelése” jogosultsággal lehet választani, ezért új partnerbannert is csak azzal lehet felvenni.",
+        alt: "Ezt olvassa fel a képernyőolvasó, és ez látszik, ha a kép nem töltődik be: általában a partner neve.",
+        link: "A honlap egy címe perjellel kezdve, például /pages/partnereink, vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
+        height:
+          "Képpontban, 1 és 1000 között. Üresen hagyva a kép a saját magasságában látszik.",
+        visible:
+          "Kikapcsolva a partnerbanner megmarad, de a honlap nem mutatja. Az új partnerbanner a lista végére kerül.",
+      },
+      // The list's „Fel” and „Le” (ADR 0082); `name` is the banner's
+      // alternative text, `place` its place from 1.
+      order: {
+        up: "Fel",
+        up_help: "„%{name}” mozgatása egy hellyel feljebb",
+        down: "Le",
+        down_help: "„%{name}” mozgatása egy hellyel lejjebb",
+        place: "%{place}.",
+      },
+      // The height column: a height in pixels, or the image's own.
+      pixels: "%{height} px",
+      natural_height: "Eredeti",
+      // The image column of a stored path that names no file of the library.
+      no_image: "Nincs kép",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -1655,6 +1704,8 @@ export const hu = {
     //   unit of its own. Both numbers measure the same thing (`measured`:
     //   the submitted body, or what the sanitiser wrote from it), so the
     //   message never sets a limit against a size it does not apply to.
+    //   With `measured: "attributes"` both count the attributes of one tag
+    //   (ADR 0093), and the editor fills them in as plain numbers.
     image_alt_missing: "A(z) %{index}. képnek nincs alternatív szövege.",
     image_src_rejected:
       "A(z) %{index}. kép forrása nem engedélyezett. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",
@@ -1758,10 +1809,18 @@ export const hu = {
     // that a loaded revision brought back.
     field_unavailable_record:
       "Olyan elem is ki van választva, amely a lomtárban van, vagy már törölték. Vedd le, vagy válassz helyette másikat!",
+    // A whole number outside its range, such as a partner banner's height
+    // in pixels; `min` and `max` are the bounds, both allowed.
+    field_out_of_range: "%{min} és %{max} közötti egész szám legyen.",
+    // A link that is neither a path of the public site nor a web address,
+    // such as a partner banner's.
+    field_invalid_link:
+      "A link a honlap egy címe legyen, „/” jellel kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
     // A file of the media library that a record names by its path, such as
-    // a Diáktoll issue's PDF and cover (`LibraryFileInput`). The first two
-    // come only from a stale form or a script, since the picker offers
-    // nothing else; `folder` is the folder whose files the field takes.
+    // a Diáktoll issue's PDF and cover or a partner banner's image
+    // (`LibraryFileInput`). The first two come only from a stale form or a
+    // script, since the picker offers nothing else; `folder` is the folder
+    // whose files the field takes.
     field_invalid_library_image:
       "Ez nem a médiatár egyik képe. Válassz egy képet a médiatárból!",
     field_invalid_library_pdf:
@@ -1876,11 +1935,13 @@ export const hu = {
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
     // The site settings' own rules (parity NEW-03), each at its input: the
-    // list of phones, one phone's number, the OM identifier.
+    // list of phones, one phone's number, the OM identifier. One code
+    // refuses a number of another character and one without a digit, such
+    // as „-” (research: DECISIONS R59 (D267)), so its message states both.
     "site_settings.too_many_phones":
       "Legfeljebb %{max} telefonszám adható meg.",
     "site_settings.phone_invalid":
-      "A telefonszámban csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
+      "A telefonszámban legalább egy számjegynek kell lennie, és csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
     "site_settings.om_identifier_invalid":
       "Az OM-azonosító pontosan hat számjegy, a kezdő nullákkal együtt, például 035992.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets

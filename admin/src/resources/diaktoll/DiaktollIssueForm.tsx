@@ -21,9 +21,12 @@
  * which the server counts in characters and ra-core's `maxLength` in UTF-16
  * units.
  *
- * „Visszaállítás erre a változatra” loads every field of the revision,
- * `published` included: only the post and the page forms keep it (ADR 0063,
- * ADR 0073 §2).
+ * „Visszaállítás erre a változatra” loads every field of the revision but
+ * `published`, which keeps what the form holds, as a post's and a page's
+ * publishing switches do (ADR 0092, which extends ADR 0063 and ADR 0073 to
+ * the Diáktoll issues): restoring an old version never lists or hides an
+ * issue on the public site by itself, and the notice above the form names
+ * „Közzétéve” when the revision had it otherwise.
  */
 import { required } from "ra-core"
 
@@ -31,6 +34,7 @@ import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import { BooleanInput, TextInput } from "@/components/admin"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { DateInput } from "@/resources/DateInput"
+import type { KeptField } from "@/resources/history/LoadedRevision"
 import { LibraryFileInput } from "@/resources/LibraryFileInput"
 import {
   ResourceCreate,
@@ -49,6 +53,16 @@ const REQUIRED = required()
 
 /** The label of the publishing switch, the state it turns on. */
 const PUBLISHED_LABEL: MessageKey = "resources.diaktoll_issues.state.published"
+
+/**
+ * The field that a revert leaves as the form holds it: whether the public
+ * site lists the issue, which says who sees it, not what it holds
+ * (ADR 0092). The notice names it by its switch, „Közzétéve”, since its field
+ * label, „Állapot”, names the list column.
+ */
+const KEEP_ON_REVERT: readonly KeptField[] = [
+  { source: "published", label: PUBLISHED_LABEL },
+]
 
 /**
  * A new issue is hidden until the editor publishes it, as the column's
@@ -90,7 +104,7 @@ function refusePdf(file: MediaEntryResponse) {
  */
 function DiaktollIssueForm() {
   return (
-    <ResourceForm defaultValues={DEFAULT_VALUES}>
+    <ResourceForm defaultValues={DEFAULT_VALUES} keepOnRevert={KEEP_ON_REVERT}>
       {/* aria-required: the marker itself is hidden from screen readers. */}
       <TextInput
         source="title"

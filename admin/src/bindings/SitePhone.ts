@@ -7,7 +7,8 @@
  * A save sends `number` and may leave `label` out or send `null` for a
  * number without a label; any other member is refused. The server trims
  * both: the number then has 1 to 32 characters of the digits, the space
- * and `+ ( ) / -`, the label at most 64 characters.
+ * and `+ ( ) / -`, at least one of them a digit, the label at most 64
+ * characters.
  */
 export type SitePhone = { 
 /**

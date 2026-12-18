@@ -41,7 +41,6 @@ use super::{
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     media_paths::UploadsPath,
     revision::RevisionSnapshot,
-    storage_rules::library_file_url,
 };
 
 /// The title field of an issue save, as the request DTO spells it
@@ -199,24 +198,6 @@ impl DiaktollInput {
 /// [`PDF_FIELD`].
 pub fn check_pdf_file(head: Option<&[u8]>) -> Result<(), FieldError> {
     library_refs::pdf_content(PDF_FIELD, head)
-}
-
-/// The root-relative address of a file of an issue, `/storage/uploads/...`,
-/// which the admin shows and opens (ADR 0015 §3, "Media URLs in the admin
-/// API"): each segment of the stored path percent-encoded
-/// (`super::storage_rules::library_file_url`).
-///
-/// - `stored`: the stored path, such as `uploads/diaktoll/2021osz.pdf`.
-///
-/// `None` for a stored value that is no path of the media library, which no
-/// save writes; the admin then shows the file as missing rather than an
-/// address that leads nowhere.
-#[must_use]
-pub fn file_src(stored: &str) -> Option<String> {
-    UploadsPath::parse(stored)
-        .ok()
-        .filter(|path| path.segments().count() >= 2)
-        .map(|path| library_file_url(&path))
 }
 
 /// The revision snapshot of an issue (ADR 0011 §4): its five editable fields
@@ -501,21 +482,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_shown_at_its_storage_address() {
-        assert_eq!(
-            file_src(PDF).as_deref(),
-            Some("/storage/uploads/diaktoll/ujsag_final_2021osz.pdf")
-        );
-        assert_eq!(
-            file_src("uploads/diaktoll/2021 ősz.pdf").as_deref(),
-            Some("/storage/uploads/diaktoll/2021%20%C5%91sz.pdf")
-        );
-        for stored in ["", "uploads", "diaktoll/a.pdf", "uploads/../a.pdf"] {
-            assert_eq!(file_src(stored), None, "{stored}");
-        }
-    }
-
-    #[test]
     fn the_issue_list_meets_the_list_contract() {
         assert_eq!(LIST.problems(), Vec::<String>::new());
     }
@@ -698,14 +664,6 @@ mod tests {
                 read_snapshot::<DiaktollRevision>(1, Value::Object(stored)),
                 Ok(revision)
             );
-        }
-
-        #[test]
-        fn a_stored_file_is_shown_under_storage_or_not_at_all(stored in any::<String>()) {
-            if let Some(src) = file_src(&stored) {
-                prop_assert!(src.starts_with("/storage/uploads/"));
-                prop_assert!(!src.contains(' '));
-            }
         }
 
         #[test]
