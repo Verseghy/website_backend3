@@ -1,11 +1,12 @@
 /**
- * The „Események” list (parity EVT-01, EVT-03) mounted as `main.tsx` mounts
+ * The „Események” list (parity EVT-01, EVT-03, EVT-04) mounted as `main.tsx` mounts
  * the admin, over one `fetch` stub that plays `/api/admin/auth/me` and
  * `/api/admin/events`. The stub answers the same invented events whatever
  * the query: ordering and searching are the server's
  * (`tests/requests/admin_events.rs`, and `e2e/events.spec.ts` against
- * backend3). These tests check what the screen shows and what it asks for;
- * the test setup fails a test on a missing Hungarian key.
+ * backend3, and `e2e/event-trash.spec.ts` for the trash). These tests check
+ * what the screen shows and what it asks for; the test setup fails a test on
+ * a missing Hungarian key.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -16,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { EventResponse } from "@/bindings/EventResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
@@ -59,7 +61,10 @@ const EVENTS: readonly EventResponse[] = [
   },
 ]
 
-/** An invented account with `edit events`, as the secretary has it. */
+/**
+ * An invented account with `edit events`, as the secretary has it: every
+ * event action but the permanent delete, which needs the `admin` role.
+ */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Titkár",
@@ -70,7 +75,34 @@ const ME: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
-  access: { events: ["list", "show", "create", "edit", "history"] },
+  access: {
+    events: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
+}
+
+/** An invented admin, who may also delete an event for good. */
+const ADMIN: MeResponse = {
+  ...ME,
+  roles: ["admin"],
+  is_admin: true,
+  access: {
+    events: [
+      "list",
+      "show",
+      "create",
+      "edit",
+      "delete",
+      "restore",
+      "purge",
+      "history",
+    ],
+  },
+}
+
+/** When and by whom the trash's event was deleted, as the server sends it. */
+const DELETED: DeletionResponse = {
+  at: "2026-12-01T08:00:00Z",
+  by: { kind: "user", name: "Másik Titkár", active: true },
 }
 
 /** The default first request: page 1 of 25, the latest start first. */
@@ -83,15 +115,16 @@ const FIRST_PAGE =
  *
  * @param events - the events that the list answers, „Ábra-próbaverseny”
  *   among them.
+ * @param me - the signed-in account.
  * @returns a function that gives the event requests sent so far (path and
  *   query), and the memory router.
  */
-async function mountEvents(events = EVENTS) {
+async function mountEvents(events = EVENTS, me: MeResponse = ME) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/api/admin/events":
         return Response.json({ data: events, total: events.length })
       default: {
@@ -148,6 +181,21 @@ async function mountEvents(events = EVENTS) {
 
 const { fields } = hu.resources.events
 
+/**
+ * The text of each cell of the table's rows that shows an event's fields,
+ * the header included: the row's tick box and buttons left out.
+ *
+ * @returns the cells' texts, row by row.
+ */
+function shownFields(): string[][] {
+  const rows = within(screen.getByRole("table")).getAllByRole("row")
+  return rows.map((row) =>
+    [...row.querySelectorAll("th, td")]
+      .map((cell) => cell.textContent)
+      .slice(1, -1)
+  )
+}
+
 /** The columns of the list, which it sorts by. */
 const COLUMNS = {
   title: fields.title,
@@ -169,12 +217,7 @@ describe("the „Események” list", () => {
       screen.getByRole("heading", { name: "Események" })
     ).toBeInTheDocument()
     expect(new Set(requests())).toEqual(new Set([FIRST_PAGE]))
-    const rows = within(screen.getByRole("table")).getAllByRole("row")
-    expect(
-      rows.map((row) =>
-        [...row.querySelectorAll("th, td")].map((cell) => cell.textContent)
-      )
-    ).toEqual([
+    expect(shownFields()).toEqual([
       ["Cím", "Leírás", "Kezdete", "Vége"],
       // A whole-day event reads 00:00 to 23:59 (EVT-03).
       ["Cukrászati próbanap", "", "2026. 12. 01. 00:00", "2026. 12. 01. 23:59"],
@@ -237,7 +280,7 @@ describe("the „Események” list", () => {
     })
   })
 
-  it("opens an event's edit form from its row, and offers „Új” (EVT-01)", async () => {
+  it("opens an event's edit form from its row or its link, and offers „Új” (EVT-01)", async () => {
     const { router } = await mountEvents()
     expect(
       screen.getByRole("link", { name: hu.ra.action.create })
@@ -245,12 +288,72 @@ describe("the „Események” list", () => {
     for (const row of screen.getAllByRole("row").slice(1)) {
       expect(row).toHaveClass("cursor-pointer")
     }
+    expect(
+      (await screen.findAllByRole("link", { name: hu.ra.action.edit })).map(
+        (link) => link.getAttribute("href")
+      )
+    ).toEqual(["/admin/events/4", "/admin/events/9", "/admin/events/5"])
     await userEvent.click(screen.getByText("Ábra-próbaverseny"))
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/events/5")
     })
-    // The trash comes with its own slice: no row is selected.
-    expect(screen.queryByRole("checkbox")).toBeNull()
+  })
+
+  it("offers „Törlés” in each row and for the selected rows of an account that may delete (EVT-04)", async () => {
+    await mountEvents()
+    const table = within(screen.getByRole("table"))
+    // One tick box per row, and one for the whole page.
+    expect(await table.findAllByRole("checkbox")).toHaveLength(
+      EVENTS.length + 1
+    )
+    for (const row of table.getAllByRole("row").slice(1)) {
+      expect(
+        await within(row).findByRole("button", { name: hu.ra.action.delete })
+      ).toBeVisible()
+    }
+    await userEvent.click(table.getAllByRole("checkbox")[0])
+    expect(await screen.findByText("3 elem kijelölve")).toBeInTheDocument()
+  })
+
+  it("offers no „Törlés” and selects no row for an account that may not delete", async () => {
+    await mountEvents(EVENTS, {
+      ...ME,
+      access: { events: ["list", "show", "create", "edit", "history"] },
+    })
+    await screen.findAllByRole("link", { name: hu.ra.action.edit })
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
+    expect(
+      within(screen.getByRole("table")).queryAllByRole("checkbox")
+    ).toEqual([])
+  })
+
+  it("lists the trash in the same order, with „Visszaállítás” and, for an admin, „Végleges törlés” (EVT-04)", async () => {
+    const trashed = [{ ...EVENTS[2], deleted: DELETED }]
+    const { requests } = await mountEvents(trashed, ADMIN)
+    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    await waitFor(() => {
+      expect(requests()).toContain(`${FIRST_PAGE}&trashed=true`)
+    })
+    const row = await screen.findByRole("row", { name: /Ábra-próbaverseny/ })
+    expect(row).toHaveTextContent("Másik Titkár")
+    for (const name of [hu.trash.restore.action, hu.trash.purge.action]) {
+      expect(await within(row).findByRole("button", { name })).toBeVisible()
+    }
+    // The global trash restores and purges several at once.
+    expect(screen.queryAllByRole("checkbox")).toEqual([])
+  })
+
+  it("offers no „Végleges törlés” in the trash without the `admin` role", async () => {
+    await mountEvents([{ ...EVENTS[2], deleted: DELETED }])
+    const row = await screen.findByRole("row", { name: /Ábra-próbaverseny/ })
+    expect(
+      await within(row).findByRole("button", { name: hu.trash.restore.action })
+    ).toBeVisible()
+    expect(
+      within(row).queryByRole("button", { name: hu.trash.purge.action })
+    ).toBeNull()
   })
 
   it("is linked from the sidebar for an account with `edit events`", async () => {

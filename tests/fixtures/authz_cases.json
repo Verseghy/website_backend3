@@ -3772,7 +3772,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3782,7 +3782,7 @@
       "resource": "events",
       "action": "show",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3792,7 +3792,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3819,7 +3819,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "purge", "history"],
       "expected": true
     },
     {
@@ -3855,7 +3855,7 @@
       "resource": "events",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3865,7 +3865,7 @@
       "resource": "events",
       "action": "edit",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3875,7 +3875,7 @@
       "resource": "events",
       "action": "history",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3905,13 +3905,97 @@
       "expected": false
     },
     {
-      "name": "the event trash is not offered before its routes exist",
-      "permissions": ["edit events"],
+      "name": "a secretary moves an event to the trash",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
       "is_admin": false,
       "resource": "events",
       "action": "delete",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit events alone restores an event",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "restore",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens and edit colleagues never move an event to the trash",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "delete",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit canteens and edit colleagues never restore an event",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "restore",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge an event",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "events",
+      "action": "purge",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "purge", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge an event",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "events",
+      "action": "purge",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
