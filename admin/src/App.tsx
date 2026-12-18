@@ -44,12 +44,13 @@
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
  * events („Események”), of the menu items („Információk menü”, a tree with
- * the forms beside it), of the canteen's dishes („Ételek”) and of the
- * colleagues („Munkatársak”), the lists of the canteen days („Menzanapok”),
- * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
- * library („Médiatár”), the global trash („Lomtár”), the activity log
- * („Tevékenységnapló”), and the site settings („Oldalbeállítások”), one
- * record that its list page edits.
+ * the forms beside it), of the canteen's dishes („Ételek”), of the
+ * colleagues („Munkatársak”) and of the Diáktoll issues („Diáktoll-számok”),
+ * the lists of the canteen days („Menzanapok”), the roles („Szerepkörök”)
+ * and the permissions („Jogosultságok”), the media library („Médiatár”),
+ * the global trash („Lomtár”), the activity log („Tevékenységnapló”), and
+ * the site settings („Oldalbeállítások”), one record that its list page
+ * edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -95,6 +96,12 @@ import {
   ColleagueEdit,
 } from "@/resources/colleagues/ColleagueForm"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
+import { DIAKTOLL_ISSUES_RESOURCE } from "@/resources/diaktoll/diaktoll-handlers"
+import {
+  DiaktollIssueCreate,
+  DiaktollIssueEdit,
+} from "@/resources/diaktoll/DiaktollIssueForm"
+import { DiaktollIssueList } from "@/resources/diaktoll/DiaktollIssueList"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
 import { DishList } from "@/resources/dishes/DishList"
@@ -332,6 +339,13 @@ export function AdminApp({
         recordRepresentation="name"
       />
       <Resource name={CANTEEN_DAYS_RESOURCE} list={CanteenDayList} />
+      <Resource
+        name={DIAKTOLL_ISSUES_RESOURCE}
+        list={DiaktollIssueList}
+        create={DiaktollIssueCreate}
+        edit={DiaktollIssueEdit}
+        recordRepresentation="title"
+      />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
       <Resource

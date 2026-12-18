@@ -30,6 +30,10 @@ import {
   COLLEAGUES_RESOURCE,
   createColleagueHandlers,
 } from "./colleagues/colleague-handlers"
+import {
+  DIAKTOLL_ISSUES_RESOURCE,
+  createDiaktollIssueHandlers,
+} from "./diaktoll/diaktoll-handlers"
 import { DISHES_RESOURCE, createDishHandlers } from "./dishes/dish-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
 import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
@@ -73,6 +77,7 @@ export function createResourceHandlers(): Readonly<
     [EVENTS_RESOURCE]: createEventHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
     [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
+    [DIAKTOLL_ISSUES_RESOURCE]: createDiaktollIssueHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),

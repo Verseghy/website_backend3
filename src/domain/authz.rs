@@ -804,6 +804,14 @@ pub struct ResourceAccess {
 ///   it. The record cannot be created, deleted or restored (ADR 0007 §4:
 ///   "the settings record cannot be deleted"), so the row offers none of
 ///   those, and no `show`: the screen is the form.
+/// - `diaktoll_issues`: `list`, `show`, `create`, `edit`, `delete`, `restore`
+///   and `history`, for `edit diaktoll` („Diáktoll-számok szerkesztése”,
+///   ADR 0007 §4), and `purge`, for the `admin` role: the „Diáktoll-számok”
+///   screen, under the table's name while its routes are under
+///   `/diaktoll-issues`. ADR 0019 §5 adds `manage media` to editing them,
+///   because their files come from the media library: the media library's
+///   own routes ask for it, and the screen offers its file pickers only with
+///   it, so the row asks only for `edit diaktoll`.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1175,6 +1183,40 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "diaktoll_issues",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
             ),
         ],
     },
@@ -2957,6 +2999,42 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");
             assert!(!map.contains_key("canteen-days"), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_diaktoll_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_diaktoll() {
+        // ADR 0007 §2, §4: `edit diaktoll` is a release-1 permission that
+        // only the admin role holds; anyone else gets it as an extra grant.
+        // The row is under the table's name. `manage media` adds nothing to
+        // it: the screen asks for it beside the row (the row's comment).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditDiaktoll]), editor),
+            (
+                account(&[], &[Permission::EditDiaktoll, Permission::ManageMedia]),
+                editor,
+            ),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Secretary], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (account(&[], &[Permission::ManageMedia]), &[]),
+            (AccountGrants::default(), &[]),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            let offered: Vec<&str> = map
+                .get("diaktoll_issues")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+            assert!(!map.contains_key("diaktoll-issues"), "{grants:?}");
         }
     }
 

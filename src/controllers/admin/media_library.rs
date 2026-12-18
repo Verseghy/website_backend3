@@ -143,10 +143,16 @@ impl MediaLibrary {
     }
 }
 
-/// The media library handle of this app context.
+/// The media library handle of this app context, which the library's own
+/// routes use and so does a save that reads a library file it names (a
+/// Diáktoll issue's PDF, `super::diaktoll`).
 ///
 /// - `ctx`: the request's app context.
-fn library(ctx: &AppContext) -> Result<MediaLibrary> {
+///
+/// # Errors
+///
+/// An internal error when the context was not built by `App::boot`.
+pub(super) fn library(ctx: &AppContext) -> Result<MediaLibrary> {
     ctx.shared_store.get::<MediaLibrary>().ok_or_else(|| {
         Error::string(
             "the media library handle is missing from the shared store; App::after_context \

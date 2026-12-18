@@ -78,6 +78,13 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_email: [],
   field_unknown_image: [],
   field_unavailable_record: [],
+  // A file of the media library that a record names by its path
+  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs).
+  field_invalid_library_image: [],
+  field_invalid_library_pdf: [],
+  field_outside_library_folder: ["folder"],
+  field_missing_library_file: [],
+  field_not_pdf: [],
   invalid_revert_of: [],
   record_changed: [],
   "label.name_taken": ["name"],

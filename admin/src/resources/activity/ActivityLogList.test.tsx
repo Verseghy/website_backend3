@@ -360,6 +360,7 @@ describe("the filters of the log", () => {
     expect(options.map((option) => option.textContent)).toEqual([
       "Bejegyzés",
       "Címke",
+      "Diáktoll-szám",
       "Esemény",
       "Étel",
       "Felhasználó",

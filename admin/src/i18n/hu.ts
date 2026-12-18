@@ -357,6 +357,19 @@ export const hu = {
         saved_without:
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
+      // A file of the media library that a record names by its path, such as
+      // a Diáktoll issue's PDF and cover (`LibraryFileInput`); `path` is the
+      // path. Nothing is uploaded here: the picker offers the library's files.
+      library_file: {
+        choose: "Választás a médiatárból",
+        replace: "Csere a médiatárból",
+        remove: "Eltávolítás",
+        // Alternative text of a chosen image.
+        image: "A kiválasztott kép",
+        // A link that opens the chosen file in a tab of its own.
+        open: "Megnyitás",
+        path: "Fájl: %{path}",
+      },
       // The notice above an edit form whose save the server refused because
       // the record was saved again since the form read it (ADR 0064). Both
       // buttons are named in the message: „Újabb változat betöltése” shows
@@ -775,6 +788,43 @@ export const hu = {
           "A honlap láblécének alsó sorában látszik, a honlappal kapcsolatos visszajelzésekhez.",
         om_identifier:
           "Hat számjegy, a kezdő nullákkal együtt, például 035992.",
+      },
+    },
+    // The issues of the student paper Diáktoll (parity NEW-04, ADR 0019 §5).
+    diaktoll_issues: {
+      name: "Diáktoll-szám |||| Diáktoll-számok",
+      fields: {
+        title: "Cím",
+        // The issue's calendar day, shown as ADR 0021 §5's date.
+        date: "Dátum",
+        // Files of the media library, named by their paths.
+        pdf: "PDF-fájl",
+        cover_image: "Borítókép",
+        // Published or hidden, shown as `state`; the form's switch is
+        // labelled `state.published`.
+        published: "Állapot",
+      },
+      // What `published` says, in the list and on the form's switch.
+      state: {
+        published: "Közzétéve",
+        hidden: "Rejtett",
+      },
+      // The help texts under the inputs (SHR-08). The files come from the
+      // media library, whose picker needs `manage media` (ADR 0019 §5):
+      // without it the form shows the `*_no_picker` texts, and an empty PDF
+      // field, as on the create page, `pdf_no_picker_empty`.
+      help: {
+        date: "A szám megjelenésének napja. A honlap a legújabb számmal kezdi a listát.",
+        pdf: "Kötelező. Egy PDF-fájl a médiatár „uploads/diaktoll” mappájából vagy annak egy almappájából. Új fájlt előbb a Médiatárba tölts fel.",
+        pdf_no_picker:
+          "Kötelező. Másik PDF-fájlt csak „Médiatár kezelése” jogosultsággal lehet választani.",
+        pdf_no_picker_empty:
+          "Kötelező. PDF-fájlt csak „Médiatár kezelése” jogosultsággal lehet választani, ezért új Diáktoll-számot is csak azzal lehet felvenni.",
+        cover_image:
+          "Nem kötelező. Egy kép a médiatárból, amelyet a honlap a szám mellett mutat.",
+        cover_image_no_picker:
+          "Nem kötelező. Borítóképet csak „Médiatár kezelése” jogosultsággal lehet választani.",
+        published: "A honlap csak a közzétett számokat mutatja.",
       },
     },
     roles: {
@@ -1692,6 +1742,22 @@ export const hu = {
     // that a loaded revision brought back.
     field_unavailable_record:
       "Olyan elem is ki van választva, amely a lomtárban van, vagy már törölték. Vedd le, vagy válassz helyette másikat!",
+    // A file of the media library that a record names by its path, such as
+    // a Diáktoll issue's PDF and cover (`LibraryFileInput`). The first two
+    // come only from a stale form or a script, since the picker offers
+    // nothing else; `folder` is the folder whose files the field takes.
+    field_invalid_library_image:
+      "Ez nem a médiatár egyik képe. Válassz egy képet a médiatárból!",
+    field_invalid_library_pdf:
+      "Ez nem a médiatár egyik PDF-fájlja. Válassz egy PDF-fájlt a médiatárból!",
+    field_outside_library_folder:
+      "Ide csak a médiatár „%{folder}” mappájából vagy annak almappáiból választhatsz fájlt.",
+    // The file was removed from the library, or renamed, since it was picked.
+    field_missing_library_file:
+      "Ez a fájl már nincs meg a médiatárban. Válassz egy másikat!",
+    // A file whose name ends in .pdf but whose content is no PDF.
+    field_not_pdf:
+      "Ez a fájl nem PDF, csak a neve végződik .pdf-re. Tölts fel egy valódi PDF-fájlt a médiatárba, és azt válaszd!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).

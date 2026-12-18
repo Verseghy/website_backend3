@@ -717,8 +717,10 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
         .expect(Method::GET, &record, Some(editor), StatusCode::OK)
         .await;
 
-    // The same two steps for the selected rows of the list (ADR 0056).
-    let name = resource.rsplit('/').next().expect("a path");
+    // The same two steps for the selected rows of the list (ADR 0056). A
+    // result names the record's type, the table, which the path may spell
+    // otherwise (`/diaktoll-issues`).
+    let name = S::ENTITY_TYPE;
     for (step, action) in [("delete", Action::Delete), ("restore", Action::Restore)] {
         let path = format!("{resource}/{step}");
         calls

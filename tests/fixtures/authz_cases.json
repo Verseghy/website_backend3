@@ -1806,6 +1806,112 @@
       "expected": false
     },
     {
+      "name": "edit diaktoll alone lists the Diáktoll issues",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone edits an issue",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone moves an issue to the trash",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll with manage media restores an issue",
+      "permissions": ["manage media", "edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone may not purge an issue",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge an issue",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "diaktoll_issues",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "manage media alone lists no Diáktoll issues",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary creates no Diáktoll issue",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
       "name": "view logs alone lists the global trash",
       "permissions": ["view logs"],
       "is_admin": false,

@@ -117,6 +117,16 @@
 //! an end. A time that the spring change skips is the shared
 //! `field_invalid_time` on its field.
 //!
+//! The Diáktoll issue writes (parity NEW-04; ADR 0019 §5) add the first
+//! fields that name a file of the media library by its path
+//! (`domain::library_refs`), and so the `422`s of such a field, shared by
+//! every resource that gets one (a partner banner's image is the next):
+//! `field_invalid_library_image` and `field_invalid_library_pdf`, a path
+//! that names no image or no PDF of the library; `field_outside_library_folder`
+//! (`params`: `folder`), a file of another folder than the field's; and,
+//! from the file that the server reads, `field_missing_library_file` and
+//! `field_not_pdf`, a PDF that is not there or whose content is no PDF.
+//!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
 //! It is a code of its own, because its message names the live label and
@@ -378,6 +388,25 @@ pub enum ErrorCode {
     /// `422`: a field of a create or an update names a record that does not
     /// exist or is in the trash. `field`: the field.
     FieldUnavailableRecord,
+    /// `422`: a field that names an image of the media library holds no
+    /// path of one: `uploads/`, its folders and a file name with an image's
+    /// extension (ADR 0015 §5). `field`: the field.
+    FieldInvalidLibraryImage,
+    /// `422`: a field that names a PDF file of the media library holds no
+    /// path of one: `uploads/`, its folders and a file name that ends in
+    /// `.pdf`. `field`: the field.
+    FieldInvalidLibraryPdf,
+    /// `422`: the media library's file is not in the folder that the field
+    /// takes its files from, or one below it. `field`: the field; `params`:
+    /// `folder`, the folder's path, such as `uploads/diaktoll`.
+    FieldOutsideLibraryFolder,
+    /// `422`: the media library has no file at the path that the field
+    /// names, or reaches it only through a symbolic link. `field`: the field.
+    FieldMissingLibraryFile,
+    /// `422`: the media library's file that the field names does not hold a
+    /// PDF: its content does not start with `%PDF-`, whatever its name says.
+    /// `field`: the field.
+    FieldNotPdf,
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
@@ -747,6 +776,11 @@ impl ErrorCode {
             | Self::FieldInvalidEmail
             | Self::FieldUnknownImage
             | Self::FieldUnavailableRecord
+            | Self::FieldInvalidLibraryImage
+            | Self::FieldInvalidLibraryPdf
+            | Self::FieldOutsideLibraryFolder
+            | Self::FieldMissingLibraryFile
+            | Self::FieldNotPdf
             | Self::InvalidRevertOf
             | Self::PostDateRequired
             | Self::PostAuthorRequired
@@ -890,6 +924,13 @@ impl ErrorCode {
             Self::FieldUnavailableRecord => {
                 "The field names a record that does not exist or is in the trash"
             }
+            Self::FieldInvalidLibraryImage => "The field names no image of the media library",
+            Self::FieldInvalidLibraryPdf => "The field names no PDF file of the media library",
+            Self::FieldOutsideLibraryFolder => {
+                "The media library's file is not in the folder that the field takes its files from"
+            }
+            Self::FieldMissingLibraryFile => "The media library has no file at this path",
+            Self::FieldNotPdf => "The file's content is not a PDF",
             Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::RecordChanged => {
                 "The record was saved again after the version that this save is based on"
@@ -1182,6 +1223,27 @@ mod tests {
                 422,
                 "field_unavailable_record",
             ),
+            (
+                ErrorCode::FieldInvalidLibraryImage,
+                422,
+                "field_invalid_library_image",
+            ),
+            (
+                ErrorCode::FieldInvalidLibraryPdf,
+                422,
+                "field_invalid_library_pdf",
+            ),
+            (
+                ErrorCode::FieldOutsideLibraryFolder,
+                422,
+                "field_outside_library_folder",
+            ),
+            (
+                ErrorCode::FieldMissingLibraryFile,
+                422,
+                "field_missing_library_file",
+            ),
+            (ErrorCode::FieldNotPdf, 422, "field_not_pdf"),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::RecordChanged, 409, "record_changed"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
@@ -1368,7 +1430,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

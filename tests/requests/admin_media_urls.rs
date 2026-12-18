@@ -75,6 +75,8 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES (1, 1, 0); \
      INSERT INTO site_settings (id, address, phones) \
      VALUES (1, 'Próba utca 1.', '[{\"number\": \"1\", \"label\": null}]'); \
+     INSERT INTO diaktoll_issues (id, title, date, pdf, cover_image) VALUES \
+     (1, 'Ősz', '2021-11-14 23:00:00+00', 'uploads/diaktoll/osz.pdf', 'uploads/kep.jpg'); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
 /// The upload routes of existing records, and the path that the test posts
@@ -106,7 +108,7 @@ const UPLOADS: [(&str, &str); 5] = [
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 8] {
+fn first_revisions() -> [(&'static str, Value); 9] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -169,6 +171,16 @@ fn first_revisions() -> [(&'static str, Value); 8] {
                 "contact_email": null,
                 "footer_email": null,
                 "om_identifier": null,
+            }),
+        ),
+        (
+            "diaktoll_issues",
+            json!({
+                "title": "Ősz",
+                "date": "2021-11-15",
+                "pdf": "uploads/diaktoll/osz.pdf",
+                "cover_image": "uploads/kep.jpg",
+                "published": false,
             }),
         ),
     ]
@@ -249,6 +261,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "GET /api/admin/colleagues",
                 "GET /api/admin/colleagues/{id}",
                 "GET /api/admin/colleagues/{id}/revisions/{no}",
+                "GET /api/admin/diaktoll-issues",
+                "GET /api/admin/diaktoll-issues/{id}",
                 "GET /api/admin/media",
                 "GET /api/admin/posts",
                 "GET /api/admin/posts/{id}",

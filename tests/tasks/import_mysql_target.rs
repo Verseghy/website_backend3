@@ -112,6 +112,10 @@ async fn a_freshly_migrated_target_passes_both_checks() {
 /// ADR 0019 §5, for example) comes here.
 const NEVER_WRITTEN: &[(&str, &str)] = &[
     (
+        "diaktoll_issues",
+        "the Diáktoll issues, which release 1 adds (ADR 0019 §5): no legacy table holds them",
+    ),
+    (
         "login_throttle_accounts",
         "the sign-in throttle's counters, which sign-in attempts write, before the import too",
     ),

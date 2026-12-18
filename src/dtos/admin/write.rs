@@ -342,8 +342,9 @@ pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
 /// so the form shows the message at that input; the English `description`
 /// names the field and the rule; `params` holds what the Hungarian message
 /// needs, `max` (in characters) for a text that is too long, `min` for one that
-/// is too short, `max_year` for a day that cannot be stored, and nothing for
-/// the other rules.
+/// is too short, `max_year` for a day that cannot be stored, `folder` for a
+/// file of the media library outside the field's folder, and nothing for the
+/// other rules.
 #[must_use]
 pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
     let (code, params) = match error.rule {
@@ -377,6 +378,14 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
         FieldRule::InvalidEmail => (ErrorCode::FieldInvalidEmail, BTreeMap::new()),
         FieldRule::UnknownImage => (ErrorCode::FieldUnknownImage, BTreeMap::new()),
         FieldRule::UnavailableRecord => (ErrorCode::FieldUnavailableRecord, BTreeMap::new()),
+        FieldRule::InvalidLibraryImage => (ErrorCode::FieldInvalidLibraryImage, BTreeMap::new()),
+        FieldRule::InvalidLibraryPdf => (ErrorCode::FieldInvalidLibraryPdf, BTreeMap::new()),
+        FieldRule::OutsideLibraryFolder { folder } => (
+            ErrorCode::FieldOutsideLibraryFolder,
+            BTreeMap::from([("folder".to_owned(), ErrorParam::Text(folder.to_owned()))]),
+        ),
+        FieldRule::MissingLibraryFile => (ErrorCode::FieldMissingLibraryFile, BTreeMap::new()),
+        FieldRule::NotPdf => (ErrorCode::FieldNotPdf, BTreeMap::new()),
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -736,6 +745,29 @@ mod tests {
                 "field_unavailable_record",
                 json!({}),
             ),
+            (
+                FieldRule::InvalidLibraryImage,
+                "field_invalid_library_image",
+                json!({}),
+            ),
+            (
+                FieldRule::InvalidLibraryPdf,
+                "field_invalid_library_pdf",
+                json!({}),
+            ),
+            (
+                FieldRule::OutsideLibraryFolder {
+                    folder: "uploads/diaktoll",
+                },
+                "field_outside_library_folder",
+                json!({"folder": "uploads/diaktoll"}),
+            ),
+            (
+                FieldRule::MissingLibraryFile,
+                "field_missing_library_file",
+                json!({}),
+            ),
+            (FieldRule::NotPdf, "field_not_pdf", json!({})),
         ] {
             let error = FieldError::new("name", rule);
             let envelope = field_error_envelope(&error);
