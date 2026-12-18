@@ -1402,6 +1402,16 @@
       "expected": false
     },
     {
+      "name": "edit menu never restores a page",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
       "name": "the admin role may purge a page",
       "permissions": [
         "edit posts",
@@ -1844,6 +1854,26 @@
       "record": { "id": 7 },
       "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
+    },
+    {
+      "name": "manage media alone never moves an issue to the trash",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "manage media alone never restores an issue",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
     },
     {
       "name": "edit diaktoll alone may not purge an issue",

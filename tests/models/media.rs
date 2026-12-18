@@ -44,7 +44,7 @@ use backend3::{
     },
     settings::{ImageOptimisationSettings, MediaSettings},
 };
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, future::Either, stream};
 
 use crate::support::{TempMedia, image_fixture, time_limit};
 
@@ -830,8 +830,35 @@ async fn the_optimiser_settings_are_the_ones_passed() {
     );
 }
 
-#[tokio::test]
-async fn one_optimisation_runs_at_a_time() {
+/// The permit of ADR 0015 §7: one optimisation at a time per process, held
+/// for as long as the store's blocking work runs.
+///
+/// The test runs on a runtime of its own with one blocking thread, which it
+/// keeps busy while it polls the store, instead of `#[tokio::test]`'s,
+/// whose pool starts another blocking thread (up to 512) whenever none is
+/// idle. Tokio leaves a blocking task in its queue while no thread may take
+/// it (`Builder::max_blocking_threads`, "Queue Behavior"), so the store's
+/// blocking work cannot start, let alone end, until the test lets it: the
+/// polls below see the store waiting for its work on every machine, however
+/// fast its disk or however busy its CPUs. (On the default runtime the work
+/// started at once and, ending in two `fsync`s, usually outlasted the two
+/// polls, but a fast disk or a busy machine let it end first.) Once the
+/// test lets it run, the work takes as long as the disk needs: no time limit
+/// covers it, so a slow `fsync` does not fail the test either; only the
+/// permit's hand-over after a store that has ended has one. No sleep orders
+/// the steps.
+#[test]
+fn one_optimisation_runs_at_a_time() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    runtime.block_on(one_optimisation_at_a_time());
+}
+
+/// The steps of [`one_optimisation_runs_at_a_time`], on its runtime.
+async fn one_optimisation_at_a_time() {
     let volume = TempMedia::new();
     let gate = UploadGate::new();
     let gif = image_fixture("gif/still.gif");
@@ -864,12 +891,24 @@ async fn one_optimisation_runs_at_a_time() {
     // Once the permit is free, the store runs, and holds the permit for as
     // long as its blocking work runs: polled once, it has taken the permit
     // and handed the work to a blocking thread, so another acquire waits,
-    // and gets the permit only once the file is in place. (The work ends
-    // with two `fsync`s, which take far longer than the two polls here.)
+    // and gets the permit only once the file is in place. The runtime's one
+    // blocking thread is kept busy meanwhile, so the work waits in the queue
+    // until the test lets it run. The holder ends on the test's word, or
+    // when a failed assertion drops `release`, so that the runtime can still
+    // shut down.
     drop(held);
     let received = receive(volume.settings(), "a.gif", &gif)
         .await
         .expect("received");
+    let (started, holder_started) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || {
+        started.send(()).expect("the test waits for the start");
+        // `Err` means that the test dropped `release`; the hold ends either
+        // way.
+        let _ = released.recv();
+    });
+    holder_started.await.expect("the blocking thread is held");
     let mut storing = std::pin::pin!(store(received));
     assert!(
         pending_after_one_poll(storing.as_mut()),
@@ -878,15 +917,58 @@ async fn one_optimisation_runs_at_a_time() {
     let mut waiting = std::pin::pin!(gate.acquire());
     assert!(
         pending_after_one_poll(waiting.as_mut()),
-        "the permit is free while an optimisation runs"
+        "the permit is free while an optimisation waits for its blocking work"
     );
-    let stored = storing.await.expect("stored");
-    assert!(volume.settings().root.join(&stored.path).is_file());
-    // The permit is free again right afterwards.
-    let permit = tokio::time::timeout(time_limit(Duration::from_secs(10)), waiting)
-        .await
-        .expect("the permit is free once the store has ended")
-        .expect("the permit");
+    let root = &volume.settings().root;
+    assert_eq!(
+        TempMedia::files(root),
+        Vec::<std::path::PathBuf>::new(),
+        "the work has not run yet"
+    );
+
+    // Let the work run. The waiting acquire gets the permit when the work
+    // ends, and by then the file is in place and nothing is staged. The work
+    // is the disk's (the optimisation, a rename and two `fsync`s), so the
+    // test waits for it without a time limit, as it waits for every other
+    // store: it waits for whichever of the acquire and the store ends first.
+    // The work gives the permit back as its last step, before the store can
+    // see the work's result, and the acquire is polled first (`biased`), so
+    // the acquire normally ends first. Should the store end first, its work
+    // is over and the permit must be free at once: only that hand-over has a
+    // time limit, the hang guard of a permit that is never given back.
+    release.send(()).expect("the holder waits for the word");
+    holder.await.expect("the holder ends");
+    let first = tokio::select! {
+        biased;
+        permit = waiting.as_mut() => Either::Left(permit.expect("the permit")),
+        stored = storing.as_mut() => Either::Right(stored.expect("stored")),
+    };
+    let (permit, stored_first) = match first {
+        Either::Left(permit) => (permit, None),
+        Either::Right(stored) => {
+            let permit = tokio::time::timeout(time_limit(Duration::from_secs(10)), waiting)
+                .await
+                .expect("the permit is free once the store has ended")
+                .expect("the permit");
+            (permit, Some(stored))
+        }
+    };
+    let in_place = TempMedia::files(root);
+    assert_eq!(
+        TempMedia::files(&volume.settings().tmp_dir),
+        Vec::<std::path::PathBuf>::new(),
+        "nothing is staged once the permit is free"
+    );
+    // A store that ended in the race above is never polled again.
+    let stored = match stored_first {
+        Some(stored) => stored,
+        None => storing.await.expect("stored"),
+    };
+    assert_eq!(
+        in_place,
+        [std::path::PathBuf::from(&stored.path)],
+        "the file was in place when the permit came free"
+    );
     drop(permit);
 }
 

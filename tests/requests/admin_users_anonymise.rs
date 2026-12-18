@@ -36,7 +36,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 
 use super::{
-    admin_authors_write::{assert_envelope, granted, request_id, write},
+    admin_authors_write::{assert_envelope, granted, request_id, send, write},
     admin_users_write::{history, stored, totals},
 };
 use crate::support::{
@@ -206,8 +206,25 @@ async fn the_admin_role_anonymises_an_account_in_the_trash_for_good() {
     with_server(|server, ctx| async move {
         let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
         let editor = granted(&ctx, "szerk@example.test", &[Permission::EditUsers]).await;
+        // A name of its own, so that the log tells its entry from the editor's.
+        let last_editor = account_with(
+            &ctx,
+            "szerk2@example.test",
+            &[],
+            &[Permission::EditUsers],
+            |user| user.name = ActiveValue::Set("Próba Második".to_owned()),
+        )
+        .await;
         let address = "anna@example.test";
         let anna = created_with_password(&server, &ctx, &editor, address).await;
+        // Another user editor saves her last, so that her `created_by` and
+        // `updated_by` name two accounts, neither of them the admin's.
+        let body = json!({
+            "name": "Próba Anna Mária", "email": address, "roles": [], "extra_permissions": [],
+        });
+        let path = format!("{LIST}/{}", anna.id);
+        let saved = send(&server, &ctx, &Method::PUT, &path, &last_editor, &body).await;
+        assert_eq!(saved.status_code(), StatusCode::OK, "{body}");
         // A sign-in and a failed one, each with its client address.
         assert_eq!(
             sign_in(&server, address, PASSWORD, "192.0.2.10").await,
@@ -217,17 +234,33 @@ async fn the_admin_role_anonymises_an_account_in_the_trash_for_good() {
         assert_eq!(wrong, StatusCode::UNAUTHORIZED);
         trash(&server, &ctx, anna.id, &editor).await;
         let [accounts, revisions, entries] = totals(&ctx).await;
+        let trashed = stored(&ctx, anna.id).await;
+        assert_eq!(
+            (trashed.created_by, trashed.updated_by),
+            (Some(editor.id), Some(last_editor.id))
+        );
+        assert!(trashed.last_login_at.is_some(), "the sign-in set it");
 
         let response = purge(&server, &ctx, &anna.id.to_string(), Some(&admin)).await;
         assert_eq!(response.status_code(), StatusCode::NO_CONTENT);
         assert_eq!(response.header("cache-control"), "no-store");
         assert!(response.as_bytes().is_empty(), "no body");
-        // The row stays; its one revision goes, and the purge is one entry.
-        assert_eq!(totals(&ctx).await, [accounts, revisions - 1, entries + 1]);
+        // The row stays; its two revisions go, and the purge is one entry.
+        assert_eq!(totals(&ctx).await, [accounts, revisions - 2, entries + 1]);
         let row = stored(&ctx, anna.id).await;
         assert_eq!(row.name, format!("Törölt felhasználó #{}", anna.id));
         assert_eq!((row.email, row.password_hash), (None, None));
         assert!(row.anonymised_at.is_some() && row.deleted_at.is_some());
+        // Who created and last saved it, and its last sign-in, stay as the
+        // trash left them (ADR 0081 §3).
+        assert_eq!(
+            (row.created_by, row.updated_by, row.last_login_at),
+            (
+                trashed.created_by,
+                trashed.updated_by,
+                trashed.last_login_at
+            )
+        );
         let (own_revisions, log) = history(&ctx, anna.id).await;
         assert_eq!(own_revisions.len(), 0, "its revisions are gone");
         let purge_entry = log.last().expect("the purge entry");
@@ -258,10 +291,12 @@ async fn the_admin_role_anonymises_an_account_in_the_trash_for_good() {
         });
         let by_admin = json!({"kind": "user", "name": admin.name, "active": true});
         let by_editor = json!({"kind": "user", "name": editor.name, "active": true});
+        let by_last_editor = json!({"kind": "user", "name": last_editor.name, "active": true});
         assert_eq!(
             rows,
             [
                 json!(["create", by_editor, null, "purged"]),
+                json!(["update", by_last_editor, null, "purged"]),
                 json!(["login", anonymised, null, "purged"]),
                 json!(["login_failed", {"kind": "system"}, null, "purged"]),
                 json!(["delete", by_editor, null, "purged"]),
