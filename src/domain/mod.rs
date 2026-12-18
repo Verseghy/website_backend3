@@ -43,6 +43,7 @@ pub mod dishes;
 pub mod email_address;
 pub mod etag;
 pub mod events;
+pub mod events_tz_report;
 pub mod hashing_limits;
 pub mod history;
 pub mod http_metrics;

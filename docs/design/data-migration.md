@@ -210,12 +210,12 @@ Every legacy time column falls into one of these kinds (ADR 0010):
 | `TIMESTAMP` (UTC instant) | `users.created_at/updated_at`, `menu_items.created_at/updated_at` | Read in the `+00:00` session; stored as that UTC instant. A `NULL` becomes `snapshot_at` and is reported. |
 | `DATETIME` audit column written by Laravel (UTC wall time) | `posts_data`, `pages`, `events_data`, `canteen_menus` `created_at/updated_at` | Interpreted as UTC. |
 | `DATETIME` audit column of `canteen_data` | `canteen_data.created_at/updated_at` | Values before `canteen_audit_local_before` (default `2022-01-21T00:00:00Z`) are interpreted as Europe/Budapest wall time and converted to UTC, because backend2's fix 03 shifted them to local time. Values at or after it were written by Laravel in UTC and are interpreted as UTC. |
-| `DATETIME` event time (Europe/Budapest wall time) | `events_data.date_from/date_to` | Converted Europe/Budapest to UTC. An ambiguous autumn time takes the earlier instant (`+02:00`). A non-existent spring time stops the run (expected: 0 rows; the legacy times are almost all `00:00`-`00:01` and `23:58`-`23:59`). Seconds are kept. |
+| `DATETIME` event time (Europe/Budapest wall time) | `events_data.date_from/date_to` | Converted Europe/Budapest to UTC. An ambiguous autumn time takes the earlier instant (`+02:00`). A non-existent spring time refuses its row on its field, as an event save refuses it, so `apply` stops at it, naming the table, the row and the field, and a dry run lists it and fails at its end (§4.2, ADR 0047; expected: 0 rows; the legacy times are almost all `00:00`-`00:01` and `23:58`-`23:59`). Seconds are kept. |
 | `DATE` | `posts_data.date`, `canteen_data.date` | Converted to the `timestamptz` of the Europe/Budapest midnight of that day (decision 9, ADR 0010 point 2, ADR 0018 §1.3). Post dates first get the D1 and D5 resolutions of §8. Every day from 1984 on has exactly one Budapest midnight, so this conversion never meets the spring gap or the autumn overlap; an earlier day without one is refused by the ADR 0010 conversion module and stops the import (§4.2). The conversion goes through `budapest::date_to_stored_midnight`, which also refuses every day after 31 December of `budapest::CHRONO_TZ_LAST_CHANGE_YEAR` (2099), where chrono-tz's Budapest table ends; such a row stops the import in the same way ([ADR 0041](adr/0041-budapest-midnight-parity-and-a-two-sided-tz-data-procedure.md) §2). |
 | No timestamps in the legacy table | `posts_labels`, `posts_authors`, `colleagues_data`; the join tables | `created_at = updated_at = snapshot_at`, the import instant of ADR 0011. Join tables have no timestamps in the target either. |
 | Not migrated | `roles`, `permissions`, `password_resets`, `newsletter`, `migrations`; `pages.deleted_at`, `menu_items.deleted_at` | See §9. |
 
-The conversion uses the one Europe/Budapest module of ADR 0010. Every converted event is checked by the round trip of §10 (V11).
+The conversion uses the one Europe/Budapest module of ADR 0010. Every converted event is checked by the round trip of §10 (V11). The events step (`src/tasks/import_mysql/events.rs`) reads a `DATETIME` event time as the wall time it holds (`LegacyRow::wall_datetime`) and converts it with `input::stored_wall_time`, the conversion of every event save.
 
 ### 5.3 Text, numbers, booleans and NULLs
 
@@ -345,12 +345,14 @@ Links of the canteen days dropped by D6 are not imported. The legacy primary key
 | Target column | Source column | Rule |
 |---|---|---|
 | `id` | `id` | preserved |
-| `title` | `title` | verbatim |
-| `description` | `description` | verbatim; NULL kept (199 rows) |
-| `color` | `color` | verbatim; must match the colour pattern (293 of 293 do) |
-| `starts_at` | `date_from` | Europe/Budapest wall time to UTC (§5.2) |
-| `ends_at` | `date_to` | Europe/Budapest wall time to UTC; must not be earlier than `starts_at` (0 legacy violations) |
+| `title` | `title` | verbatim; a title that is empty or only white space refuses the row (§4.3); one over 255 characters is imported and reported (the legacy column holds at most 191) |
+| `description` | `description` | verbatim; NULL kept (199 rows); a description that is empty or only white space becomes NULL, as every save stores it ([parity.md](parity.md) SHR-09) and as §6.4 does (for events too, the maintainer's answer of 2026-12-18, DECISIONS R60, D276) |
+| `color` | `color` | verbatim; must match the colour pattern as it stands, untrimmed (293 of 293 do); one that does not refuses the row |
+| `starts_at` | `date_from` | Europe/Budapest wall time to UTC (§5.2), seconds kept; a time that the spring change skips refuses the row |
+| `ends_at` | `date_to` | Europe/Budapest wall time to UTC, as `starts_at`; must not be earlier than `starts_at`, compared as instants: the CHECK `events_ends_after_start` refuses the row (0 legacy violations) |
 | `created_at`, `updated_at` | same | `DATETIME` written as UTC |
+
+The step (`src/tasks/import_mysql/events.rs`, with its pure part in `src/domain/import_mysql/events.rs`) writes the rows through the shared table writer, with their `import` revisions (`EventRevision`, version 1), and then runs V11 over every written row (§10). Events name no file and have no defect of §8.
 
 ### 6.10 `pages` from `pages` (39 rows)
 
@@ -747,7 +749,7 @@ The importer does not copy media. The media payload (`posts_images/`, `authors_i
 
 ## 10. Verification
 
-Checks V1-V11 run inside the import transaction, before the commit. A failure rolls everything back and the report names the check and the first failing rows. V12-V14 run across runs or after the commit. The shared table writer (`src/tasks/import_mysql/writer.rs`) runs V1, V2 and V3 for each entity table, and V1 for each join table, as soon as it is written, and then looks for the files that the written rows name (V7). For a step that hands it the expected values of its columns (so far `posts`, `TableWriter::write_with_digests`), it then reads the rows back and runs V4; a failure stops the run there, naming the table, the columns and the first rows that differ. The accounts step runs V10 after its three tables. A failure of V1, V2 or V3 stops the run there. A missing file is recorded, and the run fails on V7 after its last table, in `apply` as in a dry run, so that one report names every missing file of every table. The rows that a dry run left out because a target rule refuses them (§4.2) count as expected deltas of V1 and V2 there: they fail that run at its end, after every table has been tried.
+Checks V1-V11 run inside the import transaction, before the commit. A failure rolls everything back and the report names the check and the first failing rows. V12-V14 run across runs or after the commit. The shared table writer (`src/tasks/import_mysql/writer.rs`) runs V1, V2 and V3 for each entity table, and V1 for each join table, as soon as it is written, and then looks for the files that the written rows name (V7). For a step that hands it the expected values of its columns (so far `posts`, `TableWriter::write_with_digests`), it then reads the rows back and runs V4; a failure stops the run there, naming the table, the columns and the first rows that differ. For a step that hands it the legacy values of its times (so far `events`, `TableWriter::write_with_times`), it reads the rows back and runs V11 in the same way (`src/domain/import_mysql/times.rs`): every event's `starts_at` and `ends_at` must convert back to the legacy Europe/Budapest wall time to the second, and its `created_at` and `updated_at` must be the legacy UTC instants. V11's other parts (the UTC columns of the other tables, the canteen audit rule and the Budapest midnights of `posts.date` and `canteen_days.date`) are not checked yet. The accounts step runs V10 after its three tables. A failure of V1, V2 or V3 stops the run there. A missing file is recorded, and the run fails on V7 after its last table, in `apply` as in a dry run, so that one report names every missing file of every table. The rows that a dry run left out because a target rule refuses them (§4.2) count as expected deltas of V1 and V2 there: they fail that run at its end, after every table has been tried.
 
 Two helper definitions are used below:
 
@@ -820,7 +822,7 @@ Every run that gets past the checks of §4.1 and the task lock writes a report t
 | Summary | mode, `snapshot_at`, resolution-file SHA-256, row counts per table, result of every check V1-V12 |
 | Source | the source fingerprint result, the latest timestamp in the source with its table and column (§4.1), and every source table's `AUTO_INCREMENT` (§3.3, §5.1) |
 | Defects | every detected instance of D1-D10 and N7 with its outcome, its entry, the entry's precondition, the source value and the resolution the import proposes (the valid entry's, otherwise the defect's default, or none where the source value is kept), which a dry run applies, and every entry for a row that the rule no longer finds (a D3 entry whose post has the signed index image holds; the others are stale); legacy ids, calendar days, instants, SHA-256 digests, index image paths and fixed words only |
-| Tables | per target table: the row counts, the dropped, merged, refused and exempted rows, the next id of its sequence, the results of V1, V2, V3, V4 and V7, the missing files and the columns whose V4 digests differ; keys, constraint names, field names, media folders and SHA-256 digests only, never a value of a row |
+| Tables | per target table: the row counts, the dropped, merged, refused and exempted rows, the next id of its sequence, the results of V1, V2, V3, V4, V7 and V11, the missing files and the columns whose V4 digests differ; keys, constraint names, field names, media folders and SHA-256 digests only, never a value of a row |
 | Rule hits | per row, the hits of N1-N7 (N5b included), the images without `alt`, the rows exempted from a save-time rule (§4.3) and the values over a validation limit |
 | Diffs | for each changed body, a unified diff of the pretty-printed source and target |
 | Files | every extracted image: target path, size, SHA-256, pixel size |
