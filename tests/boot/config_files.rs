@@ -871,3 +871,26 @@ fn every_config_bounds_the_queue_set_up_s_lock_wait_alike() {
         assert!(source.contains(expected), "{file}");
     }
 }
+
+#[test]
+fn every_config_bounds_the_migrations_lock_wait_alike() {
+    // ADR 0079: every migration that `db migrate` applies waits at most 2 s
+    // for each lock that it asks for, so the statements that queue behind
+    // its request wait no longer. The code has no default, and the bound
+    // tried locally is the one production uses. No configuration sets a
+    // `lock_timeout` in a database URI instead: the bound reaches the
+    // migrator's pool only (ADR 0076, ADR 0079).
+    let expected = "\n  migrations:\n    lock_timeout_ms: 2000\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+        for line in source.lines().filter(|line| line.contains("uri:")) {
+            assert!(!line.contains("lock_timeout"), "{file}: {line}");
+        }
+    }
+}

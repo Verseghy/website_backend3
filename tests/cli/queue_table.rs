@@ -45,7 +45,7 @@ use crate::support::{
 
 /// How long one command, or one job through the queue, may take: all
 /// migrations on a slow machine take a while.
-const PATIENCE: Duration = Duration::from_secs(180);
+pub(super) const PATIENCE: Duration = Duration::from_secs(180);
 
 /// The bound of the set-up's wait for a lock in config/production.yaml and
 /// config/development.yaml (`settings.job_queue.setup_lock_timeout_ms`,
@@ -63,7 +63,7 @@ const SLACK: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(1);
 
 /// The line that the set-up logs.
-const SET_UP: &str = "set up the job queue's table pg_loco_queue, as a start does";
+pub(super) const SET_UP: &str = "set up the job queue's table pg_loco_queue, as a start does";
 
 /// The line of a configuration without a queue.
 const NO_QUEUE: &str = "this configuration runs no job queue";
@@ -86,7 +86,7 @@ fn run_in_development(url: &str, args: &[&str]) -> CliRun {
 /// Runs `backend3-cli` with `args` as production's migrate Job runs it:
 /// `LOCO_ENV=production` and the variables that config/production.yaml
 /// requires, with keys made at run time (ADR 0034 §3).
-fn run_in_production(url: &str, args: &[&str]) -> CliRun {
+pub(super) fn run_in_production(url: &str, args: &[&str]) -> CliRun {
     let jwt_secret = cli_jwt_secret();
     let totp_key = cli_totp_key();
     let env = [
@@ -102,7 +102,7 @@ fn run_in_production(url: &str, args: &[&str]) -> CliRun {
 }
 
 /// Asserts that `run` succeeded, and returns its stdout, the log.
-fn succeeded(run: &CliRun, args: &str) -> String {
+pub(super) fn succeeded(run: &CliRun, args: &str) -> String {
     assert!(
         run.status.success(),
         "{args}: {}\n{}",
@@ -116,19 +116,19 @@ fn succeeded(run: &CliRun, args: &str) -> String {
 /// task ended without its outcome, for a failure message.
 ///
 /// - `run`: what the task's handle gave.
-fn stderr_of(run: Result<CliRun, tokio::task::JoinError>) -> String {
+pub(super) fn stderr_of(run: Result<CliRun, tokio::task::JoinError>) -> String {
     run.map_or_else(|error| error.to_string(), |run| run.stderr)
 }
 
 /// Connects to the database of `url`.
-async fn connect(url: &str) -> DatabaseConnection {
+pub(super) async fn connect(url: &str) -> DatabaseConnection {
     sea_orm::Database::connect(url)
         .await
         .expect("connect to the test's database")
 }
 
 /// The number that the first column of `sql`'s one row holds.
-async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
+pub(super) async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
     db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
         .await
         .expect(sql)
@@ -138,7 +138,7 @@ async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
 }
 
 /// Asserts that every migration is recorded as applied.
-async fn assert_all_migrations_applied(db: &DatabaseConnection) {
+pub(super) async fn assert_all_migrations_applied(db: &DatabaseConnection) {
     let applied = count(db, "SELECT count(*) FROM seaql_migrations").await;
     let known = i64::try_from(Migrator::migrations().len()).expect("a count");
     assert_eq!(applied, known);

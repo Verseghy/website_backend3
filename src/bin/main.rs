@@ -19,13 +19,21 @@
 //! `settings.job_queue.setup_lock_timeout_ms` for its locks, so that the
 //! readers of the table never wait behind it for longer, and the command
 //! exits with 1 when it gave up (ADR 0076).
+//!
+//! `db migrate` itself runs through `workers::migration_locks::run`, which
+//! marks the process before Loco loads its configuration, so that every
+//! migration on Loco's pool waits at most `settings.migrations.lock_timeout_ms`
+//! for a lock, and which turns a migration that gave up into an error that
+//! names it, its lock and its table. The command then exits with 1, with that
+//! migration rolled back and the ones before it applied, and sets up no queue
+//! table (ADR 0079).
 
 use std::process::ExitCode;
 
 use backend3::{
     app::App,
     domain::{cli_guard, task_arguments},
-    workers::queue_table,
+    workers::{migration_locks, queue_table},
 };
 use loco_rs::{
     cli,
@@ -61,7 +69,17 @@ async fn main() -> ExitCode {
         Environment::from(db_migrate.environment.unwrap_or_else(resolve_from_env))
     });
 
-    if let Err(error) = cli::main::<App, Migrator>().await {
+    // Only `db migrate` gets the bound of ADR 0079: clap has not parsed the
+    // arguments yet, but `cli_guard::db_migrate` reads them as clap does.
+    let outcome = match &db_migrate {
+        // Boxed: Loco's CLI future is large, and the watch keeps it beside its
+        // own state.
+        Some(environment) => {
+            migration_locks::run(environment, Box::pin(cli::main::<App, Migrator>())).await
+        }
+        None => cli::main::<App, Migrator>().await,
+    };
+    if let Err(error) = outcome {
         // Display, not Debug: the guards' messages are written for
         // operators and must reach them verbatim.
         eprintln!("Error: {error}");

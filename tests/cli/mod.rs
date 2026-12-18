@@ -18,6 +18,7 @@ mod import_mysql;
 mod log_writer;
 mod media_public_base_url;
 mod metrics_port;
+mod migration_locks;
 mod password_hashing;
 mod png_effort;
 mod precheck;

@@ -772,6 +772,7 @@ mod tests {
             },
             "password_hashing": { "permits": "auto", "wait_secs": 5 },
             "job_queue": { "setup_lock_timeout_ms": 2000 },
+            "migrations": { "lock_timeout_ms": 2000 },
             "image_optimisation": {
                 "pixel_budget": 50_000_000,
                 "png": { "threshold_pixels": 6_000_000, "large_preset": 0 },
