@@ -13,12 +13,17 @@
 //!
 //! The two lists follow the shared admin list contract (recipe 11) and take
 //! no filter. Each answers `404 not_found` for an id or a number that can
-//! name nothing, for a record that is missing or in the trash, and for a
-//! revision that the record does not have. A trashed account answers the same,
-//! although its record route still shows it: only the edit page has the panel,
-//! and an account in the trash has none. The site settings have no trash, so
-//! they do not fit [`Trashable`]'s check as it is: recipe 14 leaves their rule
-//! to the slice that adds them.
+//! name nothing, for a record that does not show its history, and for a
+//! revision that the record does not have. Which records show it is the
+//! entity's [`HistoryOwner`] rule:
+//!
+//! - an entity with a trash (`models::trash::Trashable`): a record that is
+//!   outside the trash. A missing or trashed one answers `404`, a trashed
+//!   account too, although its record route still shows it: only the edit
+//!   page has the panel, and an account in the trash has none.
+//! - the site settings, one record without a trash: record 1, always, an
+//!   empty history before its first save included, as its record route
+//!   answers the empty record then; every other id answers `404`.
 //!
 //! Who may call them: the accounts that the resource's `list` is offered to
 //! (ADR 0007 §4, „Előzmények”), so never a picker's permission (research:
@@ -49,8 +54,8 @@ use crate::{
         trash::DeletionResponse,
     },
     models::{
-        history::{self, HistoryEntry, HistoryRevision},
-        trash::{Deletion, Trashable, is_outside_trash},
+        history::{self, HistoryEntry, HistoryOwner, HistoryRevision},
+        trash::Deletion,
     },
 };
 
@@ -102,12 +107,13 @@ pub(super) fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name a
 /// record, the `422` of a query that the list contract refuses, and
-/// `404 not_found` for a record that is missing or in the trash.
+/// `404 not_found` for a record that does not show its history
+/// ([`HistoryOwner::shows_history`]): one that is missing or in the trash.
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails.
-pub async fn revisions<E: Trashable>(
+pub async fn revisions<E: HistoryOwner>(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
     RawQuery(raw): RawQuery,
@@ -119,7 +125,7 @@ pub async fn revisions<E: Trashable>(
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
-    if !is_outside_trash::<E>(&ctx.db, id).await? {
+    if !E::shows_history(&ctx.db, id).await? {
         return Ok(error_response(ErrorCode::NotFound));
     }
     let page = history::revisions_page(&ctx.db, E::Snapshot::ENTITY_TYPE, id, &query).await?;
@@ -138,14 +144,14 @@ pub async fn revisions<E: Trashable>(
 ///   not read them.
 ///
 /// Answers `404 not_found` for an id or a number that can name nothing, for a
-/// record that is missing or in the trash, and for a revision that the record
-/// does not have.
+/// record that does not show its history (missing or in the trash), and for
+/// a revision that the record does not have.
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails or the stored snapshot
 /// cannot be upcast.
-pub async fn revision<E: Trashable>(
+pub async fn revision<E: HistoryOwner>(
     State(ctx): State<AppContext>,
     path: std::result::Result<Path<(String, String)>, PathRejection>,
 ) -> HandlerResult {
@@ -155,7 +161,7 @@ pub async fn revision<E: Trashable>(
     let Some((id, revision_no)) = named else {
         return Ok(error_response(ErrorCode::NotFound));
     };
-    if !is_outside_trash::<E>(&ctx.db, id).await? {
+    if !E::shows_history(&ctx.db, id).await? {
         return Ok(error_response(ErrorCode::NotFound));
     }
     match history::snapshot_fields::<E::Snapshot>(&ctx.db, id, revision_no).await {
@@ -189,7 +195,7 @@ pub async fn revision<E: Trashable>(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails.
-pub async fn activity<E: Trashable>(
+pub async fn activity<E: HistoryOwner>(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
     RawQuery(raw): RawQuery,
@@ -201,7 +207,7 @@ pub async fn activity<E: Trashable>(
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
-    if !is_outside_trash::<E>(&ctx.db, id).await? {
+    if !E::shows_history(&ctx.db, id).await? {
         return Ok(error_response(ErrorCode::NotFound));
     }
     let page = history::activity_page(&ctx.db, E::Snapshot::ENTITY_TYPE, id, &query).await?;

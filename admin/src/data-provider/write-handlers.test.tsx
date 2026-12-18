@@ -124,6 +124,29 @@ describe("createWriteHandlers", () => {
     ])
   })
 
+  it("updates a resource of one record on the path that it names", async () => {
+    const answer = json(200, SAVED)
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => answer())
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: {
+        probes: createWriteHandlers({ ...PROBES, recordPath: () => "/probe" }),
+      },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(provider.update("probes", UPDATE)).resolves.toEqual({
+      data: SAVED,
+    })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/probe",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ title: "Új", version: V1 }),
+      })
+    )
+  })
+
   it("updates with PUT on the record's path, with the version of its values", async () => {
     const { fetch, provider } = setUp(json(200, SAVED))
     // ra-core passes the id of the URL as text.
@@ -1047,12 +1070,45 @@ describe("saveRefusalError", () => {
     }
   )
 
+  it.each(["phones.1.number", "phones.0.label", "phones"])(
+    "gives the field %s of an item of a list to its input",
+    (field) => {
+      const error = saveRefusalError(
+        422,
+        { ...ENVELOPE, field },
+        {
+          phones: [
+            { number: "1", label: null },
+            { number: "", label: null },
+          ],
+        }
+      )
+      expect(Object.keys(error.body.errors)).toEqual([field])
+      renderHungarian(<ValidationError error={error.body.errors[field]} />)
+      expect(screen.getByText("Legfeljebb 5 karakter lehet.")).toBeVisible()
+    }
+  )
+
   it.each([
     ["no field", { ...ENVELOPE, field: null }],
     ["a field the request lacks", { ...ENVELOPE, field: "other" }],
     ["an inherited member's name", { ...ENVELOPE, field: "toString" }],
+    ["a member of a text", { ...ENVELOPE, field: "title.length" }],
+    ["an empty step", { ...ENVELOPE, field: "title." }],
+    ["an item the list lacks", { ...ENVELOPE, field: "phones.2.number" }],
+    // The index is the last step here, so only the list's length refuses it:
+    // react-hook-form would keep an error at an input that does not exist.
+    ["an index at the list's end", { ...ENVELOPE, field: "phones.2" }],
+    ["an index past the list's end", { ...ENVELOPE, field: "phones.5" }],
+    ["an index with a leading zero", { ...ENVELOPE, field: "phones.01" }],
+    ["a negative index", { ...ENVELOPE, field: "phones.-1" }],
+    ["a list's own member", { ...ENVELOPE, field: "phones.length" }],
+    ["a member an item lacks", { ...ENVELOPE, field: "phones.0.position" }],
   ])("leaves a refusal with %s to the notification", (_what, envelope) => {
-    const error = saveRefusalError(422, envelope, { title: "" })
+    const error = saveRefusalError(422, envelope, {
+      title: "",
+      phones: [{ number: "1", label: null }, { number: "2" }],
+    })
     expect(error).toMatchObject({
       status: 422,
       message: "errors.field_too_long",

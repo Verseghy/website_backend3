@@ -124,6 +124,11 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
         "the one-time reset links, which are issued in backend3 only",
     ),
     (
+        "site_settings",
+        "the release-1 settings record (ADR 0019 §5), which the cut-over seed writes after the \
+         import, never the import itself",
+    ),
+    (
         "user_recovery_codes",
         "the recovery codes of two-factor sign-in, which backend3 alone issues (NEW-09)",
     ),

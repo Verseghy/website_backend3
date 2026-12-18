@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 /// which the handlers answer before they compare versions.
 pub const NO_RECORD_VERSION: &str = "2000-01-01T00:00:00Z";
 
-/// The tables of the admin records whose updates state a version.
+/// The tables of the admin records whose updates state a version. The site
+/// settings' route has no id, so their request tests state theirs themselves
+/// (`tests/requests/admin_site_settings.rs`).
 const TABLES: &[&str] = &[
     "labels",
     "authors",

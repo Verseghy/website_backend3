@@ -1,7 +1,8 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
 //! posts, the pages, the menu items, the dishes, the colleagues, the accounts
-//! and the events.
+//! and the events. The site settings compare on their own row, which may not
+//! exist yet, so `tests/models/site_settings.rs` checks theirs.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the

@@ -47,8 +47,9 @@
  * the forms beside it), of the canteen's dishes („Ételek”) and of the
  * colleagues („Munkatársak”), the lists of the canteen days („Menzanapok”),
  * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
- * library („Médiatár”), the global trash („Lomtár”), and the activity log
- * („Tevékenységnapló”).
+ * library („Médiatár”), the global trash („Lomtár”), the activity log
+ * („Tevékenységnapló”), and the site settings („Oldalbeállítások”), one
+ * record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -117,6 +118,8 @@ import { PostCreate, PostEdit } from "@/resources/posts/PostForm"
 import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
+import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
+import { SiteSettingsPage } from "@/resources/site-settings/SiteSettingsPage"
 import { RoleList } from "@/resources/roles/RoleList"
 import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
 import { GlobalTrashList } from "@/resources/trash/GlobalTrashList"
@@ -227,6 +230,16 @@ export function AdminApp({
     () => createSignInPage(sourceCommit, () => authProvider.hadSession()),
     [sourceCommit, authProvider]
   )
+  // The site settings' record has no field that names it, so it is named
+  // by the resource's own name. One function for every render: ra-core
+  // keeps it in the resource's definition.
+  const siteSettingsName = useCallback(
+    () =>
+      i18nProvider.translate(`resources.${SITE_SETTINGS_RESOURCE}.name`, {
+        smart_count: 1,
+      }),
+    [i18nProvider]
+  )
   return (
     <Admin
       basename={ADMIN_BASENAME}
@@ -332,6 +345,20 @@ export function AdminApp({
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
       <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
       <Resource name={ACTIVITY_RESOURCE} list={ActivityLogList} />
+      {/* One record, which the list page edits: the flag tells ra-core,
+          and so the activity log's links, that record 1 has an edit page,
+          whose address the list route takes too. There is no create. The
+          representation makes it a type of record, which the type filter
+          of the activity log offers (recipe 14 step 3), and so does the
+          trash's, where it finds nothing, as for any type without a trash;
+          the page sets its own title and has no trail, so it shows there
+          nowhere else. */}
+      <Resource
+        name={SITE_SETTINGS_RESOURCE}
+        list={SiteSettingsPage}
+        hasEdit
+        recordRepresentation={siteSettingsName}
+      />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

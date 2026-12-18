@@ -798,6 +798,12 @@ pub struct ResourceAccess {
 ///   „Menzanapok” screen, under the table's name while its routes are under
 ///   `/canteen-days`. The single-day form, the week editor, the trash and the
 ///   history add their actions with their routes.
+/// - `site_settings`: `list`, `edit` and `history`, for `edit site
+///   settings` (ADR 0007 §4, ADR 0019 §5), the „Oldalbeállítások” screen.
+///   `list` opens it from the sidebar and reads the one record, `edit` saves
+///   it. The record cannot be created, deleted or restored (ADR 0007 §4:
+///   "the settings record cannot be deleted"), so the row offers none of
+///   those, and no `show`: the screen is the form.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1152,6 +1158,23 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "site_settings",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
             ),
         ],
     },

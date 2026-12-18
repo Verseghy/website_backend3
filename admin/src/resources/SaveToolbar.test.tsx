@@ -1,8 +1,10 @@
 /**
  * The access gate around every save button of `SaveToolbar` (ADR 0007 §7),
- * on a `ResourceForm` of its own. In the whole admin the page's own access
- * check refuses such an account before the form renders; what the buttons
- * do is tested there, with the first forms (`labels/LabelForm.test.tsx`).
+ * and the one button of a form edited in place, on a `ResourceForm` of its
+ * own. In the whole admin the page's own access check refuses such an
+ * account before the form renders; what the buttons do is tested there,
+ * with the first forms (`labels/LabelForm.test.tsx`), and in place with the
+ * site settings (`site-settings/SiteSettingsPage.test.tsx`).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen } from "@testing-library/react"
@@ -39,11 +41,14 @@ const { save_and_back, save_and_edit, save_and_new } = hu.app.form
  *
  * @param record - the record of an edit form; none for a create form.
  * @param allows - the account's answer to each question.
+ * @param inPlace - whether the form is edited in place (`ResourceForm`'s
+ *   `inPlace`).
  * @returns the names of the buttons on screen, in order.
  */
 async function buttons(
   record: RaRecord | undefined,
-  allows: (question: Question) => boolean
+  allows: (question: Question) => boolean,
+  inPlace = false
 ): Promise<(string | null)[]> {
   const queryClient = new QueryClient()
   render(
@@ -67,7 +72,7 @@ async function buttons(
         >
           <ResourceContextProvider value={RESOURCE}>
             <RecordContextProvider value={record}>
-              <ResourceForm>{null}</ResourceForm>
+              <ResourceForm inPlace={inPlace}>{null}</ResourceForm>
             </RecordContextProvider>
           </ResourceContextProvider>
         </ResourceDefinitionContextProvider>
@@ -78,7 +83,7 @@ async function buttons(
   // has opened.
   await accessChecksAnswered(queryClient)
   await accessChecksAnswered(queryClient)
-  return screen.getAllByRole("button").map((button) => button.textContent)
+  return screen.queryAllByRole("button").map((button) => button.textContent)
 }
 
 describe("the save buttons", () => {
@@ -105,5 +110,19 @@ describe("the save buttons", () => {
 
   it("are there on the create form of an account that may", async () => {
     expect(await buttons(undefined, () => true)).toEqual(all)
+  })
+})
+
+describe("the save button of a form edited in place", () => {
+  it("is „Mentés” alone, without a way to another page", async () => {
+    expect(await buttons({ id: 1 }, () => true, true)).toEqual([
+      hu.ra.action.save,
+    ])
+  })
+
+  it("is gone for an account that may not edit the record", async () => {
+    expect(
+      await buttons({ id: 1 }, ({ action }) => action !== "edit", true)
+    ).toEqual([])
   })
 })

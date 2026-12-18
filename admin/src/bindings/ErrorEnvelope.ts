@@ -15,7 +15,8 @@ error: ErrorCode,
 description: string, 
 /**
  * The request field the error belongs to, spelt as the DTO serializes
- * it, or `null` for an error on the whole request.
+ * it, or `null` for an error on the whole request. A field of one item
+ * of a list is named by its path, such as `phones.0.number`.
  */
 field: string | null, 
 /**

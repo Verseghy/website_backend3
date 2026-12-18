@@ -83,6 +83,7 @@ pub mod posts;
 pub mod routes;
 pub mod session;
 pub mod sign_in_lock;
+pub mod site_settings;
 pub mod totp_reset;
 pub mod totp_step;
 pub mod trash;
