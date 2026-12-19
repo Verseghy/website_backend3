@@ -812,7 +812,23 @@ a `dist/` built as CI builds it
 the seed account (`LOCO_ENV=e2e cargo loco db seed`; the root `AGENTS.md`,
 "The seed account"). The admin specs fail on any CSP violation or console
 error (`e2e/fixtures.ts`). A test of a page with a session calls
-`signIn(page)` from `e2e/fixtures.ts` first. A test that expects an HTTP
+`signIn(page)` from `e2e/fixtures.ts` first. Every spec imports `test` from
+`./fixtures.ts`, never from `@playwright/test`: its `context` fixture also
+removes the request handlers of the test's context and of every page that
+the context had, closed ones included, before the context closes
+(`unrouteAll({ behavior: "ignoreErrors" })`), so a spec that routes a
+request (`page.route`, `context.route`) gets that cleanup from the shared
+fixture and adds no hook of its own. Closing the context frees the bodies
+that `route.fetch()` fetched, so a handler that is between `route.fetch()`
+and `response.json()` when a test ends would otherwise throw "Response has
+been disposed" and fail a test that passed. The fixture's comment says why
+it does not wait for such a handler, and `e2e/route-cleanup.spec.ts` makes
+that race happen every time, so a broken cleanup fails the run. A context
+that a test makes itself (`browser.newContext()`) is not the fixture's: a
+test that routes one removes its handlers before it closes it. ESLint's
+`no-restricted-imports` fails an import of `test`, or of the default export,
+which is the same `test`, from `@playwright/test` or `playwright/test` under
+`e2e/` (`eslint.config.js`). A test that expects an HTTP
 error answer, such as the `401` of `/auth/me` before the sign-in, lists it in
 `expectedHttpErrors` (status and path): Chromium logs every such answer as a
 console error, and the guard ignores only the listed ones. A list of two or
@@ -841,7 +857,8 @@ one test at a time. Its forced password change sets the account's
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not
 use that guard: the scripts a sandboxed file tries to run are reported as
-exactly those errors, which is what it tests.
+exactly those errors, which is what it tests. It imports `unguardedTest` of
+`e2e/fixtures.ts`, the same cleanup of request handlers without the guard.
 
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and
