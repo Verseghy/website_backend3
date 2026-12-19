@@ -10,13 +10,20 @@
 //! that queues them as production does (`support::queued`), where no
 //! worker runs them.
 //!
+//! The import guard is checked per folder (research: DECISIONS R65 (D298)):
+//! the probe registrations give all three of their folders one owner table,
+//! so the tests of the guard per table run on the production registry,
+//! `FILE_OWNERS`, whose tables (`authors`, `colleagues`, `posts`) the
+//! migrated test database has, each folder with an unreferenced file. The
+//! `import` entries are written as the import's table writer writes them.
+//!
 //! The task writes to stdout, where no test in this process reads it, so the
 //! tests of its output call `sweep` with a buffer, and the tests of the task
 //! run it as the CLI runs it, through `loco_rs::boot::run_task` with the
 //! app's own task registry: the lock-held path, the refusals of the
-//! arguments and the import guard. What the built binary does is
-//! `tests/cli/orphan_sweep.rs`'s. The output's form, line by line, is tested
-//! in `src/domain/orphan_sweep.rs`.
+//! arguments and the import guard's failed run. What the built binary does
+//! is `tests/cli/orphan_sweep.rs`'s. The output's form, line by line, is
+//! tested in `src/domain/orphan_sweep.rs`.
 //!
 //! A file's age comes from the file system, so the tests read the times of
 //! the files they wrote and place the app clock relative to them, never
@@ -36,8 +43,10 @@ use backend3::{
     domain::{
         activity::{Action, Actor},
         media_rules::EntityImageFolder,
-        orphan_sweep::{MIN_AGE, SweepMode, TASK_NAME},
-        owned_files::{FileOwner, MAX_PATHS_PER_JOB, OwnedPath},
+        orphan_sweep::{
+            MIN_AGE, RECREATE_THE_DATABASE, RUN_THE_IMPORT, SweepMode, TASK_NAME, owner_tables,
+        },
+        owned_files::{FILE_OWNERS, FileOwner, MAX_PATHS_PER_JOB, OwnedPath},
     },
     models::activity_log::{self, EntityRef, Entry},
     tasks::orphan_sweep::sweep,
@@ -143,19 +152,43 @@ fn set_modified(file: &Path, modified: DateTime<Utc>) {
         .expect("set the modification time");
 }
 
-/// Writes the `import` entry that the cut-over import writes for a table,
-/// which lifts the task's import guard.
+/// Writes the `import` entry that the import's table writer writes for each
+/// of `tables` (`tasks::import_mysql::writer`): `import`, by the `import`
+/// actor, about the whole table.
+async fn import_wrote(ctx: &AppContext, tables: &[&'static str]) {
+    for &table in tables {
+        activity_log::record(
+            &ctx.db,
+            Actor::Import,
+            Entry {
+                entity: Some(EntityRef::table(table)),
+                ..Entry::new(Action::Import)
+            },
+        )
+        .await
+        .expect("record the import entry");
+    }
+}
+
+/// Writes the `import` entries of the probe registrations' one owner
+/// table, which lift the task's import guard for all three of their
+/// folders.
 async fn import_ran(ctx: &AppContext) {
-    activity_log::record(
-        &ctx.db,
-        Actor::Import,
-        Entry {
-            entity: Some(EntityRef::table("users")),
-            ..Entry::new(Action::Import)
-        },
-    )
-    .await
-    .expect("record the import entry");
+    import_wrote(ctx, &owner_tables(&OWNERS)).await;
+}
+
+/// Writes an invented file that nothing names in each of the four folders,
+/// for the tests that run on the production registry, and returns them in
+/// the order of `EntityImageFolder::ALL`.
+fn one_orphan_per_folder(volume: &TempMedia) -> Vec<OwnedPath> {
+    EntityImageFolder::ALL
+        .into_iter()
+        .map(|folder| {
+            let file = path(folder, &new_name());
+            write_file(volume, &file);
+            file
+        })
+        .collect()
 }
 
 /// Runs one sweep with an output buffer, as the task runs it under its lock.
@@ -319,7 +352,7 @@ impl Scene {
 }
 
 #[tokio::test]
-async fn before_the_import_the_sweep_refuses_and_lists_and_queues_nothing() {
+async fn before_the_import_of_its_owner_table_no_folder_is_listed_or_queued_and_the_run_fails() {
     with_app_at(start(), |_router, ctx, clock| async move {
         owned_file_probes::create_table(&ctx.db).await;
         create_queue_table(&ctx).await;
@@ -330,37 +363,231 @@ async fn before_the_import_the_sweep_refuses_and_lists_and_queues_nothing() {
         let now = all_old_enough(&volume);
         clock.set(now);
         let queued = queued_context(&ctx);
+        // An `import` entry of a table that owns no file lifts nothing: the
+        // guard as first built (D141) would have gone on here.
+        import_wrote(&ctx, &["users", "labels"]).await;
 
-        for mode in [SweepMode::DryRun, SweepMode::Apply] {
+        for (mode, done) in [
+            (SweepMode::DryRun, "dry run done"),
+            (SweepMode::Apply, "apply done"),
+        ] {
             let (result, output) = swept(&queued, mode, now).await;
-            let message = result.expect_err("refused").to_string();
+            let message = result.expect_err("every folder waits").to_string();
             assert!(
                 message.starts_with(
-                    "Refusing to sweep: the cut-over import has not run on this database"
+                    "orphan_sweep did not sweep posts_images/ (owned_file_probes), \
+                     posts_images/index/ (owned_file_probes), authors_images/ \
+                     (owned_file_probes): the activity log holds no `import` entry"
                 ),
                 "{message}"
             );
-            assert!(
-                message.ends_with("Nothing was listed or queued."),
-                "{message}"
+            // An import has committed (the `users` and `labels` entries), so
+            // the import would refuse this database: the error never says to
+            // run it.
+            assert!(message.contains(RECREATE_THE_DATABASE), "{message}");
+            assert!(!message.contains(RUN_THE_IMPORT), "{message}");
+            // Every folder's one line, and no entry of it.
+            let waits = "not swept: waits for the import of the table owned_file_probes, which \
+                         has no `import` entry yet; nothing in it was listed";
+            assert_eq!(
+                output.lines().skip(1).collect::<Vec<_>>(),
+                [
+                    format!("posts_images/: {waits}"),
+                    format!("posts_images/index/: {waits}"),
+                    format!("authors_images/: {waits}"),
+                    format!(
+                        "orphan_sweep: {done}: 0 entries in 0 folders: 0 skipped, 0 too young, \
+                         0 old enough; {}; not swept, waiting for the import: posts_images/ \
+                         (owned_file_probes), posts_images/index/ (owned_file_probes), \
+                         authors_images/ (owned_file_probes)",
+                        if mode == SweepMode::Apply {
+                            "queued 0 paths in 0 jobs"
+                        } else {
+                            "the worker would remove 0 files; nothing was queued"
+                        }
+                    ),
+                ],
+                "{output}"
             );
-            assert_eq!(output, "", "nothing listed");
         }
         // The task itself, as the CLI runs it: the error is its non-zero exit.
         for arguments in [&[][..], &[("apply", "yes")][..]] {
-            let error = run(&ctx, arguments).await.expect_err("refused");
+            let error = run(&ctx, arguments).await.expect_err("every folder waits");
             assert!(
-                error.to_string().starts_with("Refusing to sweep:"),
+                error.to_string().starts_with("orphan_sweep did not sweep "),
                 "{error}"
             );
         }
         assert_eq!(queued_jobs(&ctx).await, Vec::new());
         assert_eq!(files(&volume), set([orphan.path()]));
 
-        // Once the import has committed, the same run goes through.
+        // A run in which every folder waits opens no folder, so an
+        // unmounted volume does not change its message.
+        let unmounted = volume.base().join("unmounted");
+        std::fs::rename(&volume.settings().root, &unmounted).expect("unmount the root");
+        let (result, _) = swept(&ctx, SweepMode::DryRun, now).await;
+        let message = result.expect_err("every folder waits").to_string();
+        assert!(
+            message.starts_with("orphan_sweep did not sweep "),
+            "{message}"
+        );
+        std::fs::rename(&unmounted, &volume.settings().root).expect("mount the root again");
+
+        // Once the import has committed the owner table, the same run goes
+        // through.
         import_ran(&ctx).await;
         run(&ctx, &[("apply", "yes")]).await.expect("the sweep");
         assert_eq!(files(&volume), BTreeSet::new());
+    })
+    .await;
+}
+
+/// D298's case: a database that an importer without a step for one owner
+/// table filled (here `colleagues`). The folders whose owner tables have
+/// their entries are swept; the colleagues' folder is skipped and named with
+/// its table, and the run exits non-zero after the others are done, with
+/// the advice that fits a database on which the import will not run again.
+#[tokio::test]
+async fn only_the_folders_whose_owner_tables_were_imported_are_swept_and_the_run_fails() {
+    with_app_at(start(), |_router, ctx, clock| async move {
+        let volume = TempMedia::new();
+        use_volume(&ctx, &volume, FILE_OWNERS);
+        import_wrote(&ctx, &["users", "authors", "labels", "posts", "events"]).await;
+        let orphans = one_orphan_per_folder(&volume);
+        let colleague = orphans
+            .iter()
+            .find(|file| file.folder() == EntityImageFolder::ColleagueImages)
+            .expect("a colleague's file")
+            .clone();
+        let now = all_old_enough(&volume);
+        clock.set(now);
+
+        let waits = "colleagues_images/: not swept: waits for the import of the table \
+                     colleagues, which has no `import` entry yet; nothing in it was listed\n";
+        let (result, output) = swept(&ctx, SweepMode::DryRun, now).await;
+        let message = result.expect_err("a folder waits").to_string();
+        assert!(
+            message.starts_with(
+                "orphan_sweep did not sweep colleagues_images/ (colleagues): the activity log \
+                 holds no `import` entry of the owner tables in brackets"
+            ),
+            "{message}"
+        );
+        // The import that filled this database will not run again on it
+        // (data-migration.md §4.2): the error says to recreate the database
+        // or leave the folder unswept, never to run the import.
+        assert!(message.contains(RECREATE_THE_DATABASE), "{message}");
+        assert!(!message.contains(RUN_THE_IMPORT), "{message}");
+        let others: Vec<&OwnedPath> = orphans.iter().filter(|file| **file != colleague).collect();
+        assert_eq!(
+            after(&output, "  would remove: "),
+            strings(others.iter().copied()),
+            "{output}"
+        );
+        assert!(output.contains(waits), "{output}");
+        assert!(
+            output.ends_with(
+                "the worker would remove 3 files; nothing was queued; not swept, waiting for the \
+                 import: colleagues_images/ (colleagues)\n"
+            ),
+            "{output}"
+        );
+        assert_eq!(files(&volume), set(orphans.iter().map(OwnedPath::path)));
+
+        // An apply removes the other folders' files and keeps the colleague's.
+        let (result, output) = swept(&ctx, SweepMode::Apply, now).await;
+        result.expect_err("a folder waits");
+        assert_eq!(queued_paths(&output), strings(others.iter().copied()));
+        assert!(output.contains(waits), "{output}");
+        assert_eq!(files(&volume), set([colleague.path()]));
+        // The task, as the CLI runs it, exits non-zero for it.
+        let error = run(&ctx, &[("apply", "yes")])
+            .await
+            .expect_err("a folder waits");
+        assert!(
+            error
+                .to_string()
+                .starts_with("orphan_sweep did not sweep colleagues_images/ (colleagues): "),
+            "{error}"
+        );
+        assert_eq!(files(&volume), set([colleague.path()]));
+
+        // The step's entry, also for a table without rows, lifts it.
+        import_wrote(&ctx, &["colleagues"]).await;
+        run(&ctx, &[("apply", "yes")]).await.expect("the sweep");
+        assert_eq!(files(&volume), BTreeSet::new());
+    })
+    .await;
+}
+
+/// The import has written every owner table: every folder is swept and the
+/// run exits 0.
+#[tokio::test]
+async fn once_every_owner_table_was_imported_every_folder_is_swept_and_the_run_succeeds() {
+    with_app_at(start(), |_router, ctx, clock| async move {
+        let volume = TempMedia::new();
+        use_volume(&ctx, &volume, FILE_OWNERS);
+        import_wrote(&ctx, &owner_tables(FILE_OWNERS)).await;
+        let orphans = one_orphan_per_folder(&volume);
+        let now = all_old_enough(&volume);
+        clock.set(now);
+
+        let mut out = Vec::new();
+        let totals = sweep(&ctx, SweepMode::DryRun, now, &mut out)
+            .await
+            .expect("the dry run");
+        let output = String::from_utf8(out).expect("UTF-8 output");
+        assert_eq!(totals.folders, EntityImageFolder::ALL.len());
+        assert!(totals.waiting.is_empty(), "{totals:?}");
+        assert_eq!(after(&output, "  would remove: "), strings(&orphans));
+        assert!(!output.contains("not swept"), "{output}");
+        run(&ctx, &[("apply", "yes")]).await.expect("the sweep");
+        assert_eq!(files(&volume), BTreeSet::new());
+    })
+    .await;
+}
+
+/// No owner table has its entry, as on a database before the cut-over
+/// import: every folder is skipped and named, nothing is listed or queued,
+/// and the run exits non-zero with the advice to run the import, which can
+/// still run on this database.
+#[tokio::test]
+async fn before_any_import_every_folder_of_the_registry_is_skipped_and_named() {
+    with_app_at(start(), |_router, ctx, clock| async move {
+        create_queue_table(&ctx).await;
+        let volume = TempMedia::new();
+        use_volume(&ctx, &volume, FILE_OWNERS);
+        let orphans = one_orphan_per_folder(&volume);
+        let now = all_old_enough(&volume);
+        clock.set(now);
+        let queued = queued_context(&ctx);
+
+        let (result, output) = swept(&queued, SweepMode::Apply, now).await;
+        let message = result.expect_err("every folder waits").to_string();
+        assert!(
+            message.starts_with(
+                "orphan_sweep did not sweep posts_images/ (posts), posts_images/index/ (posts), \
+                 authors_images/ (authors), colleagues_images/ (colleagues): "
+            ),
+            "{message}"
+        );
+        // No import has committed, so it can still run: the error says so.
+        assert!(message.contains(RUN_THE_IMPORT), "{message}");
+        assert!(!message.contains(RECREATE_THE_DATABASE), "{message}");
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.contains(": not swept: waits for the import of the table "))
+                .count(),
+            EntityImageFolder::ALL.len(),
+            "{output}"
+        );
+        assert_eq!(queued_paths(&output), BTreeSet::new(), "{output}");
+        assert_eq!(queued_jobs(&ctx).await, Vec::new());
+        run(&ctx, &[("apply", "yes")])
+            .await
+            .expect_err("every folder waits");
+        assert_eq!(files(&volume), set(orphans.iter().map(OwnedPath::path)));
     })
     .await;
 }

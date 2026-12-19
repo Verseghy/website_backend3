@@ -1,7 +1,8 @@
 //! The pure rules of the `orphan_sweep` task: its one argument, the guard
-//! that keeps it from running before the cut-over import, the folders it
-//! lists, which of their entries it takes, how old a file must be, and what
-//! it prints (research: DECISIONS R31 (D141); ADR 0011 §6, ADR 0016 §3).
+//! that keeps it from sweeping a folder before the import has written the
+//! folder's owner tables, the folders it lists, which of their entries it
+//! takes, how old a file must be, and what it prints (research: DECISIONS
+//! R31 (D141), R65 (D298); ADR 0011 §6, ADR 0016 §3).
 //!
 //! **Why the sweep exists.** An owned file that nothing refers to stays on
 //! the uploads volume in three cases, each harmless by ADR 0011 §6 but never
@@ -29,18 +30,42 @@
 //!   [`APPLY`]`:`[`APPLY_YES`] queues the jobs. Every other argument or value
 //!   is refused with a message that names it, as is `apply` given twice
 //!   (Loco's map keeps only the last of two equal keys).
-//! - **The import guard** ([`check_import`]): in every environment the run
-//!   refuses, before it lists anything, until the activity log holds an
-//!   `import` entry, as the sitemap waits for one (research: DECISIONS R9
-//!   (D54)). Until the cut-over import has run, no row names the legacy
-//!   images that the volume already holds (backend3 mounts the production
-//!   uploads read-write from the media server's cut-over on, with an empty
-//!   database), so every one of them would look unreferenced. Nothing lifts
-//!   the guard: tests and local runs write an `import` entry first. Any
-//!   `import` entry lifts it, as it lifts the `create_account` task's: the
-//!   import writes one per table in a single commit, and the guard trusts
-//!   that commit to have written every table whose column the file-owner
-//!   registry names.
+//! - **The import guard, per folder** ([`owner_tables`], [`sweep_plan`]): in
+//!   every environment a run sweeps a folder only once the activity log
+//!   holds the `import` entry of each of the folder's owner tables, the
+//!   tables whose columns the file-owner registry registers for that folder,
+//!   as the sitemap waits for the import (research: DECISIONS R9 (D54)).
+//!   Until the import has written a table, no row names the legacy images of
+//!   its folder that the volume already holds (backend3 mounts the
+//!   production uploads read-write from the media server's cut-over on, with
+//!   an empty database), so every one of them would look unreferenced. The
+//!   legacy import writes one `import` entry per table, also for a table
+//!   without rows, all with its run's commit (data-migration.md §5.4), so a
+//!   table's entry says that the import has written that table. A database
+//!   that an older importer filled, one without a step yet for an owner
+//!   table (a rehearsal from before that step), has no entry for that table,
+//!   and the folder waits; any `import` entry, the guard as first built
+//!   (D141), would have had the worker remove all of that folder's files.
+//!   The maintainer chose the check per table on 2026-12-19 (research:
+//!   DECISIONS R65 (D298)). A folder that waits is skipped, named in the
+//!   output with the tables it waits for, and fails the run at its end,
+//!   after the folders that could be swept ([`Incomplete`]); before any
+//!   import, every folder waits. The error's advice depends on whether any
+//!   import has committed on the database ([`ImportHistory`]), because the
+//!   importer refuses a database in which a table that it writes holds a row
+//!   (data-migration.md §4.2): before any import, it says to run the import
+//!   ([`RUN_THE_IMPORT`]); after an import without an owner table's step,
+//!   which cannot run again there, to recreate the database and import it
+//!   again with this release's importer, or to leave the folder unswept
+//!   ([`RECREATE_THE_DATABASE`]). The tables that hold an entry, and whether
+//!   any `import` entry exists, are arguments: the task reads them with
+//!   `models::activity_log::imported_tables` and `has_import_entry`.
+//!   The owner tables come from the registry alone, never from a list of
+//!   their own, so a slice that registers a new column joins the guard with
+//!   its one line in `FILE_OWNERS`. Nothing lifts the guard: tests and local
+//!   runs write the owner tables' `import` entries first. The
+//!   `create_account` task keeps its own guard, which any `import` entry
+//!   lifts (`create_account::ImportGuard`): D298 is about the sweep alone.
 //! - **The folders** ([`swept_folders`]): only the folders that the registry
 //!   gives an owner, never `uploads/`, the media trash or anything else on
 //!   the volume.
@@ -53,13 +78,16 @@
 //!   hours is counted and left alone, its age taken from the later of its
 //!   modification and status-change times against the app clock.
 //! - **The output** ([`render_header`], [`render_folder`], [`render_footer`]):
-//!   per folder, the entries listed, those too young, those skipped with the
-//!   reason, and then the paths that the worker would remove (dry run) or the
-//!   jobs and paths queued (apply). A name that the run skips is printed
-//!   escaped, so that a name with control characters cannot drive the
-//!   operator's terminal.
+//!   per folder, the tables it waits for, or the entries listed, those too
+//!   young, those skipped with the reason, and then the paths that the worker
+//!   would remove (dry run) or the jobs and paths queued (apply). A name that
+//!   the run skips is printed escaped, so that a name with control characters
+//!   cannot drive the operator's terminal.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -162,39 +190,11 @@ impl SweepMode {
     }
 }
 
-/// The refusal of a run before the cut-over import (module documentation,
-/// "The import guard"). The `Display` text is the message the operator sees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "Refusing to sweep: the cut-over import has not run on this database (the activity log \
-     holds no `import` entry). Until it has, no row names the legacy images that the uploads \
-     volume already holds, so every one of them would look unreferenced and the sweep would \
-     have DeleteOwnedFiles remove them all. The sweep refuses in every environment until an \
-     import has committed here, and no argument or setting lifts that. Nothing was listed or \
-     queued."
-)]
-pub struct BeforeImport;
-
-/// Checks the import guard.
-///
-/// - `import_ran`: whether the activity log holds an `import` entry
-///   (`models::activity_log::has_import_entry`).
-///
-/// # Errors
-///
-/// [`BeforeImport`] while it holds none.
-pub const fn check_import(import_ran: bool) -> Result<(), BeforeImport> {
-    if import_ran {
-        Ok(())
-    } else {
-        Err(BeforeImport)
-    }
-}
-
-/// The folders that a run lists: those of [`EntityImageFolder::ALL`] that
-/// the registry gives at least one owner, in that order. A folder without
-/// an owner is never listed: the worker would refuse its paths, and nothing
-/// could tell whether a row still names its files.
+/// The folders that a run takes up: those of [`EntityImageFolder::ALL`]
+/// that the registry gives at least one owner, in that order. A folder
+/// without an owner is never listed: the worker would refuse its paths, and
+/// nothing could tell whether a row still names its files. Which of them a
+/// run lists is [`sweep_plan`]'s.
 ///
 /// - `owners`: the file-owner registry (`owned_files::FILE_OWNERS`, or a
 ///   test's own).
@@ -203,6 +203,91 @@ pub fn swept_folders(owners: &[FileOwner]) -> Vec<EntityImageFolder> {
     EntityImageFolder::ALL
         .into_iter()
         .filter(|folder| !owners_of(owners, *folder).is_empty())
+        .collect()
+}
+
+/// The tables whose `import` entries a run reads: the table of every owner
+/// in the registry, once each, in the registry's order (module
+/// documentation, "The import guard, per folder"). The task asks
+/// `models::activity_log::imported_tables` about these and no others, so a
+/// column that a slice registers brings its table into the guard with no
+/// other change.
+///
+/// - `owners`: the file-owner registry (`owned_files::FILE_OWNERS`, or a
+///   test's own).
+#[must_use]
+pub fn owner_tables(owners: &[FileOwner]) -> Vec<&'static str> {
+    distinct_tables(owners)
+}
+
+/// The owner tables of `folder`: the tables of the registry's owners of the
+/// folder (`owned_files::owners_of`, the same owners that the worker checks a
+/// file against), once each, in the registry's order.
+///
+/// - `owners`: the registry.
+/// - `folder`: the folder.
+fn folder_tables(owners: &[FileOwner], folder: EntityImageFolder) -> Vec<&'static str> {
+    distinct_tables(&owners_of(owners, folder))
+}
+
+/// The tables of `owners`, each once, in their order. A table with two
+/// registered columns, such as `posts`, is one table to the guard: the
+/// import writes one `import` entry for it.
+///
+/// - `owners`: some owners of the registry.
+fn distinct_tables(owners: &[FileOwner]) -> Vec<&'static str> {
+    let mut tables: Vec<&'static str> = Vec::new();
+    for owner in owners {
+        if !tables.contains(&owner.entity) {
+            tables.push(owner.entity);
+        }
+    }
+    tables
+}
+
+/// Whether a run may list a folder (module documentation, "The import
+/// guard, per folder").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportGate {
+    /// The activity log holds the `import` entry of each of the folder's
+    /// owner tables: the run lists the folder.
+    Open,
+    /// It holds none for these owner tables of the folder, in the registry's
+    /// order: the run skips the folder, names it with them, and fails at its
+    /// end ([`Incomplete`]).
+    WaitsFor(Vec<&'static str>),
+}
+
+/// The folders of a run, in the order of [`swept_folders`], each with
+/// whether the run may list it: [`ImportGate::Open`] when every owner table
+/// of the folder is in `imported`, otherwise [`ImportGate::WaitsFor`] with
+/// the owner tables that are not.
+///
+/// - `owners`: the file-owner registry, from which alone the owner tables
+///   of each folder come (`owned_files::FILE_OWNERS`, or a test's own).
+/// - `imported`: the tables for which the activity log holds the `import`
+///   entry that the legacy import writes for a table, as
+///   `models::activity_log::imported_tables` reads them for
+///   [`owner_tables`]. A table in it that owns no file changes nothing.
+#[must_use]
+pub fn sweep_plan(
+    owners: &[FileOwner],
+    imported: &BTreeSet<String>,
+) -> Vec<(EntityImageFolder, ImportGate)> {
+    swept_folders(owners)
+        .into_iter()
+        .map(|folder| {
+            let waits_for: Vec<&'static str> = folder_tables(owners, folder)
+                .into_iter()
+                .filter(|table| !imported.contains(*table))
+                .collect();
+            let gate = if waits_for.is_empty() {
+                ImportGate::Open
+            } else {
+                ImportGate::WaitsFor(waits_for)
+            };
+            (folder, gate)
+        })
         .collect()
 }
 
@@ -454,6 +539,10 @@ impl Disposal {
 /// What a run made of one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderState {
+    /// The folder was not listed, because the activity log holds no `import`
+    /// entry of these owner tables of it ([`ImportGate::WaitsFor`]). Nothing
+    /// in it is checked or queued, and the run fails at its end.
+    Waiting(Vec<&'static str>),
     /// The folder does not exist, as `colleagues_images/` before the first
     /// colleague photo: it holds no file.
     Missing,
@@ -489,7 +578,9 @@ pub fn render_header(mode: SweepMode) -> String {
 
 /// The lines of one folder: a summary line, then one line per file too
 /// young, per entry skipped with its reason, and per path that the worker
-/// would remove (dry run) or that was queued, with its job (apply).
+/// would remove (dry run) or that was queued, with its job (apply). A folder
+/// that waits for the import, is missing or cannot be listed has its one
+/// line.
 ///
 /// - `folder`: the folder.
 /// - `state`: what the run made of it.
@@ -497,6 +588,16 @@ pub fn render_header(mode: SweepMode) -> String {
 pub fn render_folder(folder: EntityImageFolder, state: &FolderState) -> String {
     let path = folder.path();
     let (entries, disposal) = match state {
+        FolderState::Waiting(tables) => {
+            let (named, verb) = match tables.as_slice() {
+                [table] => (format!("the table {table}"), "has"),
+                _ => (format!("the tables {}", tables.join(", ")), "have"),
+            };
+            return format!(
+                "{path}/: not swept: waits for the import of {named}, which {verb} no `import` \
+                 entry yet; nothing in it was listed\n"
+            );
+        }
         FolderState::Missing => return format!("{path}/: no such folder, so no file to sweep\n"),
         FolderState::Unlistable(reason) => return format!("{path}/: not listed: {reason}\n"),
         FolderState::Swept { entries, disposal } => (entries, disposal),
@@ -543,10 +644,22 @@ pub fn render_folder(folder: EntityImageFolder, state: &FolderState) -> String {
     text
 }
 
+/// A folder that a run did not list because the activity log holds no
+/// `import` entry of some of its owner tables ([`FolderState::Waiting`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// The folder.
+    pub folder: EntityImageFolder,
+    /// Its owner tables without an `import` entry, in the registry's order.
+    pub tables: Vec<&'static str>,
+}
+
 /// The totals of a run, which its last line and its log line report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Totals {
-    /// The folders that the run took up.
+    /// The folders that the run took up: listed, missing or unlistable. A
+    /// folder that waits for the import is not one of them; [`Self::waiting`]
+    /// names it.
     pub folders: usize,
     /// The entries listed in them.
     pub entries: usize,
@@ -561,6 +674,8 @@ pub struct Totals {
     pub paths: usize,
     /// The jobs queued.
     pub jobs: usize,
+    /// The folders that waited for the import, in the run's order.
+    pub waiting: Vec<Waiting>,
     /// The folders that could not be listed, in the run's order.
     pub unlisted: Vec<EntityImageFolder>,
 }
@@ -571,11 +686,19 @@ impl Totals {
     /// - `folder`: the folder.
     /// - `state`: what the run made of it.
     pub fn add(&mut self, folder: EntityImageFolder, state: &FolderState) {
-        self.folders += 1;
         match state {
-            FolderState::Missing => {}
-            FolderState::Unlistable(_) => self.unlisted.push(folder),
+            // Not taken up: named apart, and not counted in `folders`.
+            FolderState::Waiting(tables) => self.waiting.push(Waiting {
+                folder,
+                tables: tables.clone(),
+            }),
+            FolderState::Missing => self.folders += 1,
+            FolderState::Unlistable(_) => {
+                self.folders += 1;
+                self.unlisted.push(folder);
+            }
             FolderState::Swept { entries, disposal } => {
+                self.folders += 1;
                 self.entries += entries.total();
                 self.skipped += entries.skipped.len();
                 self.too_young += entries.too_young.len();
@@ -586,36 +709,142 @@ impl Totals {
         }
     }
 
-    /// Whether every folder was listed.
+    /// Whether the run swept every folder: none waited for the import and
+    /// every one could be listed. This is the run's exit status: the task
+    /// returns the error, so the operator sees a failed run, as a
+    /// `DeleteOwnedFiles` job fails on a folder that it cannot open.
+    ///
+    /// - `history`: whether an import has committed on the run's database,
+    ///   which decides what the error tells the operator to do about a
+    ///   folder that waited; it changes nothing else.
     ///
     /// # Errors
     ///
-    /// [`Unlisted`] with the folders that were not.
-    pub fn all_listed(&self) -> Result<(), Unlisted> {
-        if self.unlisted.is_empty() {
+    /// [`Incomplete`] with the folders that waited, those that could not be
+    /// listed and `history`.
+    pub fn finished(&self, history: ImportHistory) -> Result<(), Incomplete> {
+        if self.waiting.is_empty() && self.unlisted.is_empty() {
             Ok(())
         } else {
-            Err(Unlisted {
-                folders: self.unlisted.clone(),
+            Err(Incomplete {
+                waiting: self.waiting.clone(),
+                unlisted: self.unlisted.clone(),
+                history,
             })
         }
     }
 }
 
-/// The error of a run that could not list a folder, after it took up every
-/// other one: the run printed the reason, and its exit status tells the
-/// operator, as a `DeleteOwnedFiles` job fails on such a folder.
+/// Whether an import has committed on the database that a run reads. A
+/// folder waits for the same missing entries in either case, but what the
+/// operator can do about it differs, because the legacy import runs only
+/// once on a database ([`Incomplete`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportHistory {
+    /// The activity log holds no `import` entry: no import has committed on
+    /// the database, so the import can still run there and write every
+    /// owner table.
+    NoImport,
+    /// It holds one: an import has committed, and the importer refuses a
+    /// database in which a table that it writes holds a row, the activity
+    /// log included (data-migration.md §4.2), so it cannot add here the
+    /// tables that the committed one left out.
+    Imported,
+}
+
+impl ImportHistory {
+    /// The history that `models::activity_log::has_import_entry` tells.
+    ///
+    /// - `has_import_entry`: whether the activity log holds any `import`
+    ///   entry, of a table or of a record.
+    #[must_use]
+    pub const fn of(has_import_entry: bool) -> Self {
+        if has_import_entry {
+            Self::Imported
+        } else {
+            Self::NoImport
+        }
+    }
+}
+
+/// The error of a run that left out a folder, once it had taken up every
+/// other one: a folder that waited for the import of an owner table, or one
+/// that it could not list. The run printed each one's line, and this text
+/// says what to do.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "{TASK_NAME} could not list {}: the files in them were neither checked nor queued (the output \
-     above gives the reason). A folder that is a symbolic link, or a file in a folder's place, is \
-     never followed; replace it with the folder and run the task again. The other folders were \
-     taken up as the output says.",
-    folder_list(.folders)
-)]
-pub struct Unlisted {
-    /// The folders, in the run's order.
-    pub folders: Vec<EntityImageFolder>,
+#[error("{}", incomplete_text(.waiting, .unlisted, *.history))]
+pub struct Incomplete {
+    /// The folders that waited for the import, in the run's order.
+    pub waiting: Vec<Waiting>,
+    /// The folders that could not be listed, in the run's order.
+    pub unlisted: Vec<EntityImageFolder>,
+    /// Whether an import has committed on the run's database: the text's
+    /// advice for the folders that waited follows it.
+    pub history: ImportHistory,
+}
+
+/// What the error of a run advises for the folders that waited when no
+/// import has committed on its database ([`ImportHistory::NoImport`]). This
+/// release's importer writes every owner table: `tests/tasks/import_mysql.rs`
+/// checks that its `apply` commits each one's `import` entry.
+pub const RUN_THE_IMPORT: &str = "No import has committed on this database yet: run this \
+                                  release's legacy import (the cut-over import, or a rehearsal \
+                                  import), which writes every owner table, then run the task \
+                                  again.";
+
+/// What the error of a run advises for the folders that waited when an
+/// import has committed on its database ([`ImportHistory::Imported`]): an
+/// importer without the steps of those tables filled it, and the import
+/// never runs on it again (data-migration.md §4.2).
+pub const RECREATE_THE_DATABASE: &str = "An import has committed on this database without \
+                                         these tables, because its importer had no step for \
+                                         them, and the importer refuses a database in which a \
+                                         table that it writes holds a row (data-migration.md \
+                                         §4.2), so it cannot add them here. To sweep these \
+                                         folders, recreate the database, import it again with \
+                                         this release's legacy import, which writes every owner \
+                                         table, and run the task again. Or leave them unswept: \
+                                         their files stay on the volume, which is harmless (ADR \
+                                         0011 §6), and every run names these folders and fails.";
+
+/// The text of an [`Incomplete`]: a sentence for the folders that waited,
+/// with the advice that `history` calls for, one for those that could not be
+/// listed, each only when there are any, and the closing sentence.
+///
+/// - `waiting`: the folders that waited for the import.
+/// - `unlisted`: the folders that could not be listed.
+/// - `history`: whether an import has committed on the run's database.
+fn incomplete_text(
+    waiting: &[Waiting],
+    unlisted: &[EntityImageFolder],
+    history: ImportHistory,
+) -> String {
+    let mut parts = Vec::new();
+    if !waiting.is_empty() {
+        let advice = match history {
+            ImportHistory::NoImport => RUN_THE_IMPORT,
+            ImportHistory::Imported => RECREATE_THE_DATABASE,
+        };
+        parts.push(format!(
+            "{TASK_NAME} did not sweep {}: the activity log holds no `import` entry of the owner \
+             tables in brackets, so the legacy import has not written them on this database. \
+             Until it has, no row names the legacy files of those folders and every one of them \
+             would look unreferenced, so the files in them were neither checked nor queued. \
+             {advice}",
+            waiting_list(waiting)
+        ));
+    }
+    if !unlisted.is_empty() {
+        parts.push(format!(
+            "{TASK_NAME} could not list {}: the files in them were neither checked nor queued \
+             (the output above gives the reason). A folder that is a symbolic link, or a file in \
+             a folder's place, is never followed; replace it with the folder and run the task \
+             again.",
+            folder_list(unlisted)
+        ));
+    }
+    parts.push("The output above says what the run did with every other folder.".to_owned());
+    parts.join(" ")
 }
 
 /// The folders as `a/, b/`.
@@ -623,6 +852,16 @@ fn folder_list(folders: &[EntityImageFolder]) -> String {
     folders
         .iter()
         .map(|folder| format!("{}/", folder.path()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The folders that waited, each with its tables, as
+/// `a/ (authors), b/ (posts, probes)`.
+fn waiting_list(waiting: &[Waiting]) -> String {
+    waiting
+        .iter()
+        .map(|waiting| format!("{}/ ({})", waiting.folder.path(), waiting.tables.join(", ")))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -652,6 +891,14 @@ pub fn render_footer(mode: SweepMode, totals: &Totals) -> String {
             counted(totals.jobs, "job", "jobs")
         ),
     };
+    let waiting = if totals.waiting.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; not swept, waiting for the import: {}",
+            waiting_list(&totals.waiting)
+        )
+    };
     let unlisted = if totals.unlisted.is_empty() {
         String::new()
     } else {
@@ -661,7 +908,7 @@ pub fn render_footer(mode: SweepMode, totals: &Totals) -> String {
         SweepMode::DryRun => "dry run done",
         SweepMode::Apply => "apply done",
     };
-    format!("{TASK_NAME}: {done}: {listed}; {outcome}{unlisted}\n")
+    format!("{TASK_NAME}: {done}: {listed}; {outcome}{waiting}{unlisted}\n")
 }
 
 /// The one line of a run that found the task lock held: it listed and
@@ -678,6 +925,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 mod tests {
     use super::*;
     use crate::domain::{
+        import_mysql::target::IMPORT_TARGET_TABLES,
         media_rules::PathRuleError,
         owned_files::{FILE_OWNERS, MAX_PATHS_PER_JOB, job_batches},
     };
@@ -820,16 +1068,208 @@ mod tests {
         assert!(text.contains("\\u{1b}[2Jyes"), "{text}");
     }
 
+    /// The set of tables with an `import` entry, as the finder returns it.
+    fn imported(tables: &[&str]) -> BTreeSet<String> {
+        tables.iter().map(|&table| table.to_owned()).collect()
+    }
+
+    /// The tables that `owners` registers in `folder`, each once, in their
+    /// order, read straight from the list: what the guard must wait for.
+    fn registered_tables(owners: &[FileOwner], folder: EntityImageFolder) -> Vec<&'static str> {
+        let mut tables = Vec::new();
+        for owner in owners.iter().filter(|owner| owner.folder == folder) {
+            if !tables.contains(&owner.entity) {
+                tables.push(owner.entity);
+            }
+        }
+        tables
+    }
+
+    /// A registry of the examples, with the shape of the production one when
+    /// this rule was written: two columns of one table in two folders, and
+    /// two tables of their own. `FILE_OWNERS` itself is tested without a
+    /// copy of its lines, so that a slice adds its line there alone.
+    const EXAMPLE: [FileOwner; 5] = [
+        FileOwner {
+            entity: "authors",
+            column: "image",
+            folder: AUTHORS,
+        },
+        FileOwner {
+            entity: "colleagues",
+            column: "image",
+            folder: EntityImageFolder::ColleagueImages,
+        },
+        FileOwner {
+            entity: "posts",
+            column: "index_image",
+            folder: INDEX,
+        },
+        FileOwner {
+            entity: "posts",
+            column: "images",
+            folder: GALLERY,
+        },
+        // A second table in one folder: the folder waits for both.
+        FileOwner {
+            entity: "probes",
+            column: "images",
+            folder: GALLERY,
+        },
+    ];
+
     #[test]
-    fn the_guard_refuses_until_an_import_ran() {
-        assert_eq!(check_import(true), Ok(()));
-        let refusal = check_import(false).expect_err("before the import");
-        assert_eq!(refusal, BeforeImport);
-        let text = refusal.to_string();
-        assert!(text.starts_with("Refusing to sweep:"), "{text}");
-        assert!(text.contains("no `import` entry"), "{text}");
-        assert!(text.contains("every environment"), "{text}");
-        assert!(text.ends_with("Nothing was listed or queued."), "{text}");
+    fn the_tables_asked_about_are_the_registered_ones_once_each_in_its_order() {
+        // `posts` has two columns, and is one table to the guard.
+        assert_eq!(
+            owner_tables(&EXAMPLE),
+            ["authors", "colleagues", "posts", "probes"]
+        );
+        assert_eq!(owner_tables(&[]), Vec::<&str>::new());
+        // The production registry: every table it names is asked about,
+        // once, and no other.
+        let asked = owner_tables(FILE_OWNERS);
+        let distinct: BTreeSet<&str> = asked.iter().copied().collect();
+        assert_eq!(distinct.len(), asked.len(), "each once: {asked:?}");
+        let registered: BTreeSet<&str> = FILE_OWNERS.iter().map(|owner| owner.entity).collect();
+        assert_eq!(distinct, registered);
+    }
+
+    #[test]
+    fn a_folder_is_swept_only_once_each_of_its_owner_tables_has_its_entry() {
+        let all = imported(&owner_tables(&EXAMPLE));
+        assert_eq!(
+            sweep_plan(&EXAMPLE, &all),
+            EntityImageFolder::ALL
+                .into_iter()
+                .map(|folder| (folder, ImportGate::Open))
+                .collect::<Vec<_>>()
+        );
+        // An older importer's database without the colleagues step: only
+        // their folder waits, and names the table (D298). The entries of
+        // tables that own no file change nothing.
+        let no_colleagues = imported(&["users", "authors", "labels", "posts", "probes", "events"]);
+        assert_eq!(
+            sweep_plan(&EXAMPLE, &no_colleagues),
+            vec![
+                (GALLERY, ImportGate::Open),
+                (INDEX, ImportGate::Open),
+                (AUTHORS, ImportGate::Open),
+                (
+                    EntityImageFolder::ColleagueImages,
+                    ImportGate::WaitsFor(vec!["colleagues"])
+                ),
+            ]
+        );
+        // One of two tables of a folder is not enough.
+        let no_probes = imported(&["authors", "colleagues", "posts"]);
+        assert_eq!(
+            sweep_plan(&EXAMPLE, &no_probes)[0],
+            (GALLERY, ImportGate::WaitsFor(vec!["probes"]))
+        );
+        // Before any import every folder waits, each for all of its tables.
+        assert_eq!(
+            sweep_plan(&EXAMPLE, &imported(&["users", "labels"])),
+            vec![
+                (GALLERY, ImportGate::WaitsFor(vec!["posts", "probes"])),
+                (INDEX, ImportGate::WaitsFor(vec!["posts"])),
+                (AUTHORS, ImportGate::WaitsFor(vec!["authors"])),
+                (
+                    EntityImageFolder::ColleagueImages,
+                    ImportGate::WaitsFor(vec!["colleagues"])
+                ),
+            ]
+        );
+        // The production registry: the entries of all its tables open every
+        // folder, and without any, each folder waits for exactly the tables
+        // that the registry names in it.
+        let all = imported(&owner_tables(FILE_OWNERS));
+        for (folder, gate) in sweep_plan(FILE_OWNERS, &all) {
+            assert_eq!(gate, ImportGate::Open, "{folder:?}");
+        }
+        let none = sweep_plan(FILE_OWNERS, &BTreeSet::new());
+        assert_eq!(
+            none.iter().map(|(folder, _)| *folder).collect::<Vec<_>>(),
+            swept_folders(FILE_OWNERS)
+        );
+        for (folder, gate) in none {
+            assert_eq!(
+                gate,
+                ImportGate::WaitsFor(registered_tables(FILE_OWNERS, folder)),
+                "{folder:?}"
+            );
+        }
+    }
+
+    /// Every table of the registry is consulted: without its entry, exactly
+    /// the folders in which it owns a column wait, and wait for it alone.
+    /// The owners of a folder come from `FILE_OWNERS` and nothing else, so a
+    /// slice that registers a column joins the guard with that one line.
+    #[test]
+    fn every_registered_table_holds_back_exactly_the_folders_of_its_columns() {
+        for table in owner_tables(FILE_OWNERS) {
+            let others: Vec<&str> = owner_tables(FILE_OWNERS)
+                .into_iter()
+                .filter(|other| *other != table)
+                .collect();
+            let plan = sweep_plan(FILE_OWNERS, &imported(&others));
+            for (folder, gate) in plan {
+                let owns_here = FILE_OWNERS
+                    .iter()
+                    .any(|owner| owner.entity == table && owner.folder == folder);
+                let expected = if owns_here {
+                    ImportGate::WaitsFor(vec![table])
+                } else {
+                    ImportGate::Open
+                };
+                assert_eq!(gate, expected, "{table}: {folder:?}");
+            }
+        }
+        // One more registered column, of a table that the import has not
+        // written, holds its folder back with no other change.
+        let mut owners = FILE_OWNERS.to_vec();
+        owners.push(FileOwner {
+            entity: "probes",
+            column: "image",
+            folder: AUTHORS,
+        });
+        assert!(owner_tables(&owners).contains(&"probes"));
+        let plan = sweep_plan(&owners, &imported(&owner_tables(FILE_OWNERS)));
+        assert!(
+            plan.contains(&(AUTHORS, ImportGate::WaitsFor(vec!["probes"]))),
+            "{plan:?}"
+        );
+        assert_eq!(
+            plan.iter()
+                .filter(|(_, gate)| *gate != ImportGate::Open)
+                .count(),
+            1,
+            "{plan:?}"
+        );
+    }
+
+    /// `IMPORT_TARGET_TABLES` lists the tables that the legacy import may
+    /// write, those that it has a step for and those whose step is still to
+    /// come. A registered column of a table outside that list would hold its
+    /// folder back for good, since no import ever writes the table's
+    /// `import` entry: such a slice must decide how its folder is ever
+    /// swept, and this test says so. That the importer has the step, and
+    /// commits the entry, is the other half, which this pure test cannot
+    /// see: `tests/tasks/import_mysql.rs`,
+    /// `a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries`,
+    /// checks that an `apply` commits the entry of every owner table, so it
+    /// fails on a column of a listed table that has no step yet.
+    #[test]
+    fn every_owner_table_is_a_table_that_the_import_may_write() {
+        for table in owner_tables(FILE_OWNERS) {
+            assert!(
+                IMPORT_TARGET_TABLES.contains(&table),
+                "{table} owns files but is not on IMPORT_TARGET_TABLES, the tables that the \
+                 legacy import may write, so no import ever writes its `import` entry and \
+                 orphan_sweep would never sweep its folder (research: DECISIONS R65 (D298)); \
+                 decide how that folder is swept before registering the column"
+            );
+        }
     }
 
     #[test]
@@ -1161,9 +1601,173 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_waits_for_the_import_names_its_tables_in_one_line() {
+        assert_eq!(
+            render_folder(
+                EntityImageFolder::ColleagueImages,
+                &FolderState::Waiting(vec!["colleagues"])
+            ),
+            "colleagues_images/: not swept: waits for the import of the table colleagues, which \
+             has no `import` entry yet; nothing in it was listed\n"
+        );
+        assert_eq!(
+            render_folder(GALLERY, &FolderState::Waiting(vec!["posts", "probes"])),
+            "posts_images/: not swept: waits for the import of the tables posts, probes, which \
+             have no `import` entry yet; nothing in it was listed\n"
+        );
+    }
+
+    #[test]
+    fn the_history_is_an_import_exactly_when_an_import_entry_exists() {
+        assert_eq!(ImportHistory::of(false), ImportHistory::NoImport);
+        assert_eq!(ImportHistory::of(true), ImportHistory::Imported);
+    }
+
+    /// The error's first sentences, which name the folders and say why they
+    /// were left out, before the advice that the history calls for.
+    const WAITED: &str = "orphan_sweep did not sweep colleagues_images/ (colleagues), \
+                          posts_images/ (posts, probes): the activity log holds no `import` \
+                          entry of the owner tables in brackets, so the legacy import has not \
+                          written them on this database. Until it has, no row names the legacy \
+                          files of those folders and every one of them would look \
+                          unreferenced, so the files in them were neither checked nor queued.";
+
+    /// The error's last sentence, after every other.
+    const CLOSING: &str = "The output above says what the run did with every other folder.";
+
+    #[test]
+    fn a_run_that_waited_for_the_import_fails_naming_each_folder_with_its_tables() {
+        let mut totals = Totals::default();
+        for history in [ImportHistory::NoImport, ImportHistory::Imported] {
+            assert_eq!(totals.finished(history), Ok(()));
+        }
+        totals.add(
+            AUTHORS,
+            &FolderState::Swept {
+                entries: Entries::of([Verdict::OldEnough(path(AUTHORS, "a.jpg"))]),
+                disposal: Disposal::Queued(vec![vec!["authors_images/a.jpg".to_owned()]]),
+            },
+        );
+        for history in [ImportHistory::NoImport, ImportHistory::Imported] {
+            assert_eq!(totals.finished(history), Ok(()), "every folder swept");
+        }
+        totals.add(
+            EntityImageFolder::ColleagueImages,
+            &FolderState::Waiting(vec!["colleagues"]),
+        );
+        totals.add(GALLERY, &FolderState::Waiting(vec!["posts", "probes"]));
+        // A folder that waits is not taken up: it counts in no total.
+        assert_eq!(
+            totals,
+            Totals {
+                folders: 1,
+                entries: 1,
+                old_enough: 1,
+                paths: 1,
+                jobs: 1,
+                waiting: vec![
+                    Waiting {
+                        folder: EntityImageFolder::ColleagueImages,
+                        tables: vec!["colleagues"],
+                    },
+                    Waiting {
+                        folder: GALLERY,
+                        tables: vec!["posts", "probes"],
+                    },
+                ],
+                ..Totals::default()
+            }
+        );
+        assert_eq!(
+            render_footer(SweepMode::Apply, &totals),
+            "orphan_sweep: apply done: 1 entry in 1 folder: 0 skipped, 0 too young, 1 old \
+             enough; queued 1 path in 1 job; not swept, waiting for the import: \
+             colleagues_images/ (colleagues), posts_images/ (posts, probes)\n"
+        );
+        for history in [ImportHistory::NoImport, ImportHistory::Imported] {
+            let error = totals.finished(history).expect_err("two folders waited");
+            assert_eq!(error.waiting, totals.waiting);
+            assert_eq!(error.unlisted, Vec::new());
+            assert_eq!(error.history, history);
+            let text = error.to_string();
+            assert!(text.starts_with(WAITED), "{text}");
+            assert!(text.ends_with(CLOSING), "{text}");
+        }
+        // With a folder that could not be listed too, the error names both,
+        // with the advice for the waiting ones before the other sentence.
+        totals.add(INDEX, &FolderState::Unlistable("a link".to_owned()));
+        for (history, advice) in [
+            (ImportHistory::NoImport, RUN_THE_IMPORT),
+            (ImportHistory::Imported, RECREATE_THE_DATABASE),
+        ] {
+            let text = totals
+                .finished(history)
+                .expect_err("three folders")
+                .to_string();
+            assert!(
+                text.starts_with(&format!(
+                    "{WAITED} {advice} orphan_sweep could not list posts_images/index/: the \
+                     files in them were neither checked nor queued"
+                )),
+                "{text}"
+            );
+            assert!(text.ends_with(CLOSING), "{text}");
+        }
+        assert!(
+            render_footer(SweepMode::DryRun, &totals).ends_with(
+                "; not swept, waiting for the import: colleagues_images/ (colleagues), \
+                 posts_images/ (posts, probes); not listed: posts_images/index/\n"
+            ),
+            "{}",
+            render_footer(SweepMode::DryRun, &totals)
+        );
+    }
+
+    /// The legacy import runs only once on a database (data-migration.md
+    /// §4.2), so the error tells an operator to run it only before any
+    /// import, and otherwise to recreate the database or leave the folders
+    /// unswept.
+    #[test]
+    fn the_advice_for_the_folders_that_waited_follows_the_import_s_history() {
+        let mut totals = Totals::default();
+        totals.add(
+            EntityImageFolder::ColleagueImages,
+            &FolderState::Waiting(vec!["colleagues"]),
+        );
+        totals.add(GALLERY, &FolderState::Waiting(vec!["posts", "probes"]));
+        assert_eq!(
+            totals
+                .finished(ImportHistory::NoImport)
+                .expect_err("two folders waited")
+                .to_string(),
+            format!(
+                "{WAITED} No import has committed on this database yet: run this release's \
+                 legacy import (the cut-over import, or a rehearsal import), which writes every \
+                 owner table, then run the task again. {CLOSING}"
+            )
+        );
+        assert_eq!(
+            totals
+                .finished(ImportHistory::Imported)
+                .expect_err("two folders waited")
+                .to_string(),
+            format!(
+                "{WAITED} An import has committed on this database without these tables, \
+                 because its importer had no step for them, and the importer refuses a database \
+                 in which a table that it writes holds a row (data-migration.md §4.2), so it \
+                 cannot add them here. To sweep these folders, recreate the database, import it \
+                 again with this release's legacy import, which writes every owner table, and \
+                 run the task again. Or leave them unswept: their files stay on the volume, \
+                 which is harmless (ADR 0011 §6), and every run names these folders and fails. \
+                 {CLOSING}"
+            )
+        );
+    }
+
+    #[test]
     fn the_totals_add_up_the_folders_and_name_the_unlisted_ones() {
         let mut totals = Totals::default();
-        assert_eq!(totals.all_listed(), Ok(()));
+        assert_eq!(totals.finished(ImportHistory::Imported), Ok(()));
         totals.add(
             GALLERY,
             &FolderState::Swept {
@@ -1187,18 +1791,31 @@ mod tests {
                 old_enough: 2,
                 paths: 1,
                 jobs: 0,
+                waiting: Vec::new(),
                 unlisted: vec![INDEX, EntityImageFolder::ColleagueImages],
             }
         );
-        let error = totals.all_listed().expect_err("two unlisted");
+        let error = totals
+            .finished(ImportHistory::Imported)
+            .expect_err("two unlisted");
+        assert_eq!(error.waiting, Vec::new());
         let text = error.to_string();
-        assert!(
-            text.starts_with(
-                "orphan_sweep could not list posts_images/index/, colleagues_images/: "
-            ),
-            "{text}"
+        assert_eq!(
+            text,
+            "orphan_sweep could not list posts_images/index/, colleagues_images/: the files in \
+             them were neither checked nor queued (the output above gives the reason). A folder \
+             that is a symbolic link, or a file in a folder's place, is never followed; replace \
+             it with the folder and run the task again. The output above says what the run did \
+             with every other folder."
         );
-        assert!(text.contains("run the task again"), "{text}");
+        // Without a folder that waited, the import's history changes nothing.
+        assert_eq!(
+            totals
+                .finished(ImportHistory::NoImport)
+                .expect_err("two unlisted")
+                .to_string(),
+            text
+        );
         assert_eq!(
             render_footer(SweepMode::DryRun, &totals),
             "orphan_sweep: dry run done: 6 entries in 4 folders: 3 skipped, 1 too young, 2 old \
@@ -1256,11 +1873,26 @@ mod tests {
         select(EntityImageFolder::ALL.to_vec())
     }
 
+    /// A table from a small pool, so that two owners often share one.
+    fn table() -> impl Strategy<Value = &'static str> {
+        select(vec!["authors", "posts", "colleagues", "probes"])
+    }
+
+    /// The tables with an `import` entry: some of the pool's, and some that
+    /// own no file, as the import writes `users` and `labels` too.
+    fn imported_set() -> impl Strategy<Value = BTreeSet<String>> {
+        vec(
+            prop_oneof![table(), select(vec!["users", "labels", "events"])],
+            0..7,
+        )
+        .prop_map(|tables| tables.into_iter().map(str::to_owned).collect())
+    }
+
     /// A registration of a column in any folder. The tables and columns come
     /// from a small pool, so that two owners often share a folder or a name.
     fn owner() -> impl Strategy<Value = FileOwner> {
         (
-            select(vec!["authors", "posts", "colleagues", "probes"]),
+            table(),
             select(vec!["image", "images", "index_image"]),
             folder(),
         )
@@ -1330,9 +1962,15 @@ mod tests {
         ]
     }
 
+    /// The owner tables that a folder waits for: one or more.
+    fn waited_tables() -> impl Strategy<Value = Vec<&'static str>> {
+        vec(table(), 1..4)
+    }
+
     /// Any state of a folder.
     fn folder_state() -> impl Strategy<Value = FolderState> {
         prop_oneof![
+            waited_tables().prop_map(FolderState::Waiting),
             Just(FolderState::Missing),
             "[a-z ]{0,12}".prop_map(FolderState::Unlistable),
             (entries(), disposal())
@@ -1346,10 +1984,14 @@ mod tests {
         (
             (count(), count(), count(), count()),
             (count(), count(), count()),
-            vec(folder(), 0..5),
+            (vec((folder(), waited_tables()), 0..4), vec(folder(), 0..5)),
         )
             .prop_map(
-                |((folders, entries, skipped, too_young), (old_enough, paths, jobs), unlisted)| {
+                |(
+                    (folders, entries, skipped, too_young),
+                    (old_enough, paths, jobs),
+                    (waiting, unlisted),
+                )| {
                     Totals {
                         folders,
                         entries,
@@ -1358,10 +2000,23 @@ mod tests {
                         old_enough,
                         paths,
                         jobs,
+                        waiting: waiting
+                            .into_iter()
+                            .map(|(folder, tables)| Waiting { folder, tables })
+                            .collect(),
                         unlisted,
                     }
                 },
             )
+    }
+
+    /// The folders that waited, as the footer and the error name them.
+    fn named_waiting(waiting: &[Waiting]) -> String {
+        waiting
+            .iter()
+            .map(|waiting| format!("{}/ ({})", waiting.folder.path(), waiting.tables.join(", ")))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Whether `a` and `b` hold the same items, each as often, in any order.
@@ -1464,8 +2119,9 @@ mod tests {
         }
 
         #[test]
-        fn the_totals_are_the_sums_over_the_folders_and_name_each_unlisted_one(
+        fn the_totals_are_the_sums_over_the_folders_and_name_each_folder_left_out(
             states in vec((folder(), folder_state()), 0..8),
+            history in select(vec![ImportHistory::NoImport, ImportHistory::Imported]),
         ) {
             let mut totals = Totals::default();
             for (folder, state) in &states {
@@ -1475,7 +2131,18 @@ mod tests {
                 .iter()
                 .filter_map(|(_, state)| match state {
                     FolderState::Swept { entries, disposal } => Some((entries, disposal)),
-                    FolderState::Missing | FolderState::Unlistable(_) => None,
+                    FolderState::Waiting(_) | FolderState::Missing | FolderState::Unlistable(_) => {
+                        None
+                    }
+                })
+                .collect();
+            let waiting: Vec<Waiting> = states
+                .iter()
+                .filter_map(|(folder, state)| match state {
+                    FolderState::Waiting(tables) => {
+                        Some(Waiting { folder: *folder, tables: tables.clone() })
+                    }
+                    _ => None,
                 })
                 .collect();
             let sum = |count: fn(&Entries, &Disposal) -> usize| -> usize {
@@ -1489,7 +2156,8 @@ mod tests {
             prop_assert_eq!(
                 &totals,
                 &Totals {
-                    folders: states.len(),
+                    // A folder that waits for the import is not taken up.
+                    folders: states.len() - waiting.len(),
                     entries: sum(|entries, _| {
                         entries.skipped.len() + entries.too_young.len() + entries.old_enough.len()
                     }),
@@ -1504,30 +2172,154 @@ mod tests {
                         Disposal::WouldRemove(_) => 0,
                         Disposal::Queued(jobs) => jobs.len(),
                     }),
+                    waiting: waiting.clone(),
                     unlisted: unlisted.clone(),
                 }
             );
-            match totals.all_listed() {
-                Ok(()) => prop_assert!(unlisted.is_empty()),
+            // The exit status: a failure exactly when a folder waited or
+            // could not be listed, naming each one.
+            match totals.finished(history) {
+                Ok(()) => prop_assert!(waiting.is_empty() && unlisted.is_empty()),
                 Err(error) => {
-                    prop_assert_eq!(&error.folders, &unlisted);
-                    let named: Vec<String> =
-                        unlisted.iter().map(|folder| format!("{}/", folder.path())).collect();
+                    prop_assert!(!waiting.is_empty() || !unlisted.is_empty());
+                    prop_assert_eq!(&error.waiting, &waiting);
+                    prop_assert_eq!(&error.unlisted, &unlisted);
+                    prop_assert_eq!(error.history, history);
                     let text = error.to_string();
+                    // The advice for the folders that waited is the one
+                    // that the history calls for, and only when one waited:
+                    // never to run an import that would refuse the database.
+                    let (advice, other) = match history {
+                        ImportHistory::NoImport => (RUN_THE_IMPORT, RECREATE_THE_DATABASE),
+                        ImportHistory::Imported => (RECREATE_THE_DATABASE, RUN_THE_IMPORT),
+                    };
+                    prop_assert_eq!(text.contains(advice), !waiting.is_empty(), "{}", text);
+                    prop_assert!(!text.contains(other), "{}", text);
                     prop_assert!(
-                        text.starts_with(&format!(
-                            "orphan_sweep could not list {}: ",
-                            named.join(", ")
-                        )),
+                        text.ends_with(
+                            "The output above says what the run did with every other folder."
+                        ),
                         "{}",
                         text
                     );
+                    let waited = format!(
+                        "orphan_sweep did not sweep {}: ",
+                        named_waiting(&waiting)
+                    );
+                    prop_assert_eq!(text.starts_with(&waited), !waiting.is_empty(), "{}", text);
+                    let named: Vec<String> =
+                        unlisted.iter().map(|folder| format!("{}/", folder.path())).collect();
+                    let not_listed = format!("orphan_sweep could not list {}: ", named.join(", "));
+                    prop_assert_eq!(text.contains(&not_listed), !unlisted.is_empty(), "{}", text);
+                    if waiting.is_empty() {
+                        prop_assert!(text.starts_with(&not_listed), "{}", text);
+                    }
                 }
             }
         }
 
         #[test]
-        fn the_footer_is_one_line_with_every_count_and_every_unlisted_folder(
+        fn the_tables_asked_about_are_the_registry_s_once_each_in_its_order(
+            owners in vec(owner(), 0..10),
+        ) {
+            let tables = owner_tables(&owners);
+            let distinct: BTreeSet<&str> = tables.iter().copied().collect();
+            prop_assert_eq!(distinct.len(), tables.len(), "each once: {:?}", tables);
+            let registered: BTreeSet<&str> = owners.iter().map(|owner| owner.entity).collect();
+            prop_assert_eq!(&distinct, &registered);
+            // In the order of each table's first line.
+            let first: Vec<usize> = tables
+                .iter()
+                .filter_map(|table| owners.iter().position(|owner| owner.entity == *table))
+                .collect();
+            prop_assert!(first.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", first);
+            // Every folder's tables are among them.
+            for (_, gate) in sweep_plan(&owners, &BTreeSet::new()) {
+                if let ImportGate::WaitsFor(waited) = gate {
+                    prop_assert!(waited.iter().all(|table| tables.contains(table)));
+                }
+            }
+        }
+
+        #[test]
+        fn a_folder_is_swept_exactly_when_each_of_its_owner_tables_has_its_entry(
+            owners in vec(owner(), 0..10),
+            imported in imported_set(),
+            more in table(),
+        ) {
+            let plan = sweep_plan(&owners, &imported);
+            prop_assert_eq!(
+                plan.iter().map(|(folder, _)| *folder).collect::<Vec<_>>(),
+                swept_folders(&owners)
+            );
+            for (folder, gate) in &plan {
+                let missing: Vec<&str> = registered_tables(&owners, *folder)
+                    .into_iter()
+                    .filter(|table| !imported.contains(*table))
+                    .collect();
+                match gate {
+                    // Swept: every owner of the folder has its entry.
+                    ImportGate::Open => prop_assert!(
+                        owners
+                            .iter()
+                            .filter(|owner| owner.folder == *folder)
+                            .all(|owner| imported.contains(owner.entity)),
+                        "{:?}",
+                        folder
+                    ),
+                    // Skipped and named: exactly its owner tables without an
+                    // entry, each once, in the registry's order.
+                    ImportGate::WaitsFor(tables) => {
+                        prop_assert!(!tables.is_empty());
+                        prop_assert_eq!(tables, &missing);
+                    }
+                }
+            }
+            // Another table's entry never holds back a folder that was
+            // swept, and opens exactly the folders that waited for it alone.
+            let mut more_imported = imported.clone();
+            more_imported.insert(more.to_owned());
+            let widened = sweep_plan(&owners, &more_imported);
+            for ((folder, before), (_, after)) in plan.iter().zip(widened) {
+                match (before, &after) {
+                    (ImportGate::Open, after) => prop_assert_eq!(after, &ImportGate::Open),
+                    (ImportGate::WaitsFor(tables), ImportGate::Open) => {
+                        prop_assert_eq!(tables, &vec![more], "{:?}", folder);
+                    }
+                    (ImportGate::WaitsFor(tables), ImportGate::WaitsFor(left)) => {
+                        let expected: Vec<&str> =
+                            tables.iter().copied().filter(|table| *table != more).collect();
+                        prop_assert_eq!(left, &expected);
+                    }
+                }
+            }
+            // All of the registry's tables open every folder; none holds
+            // each back for all of its tables.
+            let all: BTreeSet<String> =
+                owner_tables(&owners).into_iter().map(str::to_owned).collect();
+            prop_assert!(
+                sweep_plan(&owners, &all).iter().all(|(_, gate)| *gate == ImportGate::Open)
+            );
+            for (folder, gate) in sweep_plan(&owners, &BTreeSet::new()) {
+                prop_assert_eq!(gate, ImportGate::WaitsFor(registered_tables(&owners, folder)));
+            }
+        }
+
+        #[test]
+        fn a_folder_that_waits_is_one_line_that_names_it_and_each_table(
+            folder in folder(),
+            tables in waited_tables(),
+        ) {
+            let line = render_folder(folder, &FolderState::Waiting(tables.clone()));
+            prop_assert_eq!(line.matches('\n').count(), 1, "{}", line);
+            let start = format!("{}/: not swept: waits for the import of the table", folder.path());
+            prop_assert!(line.starts_with(&start), "{}", line);
+            prop_assert!(line.contains(&tables.join(", ")), "{}", line);
+            prop_assert!(line.ends_with("; nothing in it was listed\n"), "{}", line);
+        }
+
+        #[test]
+        fn the_footer_is_one_line_with_every_count_and_every_folder_left_out(
             apply in any::<bool>(),
             totals in totals(),
         ) {
@@ -1563,15 +2355,27 @@ mod tests {
             };
             prop_assert!(footer.contains(&outcome), "{}", footer);
             prop_assert_eq!(footer.contains("not listed:"), !totals.unlisted.is_empty());
-            if !totals.unlisted.is_empty() {
+            prop_assert_eq!(
+                footer.contains("not swept, waiting for the import:"),
+                !totals.waiting.is_empty()
+            );
+            let waiting = if totals.waiting.is_empty() {
+                String::new()
+            } else {
+                format!("; not swept, waiting for the import: {}", named_waiting(&totals.waiting))
+            };
+            let unlisted = if totals.unlisted.is_empty() {
+                String::new()
+            } else {
                 let named: Vec<String> = totals
                     .unlisted
                     .iter()
                     .map(|folder| format!("{}/", folder.path()))
                     .collect();
-                let tail = format!("{outcome}; not listed: {}\n", named.join(", "));
-                prop_assert!(footer.ends_with(&tail), "{}", footer);
-            }
+                format!("; not listed: {}", named.join(", "))
+            };
+            let tail = format!("{outcome}{waiting}{unlisted}\n");
+            prop_assert!(footer.ends_with(&tail), "{}", footer);
         }
 
         #[test]

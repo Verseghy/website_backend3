@@ -37,12 +37,12 @@
 //! `with-ipnetwork` feature maps `inet` to; callers pass a plain
 //! [`IpAddr`].
 
-use std::net::IpAddr;
+use std::{collections::BTreeSet, net::IpAddr};
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    QueryFilter,
+    QueryFilter, QuerySelect, Select,
     entity::prelude::{ActiveModelBehavior, IpNetwork},
 };
 use serde_json::{Map, Value};
@@ -314,12 +314,12 @@ pub async fn with_permanent_delete_flag(txn: &DatabaseTransaction) -> ModelResul
 /// answer never turns back to `false`. The account-creation task asks it
 /// before it creates an account where its pre-import guard is on
 /// (`crate::domain::create_account::ImportGuard`; `AGENTS.md`, "The
-/// pre-import invariant"). The `orphan_sweep` task asks it before it lists
-/// any folder, in every environment, because before the import no row names
-/// the legacy images on the volume (`crate::domain::orphan_sweep::check_import`;
-/// research: DECISIONS R31 (D141)). Any `import` entry answers `true`: the
-/// guards trust a committed import to have written every table it steps
-/// through, the entity image owners' among them.
+/// pre-import invariant"), and any `import` entry answers `true` for it.
+/// The `orphan_sweep` task guards its folders per table instead
+/// ([`imported_tables`]; research: DECISIONS R65 (D298)), and asks this
+/// only for what its error advises: an import that has committed will not
+/// run again on the database (data-migration.md §4.2;
+/// `crate::domain::orphan_sweep::ImportHistory`).
 ///
 /// # Errors
 ///
@@ -333,6 +333,64 @@ where
         .one(db)
         .await?;
     Ok(found.is_some())
+}
+
+/// Which of `tables` the legacy import has written into this database:
+/// those for which the activity log holds the entry that the import's table
+/// writer records for a table (`tasks::import_mysql::writer`, its
+/// `record_entry`; data-migration.md §5.4).
+///
+/// - `db`: the connection or transaction to read on.
+/// - `tables`: the table names to ask about, such as the owner tables of
+///   the file-owner registry (`crate::domain::orphan_sweep::owner_tables`).
+///
+/// That entry, and only that one, has the action `import`, the `import`
+/// actor (`actor_kind` `import`, no `actor_id`), the name of the table it
+/// wrote as `entity_type` (for an entity table its snapshot type's
+/// `RevisionSnapshot::ENTITY_TYPE`, which is also the `FileOwner::entity` of
+/// the table's owned columns), and no `entity_id`. The writer records it for
+/// every table that its run steps through, also for one without rows, with
+/// the run's commit; a dry run rolls it back. An `import` entry of another
+/// table, of a record, or by another actor answers nothing here.
+///
+/// One statement, which reads the distinct `entity_type` of the matching
+/// entries and nothing else of them: never their details. An empty `tables`
+/// reads nothing. The `orphan_sweep` task asks it which owner tables have
+/// their entry, and sweeps a folder only once all of its owner tables have
+/// (`crate::domain::orphan_sweep::sweep_plan`; research: DECISIONS R65
+/// (D298)).
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails.
+pub async fn imported_tables<C>(db: &C, tables: &[&str]) -> ModelResult<BTreeSet<String>>
+where
+    C: ConnectionTrait,
+{
+    if tables.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let found: Vec<Option<String>> = imported_tables_query(tables).into_tuple().all(db).await?;
+    // `entity_type` is nullable, but the filter keeps only named tables.
+    Ok(found.into_iter().flatten().collect())
+}
+
+/// The one statement of [`imported_tables`]: the distinct `entity_type` of
+/// the writer's `import` entries about any of `tables`, and no other column.
+/// It filters on the leading columns of the table's
+/// `(entity_type, entity_id, occurred_at)` index.
+///
+/// - `tables`: the table names to ask about; not empty.
+fn imported_tables_query(tables: &[&str]) -> Select<Entity> {
+    Entity::find()
+        .select_only()
+        .column(Column::EntityType)
+        .distinct()
+        .filter(Column::Action.eq(Action::Import.as_str()))
+        .filter(Column::ActorKind.eq(Actor::Import.kind()))
+        .filter(Column::ActorId.is_null())
+        .filter(Column::EntityId.is_null())
+        .filter(Column::EntityType.is_in(tables.iter().copied()))
 }
 
 impl Model {
@@ -360,5 +418,27 @@ impl Model {
     #[must_use]
     pub fn client_address(&self) -> Option<IpAddr> {
         self.ip.map(|network| network.ip())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{DbBackend, QueryTrait};
+
+    use super::*;
+
+    /// The finder reads the one column it needs, once per table, and only
+    /// of the entries that the import's table writer records: never their
+    /// details or any other column. What it answers is
+    /// `tests/models/activity_log.rs`'s.
+    #[test]
+    fn imported_tables_reads_only_the_distinct_table_names_of_the_writer_s_entries() {
+        let sql = imported_tables_query(&["authors", "posts"])
+            .build(DbBackend::Postgres)
+            .to_string();
+        assert_eq!(
+            sql,
+            r#"SELECT DISTINCT "activity_log"."entity_type" FROM "activity_log" WHERE "activity_log"."action" = 'import' AND "activity_log"."actor_kind" = 'import' AND "activity_log"."actor_id" IS NULL AND "activity_log"."entity_id" IS NULL AND "activity_log"."entity_type" IN ('authors', 'posts')"#
+        );
     }
 }
