@@ -61,6 +61,7 @@ pub mod menu;
 pub mod migration_locks;
 pub mod normalise;
 pub mod origin;
+pub mod orphan_sweep;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hash;
