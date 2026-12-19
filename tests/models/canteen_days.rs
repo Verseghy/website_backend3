@@ -209,8 +209,8 @@ async fn a_days_dishes_are_read_in_slot_order_and_listed_by_course() {
         )
         .await;
         // A trashed dish stays on its day: the admin reads the links as
-        // stored (the dish trash, which comes with its own slice, will
-        // refuse to trash a dish that a live day uses).
+        // stored (the dish trash refuses to trash a dish that a live day
+        // uses, so this test trashes it in SQL).
         run(
             db,
             "UPDATE dishes SET deleted_at = TIMESTAMPTZ '2026-12-11 08:00:00+00' WHERE id = 13",

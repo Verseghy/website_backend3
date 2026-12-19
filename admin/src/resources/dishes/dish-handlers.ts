@@ -1,16 +1,22 @@
 /**
  * The data-provider handlers of the canteen's dishes, „ételek” (parity
- * DSH-01, DSH-02): the generic list reads of
+ * DSH-01, DSH-02, DSH-04): the generic list reads of
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/dishes`, with the
- * reader of one dish and the writer of its request, and the history of
+ * reader of one dish and the writer of its request, the trash of
+ * `src/data-provider/trash-handlers.ts` and the history of
  * `src/data-provider/history-handlers.ts`.
  *
  * The server answers a dish as the `DishResponse` binding and takes the
- * `DishRequest` binding. Every route needs `edit canteens`, the history's
- * too (ADR 0007 §4). Names are not unique (DSH-03): no save is refused for
- * a name that another dish has. The trash and the dish picker of the
- * canteen days come with their own slices.
+ * `DishRequest` binding. Every route needs `edit canteens` (ADR 0007 §4),
+ * the delete, the restore, the list of the trash and the history included;
+ * the permanent delete needs the `admin` role (ADR 0011 §6). Names are not
+ * unique (DSH-03): no save is refused for a name that another dish has. The
+ * server refuses to move a dish to the trash while a live canteen day uses
+ * it, and to delete it for good while any day does (DSH-04), with a message
+ * that gives the number of the days and names the latest by their dates
+ * (`errors.dish.*` in `src/i18n/hu.ts`). The dish picker of the canteen days
+ * comes with its own slice.
  */
 import type { DishCourse } from "@/bindings/DishCourse"
 import type { DishRequest } from "@/bindings/DishRequest"
@@ -20,6 +26,10 @@ import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 
 /** The ra-core resource name of the dishes, as the access map names it. */
@@ -53,14 +63,18 @@ export function isDishCourse(value: unknown): value is DishCourse {
  *
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the dish, with exactly the binding's fields, when `id` is a
- *   record id, `name` a string, `course` one of the three courses and
- *   `version` a version (`isVersion`); otherwise `undefined`.
+ *   record id, `name` a string, `course` one of the three courses,
+ *   `version` a version (`isVersion`) and `deleted`, which only the list of
+ *   the trash sends, a deletion if it is there; otherwise `undefined`.
  */
 export function parseDish(value: unknown): DishResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, course, version } = value as Record<string, unknown>
+  const { id, name, course, version, deleted } = value as Record<
+    string,
+    unknown
+  >
   if (
     !isRecordId(id) ||
     typeof name !== "string" ||
@@ -69,7 +83,12 @@ export function parseDish(value: unknown): DishResponse | undefined {
   ) {
     return undefined
   }
-  return { id, name, course, version }
+  const dish = { id, name, course, version }
+  if (deleted === undefined) {
+    return dish
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...dish, deleted: deletion }
 }
 
 /**
@@ -97,7 +116,8 @@ export function dishRequest(
  * Builds the dishes' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
+ *   `delete`, `deleteMany`, `restore`, `restoreMany` and `purge`, and the
  *   history methods for `dishes`.
  */
 export function createDishHandlers(): ResourceHandlers {
@@ -105,6 +125,7 @@ export function createDishHandlers(): ResourceHandlers {
   return {
     ...createListHandlers(resource),
     ...createWriteHandlers({ ...resource, toRequest: dishRequest }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(DISHES_PATH),
   }
 }

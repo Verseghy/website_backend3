@@ -1,5 +1,5 @@
-//! Wire types of the canteen's dishes, „ételek” (parity DSH-01, DSH-02,
-//! DSH-03; ADR 0018 §4).
+//! Wire types of the canteen's dishes, „ételek” (parity DSH-01 to DSH-04;
+//! ADR 0018 §4).
 //!
 //! `GET /api/admin/dishes` answers a `ListResponse<DishResponse>`
 //! (`super::list`), and `GET /api/admin/dishes/{id}` one [`DishResponse`].
@@ -10,13 +10,27 @@
 //! that is `null`, is answered with the shared field envelope
 //! (`super::write::field_error_envelope`). Names are not unique (DSH-03), so
 //! no save is refused for a name that another dish has.
+//!
+//! `DELETE /api/admin/dishes/{id}` (into the trash) and
+//! `POST /api/admin/dishes/{id}/restore` read no body and answer the dish as
+//! a [`DishResponse`]. The list of the trash (`trashed=true`) sends each dish
+//! with `deleted`, when and by whom it was deleted (`super::trash`); no other
+//! answer has the member. A delete while a live canteen day uses the dish,
+//! and a purge while any day does, are refused with
+//! [`has_days_envelope`], which names the days by their dates (DSH-04).
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use super::write::deserialize_object;
-use crate::domain::dishes;
+use super::{
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
+    write::deserialize_object,
+};
+use crate::domain::{dishes, trash::Dependents};
 
 /// The course of a dish: `soup` („Leves”), `main_dish` („Főétel”) or
 /// `dessert` („Desszert”).
@@ -85,6 +99,34 @@ pub struct DishResponse {
     /// `version` (ADR 0064). Compare it only for equality, as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
+}
+
+/// The admin error envelope for a delete or a purge of a dish that canteen
+/// days use (ADR 0011 §3, §6, ADR 0018 §4.1).
+///
+/// - `error`: [`ErrorCode::DishHasLiveDays`] for the delete,
+///   [`ErrorCode::DishHasDays`] for the purge.
+/// - `days`: the days, which the Hungarian message names by their dates
+///   (`crate::domain::dishes::listed_days`), and how many there are.
+///
+/// `field` is `null`: neither step sends a field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn has_days_envelope(error: ErrorCode, days: &Dependents) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("count".to_owned(), ErrorParam::Number(days.total)),
+            (
+                "days".to_owned(),
+                ErrorParam::Text(dishes::listed_days(days)),
+            ),
+        ]),
+        ..ErrorEnvelope::new(error)
+    }
 }
 
 /// The body of a dish save, `POST /api/admin/dishes` (create) and
@@ -143,25 +185,60 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::dishes::{COURSE_FIELD, NAME_FIELD};
+    use crate::{
+        domain::dishes::{COURSE_FIELD, NAME_FIELD},
+        dtos::admin::history::ActorResponse,
+    };
 
     #[test]
-    fn a_dish_serializes_with_its_fields_and_version() {
+    fn a_dish_serializes_with_its_fields_and_version_and_a_deletion_in_the_trash() {
         let dish = DishResponse {
             id: 7,
             name: "Rántott sajt".to_owned(),
             course: DishCourse::MainDish,
             version: "2026-12-11T08:15:30.123456Z".parse().expect("RFC 3339"),
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(&dish).expect("serializes"),
-            json!({
-                "id": 7,
-                "name": "Rántott sajt",
-                "course": "main_dish",
-                "version": "2026-12-11T08:15:30.123456Z",
-            })
-        );
+        let mut json = json!({
+            "id": 7,
+            "name": "Rántott sajt",
+            "course": "main_dish",
+            "version": "2026-12-11T08:15:30.123456Z",
+        });
+        // Every answer but the list of the trash leaves `deleted` out.
+        assert_eq!(serde_json::to_value(&dish).expect("serializes"), json);
+        let trashed = DishResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-12-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..dish
+        };
+        json["deleted"] = json!({"at": "2026-12-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+    }
+
+    #[test]
+    fn days_in_the_way_are_a_409_with_their_dates_and_their_number() {
+        let days = Dependents {
+            total: 7,
+            names: vec!["2026. 12. 14.".to_owned(), "2026. 09. 01.".to_owned()],
+        };
+        for (code, wire) in [
+            (ErrorCode::DishHasLiveDays, "dish.has_live_days"),
+            (ErrorCode::DishHasDays, "dish.has_days"),
+        ] {
+            assert_eq!(code.status(), 409);
+            assert_eq!(
+                serde_json::to_value(has_days_envelope(code, &days)).expect("serializes"),
+                json!({
+                    "error": wire,
+                    "description": code.default_description(),
+                    "field": null,
+                    "params": {"count": 7, "days": "2026. 12. 14., 2026. 09. 01., …"},
+                })
+            );
+        }
     }
 
     #[test]
@@ -183,6 +260,11 @@ mod tests {
         let declaration = DishResponse::decl(&ts_rs::Config::default());
         assert!(declaration.contains("id: number"), "{declaration}");
         assert!(declaration.contains("course: DishCourse"), "{declaration}");
+        // Optional: only the list of the trash sends it.
+        assert!(
+            declaration.contains("deleted?: DeletionResponse"),
+            "{declaration}"
+        );
         assert!(!declaration.contains("bigint"), "{declaration}");
         let course = DishCourse::decl(&ts_rs::Config::default());
         assert!(

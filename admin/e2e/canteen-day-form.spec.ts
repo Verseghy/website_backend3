@@ -11,12 +11,14 @@
  * The browser runs in another time zone than Budapest's, New York's, so a
  * form that turned the calendar day into a `Date` would save the day before.
  *
- * It needs the seed account. The canteen days and the dishes have no trash
- * yet, so each test's days and dishes are moved out of the live ones with
- * `psql` when the test ends (`database.ts`). Every dish's name holds random
- * characters and every day is a random day decades ahead, so the tests that
- * run beside each other find only their own records; the list's test
- * (`canteen-days.spec.ts`) reads only the seed's days.
+ * It needs the seed account. The canteen days have no trash yet, so each
+ * test's days are moved out of the live ones with `psql` when the test ends
+ * (`database.ts`), and then its dishes the same way: the days still name
+ * them, so the dish trash's permanent delete would refuse them (DSH-04).
+ * Every dish's name holds random characters and every day is a random day
+ * decades ahead, so the tests that run beside each other find only their own
+ * records; the list's test (`canteen-days.spec.ts`) reads only the seed's
+ * days.
  */
 import { randomInt, randomUUID } from "node:crypto"
 

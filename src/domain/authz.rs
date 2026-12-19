@@ -790,10 +790,10 @@ pub struct ResourceAccess {
 ///   `history`, for `edit events`, the secretary's permission (ADR 0007 §4),
 ///   the „Események” screen, and `purge`, for the `admin` role (ADR 0011
 ///   §6).
-/// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   canteens` („Menza szerkesztése”), which covers the dishes and the
-///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
-///   actions with its routes.
+/// - `dishes`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit canteens` („Menza szerkesztése”), which covers the
+///   dishes and the canteen days (ADR 0007 §4, ADR 0018 §4.8), the „Ételek”
+///   screen, and `purge`, for the `admin` role (ADR 0011 §6).
 /// - `banners`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit banners` („Partnerbannerek szerkesztése”, ADR 0007
 ///   §4), the „Partnerbannerek” screen, and `purge`, for the `admin` role.
@@ -1157,6 +1157,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditCanteens)],
@@ -3020,6 +3029,40 @@ mod tests {
         ] {
             let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
                 .get("events")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_dishes_row_offers_the_screens_to_edit_canteens_and_the_purge_to_admins() {
+        // ADR 0007 §2, §4, ADR 0018 §4.8: the secretary and the admin hold
+        // `edit canteens`, which covers the dishes, their trash included;
+        // the writer and the supervisor do not. The permanent delete asks
+        // for the `admin` role, which no permission stands in for (§2,
+        // ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditCanteens]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditColleagues]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("dishes")
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");

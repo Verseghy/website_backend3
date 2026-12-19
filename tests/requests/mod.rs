@@ -21,6 +21,7 @@ mod admin_diaktoll_issues;
 mod admin_diaktoll_issues_trash;
 mod admin_diaktoll_issues_write;
 mod admin_dishes;
+mod admin_dishes_trash;
 mod admin_dishes_write;
 mod admin_events;
 mod admin_events_trash;

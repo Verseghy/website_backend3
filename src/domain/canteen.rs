@@ -391,8 +391,9 @@ impl core::error::Error for StoredDishesError {}
 /// Two dishes of one course keep their slot order (ADR 0018 §4.1: "two
 /// dishes of the same course on one day are allowed"), because the sort is
 /// stable. Every dish of the day is listed, whether or not it is in the
-/// trash: the day stores it. The dish trash, which comes with its own slice,
-/// will refuse to trash a dish that a live day uses (ADR 0011 §3).
+/// trash: the day stores it. The dish trash refuses to trash a dish that a
+/// live day uses (`models::dishes`, ADR 0011 §3), so only a day in the trash,
+/// or a link written directly, holds a trashed dish.
 ///
 /// # Errors
 ///

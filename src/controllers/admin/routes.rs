@@ -622,6 +622,27 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("dishes", &[AccessAction::Create]),
         AdminRoute::put("/dishes/{id}", dishes::WRITE, dishes::update)
             .serving("dishes", &[AccessAction::Edit]),
+        // The dish trash (DSH-01, DSH-04, NEW-05), as the events' is: into
+        // the trash and back with `edit canteens` (ADR 0018 §4.8), and the
+        // permanent delete with the `admin` role (ADR 0007 §2, ADR 0011 §6).
+        AdminRoute::delete("/dishes/{id}", dishes::WRITE, dishes::delete)
+            .serving("dishes", &[AccessAction::Delete]),
+        AdminRoute::post("/dishes/{id}/restore", dishes::WRITE, dishes::restore)
+            .serving("dishes", &[AccessAction::Restore]),
+        AdminRoute::post("/dishes/{id}/purge", dishes::PURGE, dishes::purge)
+            .serving("dishes", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/dishes/delete",
+            dishes::WRITE,
+            trash::delete_ids::<dishes::DishTrash>,
+        )
+        .serving("dishes", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/dishes/restore",
+            dishes::WRITE,
+            trash::restore_ids::<dishes::DishTrash>,
+        )
+        .serving("dishes", &[AccessAction::Restore]),
         AdminRoute::get(
             "/dishes/{id}/revisions",
             dishes::HISTORY,
@@ -2048,9 +2069,10 @@ mod tests {
     }
 
     #[test]
-    fn dishes_are_read_and_written_with_edit_canteens() {
+    fn dishes_are_read_written_and_trashed_with_edit_canteens_and_purged_by_admins() {
         // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
-        // days, every route of them.
+        // days, every route of them but the permanent delete, which asks for
+        // the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
         let canteens = Requirement::Permission(Permission::EditCanteens);
         let declared: Vec<_> = table()
@@ -2098,6 +2120,36 @@ mod tests {
                     "/api/admin/dishes/{id}".to_owned(),
                     canteens,
                     served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::DELETE,
+                    "/api/admin/dishes/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Delete]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes/{id}/restore".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Restore]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes/{id}/purge".to_owned(),
+                    Requirement::AdminRole,
+                    served(&[AccessAction::Purge]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes/delete".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Delete]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes/restore".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Restore]),
                 ),
                 (
                     Method::GET,

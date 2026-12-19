@@ -1964,6 +1964,16 @@ export const hu = {
     "canteen.dish_repeated":
       "Ez az étel egy korábbi helyen már szerepel: egy étel egy napon egyszer lehet.",
     "canteen.date_taken": "Erre a napra már van étlap.",
+    // A dish on the menus of canteen days (parity DSH-04, ADR 0018 §4.1,
+    // ADR 0011 §3, §6): the delete counts the live days, the permanent
+    // delete every one, those in the trash included. `days` is the dates of
+    // the latest few, as ADR 0021 §5 writes a day, with „…” at the end when
+    // there are more, so it ends the text; `count` is the number of all. A
+    // day gets another dish on its own form among the canteen days.
+    "dish.has_live_days":
+      "Az étel nem törölhető, mert %{count} menzanap étlapján szerepel. Előbb válassz ezeken a napokon másik ételt! Napok: %{days}",
+    "dish.has_days":
+      "Az étel nem törölhető véglegesen, mert %{count} menzanap étlapján szerepel, a lomtárban lévőket is számítva. Napok: %{days}",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such

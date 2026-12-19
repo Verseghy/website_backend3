@@ -38,9 +38,10 @@
 //! included: the form shows such a link at its slot, marked, and a save
 //! refuses it there, so the editor sees which dish to replace, where a form
 //! that did not know the link would drop it unseen. A live day should never
-//! hold a trashed dish, because the dish trash will refuse to trash a dish
-//! that a live day uses (ADR 0011 §3); the dishes have no trash yet, and the
-//! list shows such a link all the same.
+//! hold a trashed dish: the dish trash refuses to trash a dish that a live
+//! day uses (`super::dishes`), and the restore of a day will refuse one
+//! whose dish is in the trash (ADR 0011 §3); a link to one would still be
+//! listed.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked `CanteenDayInput`, the only value
