@@ -33,7 +33,7 @@ use super::{
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     media_rules::EntityImageFolder,
     owned_files::FileOwner,
-    revision::{Reference, RevisionSnapshot},
+    revision::{Reference, RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError},
 };
 
 /// The title field of a post save, as the request DTO spells it
@@ -97,6 +97,11 @@ pub const FEATURED_FIELD: &str = "featured";
 /// The published flag of a post save, as the request DTO and the revision
 /// snapshot spell it, and the column it is stored in.
 pub const PUBLISHED_FIELD: &str = "published";
+
+/// The body of a post, as the update DTO and the revision snapshot spell it,
+/// and the column it is stored in: rich text, which only the content write
+/// service writes (`models::content`, ADR 0013 §5).
+pub const CONTENT_FIELD: &str = "content";
 
 /// The most characters a post's title has, once trimmed: the limit of the
 /// old admin (parity POS-F01; ADR 0009, "Column types": the length limit
@@ -283,13 +288,16 @@ impl PostInput {
     }
 }
 
-/// The revision snapshot of a post (ADR 0011 §4), version 1: the fields as
-/// stored after the save, in the order of the post form.
+/// The revision snapshot of a post (ADR 0011 §4), version 2: the fields as
+/// stored after the save, in the order of the post form, and the body.
 ///
 /// A purge finds the files of a post's earlier images only in its revisions
-/// (ADR 0011 §6, `super::owned_files::FILE_OWNERS`). The content comes with the
-/// rich-text writes. The preview token is never in it: whoever holds it reads
-/// the draft without signing in (ADR 0018 §1.5).
+/// (ADR 0011 §6, `super::owned_files::FILE_OWNERS`). The body is rich text,
+/// named in [`RevisionSnapshot::RICH_TEXT_FIELDS`], so the history does not
+/// send it as stored (ADR 0011 §4, "Display"). The preview token is never in
+/// it: whoever holds it reads the draft without signing in (ADR 0018 §1.5).
+///
+/// Version 1 had no body; [`add_empty_content`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostRevision {
     /// The post's title.
@@ -317,11 +325,29 @@ pub struct PostRevision {
     pub featured: bool,
     /// Whether the post is published.
     pub published: bool,
+    /// The post's body as stored, the sanitiser's output, or `None` for a
+    /// post whose body was never written.
+    pub content: Option<String>,
+}
+
+/// Upcasts version 1 of [`PostRevision`], which had no body, to version 2:
+/// `content` is `null`. Every post saved before version 2 had none, because
+/// nothing wrote a body before the content write service, which came with
+/// version 2.
+///
+/// - `v1`: the members of the stored snapshot.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "an UpcastStep's apply returns a Result, and this step cannot fail"
+)]
+fn add_empty_content(mut v1: SnapshotObject) -> Result<SnapshotObject, UpcastStepError> {
+    v1.insert(CONTENT_FIELD.to_owned(), Value::Null);
+    Ok(v1)
 }
 
 impl RevisionSnapshot for PostRevision {
     const ENTITY_TYPE: &'static str = "posts";
-    const SCHEMA_VERSION: i32 = 1;
+    const SCHEMA_VERSION: i32 = 2;
     const FIELDS: &'static [&'static str] = &[
         TITLE_FIELD,
         DESCRIPTION_FIELD,
@@ -333,7 +359,13 @@ impl RevisionSnapshot for PostRevision {
         IMAGES_FIELD,
         FEATURED_FIELD,
         PUBLISHED_FIELD,
+        CONTENT_FIELD,
     ];
+    const RICH_TEXT_FIELDS: &'static [&'static str] = &[CONTENT_FIELD];
+    const UPCASTS: &'static [UpcastStep] = &[UpcastStep {
+        from: 1,
+        apply: add_empty_content,
+    }];
     const REFERENCES: &'static [Reference] = &[
         Reference {
             field: LABEL_IDS_FIELD,
@@ -702,14 +734,17 @@ mod tests {
             images: json!(["2a3b.jpg"]),
             featured: false,
             published: true,
+            content: Some("<p>Szöveg</p>".to_owned()),
         }
     }
 
     #[test]
-    fn the_revision_snapshot_is_version_one_of_the_form_without_content_and_token() {
+    fn the_revision_snapshot_is_version_two_of_the_form_and_the_body_without_token() {
         check_snapshot_type::<PostRevision>().expect("a valid snapshot type");
         assert_eq!(PostRevision::ENTITY_TYPE, "posts");
-        assert_eq!(PostRevision::SCHEMA_VERSION, 1);
+        assert_eq!(PostRevision::SCHEMA_VERSION, 2);
+        // The body is rich text, which the history leaves out.
+        assert_eq!(PostRevision::RICH_TEXT_FIELDS, ["content"]);
         // No value is `null`, never a missing member; the date is the day.
         assert_eq!(
             Value::Object(snapshot_object(&revision()).expect("the allow-list")),
@@ -724,6 +759,37 @@ mod tests {
                 "images": ["2a3b.jpg"],
                 "featured": false,
                 "published": true,
+                "content": "<p>Szöveg</p>",
+            })
+        );
+    }
+
+    #[test]
+    fn version_one_reads_as_a_post_without_a_body() {
+        let v1 = json!({
+            "title": "Őszi hír",
+            "description": null,
+            "date": "2026-10-24",
+            "label_ids": [2, 5],
+            "author_id": 7,
+            "color": COLOR,
+            "index_image": "index/0f1e.jpg",
+            "images": ["2a3b.jpg"],
+            "featured": false,
+            "published": true,
+        });
+        let Value::Object(members) = v1.clone() else {
+            unreachable!("an object");
+        };
+        // The step adds only the body and leaves every other member alone.
+        let mut expected = members.clone();
+        expected.insert("content".to_owned(), Value::Null);
+        assert_eq!(add_empty_content(members), Ok(expected));
+        assert_eq!(
+            read_snapshot::<PostRevision>(1, v1),
+            Ok(PostRevision {
+                content: None,
+                ..revision()
             })
         );
     }
@@ -806,6 +872,7 @@ mod tests {
             author_id in any::<Option<i64>>(),
             images in any::<Vec<String>>(),
             (featured, published) in any::<(bool, bool)>(),
+            content in any::<Option<String>>(),
         ) {
             let revision = PostRevision {
                 title,
@@ -816,12 +883,21 @@ mod tests {
                 images: json!(images),
                 featured,
                 published,
+                content,
                 ..revision()
             };
             let stored = snapshot_object(&revision).expect("the allow-list");
             prop_assert_eq!(
-                read_snapshot::<PostRevision>(1, Value::Object(stored)),
-                Ok(revision)
+                read_snapshot::<PostRevision>(PostRevision::SCHEMA_VERSION, Value::Object(stored.clone())),
+                Ok(revision.clone())
+            );
+            // The same post stored as version 1, without its body, reads
+            // back without one.
+            let mut v1 = stored;
+            v1.remove(CONTENT_FIELD);
+            prop_assert_eq!(
+                read_snapshot::<PostRevision>(1, Value::Object(v1)),
+                Ok(PostRevision { content: None, ..revision })
             );
         }
     }

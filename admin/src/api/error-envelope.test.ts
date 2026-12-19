@@ -2,6 +2,7 @@ import fc from "fast-check"
 import { HttpError } from "ra-core"
 import { describe, expect, it } from "vitest"
 
+import type { ContentErrorEnvelope } from "@/bindings/ContentErrorEnvelope"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { ErrorEnvelope } from "@/bindings/ErrorEnvelope"
 import { hu } from "@/i18n/hu"
@@ -120,6 +121,35 @@ describe("envelopeMessage", () => {
         description: "The server's English text.",
       })
     ).toEqual({ kind: "text", text: "The server's English text." })
+  })
+
+  it("shows a refused body as its first finding, whose index is in params (ADR 0094)", () => {
+    const refused: ContentErrorEnvelope = {
+      error: "image_alt_missing",
+      description: "image 2 has no alt text",
+      field: "content",
+      params: { index: 2, src: "/storage/uploads/posts/1/kep.jpg" },
+      problems: [
+        {
+          code: "image_alt_missing",
+          index: 2,
+          detail: { src: "/storage/uploads/posts/1/kep.jpg" },
+        },
+        { code: "iframe_content", index: 1, detail: {} },
+      ],
+    }
+    const envelope = parseErrorEnvelope(refused)
+    expect(envelope).toEqual({
+      error: refused.error,
+      description: refused.description,
+      field: "content",
+      params: refused.params,
+    })
+    expect(envelope && envelopeMessage(envelope)).toEqual({
+      kind: "key",
+      key: "errors.image_alt_missing",
+      values: refused.params,
+    })
   })
 
   it("uses a hu.ts key for every known code and the description otherwise", () => {

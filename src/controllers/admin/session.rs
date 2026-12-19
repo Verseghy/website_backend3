@@ -771,6 +771,13 @@ mod tests {
                 "address": { "max_failures": 20, "window_secs": 900 },
             },
             "password_hashing": { "permits": "auto", "wait_secs": 5 },
+            "rich_text": {
+                "max_input_bytes": 2_097_152,
+                "max_nesting_depth": 256,
+                "max_output_bytes": 8_388_608,
+                "permits": 2,
+                "wait_secs": 5,
+            },
             "job_queue": { "setup_lock_timeout_ms": 2000 },
             "migrations": { "lock_timeout_ms": 2000 },
             "image_optimisation": {

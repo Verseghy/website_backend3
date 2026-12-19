@@ -10,6 +10,7 @@ mod canteen_days;
 mod canteen_days_write;
 mod colleagues;
 mod colleagues_write;
+mod content;
 mod credentials;
 mod database_failure;
 mod diaktoll_issues;

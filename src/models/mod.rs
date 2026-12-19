@@ -22,6 +22,11 @@
 //!   §7).
 //! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
 //!   live-row finders every read of them goes through (ADR 0011 §3).
+//! - [`content`]: the content write service, the one way a rich-text body
+//!   reaches a table: the sanitiser on a blocking thread under a few permits,
+//!   the checks of an admin write, and the body with its search text and
+//!   policy version set in the record's own `UPDATE` (ADR 0013 §5, §6); a
+//!   model module without an entity.
 //! - [`credentials`]: the operating system's random source of the credentials
 //!   that backend3 issues, a reset link's token and a temporary password
 //!   (ADR 0006 §5); a model module without an entity.
@@ -123,6 +128,7 @@ pub mod banners;
 pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;
+pub mod content;
 pub mod credentials;
 pub mod database_failure;
 pub mod diaktoll_issues;

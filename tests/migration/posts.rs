@@ -1,9 +1,9 @@
 //! The `posts` migration (ADR 0009, ADR 0010 point 2, ADR 0018 §1; parity
-//! POS-H03, POS-H11, POS-H13, SHR-14): the column set and its defaults, every
-//! CHECK, the unique preview token, the references to authors and accounts,
-//! and the links of `post_labels`, which go with their post or label. Rows
-//! are written in SQL, so each test controls every column. Every name is
-//! invented.
+//! POS-H03, POS-H11, POS-H13, SHR-14, POS-C10): the column set and its
+//! defaults, every CHECK, the unique preview token, the references to authors
+//! and accounts, and the links of `post_labels`, which go with their post or
+//! label. Rows are written in SQL, so each test controls every column. Every
+//! name is invented.
 //!
 //! The rollback is covered by `search_support`'s test, which migrates every
 //! migration down and up again; the indexes and the comment on `publish_at`
@@ -79,6 +79,8 @@ async fn the_tables_have_exactly_the_planned_columns() {
                 "author_id bigint YES",
                 "color text NO",
                 "content text YES",
+                "content_mac text YES",
+                "content_policy text YES",
                 "content_text text NO",
                 "created_at timestamp with time zone NO",
                 "created_by bigint YES",
@@ -119,15 +121,18 @@ async fn a_draft_needs_a_title_a_colour_and_a_preview_token_only() {
         )
         .await;
         // An unpublished post without a body, a date, an author or an image,
-        // with an empty search text and an empty gallery.
+        // with an empty search text and an empty gallery, and without the
+        // policy and the integrity tag of a body that the write service
+        // stored (`models::content`).
         assert_eq!(
             texts(
                 db,
-                "SELECT jsonb_build_array(id, description, content, content_text, index_image, \
-                 author_id, images, date, featured, published, publish_at)::text FROM posts",
+                "SELECT jsonb_build_array(id, description, content, content_text, content_policy, \
+                 content_mac, index_image, author_id, images, date, featured, published, \
+                 publish_at)::text FROM posts",
             )
             .await,
-            [r#"[42, null, null, "", null, null, [], null, false, false, null]"#]
+            [r#"[42, null, null, "", null, null, null, null, [], null, false, false, null]"#]
         );
         for (columns, values, missing) in [
             ("color, preview_token", "'#123456', 'a'", "\"title\""),

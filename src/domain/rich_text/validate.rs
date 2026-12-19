@@ -1,5 +1,7 @@
 //! The checks of an admin write's rich-text body, after the sanitiser has
-//! run: [`validate_content`] and [`refusal`] (editor.md §7.6, ADR 0013 §5).
+//! run: [`validate_content`] and [`refusal`] (editor.md §7.6, ADR 0013 §5),
+//! and [`check_admin_write`], which puts the two together into what the
+//! content write service does with the body (editor.md §7.7).
 //!
 //! The sanitiser repairs every input into content-v1, but some repairs lose
 //! what the editor meant, so an admin write that needed them is refused
@@ -409,6 +411,95 @@ pub fn validate_content(
     }
 }
 
+/// What the content write service (`crate::models::content`) does with an
+/// admin write's body, as [`check_admin_write`] decides it (editor.md §7.6,
+/// §7.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminWrite {
+    /// The body may be stored as the sanitiser wrote it.
+    Accepted(AcceptedBody),
+    /// The body is refused with `422`: the sanitiser's own refusal, one
+    /// finding, or the findings of [`validate_content`]. Never empty and
+    /// never longer than [`MAX_FINDINGS`].
+    Refused(Vec<ContentError>),
+    /// The sanitiser broke one of its own invariants
+    /// ([`SanitizeError::InvariantViolated`]): a bug, which the write answers
+    /// with `500` and logs, and never a `422` (editor.md §7.5).
+    Defect(SanitizeError),
+}
+
+/// A body that an admin write may store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedBody {
+    /// The sanitised body, the only form the write service stores.
+    pub html: SanitizedHtml,
+    /// What the sanitiser removed or rewrote, over every pass.
+    pub report: RemovalReport,
+    /// Whether the stored bytes differ from the submitted ones: the drift
+    /// canary of ADR 0013 §5, which the editor never fires, because it
+    /// writes bodies that the sanitiser leaves unchanged. It can fire with an
+    /// empty report, because the sanitiser does not record every rewrite
+    /// (attributes written in their canonical order, the serializer's own
+    /// spelling of a character or a void tag).
+    pub changed: bool,
+}
+
+/// Decides what an admin write's body comes to: the run of the sanitiser
+/// over it, then, when the sanitiser accepted it, [`validate_content`].
+///
+/// - `original`: the body as the admin sent it.
+/// - `sanitized`: what [`super::Sanitizer::sanitize`] returned for
+///   `original`.
+/// - `policy`: the policy that sanitiser was built from.
+///
+/// A sanitiser refusal ([`refusal`]) becomes the one finding of
+/// [`AdminWrite::Refused`], and an accepted run with findings refuses with
+/// them; only a run without findings is [`AdminWrite::Accepted`].
+///
+/// # Examples
+///
+/// ```
+/// use backend3::domain::rich_text::{
+///     SanitizePolicy, Sanitizer,
+///     validate::{AdminWrite, check_admin_write},
+/// };
+///
+/// let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+/// let body = r#"<p onclick="x">Szöveg</p>"#;
+/// let AdminWrite::Accepted(accepted) =
+///     check_admin_write(body, sanitizer.sanitize(body), sanitizer.policy())
+/// else {
+///     panic!("a body without images or embeds is accepted");
+/// };
+/// assert_eq!(accepted.html.as_str(), "<p>Szöveg</p>");
+/// assert!(accepted.changed);
+/// ```
+#[must_use]
+pub fn check_admin_write(
+    original: &str,
+    sanitized: Result<super::Sanitized, SanitizeError>,
+    policy: &SanitizePolicy,
+) -> AdminWrite {
+    let sanitized = match sanitized {
+        Ok(sanitized) => sanitized,
+        Err(error) => {
+            return match refusal(&error) {
+                Some(finding) => AdminWrite::Refused(vec![finding]),
+                None => AdminWrite::Defect(error),
+            };
+        }
+    };
+    if let Err(findings) = validate_content(original, &sanitized.html, &sanitized.report, policy) {
+        return AdminWrite::Refused(findings);
+    }
+    let changed = sanitized.html.as_str() != original;
+    AdminWrite::Accepted(AcceptedBody {
+        html: sanitized.html,
+        report: sanitized.report,
+        changed,
+    })
+}
+
 /// Whether an alt text is blank: empty, or only characters that
 /// [`is_trimmed`] removes.
 ///
@@ -667,7 +758,7 @@ fn embed_errors(input: &Elements, output: &Elements, emptied: usize) -> Vec<Cont
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::rich_text::{Sanitized, Sanitizer};
+    use crate::domain::rich_text::{Sanitized, Sanitizer, Violation};
     use proptest::prelude::*;
     use std::fmt::Write as _;
 
@@ -1200,6 +1291,96 @@ mod tests {
         );
     }
 
+    /// What [`check_admin_write`] makes of `input` with the content-v1
+    /// policy.
+    fn admin_write(input: &str) -> AdminWrite {
+        let sanitizer = sanitizer();
+        check_admin_write(input, sanitizer.sanitize(input), sanitizer.policy())
+    }
+
+    #[test]
+    fn an_admin_write_of_editor_output_is_accepted_unchanged() {
+        // The editor writes the stored form (editor.md §13.6, P2): what the
+        // sanitiser wrote, which it keeps byte for byte, here with the
+        // image's canonical style.
+        let source = format!("<h2>Cím</h2><p>Szöveg</p>{}", image(GOOD_IMAGE, "Kép"));
+        let body = sanitized(&source).html.as_str().to_owned();
+        assert!(body.contains("style=\"display: block;"), "{body}");
+        let AdminWrite::Accepted(accepted) = admin_write(&body) else {
+            panic!("editor output is accepted");
+        };
+        assert_eq!(accepted.html.as_str(), body);
+        assert!(accepted.report.is_empty());
+        assert!(
+            !accepted.changed,
+            "the canary never fires for editor output"
+        );
+        let AdminWrite::Accepted(empty) = admin_write("") else {
+            panic!("an empty body is accepted");
+        };
+        assert_eq!((empty.html.as_str(), empty.changed), ("", false));
+    }
+
+    #[test]
+    fn an_admin_write_that_the_sanitiser_changed_fires_the_canary() {
+        let AdminWrite::Accepted(accepted) = admin_write(r#"<p class="x">a<!-- b --></p>"#) else {
+            panic!("accepted");
+        };
+        assert_eq!(accepted.html.as_str(), "<p>a</p>");
+        assert!(accepted.changed);
+        assert_eq!(accepted.report.count(RemovalRule::AttributeNotAllowed), 1);
+        assert_eq!(accepted.report.count(RemovalRule::CommentRemoved), 1);
+        // A rewrite that the report does not record still fires it: the
+        // serializer writes a void tag in its own spelling.
+        let AdminWrite::Accepted(respelt) = admin_write("<p>a<br/>b</p>") else {
+            panic!("accepted");
+        };
+        assert_eq!(respelt.html.as_str(), "<p>a<br>b</p>");
+        assert!(respelt.changed);
+        assert!(respelt.report.is_empty(), "{:?}", respelt.report);
+    }
+
+    #[test]
+    fn an_admin_write_with_findings_is_refused_with_them() {
+        let body = format!(
+            "{}{}",
+            image(GOOD_IMAGE, ""),
+            embed("https://evil.example/embed/x")
+        );
+        assert_eq!(
+            admin_write(&body),
+            AdminWrite::Refused(validate(&body).expect_err("two findings"))
+        );
+    }
+
+    #[test]
+    fn a_sanitiser_refusal_is_the_one_finding_of_an_admin_write() {
+        let policy = SanitizePolicy::content_v1();
+        let too_large = "a".repeat(policy.max_input_bytes + 1);
+        assert_eq!(
+            admin_write(&too_large),
+            AdminWrite::Refused(vec![ContentError::ContentTooLarge {
+                measured: Measured::Input,
+                limit: policy.max_input_bytes,
+                actual: policy.max_input_bytes + 1,
+            }])
+        );
+        let refused = Err(SanitizeError::NotNormalisable { passes: 3 });
+        assert_eq!(
+            check_admin_write("x", refused, &policy),
+            AdminWrite::Refused(vec![ContentError::ContentNotNormalisable { passes: 3 }])
+        );
+    }
+
+    #[test]
+    fn a_broken_invariant_is_a_defect_and_never_a_finding() {
+        let error = SanitizeError::InvariantViolated(Violation::TableInsideParagraph);
+        assert_eq!(
+            check_admin_write("x", Err(error.clone()), &SanitizePolicy::content_v1()),
+            AdminWrite::Defect(error)
+        );
+    }
+
     #[test]
     fn codes_indices_and_messages() {
         let cases = [
@@ -1501,6 +1682,34 @@ mod tests {
                 prop_assert_eq!(result, Ok(()), "{}", body);
             } else {
                 prop_assert_eq!(result, Err(expected), "{}", body);
+            }
+        }
+
+        // An admin write is refused with exactly the findings of
+        // `validate_content`, and is otherwise accepted as the sanitiser
+        // wrote it, which the sanitiser leaves unchanged; the canary fires
+        // exactly when the stored bytes differ from the submitted ones.
+        #[test]
+        fn an_admin_write_is_what_the_sanitiser_and_the_checks_say(
+            pieces in prop::collection::vec(arb_piece(), 0..6),
+            noise in prop::sample::select(&["", "<p class=\"x\">", "<!-- c -->", "<b>", "<br/>"][..]),
+        ) {
+            let (mut body, mut model) = (noise.to_owned(), Model::default());
+            for piece in &pieces {
+                render(piece, &mut body, true, &mut model);
+            }
+            match admin_write(&body) {
+                AdminWrite::Accepted(accepted) => {
+                    prop_assert_eq!(validate(&body), Ok(()), "{}", body);
+                    prop_assert_eq!(accepted.changed, accepted.html.as_str() != body);
+                    let again = sanitized(accepted.html.as_str());
+                    prop_assert_eq!(again.html, accepted.html);
+                }
+                AdminWrite::Refused(findings) => {
+                    prop_assert!(!findings.is_empty() && findings.len() <= MAX_FINDINGS);
+                    prop_assert_eq!(validate(&body), Err(findings), "{}", body);
+                }
+                AdminWrite::Defect(error) => prop_assert!(false, "{error} for {body}"),
             }
         }
 

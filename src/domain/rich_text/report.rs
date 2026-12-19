@@ -52,9 +52,9 @@ use super::{url_rules, walks};
 
 /// Why something was removed or rewritten.
 ///
-/// The names of [`Self::as_str`] are provisional: they become stable when
-/// the drift canary's DTO fields and the `rich_text_normalized_total{rule}`
-/// labels are fixed (editor.md §7.7, §16 item 6).
+/// The names of [`Self::as_str`] are stable: the drift canary sends them
+/// (`dtos::admin::content::RemovalRuleName`, editor.md §7.7), whose test
+/// holds the two lists together, so renaming one changes the admin API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RemovalRule {
     /// A comment was removed.
@@ -109,6 +109,31 @@ pub enum RemovalRule {
 }
 
 impl RemovalRule {
+    /// Every rule, in the order of their declaration. The drift canary's
+    /// metric creates one series for each from the start
+    /// (`models::content::CanaryMetrics`), so a dashboard sees every rule
+    /// before it first fires; a test holds the list to the enum.
+    pub const ALL: [Self; 18] = [
+        Self::CommentRemoved,
+        Self::ElementRemoved,
+        Self::ElementUnwrapped,
+        Self::AttributeNotAllowed,
+        Self::AttributeValueRejected,
+        Self::DefaultValueOmitted,
+        Self::ValueCanonicalised,
+        Self::StyleRejected,
+        Self::StyleDeclarationRejected,
+        Self::StyleOutsideAlphabet,
+        Self::ImageSrcRejected,
+        Self::EmbedSrcRejected,
+        Self::LinkHrefRejected,
+        Self::IframeContentRemoved,
+        Self::ImageWithoutSrcRemoved,
+        Self::NestedSubSupUnwrapped,
+        Self::NestedFontSizeRemoved,
+        Self::NestedLinkUnwrapped,
+    ];
+
     /// The `snake_case` name of the rule.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -675,6 +700,42 @@ mod tests {
         for (rule, name) in names {
             assert_eq!(rule.as_str(), name);
         }
+        // `ALL` is this list, in this order.
+        assert_eq!(RemovalRule::ALL, names.map(|(rule, _)| rule));
+    }
+
+    #[test]
+    fn all_holds_every_rule_once_in_declaration_order() {
+        // The match has no wildcard, so a new rule does not compile until it
+        // gets its place here; the place must then be its index in `ALL`.
+        let place = |rule: RemovalRule| -> usize {
+            match rule {
+                RemovalRule::CommentRemoved => 0,
+                RemovalRule::ElementRemoved => 1,
+                RemovalRule::ElementUnwrapped => 2,
+                RemovalRule::AttributeNotAllowed => 3,
+                RemovalRule::AttributeValueRejected => 4,
+                RemovalRule::DefaultValueOmitted => 5,
+                RemovalRule::ValueCanonicalised => 6,
+                RemovalRule::StyleRejected => 7,
+                RemovalRule::StyleDeclarationRejected => 8,
+                RemovalRule::StyleOutsideAlphabet => 9,
+                RemovalRule::ImageSrcRejected => 10,
+                RemovalRule::EmbedSrcRejected => 11,
+                RemovalRule::LinkHrefRejected => 12,
+                RemovalRule::IframeContentRemoved => 13,
+                RemovalRule::ImageWithoutSrcRemoved => 14,
+                RemovalRule::NestedSubSupUnwrapped => 15,
+                RemovalRule::NestedFontSizeRemoved => 16,
+                RemovalRule::NestedLinkUnwrapped => 17,
+            }
+        };
+        for (index, rule) in RemovalRule::ALL.into_iter().enumerate() {
+            assert_eq!(place(rule), index, "{rule:?}");
+        }
+        // Declaration order is also the derived `Ord`, which `per_rule` sorts
+        // by.
+        assert!(RemovalRule::ALL.is_sorted());
     }
 
     #[test]
