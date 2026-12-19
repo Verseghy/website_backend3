@@ -131,6 +131,7 @@ use crate::domain::{
     list_query::ListQuery,
     pages::{self, PageInput, PageRevision},
     revision::Reason,
+    rich_text::integrity::{ContentEntity, StoredBody},
     seed::SeedPage,
     slug,
     trash::Dependents,
@@ -696,6 +697,22 @@ impl Model {
     #[must_use]
     pub fn find_live() -> Select<Entity> {
         Entity::find().filter(Column::DeletedAt.is_null())
+    }
+
+    /// The page's body as stored, with its policy, its integrity tag and
+    /// what the tag binds, for `crate::domain::rich_text::integrity::verify`
+    /// (editor.md §8.1, §8.2). No write here tags a page's body yet
+    /// (`RowValues::content`), so every stored page body is unverified until
+    /// the content write service writes page bodies.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: ContentEntity::Pages,
+            id: self.id,
+            content: Some(&self.content),
+            policy: self.content_policy.as_deref(),
+            mac: self.content_mac.as_deref(),
+        }
     }
 
     /// The select of every live page as a [`PageRow`].

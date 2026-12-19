@@ -41,14 +41,19 @@ use std::{
 };
 
 use backend3::{
-    domain::{session_jwt::JwtSecret, totp_secret::PUBLISHED_LOCAL_KEY},
+    domain::{
+        rich_text::integrity::PUBLISHED_LOCAL_KEY as PUBLISHED_MAC_KEY, session_jwt::JwtSecret,
+        totp_secret::PUBLISHED_LOCAL_KEY,
+    },
     settings::{Settings, SettingsError, check_session_jwt},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loco_rs::environment::Environment;
 use serde_json::Value;
 
-use crate::support::{cli_jwt_secret, cli_totp_key, load_committed_config, repository_root};
+use crate::support::{
+    cli_content_mac_key, cli_jwt_secret, cli_totp_key, load_committed_config, repository_root,
+};
 
 /// The shortest decoded length of a backend3 key (ADR 0023 §11).
 const SHORTEST_KEY_LEN: usize = 32;
@@ -96,9 +101,28 @@ fn settings_with_totp_key(totp_key: &str) -> Option<Settings> {
     Settings::from_section(Some(&section)).ok()
 }
 
+/// The `settings:` section of `config/test.yaml` with a TOTP key made now
+/// and `key` and `previous_key` as its content MAC keys, or `None` when they
+/// are not a usable pair.
+///
+/// - `key`: the configured current key to put in.
+/// - `previous_key`: the configured previous key to put in, `""` for none.
+fn settings_with_content_mac_keys(key: &str, previous_key: &str) -> Option<Settings> {
+    let mut section: Value = load_committed_config(&Environment::Test)
+        .settings
+        .expect("settings");
+    section["admin_auth"]["totp_encryption_key"] = cli_totp_key().into();
+    section["content_integrity"]["key"] = key.into();
+    section["content_integrity"]["previous_key"] = previous_key.into();
+    Settings::from_section(Some(&section)).ok()
+}
+
 /// Whether production's published-key refusal refuses `value` as one of the
-/// keys it covers: as the session secret next to a TOTP key made now, or as
-/// the TOTP encryption key next to a session secret made now.
+/// keys it covers: as the session secret next to a TOTP key made now, as the
+/// TOTP encryption key next to a session secret made now, or as the current
+/// or the previous content MAC key next to keys made now (the test
+/// configuration's own content MAC key is published too, but the refusal
+/// reports the other two keys first).
 ///
 /// - `value`: the key value, as the file holds it.
 fn listed_by_the_refusal(value: &str) -> bool {
@@ -117,7 +141,21 @@ fn listed_by_the_refusal(value: &str) -> bool {
             Err(SettingsError::PublishedTotpKey)
         )
     });
-    as_jwt_secret || as_totp_key
+    let secret = JwtSecret::from_base64(&cli_jwt_secret()).expect("a secret made now is usable");
+    let as_content_mac_key = settings_with_content_mac_keys(value, "").is_some_and(|settings| {
+        matches!(
+            settings.refuse_published_keys(&Environment::Production, &secret),
+            Err(SettingsError::PublishedContentMacKey)
+        )
+    });
+    let as_previous_content_mac_key = settings_with_content_mac_keys(&cli_content_mac_key(), value)
+        .is_some_and(|settings| {
+            matches!(
+                settings.refuse_published_keys(&Environment::Production, &secret),
+                Err(SettingsError::PublishedPreviousContentMacKey)
+            )
+        });
+    as_jwt_secret || as_totp_key || as_content_mac_key || as_previous_content_mac_key
 }
 
 /// Whether `name`, a file name in `config/`, is one of the personal
@@ -191,8 +229,8 @@ fn unrefused_key_values(files: &[PathBuf]) -> (usize, Vec<String>) {
 const FIX: &str = "production does not refuse it (ADR 0034 §3). Add a committed key to the \
                    refusal in the same PR (Settings::refuse_published_keys; a JWT secret goes \
                    into PUBLISHED_JWT_SECRETS), or, in a test that starts the production \
-                   configuration, make the key at run time (tests/support cli_jwt_secret and \
-                   cli_totp_key)";
+                   configuration, make the key at run time (tests/support cli_jwt_secret, \
+                   cli_totp_key and cli_content_mac_key)";
 
 #[test]
 fn every_key_value_of_the_local_configurations_is_refused_in_production() {
@@ -210,8 +248,9 @@ fn every_key_value_of_the_local_configurations_is_refused_in_production() {
         assert!(names.iter().any(|name| name == expected), "{names:?}");
     }
     let (scanned, failures) = unrefused_key_values(&files);
-    // Each of the three files holds its JWT secret and the TOTP key.
-    assert!(scanned >= 6, "only {scanned} key values found in {names:?}");
+    // Each of the three files holds its JWT secret, the TOTP key and the
+    // content MAC key.
+    assert!(scanned >= 9, "only {scanned} key values found in {names:?}");
     assert!(
         failures.is_empty(),
         "key values at {}: {FIX}",
@@ -232,7 +271,7 @@ fn every_key_value_under_tests_is_refused_in_production() {
     );
 }
 
-/// The two keys the refusal covers, read where Loco reads them: the loaded
+/// The three keys the refusal covers, read where Loco reads them: the loaded
 /// configuration, after its templates are rendered, of the committed file
 /// alone. The text scan above sees them too; this test also covers a value
 /// that only rendering produces.
@@ -262,14 +301,30 @@ fn the_loaded_keys_of_every_local_configuration_are_refused_in_production() {
             listed_by_the_refusal(&totp_key),
             "{environment}: settings.admin_auth.totp_encryption_key"
         );
+        let content_integrity = &config.settings.as_ref().expect("settings")["content_integrity"];
+        let mac_key = content_integrity["key"]
+            .as_str()
+            .expect("a string")
+            .to_owned();
+        assert!(
+            listed_by_the_refusal(&mac_key),
+            "{environment}: settings.content_integrity.key"
+        );
+        assert_eq!(
+            content_integrity["previous_key"].as_str(),
+            Some(""),
+            "{environment}: settings.content_integrity.previous_key"
+        );
     }
 }
 
 #[test]
 fn the_refusal_lists_the_published_keys_and_nothing_made_now() {
     assert!(listed_by_the_refusal(PUBLISHED_LOCAL_KEY));
+    assert!(listed_by_the_refusal(PUBLISHED_MAC_KEY));
     assert!(!listed_by_the_refusal(&cli_jwt_secret()));
     assert!(!listed_by_the_refusal(&cli_totp_key()));
+    assert!(!listed_by_the_refusal(&cli_content_mac_key()));
     // A short value is refused by the format check, which is not the list.
     assert!(!listed_by_the_refusal(&STANDARD.encode([7_u8; 40])));
 }

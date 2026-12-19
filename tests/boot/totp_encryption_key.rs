@@ -11,8 +11,8 @@
 //! points at a [`ConnectionProbe`]; the positive control shows that a valid
 //! key gets as far as connecting. Every valid TOTP key here is made when the
 //! test runs ([`cli_totp_key`]), because production refuses a committed key
-//! (ADR 0034 §3). So is the session secret ([`cli_jwt_secret`]), for the
-//! same reason.
+//! (ADR 0034 §3). So are the session secret ([`cli_jwt_secret`]) and the
+//! content MAC key ([`cli_content_mac_key`]), for the same reason.
 
 use std::time::Duration;
 
@@ -20,8 +20,8 @@ use backend3::domain::totp_secret::{PUBLISHED_LOCAL_KEY, TotpEncryptionKey};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_jwt_secret,
-    cli_totp_key, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -37,6 +37,7 @@ fn db_status_with(totp_key: Option<&str>) -> (CliRun, bool) {
         probe.port()
     );
     let jwt_secret = cli_jwt_secret();
+    let content_mac_key = cli_content_mac_key();
     let mut env = vec![
         ("LOCO_ENV", "production"),
         ("DATABASE_URL", url.as_str()),
@@ -46,6 +47,8 @@ fn db_status_with(totp_key: Option<&str>) -> (CliRun, bool) {
         // The session secret that config/production.yaml also requires
         // (ADR 0006 §1), so that only the TOTP key decides the outcome.
         ("JWT_SECRET", jwt_secret.as_str()),
+        // The content MAC key that it requires too (ADR 0013 §6).
+        ("CONTENT_MAC_KEY", content_mac_key.as_str()),
         // The probe never answers the PostgreSQL handshake; give up fast.
         ("DB_CONNECT_TIMEOUT", "300"),
     ];

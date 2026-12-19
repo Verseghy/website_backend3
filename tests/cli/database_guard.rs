@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_jwt_secret,
-    cli_totp_key, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -63,6 +63,7 @@ fn production_db_status(url: &str, hostaddr: Option<&str>) -> CliRun {
     // test runs (ADR 0034 §3).
     let jwt_secret = cli_jwt_secret();
     let totp_key = cli_totp_key();
+    let content_mac_key = cli_content_mac_key();
     let mut env = vec![
         ("LOCO_ENV", "production"),
         ("DATABASE_URL", url),
@@ -71,6 +72,7 @@ fn production_db_status(url: &str, hostaddr: Option<&str>) -> CliRun {
         ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
         ("JWT_SECRET", &jwt_secret),
         ("TOTP_ENCRYPTION_KEY", &totp_key),
+        ("CONTENT_MAC_KEY", &content_mac_key),
         ("DB_CONNECT_TIMEOUT", "300"),
     ];
     env.extend(hostaddr.map(|address| ("PGHOSTADDR", address)));

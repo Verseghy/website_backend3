@@ -26,7 +26,8 @@
 //!   the admin origin's host), the
 //!   permits under which passwords are hashed
 //!   ([`PasswordHashing`]), the rich-text sanitiser, the permits under
-//!   which it cleans admin writes and the drift canary's metric
+//!   which it cleans admin writes, the drift canary's metric and the key
+//!   ring of the integrity tag of every stored body
 //!   ([`ContentSanitising`], [`CanaryMetrics`]), the places under
 //!   which the sign-ins use the database pool ([`SignInConnections`]), and
 //!   the admin origin (`settings.admin_auth.origin`), which the admin route
@@ -605,8 +606,9 @@ impl Hooks for App {
     /// issued credentials take from the settings ([`CredentialSettings`]),
     /// what two-factor sign-in takes from them ([`TwoFactorSettings`]),
     /// the hashing permits ([`PasswordHashing`]), the sanitiser of rich-text
-    /// bodies with the permits under which it cleans admin writes and the
-    /// drift canary's metric ([`ContentSanitising`], [`CanaryMetrics`]) and
+    /// bodies with the permits under which it cleans admin writes, the
+    /// drift canary's metric and the key ring of the integrity tag
+    /// ([`ContentSanitising`], [`CanaryMetrics`]) and
     /// the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
@@ -677,14 +679,18 @@ impl Hooks for App {
         ));
         // The sanitiser, built once from content-v1 and the limits of
         // `settings.rich_text` (editor.md §7.2), the permits under which it
-        // cleans admin writes, and the canary's family. `load_config` has
-        // validated the limits, so the build cannot fail on them.
+        // cleans admin writes, the canary's family, and the key ring of
+        // `settings.content_integrity` that tags every stored body (ADR 0013
+        // §6). `load_config` has validated the limits and the ring, so
+        // neither build can fail on them.
         let sanitizer = Sanitizer::new(settings.rich_text.policy()).map_err(Error::wrap)?;
+        let integrity = settings.content_integrity.ring().map_err(Error::wrap)?;
         ctx.shared_store.insert(ContentSanitising::new(
             sanitizer,
             settings.rich_text.permits.count(),
             settings.rich_text.wait_secs.duration(),
             canary,
+            integrity,
         ));
         // The sign-ins' share of the pool that Loco opened from this section.
         // They wait for a place as long as the pool itself would wait for a

@@ -20,7 +20,9 @@
 //! gallery (below). An edit also writes the body when the request sent one,
 //! through the content write service (`super::content`): only a
 //! [`StoredContent`] reaches the body columns, which [`PostEdit`] carries and
-//! the edit's own `UPDATE` sets with the other columns. An edit without one
+//! the edit's own `UPDATE` sets with the other columns, with the body's
+//! integrity tag for this post (ADR 0013 §6; [`Model::stored_body`] reads it
+//! back for `crate::domain::rich_text::integrity::verify`). An edit without one
 //! leaves the stored body as it is, and a create writes none. Each writes the
 //! row, the rows of [`super::post_labels`], then the post's next revision
 //! ([`PostRevision`], which holds the body) and its activity entry, whose
@@ -141,6 +143,7 @@ use crate::domain::{
         PostRevision, PublishError,
     },
     revision::{Reason, RevisionSnapshot},
+    rich_text::integrity::{ContentEntity, StoredBody},
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
 };
 
@@ -847,6 +850,21 @@ impl Model {
         check_references(txn, input, &BTreeSet::new()).await
     }
 
+    /// The post's body as stored, with its policy, its integrity tag and
+    /// what the tag binds, for `crate::domain::rich_text::integrity::verify`
+    /// (editor.md §8.1, §8.2): whether these bytes may leave backend3
+    /// verbatim, and whether `content_normalize` re-tags them.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: ContentEntity::Posts,
+            id: self.id,
+            content: self.content.as_deref(),
+            policy: self.content_policy.as_deref(),
+            mac: self.content_mac.as_deref(),
+        }
+    }
+
     /// The post's revision snapshot: its fields as stored, with the ids of
     /// its labels (ADR 0011 §4).
     ///
@@ -905,8 +923,9 @@ impl ActiveModel {
     ///
     /// A save that changes `published` also writes the `publish` or
     /// `unpublish` entry (the module documentation). A body is written in the
-    /// same `UPDATE` as the other columns, with its search text and policy
-    /// version ([`StoredContent::post_columns`]), so the revision holds it;
+    /// same `UPDATE` as the other columns, with its search text, its policy
+    /// version and its integrity tag for this post
+    /// ([`StoredContent::post_columns`]), so the revision holds it;
     /// without one, the stored body stays. It saves whatever `edit` says: the
     /// caller asks `crate::domain::authz::check_post_save` first, of a row it
     /// holds with [`Model::lock_live_by_id`].
@@ -964,9 +983,10 @@ impl ActiveModel {
             ..saved_columns(actor, input)
         };
         // One statement for the body and the other columns: the body, its
-        // search text and its policy version never disagree (ADR 0013 §6).
+        // search text, its policy version and its tag, made for this row,
+        // never disagree (ADR 0013 §6).
         let columns = match content {
-            Some(content) => content.post_columns(columns),
+            Some(content) => content.post_columns(id, columns),
             None => columns,
         };
         let post = update_live(txn, id, Entity::update_many().set(columns)).await?;

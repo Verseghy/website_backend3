@@ -182,6 +182,19 @@ settings:
     max_output_bytes: 8388608
     permits: 2
     wait_secs: 5
+  # The key ring of the integrity tag that every stored rich-text body
+  # carries (ADR 0013 §6, editor.md §8.1; src/domain/rich_text/integrity.rs).
+  # `key` is a throwaway local value, public like the compose database's
+  # loco/loco and not a secret, as ADR 0034 §2 item 3 allows
+  # (docs/design/adr/0034-test-hashes-and-throwaway-keys-refused-in-production.md):
+  # the base64 of the 106-byte sentence "backend3 content MAC key: public and
+  # throwaway, for development, test and e2e only; production refuses it."
+  # `previous_key` is empty: no key rotation is under way. Production reads
+  # its own key from CONTENT_MAC_KEY, with no default, and refuses this one
+  # at boot, as either key (ADR 0034 §3).
+  content_integrity:
+    key: "YmFja2VuZDMgY29udGVudCBNQUMga2V5OiBwdWJsaWMgYW5kIHRocm93YXdheSwgZm9yIGRldmVsb3BtZW50LCB0ZXN0IGFuZCBlMmUgb25seTsgcHJvZHVjdGlvbiByZWZ1c2VzIGl0Lg=="
+    previous_key: ""
   # The set-up of the job queue's table that `db migrate` runs after the
   # migrations (src/workers/queue_table.rs, ADR 0075); config/production.yaml
   # explains the value (ADR 0076).

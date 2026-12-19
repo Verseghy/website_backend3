@@ -1,12 +1,16 @@
-//! The one format of backend3's configured keys: base64 of at least 64
-//! random bytes (ADR 0023 §11, ADR 0006 §1 and §6).
+//! The one format of backend3's configured keys: base64 of random bytes, at
+//! least 64 of them for the session secret and the TOTP key and at least 32
+//! for the content MAC key (ADR 0023 §11, ADR 0006 §1 and §6, ADR 0013 §6).
 //!
-//! Two keys come in through the configuration in this format: the admin
-//! session's JWT secret (`auth.jwt.secret`, `JWT_SECRET` in production) and
-//! the TOTP encryption key (`settings.admin_auth.totp_encryption_key`,
-//! `TOTP_ENCRYPTION_KEY`). Both are decoded here, with the rules that Loco's
+//! Three keys come in through the configuration in this format: the admin
+//! session's JWT secret (`auth.jwt.secret`, `JWT_SECRET` in production), the
+//! TOTP encryption key (`settings.admin_auth.totp_encryption_key`,
+//! `TOTP_ENCRYPTION_KEY`) and the content MAC key
+//! (`settings.content_integrity.key`, `CONTENT_MAC_KEY`, and its previous
+//! key during a rotation). All are decoded here, with the rules that Loco's
 //! JWT applies to its secret, so a key that boots is a key Loco can sign
-//! with, and both are refused with the same messages when they are not.
+//! with, and all are refused with the same messages when they are not; only
+//! the least length differs, so it is an argument of [`decode_key`].
 //!
 //! No message here contains the value or a character of it: a refused value
 //! may be a wrongly pasted secret, and the messages reach the operator's
@@ -17,7 +21,8 @@
 
 use base64::{DecodeError, Engine as _, engine::general_purpose::STANDARD};
 
-/// The minimum decoded length of a configured key (ADR 0023 §11).
+/// The minimum decoded length of the session secret and the TOTP key
+/// (ADR 0023 §11).
 pub const CONFIGURED_KEY_MIN_LEN: usize = 64;
 
 /// Why a configured key was refused. No message contains the value.
@@ -34,12 +39,26 @@ pub enum KeyError {
         /// What the decoder found, without the offending character.
         reason: String,
     },
-    /// The value decodes to fewer than [`CONFIGURED_KEY_MIN_LEN`] bytes.
-    #[error("decodes to {len} bytes; it must be base64 of at least 64 random bytes")]
+    /// The value decodes to fewer bytes than its kind of key needs.
+    #[error("decodes to {len} bytes; it must be base64 of at least {min} random bytes")]
     TooShort {
         /// The decoded length.
         len: usize,
+        /// The least length of this kind of key.
+        min: usize,
     },
+}
+
+/// Decodes the session secret or the TOTP key: [`decode_key`] with
+/// [`CONFIGURED_KEY_MIN_LEN`].
+///
+/// - `encoded`: the configured value, as the configuration holds it.
+///
+/// # Errors
+///
+/// As for [`decode_key`].
+pub fn decode_configured_key(encoded: &str) -> Result<Vec<u8>, KeyError> {
+    decode_key(encoded, CONFIGURED_KEY_MIN_LEN)
 }
 
 /// Decodes a configured key and checks its length.
@@ -50,14 +69,17 @@ pub enum KeyError {
 ///   trailing bits; base64 0.23 here and 0.22 in Loco, which decode alike).
 ///   Nothing is trimmed: a trailing newline or a line break is refused,
 ///   because Loco would refuse it too, at the first sign-in instead of at
-///   boot.
+///   boot. The content MAC key, which Loco never reads, follows the same
+///   rule, so every configured key is written alike.
+/// - `min`: the least decoded length of this kind of key:
+///   [`CONFIGURED_KEY_MIN_LEN`], or 32 for the content MAC key
+///   (`crate::domain::rich_text::integrity::MIN_KEY_LEN`).
 ///
 /// # Errors
 ///
 /// [`KeyError::Empty`], [`KeyError::NotBase64`] (whitespace and line breaks
-/// included) or [`KeyError::TooShort`] for fewer than
-/// [`CONFIGURED_KEY_MIN_LEN`] decoded bytes.
-pub fn decode_configured_key(encoded: &str) -> Result<Vec<u8>, KeyError> {
+/// included) or [`KeyError::TooShort`] for fewer than `min` decoded bytes.
+pub fn decode_key(encoded: &str, min: usize) -> Result<Vec<u8>, KeyError> {
     if encoded.is_empty() {
         return Err(KeyError::Empty);
     }
@@ -66,8 +88,11 @@ pub fn decode_configured_key(encoded: &str) -> Result<Vec<u8>, KeyError> {
         .map_err(|error| KeyError::NotBase64 {
             reason: decode_error_reason(&error),
         })?;
-    if decoded.len() < CONFIGURED_KEY_MIN_LEN {
-        return Err(KeyError::TooShort { len: decoded.len() });
+    if decoded.len() < min {
+        return Err(KeyError::TooShort {
+            len: decoded.len(),
+            min,
+        });
     }
     Ok(decoded)
 }
@@ -148,6 +173,24 @@ mod tests {
     }
 
     #[test]
+    fn the_least_length_is_the_kind_s_own() {
+        // The content MAC key's 32 bytes (ADR 0023 §11).
+        let bytes = vec![0x3c_u8; 32];
+        assert_eq!(decode_key(&STANDARD.encode(&bytes), 32), Ok(bytes));
+        let short = decode_key(&STANDARD.encode([0x3c_u8; 31]), 32).expect_err("refused");
+        assert_eq!(short, KeyError::TooShort { len: 31, min: 32 });
+        assert_eq!(
+            short.to_string(),
+            "decodes to 31 bytes; it must be base64 of at least 32 random bytes"
+        );
+        // The other two keys keep their 64.
+        assert_eq!(
+            decode_configured_key(&STANDARD.encode([0x3c_u8; 32])),
+            Err(KeyError::TooShort { len: 32, min: 64 })
+        );
+    }
+
+    #[test]
     fn trailing_bits_are_refused_as_loco_refuses_them() {
         // "QR==" decodes to 0x41 with non-zero trailing bits in canonical
         // base64 ("QQ==" is the canonical form): base64 0.23's STANDARD here
@@ -170,7 +213,23 @@ mod tests {
             if bytes.is_empty() {
                 prop_assert_eq!(decoded, Err(KeyError::Empty));
             } else if bytes.len() < CONFIGURED_KEY_MIN_LEN {
-                prop_assert_eq!(decoded, Err(KeyError::TooShort { len: bytes.len() }));
+                prop_assert_eq!(
+                    decoded,
+                    Err(KeyError::TooShort { len: bytes.len(), min: CONFIGURED_KEY_MIN_LEN })
+                );
+            } else {
+                prop_assert_eq!(decoded, Ok(bytes));
+            }
+        }
+
+        #[test]
+        fn any_least_length_refuses_exactly_the_shorter_keys(
+            bytes in proptest::collection::vec(any::<u8>(), 1..=96),
+            min in 1_usize..=96,
+        ) {
+            let decoded = decode_key(&STANDARD.encode(&bytes), min);
+            if bytes.len() < min {
+                prop_assert_eq!(decoded, Err(KeyError::TooShort { len: bytes.len(), min }));
             } else {
                 prop_assert_eq!(decoded, Ok(bytes));
             }

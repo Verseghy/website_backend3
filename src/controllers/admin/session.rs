@@ -778,6 +778,10 @@ mod tests {
                 "permits": 2,
                 "wait_secs": 5,
             },
+            "content_integrity": {
+                "key": crate::domain::rich_text::integrity::PUBLISHED_LOCAL_KEY,
+                "previous_key": "",
+            },
             "job_queue": { "setup_lock_timeout_ms": 2000 },
             "migrations": { "lock_timeout_ms": 2000 },
             "image_optimisation": {

@@ -125,6 +125,7 @@ impl TotpEncryptionKey {
         if configured.len() < CONFIGURED_KEY_MIN_LEN {
             return Err(KeyError::TooShort {
                 len: configured.len(),
+                min: CONFIGURED_KEY_MIN_LEN,
             });
         }
         Ok(Self(hkdf_sha256(configured, KEY_INFO)))
@@ -494,7 +495,10 @@ mod tests {
             if bytes.len() >= CONFIGURED_KEY_MIN_LEN {
                 prop_assert_eq!(result.map(|key| key.0), Ok(hkdf_sha256(&bytes, KEY_INFO)));
             } else {
-                prop_assert_eq!(result, Err(KeyError::TooShort { len: bytes.len() }));
+                prop_assert_eq!(
+                    result,
+                    Err(KeyError::TooShort { len: bytes.len(), min: CONFIGURED_KEY_MIN_LEN })
+                );
             }
         }
 
