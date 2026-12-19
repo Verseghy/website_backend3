@@ -738,6 +738,28 @@ ADR 0005 (bindings) before changing anything here.
   licences of ADR 0022 §4's allow-list (deny.toml's `allow`); any other
   licence, including 0BSD and BlueOak-1.0.0, is an `exceptions` entry that
   names the package, one entry per package (ADR 0027).
+  The `license-checker-rseidelsohn` block of `overrides` pins tar 8.1.8,
+  glob 14.0.9 and minimatch 11.0.12 beneath that development-only checker
+  (`npm run licenses`): its `@npmcli/arborist` chain asks for tar 7, glob 13
+  and minimatch 10, against which `npm audit` reports advisories fixed only
+  from tar 8.0.2, glob 14.0.6 and minimatch 11.0.8 on, and no release of the
+  checker or of arborist accepts those versions yet. The pins are published
+  releases, never a patched copy (the rule above), and they stay scoped to
+  the checker: tar 8 replaces tar 7's Node.js streams with web streams, and
+  pacote, which arborist installs packages with, pipes each package into the
+  Node.js stream that tar 7's `x()` returns. tar 8 is safe there only
+  because the checker reads the installed tree and never installs, so the
+  block never widens into a global tar override. Neither Dependabot's
+  version updates nor its security updates edit `overrides`, so these pins
+  move by hand when an advisory reaches the pinned version: change them in
+  `package.json` first, then run `npm install --package-lock-only
+  --ignore-scripts` and `npm ci`, and check that `npm ls tar glob minimatch`
+  shows each one `overridden` and nothing invalid.
+  `scripts/license-policy.test.mjs` fails when one of the three is pinned
+  anywhere else in `overrides`, when a pin is not an exact version, and when
+  the checker's tree in the lockfile loads another version than the pin.
+  Remove the block, and those tests, once a release of the checker brings an
+  arborist chain that accepts those fixed versions.
 - **Licence notices (ADR 0038).** Every build writes the licence notices of
   the bundled packages to `dist/licenses.txt`, which backend3 serves at
   `/admin/licenses.txt`: Vite's `build.license` lists the packages of the
