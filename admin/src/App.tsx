@@ -52,8 +52,7 @@
  * days („Menzanapok”), the lists of the roles („Szerepkörök”) and the
  * permissions („Jogosultságok”), the media library („Médiatár”), the global
  * trash („Lomtár”), the activity log („Tevékenységnapló”), and the site
- * settings („Oldalbeállítások”), one
- * record that its list page edits.
+ * settings („Oldalbeállítások”), one record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
