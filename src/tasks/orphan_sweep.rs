@@ -17,17 +17,30 @@
 //!
 //! What a run does, all of it under the task lock (ADR 0016 §4):
 //!
-//! 1. **The import guard.** It refuses, with an error and so a non-zero exit,
-//!    while the activity log holds no `import` entry
-//!    ([`activity_log::has_import_entry`], which the `create_account` task
-//!    asks too), before it opens anything.
-//! 2. **The folders.** It opens `media.root`, which must exist (the volume is
-//!    mounted there), and below it each folder that the file-owner registry
-//!    names (`domain::orphan_sweep::swept_folders`), segment by segment and
-//!    without following a symbolic link (`O_NOFOLLOW`), as the worker opens
-//!    them. A folder that does not exist holds no file; one that is a
-//!    symbolic link or cannot be opened or read is reported, and the run
-//!    fails after it has taken up the others.
+//! 1. **The import guard, per folder.** It reads, in one statement, which of
+//!    the registry's owner tables (`domain::orphan_sweep::owner_tables`) have
+//!    the `import` entry that the legacy import writes for a table
+//!    ([`activity_log::imported_tables`]), and with them decides which folders
+//!    it may list (`domain::orphan_sweep::sweep_plan`; research: DECISIONS
+//!    R65 (D298)). A folder that waits for an owner table is not opened: its
+//!    line names the tables, and the run fails at its end, after the folders
+//!    that it could sweep. Then it asks whether the log holds any `import`
+//!    entry ([`activity_log::has_import_entry`]), which says whether the
+//!    import can still run on the database, and so what the error advises
+//!    for a folder that waited: to run the import, or, after an import that
+//!    the importer will not repeat, to recreate the database or leave the
+//!    folder unswept (`domain::orphan_sweep::ImportHistory`). That answer
+//!    lifts no folder: the `create_account` task keeps its own guard, which
+//!    any `import` entry lifts.
+//! 2. **The folders.** When at least one folder may be listed, it opens
+//!    `media.root`, which must exist (the volume is mounted there), and below
+//!    it each such folder of the registry, segment by segment and without
+//!    following a symbolic link (`O_NOFOLLOW`), as the worker opens them. A
+//!    run in which every folder waits, as before any import, opens nothing,
+//!    so its message is the import's and never the volume's. A folder that
+//!    does not exist holds no file; one that is a symbolic link or cannot be
+//!    opened or read is reported, and the run fails after it has taken up
+//!    the others.
 //! 3. **The entries.** It reads the kind and the two times of each entry
 //!    directly inside a folder with `statat` and `AT_SYMLINK_NOFOLLOW`, so
 //!    that a link is seen as a link and never followed. The times come from
@@ -43,8 +56,9 @@
 //!    activity entry, because it changes no row; the worker writes none
 //!    either (`src/workers/delete_owned_files.rs`).
 //! 5. **The output.** It prints each folder's lines to stdout as soon as the
-//!    folder is done, then the totals, and logs one `info` line with them.
-//!    stdout holds backend3's log lines too (ADR 0023 §9).
+//!    folder is done, then the totals, and logs one `info` line with them
+//!    when every folder was swept. stdout holds backend3's log lines too
+//!    (ADR 0023 §9).
 //!
 //! A run that finds the lock held exits 0, as every task's does (recipe 6
 //! of the project skill), and prints `SKIPPED_RUN`. Two runs give the result
@@ -72,9 +86,9 @@ use crate::{
     domain::{
         media_rules::EntityImageFolder,
         orphan_sweep::{
-            Disposal, Entries, EntryFacts, EntryKind, EntryStatus, FolderState, SKIPPED_RUN,
-            SweepMode, TASK_NAME, Totals, check_import, judge, render_folder, render_footer,
-            render_header, swept_folders,
+            Disposal, Entries, EntryFacts, EntryKind, EntryStatus, FolderState, ImportGate,
+            ImportHistory, SKIPPED_RUN, SweepMode, TASK_NAME, Totals, judge, owner_tables,
+            render_folder, render_footer, render_header, sweep_plan,
         },
         owned_files::job_batches,
     },
@@ -99,7 +113,8 @@ impl Task for OrphanSweep {
             name: TASK_NAME.to_owned(),
             detail: "Lists the files of every registered entity image folder and reports those \
                      that nothing refers to (dry run), or queues DeleteOwnedFiles for the files \
-                     old enough (apply:yes); refuses before the cut-over import (D141)"
+                     old enough (apply:yes); skips, and fails on, a folder whose owner tables \
+                     the import has not written (D141, D298)"
                 .to_owned(),
         }
     }
@@ -117,9 +132,10 @@ impl Task for OrphanSweep {
     /// # Errors
     ///
     /// Every refusal of `SweepMode::from_arguments`, before anything else;
-    /// the errors of [`with_task_lock`] and of [`sweep`], among them the
-    /// import guard's refusal; and a stdout that does not take
-    /// [`SKIPPED_RUN`]. A run that finds the lock held returns `Ok(())`.
+    /// the errors of [`with_task_lock`] and of [`sweep`], among them a run
+    /// that left out a folder because the import has not written one of its
+    /// owner tables; and a stdout that does not take [`SKIPPED_RUN`]. A run
+    /// that finds the lock held returns `Ok(())`.
     async fn run(&self, ctx: &AppContext, vars: &task::Vars) -> Result<()> {
         let mode = SweepMode::from_arguments(&vars.cli, vars.args())
             .map_err(|refusal| Error::Message(refusal.to_string()))?;
@@ -149,14 +165,16 @@ impl Task for OrphanSweep {
 }
 
 /// One run of the sweep, as [`OrphanSweep`] runs it under its lock: the
-/// import guard, then each registered folder listed, judged and either
-/// checked (dry run) or queued (apply), its lines written to `out` as soon
-/// as it is done, then the totals.
+/// import guard per folder, then each registered folder either named as
+/// waiting for the import or listed, judged and either checked (dry run) or
+/// queued (apply), its lines written to `out` as soon as it is done, then
+/// the totals.
 ///
-/// - `ctx`: the task's context: its database, its queue, which takes the
-///   jobs of an apply (run inline under `ForegroundBlocking`), and the
-///   owned-files handles ([`owned_files`]), whose media root and registry
-///   the worker uses too.
+/// - `ctx`: the task's context: its database, which also holds the activity
+///   log that the guard reads, its queue, which takes the jobs of an apply
+///   (run inline under `ForegroundBlocking`), and the owned-files handles
+///   ([`owned_files`]), whose media root and registry the worker uses too;
+///   the guard takes the owner tables from the same registry.
 /// - `mode`: a dry run or an apply.
 /// - `now`: the instant of the run, from the app clock; a file younger than
 ///   `domain::orphan_sweep::MIN_AGE` before it is left alone.
@@ -166,14 +184,16 @@ impl Task for OrphanSweep {
 ///
 /// # Errors
 ///
-/// Before anything is listed or written to `out`: the import guard's
-/// refusal (`domain::orphan_sweep::BeforeImport`), a context without the
-/// owned-files handles, and a media root that does not exist or cannot be
+/// Before anything is listed or written to `out`: a context without the
+/// owned-files handles, a failed read of the activity log, and, when a
+/// folder may be listed, a media root that does not exist or cannot be
 /// opened. While the folders are taken up: a failed reference check (dry
 /// run) or a failed enqueue, which, under `ForegroundBlocking`, is also a
 /// job that failed (apply); the folders printed before it are done, and a
 /// second run takes up the rest. At the end, after the totals:
-/// `domain::orphan_sweep::Unlisted` when a folder could not be listed. A
+/// `domain::orphan_sweep::Incomplete` when a folder waited for the import
+/// of an owner table or could not be listed, whose advice for a folder that
+/// waited follows whether any import has committed on the database. A
 /// failed write to `out` too.
 pub async fn sweep(
     ctx: &AppContext,
@@ -181,21 +201,43 @@ pub async fn sweep(
     now: DateTime<Utc>,
     out: &mut (dyn Write + Send),
 ) -> Result<Totals> {
-    let import_ran = activity_log::has_import_entry(&ctx.db).await?;
-    check_import(import_ran).map_err(|refusal| Error::Message(refusal.to_string()))?;
     let handles = owned_files(ctx)?;
-    let root_path = handles.media.root.clone();
-    let root = Arc::new(blocking(move || open_root(&root_path)).await??);
+    let imported = activity_log::imported_tables(&ctx.db, &owner_tables(handles.owners)).await?;
+    // Read after the owner tables' entries: the log is append-only, so an
+    // import that commits between the two reads makes this `Imported`, and
+    // a database on which an owner table has its entry is never told to run
+    // the import, which would refuse it.
+    let history = ImportHistory::of(activity_log::has_import_entry(&ctx.db).await?);
+    let plan = sweep_plan(handles.owners, &imported);
+    // A run in which every folder waits for the import lists nothing, so it
+    // leaves the volume alone: before the import its message is the
+    // guard's, whether the volume is mounted or not.
+    let root = if plan.iter().any(|(_, gate)| *gate == ImportGate::Open) {
+        let root_path = handles.media.root.clone();
+        Some(Arc::new(blocking(move || open_root(&root_path)).await??))
+    } else {
+        None
+    };
     print(out, &render_header(mode))?;
     let mut totals = Totals::default();
-    for folder in swept_folders(handles.owners) {
-        let fd = Arc::clone(&root);
-        let state = match blocking(move || list_folder(&fd, folder, now)).await? {
-            Listing::Missing => FolderState::Missing,
-            Listing::Unlistable(reason) => FolderState::Unlistable(reason),
-            Listing::Listed(entries) => {
-                let disposal = dispose(ctx, &handles, mode, folder, &entries).await?;
-                FolderState::Swept { entries, disposal }
+    for (folder, gate) in plan {
+        let state = match (gate, &root) {
+            (ImportGate::WaitsFor(tables), _) => FolderState::Waiting(tables),
+            (ImportGate::Open, Some(root)) => {
+                let fd = Arc::clone(root);
+                match blocking(move || list_folder(&fd, folder, now)).await? {
+                    Listing::Missing => FolderState::Missing,
+                    Listing::Unlistable(reason) => FolderState::Unlistable(reason),
+                    Listing::Listed(entries) => {
+                        let disposal = dispose(ctx, &handles, mode, folder, &entries).await?;
+                        FolderState::Swept { entries, disposal }
+                    }
+                }
+            }
+            // Never: the root is opened above whenever a folder is open.
+            // Should it be, the folder is reported, not passed over.
+            (ImportGate::Open, None) => {
+                FolderState::Unlistable("the media root was not opened".to_owned())
             }
         };
         print(out, &render_folder(folder, &state))?;
@@ -203,8 +245,8 @@ pub async fn sweep(
     }
     print(out, &render_footer(mode, &totals))?;
     totals
-        .all_listed()
-        .map_err(|unlisted| Error::Message(unlisted.to_string()))?;
+        .finished(history)
+        .map_err(|incomplete| Error::Message(incomplete.to_string()))?;
     Ok(totals)
 }
 

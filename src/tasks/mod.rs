@@ -25,9 +25,11 @@
 //!
 //! `orphan_sweep` runs by hand only, in a backend3 pod, which mounts the
 //! uploads volume that a `CronJob` pod never mounts (ADR 0015 §3; research:
-//! DECISIONS R31 (D141)). It refuses in every environment until the cut-over
-//! import has run, and it only queues `DeleteOwnedFiles`, whose own check
-//! decides what goes, so a second run removes nothing more.
+//! DECISIONS R31 (D141)). In every environment it lists a folder only once
+//! the import has written each of the folder's owner tables, and fails on
+//! the others (research: DECISIONS R65 (D298)), and it only queues
+//! `DeleteOwnedFiles`, whose own check decides what goes, so a second run
+//! removes nothing more.
 
 pub mod create_account;
 pub mod events_tz_report;

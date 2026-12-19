@@ -468,7 +468,19 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    queues them again (`AGENTS.md`, "Queue workers"; research: DECISIONS
    R31 (D141)). That task lists the registered folders of `FILE_OWNERS`,
    so a new entity image column that joins the registry is swept with no
-   change to it, and a folder of its own appears in its output.
+   change to it, and a folder of its own appears in its output. Its table
+   joins the task's import guard with the same line: the task lists a
+   folder only once the activity log holds the `import` entry of each of
+   its owner tables (research: DECISIONS R65 (D298)), so a column of a
+   table whose `import` entry no import writes would keep its folder from
+   ever being swept. Two tests fail on such a column:
+   `domain::orphan_sweep`'s
+   `every_owner_table_is_a_table_that_the_import_may_write`, for a table
+   that is not on `IMPORT_TARGET_TABLES`, and `tests/tasks/import_mysql.rs`'s
+   `a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries`, for
+   one whose import step does not exist yet (an `apply` must commit the
+   entry of every owner table). Register the column with or after the
+   table's import step, or decide first how that folder is swept.
 8. **Admin API and UI**: the restore, purge and history routes of ADR 0011
    section 8 (recipe 13 for the first two, with the delete, and recipe 14
    for the history) behind the resource's permission (ADR 0007 section 4),
@@ -1336,10 +1348,10 @@ this recipe follows.
    that was never enqueued, of an upload dropped after its rename, and the
    legacy files that no backend1 row names have no failed job to retry: the
    `orphan_sweep` task finds them (two guards:
-   no run before the cut-over import's `import` entry, and no file younger
-   than `domain::orphan_sweep::MIN_AGE`) and queues `DeleteOwnedFiles` for
-   them, whose reference check decides what it removes (research:
-   DECISIONS R31 (D141)). Either way a failure
+   no folder before the `import` entry of each of its owner tables, and no
+   file younger than `domain::orphan_sweep::MIN_AGE`) and queues
+   `DeleteOwnedFiles` for them, whose reference check decides what it
+   removes (research: DECISIONS R31 (D141), R65 (D298)). Either way a failure
    returns an error, and never loops with `sleep` or retries by itself.
    The worker leaves the `max_retries()` of the vendored Loco skill at its
    default, 0: adopting Loco's retries is a PR of its own (ADR 0016,

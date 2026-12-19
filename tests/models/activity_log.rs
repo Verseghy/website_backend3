@@ -5,14 +5,16 @@
 //! exactly the one `UPDATE` the anonymisation needs, until the outermost
 //! transaction ends; `App::truncate` leaves the log alone; the table's
 //! CHECKs allow exactly the actions and actor kinds of `src/domain/activity.rs`
-//! and refuse an address or a name that skips the model; and
-//! `has_import_entry` answers only for a committed `import` entry.
+//! and refuse an address or a name that skips the model;
+//! `has_import_entry` answers only for a committed `import` entry; and
+//! `imported_tables` names exactly the asked tables whose `import` entry the
+//! import's table writer committed (research: DECISIONS R65 (D298)).
 //!
 //! The SQL rules of the triggers themselves are tested in
 //! `tests/migration/activity_log.rs`. Addresses come from the documentation
 //! ranges of RFC 5737 and RFC 3849; every account is invented.
 
-use std::net::IpAddr;
+use std::{collections::BTreeSet, net::IpAddr};
 
 use backend3::{
     app::App,
@@ -740,6 +742,113 @@ async fn has_import_entry_answers_only_for_a_committed_import_entry() {
             .expect("record");
         applied.commit().await.expect("commit");
         assert!(import_ran().await, "committed");
+    })
+    .await;
+}
+
+/// The entry that the import's table writer records for `table`
+/// (`tasks::import_mysql::writer`, its `record_entry`): `import`, by the
+/// `import` actor, about the whole table, with the run's counts in its
+/// details; a table without rows gets one too.
+fn table_import(table: &'static str, rows: u64) -> Entry {
+    Entry {
+        entity: Some(EntityRef::table(table)),
+        details: json!({ "source_rows": rows, "rows": rows })
+            .as_object()
+            .cloned(),
+        ..Entry::new(Action::Import)
+    }
+}
+
+/// What `imported_tables` answers on `db` for `tables`.
+async fn imported<C: ConnectionTrait>(db: &C, tables: &[&str]) -> BTreeSet<String> {
+    activity_log::imported_tables(db, tables)
+        .await
+        .expect("read the import entries")
+}
+
+/// The set of `tables`.
+fn set(tables: &[&str]) -> BTreeSet<String> {
+    tables.iter().map(|&table| table.to_owned()).collect()
+}
+
+#[tokio::test]
+async fn imported_tables_names_exactly_the_asked_tables_whose_import_entry_committed() {
+    // The orphan sweep's guard asks it for the file owners' tables (D298).
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let owners = ["authors", "colleagues", "posts"];
+        assert_eq!(imported(db, &owners).await, set(&[]), "an empty log");
+
+        // No other entry counts: an `import` entry of a record, or by
+        // another actor, and another action about an owner table.
+        record(
+            db,
+            Actor::Import,
+            Entry {
+                entity: Some(EntityRef::record("authors", 1)),
+                ..Entry::new(Action::Import)
+            },
+        )
+        .await
+        .expect("an import entry of a record");
+        record(db, Actor::System, table_import("colleagues", 3))
+            .await
+            .expect("an import entry by the system");
+        record(
+            db,
+            Actor::System,
+            Entry {
+                entity: Some(EntityRef::table("posts")),
+                ..Entry::new(Action::Restore)
+            },
+        )
+        .await
+        .expect("another action about a table");
+        record(db, Actor::Import, Entry::new(Action::Import))
+            .await
+            .expect("an import entry about no table");
+        assert_eq!(imported(db, &owners).await, set(&[]), "none of them");
+        assert!(
+            activity_log::has_import_entry(db).await.expect("read"),
+            "while any import entry lifts the account task's guard"
+        );
+
+        // A dry run's entries roll back with it.
+        let dry_run = db.begin().await.expect("begin");
+        record(&dry_run, Actor::Import, table_import("authors", 2))
+            .await
+            .expect("record");
+        assert_eq!(
+            imported(&dry_run, &owners).await,
+            set(&["authors"]),
+            "seen on its own transaction"
+        );
+        dry_run.rollback().await.expect("rollback");
+        assert_eq!(imported(db, &owners).await, set(&[]), "rolled back");
+
+        // A committed run that had no colleagues step: its owner tables
+        // but `colleagues`, one of them without rows, and tables that own
+        // no file, which are not asked about.
+        let applied = db.begin().await.expect("begin");
+        for (table, rows) in [("users", 4), ("authors", 2), ("labels", 0), ("posts", 0)] {
+            record(&applied, Actor::Import, table_import(table, rows))
+                .await
+                .expect("record");
+        }
+        applied.commit().await.expect("commit");
+        assert_eq!(imported(db, &owners).await, set(&["authors", "posts"]));
+        assert_eq!(imported(db, &["users"]).await, set(&["users"]));
+        assert_eq!(imported(db, &[]).await, set(&[]), "nothing asked");
+
+        // A second run's entries name each table once.
+        record(db, Actor::Import, table_import("authors", 2))
+            .await
+            .expect("record");
+        record(db, Actor::Import, table_import("colleagues", 0))
+            .await
+            .expect("record");
+        assert_eq!(imported(db, &owners).await, set(&owners));
     })
     .await;
 }

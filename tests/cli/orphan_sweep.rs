@@ -3,10 +3,13 @@
 //! (research: DECISIONS R31 (D141)).
 //!
 //! Each refusal is the process's exit status as well as its message, which
-//! goes to stderr: an argument other than `apply:yes`, a run before the
-//! cut-over import (whatever the argument), and, once the import has run, a
-//! media root that is not mounted. None of them prints a line of the
-//! sweep's output on stdout, where only the JSON log lines are.
+//! goes to stderr: an argument other than `apply:yes` and, once the import
+//! has run, a media root that is not mounted, neither of which prints a
+//! line of the sweep's output on stdout, where only the JSON log lines are;
+//! and a run before the import has written the owner tables of the
+//! production registry (whatever the argument), which names every folder
+//! as waiting, opens none and exits non-zero, with the advice that fits
+//! whether an import has committed (research: DECISIONS R65 (D298)).
 //! `tests/tasks/orphan_sweep.rs` tests what a run does.
 //!
 //! The child process connects to the test's own migrated database. The
@@ -16,7 +19,11 @@
 use std::{path::Path, time::Duration};
 
 use backend3::{
-    domain::activity::{Action, Actor},
+    domain::{
+        activity::{Action, Actor},
+        orphan_sweep::{RECREATE_THE_DATABASE, RUN_THE_IMPORT, owner_tables},
+        owned_files::FILE_OWNERS,
+    },
     models::activity_log::{self, EntityRef, Entry},
 };
 use loco_rs::app::AppContext;
@@ -72,18 +79,21 @@ fn assert_refused(run: &CliRun, expected: &str) {
     }
 }
 
-/// Writes the `import` entry that the cut-over import writes for a table.
-async fn import_ran(ctx: &AppContext) {
-    activity_log::record(
-        &ctx.db,
-        Actor::Import,
-        Entry {
-            entity: Some(EntityRef::table("users")),
-            ..Entry::new(Action::Import)
-        },
-    )
-    .await
-    .expect("record the import entry");
+/// Writes the `import` entry that the import's table writer writes for each
+/// of `tables`.
+async fn import_wrote(ctx: &AppContext, tables: &[&'static str]) {
+    for &table in tables {
+        activity_log::record(
+            &ctx.db,
+            Actor::Import,
+            Entry {
+                entity: Some(EntityRef::table(table)),
+                ..Entry::new(Action::Import)
+            },
+        )
+        .await
+        .expect("record the import entry");
+    }
 }
 
 #[tokio::test]
@@ -99,19 +109,57 @@ async fn production_refuses_a_bad_argument_a_run_before_the_import_and_an_unmoun
              `yes`, not \"no\"",
         );
 
-        for arguments in [&[][..], &["apply:yes"][..]] {
+        // Every folder of the production registry waits, and no folder is
+        // opened, so the unmounted volume is not what the run reports: first
+        // before any import, when the error says to run it, then once only a
+        // table that owns no file has its entry, when the import would
+        // refuse the database (data-migration.md §4.2) and the error says to
+        // recreate it instead.
+        for (arguments, imported, advice, other) in [
+            (&[][..], &[][..], RUN_THE_IMPORT, RECREATE_THE_DATABASE),
+            (
+                &["apply:yes"][..],
+                &["users"][..],
+                RECREATE_THE_DATABASE,
+                RUN_THE_IMPORT,
+            ),
+        ] {
+            import_wrote(&ctx, imported).await;
             let before = run(&database_url, arguments);
             wait_for_children_to_disconnect(&ctx).await;
-            assert_refused(
-                &before,
-                "Refusing to sweep: the cut-over import has not run on this database",
+            assert!(
+                !before.status.success(),
+                "{}\n{}",
+                before.stdout,
+                before.stderr
             );
+            assert!(
+                before.stderr.contains(
+                    "orphan_sweep did not sweep posts_images/ (posts), posts_images/index/ \
+                     (posts), authors_images/ (authors), colleagues_images/ (colleagues): the \
+                     activity log holds no `import` entry"
+                ),
+                "{}",
+                before.stderr
+            );
+            assert!(
+                before.stdout.contains(
+                    "colleagues_images/: not swept: waits for the import of the table \
+                     colleagues, which has no `import` entry yet; nothing in it was listed\n"
+                ),
+                "{}",
+                before.stdout
+            );
+            assert!(!before.stderr.contains("media root"), "{}", before.stderr);
+            assert!(before.stderr.contains(advice), "{}", before.stderr);
+            assert!(!before.stderr.contains(other), "{}", before.stderr);
         }
 
-        // Once the import has run, a dry run opens the media root, which is
-        // not mounted here. Should a machine have that directory, the dry
-        // run would only read it, and this part says nothing there.
-        import_ran(&ctx).await;
+        // Once the import has written every owner table, a dry run opens
+        // the media root, which is not mounted here. Should a machine have
+        // that directory, the dry run would only read it, and this part says
+        // nothing there.
+        import_wrote(&ctx, &owner_tables(FILE_OWNERS)).await;
         if !Path::new(PRODUCTION_MEDIA_ROOT).exists() {
             let unmounted = run(&database_url, &[]);
             wait_for_children_to_disconnect(&ctx).await;
