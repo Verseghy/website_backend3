@@ -3,8 +3,9 @@
  * (parity MENU-01, MENU-02): the generic list reads of
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/menu-items`, with
- * the reader of one item and the writers of its two requests, and the
- * history of `src/data-provider/history-handlers.ts`.
+ * the reader of one item and the writers of its two requests, the trash of
+ * `src/data-provider/trash-handlers.ts` and the history of
+ * `src/data-provider/history-handlers.ts`.
  *
  * The ra-core resource is named `menu_items`, as the table and the access map
  * name it, while its path keeps the hyphen of the API's routes. The server
@@ -18,8 +19,11 @@
  * sends the `MenuItemMoveRequest` binding and answers the whole tree
  * (`src/data-provider/tree-handlers.ts`, `GET /api/admin/menu-items/tree`
  * and `POST /api/admin/menu-items/{id}/move`). Every route needs `edit menu`,
- * the history's, the tree's and the move's too. The trash comes with its
- * own slice.
+ * the history's, the tree's, the move's, the delete, the restore and the
+ * list of the trash included; the permanent delete needs the `admin` role
+ * (ADR 0011 §6). The server refuses the delete of an item that live items
+ * are under, and the restore of one whose parent or page is in the trash
+ * (ADR 0011 §3, ADR 0018 §3.3); the trash's steps show its message.
  */
 import type { MenuItemCreateRequest } from "@/bindings/MenuItemCreateRequest"
 import type { MenuItemEditRequest } from "@/bindings/MenuItemEditRequest"
@@ -30,6 +34,10 @@ import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createTreeHandlers } from "@/data-provider/tree-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
@@ -98,7 +106,8 @@ function isIdOrNull(value: unknown): value is number | null {
  *   `page_id` and `parent_id` a record id or `null`, `page_title`, `link` and
  *   `parent_name` a string or `null`, `page_hidden` a boolean, `position` a
  *   whole number from 0, `version` a version (`isVersion`) and `updated_at`
- *   an instant; otherwise `undefined`. A link is only ever shown as text,
+ *   an instant, and `deleted`, which only the list of the trash sends, a
+ *   deletion if it is there; otherwise `undefined`. A link is only ever shown as text,
  *   never followed, so any text is read.
  */
 export function parseMenuItem(value: unknown): MenuItemResponse | undefined {
@@ -118,6 +127,7 @@ export function parseMenuItem(value: unknown): MenuItemResponse | undefined {
     position,
     version,
     updated_at,
+    deleted,
   } = value as Record<string, unknown>
   if (
     !isRecordId(id) ||
@@ -137,7 +147,7 @@ export function parseMenuItem(value: unknown): MenuItemResponse | undefined {
   ) {
     return undefined
   }
-  return {
+  const item = {
     id,
     name,
     kind,
@@ -151,6 +161,11 @@ export function parseMenuItem(value: unknown): MenuItemResponse | undefined {
     version,
     updated_at,
   }
+  if (deleted === undefined) {
+    return item
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...item, deleted: deletion }
 }
 
 /**
@@ -203,8 +218,9 @@ export function menuItemCreateRequest(
  * Builds the menu items' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the
- *   history methods and `getTree` for `menu_items`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
+ *   `delete`, `trashMany`, `restore`, `restoreMany` and `purge`, the
+ *   history methods, and `getTree` and `moveInTree` for `menu_items`.
  */
 export function createMenuItemHandlers(): ResourceHandlers {
   const resource = { path: MENU_ITEMS_PATH, parseRow: parseMenuItem }
@@ -215,7 +231,22 @@ export function createMenuItemHandlers(): ResourceHandlers {
       toRequest: menuItemCreateRequest,
       toUpdateRequest: menuItemEditRequest,
     }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(MENU_ITEMS_PATH),
     ...createTreeHandlers(resource),
   }
+}
+
+/**
+ * Where a menu item leads, for the line under its name in the tree and the
+ * column of the trash.
+ *
+ * @param item - the item.
+ * @returns the linked page's title, `#` and its id while the title is
+ *   unknown, or the link.
+ */
+export function menuItemTarget(item: MenuItemResponse): string {
+  return item.kind === "page_link"
+    ? (item.page_title ?? `#${String(item.page_id)}`)
+    : (item.link ?? "")
 }

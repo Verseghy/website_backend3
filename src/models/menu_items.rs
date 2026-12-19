@@ -2,8 +2,8 @@
 //! parity MENU-01 to MENU-03), on top of the generated `menu_items` entity:
 //! the live-row finders that every read of menu items goes through (ADR 0011
 //! §3), the create and the edit of a menu item, which write it under the
-//! safety net (ADR 0011 §7), and its move, among its siblings or to another
-//! parent.
+//! safety net (ADR 0011 §7), its move, among its siblings or to another
+//! parent, and the three steps of its trash (ADR 0011 §6, ADR 0018 §3.3).
 //!
 //! A menu item in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every live finder starts from it.
@@ -12,11 +12,14 @@
 //! menu leaves the item out because that page is hidden (ADR 0018 §3.5), and
 //! the menücsoport's name, one page of the list at a time or, for the tree
 //! screen, every live item in the menu's order ([`Model::live_tree`], ADR
-//! 0018 §3.4). The history routes read an item's revisions and
-//! entries through its [`Trashable`] impl (recipe 14 of the project skill),
-//! before the menu has a trash. [`Model::stored_names`] is no live finder:
-//! it reads the names of items in the trash too, the parents that a move's
-//! entry names, which the history shows by their last name (ADR 0098).
+//! 0018 §3.4). The history routes and the global trash read an item's
+//! revisions, entries and label through its [`Trashable`] impl (recipes 13
+//! and 14 of the project skill). [`Model::find_trashed`] is the opposite of
+//! [`Model::find_live`], for the steps of the trash and the list's trash
+//! filter ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::stored_names`]
+//! is no live finder: it reads the names of items in the trash too, the
+//! parents that a move's entry names, which the history shows by their last
+//! name (ADR 0098).
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
@@ -55,7 +58,15 @@
 //! its item's row lock and waits for the table lock never waits in a cycle.
 //!
 //! **An edit never moves an item** (ADR 0018 §3.3): `parent_id` and
-//! `position` stay as stored. Only [`ActiveModel::move_to`] changes them.
+//! `position` stay as stored. Only [`ActiveModel::move_to`] changes them,
+//! and the trash's delete and restore change `position`.
+//!
+//! **A create and an edit run at `READ COMMITTED`** ([`begin_write`]),
+//! whatever the server's default: the `FOR SHARE` of the linked page waits
+//! for a step of the page's trash that holds the page, and under `READ
+//! COMMITTED` it then reads the page as that step left it, a page in the
+//! trash being refused at its field; under `REPEATABLE READ` the wait would
+//! end in a serialization error, a `500`.
 //!
 //! **A move puts an item at an index among the live items of a parent**
 //! (ADR 0018 §3.3; parity MENU-03): of its own parent, which reorders it
@@ -115,7 +126,8 @@
 //!   than the cap together; a move among siblings, whose list the move may
 //!   add an item to or take one from; a create, whose parent's depth and
 //!   next position must still hold when it commits; an edit; and the
-//!   foreign key check of a page's purge.
+//!   foreign key check of a page's purge; and every step of the trash, which
+//!   takes the same lock (below).
 //! - Under `READ COMMITTED` the read after the lock sees everything that
 //!   they committed, so the move plans with the menu as it stands.
 //! - **No deadlock**: before the lock the move holds nothing on the table
@@ -139,6 +151,49 @@
 //! ([`crate::domain::menu::move_entry_details`]), where a move among the
 //! siblings writes none. The items that move with the item get no entry of
 //! their own, and a move that leaves every place as stored writes nothing.
+//!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) is the shared convention of `super::trash`, with
+//! the menu's own rules (ADR 0011 §3, §6, ADR 0018 §3.3; parity MENU-01):
+//!
+//! - **A delete** is refused while live items are under the item
+//!   ([`ChildrenInTheWay`], `menu.has_children`), and closes the gap that
+//!   the item leaves: the live items after it in its list move up by one, in
+//!   the two steps of a move, with no entry and no revision of their own, so
+//!   the positions stay `0..n-1` and „Fel” and „Le” move an item by one
+//!   place. Their `updated_at`, `updated_by` and version stay as they were,
+//!   as after a move: an exception to ADR 0011 §2 and §4 that ADR 0099,
+//!   proposed, asks the maintainer about (as ADR 0082 did for the partner
+//!   banners). The item keeps its stored position, which no live item's
+//!   index counts.
+//! - **A restore** brings the item back under the parent that it kept, last
+//!   among the live items there (`position` set in the step's own
+//!   statement), and is refused while that parent is in the trash, while the
+//!   parent has moved under another item meanwhile, so that the item would
+//!   be on a third level (ADR 0090 "Follow-up work"), or while the page that
+//!   it links is in the trash, which it locks `FOR SHARE` first, as a save
+//!   does ([`RestoreRefused`], [`check_restore`]).
+//! - **A purge** is refused while any item is under the item, one in the
+//!   trash included ([`ChildrenInTheWay`], `menu.has_any_children`): the
+//!   foreign key `parent_id` is `ON DELETE RESTRICT`, and a restored item
+//!   would hang under nothing. It removes the row and its revisions; a menu
+//!   item owns no file.
+//! - **Every step takes [`PARENT_CHANGE_LOCK`]** before it reads the menu,
+//!   at `READ COMMITTED` ([`begin_write`]), as a move to another parent does
+//!   (ADR 0090 §1; ADR 0099 §4, proposed, records the steps' locks): a
+//!   delete and a restore change the positions of a list
+//!   and a restore reads the parent's depth, so no move, create, edit or
+//!   other step may run between their read and their write, and none does
+//!   under that lock. The step then reads the item again: a step that waited
+//!   for another one of the same item finds it on the other side of the
+//!   trash, `ModelError::EntityNotFound`. The deadlock argument of a move to
+//!   another parent holds for them too: before the lock they hold nothing on
+//!   the table but a plain read's lock, and the only row lock that one takes
+//!   under it, a restore's `FOR SHARE` of its page, waits for a step of the
+//!   page's trash, which takes no lock on the table that conflicts with the
+//!   menu's (its reads of the items are plain reads, and a page's purge
+//!   never reaches its foreign key check while an item, the restored one
+//!   included, links the page).
 //!
 //! **The items that link a page** come from one query,
 //! [`Model::page_links`], for everything that a page asks of the menu (ADR
@@ -173,7 +228,7 @@ use super::{
     list_page::{self, Page},
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::{Action, Actor},
@@ -181,11 +236,11 @@ use crate::domain::{
     list_query::ListQuery,
     menu::{
         self, LinkedPage, MENU_MAX_DEPTH, MenuItemInput, MenuItemRevision, MenuMoveError,
-        MenuParentError, ParentItem,
+        MenuParentError, MenuRestoreError, ParentItem,
     },
     revision::{Reason, RevisionSnapshot},
     trash::{Dependents, MAX_NAMED_DEPENDENTS},
-    tree::{self, Node, PositionChange, TreeMoveError, TreeMovePlan},
+    tree::{self, Node, PositionChange, Sibling, TreeMoveError, TreeMovePlan},
 };
 
 /// The `menu_items` entity, under the name Loco's generated models use.
@@ -200,9 +255,9 @@ pub const PARENTS_ALIAS: &str = "parents";
 /// documentation says why).
 const CREATE_LOCK: &str = "LOCK TABLE menu_items IN SHARE ROW EXCLUSIVE MODE";
 
-/// The statement that a move to another parent takes before it reads the
-/// menu: every other writer of menu items waits, plain reads go on (the
-/// module documentation says why).
+/// The statement that a move to another parent and every step of the trash
+/// take before they read the menu: every other writer of menu items waits,
+/// plain reads go on (the module documentation says why).
 const PARENT_CHANGE_LOCK: &str = "LOCK TABLE menu_items IN EXCLUSIVE MODE";
 
 /// Whether the public menu leaves the item out because of its page: the page
@@ -255,13 +310,75 @@ pub enum PageLinkScope {
     Any,
 }
 
-/// The history of a menu item reads like any other's
-/// (`controllers::admin::history`, recipe 14 of the project skill): the
-/// handlers find the record and its revisions through this trait. Menu items
-/// have no trash route yet, and none is in the global trash
-/// (`controllers::admin::trash::REGISTRY`): the trash comes with its own
-/// slice, which also refuses the delete of an item that has live children
-/// (ADR 0018 §3.3).
+/// A row of the list of the trash: the [`MenuItemRow`] and who deleted it
+/// when.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+struct TrashedMenuItemRow {
+    /// The item's columns, read under their own names.
+    #[sea_orm(nested)]
+    item: MenuItemRow,
+    /// `menu_items.deleted_at`, set for every item in the trash.
+    deleted_at: DateTimeWithTimeZone,
+    /// `menu_items.deleted_by`; NULL for the system.
+    deleted_by: Option<i64>,
+}
+
+/// The refusal of a delete of a menu item while live items are under it,
+/// and of a purge while any item is, one in the trash included (ADR 0011 §3,
+/// §6, ADR 0018 §3.3). [`children_in_the_way`] reads it from the error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{} menu items are under the menu item", items.total)]
+pub struct ChildrenInTheWay {
+    /// The items under it, the newest first: the live ones for a delete,
+    /// and those in the trash too for a purge.
+    pub items: Dependents,
+}
+
+/// The [`ChildrenInTheWay`] inside `error`, if a delete or a purge was
+/// refused for the items under the item.
+///
+/// - `error`: the error of [`ActiveModel::move_to_trash`] or
+///   [`ActiveModel::purge`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn children_in_the_way(error: &ModelError) -> Option<&ChildrenInTheWay> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref(),
+        _ => None,
+    }
+}
+
+/// The refusal of a restore of a menu item (ADR 0011 §3): why, and the name
+/// of the row in the way, which the message shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{reason} ({name})")]
+pub struct RestoreRefused {
+    /// Why: the parent in the trash, the parent too deep, or the page in the
+    /// trash; never [`MenuRestoreError::Defect`], which is no refusal.
+    pub reason: MenuRestoreError,
+    /// The parent's name for the first two, the page's title for the third.
+    pub name: String,
+}
+
+/// The [`RestoreRefused`] inside `error`, if a restore was refused.
+///
+/// - `error`: the error of [`ActiveModel::restore`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refused_restore(error: &ModelError) -> Option<&RestoreRefused> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref(),
+        _ => None,
+    }
+}
+
+/// The history and the trash of a menu item read like any other's
+/// (`controllers::admin::history`, `controllers::admin::trash`; recipes 13
+/// and 14 of the project skill): the handlers find the record, its revisions
+/// and its label through this trait. Nothing else keeps an item with a
+/// `deleted_at` out of the trash, so the trash condition is the default.
 impl Trashable for Entity {
     type Snapshot = MenuItemRevision;
 
@@ -338,8 +455,62 @@ pub fn refused_move(error: &ModelError) -> Option<MenuMoveError> {
 ///
 /// A database error when the transaction cannot begin.
 pub async fn begin_move(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    begin_write(db).await
+}
+
+/// Begins the transaction of every other write of menu items under `READ
+/// COMMITTED`, whatever the `default_transaction_isolation` of the server,
+/// the database or the role: a create and an edit ([`Model::create`],
+/// [`ActiveModel::edit`]) and each step of the trash
+/// ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+/// [`ActiveModel::purge`]).
+///
+/// - `db`: the application's pool.
+///
+/// Each of them waits for a lock and must then read what the transaction
+/// that held it committed: a save the page that it links, which a step of
+/// the page's trash may hold, and a step of the trash the menu once its table
+/// lock is granted (the module documentation). Only `READ COMMITTED` takes a
+/// new snapshot for each statement and hands a waiting row lock the row's
+/// newest version; under `REPEATABLE READ` the wait ends in a serialization
+/// error. sea-orm sets the level right after `BEGIN`, before any query, as
+/// PostgreSQL requires.
+///
+/// # Errors
+///
+/// A database error when the transaction cannot begin.
+pub async fn begin_write(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
     db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
         .await
+}
+
+/// The id of the stored row that `model` was built from.
+///
+/// - `model`: the active model of a step of the trash.
+///
+/// # Errors
+///
+/// [`ModelError::Any`] with [`EditMenuItemError::NoId`] when it has none,
+/// before any query.
+fn stored_id(model: &ActiveModel) -> ModelResult<i64> {
+    match model.id {
+        ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+        ActiveValue::NotSet => Err(ModelError::wrap(EditMenuItemError::NoId)),
+    }
+}
+
+/// Takes [`PARENT_CHANGE_LOCK`], which `txn` holds until it ends (the module
+/// documentation says why).
+///
+/// - `txn`: a move's or a trash step's transaction, which holds no row of
+///   the table yet.
+///
+/// # Errors
+///
+/// A database error.
+async fn lock_menu(txn: &DatabaseTransaction) -> ModelResult<()> {
+    txn.execute_unprepared(PARENT_CHANGE_LOCK).await?;
+    Ok(())
 }
 
 /// The live items under `parent_id`, locked `FOR NO KEY UPDATE` until the
@@ -378,7 +549,7 @@ async fn lock_live_children(
 ///
 /// A database error.
 async fn lock_live_menu(txn: &DatabaseTransaction) -> ModelResult<Vec<Model>> {
-    txn.execute_unprepared(PARENT_CHANGE_LOCK).await?;
+    lock_menu(txn).await?;
     Ok(Model::find_live().order_by_asc(Column::Id).all(txn).await?)
 }
 
@@ -573,6 +744,113 @@ async fn check_page(txn: &DatabaseTransaction, input: &MenuItemInput) -> ModelRe
     menu::check_linked_page(page)
         .map(|_visibility| ())
         .map_err(|error: FieldError| ModelError::wrap(error))
+}
+
+/// What a restore needs of the page that a trashed item links: whether it is
+/// live and published, and its title for a refusal, read and locked `FOR
+/// SHARE` until `txn` ends, as a save locks the page it links
+/// ([`check_page`]), so that a delete of the page waits for the restore, or
+/// the restore for the delete, and the second sees what the first did.
+///
+/// - `txn`: the restore's transaction, which holds [`PARENT_CHANGE_LOCK`].
+/// - `page_id`: the item's page, `None` for a link.
+///
+/// `None` for an item without a page. The foreign key `page_id` is `ON
+/// DELETE RESTRICT`, so the page of an item, a trashed one included, is
+/// always there.
+///
+/// # Errors
+///
+/// A database error, and [`ModelError::Message`] when no page has the id,
+/// which the foreign key keeps out.
+async fn lock_linked_page(
+    txn: &DatabaseTransaction,
+    page_id: Option<i64>,
+) -> ModelResult<Option<(LinkedPage, String)>> {
+    let Some(page_id) = page_id else {
+        return Ok(None);
+    };
+    let (deleted_at, published, title) = pages::Entity::find_by_id(page_id)
+        .select_only()
+        .columns([
+            pages::Column::DeletedAt,
+            pages::Column::Published,
+            pages::Column::Title,
+        ])
+        .lock_shared()
+        .into_tuple::<(Option<DateTimeWithTimeZone>, bool, String)>()
+        .one(txn)
+        .await?
+        .ok_or_else(|| {
+            ModelError::Message(format!(
+                "page {page_id}, which a menu item links, is missing despite the foreign key"
+            ))
+        })?;
+    let page = LinkedPage {
+        live: deleted_at.is_none(),
+        published,
+    };
+    Ok(Some((page, title)))
+}
+
+/// The name of menu item `id`, live or in the trash, for a refusal that
+/// names it.
+///
+/// - `txn`: the step's transaction.
+/// - `id`: the item's id; one that a foreign key of the menu names, so it is
+///   there.
+///
+/// # Errors
+///
+/// A database error, and [`ModelError::Message`] when no item has the id.
+async fn name_of(txn: &DatabaseTransaction, id: i64) -> ModelResult<String> {
+    Entity::find_by_id(id)
+        .select_only()
+        .column(Column::Name)
+        .into_tuple::<String>()
+        .one(txn)
+        .await?
+        .ok_or_else(|| {
+            ModelError::Message(format!(
+                "menu item {id}, a parent of a menu item, is missing despite the foreign key"
+            ))
+        })
+}
+
+/// Writes the gap that `item` leaves in its list when it goes to the trash:
+/// the other live items of its parent get the positions `0..n-1` in their
+/// stored order, in the two steps of a move ([`write_step`]).
+///
+/// - `txn`: the delete's transaction, which holds [`PARENT_CHANGE_LOCK`].
+/// - `menu`: the live items as the delete read them under that lock, the
+///   item among them.
+/// - `item`: the item that goes to the trash.
+///
+/// # Errors
+///
+/// [`ModelError::Message`] when the stored positions cannot be renumbered
+/// (`crate::domain::tree::renumber`), a defect that the sibling index and
+/// the writes keep out, and the errors of [`write_step`].
+async fn close_gap(txn: &DatabaseTransaction, menu: &[Model], item: &Model) -> ModelResult<()> {
+    let others: Vec<Sibling<i64>> = menu
+        .iter()
+        .filter(|row| row.parent_id == item.parent_id && row.id != item.id)
+        .map(|row| Sibling {
+            id: row.id,
+            position: row.position,
+        })
+        .collect();
+    let changes = tree::renumber(&others, &tree::sibling_order(&others)).map_err(|error| {
+        ModelError::Message(format!(
+            "the menu items beside item {} cannot be renumbered: {error}",
+            item.id
+        ))
+    })?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    write_step(txn, &changes, |change| change.temporary, None).await?;
+    write_step(txn, &changes, |change| change.to, None).await
 }
 
 /// What [`menu::check_parent`] needs of the menu item `id`: whether it is
@@ -858,12 +1136,29 @@ impl Model {
         named(db, items).await
     }
 
-    /// The select of every live menu item as a [`MenuItemRow`]: its columns,
-    /// with the linked page left-joined as `pages` and the parent as
-    /// [`PARENTS_ALIAS`], the names that the list spec's joined columns use.
+    /// The select of every menu item in the trash: the opposite of
+    /// [`Model::find_live`], for the steps of the trash and the list's trash
+    /// filter.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The select of every live menu item as a [`MenuItemRow`].
     fn find_live_rows() -> Select<Entity> {
+        Self::rows_of(Self::find_live())
+    }
+
+    /// The menu items that `items` selects as [`MenuItemRow`]s: their
+    /// columns, with the linked page left-joined as `pages` and the parent,
+    /// live or in the trash, as [`PARENTS_ALIAS`], the names that the list
+    /// spec's joined columns use.
+    ///
+    /// - `items`: the live items or those in the trash, with no column
+    ///   chosen yet.
+    fn rows_of(items: Select<Entity>) -> Select<Entity> {
         let parents = Alias::new(PARENTS_ALIAS);
-        Self::find_live()
+        items
             .select_only()
             .columns([
                 Column::Id,
@@ -899,6 +1194,81 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<MenuItemRow>> {
         list_page::fetch_rows(db, Self::find_live_rows(), query).await
+    }
+
+    /// One page of the menu items in the trash and their total, each with
+    /// when and by whom it was deleted: what the list answers for its trash
+    /// filter, `trashed=true` (ADR 0011 §8), with the live list's sorts,
+    /// search and filters.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot
+    ///   ([`list_page::fetch_rows`]), the accounts' names after them.
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error, and the errors of `trash::with_deletions` for a
+    /// `deleted_by` that names no account.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(MenuItemRow, Deletion)>> {
+        let select = Self::rows_of(Self::find_trashed())
+            .column(Column::DeletedAt)
+            .column(Column::DeletedBy);
+        let page = list_page::fetch_rows::<Entity, TrashedMenuItemRow>(db, select, query).await?;
+        let rows = page
+            .rows
+            .into_iter()
+            .map(|row| (row.item, row.deleted_at, row.deleted_by))
+            .collect();
+        Ok(Page {
+            total: page.total,
+            rows: trash::with_deletions(db, rows).await?,
+        })
+    }
+
+    /// The menu item with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the item's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no item has the id or it is live;
+    /// a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The menu item with `id` in the trash, as the list of the trash shows
+    /// it, without who deleted it: the answer of a delete.
+    ///
+    /// - `db`: the connection or transaction to read with; a delete reads
+    ///   its answer in its own transaction, before it commits.
+    /// - `id`: the item's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no item has the id or it is live;
+    /// a database error otherwise.
+    pub async fn find_trashed_row_by_id<C>(db: &C, id: i64) -> ModelResult<MenuItemRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::rows_of(Self::find_trashed())
+            .filter(Column::Id.eq(id))
+            .into_model::<MenuItemRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
     }
 
     /// Every live menu item, as the tree of the „Információk menü” screen
@@ -1224,5 +1594,173 @@ impl ActiveModel {
             .ok_or(ModelError::EntityNotFound)?;
         let plan = plan_menu_move(&menu, id, parent_id, index)?;
         write_move(txn, actor, item, &plan, request_id).await
+    }
+
+    /// Moves this live menu item to the trash as `actor`, with a `delete`
+    /// entry ([`trash::move_to_trash`]), closes its gap in its list, and
+    /// returns the stored row (ADR 0011 §3, ADR 0018 §3.3).
+    ///
+    /// - `self`: an active model with the item's `id`, the only column that
+    ///   is read.
+    /// - `txn`: the delete's transaction from [`begin_write`]; the caller
+    ///   commits it, or rolls it back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// It takes [`PARENT_CHANGE_LOCK`] first and reads the menu under it
+    /// (the module documentation says why). The live items after it in its
+    /// list move up by one, with no entry and no revision of their own, and
+    /// keep their audit columns (ADR 0099 §5, proposed); the item keeps its
+    /// stored position.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditMenuItemError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live item has the id;
+    /// - [`ModelError::Any`] with [`ChildrenInTheWay`] while live items are
+    ///   under it; nothing was written then;
+    /// - [`ModelError::Message`] when the stored positions of its list cannot
+    ///   be renumbered, a defect;
+    /// - every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = stored_id(&self)?;
+        let menu = lock_live_menu(txn).await?;
+        let item = menu
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .ok_or(ModelError::EntityNotFound)?;
+        // Under the lock, no save can add an item under it until the commit.
+        let children = named(txn, Model::find_live().filter(Column::ParentId.eq(id))).await?;
+        if children.total > 0 {
+            return Err(ModelError::wrap(ChildrenInTheWay { items: children }));
+        }
+        let deleted = trash::move_to_trash::<Entity>(txn, actor, self, request_id).await?;
+        close_gap(txn, &menu, &item).await?;
+        Ok(deleted)
+    }
+
+    /// Brings this menu item back from the trash as `actor`, under the
+    /// parent that it kept and last among the live items there, with a
+    /// `restore` entry ([`trash::restore_with`]), and returns the stored row
+    /// (ADR 0011 §3, ADR 0018 §3.3).
+    ///
+    /// - `self`: an active model with the item's `id`, the only column that
+    ///   is read.
+    /// - `txn`: the restore's transaction from [`begin_write`]; the caller
+    ///   commits it, or rolls it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// It takes [`PARENT_CHANGE_LOCK`] first, reads the menu and the item
+    /// under it, and locks the page that the item links `FOR SHARE` (the
+    /// module documentation says why), then checks the place with
+    /// [`menu::check_restore`]. Its new position is one more than the largest
+    /// of its new siblings', 0 for the first, set in the step's own
+    /// statement.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditMenuItemError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no item in the trash has the id;
+    /// - [`ModelError::Any`] with [`RestoreRefused`] while its parent is in
+    ///   the trash, while its parent is too deep for it, or while its page is
+    ///   in the trash; nothing was written then;
+    /// - [`ModelError::Message`] when the stored menu is no tree, a defect,
+    ///   and the errors of [`next_position`];
+    /// - every other error of [`trash::restore_with`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = stored_id(&self)?;
+        let menu = lock_live_menu(txn).await?;
+        // Read again under the lock: a step of the same item that held it
+        // has committed, so a restore after a restore or a purge finds no
+        // item in the trash.
+        let item = Model::find_trashed_by_id(txn, id).await?;
+        let page = lock_linked_page(txn, item.page_id).await?;
+        let nodes: Vec<Node<i64>> = menu.iter().map(node).collect();
+        let checked =
+            menu::check_restore(&nodes, node(&item), page.as_ref().map(|(page, _)| *page));
+        if let Err(reason) = checked {
+            let name = match (reason, item.parent_id, page) {
+                (MenuRestoreError::Defect(defect), _, _) => {
+                    return Err(ModelError::Message(format!(
+                        "the menu cannot take item {id} back: {defect}"
+                    )));
+                }
+                (MenuRestoreError::PageTrashed, _, Some((_, title))) => title,
+                (_, Some(parent), _) => name_of(txn, parent).await?,
+                (_, None, _) => {
+                    return Err(ModelError::Message(format!(
+                        "the restore of menu item {id} was refused for a parent or a page \
+                         that it does not have: {reason}"
+                    )));
+                }
+            };
+            return Err(ModelError::wrap(RestoreRefused { reason, name }));
+        }
+        let position = next_position(txn, item.parent_id).await?;
+        trash::restore_with::<Entity>(
+            txn,
+            actor,
+            self,
+            vec![(Column::Position, Expr::value(position))],
+            request_id,
+        )
+        .await
+    }
+
+    /// Deletes this menu item in the trash for good as `actor`, with its
+    /// revisions and a `purge` entry that keeps its name ([`trash::purge`]),
+    /// and returns the row as it was (ADR 0011 §6). A menu item owns no file.
+    ///
+    /// - `self`: an active model with the item's `id`, the only column that
+    ///   is read.
+    /// - `txn`: the **outermost** transaction of the purge, from
+    ///   [`begin_write`], which becomes a permanent-delete transaction; the
+    ///   caller commits it, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// It takes [`PARENT_CHANGE_LOCK`] first, as the other steps do, so that
+    /// a restore of the item or of an item under it waits for it or it for
+    /// them, and then reads the item and the items under it.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditMenuItemError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no item in the trash has the id;
+    /// - [`ModelError::Any`] with [`ChildrenInTheWay`] while any item, live
+    ///   or in the trash, is under it; nothing was written then;
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = stored_id(&self)?;
+        lock_menu(txn).await?;
+        Model::find_trashed_by_id(txn, id).await?;
+        let children = named(txn, Entity::find().filter(Column::ParentId.eq(id))).await?;
+        if children.total > 0 {
+            return Err(ModelError::wrap(ChildrenInTheWay { items: children }));
+        }
+        trash::purge::<Entity>(txn, actor, self, request_id).await
     }
 }

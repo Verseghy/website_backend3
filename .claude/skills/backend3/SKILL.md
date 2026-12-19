@@ -2270,6 +2270,19 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    one that the step sets itself, `models::trash::STEP_COLUMNS` (the `id`
    and the audit columns): both refuse such a column with
    `TrashError::OwnColumn` before any query.
+   An entity whose live rows hold the places `0..n-1` of a list (the menu
+   items, ADR 0018 §3.3) also closes the gap that a delete leaves, and gives
+   a restored record the last place, in the same transaction, and the
+   records that the gap moves up keep their audit columns and get no entry
+   and no revision (the banners' ADR 0082 §3; the menu items' ADR 0099,
+   proposed); such a step
+   takes the lock of the moves between the lists (the menu items'
+   `LOCK TABLE menu_items IN EXCLUSIVE MODE`, ADR 0090 §1) and runs at
+   `READ COMMITTED`, so that its read after the lock sees what a move
+   committed (`models::menu_items`, `ActiveModel::move_to_trash`,
+   `restore`). A restore that only the record's place stands in the way of
+   (a parent in the trash or too deep) is refused like one that a trashed
+   row is in the way of (step 3).
    `purge` sets the permanent-delete flag, so its transaction is the
    outermost one, never a savepoint. The `purge` of an entity with files
    also takes the file-owner registry and returns the files, which it collects
@@ -2423,6 +2436,10 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
    names a type with `resources.<name>.name`, and offers a row the steps that
    the access map has for its resource.
+   A tree screen has no list to filter: its trash is a list of its own that
+   `TreeWithDetails` shows at `<list>/trash` in the tree's place, from the
+   screen's `trash` prop (`admin/CLAUDE.md`, "List screens"; the menu items'
+   `MenuTrashList`).
    A record-level rule that the server asks of a delete or a restore is in
    `RECORD_RULES` for `delete` and `restore` too (the posts' writer lock), so
    that „Törlés” and „Visszaállítás” show only where they may, and the

@@ -778,10 +778,10 @@ pub struct ResourceAccess {
 ///   `create` (ADR 0007 §4) and needs no action of its own, and the read of
 ///   the menu items that link a page, which the page form's warning names
 ///   before the page is hidden, is part of `edit`.
-/// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
-///   „Információk menü” screen. The tree, the moves and the trash add their
-///   actions with their routes.
+/// - `menu_items`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit menu` (ADR 0018 §3.3: "Every menu operation requires
+///   `edit menu`"), the „Információk menü” screen, and `purge`, for the
+///   `admin` role (ADR 0011 §6). The tree is a `list` and a move an `edit`.
 /// - `colleagues`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit colleagues`, the secretary's permission (ADR 0007
 ///   §4), the „Munkatársak” screen, the image upload among the edits, and
@@ -1073,6 +1073,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditMenu)],
             ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditMenu)],

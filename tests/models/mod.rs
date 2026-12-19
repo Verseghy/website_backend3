@@ -38,6 +38,7 @@ mod media_library;
 mod media_library_upload;
 pub(crate) mod menu_items;
 mod menu_items_move;
+mod menu_items_trash;
 mod menu_items_write;
 mod owned_files;
 mod pages;
