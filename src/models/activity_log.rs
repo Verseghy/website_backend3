@@ -314,7 +314,12 @@ pub async fn with_permanent_delete_flag(txn: &DatabaseTransaction) -> ModelResul
 /// answer never turns back to `false`. The account-creation task asks it
 /// before it creates an account where its pre-import guard is on
 /// (`crate::domain::create_account::ImportGuard`; `AGENTS.md`, "The
-/// pre-import invariant").
+/// pre-import invariant"). The `orphan_sweep` task asks it before it lists
+/// any folder, in every environment, because before the import no row names
+/// the legacy images on the volume (`crate::domain::orphan_sweep::check_import`;
+/// research: DECISIONS R31 (D141)). Any `import` entry answers `true`: the
+/// guards trust a committed import to have written every table it steps
+/// through, the entity image owners' among them.
 ///
 /// # Errors
 ///
