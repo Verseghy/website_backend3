@@ -362,7 +362,8 @@ describe("hu.ts", () => {
     // The position of the image or embed, the limit, and the line. The size
     // message names the measured number beside its limit, so the two numbers
     // are always about the same thing (the submitted body, what the
-    // sanitiser wrote from it, or the attributes of one tag, ADR 0093).
+    // sanitiser wrote from it, or the attributes of one tag or of all the
+    // body's `<html>` start tags together, ADR 0093 and its §6).
     for (const code of [
       "image_alt_missing",
       "image_src_rejected",

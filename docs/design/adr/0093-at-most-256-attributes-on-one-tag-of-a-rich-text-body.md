@@ -1,7 +1,7 @@
 # 0093. At most 256 attributes on one tag of a rich-text body
 
-- Status: Accepted (2026-12-18)
-- Decision questions: none: records the maintainer's answer of 2026-12-08 to item D181 of the third decision register (research: DECISIONS R41 (D181)), on whether the sanitiser may refuse a post or page body in which one tag has more than 256 attributes. It amends the `validate_content` bullet of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5.
+- Status: Accepted (2026-12-18; [§6](#6-the-html-tags-of-a-body-together) added 2026-12-18, D283)
+- Decision questions: none: records the maintainer's answer of 2026-12-08 to item D181 of the third decision register (research: DECISIONS R41 (D181)), on whether the sanitiser may refuse a post or page body in which one tag has more than 256 attributes. It amends the `validate_content` bullet of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5. Section 6 records the answers of 2026-12-18 to items D283 and D284 (research: DECISIONS R63 (D283, D284)): the attributes of a body's `<html>` start tags count together, and the scan counts as built.
 
 ## Context
 
@@ -49,6 +49,25 @@ ADR 0013 keeps its text ([ADR 0001](0001-record-architecture-decisions.md) §6);
 
 Everything else in ADR 0013 holds, and so do its amendments by ADR 0037 and ADR 0043.
 
+### 6. The `<html>` tags of a body together
+
+This section was added on 2026-12-18, when the maintainer answered two more items about the bound; sections 1 to 5 stand as accepted. [ADR 0001](0001-record-architecture-decisions.md) §6 has an Accepted ADR changed only by a new ADR, which leaves its body as it was. This section departs from that rule, because the answer to D283 named this ADR as the place of its paragraph ("ADR 0093 gets a paragraph"), and ADR 0001 §5 puts the maintainer's most recent explicit answer first. So the status stays Accepted, with the date this section was added, and no ADR amends this one.
+
+- **Why.** The tree builder gives the attributes of every `<html>` start tag of a body to one element, the root `html` element of the fragment that the sanitiser parses, keeping the first of each name. A tag inside a `template` gives it nothing (the HTML standard's "in body" insertion mode, a start tag whose tag name is "html"; html5ever 0.40.1 follows it). So the bound of section 1, on what one tag carries, applies to that element as well, which gathers what several tags carry.
+- **The answers.** The maintainer answered on 2026-12-18, with the recommended options:
+  - **D283**, "Attributes of repeated `<html>` tags in one body": "Count all `<html>` tags' attributes together". Its consequence reads: "The scan keeps a running count for `<html>` start tags in a body and refuses the body with the same „content too large” error past 256; ADR 0093 gets a paragraph." (research: DECISIONS R63 (D283)).
+  - **D284**, "How the attribute limit counts": "Keep it as built". The two readings of section 2 stand: every written attribute counts, a repeated name each time, and the count may be too high, never too low (research: DECISIONS R63 (D284)).
+- **The rule.** In one rich-text body, the attributes of all `<html>` start tags count together against the same 256 (`MAX_ATTRIBUTES_PER_TAG`; no new number), beside the count of each tag. A tag is named `html` when its letters are, in any ASCII case, as the tokenizer lower-cases them. An `</html>` end tag adds nothing to that count; its attributes count as its own, as section 1 says. As in section 1, every attribute counts as it is written: a name that another `<html>` tag of the body already had counts again, although the root keeps it once.
+- **The scan.** The scan of section 2 keeps the count in the same single pass, with no memory that grows with the input. A reading that leaves the tag name state as an `<html>` start tag is marked, a merged reading is marked when one of the readings it stands for is, and every byte at which a marked reading starts an attribute adds one. Only the newest tag start can be named `html` while readings are in the tag name state, because an older one holds the newer start's `<` in its name, so the scan compares at most four bytes when they leave it. Every `<html>` start tag that the tokenizer emits starts a marked reading, so the count is never below the attributes the root receives. A proptest over tag soup with several `<html>` tags checks this against the root that html5ever builds, and another that the two are equal for tags in the data state with names that no two attributes share.
+- **Too high only where the root gets less.** As in section 2, a reading that starts in a comment, raw text, a CDATA section or a quoted value counts. So do an `<html>` tag in SVG or MathML content, which the parser makes an element of its own, and one inside a `template`, which it ignores, and a name that several `<html>` tags repeat counts each time (the rule above). The editor and the paste filter write no `<html>` tag.
+- **The refusal.** Past 256 the body is refused as section 3 says, with `content_too_large` and `measured: "attributes"`. `actual` is the higher of the most attributes on one tag and the count of the `<html>` tags together, and the line is that of the attribute that first went over either.
+- **The import.** At N7 (section 4) a legacy body has no `<html>` tag of its own left: N0's parse gives their attributes to the root of its tree, which the serialisation that N7 reads does not write. An `<html>` tag in SVG or MathML content, which N0 keeps as an element, and `<html` text in a comment or in raw text, such as an inline script, which N0 keeps as it is, reach N7 and count with the others, the too-high cases above; the import's dry run lists such a refusal like any other ([editor.md](../editor.md) §14, R27).
+- **What must be true in code and tests:**
+  - a body with two `<html>` start tags of 200 attributes each is refused before any parser reads it, with `content_too_large`, `measured: "attributes"`, `limit` 256 and `actual` 400, and one with two of 100 each is sanitised;
+  - the tag name is matched in any ASCII case, and an `</html>` end tag adds nothing to the count;
+  - the count is never below the attributes of the root element that html5ever builds, over tag soup with several `<html>` tags, and equals it for tags in the data state with names that no two attributes share;
+  - a legacy body's `<html>` tags never reach N7, and `<html>` tags in SVG content, or `<html` text in comments, are counted together there.
+
 ## Consequences
 
 - Positive: every input of the sanitiser is bounded before any parser reads it, by its size, the attributes of each tag and its depth.
@@ -70,9 +89,14 @@ Everything else in ADR 0013 holds, and so do its amendments by ADR 0037 and ADR 
 | 256, with its own error code and Hungarian message | research: DECISIONS R41 (D181) | Not chosen: "Yes, 256, with the existing "content too large" error". Editors would practically never see the new text. |
 | No limit | research: DECISIONS R41 (D181) | Not chosen: the maintainer chose the bound, so that every input of the sanitiser is bounded before it is parsed, as its size and depth are. |
 | Counting with html5ever's tokenizer | this ADR | Not chosen: the bound is checked before any parser reads the body, so the count comes from a scan of backend3's own. |
+| Refuse a body with a second `<html>` start tag (§6) | research: DECISIONS R63 (D283) | Not chosen: "Count all `<html>` tags' attributes together". It would refuse a body for the number of its `<html>` tags, a rule beside the bound, also when the root that the parser builds from them carries few attributes; the count applies the 256 of section 1 to that root instead and adds no rule. |
+| A total of attributes per body (§6) | research: DECISIONS R63 (D283) | Not chosen: "Count all `<html>` tags' attributes together". It needs a new number beside the 256, and bounds every element of a body, more than the one element that gathers what several tags carry. |
+| Leave the bound per tag, as D181 was written (§6) | research: DECISIONS R63 (D283) | Not chosen: "Count all `<html>` tags' attributes together". The bound would apply to what each tag carries, and not to the root `html` element, which gathers what several tags carry. |
+| Count only the attributes that the parser keeps (§6) | research: DECISIONS R63 (D284) | Not chosen: "Keep it as built". The scan would have to follow the tokenizer's other states (comments, raw text, CDATA) and drop repeated names, a larger change and a slower scan, while the scan as built only ever counts more and stays linear (section 2). |
 
 ## References
 
 - research: DECISIONS R41 (D181), the answer of 2026-12-08
+- research: DECISIONS R63 (D283, D284), the answers of 2026-12-18 (section 6)
 - Amends: [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5, the `validate_content` bullet
 - Related: [editor.md](../editor.md) §7.1, §7.2, §7.6; [data-migration.md](../data-migration.md) §7.1, §7.4; research: DECISIONS R11, R29 (D140)

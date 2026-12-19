@@ -40,8 +40,9 @@
 //!   sanitised then, so there is nothing to validate. `content_too_large`
 //!   covers three limits: the submitted body's size and that of what a
 //!   sanitiser pass wrote (research: DECISIONS R11), and the attributes of
-//!   one tag of the submitted body (ADR 0093; research: DECISIONS R41
-//!   (D181)). [`Measured`] says which, because a body under the input limit
+//!   one tag of the submitted body, or of all its `<html>` start tags
+//!   together (ADR 0093 and its §6; research: DECISIONS R41 (D181), R63
+//!   (D283)). [`Measured`] says which, because a body under the input limit
 //!   can still expand past the output limit, and a message that named only
 //!   the output limit would quote a number the submitted body never
 //!   reached; for the attributes both numbers count attributes, not bytes.
@@ -109,7 +110,8 @@ pub enum Measured {
     /// limit, and the sanitiser leaves editor output unchanged, so only a
     /// body that the sanitiser expands reaches it.
     Output,
-    /// The attributes of one tag of the submitted body, against
+    /// The attributes of one tag of the submitted body, or of all its
+    /// `<html>` start tags together (ADR 0093 §6), against
     /// [`MAX_ATTRIBUTES_PER_TAG`](super::policy::MAX_ATTRIBUTES_PER_TAG):
     /// the limit and the length then count attributes, not bytes.
     Attributes,
@@ -171,7 +173,8 @@ pub enum ContentError {
     },
     /// `content_too_large`: the input is longer than the policy's
     /// `max_input_bytes`, a sanitiser pass wrote more than its
-    /// `max_output_bytes`, or a tag of the input has more attributes than
+    /// `max_output_bytes`, or a tag of the input, or all its `<html>` start
+    /// tags together, have more attributes than
     /// [`MAX_ATTRIBUTES_PER_TAG`](super::policy::MAX_ATTRIBUTES_PER_TAG).
     ContentTooLarge {
         /// Which of the three went over its limit.
@@ -181,7 +184,7 @@ pub enum ContentError {
         limit: usize,
         /// The length that exceeded it, in bytes, or for
         /// [`Measured::Attributes`] the most attributes that the attribute
-        /// scan counted on one tag.
+        /// scan counted on one tag, or on the `<html>` start tags together.
         actual: usize,
     },
     /// `content_too_deep`: the depth scan counted more nested elements than
@@ -282,7 +285,7 @@ impl fmt::Display for ContentError {
                 actual,
             } => write!(
                 f,
-                "a tag of the content has {actual} attributes, more than the limit of {limit}"
+                "the content has {actual} attributes on one tag or on its <html> tags together, more than the limit of {limit}"
             ),
             Self::ContentTooDeep { limit, line } => write!(
                 f,
@@ -1111,6 +1114,24 @@ mod tests {
         );
         assert_eq!(finding.code(), "content_too_large");
         assert_eq!(finding.index(), None);
+        // The `<html>` start tags of a body count together, with the same
+        // finding (ADR 0093 §6).
+        let html = format!(
+            "<p>x</p><html{}><html{}>",
+            " title=\"x\"".repeat(150),
+            " lang=\"hu\"".repeat(150)
+        );
+        let error = sanitizer()
+            .sanitize(&html)
+            .expect_err("the html tags over the limit together");
+        assert_eq!(
+            refusal(&error),
+            Some(ContentError::ContentTooLarge {
+                measured: Measured::Attributes,
+                limit: 256,
+                actual: 300,
+            })
+        );
     }
 
     #[test]
@@ -1243,7 +1264,7 @@ mod tests {
                 },
                 "content_too_large",
                 None,
-                "a tag of the content has 257 attributes, more than the limit of 256",
+                "the content has 257 attributes on one tag or on its <html> tags together, more than the limit of 256",
             ),
             (
                 ContentError::ContentTooDeep {

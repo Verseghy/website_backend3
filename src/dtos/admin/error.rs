@@ -258,8 +258,9 @@ pub enum ErrorCode {
     /// `422`: an embed of a rich-text body holds content.
     IframeContent,
     /// `422`: a rich-text body, or the sanitiser's output for it, is larger
-    /// than its limit, or a tag of the body has more attributes than
-    /// `MAX_ATTRIBUTES_PER_TAG` (ADR 0093).
+    /// than its limit, or a tag of the body, or all its `<html>` start tags
+    /// together, have more attributes than `MAX_ATTRIBUTES_PER_TAG` (ADR
+    /// 0093; its §6 for the `<html>` tags).
     ContentTooLarge,
     /// `422`: a rich-text body nests elements deeper than the limit.
     ContentTooDeep,

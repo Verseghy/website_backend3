@@ -139,7 +139,13 @@
 //! 0093). N7 applies those limits to the import too, after the rules of the
 //! first pass: a deeper or larger legacy body, or one with a tag that has
 //! more attributes than the limit, is refused
-//! ([`NormaliseError::SanitiseRefused`]).
+//! ([`NormaliseError::SanitiseRefused`]). The limit holds for all the
+//! `<html>` start tags of a body together too (ADR 0093 §6), but a legacy
+//! body's own ones never reach N7: N0's parse gives their attributes to the
+//! root of its tree, which N8 does not write. What is counted there is an
+//! `<html>` tag in SVG or `MathML` content, which N0 keeps as an element, and
+//! `<html` text in a comment or in raw text, such as an inline script, which
+//! N8 writes as it is (editor.md §14, R27).
 //! N7 adds a sanitiser run per pass and the N9 run at the end. In each, the
 //! sanitiser's own walks are linear in the body, and so is writing it,
 //! however many characters of a text are escaped (`domain::rich_text`'s
@@ -229,7 +235,8 @@ pub enum NormaliseError {
         passes: usize,
     },
     /// N7's sanitiser refused the body: it is larger or nests deeper than
-    /// the sanitiser's limits, a tag has more attributes than they allow,
+    /// the sanitiser's limits, a tag, or its `<html>` start tags together,
+    /// have more attributes than they allow,
     /// the sanitiser's own passes did not settle,
     /// or the sanitiser broke an invariant ([`SanitizeError::code`] tells
     /// them apart).
@@ -709,6 +716,60 @@ mod tests {
         assert_eq!(error.code(), Some("content_too_large"));
         let repeated = format!("<p{}>b</p>", " data-x=\"1\"".repeat(300));
         assert!(run(&repeated).is_ok());
+
+        // The `<html>` tags of a legacy body never reach N7 as tags: N0's
+        // parse gives their attributes to the root of its tree, which N8 does
+        // not write, so they add nothing to the count of the `<html>` tags
+        // together (ADR 0093 §6), and the body is imported without them.
+        let html = |first: usize| {
+            let names = (first..first + 200).fold(String::new(), |mut names, i| {
+                let _ = write!(names, " data-h{i}=\"1\"");
+                names
+            });
+            format!("<html{names}>")
+        };
+        let page = format!("<p>a</p>{}<p>b</p>{}", html(0), html(200));
+        assert_eq!(
+            run(&page).expect("no html tag reaches N7").html,
+            "<p>a</p><p>b</p>"
+        );
+        // In SVG content N0 keeps each `<html>` tag as an element of its own,
+        // and N7's scan, which does not follow foreign content, counts them
+        // together: the body is refused, although no element has more than
+        // 200 (editor.md §14, R27).
+        let foreign = format!("<p>a</p><svg>{}</svg><svg>{}</svg>", html(0), html(200));
+        let Err(NormaliseError::SanitiseRefused(error)) = run(&foreign) else {
+            panic!("the html tags in SVG content count together at N7");
+        };
+        assert!(
+            matches!(
+                error,
+                SanitizeError::TooManyAttributes {
+                    limit: 256,
+                    actual: 400,
+                    line: 1
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), Some("content_too_large"));
+        // So does `<html` text in a comment, which N8 writes as it is and
+        // only N7's sanitiser removes (editor.md §14, R27).
+        let commented = format!("<p>a</p><!--{}--><!--{}-->", html(0), html(200));
+        let Err(NormaliseError::SanitiseRefused(error)) = run(&commented) else {
+            panic!("html tags in comments count together at N7");
+        };
+        assert!(
+            matches!(
+                error,
+                SanitizeError::TooManyAttributes {
+                    limit: 256,
+                    actual: 400,
+                    line: 1
+                }
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]
