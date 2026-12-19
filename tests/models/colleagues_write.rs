@@ -44,14 +44,14 @@ use crate::support::{
 
 /// The free texts of a save, in the form's order: jobs, subjects, roles and
 /// awards.
-type Texts<'a> = [Option<&'a str>; 4];
+pub(super) type Texts<'a> = [Option<&'a str>; 4];
 
 /// No free text.
-const NO_TEXTS: Texts<'static> = [None; 4];
+pub(super) const NO_TEXTS: Texts<'static> = [None; 4];
 
 /// The checked input of `name`, the free `texts` and `category`; panics on
 /// a refusal.
-fn input(name: &str, texts: Texts<'_>, category: ColleagueCategory) -> ColleagueInput {
+pub(super) fn input(name: &str, texts: Texts<'_>, category: ColleagueCategory) -> ColleagueInput {
     let [jobs, subjects, roles, awards] = texts;
     ColleagueInput::check(name, jobs, subjects, roles, Some(category), awards)
         .unwrap_or_else(|error| panic!("{name} {texts:?}: {error}"))
@@ -59,7 +59,7 @@ fn input(name: &str, texts: Texts<'_>, category: ColleagueCategory) -> Colleague
 
 /// Creates and commits a colleague as the system, and returns the stored
 /// row.
-async fn create(db: &DatabaseConnection, next: &ColleagueInput) -> Model {
+pub(super) async fn create(db: &DatabaseConnection, next: &ColleagueInput) -> Model {
     let txn = db.begin().await.expect("begin");
     let colleague = Model::create(&txn, Actor::System, next, None)
         .await
@@ -70,7 +70,7 @@ async fn create(db: &DatabaseConnection, next: &ColleagueInput) -> Model {
 
 /// Saves and commits `next` over the live colleague `id` as the system, with
 /// the image at `image`.
-async fn save(
+pub(super) async fn save(
     db: &DatabaseConnection,
     id: i64,
     next: &ColleagueInput,
@@ -95,7 +95,7 @@ async fn edit(db: &DatabaseConnection, id: i64, next: &ColleagueInput) -> Model 
 }
 
 /// Gives the live colleague `id` the stored image `value` as the system.
-async fn set_image(db: &DatabaseConnection, id: i64, value: &str) -> Model {
+pub(super) async fn set_image(db: &DatabaseConnection, id: i64, value: &str) -> Model {
     let txn = db.begin().await.expect("begin");
     let colleague = Model::find_live_by_id(&txn, id)
         .await
@@ -139,7 +139,7 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
 /// The colleagues under the safety-net helper: each update a longer name,
 /// awards where there were none, or none where there were some, and the next
 /// category.
-struct ColleagueSaves;
+pub(super) struct ColleagueSaves;
 
 impl SafetyNetEntity for ColleagueSaves {
     type Snapshot = ColleagueRevision;
@@ -711,7 +711,7 @@ async fn a_replaced_or_cleared_image_stays_owned_by_the_colleague_until_its_purg
     // SHR-15, MEDIA-01, ADR 0011 §6: the colleagues join the file-owner
     // registry, so the files of every image that the row or a revision shows
     // are the colleague's, and the removal of unreferenced files keeps them.
-    // Only the purge that the colleagues' trash brings lets them go.
+    // Only the colleague's purge lets them go (`colleagues_trash.rs`).
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let volume = TempMedia::new();

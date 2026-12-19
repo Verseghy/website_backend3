@@ -8,23 +8,19 @@
  * and a name that is too long refused by the server at its input, in
  * Hungarian. The console guard fails on an image that does not load.
  *
- * It needs the seed account. The colleagues have no trash yet, so each
- * test's colleagues are moved out of the live ones with `psql` when the test
- * ends (`database.ts`): no list shows them. Their image files stay in the
- * E2E media root, as every image of a colleague stays until its permanent
- * delete, which comes with the colleagues' trash; each has a new random
- * name. Every name ends in random characters, and no name or jobs written
+ * It needs the seed account, an admin. Each test's colleagues are deleted
+ * for good when the test ends (`written-colleagues.ts`), and the permanent
+ * delete removes the files of their images, which stay until then (parity
+ * COL-05). Every name ends in random characters, and no name or jobs written
  * here holds what the list's tests search for (`colleagues.spec.ts`:
  * „próba”, „igazgató”), so the tests that run beside each other find only
  * their own colleagues.
  */
-import { randomUUID } from "node:crypto"
-
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
+import { purgeColleagues, writtenColleagueName } from "./written-colleagues.ts"
 
 /** The colleagues' endpoint. */
 const COLLEAGUES_PATH = "/api/admin/colleagues"
@@ -46,24 +42,11 @@ test.use({
 /** The ids of the colleagues that the running test has created. */
 let written: number[] = []
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const ids = written
   written = []
-  for (const id of ids) {
-    await updateOneRow(
-      `UPDATE colleagues SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-    )
-  }
+  await purgeColleagues(page, ids)
 })
-
-/**
- * A unique name for a written colleague.
- *
- * @returns the name, which ends in eight random characters.
- */
-function writtenColleagueName(): string {
-  return `E2E munkatárs ${randomUUID().slice(0, 8)}`
-}
 
 /**
  * The form's inputs.
@@ -145,12 +128,13 @@ test.describe("the colleague forms", () => {
       },
     })
 
-    // The list is still searched for the new colleague; its edit link opens
-    // it with the stored values.
+    // The list is still searched for the new colleague, whose name is the
+    // cell after the row's tick box; its edit link opens it with the stored
+    // values.
     await expect(page).toHaveURL(/\/admin\/colleagues(\?.*)?$/)
     const rows = page.locator("tbody tr")
     await expect(rows).toHaveCount(1)
-    await expect(rows.locator("td").first()).toHaveText(unique)
+    await expect(rows.locator("td").nth(1)).toHaveText(unique)
     await rows.getByRole("link", { name: "Szerkesztés", exact: true }).click()
     await expect(page).toHaveURL(/\/admin\/colleagues\/\d+$/)
     await expect(

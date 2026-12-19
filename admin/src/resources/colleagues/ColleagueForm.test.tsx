@@ -4,9 +4,10 @@
  * categories in the order of the public page's headings, what each save
  * sends, the line breaks of the free texts kept from the textarea to the
  * request, the image uploaded with a create's or an edit's save, kept or
- * cleared by an edit, the history with the category named in Hungarian and
- * the free-text roles as written, a revert with its image, the server's
- * refusals at their inputs, and a save refused for a newer version. What
+ * cleared by an edit, the edit page's „Törlés” (COL-05), the history with
+ * the category named in Hungarian and the free-text roles as written, a
+ * revert with its image, the server's refusals at their inputs, and a save
+ * refused for a newer version. What
  * every resource form shares is tested with the labels
  * (`labels/LabelForm.test.tsx`), and what every image field shares with the
  * authors (`authors/AuthorForm.test.tsx`) and the input's own tests
@@ -34,6 +35,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 /** An invented colleague with an image. */
@@ -49,7 +51,11 @@ const COLLEAGUE: ColleagueResponse = {
   version: "2026-12-10T08:00:00.000001Z",
 }
 
-/** An invented account with `edit colleagues`, the secretary's permission. */
+/**
+ * An invented account with `edit colleagues`, the secretary's permission,
+ * offered every colleague action but the delete, the restore and the
+ * permanent delete, so that the tests of the forms see no „Törlés”.
+ */
 const ME: MeResponse = {
   pid: "2c4e6a80-1b3d-4f57-9a0c-e2f4a6b8d0c1",
   name: "Próba Titkár",
@@ -119,10 +125,12 @@ const { colleague_category: headings } = hu.enums
  * @param options - `refuse`: the answer to the first save that is no
  *   upload, if it is refused; `upload`: the answer to the first upload, if it
  *   is not the colleague; `revisionFields`: the fields of each revision, by
- *   path, by default {@link REVISION_FIELDS}.
- * @returns the memory router, the saves received so far, each as its method
- *   and path and its body, parsed, or the uploaded file, and the `fields`
- *   part of each upload, parsed (ADR 0064).
+ *   path, by default {@link REVISION_FIELDS}; `me`: the signed-in account,
+ *   {@link ME} by default.
+ * @returns the memory router, the query client, the saves received so far,
+ *   each as its method and path and its body, parsed (`null` for none), or
+ *   the uploaded file, and the `fields` part of each upload, parsed (ADR
+ *   0064).
  */
 function mount(
   entry: string,
@@ -130,10 +138,12 @@ function mount(
     refuse,
     upload,
     revisionFields = REVISION_FIELDS,
+    me = ME,
   }: {
     refuse?: () => Response
     upload?: () => Response
     revisionFields?: Readonly<Record<string, RevisionFieldsResponse>>
+    me?: MeResponse
   } = {}
 ) {
   const saves: [string, unknown][] = []
@@ -153,14 +163,16 @@ function mount(
     }
     if (method !== "GET") {
       const isFirst = saves.every(([, sent]) => sent instanceof File)
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      // A delete sends no body.
+      const body = init?.body == null ? null : JSON.parse(String(init.body))
+      saves.push([`${method} ${path}`, body])
       return isFirst && refuse !== undefined
         ? refuse()
         : Response.json(COLLEAGUE, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       // The list that „Mentés és vissza” goes back to.
       case "/colleagues":
         return Response.json({ data: [COLLEAGUE], total: 1 })
@@ -181,6 +193,7 @@ function mount(
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -190,7 +203,7 @@ function mount(
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -200,7 +213,7 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves, uploads }
+  return { router, queryClient, saves, uploads }
 }
 
 /**
@@ -395,10 +408,6 @@ describe("editing a colleague", () => {
     expect(
       screen.getByRole("img", { name: hu.app.form.image.current })
     ).toHaveAttribute("src", COLLEAGUE.image)
-    // No „Törlés”: the colleagues' trash comes with its own slice.
-    expect(
-      screen.queryByRole("button", { name: hu.ra.action.delete })
-    ).toBeNull()
     await userEvent.clear(textbox(fields.subjects))
     await userEvent.click(
       screen.getByRole("radio", { name: headings.administration })
@@ -422,6 +431,47 @@ describe("editing a colleague", () => {
         ],
       ])
     })
+  })
+
+  it("offers „Törlés”, which asks first and then moves the colleague to the trash and opens the list (COL-05)", async () => {
+    const me: MeResponse = {
+      ...ME,
+      access: {
+        colleagues: [...(ME.access.colleagues ?? []), "delete", "restore"],
+      },
+    }
+    const { router, saves } = mount("/admin/colleagues/7", { me })
+    await nameInput()
+    await click(hu.ra.action.delete)
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(
+        hu.trash.delete.question.replace("%{name}", COLLEAGUE.name)
+      )
+    ).toBeInTheDocument()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/colleagues")
+    })
+    expect(saves).toEqual([["DELETE /colleagues/7", null]])
+    expect(
+      await screen.findByText(
+        hu.trash.delete.done.replace("%{name}", COLLEAGUE.name)
+      )
+    ).toBeInTheDocument()
+  })
+
+  it("offers no „Törlés” to an account that may not delete colleagues", async () => {
+    const { queryClient } = mount("/admin/colleagues/7")
+    await nameInput()
+    // A missing button proves nothing until the questions have their answers.
+    await accessChecksAnswered(queryClient)
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
   })
 
   it("clears the image with the save, which removes no file", async () => {

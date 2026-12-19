@@ -33,6 +33,12 @@ const COLLEAGUE: ColleagueResponse = {
   version: V,
 }
 
+/** How the list of the trash sends when and by whom a colleague was deleted. */
+const DELETED = {
+  at: "2026-11-15T08:30:00Z",
+  by: { kind: "user", name: "Próba Titkár", active: true },
+}
+
 describe("isColleagueCategory", () => {
   it.each([
     "management",
@@ -72,6 +78,16 @@ describe("parseColleague", () => {
     expect(parseColleague(bare)).toEqual(bare)
   })
 
+  it("reads a row of the trash with its deletion", () => {
+    const trashed = { ...COLLEAGUE, deleted: DELETED }
+    expect(parseColleague(trashed)).toEqual(trashed)
+    const by_system = {
+      ...COLLEAGUE,
+      deleted: { ...DELETED, by: { kind: "system" } },
+    }
+    expect(parseColleague(by_system)).toEqual(by_system)
+  })
+
   it.each([
     ["no object", "munkatárs"],
     ["null", null],
@@ -103,6 +119,12 @@ describe("parseColleague", () => {
     ["no version", { ...COLLEAGUE, version: undefined }],
     ["an empty version", { ...COLLEAGUE, version: "" }],
     ["a version that is not text", { ...COLLEAGUE, version: 1 }],
+    ["a deletion that is none", { ...COLLEAGUE, deleted: { at: "tegnap" } }],
+    ["a deletion that is null", { ...COLLEAGUE, deleted: null }],
+    [
+      "a deletion by nobody",
+      { ...COLLEAGUE, deleted: { at: DELETED.at, by: { kind: "user" } } },
+    ],
   ])("refuses %s", (_what, value) => {
     expect(parseColleague(value)).toBeUndefined()
   })
@@ -249,6 +271,102 @@ describe("the colleagues' handlers", () => {
     ).resolves.toEqual({ data: COLLEAGUE })
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `/api/admin${COLLEAGUES_PATH}/7`
+    )
+  })
+
+  it("read, save, take the steps of the trash and read the history", () => {
+    const methods = Object.keys(createColleagueHandlers())
+    for (const method of [
+      "getList",
+      "getMany",
+      "getOne",
+      "create",
+      "update",
+      "delete",
+      "trashMany",
+      "restore",
+      "restoreMany",
+      "purge",
+      "getRevisions",
+      "getRevisionFields",
+    ]) {
+      expect(methods).toContain(method)
+    }
+  })
+
+  it("move a colleague to the trash, back, and away for good", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>((target, init) =>
+      Promise.resolve(
+        init?.method === "POST" && String(target).endsWith("/purge")
+          ? new Response(null, { status: 204 })
+          : Response.json(COLLEAGUE)
+      )
+    )
+    const data = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [COLLEAGUES_RESOURCE]: createColleagueHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      data.delete(COLLEAGUES_RESOURCE, { id: 7, previousData: COLLEAGUE })
+    ).resolves.toEqual({ data: COLLEAGUE })
+    await expect(data.restore(COLLEAGUES_RESOURCE, { id: 7 })).resolves.toEqual(
+      { data: COLLEAGUE }
+    )
+    await data.purge(COLLEAGUES_RESOURCE, { id: 7 })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${COLLEAGUES_PATH}/7`],
+      ["POST", `/api/admin${COLLEAGUES_PATH}/7/restore`],
+      ["POST", `/api/admin${COLLEAGUES_PATH}/7/purge`],
+    ])
+  })
+
+  it.each([
+    ["trashMany", `/api/admin${COLLEAGUES_PATH}/delete`],
+    ["restoreMany", `/api/admin${COLLEAGUES_PATH}/restore`],
+  ] as const)(
+    "send %s with the ids, and return what became of each",
+    async (method, path) => {
+      const records = [7, 8].map((id) => ({
+        resource: COLLEAGUES_RESOURCE,
+        id,
+      }))
+      const gone = {
+        error: "not_found",
+        field: null,
+        params: {},
+        description: "Not found",
+      }
+      const results = [
+        { ...records[0], refusal: null },
+        { ...records[1], refusal: gone },
+      ]
+      const { fetch, dataProvider } = provider({ results })
+      await expect(
+        dataProvider[method](COLLEAGUES_RESOURCE, { records })
+      ).resolves.toEqual({ data: results })
+      const [url, init] = fetch.mock.calls[0] ?? []
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 8] }),
+      ])
+    }
+  )
+
+  it("read a page of the trash with when and by whom each was deleted", async () => {
+    const trashed = { ...COLLEAGUE, deleted: DELETED }
+    const { fetch, dataProvider } = provider({ data: [trashed], total: 1 })
+    await expect(
+      dataProvider.getList(COLLEAGUES_RESOURCE, {
+        pagination: { page: 1, perPage: 25 },
+        sort: { field: "name", order: "ASC" },
+        filter: { trashed: true },
+      })
+    ).resolves.toEqual({ data: [trashed], total: 1 })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `/api/admin${COLLEAGUES_PATH}?page=1&perPage=25&sort=name&order=ASC&trashed=true`
     )
   })
 
