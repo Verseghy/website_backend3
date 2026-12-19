@@ -14,7 +14,9 @@
 //! screen, every live item in the menu's order ([`Model::live_tree`], ADR
 //! 0018 §3.4). The history routes read an item's revisions and
 //! entries through its [`Trashable`] impl (recipe 14 of the project skill),
-//! before the menu has a trash.
+//! before the menu has a trash. [`Model::stored_names`] is no live finder:
+//! it reads the names of items in the trash too, the parents that a move's
+//! entry names, which the history shows by their last name (ADR 0098).
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
@@ -154,6 +156,8 @@
 //! defaults, and an edit sets `updated_at` to `Expr::current_timestamp()`, so
 //! the row, its revision and its entry carry one instant, the start of the
 //! transaction.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use loco_rs::prelude::*;
 use sea_orm::{
@@ -928,6 +932,36 @@ impl Model {
             .into_model::<MenuItemRow>()
             .all(db)
             .await?)
+    }
+
+    /// The stored name of each menu item of `ids` that has a row, live or in
+    /// the trash: what the activity log and the history show for the parents
+    /// of a move to another parent (ADR 0098), the current name of a live
+    /// item and the last name of a trashed one. An id whose item was deleted
+    /// for good is not in the answer.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `ids`: the items' ids; none reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn stored_names<C>(db: &C, ids: &BTreeSet<i64>) -> ModelResult<BTreeMap<i64, String>>
+    where
+        C: ConnectionTrait,
+    {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        // No live filter: a parent in the trash keeps the name it had.
+        let names = Entity::find()
+            .select_only()
+            .columns([Column::Id, Column::Name])
+            .filter(Column::Id.is_in(ids.iter().copied()))
+            .into_tuple::<(i64, String)>()
+            .all(db)
+            .await?;
+        Ok(names.into_iter().collect())
     }
 
     /// The live menu item with `id`.

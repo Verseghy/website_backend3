@@ -26,7 +26,9 @@
 //!   [`MOVE_PARENT_FIELD`] and [`MOVE_INDEX_FIELD`].
 //! - What a move's `reorder` entry holds in its `details`
 //!   ([`move_entry_details`], ADR 0090 §2): the old and the new parent of a
-//!   move to another parent, nothing for a move among the siblings.
+//!   move to another parent, nothing for a move among the siblings; and the
+//!   reading of them that the admin's activity log and history show
+//!   ([`moved_parents`], ADR 0098).
 //! - The revision snapshot of a menu item ([`MenuItemRevision`], version 1),
 //!   which every create and update writes (ADR 0011 §4).
 //!
@@ -45,10 +47,12 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use super::{
+    activity::Action,
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reference, RevisionSnapshot},
     tree::TreeMoveError,
+    v1_params,
 };
 
 /// The name field of a menu item save, as the request DTO spells it
@@ -591,6 +595,73 @@ pub fn move_entry_details(
     })
 }
 
+/// The two parents that the `reorder` entry of a menu item's move to another
+/// parent names, read back from its `details` ([`moved_parents`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovedParents {
+    /// The parent that the item left; `None` for the top level.
+    pub old_parent: Option<i64>,
+    /// The parent that the item joined; `None` for the top level.
+    pub new_parent: Option<i64>,
+}
+
+impl MovedParents {
+    /// The ids of the parents that are menu items, the old one first: none,
+    /// one or two, since the top level is no item.
+    pub fn ids(self) -> impl Iterator<Item = i64> {
+        self.old_parent.into_iter().chain(self.new_parent)
+    }
+}
+
+/// The parents that an activity entry names, if it is the `reorder` entry of
+/// a menu item's move to another parent: the reading of what
+/// [`move_entry_details`] stored, which the admin's „Tevékenységnapló” and
+/// „Előzmények” show (ADR 0098; research: DECISIONS R63 (D285)).
+///
+/// - `entity_type`: the table of the entry's record, `None` for an entry
+///   without one, such as a media entry's.
+/// - `action`: the entry's action.
+/// - `details`: its stored `details`.
+///
+/// `None` for every other entry, a move among the siblings included, which
+/// stores no details (ADR 0080 §2), and for details that [`move_entry_details`]
+/// never writes: a member missing, a member that is neither `null` nor an id
+/// from 1 to [`v1_params::MAX_ID`], or two equal parents. Those were not
+/// written by a move, and the wire type shows nothing of them; so the wire
+/// never carries a parent that the admin's reader refuses, which would fail
+/// the whole page (`parseParentChange`, `isRecordId`). Nothing else of
+/// `details` is read, so the allow-list of the history's wire types (ADR
+/// 0005) gains these two members and no other.
+#[must_use]
+pub fn moved_parents(
+    entity_type: Option<&str>,
+    action: Action,
+    details: Option<&Value>,
+) -> Option<MovedParents> {
+    if entity_type != Some(MenuItemRevision::ENTITY_TYPE) || action != Action::Reorder {
+        return None;
+    }
+    let details = details?.as_object()?;
+    // `Some(None)` for the top level, `None` for a member that is missing or
+    // is neither null nor an id that a menu item can have: a bigserial id is
+    // at least 1, and every JSON client reads it exactly only up to 2^53 − 1
+    // (ADR 0005 §3).
+    let parent = |key: &str| match details.get(key)? {
+        Value::Null => Some(None),
+        value => value
+            .as_i64()
+            .filter(|id| (1..=v1_params::MAX_ID).contains(id))
+            .map(Some),
+    };
+    let moved = MovedParents {
+        old_parent: parent(MOVE_OLD_PARENT_KEY)?,
+        new_parent: parent(MOVE_NEW_PARENT_KEY)?,
+    };
+    // A move to another parent changes the parent: `move_entry_details`
+    // writes nothing for two equal ones, so they would read as „X → X”.
+    (moved.old_parent != moved.new_parent).then_some(moved)
+}
+
 /// The revision snapshot of a menu item (ADR 0011 §4), version 1: what a
 /// save writes, as stored after it, in the order of the menu form.
 ///
@@ -1085,6 +1156,117 @@ mod tests {
     }
 
     #[test]
+    fn the_parents_of_a_move_are_read_back_from_its_entry_only() {
+        let menu = Some("menu_items");
+        let stored = |old, new| {
+            move_entry_details(old, new)
+                .map(Value::Object)
+                .expect("a change")
+        };
+        // Into a menücsoport, out of one, and from one to another (ADR 0090
+        // §2), each as stored.
+        for (old_parent, new_parent) in [(None, Some(4)), (Some(4), None), (Some(4), Some(7))] {
+            let details = stored(old_parent, new_parent);
+            assert_eq!(
+                moved_parents(menu, Action::Reorder, Some(&details)),
+                Some(MovedParents {
+                    old_parent,
+                    new_parent
+                }),
+                "{details}"
+            );
+        }
+        let details = stored(Some(4), None);
+        // A move among the siblings stores no details (ADR 0080 §2).
+        assert_eq!(moved_parents(menu, Action::Reorder, None), None);
+        // Another action, another table or none: the same members name no
+        // parent there (ADR 0005, the history's allow-list).
+        for action in Action::ALL
+            .iter()
+            .filter(|action| **action != Action::Reorder)
+        {
+            assert_eq!(
+                moved_parents(menu, *action, Some(&details)),
+                None,
+                "{action:?}"
+            );
+        }
+        for entity_type in [None, Some("banners"), Some("pages"), Some("MENU_ITEMS")] {
+            assert_eq!(
+                moved_parents(entity_type, Action::Reorder, Some(&details)),
+                None,
+                "{entity_type:?}"
+            );
+        }
+        // The ids at the ends of the range that the admin reads (ADR 0005
+        // §3).
+        let ends = stored(Some(1), Some(v1_params::MAX_ID));
+        assert_eq!(
+            moved_parents(menu, Action::Reorder, Some(&ends)),
+            Some(MovedParents {
+                old_parent: Some(1),
+                new_parent: Some(v1_params::MAX_ID)
+            })
+        );
+        // Details that no move wrote: a member missing, neither an id nor
+        // null, an id that no menu item has or that the admin cannot read
+        // exactly, or two equal parents, which `move_entry_details` never
+        // stores.
+        for details in [
+            json!({}),
+            json!([4, null]),
+            json!({"old_parent_id": 4}),
+            json!({"new_parent_id": null}),
+            json!({"old_parent_id": "4", "new_parent_id": null}),
+            json!({"old_parent_id": 4.5, "new_parent_id": null}),
+            json!({"old_parent_id": 4, "new_parent_id": false}),
+            json!({"old_parent_id": u64::MAX, "new_parent_id": 7}),
+            json!({"old_parent_id": 0, "new_parent_id": null}),
+            json!({"old_parent_id": null, "new_parent_id": -4}),
+            json!({"old_parent_id": i64::MIN, "new_parent_id": 7}),
+            json!({"old_parent_id": v1_params::MAX_ID + 1, "new_parent_id": 7}),
+            json!({"old_parent_id": 4, "new_parent_id": i64::MAX}),
+            json!({"old_parent_id": null, "new_parent_id": null}),
+            json!({"old_parent_id": 4, "new_parent_id": 4}),
+            json!({"changed_fields": ["name"]}),
+        ] {
+            assert_eq!(
+                moved_parents(menu, Action::Reorder, Some(&details)),
+                None,
+                "{details}"
+            );
+        }
+        // Only the two members are read.
+        assert_eq!(
+            moved_parents(
+                menu,
+                Action::Reorder,
+                Some(&json!({"old_parent_id": 4, "new_parent_id": null, "note": "x"}))
+            ),
+            Some(MovedParents {
+                old_parent: Some(4),
+                new_parent: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_moves_parent_ids_leave_out_the_top_level() {
+        let ids = |old_parent, new_parent| {
+            MovedParents {
+                old_parent,
+                new_parent,
+            }
+            .ids()
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None, Some(4)), [4]);
+        assert_eq!(ids(Some(4), None), [4]);
+        assert_eq!(ids(Some(4), Some(7)), [4, 7]);
+        assert_eq!(ids(None, None), Vec::<i64>::new());
+    }
+
+    #[test]
     fn the_depth_rule_is_adr_0018s_sum() {
         assert_eq!(MENU_MAX_DEPTH, 2);
         // No parent (0) and a top-level parent (1) take a single item.
@@ -1354,6 +1536,74 @@ mod tests {
                     json!({"old_parent_id": old_parent, "new_parent_id": new_parent})
                 );
             }
+        }
+
+        #[test]
+        fn what_a_move_stores_reads_back_as_its_parents_for_its_entry_alone(
+            // The ids that a menu item can have (bigserial, at least 1) and
+            // that every JSON client reads exactly (ADR 0005 §3).
+            old_parent in proptest::option::of(1..=v1_params::MAX_ID),
+            new_parent in proptest::option::of(1..=v1_params::MAX_ID),
+            action in proptest::sample::select(Action::ALL.to_vec()),
+            entity_type in proptest::option::of(
+                prop_oneof![Just("menu_items".to_owned()), "[a-z_]{0,12}"]
+            ),
+        ) {
+            prop_assume!(old_parent != new_parent);
+            let details = move_entry_details(old_parent, new_parent).map(Value::Object);
+            let read = moved_parents(entity_type.as_deref(), action, details.as_ref());
+            let named = entity_type.as_deref() == Some("menu_items") && action == Action::Reorder;
+            prop_assert_eq!(read, named.then_some(MovedParents { old_parent, new_parent }));
+            if let Some(parents) = read {
+                prop_assert_eq!(
+                    parents.ids().collect::<Vec<_>>(),
+                    old_parent.into_iter().chain(new_parent).collect::<Vec<_>>()
+                );
+            }
+        }
+
+        #[test]
+        fn details_that_no_move_wrote_name_no_parents(
+            old in prop_oneof![
+                Just(Value::Null),
+                (1..=v1_params::MAX_ID).prop_map(Value::from),
+                // The new parent's id, so that equal parents come up often.
+                Just(Value::from(7)),
+                any::<i64>().prop_map(Value::from),
+                any::<u64>().prop_map(Value::from),
+                any::<String>().prop_map(Value::from),
+                any::<bool>().prop_map(Value::from),
+                any::<f64>().prop_filter("not whole", |x| x.fract() != 0.0).prop_map(Value::from),
+            ],
+            new_is_id in any::<bool>(),
+            keep_new in any::<bool>(),
+        ) {
+            // A member that is missing, a string, a boolean, a fraction or an
+            // id outside 1 to 2^53 − 1 names nothing, and neither do two
+            // equal parents; an id in that range or null names a parent.
+            let new_parent = new_is_id.then_some(7);
+            let mut details = Map::new();
+            details.insert(MOVE_OLD_PARENT_KEY.to_owned(), old.clone());
+            if keep_new {
+                details.insert(MOVE_NEW_PARENT_KEY.to_owned(), Value::from(new_parent));
+            }
+            // `Some(None)` for the top level, as `moved_parents` reads it.
+            let old_parent = if old.is_null() {
+                Some(None)
+            } else {
+                old.as_i64()
+                    .filter(|id| (1..=v1_params::MAX_ID).contains(id))
+                    .map(Some)
+            };
+            let expected = old_parent
+                .filter(|old_parent| keep_new && *old_parent != new_parent)
+                .map(|old_parent| MovedParents { old_parent, new_parent });
+            let read = moved_parents(
+                Some("menu_items"),
+                Action::Reorder,
+                Some(&Value::Object(details)),
+            );
+            prop_assert_eq!(read, expected);
         }
 
         #[test]

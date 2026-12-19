@@ -385,6 +385,7 @@ async fn the_activity_log_lists_a_save_with_its_revision_and_no_label() {
                 "actor": {"kind": "user", "name": NEW_NAME, "active": true},
                 "changed_fields": ["name"],
                 "revision_no": 2,
+                "parent_change": null,
                 "entity_type": "users",
                 "entity_id": user.id,
                 "label": null,

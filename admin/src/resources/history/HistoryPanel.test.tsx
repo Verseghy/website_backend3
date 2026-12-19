@@ -66,6 +66,7 @@ const ACTIVITY: ActivityEntryResponse = {
   actor: { kind: "system" },
   changed_fields: ["name", "color"],
   revision_no: 3,
+  parent_change: null,
 }
 
 /**
@@ -297,6 +298,45 @@ describe("HistoryPanel", () => {
         "3. változat",
       ],
       ["2026. 10. 24. 14:05", "Rendszer", "Visszaállítás a lomtárból", "", ""],
+    ])
+  })
+
+  it("says where a move to another parent took the record, and nothing for a move among the siblings", async () => {
+    // The panel is generic over the resource: a label's page stands in for
+    // a menu item's, whose entries alone carry the parents (ADR 0098).
+    const api = mount(REVISIONS)
+    const moved: ActivityEntryResponse = {
+      ...ACTIVITY,
+      action: "reorder",
+      changed_fields: [],
+      revision_no: null,
+    }
+    api.activity.push(
+      {
+        ...moved,
+        parent_change: {
+          old_parent: { id: 4, name: "Rólunk" },
+          new_parent: null,
+        },
+      },
+      {
+        ...moved,
+        id: 8,
+        parent_change: {
+          old_parent: null,
+          new_parent: { id: 12, name: null },
+        },
+      },
+      { ...moved, id: 7 }
+    )
+    await toggle()
+    const changed = (await table(hu.activity.title))
+      .slice(1)
+      .map((row) => row[3])
+    expect(changed).toEqual([
+      "Áthelyezve: Rólunk → felső szint",
+      "Áthelyezve: felső szint → #12",
+      "",
     ])
   })
 
