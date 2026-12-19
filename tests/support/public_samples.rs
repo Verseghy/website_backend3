@@ -49,7 +49,7 @@
 
 use std::collections::BTreeSet;
 
-use backend3::controllers::v1::openapi::DOCUMENT_ROUTE;
+use backend3::controllers::v1::{openapi::DOCUMENT_ROUTE, site_settings::ROUTE as SETTINGS_ROUTE};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use url::form_urlencoded;
@@ -142,6 +142,18 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &[],
         rows: Rows::NoIds("the OpenAPI document reads no rows"),
+    },
+    // The site settings (public-api.md §7.16): no parameters; the filled
+    // record of its fixture.
+    RouteSamples {
+        route: SETTINGS_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Site settings"],
+        rows: Rows::NoIds(
+            "the site settings are one record without an id or a trash (public-api.md §3, \
+             §6.13), so no twin exists; tests/requests/public_settings.rs asserts its fields",
+        ),
     },
 ];
 

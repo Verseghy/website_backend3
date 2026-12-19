@@ -399,7 +399,17 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    calls a method (`post.labels(db)`) with the name of such a model
    function. It also fails when a function with that word in `src/models/`
    has no `DeletedAt.is_null()`, no `deleted_at IS NULL` in its SQL and no
-   call of another live-row finder.
+   call of another live-row finder. A table without a trash (a record that
+   cannot be deleted, so far only the site settings) has only live rows:
+   its public read still goes through a finder with the word `live`
+   (`site_settings::Model::find_live_record`), and the table is listed in
+   `TABLES_WITHOUT_TRASH` of `tests/architecture.rs`. A live-row finder in
+   such a model file needs no trash filter only while its own body reads
+   that table alone: its own `Entity` and `Column`, with no other path
+   (`Self::` included), SQL text, join, relation, loader or other model
+   function that takes a connection. One that reads another table, such as
+   `users` for an editor's name, filters the trash as any other finder. A
+   test there fails once such a table gets a `deleted_at`.
 5. **Dependencies**: refuse a delete while live rows depend on the target, and
    a restore while a row it depends on is trashed or a live row holds its
    unique value (409). The refusal names the blocking rows in a Hungarian
@@ -517,11 +527,18 @@ public DTOs and operations that steps 2 and 5 follow.
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`
-   that gives the full `/api/v1/...` path, a `tag` and a unique
-   `operation_id` (openapi-spike.md section 3, rules 2 and 6), registered
-   through Loco `Routes` (`Routes::get` records the method directly; the
-   route-coverage test fails for a route whose method Loco cannot read) and
-   listed in `paths(...)` of `PublicApi` in `src/controllers/v1/openapi.rs`.
+   that gives the full `/api/v1/...` path (the module's `ROUTE` constant), a
+   `tag` and a unique `operation_id` (openapi-spike.md section 3, rules 2 and
+   6): the tag is the first segment of the path after `/api/v1` and the id a
+   verb and the resource in camel case, as the first endpoint has them
+   (`settings`, `getSettings`). The handler's doc comment is the operation's
+   published summary and description (rule 5), written for API users; its
+   notes for the Rust reader are `//` comments, and it is `pub(crate)`, so
+   that clippy asks for no `# Errors` section in the published text. It is
+   registered through Loco `Routes` (`Routes::get` records the method
+   directly; the route-coverage test fails for a route whose method Loco
+   cannot read) and listed in `paths(...)` of `PublicApi` in
+   `src/controllers/v1/openapi.rs`.
    The module's `routes()` writes each path in full and sets no prefix, and
    is merged in `controllers::v1::routes()` (`src/controllers/v1/mod.rs`)
    before its `.layer(...)` call, never added in `App::routes`: that builder
@@ -549,7 +566,11 @@ public DTOs and operations that steps 2 and 5 follow.
    explicit id below `TWIN_ID_OFFSET`; and writes the soft-deleted twin of
    every public row with `FixtureWriter::twin` (or `twin_with`, for a column
    that is unique over trashed rows too), as ADR 0011 asks of every public
-   row type. A test loads the fixtures it reads with
+   row type. A table without a trash (the site settings) has no twin, and
+   its route's samples say so (`Rows::NoIds`). Each fixture's load function
+   and the values its tests compare with live in a module of
+   `tests/support/fixtures/` named after its table
+   (`fixtures/site_settings.rs`). A test loads the fixtures it reads with
    `fixtures::load(&ctx.db, &["<§17.1 name>", ...])`, which returns the twin
    ids. `tests/requests/public_fixtures.rs` checks that each name is a §17.1
    name and that all fixtures load together. Check that each shape of the

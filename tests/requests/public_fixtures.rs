@@ -3,8 +3,8 @@
 //!
 //! The registry itself: every fixture is registered under a §17.1 name,
 //! once, and all of them load together. The mechanism, against PostgreSQL:
-//! no public table exists yet, so probe fixtures write `users` rows, the one
-//! trashable table of the schema so far, to show that a twin copies every
+//! probe fixtures write `users` rows, a trashable table that no registered
+//! fixture writes, to show that a twin copies every
 //! column, sits in the twin range and is in the trash; that a failing
 //! fixture leaves nothing behind; that a live row in the twin range is
 //! refused; and that identity sequences move past the fixture ids. Every
