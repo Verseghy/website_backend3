@@ -38,6 +38,7 @@
 //! The calls run on a blocking thread, like every file-system call of an
 //! upload. [`upload`] adds a file.
 
+pub mod relocate;
 pub mod upload;
 
 use std::{

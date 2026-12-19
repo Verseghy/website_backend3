@@ -138,6 +138,12 @@ const WRITE_REFUSAL_PARAMS = {
   "media.name_taken": ["name"],
   "media.type_not_allowed": [],
   "media.file_exists": ["name"],
+  // A rename and a move (src/dtos/admin/media.rs;
+  // tests/requests/admin_media_relocate.rs).
+  "media.top_folder": [],
+  "media.fixed_folder": [],
+  "media.move_into_itself": [],
+  "media.extension_changed": [],
   "password.too_short": ["min"],
   "password.too_long": ["max"],
   "password.unchanged": [],

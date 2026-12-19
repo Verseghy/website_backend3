@@ -57,6 +57,7 @@ pub mod library_refs;
 pub mod library_types;
 pub mod list_query;
 pub mod media_paths;
+pub mod media_references;
 pub mod media_rules;
 pub mod menu;
 pub mod migration_locks;

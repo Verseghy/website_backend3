@@ -26,9 +26,19 @@
 //! A name that is already on the volume is kept byte for byte, also when it
 //! is not in NFC, because its URL must stay as it is ("Existing paths").
 //! A new name goes through [`FolderName`] or [`FileName`], which normalise it
-//! to NFC. [`same_name`] compares the two kinds: an existing NFD name and a
-//! new NFC one look the same to an editor, so they are one name to the
-//! library.
+//! to NFC. [`same_name`] compares names in either form: an existing NFD name
+//! and a new NFC one look the same to an editor, so they are one name to the
+//! library, and so are a moved entry's NFD name and an NFC name in the
+//! folder it goes into.
+//!
+//! A rename or a move (ADR 0015 §5, "Rename, move") stays below `uploads/`
+//! because both of its paths are [`UploadsPath`]s: [`renamed_path`] and
+//! [`moved_path`] give the new path, and refuse `uploads` itself, the
+//! folders that backend3 names by their path ([`FIXED_FOLDERS`]) and a folder
+//! moved into itself. A renamed file keeps its extension
+//! ([`keeps_extension`]). Entity images live outside `uploads/`
+//! (`media_rules::EntityImageFolder`), so no path of the library names one,
+//! and the row that names an owned file never loses it to a rename or a move.
 
 use core::fmt;
 
@@ -36,6 +46,7 @@ use percent_encoding::percent_decode_str;
 use unicode_normalization::UnicodeNormalization as _;
 
 use super::{
+    diaktoll,
     input::trim,
     library_types::{DocumentExtension, LibraryExtension, LibraryTypeError},
     media_rules::{MAX_SEGMENT_BYTES, PathRuleError, relative_segments},
@@ -43,6 +54,17 @@ use super::{
 
 /// The folder below `media.root` that the media library manages.
 pub const UPLOADS: &str = "uploads";
+
+/// The folders of `uploads/` that backend3 itself names by their path, which
+/// a rename or a move would take from under what names them: so far
+/// [`diaktoll::PDF_FOLDER`], where every Diáktoll issue's PDF must lie (the
+/// table's CHECK holds the folder too) and where the admin's PDF picker
+/// opens. A rename or a move of one, or of a folder that holds one, is
+/// refused ([`RelocationError::FixedFolder`]): no code or row could follow
+/// it. The files inside are renamed and moved like any other; the records
+/// that name a file by its path are a question of their own (the
+/// references of ADR 0015 §5 cover posts and pages).
+pub const FIXED_FOLDERS: [&str; 1] = [diaktoll::PDF_FOLDER];
 
 /// Why a text is not a path of the media library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -159,6 +181,137 @@ impl UploadsPath {
     pub fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or(&self.0)
     }
+
+    /// The folder that holds this entry, or `None` for `uploads` itself,
+    /// which no folder of the library holds.
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
+        // A prefix of a checked path that ends before a `/` keeps every rule.
+        self.0
+            .rsplit_once('/')
+            .map(|(parent, _)| Self(parent.to_owned()))
+    }
+
+    /// Whether this path is `folder` itself or lies below it.
+    ///
+    /// - `folder`: a folder's path.
+    #[must_use]
+    pub fn is_within(&self, folder: &Self) -> bool {
+        // Compared segment by segment: `uploads/ab` is not within `uploads/a`.
+        self.0
+            .strip_prefix(folder.0.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+}
+
+/// Why an entry of the library cannot be renamed or moved, by its paths
+/// alone (ADR 0015 §5, "Rename, move: within `uploads/` only").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RelocationError {
+    /// The entry is `uploads` itself, the library's top folder, whose path
+    /// every URL of the library starts with.
+    #[error("the media library's top folder cannot be renamed or moved")]
+    TopFolder,
+    /// The entry is one of the [`FIXED_FOLDERS`], or holds one.
+    #[error(
+        "a folder that backend3 names by its path, such as uploads/diaktoll of the Diáktoll \
+         issues' PDFs, cannot be renamed or moved"
+    )]
+    FixedFolder,
+    /// The target folder is the entry itself or lies below it.
+    #[error("a folder cannot be moved into itself or into a folder below it")]
+    IntoItself,
+}
+
+/// Refuses to rename or move `entry` when it is `uploads` itself or one of
+/// the [`FIXED_FOLDERS`], or holds one, and gives its folder otherwise.
+///
+/// - `entry`: the file or folder to rename or move.
+fn movable_parent(entry: &UploadsPath) -> Result<UploadsPath, RelocationError> {
+    let parent = entry.parent().ok_or(RelocationError::TopFolder)?;
+    // Compared as paths, so that a folder above a fixed one is refused too,
+    // should one ever lie deeper than `uploads/<name>`.
+    let holds_fixed = FIXED_FOLDERS
+        .iter()
+        .any(|fixed| UploadsPath::parse(fixed).is_ok_and(|fixed| fixed.is_within(entry)));
+    if holds_fixed {
+        return Err(RelocationError::FixedFolder);
+    }
+    Ok(parent)
+}
+
+/// The path that renaming `entry` to `name` gives it: the same folder, the
+/// new name.
+///
+/// - `entry`: the file or folder to rename.
+/// - `name`: its new name, checked as every new name is ([`FolderName`]).
+///
+/// # Errors
+///
+/// [`RelocationError::TopFolder`] for `uploads` itself, and
+/// [`RelocationError::FixedFolder`] for one of the [`FIXED_FOLDERS`].
+pub fn renamed_path(
+    entry: &UploadsPath,
+    name: &FolderName,
+) -> Result<UploadsPath, RelocationError> {
+    movable_parent(entry).map(|parent| parent.join(name))
+}
+
+/// The path that moving `entry` into `folder` gives it: the entry keeps its
+/// own name byte for byte, also one that is not in NFC, because its URL ends
+/// in that name ("Existing paths").
+///
+/// - `entry`: the file or folder to move.
+/// - `folder`: the folder it goes into.
+///
+/// # Errors
+///
+/// [`RelocationError::TopFolder`] for `uploads` itself,
+/// [`RelocationError::FixedFolder`] for one of the [`FIXED_FOLDERS`], and
+/// [`RelocationError::IntoItself`] when `folder` is `entry` or lies below it.
+/// The file system refuses the last as well (`EINVAL`), but only once it is
+/// asked; this answers it with its own code first.
+pub fn moved_path(
+    entry: &UploadsPath,
+    folder: &UploadsPath,
+) -> Result<UploadsPath, RelocationError> {
+    movable_parent(entry)?;
+    if folder.is_within(entry) {
+        return Err(RelocationError::IntoItself);
+    }
+    // The entry's name is a segment of a checked path, so the result is one.
+    Ok(UploadsPath(format!("{}/{}", folder.0, entry.name())))
+}
+
+/// A file name's extension: what follows its last dot, or `None` when it has
+/// no dot.
+///
+/// - `name`: a file's name.
+#[must_use]
+pub fn extension_of(name: &str) -> Option<&str> {
+    name.rsplit_once('.').map(|(_, extension)| extension)
+}
+
+/// Whether a file renamed from `old` to `new` keeps its extension, compared
+/// without ASCII case (`.JPG` and `.jpg` are one).
+///
+/// Why a rename may not change it: ADR 0015 §6 accepts a file only when its
+/// content agrees with its extension, and the media server types a file by
+/// its extension. A rename reads no content, so a new extension could make a
+/// PDF a page that the server sends as HTML, or an image a document; keeping
+/// the extension keeps the two in agreement, also for a legacy file whose
+/// extension is not on today's allow-list. A folder has no type, and no such
+/// rule.
+///
+/// - `old`: the file's name now.
+/// - `new`: its new name.
+#[must_use]
+pub fn keeps_extension(old: &str, new: &str) -> bool {
+    match (extension_of(old), extension_of(new)) {
+        (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl fmt::Display for UploadsPath {
@@ -213,14 +366,19 @@ pub fn form_file_name(sent: &str) -> String {
         .replace("%0A", "\n")
 }
 
-/// Whether a name on the volume and a new name are the same once both are
+/// Whether a name on the volume and a wanted name are the same once both are
 /// in NFC. Case counts, as it does in a URL.
 ///
+/// Both sides are normalised, because the wanted name is not always a new
+/// one: an upload's or a rename's is in NFC ([`FolderName`], [`FileName`]),
+/// but a moved entry keeps its own name byte for byte ([`moved_path`]), so an
+/// NFD name moved next to its NFC twin must count as taken too.
+///
 /// - `existing`: a name as the volume has it.
-/// - `new`: a name in NFC, as [`FolderName`] and [`FileName`] hold it.
+/// - `wanted`: the name that an entry is to get, in either Unicode form.
 #[must_use]
-pub fn same_name(existing: &str, new: &str) -> bool {
-    existing.nfc().eq(new.chars())
+pub fn same_name(existing: &str, wanted: &str) -> bool {
+    existing.nfc().eq(wanted.nfc())
 }
 
 /// The name of a new folder: trimmed, in NFC, and one plain path segment
@@ -390,6 +548,11 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// The checked path `text`.
+    fn path(text: &str) -> UploadsPath {
+        UploadsPath::parse(text).expect(text)
+    }
 
     #[test]
     fn a_path_at_or_below_uploads_is_kept_as_written() {
@@ -593,6 +756,150 @@ mod tests {
         assert!(same_name("kép.jpg", "kép.jpg"));
         assert!(!same_name("Kép.jpg", "kép.jpg"));
         assert!(!same_name("kep.jpg", "kép.jpg"));
+        // A moved entry's NFD name next to its NFC twin, and two NFD names.
+        assert!(same_name("kép.jpg", "ke\u{301}p.jpg"));
+        assert!(same_name("ke\u{301}p.jpg", "ke\u{301}p.jpg"));
+        assert!(!same_name("Ke\u{301}p.jpg", "ke\u{301}p.jpg"));
+    }
+
+    #[test]
+    fn a_path_has_a_parent_below_uploads_and_contains_its_own_paths() {
+        assert_eq!(UploadsPath::root().parent(), None);
+        assert_eq!(
+            path("uploads/a b/ke\u{301}p.jpg").parent(),
+            Some(path("uploads/a b"))
+        );
+        assert_eq!(path("uploads/a").parent(), Some(UploadsPath::root()));
+        for (inner, outer, within) in [
+            ("uploads", "uploads", true),
+            ("uploads/a", "uploads", true),
+            ("uploads/a/b", "uploads/a", true),
+            ("uploads/ab", "uploads/a", false),
+            ("uploads/a", "uploads/a/b", false),
+            ("uploads/a.b", "uploads/a", false),
+        ] {
+            assert_eq!(
+                path(inner).is_within(&path(outer)),
+                within,
+                "{inner} in {outer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_keeps_the_folder_and_a_move_keeps_the_name() {
+        let entry = path("uploads/posts/ke\u{301}p.jpg");
+        let name = FolderName::parse(" új  kép.jpg ").expect("valid");
+        assert_eq!(
+            renamed_path(&entry, &name),
+            Ok(path("uploads/posts/új  kép.jpg"))
+        );
+        // The name stays as the volume has it, NFD included.
+        assert_eq!(
+            moved_path(&entry, &path("uploads/docs")),
+            Ok(path("uploads/docs/ke\u{301}p.jpg"))
+        );
+        assert_eq!(
+            moved_path(&entry, &UploadsPath::root()),
+            Ok(path("uploads/ke\u{301}p.jpg"))
+        );
+        // Into the folder it is in already: the path is its own, which the
+        // volume then answers as taken.
+        assert_eq!(
+            moved_path(&entry, &path("uploads/posts")),
+            Ok(entry.clone())
+        );
+        let top = UploadsPath::root();
+        assert_eq!(renamed_path(&top, &name), Err(RelocationError::TopFolder));
+        assert_eq!(
+            moved_path(&top, &path("uploads/a")),
+            Err(RelocationError::TopFolder)
+        );
+        let folder = path("uploads/a");
+        for into in ["uploads/a", "uploads/a/b", "uploads/a/b/c"] {
+            assert_eq!(
+                moved_path(&folder, &path(into)),
+                Err(RelocationError::IntoItself),
+                "{into}"
+            );
+        }
+        assert_eq!(
+            moved_path(&folder, &path("uploads/ab")),
+            Ok(path("uploads/ab/a"))
+        );
+    }
+
+    #[test]
+    fn a_fixed_folder_stays_where_it_is_and_its_files_do_not() {
+        for fixed in FIXED_FOLDERS {
+            // A typo here would let the folder go.
+            assert!(UploadsPath::parse(fixed).is_ok(), "{fixed}");
+        }
+        let pdfs = path(diaktoll::PDF_FOLDER);
+        let name = FolderName::parse("diáktoll régi").expect("valid");
+        assert_eq!(
+            renamed_path(&pdfs, &name),
+            Err(RelocationError::FixedFolder)
+        );
+        assert_eq!(
+            moved_path(&pdfs, &path("uploads/docs")),
+            Err(RelocationError::FixedFolder)
+        );
+        // `uploads` holds it, and stays refused as the top folder.
+        assert_eq!(
+            renamed_path(&UploadsPath::root(), &name),
+            Err(RelocationError::TopFolder)
+        );
+        // Its files and folders, and folders of a similar name, are free.
+        let pdf = path("uploads/diaktoll/2021 ősz.pdf");
+        assert_eq!(
+            moved_path(&pdf, &path("uploads/docs")),
+            Ok(path("uploads/docs/2021 ősz.pdf"))
+        );
+        assert_eq!(
+            renamed_path(&pdf, &FolderName::parse("2021 tavasz.pdf").expect("valid")),
+            Ok(path("uploads/diaktoll/2021 tavasz.pdf"))
+        );
+        for free in [
+            "uploads/diaktoll/régi",
+            "uploads/diaktoll2",
+            "uploads/Diaktoll",
+        ] {
+            assert_eq!(
+                renamed_path(&path(free), &name).map(|_| ()),
+                Ok(()),
+                "{free}"
+            );
+            assert!(
+                moved_path(&path(free), &path("uploads/docs")).is_ok(),
+                "{free}"
+            );
+        }
+        // Something may still be moved into it.
+        assert_eq!(
+            moved_path(&path("uploads/a.pdf"), &pdfs),
+            Ok(path("uploads/diaktoll/a.pdf"))
+        );
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_extension_in_any_case() {
+        for (old, new, kept) in [
+            ("Meghívó.pdf", "Meghívó 2026.pdf", true),
+            ("kép.JPG", "kép.jpg", true),
+            ("a.b.docx", "c.DOCX", true),
+            ("README", "OLVASS", true),
+            ("a.pdf", "a.html", false),
+            ("a.jpg", "a.jpeg", false),
+            ("a.pdf", "a", false),
+            ("a", "a.pdf", false),
+            ("a.pdf", "a.pdf.exe", false),
+        ] {
+            assert_eq!(keeps_extension(old, new), kept, "{old} -> {new}");
+        }
+        assert_eq!(extension_of("a.b.PDF"), Some("PDF"));
+        assert_eq!(extension_of("a."), Some(""));
+        assert_eq!(extension_of("a"), None);
     }
 
     #[test]
@@ -698,6 +1005,87 @@ mod tests {
         #[test]
         fn the_kind_ignores_case(name in "[a-z]{1,4}\\.(jpg|pdf|docx|xls|pptx|txt)") {
             prop_assert_eq!(FileKind::from_name(&name.to_uppercase()), FileKind::from_name(&name));
+        }
+
+        #[test]
+        fn a_rename_or_a_move_stays_below_uploads(
+            entry in prop_oneof![
+                hostile_path().prop_map(|path| format!("uploads/{path}")),
+                // The fixed folder, what lies in it, and its look-alikes.
+                "uploads/diaktoll(/[a-zé]{1,4})?",
+                "uploads/[dD]iaktoll[a-z2]{1,2}",
+            ],
+            other in prop_oneof![hostile_path(), hostile_path().prop_map(|path| format!("uploads/{path}"))],
+        ) {
+            let (Ok(entry), Ok(folder)) = (UploadsPath::parse(&entry), UploadsPath::parse(&other)) else {
+                return Ok(());
+            };
+            let parent = entry.parent().expect("below uploads");
+            prop_assert!(entry.is_within(&parent) && entry.is_within(&UploadsPath::root()));
+            let fixed = FIXED_FOLDERS
+                .iter()
+                .any(|fixed| path(fixed).is_within(&entry));
+            if let Ok(name) = FolderName::parse(entry.name()) {
+                match renamed_path(&entry, &name) {
+                    Ok(renamed) => {
+                        prop_assert!(!fixed);
+                        prop_assert_eq!(UploadsPath::parse(renamed.as_str()), Ok(renamed.clone()));
+                        prop_assert_eq!(renamed.parent(), Some(parent.clone()));
+                    }
+                    Err(error) => {
+                        prop_assert_eq!(error, RelocationError::FixedFolder);
+                        prop_assert!(fixed);
+                    }
+                }
+            }
+            match moved_path(&entry, &folder) {
+                Ok(moved) => {
+                    // A checked path, in the target folder, under the old name.
+                    prop_assert!(!fixed);
+                    prop_assert_eq!(UploadsPath::parse(moved.as_str()), Ok(moved.clone()));
+                    prop_assert_eq!(moved.parent(), Some(folder.clone()));
+                    prop_assert_eq!(moved.name(), entry.name());
+                    prop_assert!(!folder.is_within(&entry));
+                }
+                Err(RelocationError::FixedFolder) => prop_assert!(fixed),
+                Err(error) => {
+                    prop_assert_eq!(error, RelocationError::IntoItself);
+                    prop_assert!(!fixed && folder.is_within(&entry));
+                }
+            }
+        }
+
+        #[test]
+        fn a_kept_extension_is_one_that_ignores_case(
+            stem in "[a-zé ]{1,8}",
+            old in "[a-zA-Z]{0,5}",
+            new in "[a-zA-Z]{0,5}",
+        ) {
+            let old_name = format!("{stem}.{old}");
+            let shouted = format!("x{stem}.{}", old.to_uppercase());
+            prop_assert!(keeps_extension(&old_name, &shouted));
+            prop_assert_eq!(
+                keeps_extension(&old_name, &format!("{stem}.{new}")),
+                old.eq_ignore_ascii_case(&new)
+            );
+            prop_assert!(!keeps_extension(&old_name, &stem));
+        }
+
+        #[test]
+        fn a_name_is_the_same_in_either_form_and_either_order(
+            name in prop_oneof!["\\PC{0,12}", "[aeiouAEIOU\u{301}\u{308}\u{30B}]{0,8}"],
+            other in prop_oneof!["\\PC{0,12}", "[aeiouAEIOU\u{301}\u{308}\u{30B}]{0,8}"],
+        ) {
+            let nfc: String = name.nfc().collect();
+            let nfd: String = name.nfd().collect();
+            for (existing, wanted) in [(&nfd, &nfc), (&nfc, &nfd), (&nfd, &nfd), (&name, &nfd)] {
+                prop_assert!(same_name(existing, wanted), "{:?} {:?}", existing, wanted);
+            }
+            prop_assert_eq!(same_name(&name, &other), same_name(&other, &name));
+            prop_assert_eq!(
+                same_name(&nfd, &other),
+                nfc == other.nfc().collect::<String>()
+            );
         }
     }
 }

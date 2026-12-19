@@ -1328,6 +1328,59 @@ export const hu = {
       up: "Vissza a szülőmappába",
       empty: "Ebben a mappában nincs választható fájl.",
     },
+    // „Átnevezés” of a row (ADR 0015 §5). `path` is the entry's path.
+    rename: {
+      open: "Átnevezés",
+      // The button's name for a screen reader: every row has one.
+      open_for: "Átnevezés: %{name}",
+      description: "Ezt nevezed át: %{path}",
+      name: "Az új név",
+      // A file keeps its extension (`errors.media.extension_changed`).
+      // `extension` is the old name's, with its dot.
+      keeps_extension:
+        "A kiterjesztés nem változhat: az új név is „%{extension}” végű legyen.",
+      no_extension:
+        "Ennek a fájlnak nincs kiterjesztése, ezért az új nevében sem lehet pont.",
+      submit: "Átnevezés",
+      // When posts or pages name the file: the press confirms the warning.
+      submit_anyway: "Átnevezés így is",
+      done: "Az átnevezés megtörtént.",
+    },
+    // „Áthelyezés” of a row: the dialog browses the folders.
+    move: {
+      open: "Áthelyezés",
+      open_for: "Áthelyezés: %{name}",
+      description: "Ezt helyezed át: %{path}",
+      // `path` is the folder that the dialog shows, where the entry goes.
+      folder: "Ide kerül: %{path}",
+      up: "Vissza a szülőmappába",
+      empty: "Ebben a mappában nincs almappa.",
+      // The folder shown is the entry's own.
+      same_folder: "Most is ebben a mappában van. Válassz másik mappát!",
+      submit: "Áthelyezés ide",
+      submit_anyway: "Áthelyezés ide így is",
+      done: "Az áthelyezés megtörtént.",
+    },
+    // The posts and pages whose body names the file, or a file of the
+    // folder, read when the dialog opens. Release 1 rewrites no link
+    // (ADR 0015 §5), so the warning says so.
+    references: {
+      loading: "Megnézzük, hol szerepel…",
+      file: "Ez a fájl %{count} helyen szerepel.",
+      folder: "A mappa fájljai %{count} helyen szerepelnek.",
+      none_file: "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel.",
+      none_folder:
+        "A mappa fájljai egyetlen bejegyzésben és oldalon sem szerepelnek.",
+      not_rewritten:
+        "A hivatkozásokat a rendszer nem írja át: ezeken a helyeken a régi cím marad, amely ezután nem vezet sehova, amíg kézzel ki nem javítod.",
+      failed:
+        "Nem sikerült megnézni, hol szerepel. A hivatkozásokat a rendszer így sem írja át.",
+      // One place; `title` is the post's or the page's title.
+      posts: "Bejegyzés: %{title}",
+      pages: "Oldal: %{title}",
+      // `place` is one of the two above.
+      trashed: "%{place} (a lomtárban)",
+    },
   },
   // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
   // filter, `deleted_at` and `deleted_by` the columns that it adds. The keys
@@ -1538,8 +1591,8 @@ export const hu = {
       grants_changed: "Egyéni jogosultságok módosítása",
       media_folder_create: "Mappa létrehozása",
       media_upload: "Fájl feltöltése",
-      media_rename: "Fájl átnevezése",
-      media_move: "Fájl áthelyezése",
+      media_rename: "Fájl vagy mappa átnevezése",
+      media_move: "Fájl vagy mappa áthelyezése",
       media_delete: "Fájl lomtárba helyezése",
       media_restore: "Fájl visszaállítása a lomtárból",
       media_purge: "Fájl végleges törlése",
@@ -2138,6 +2191,18 @@ export const hu = {
       "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
     // The upload dialog asks instead of showing this one.
     "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
+    // A rename or a move of `uploads` itself.
+    "media.top_folder":
+      "A médiatár legfelső mappája nem nevezhető át és nem helyezhető át.",
+    // A folder that backend3 names by its path, so far the Diáktoll issues'
+    // PDF folder, uploads/diaktoll (`FIXED_FOLDERS` of media_paths.rs).
+    "media.fixed_folder":
+      "Ezt a mappát a rendszer ezen a néven keresi (például a Diáktoll-számok PDF-jeit), ezért nem nevezhető át és nem helyezhető át.",
+    "media.move_into_itself":
+      "Egy mappa nem kerülhet önmagába vagy a saját almappájába. Válassz másik mappát!",
+    // The rename dialog names the extension beside the input.
+    "media.extension_changed":
+      "Átnevezéskor a fájl kiterjesztése, a név utolsó pont utáni része nem változhat; a kis- és nagybetű mindegy.",
     // An address that another account has, a deleted one included (ADR 0011
     // §3).
     "user.email_taken":

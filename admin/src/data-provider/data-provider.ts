@@ -69,9 +69,10 @@
  * (`./sign-in-lock-methods.ts`), a resource's whole tree, `TREE_METHODS`
  * (`./tree-methods.ts`, `./tree-handlers.ts`), the move of a record in a
  * list whose order the editors set by hand, `LIST_ORDER_METHODS`
- * (`./list-order-methods.ts`, `./list-order-handlers.ts`), and one ISO week
- * of the canteen's days, `CANTEEN_WEEK_METHODS`
- * (`./canteen-week-methods.ts`).
+ * (`./list-order-methods.ts`, `./list-order-handlers.ts`), one ISO week of
+ * the canteen's days, `CANTEEN_WEEK_METHODS` (`./canteen-week-methods.ts`),
+ * and the rename and the move of a media library entry with the posts and
+ * pages that name it, `MEDIA_METHODS` (`./media-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -115,6 +116,7 @@ import {
   type LabelUsageMethods,
 } from "./label-usage-methods"
 import { LIST_ORDER_METHODS, type ListOrderMethods } from "./list-order-methods"
+import { MEDIA_METHODS, type MediaMethods } from "./media-methods"
 import {
   PAGE_MENU_ITEMS_METHODS,
   type PageMenuItemsMethods,
@@ -169,6 +171,7 @@ export const ALL_METHODS = [
   ...TREE_METHODS,
   ...LIST_ORDER_METHODS,
   ...CANTEEN_WEEK_METHODS,
+  ...MEDIA_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -192,7 +195,8 @@ export type AdminDataProvider = DataProvider &
   SignInLockMethods &
   TreeMethods &
   ListOrderMethods &
-  CanteenWeekMethods
+  CanteenWeekMethods &
+  MediaMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

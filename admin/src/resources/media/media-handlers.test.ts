@@ -9,6 +9,7 @@ import {
   MEDIA_RESOURCE,
   createMediaHandlers,
   parseMediaEntry,
+  parseMediaReference,
   type MediaUpload,
 } from "./media-handlers"
 
@@ -182,6 +183,113 @@ describe("the media library's handlers", () => {
     })
     await expect(
       provider(201, {}).dataProvider.create(MEDIA_RESOURCE, create)
+    ).rejects.toThrow("ra.notification.http_error")
+  })
+})
+
+describe("parseMediaReference", () => {
+  const POST = { resource: "posts", id: 7, title: "Meghívó", trashed: false }
+
+  it("reads a post and a page with exactly the binding's fields", () => {
+    expect(parseMediaReference({ ...POST, slug: "x" })).toEqual(POST)
+    const page = { resource: "pages", id: 2, title: "Felvételi", trashed: true }
+    expect(parseMediaReference(page)).toEqual(page)
+  })
+
+  it.each([
+    ["no object", "posts"],
+    ["null", null],
+    ["an unknown resource", { ...POST, resource: "events" }],
+    ["a resource every object has", { ...POST, resource: "toString" }],
+    ["an id that is not a whole number", { ...POST, id: 1.5 }],
+    ["an id given as text", { ...POST, id: "7" }],
+    ["no title", { ...POST, title: undefined }],
+    ["a trash flag that is not a boolean", { ...POST, trashed: "false" }],
+  ])("refuses %s", (_case, value) => {
+    expect(parseMediaReference(value)).toBeUndefined()
+  })
+})
+
+describe("the rename, the move and the references", () => {
+  it("read the references of one path, with the query's signal", async () => {
+    const rows = [
+      { resource: "posts", id: 7, title: "Meghívó", trashed: false },
+      { resource: "pages", id: 2, title: "Felvételi", trashed: true },
+    ]
+    const { fetch, dataProvider } = provider(200, { data: rows, total: 2 })
+    const { signal } = new AbortController()
+    await expect(
+      dataProvider.getMediaReferences(MEDIA_RESOURCE, {
+        path: "uploads/a b/Meghívó (új).pdf",
+        signal,
+      })
+    ).resolves.toEqual({ data: rows })
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe(
+      "/api/admin/media/references?path=uploads%2Fa+b%2FMegh%C3%ADv%C3%B3+%28%C3%BAj%29.pdf"
+    )
+    expect(init?.method ?? "GET").toBe("GET")
+    expect(init?.signal).toBe(signal)
+  })
+
+  it("refuse an answer with an unreadable reference", async () => {
+    const { dataProvider } = provider(200, {
+      data: [{ resource: "events", id: 1, title: "x", trashed: false }],
+      total: 1,
+    })
+    await expect(
+      dataProvider.getMediaReferences(MEDIA_RESOURCE, { path: "uploads/a" })
+    ).rejects.toThrow("ra.notification.http_error")
+  })
+
+  it("post a rename with exactly its two members and answer the entry", async () => {
+    const { fetch, dataProvider } = provider(200, file("b.pdf"))
+    // Only the binding's members go, whatever the caller passes.
+    const data = { path: "uploads/a.pdf", name: "b.pdf", extra: 1 }
+    await expect(
+      dataProvider.renameMedia(MEDIA_RESOURCE, { data })
+    ).resolves.toEqual({ data: file("b.pdf") })
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe("/api/admin/media/rename")
+    expect(init?.method).toBe("POST")
+    expect(JSON.parse(String(init?.body))).toEqual({
+      path: "uploads/a.pdf",
+      name: "b.pdf",
+    })
+  })
+
+  it("post a move with exactly its two members and answer the entry", async () => {
+    const { fetch, dataProvider } = provider(200, file("a.pdf"))
+    const data = { path: "uploads/a.pdf", folder: "uploads/posts", extra: 1 }
+    await expect(
+      dataProvider.moveMedia(MEDIA_RESOURCE, { data })
+    ).resolves.toEqual({ data: file("a.pdf") })
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe("/api/admin/media/move")
+    expect(init?.method).toBe("POST")
+    expect(JSON.parse(String(init?.body))).toEqual({
+      path: "uploads/a.pdf",
+      folder: "uploads/posts",
+    })
+  })
+
+  it("reject a refused rename with its envelope, and an unreadable answer", async () => {
+    const envelope = {
+      error: "media.extension_changed",
+      description: "d",
+      field: "name",
+      params: {},
+    }
+    const rename = { data: { path: "uploads/a.pdf", name: "a.html" } }
+    await expect(
+      provider(422, envelope).dataProvider.renameMedia(MEDIA_RESOURCE, rename)
+    ).rejects.toMatchObject({
+      message: "errors.media.extension_changed",
+      status: 422,
+      body: envelope,
+    })
+    await expect(
+      provider(200, {}).dataProvider.renameMedia(MEDIA_RESOURCE, rename)
     ).rejects.toThrow("ra.notification.http_error")
   })
 })

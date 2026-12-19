@@ -98,7 +98,12 @@ ADR 0005 (bindings) before changing anything here.
   `createTreeHandlers`, and `moveInList`, the move of a record to an index of
   a flat list whose order the editors set by hand, which answers the moved
   record (`src/data-provider/list-order-methods.ts`), registered with
-  `createListOrderHandlers`. They are called through
+  `createListOrderHandlers`, and `getMediaReferences`, the posts and pages
+  whose body names a file of the media library, or a file of a folder, which
+  the dialogs of „Átnevezés” and „Áthelyezés” read when they open, and
+  `renameMedia` and `moveMedia`, which answer the entry under its new path
+  (`src/data-provider/media-methods.ts`), registered with the media
+  library's handlers. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource

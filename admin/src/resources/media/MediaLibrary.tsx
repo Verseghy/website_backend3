@@ -1,7 +1,9 @@
 /**
  * The „Médiatár” screen (ADR 0015 §5; parity FILE-01): the folder tree of
  * `uploads/`, the entries of one folder, „Feltöltés” by button or drag and
- * drop, „Új mappa” and „URL másolása”.
+ * drop, „Új mappa”, „URL másolása”, and „Átnevezés” and „Áthelyezés” of a
+ * row, which warn of the posts and pages that name the entry
+ * (`RelocateButtons.tsx`).
  *
  * The folder is in the address, `/admin/media?path=uploads/posts`, so a
  * reload, a bookmark and the Back button keep it (ADR 0004). The path is the
@@ -23,6 +25,7 @@ import { ResourceList } from "@/resources/ResourceList"
 import { CopyUrlButton } from "./CopyUrlButton"
 import { FolderTree } from "./FolderTree"
 import { NewFolderButton } from "./NewFolderButton"
+import { RelocateButtons } from "./RelocateButtons"
 import { UploadButton, UploadDropTarget } from "./UploadButton"
 import { UploadDialog } from "./UploadDialog"
 import { FOLDER_SORT } from "./folder-query"
@@ -112,6 +115,14 @@ export function MediaLibrary() {
                 <CopyUrlButton name={name} url={public_url} />
               )
             }
+          />
+          <DataTable.Col<MediaEntryResponse>
+            cellClassName="text-right"
+            render={(entry) => (
+              <ResourceAccessGate action="edit">
+                <RelocateButtons entry={entry} />
+              </ResourceAccessGate>
+            )}
           />
         </DataTable>
       </div>

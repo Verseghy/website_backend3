@@ -36,8 +36,8 @@ pub struct ListResponse<T> {
 impl<T> ListResponse<T> {
     /// The answer of a list that is not paged: every row on one page. For the
     /// fixed lists, whose few rows the code defines (the roles, the
-    /// permissions), one folder of the media library, and the actors of the
-    /// activity log.
+    /// permissions), one folder of the media library, the posts and pages that
+    /// name one of its entries, and the actors of the activity log.
     ///
     /// - `data`: the rows of the whole list, in its order.
     #[must_use]

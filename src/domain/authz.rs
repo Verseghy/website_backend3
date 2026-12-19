@@ -980,6 +980,11 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Create,
                 &[Requirement::Permission(Permission::ManageMedia)],
             ),
+            // A rename or a move of a file or a folder (ADR 0015 §5).
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
         ],
     },
     ResourceAccess {
