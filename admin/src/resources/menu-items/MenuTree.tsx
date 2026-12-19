@@ -23,9 +23,12 @@
  *
  * „Fel” and „Le” on the selected item move it among the items of its
  * menücsoport, or a menücsoport among the others, which is its place in the
- * public menu (parity MENU-03, `POST /api/admin/menu-items/{id}/move`); the
- * generic screen holds them too. A move to another menücsoport and drag and
- * drop come with their own slices.
+ * public menu; „Beljebb” puts it last into the menücsoport above it, and
+ * „Kijjebb” takes an item out of its menücsoport, right after it on the top
+ * level (parity MENU-03, `POST /api/admin/menu-items/{id}/move`). The generic
+ * screen holds them too, and disables every move that would make a third
+ * level ({@link MENU_MAX_DEPTH}): a menücsoport with items cannot go into
+ * another. Drag and drop comes with its own slice.
  */
 import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
 import type { TreeNodeState } from "@/components/tree/Tree"

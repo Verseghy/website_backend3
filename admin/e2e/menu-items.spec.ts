@@ -7,17 +7,20 @@
  * menücsoport collapses and expands. A node opens its edit form beside the
  * tree, which a reload keeps; an edit turns the item into another kind
  * without moving it, the tree shows its new name, and a link of the wrong
- * form is refused at its input. The selected item moves among the items of
- * its menücsoport with „Fel” and „Le” from the keyboard, the focus staying
- * on the buttons, and a reload shows the order that the server keeps.
+ * form is refused at its input. The create form's parent picker shows the
+ * tree, with the items of a menücsoport disabled. The selected item moves
+ * among the items of its menücsoport with „Fel” and „Le” from the keyboard,
+ * and out of its menücsoport with „Kijjebb” and back into it with
+ * „Beljebb”, the focus staying on the buttons, and a reload shows the
+ * places that the server keeps.
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
  * which, a hidden one, it links. The menu has no trash yet, so each test's
  * items are moved out of the live ones with `psql` when the test ends
  * (`database.ts`): no tree shows them, and they take no place in the menu.
  * Every name ends in random characters, so the tests that run beside each
- * other find only their own items in the one tree they share. The move's
- * test ends with a reload of an item's form, and waits until the form has
+ * other find only their own items in the one tree they share. The moves'
+ * tests end with a reload of an item's form, and waits until the form has
  * read the item, so that no read of it comes after the cleanup.
  */
 import { randomUUID } from "node:crypto"
@@ -193,6 +196,16 @@ async function openTopLevelCreate(page: Page) {
 }
 
 /**
+ * The create form's parent picker.
+ *
+ * @param page - the test's page.
+ * @returns its radio group.
+ */
+function parentPicker(page: Page): Locator {
+  return page.getByRole("radiogroup", { name: "Menücsoport", exact: true })
+}
+
+/**
  * Opens the create form for a menücsoport with its button in the tree.
  *
  * @param page - the test's page, on the tree.
@@ -205,10 +218,31 @@ async function openChildCreate(page: Page, group: string) {
   await expect(
     page.getByRole("heading", { name: "Menüpont létrehozása" })
   ).toBeVisible()
-  // The menücsoport is already chosen, so its picker offers to replace it.
+  // The menücsoport is already chosen in the parent picker.
   await expect(
-    page.getByRole("button", { name: "Menücsoport Csere", exact: true })
-  ).toBeVisible()
+    parentPicker(page).getByRole("radio", { name: group, exact: true })
+  ).toBeChecked()
+}
+
+/**
+ * Presses Enter on the focused move button and waits for the move's answer,
+ * which is the whole tree.
+ *
+ * @param page - the test's page, with a move button focused.
+ * @returns the request's body.
+ */
+async function pressMove(page: Page): Promise<unknown> {
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.endsWith("/move") &&
+      response.request().method() === "POST"
+  )
+  await page.keyboard.press("Enter")
+  const response = await answer
+  expect(response.status()).toBe(200)
+  const tree = (await response.json()) as { data: unknown[] }
+  expect(tree.data.length).toBeGreaterThanOrEqual(3)
+  return response.request().postDataJSON() as unknown
 }
 
 /**
@@ -304,8 +338,12 @@ test.describe("the „Információk menü”", () => {
       },
     })
 
-    // An external link goes last into the same menücsoport.
+    // An external link goes last into the same menücsoport. The picker
+    // offers no item of a menücsoport as a parent: the menu has two levels.
     await openChildCreate(page, group)
+    await expect(
+      parentPicker(page).getByRole("radio", { name: pageItem, exact: true })
+    ).toBeDisabled()
     await name.fill(external)
     await externalLink.click()
     await link.fill("https://example.org/partner")
@@ -388,6 +426,7 @@ test.describe("the „Információk menü”", () => {
     await expect(
       page.getByRole("button", { name: /^Menücsoport / })
     ).toHaveCount(0)
+    await expect(parentPicker(page)).toHaveCount(0)
 
     // To a page link: the link goes, the page comes, the place stays.
     await name.fill(`${item} oldal`)
@@ -456,25 +495,7 @@ test.describe("the „Információk menü”", () => {
       treeOf(page).getByRole("button", { name: "Fel", exact: true })
     ).toHaveCount(1)
 
-    /**
-     * Presses Enter on the focused move button and waits for the move's
-     * answer, which is the whole tree.
-     *
-     * @returns the request's body.
-     */
-    const pressEnter = async () => {
-      const answer = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname.endsWith("/move") &&
-          response.request().method() === "POST"
-      )
-      await page.keyboard.press("Enter")
-      const response = await answer
-      expect(response.status()).toBe(200)
-      const tree = (await response.json()) as { data: unknown[] }
-      expect(tree.data.length).toBeGreaterThanOrEqual(4)
-      return response.request().postDataJSON() as unknown
-    }
+    const pressEnter = () => pressMove(page)
 
     // The keyboard reaches „Fel” from the selected node's link: it is the
     // next stop of the tab order („Le” is disabled at the end of the list).
@@ -515,6 +536,73 @@ test.describe("the „Információk menü”", () => {
     // `404` (`admin/CLAUDE.md`, "The admin gate").
     await expect(
       page.getByRole("heading", { name: `Menüpont szerkesztése: ${third}` })
+    ).toBeVisible()
+  })
+
+  test("move the selected item out of its menücsoport with „Kijjebb” and back into it with „Beljebb” from the keyboard, and keep its place after a reload", async ({
+    page,
+  }) => {
+    const group = writtenName("E2E szint")
+    const [first, second] = [`${group} első`, `${group} második`]
+    await signIn(page)
+    await page.goto(TREE)
+    const groupId = await createItem(page, group, null)
+    await createItem(page, first, groupId)
+    const secondId = await createItem(page, second, groupId)
+
+    await page.goto(`${TREE}/${String(secondId)}`)
+    const { list } = await childrenOf(page, group)
+    await expect(list.getByRole("link")).toHaveText([first, second])
+    /**
+     * A move button of the selected item, wherever the tree shows it.
+     *
+     * @param name - the button's label.
+     * @returns its locator.
+     */
+    const button = (name: string) =>
+      node(page, second).getByRole("button", { name, exact: true })
+    // Under the item above it would be a third level.
+    await expect(button("Beljebb")).toBeDisabled()
+    await expect(button("Kijjebb")).toBeEnabled()
+
+    // „Kijjebb”: onto the top level, right after the menücsoport.
+    await button("Kijjebb").focus()
+    expect(await pressMove(page)).toMatchObject({ parentId: null })
+    await expect(list.getByRole("link")).toHaveText([first])
+    await expect(
+      treeOf(page).getByRole("link", { name: second, exact: true })
+    ).toHaveAttribute("aria-current", "page")
+    // The node was mounted anew on the top level, where it has no
+    // menücsoport to leave: the focus is on its first enabled button.
+    await expect(button("Kijjebb")).toBeDisabled()
+    await expect(button("Fel")).toBeFocused()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${second}”` })
+    ).toHaveText(
+      new RegExp(
+        `^„${second}” új helye: a felső szinten \\d+\\. a\\(z\\) \\d+ közül\\.$`
+      )
+    )
+
+    // „Beljebb”: last into the menücsoport above it, its old one.
+    await expect(button("Beljebb")).toBeEnabled()
+    await button("Beljebb").focus()
+    expect(await pressMove(page)).toEqual({ parentId: groupId, index: 1 })
+    await expect(list.getByRole("link")).toHaveText([first, second])
+    await expect(button("Beljebb")).toBeDisabled()
+    await expect(button("Fel")).toBeFocused()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${second}”` })
+    ).toHaveText(`„${second}” új helye: „${group}” alatt 2. a(z) 2 közül.`)
+
+    // The server keeps the place: a reload reads it, and the form waits for
+    // its read of the item before the test ends (`afterEach`).
+    await page.reload()
+    await expect(
+      (await childrenOf(page, group)).list.getByRole("link")
+    ).toHaveText([first, second])
+    await expect(
+      page.getByRole("heading", { name: `Menüpont szerkesztése: ${second}` })
     ).toBeVisible()
   })
 })

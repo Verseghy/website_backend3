@@ -104,16 +104,12 @@
 //! that the item's kind does not use; `menu.internal_link_invalid` and
 //! `menu.external_link_invalid`, a link that is no path of the site or no
 //! `http` or `https` address; `menu.cycle`, an item under itself or one of
-//! its descendants, which only the moves of the tree can ask for, so no
-//! route of the menu answers it before they come (a create names no item
-//! and an edit no parent); and `menu.max_depth`, an item below the menu's
-//! two levels. A missing or trashed page or parent is the shared
-//! `field_unavailable_record`.
-//!
-//! The move of a menu item among its siblings (MENU-03, ADR 0018 §3.3) adds
-//! `menu.parent_change_unsupported`, the `422` on `parentId` of a move that
-//! names another parent than the item's own, until the move to another
-//! parent, a slice of its own, takes such a move.
+//! its descendants, which only a move to another parent can ask for (a
+//! create names no item and an edit no parent), on its `parentId`; and
+//! `menu.max_depth`, an item, or one of the items under a moved one, below
+//! the menu's two levels. A missing or trashed page or parent is the shared
+//! `field_unavailable_record`. The move of a menu item (MENU-03, ADR 0018
+//! §3.3) answers these on `parentId`, the member of its body.
 //!
 //! The event writes (parity EVT-02, EVT-03; ADR 0010 point 6) add
 //! `event.ends_before_start`, the `422` of an end before the start, on the
@@ -522,21 +518,16 @@ pub enum ErrorCode {
     #[serde(rename = "menu.external_link_invalid")]
     MenuExternalLinkInvalid,
     /// `422`: a menu item would be its own parent, or the child of one of its
-    /// descendants. `field`: `parent_id`. Reserved for the moves of the tree
-    /// (ADR 0018 §3.3): no route answers it yet, because a create names no
-    /// item that could be the parent and an edit never moves one.
+    /// descendants. `field`: `parentId`, of a move to another parent (ADR
+    /// 0018 §3.2, §3.3); a create names no item that could be the parent and
+    /// an edit never moves one, so they never answer it.
     #[serde(rename = "menu.cycle")]
     MenuCycle,
-    /// `422`: under the parent, the menu item would be deeper than the two
-    /// levels of the „Információk menü”. `field`: `parent_id`.
+    /// `422`: under the parent, the menu item, or one of the items under a
+    /// moved one, would be deeper than the two levels of the „Információk
+    /// menü”. `field`: `parent_id` of a create, `parentId` of a move.
     #[serde(rename = "menu.max_depth")]
     MenuMaxDepth,
-    /// `422`: a move of a menu item named another parent than the item's own.
-    /// So far a move only reorders an item among its siblings (ADR 0018
-    /// §3.3); the move to another parent comes with its own slice.
-    /// `field`: `parentId`.
-    #[serde(rename = "menu.parent_change_unsupported")]
-    MenuParentChangeUnsupported,
     /// `422`: an event's end is before its start, compared as instants.
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
@@ -807,7 +798,6 @@ impl ErrorCode {
             | Self::MenuExternalLinkInvalid
             | Self::MenuCycle
             | Self::MenuMaxDepth
-            | Self::MenuParentChangeUnsupported
             | Self::EventEndsBeforeStart
             | Self::SiteSettingsTooManyPhones
             | Self::SiteSettingsPhoneInvalid
@@ -1017,9 +1007,6 @@ impl ErrorCode {
                 "A menu item cannot be placed under itself or under one of its own items"
             }
             Self::MenuMaxDepth => "The menu has at most two levels",
-            Self::MenuParentChangeUnsupported => {
-                "A move keeps the menu item under its own parent: it reorders the item among its siblings"
-            }
             Self::EventEndsBeforeStart => "The event's end is before its start",
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
@@ -1324,11 +1311,6 @@ mod tests {
             (ErrorCode::MenuCycle, 422, "menu.cycle"),
             (ErrorCode::MenuMaxDepth, 422, "menu.max_depth"),
             (
-                ErrorCode::MenuParentChangeUnsupported,
-                422,
-                "menu.parent_change_unsupported",
-            ),
-            (
                 ErrorCode::EventEndsBeforeStart,
                 422,
                 "event.ends_before_start",
@@ -1453,7 +1435,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

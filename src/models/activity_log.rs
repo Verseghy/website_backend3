@@ -141,7 +141,12 @@ pub struct Entry {
     /// Facts about the action as a JSON object: the changed field names of an
     /// update ([`crate::domain::activity::changed_fields_details`]), the old
     /// and new path and the size of a media operation, the counts of a batch
-    /// action (ADR 0011 §5). Never the changed values.
+    /// action (ADR 0011 §5), and the ids of the old and the new parent of a
+    /// menu item's move to another parent, `null` for the top level
+    /// ([`crate::domain::menu::move_entry_details`]). Never the changed
+    /// values, but for that move's parents: ADR 0090 §2 amends ADR 0011 §5
+    /// for them (research: DECISIONS R61 (D277)), and they are ids, never
+    /// free text.
     pub details: Option<Map<String, Value>>,
     /// The request id that groups the entries of one request: Loco's
     /// `LocoRequestId`, 1 to 255 characters. `None` outside a request (tasks,

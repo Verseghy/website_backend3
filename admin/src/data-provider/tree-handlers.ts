@@ -1,9 +1,9 @@
 /**
  * The handlers of a resource's tree (`./tree-methods.ts`, ADR 0018 §3.3,
  * §3.4): `getTree`, the whole tree from `GET /api/admin/<resource>/tree`,
- * and `moveInTree`, the move of one record among its siblings,
- * `POST /api/admin/<resource>/<id>/move`. Both answer every live record as
- * `{ data, total }` with the resource's list item.
+ * and `moveInTree`, the move of one record among its siblings or to another
+ * parent, `POST /api/admin/<resource>/<id>/move`. Both answer every live
+ * record as `{ data, total }` with the resource's list item.
  *
  * `getTree` asks without a query: the server answers the tree whole and
  * refuses any parameter (`422 unknown_filter`, recipe 11, "Fixed lists").

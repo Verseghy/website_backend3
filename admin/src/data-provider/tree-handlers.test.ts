@@ -173,18 +173,18 @@ describe("moveInTree", () => {
 
   it("rejects a refusal with the envelope's Hungarian message and its field", async () => {
     const { provider: data } = provider(422, {
-      error: "menu.parent_change_unsupported",
+      error: "menu.cycle",
       description: "English text",
       field: "parentId",
       params: {},
     })
     const error = await data
-      .moveInTree("probes", { id: 2, parentId: null, index: 0 })
+      .moveInTree("probes", { id: 1, parentId: 2, index: 0 })
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(HttpError)
     expect(error).toMatchObject({
       status: 422,
-      message: "errors.menu.parent_change_unsupported",
+      message: "errors.menu.cycle",
     })
   })
 

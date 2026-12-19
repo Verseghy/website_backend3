@@ -91,7 +91,7 @@ pub enum ActivityAction {
     Publish,
     /// A record was unpublished.
     Unpublish,
-    /// Records were put in a new order.
+    /// Records were put in a new order; a menu item's move to another parent names the old and the new parent in `details`.
     Reorder,
     /// A draft's preview link was replaced.
     PreviewLinkRegenerated,

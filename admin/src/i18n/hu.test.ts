@@ -112,7 +112,6 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.external_link_invalid": [],
   "menu.cycle": [],
   "menu.max_depth": [],
-  "menu.parent_change_unsupported": [],
   "event.ends_before_start": [],
   "site_settings.too_many_phones": ["max"],
   "site_settings.phone_invalid": [],

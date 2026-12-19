@@ -2,22 +2,23 @@
 
 /**
  * The body of `POST /api/admin/menu-items/{id}/move`: where the menu item
- * goes among the items of its menücsoport, or of the top level (ADR 0018
- * §3.3). The answer is the whole tree, as `GET /api/admin/menu-items/tree`
- * sends it.
+ * goes, among the items of a menücsoport or of the top level (ADR 0018
+ * §3.3), with the items under it. The answer is the whole tree, as
+ * `GET /api/admin/menu-items/tree` sends it.
  *
  * Read only from a JSON object with exactly these members; `parentId` may
- * be `null` but not left out. So far `parentId` is the item's own parent:
- * a move reorders the item among its siblings. `index` is its place among
- * them once it is taken out of the list, from 0; a smaller one puts it
- * first and a larger one last.
+ * be `null` but not left out. The item's own parent reorders it among its
+ * siblings; another one takes it there, if the menu allows it (ADR 0018
+ * §3.2). `index` is its place among its new siblings, counted without it,
+ * from 0; a smaller one puts it first and a larger one last.
  */
 export type MenuItemMoveRequest = { 
 /**
- * The menücsoport that the item stays in; `null` for the top level.
+ * The menücsoport that the item goes to, its own or another one; `null`
+ * for the top level.
  */
 parentId: number | null, 
 /**
- * The item's place among its siblings, from 0, clamped to the list.
+ * The item's place among its new siblings, from 0, clamped to the list.
  */
 index: number, };

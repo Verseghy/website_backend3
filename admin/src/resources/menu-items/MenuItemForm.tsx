@@ -11,16 +11,19 @@
  *   (`menuItemEditRequest`), so switching the kind back and forth keeps what
  *   was typed. A hidden page may be chosen; the help text says that the
  *   public menu leaves the item out until the page is published.
- * - A new item goes last into its menücsoport, a top-level item that the
- *   parent picker offers, or onto the top level when none is chosen
- *   (ADR 0018 §3.3). An edit never moves an item, so the edit page shows its
- *   menücsoport without an input.
+ * - A new item goes last into its menücsoport, or onto the top level
+ *   (ADR 0018 §3.3), which the generic tree's parent picker offers
+ *   (`src/components/tree/TreeParentInput.tsx`): the whole menu, with
+ *   „Felső szint” first and every item that the menu's two levels would not
+ *   let take an item disabled. An edit never moves an item, so the edit
+ *   page shows its menücsoport without an input; the tree's „Fel”, „Le”,
+ *   „Beljebb” and „Kijjebb” move it.
  *
  * `required()` gives the name and the link the marker (SHR-07); the page
  * picker shows it too, and its help text says it. Every other rule is the
  * server's alone, shown at its input in Hungarian (SHR-18): the lengths, the
  * forms of the links, a page in the trash, and a parent that is not a live
- * top-level item.
+ * item or that would make a third level.
  */
 import { required, useRecordContext } from "ra-core"
 import { useWatch } from "react-hook-form"
@@ -32,6 +35,7 @@ import {
   type CreateProps,
   type EditProps,
 } from "@/components/admin"
+import { TreeParentInput } from "@/components/tree/TreeParentInput"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
@@ -44,7 +48,7 @@ import {
 import {
   MENU_ITEMS_RESOURCE,
   MENU_ITEM_KINDS,
-  TOP_LEVEL_FILTER,
+  MENU_MAX_DEPTH,
 } from "./menu-item-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
@@ -67,8 +71,13 @@ const DEFAULT_VALUES = {
   parent_id: null,
 }
 
-/** The parents that a new item may have: the top-level items (ADR 0018 §3.2). */
-const PARENT_FILTER = { [TOP_LEVEL_FILTER]: true }
+/**
+ * An item's name, its button's label in the parent picker.
+ *
+ * @param item - the item.
+ * @returns its name.
+ */
+const itemName = (item: MenuItemResponse) => item.name
 
 /**
  * The input of the target that the form's kind uses: the page picker of a
@@ -157,11 +166,14 @@ function MenuItemForm({ edit }: { readonly edit: boolean }) {
       {edit ? (
         <FixedParent />
       ) : (
-        <RecordPicker
+        <TreeParentInput<MenuItemResponse>
           source="parent_id"
-          reference={MENU_ITEMS_RESOURCE}
-          filter={PARENT_FILTER}
+          resource={MENU_ITEMS_RESOURCE}
+          maxDepth={MENU_MAX_DEPTH}
+          nodeName={itemName}
           label="resources.menu_items.fields.parent_id"
+          topLevel="resources.menu_items.top_level"
+          failed="resources.menu_items.tree.failed"
           helperText="resources.menu_items.help.parent_id"
         />
       )}

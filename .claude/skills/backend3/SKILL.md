@@ -1136,11 +1136,16 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      operation has no label: its paths go in `details`, and the trash reads
      a deleted file's former path from there. The table's CHECKs refuse
      the same (ADR 0011 section 5), because a label can never be removed;
-   - `details`: a JSON object, never the changed values. For an update,
+   - `details`: a JSON object, never the changed values but for the one
+     exception below. For an update,
      `changed_fields_details(&changed_field_names(&before, &after))` over
      the revision snapshots before and after (`{"changed_fields": [...]}`);
      for a media operation, `media_details` with the old and new path and the
-     size (`None` for a folder); for a batch, the counts;
+     size (`None` for a folder); for a batch, the counts; for the `reorder`
+     entry of a menu item's move to another parent, `menu::move_entry_details`
+     with the ids of the old and the new parent, `null` for the top level
+     (`{"old_parent_id", "new_parent_id"}`; ADR 0090 §2 amends ADR 0011 §5
+     for it), and none for a move among the siblings;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
@@ -1809,13 +1814,18 @@ holds the details pane and the new-record buttons; the resource's screen
 passes its texts, depth cap, forms and node line (`admin/CLAUDE.md`, "List
 screens").
 
-A move of a record among its siblings (ADR 0018 §3.3) is
-`POST /<resource>/{id}/move` with `{parentId, index}`, so far the menu
-items' (`menu_items::move_item`, parity MENU-03), served as the resource's
-`edit`. The pure plan is generic, `domain::tree::plan_move`: the index
-clamped to the list, and each changed position with its two steps,
-`-(position + 1)` and then the final value, because a non-deferrable unique
-index of the positions would refuse a swap in one `UPDATE`. The model
+A move of a record among its siblings or to another parent (ADR 0018
+§3.3) is `POST /<resource>/{id}/move` with `{parentId, index}`, so far
+the menu items' (`menu_items::move_item`, parity MENU-03), served as the
+resource's `edit`. The pure plan is generic, in `domain::tree`:
+`plan_move` among the siblings, and `plan_tree_move`, which takes the cap
+as `max_depth: Option<u8>` and first checks the new parent (`check_new_parent`:
+missing, a cycle, over the cap, from `depth`, `height` and
+`descendants`) and then plans both lists. Each gives the index clamped to
+the list, and each changed position with its two steps, `-(position + 1)`
+and then the final value, the new parent set in the second, because a
+non-deferrable unique index of the positions would refuse a swap in one
+`UPDATE`. The model reads the item's parent first; among the siblings it
 locks only the live siblings, `FOR NO KEY UPDATE`, in id order, under
 `READ COMMITTED` (ADR 0080 §1, which amends the `SELECT … FOR UPDATE` of
 ADR 0018 §3.3): `FOR UPDATE` would deadlock with a create whose foreign key
@@ -1823,14 +1833,28 @@ takes the parent row `FOR KEY SHARE`. It writes the two steps and one
 `reorder` entry for the moved item, and no revision; `updated_at`,
 `updated_by` and so the version stay as they were, and a move that changes
 no position writes nothing (ADR 0080 §2, an exception to ADR 0011 §2 and
-§4). The answer is the whole tree as the tree route sends it, read in the
-same transaction. The admin's copy of the plan is
-`src/components/tree/tree-moves.ts`, and one shared case table,
-`tests/fixtures/menu_move_cases.json`, runs in both test suites. The
-data-provider method is `moveInTree` (`createTreeHandlers`), and
-`TreeWithDetails` offers „Fel” and „Le” on the selected node, which apply
-the move at once and then show the server's tree, or roll it back with the
-Hungarian message (`src/components/tree/MoveButtons.tsx`).
+§4). To another parent, the move first takes `LOCK TABLE menu_items IN
+EXCLUSIVE MODE` and only then reads the whole menu, because the depth rule
+reads more than the two lists that it renumbers; it writes the same
+history, but its entry's `details` name the old and the new parent,
+`{"old_parent_id", "new_parent_id"}`, ids or `null` for the top level
+(`domain::menu::move_entry_details`; ADR 0090 §2). A move among the siblings
+whose item a move to another parent took meanwhile rolls back to its
+savepoint and goes that way (ADR 0090 §1, Q3), and its entry names the
+parent that the other move gave the item.
+A refused parent is a `422` on `parentId` (`MenuMoveError`:
+`field_unavailable_record`, `menu.cycle`, `menu.max_depth`). The answer is
+the whole tree as the tree route sends it, read in the same transaction.
+The admin's copy of the rules is `src/components/tree/tree-moves.ts`, and
+one shared case table, `tests/fixtures/menu_move_cases.json`, with a table
+for each plan, runs in both test suites. The data-provider method is
+`moveInTree` (`createTreeHandlers`), and `TreeWithDetails` offers „Fel”,
+„Le”, „Beljebb” and „Kijjebb” on the selected node, each disabled where the
+cap or a cycle rules its move out (`nodeMoves`), which apply the move at once
+and then show the server's tree, or roll it back with the Hungarian message
+(`src/components/tree/MoveButtons.tsx`). A create form picks the parent with
+`TreeParentInput` (`src/components/tree/`), the whole tree as radio buttons
+with the nodes at the cap disabled.
 
 A flat list whose order the editors set by hand, so far the partner banners
 (`POST /banners/{id}/move` with `{index}`, `src/controllers/admin/banners.rs`,

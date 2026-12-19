@@ -1,7 +1,9 @@
 /**
  * The menu item forms (parity MENU-01, MENU-02; SHR-07, SHR-09, SHR-18; ADR
  * 0018 §3) in the whole admin over one `fetch` stub: the fields of each
- * kind, what each save sends, the page and parent pickers, the menücsoport
+ * kind, what each save sends, the page picker and the tree's parent picker
+ * (`src/components/tree/TreeParentInput.tsx`), which offers the top level
+ * and the menücsoportok and disables the items below them, the menücsoport
  * that an edit does not change, the history with its kinds named in
  * Hungarian and a revert that fills the page picker, the refusals at their
  * inputs, and a save refused for a newer version. What every resource form
@@ -136,7 +138,9 @@ const { help, fields, top_level } = hu.resources.menu_items
  *
  * @param entry - the initial path.
  * @param options - `item`: the stored item, {@link ITEM} by default;
- *   `refuse`: the answer to the first save, if it is refused.
+ *   `refuse`: the answer to the first save, if it is refused; `tree`: the
+ *   items of the tree beside the form, which the parent picker offers, none
+ *   by default, so that every name a test looks for is the form's.
  * @returns the memory router, the saves received so far, each as its method
  *   and path and its body, parsed, and the queries of the two lists.
  */
@@ -145,7 +149,12 @@ function mount(
   {
     item = ITEM,
     refuse,
-  }: { item?: MenuItemResponse; refuse?: () => Response } = {}
+    tree = [],
+  }: {
+    item?: MenuItemResponse
+    refuse?: () => Response
+    tree?: readonly MenuItemResponse[]
+  } = {}
 ) {
   const saves: [string, unknown][] = []
   const lists: string[] = []
@@ -165,10 +174,10 @@ function mount(
         return Response.json(ME)
       case "/menu-items/7":
         return Response.json(item)
-      // The tree beside the form, empty here so that every name the tests
-      // look for is the form's (`MenuTree.test.tsx` tests the tree).
+      // The tree beside the form and in the parent picker
+      // (`MenuTree.test.tsx` tests the tree).
       case "/menu-items/tree":
-        return Response.json({ data: [], total: 0 })
+        return Response.json({ data: tree, total: tree.length })
       case "/menu-items":
       case "/pages": {
         lists.push(`${path}${url.search}`)
@@ -249,6 +258,17 @@ async function pick(label: string, name: string): Promise<void> {
 }
 
 /**
+ * The parent picker, once it shows the tree.
+ *
+ * @returns its radio group.
+ */
+const parentPicker = () =>
+  screen.findByRole("radiogroup", { name: fields.parent_id })
+
+/** The menü as the tree beside the form shows it: a menücsoport and its item. */
+const MENU = [GROUP, ITEM] as const
+
+/**
  * Clicks a button of the page.
  *
  * @param name - its label.
@@ -266,7 +286,7 @@ beforeEach(() => {
 
 describe("creating a menu item", () => {
   it("starts as a page link without a page or menücsoport, and refuses an empty name without a request", async () => {
-    const { saves } = mount("/admin/menu_items/create")
+    const { saves } = mount("/admin/menu_items/create", { tree: MENU })
     expect(
       await screen.findByRole("heading", { name: "Menüpont létrehozása" })
     ).toBeInTheDocument()
@@ -278,9 +298,11 @@ describe("creating a menu item", () => {
     expect(
       pickerButton(fields.page_id, picker.choose)
     ).toHaveAccessibleDescription(help.page_id)
+    const parents = await parentPicker()
+    expect(parents).toHaveAccessibleDescription(help.parent_id)
     expect(
-      pickerButton(fields.parent_id, picker.choose)
-    ).toHaveAccessibleDescription(help.parent_id)
+      within(parents).getByRole("radio", { name: top_level })
+    ).toBeChecked()
     expect(screen.queryByRole("textbox", { name: /^Link/ })).toBeNull()
     await click(save_and_back)
     expect(await screen.findAllByText(hu.ra.validation.required)).toHaveLength(
@@ -289,18 +311,31 @@ describe("creating a menu item", () => {
     expect(saves).toEqual([])
   })
 
-  it("sends a page link with the page chosen by its title and the menücsoport, which only top-level items may be", async () => {
-    const { router, saves, lists } = mount("/admin/menu_items/create")
+  it("sends a page link with the page chosen by its title and the menücsoport chosen in the tree, where only top-level items may take an item", async () => {
+    const { router, saves, lists } = mount("/admin/menu_items/create", {
+      tree: MENU,
+    })
     await userEvent.type(await nameInput(), " Iskolatörténet ")
     await pick(fields.page_id, PAGE.title)
-    await pick(fields.parent_id, GROUP.name)
-    // The pages sort by their title, the parents are the top level.
-    expect(lists).toContain("/pages?page=1&perPage=10&sort=title&order=ASC")
-    expect(lists).toContain(
-      "/menu-items?page=1&perPage=10&sort=name&order=ASC&top_level=true"
+    const parents = await parentPicker()
+    // An item of a menücsoport would make a third level (ADR 0018 §3.2).
+    const below = within(parents).getByRole("radio", { name: ITEM.name })
+    expect(below).toHaveAttribute("aria-disabled", "true")
+    expect(below.closest("[title]")).toHaveAttribute(
+      "title",
+      hu.tree.parent_over_cap
     )
-    // The save makes ra-core read the menu items' queries again, the parent
-    // picker's read of the chosen menücsoport among them, and react-query
+    await userEvent.click(
+      within(parents).getByRole("radio", { name: GROUP.name })
+    )
+    expect(
+      within(parents).getByRole("radio", { name: GROUP.name })
+    ).toBeChecked()
+    // The pages sort by their title; the parents are the tree's, which no
+    // list of the menu items is read for.
+    expect(lists).toContain("/pages?page=1&perPage=10&sort=title&order=ASC")
+    expect(lists.filter((query) => query.startsWith("/menu-items"))).toEqual([])
+    // The save makes ra-core read the menu items' queries again, and react-query
     // cancels such a read that is still open. ra-core logs a rejected call
     // outside production unless it is an `AbortError` that is `instanceof
     // DOMException`; under jsdom the abort's reason comes from another realm
@@ -358,6 +393,36 @@ describe("creating a menu item", () => {
             link: "https://example.org/",
             parent_id: null,
           },
+        ],
+      ])
+    })
+  })
+
+  it("opened from a menücsoport's „Új menüpont ide” button, has it chosen, and sends the top level once that is chosen", async () => {
+    const { saves } = mount(
+      `/admin/menu_items/create?${new URLSearchParams({
+        source: JSON.stringify({ parent_id: GROUP.id }),
+      })}`,
+      { tree: MENU }
+    )
+    await userEvent.type(await nameInput(), "Hírek")
+    await userEvent.click(kindButton(hu.enums.menu_item_kind.internal_link))
+    await userEvent.type(linkInput(), "/hirek")
+    const parents = await parentPicker()
+    await waitFor(() => {
+      expect(
+        within(parents).getByRole("radio", { name: GROUP.name })
+      ).toBeChecked()
+    })
+    await userEvent.click(
+      within(parents).getByRole("radio", { name: top_level })
+    )
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "POST /menu-items",
+          expect.objectContaining({ name: "Hírek", parent_id: null }),
         ],
       ])
     })
@@ -542,32 +607,50 @@ describe("a refused menu item", () => {
     expect(saves).toHaveLength(1)
   })
 
-  it.each([
-    [
-      "a page in the trash",
-      refusal(422, "field_unavailable_record", "page_id"),
-      fields.page_id,
-      hu.errors.field_unavailable_record,
-    ],
-    [
-      "a menücsoport below the top level",
-      refusal(422, "menu.max_depth", "parent_id"),
-      fields.parent_id,
-      hu.errors["menu.max_depth"],
-    ],
-  ])("shows %s at its picker", async (_what, refuse, label, message) => {
-    const { saves } = mount("/admin/menu_items/create", { refuse })
+  it("shows a page in the trash at its picker", async () => {
+    const { saves } = mount("/admin/menu_items/create", {
+      refuse: refusal(422, "field_unavailable_record", "page_id"),
+    })
     await userEvent.type(await nameInput(), "Iskolatörténet")
     await pick(fields.page_id, PAGE.title)
-    await pick(fields.parent_id, GROUP.name)
     vi.spyOn(console, "error").mockImplementation(() => undefined)
     await click(save_and_back)
     await waitFor(() => {
       expect(
         screen.getByRole("button", {
-          name: `${label} ${picker.replace}`,
+          name: `${fields.page_id} ${picker.replace}`,
         })
-      ).toHaveAccessibleDescription(expect.stringContaining(message))
+      ).toHaveAccessibleDescription(
+        expect.stringContaining(hu.errors.field_unavailable_record)
+      )
+    })
+    expect(saves).toHaveLength(1)
+  })
+
+  it.each([
+    [
+      "a menücsoport that went below the top level meanwhile",
+      refusal(422, "menu.max_depth", "parent_id"),
+      hu.errors["menu.max_depth"],
+    ],
+    [
+      "a menücsoport in the trash",
+      refusal(422, "field_unavailable_record", "parent_id"),
+      hu.errors.field_unavailable_record,
+    ],
+  ])("shows %s at the parent picker", async (_what, refuse, message) => {
+    const { saves } = mount("/admin/menu_items/create", { refuse, tree: MENU })
+    await userEvent.type(await nameInput(), "Iskolatörténet")
+    await pick(fields.page_id, PAGE.title)
+    await userEvent.click(
+      within(await parentPicker()).getByRole("radio", { name: GROUP.name })
+    )
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await waitFor(async () => {
+      expect(await parentPicker()).toHaveAccessibleDescription(
+        expect.stringContaining(message)
+      )
     })
     expect(saves).toHaveLength(1)
   })

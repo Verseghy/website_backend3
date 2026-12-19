@@ -30,12 +30,16 @@
  *   (`canHaveChildren` of `./tree-model.ts`). Both appear only for an
  *   account that may create records of the resource (ADR 0007 §7).
  * - **Moves**: „Fel” and „Le” on the selected node move it one place among
- *   its siblings (`./MoveButtons.tsx`, ADR 0018 §3.3, §3.4), for an account
- *   that may edit records of the resource. The tree shows the move at once
+ *   its siblings, „Beljebb” last under the sibling above it and „Kijjebb”
+ *   right after its parent (`./MoveButtons.tsx`, ADR 0018 §3.3, §3.4), for
+ *   an account that may edit records of the resource; a button whose move
+ *   the depth cap or a cycle rules out is disabled (`nodeMoves` of
+ *   `./tree-moves.ts`). The tree shows the move at once
  *   and then the whole tree that the server answers; a refused move is put
  *   back, with its Hungarian message. A status line, which only a screen
- *   reader reads, says where the node is once the server has moved it, and
- *   is cleared by a refusal, whose notification says why.
+ *   reader reads, says where the node is once the server has moved it (and
+ *   under which parent, when it changed), and is cleared by a refusal, whose
+ *   notification says why.
  *
  * The forms are the resource's own, without their breadcrumb (the screen
  * has one); a save, and a refused save too, reads the tree again, so a new
@@ -44,10 +48,9 @@
  * the access-denied page on a no (`src/auth/AccessPages.tsx`). The
  * resource's `<Resource>` has only this screen as its `list`, with
  * `hasCreate` and `hasEdit`: ra-core's own routes for the forms would hide
- * the tree. A move to another parent („Beljebb”, „Kijjebb”) and drag and
- * drop come with their own slices.
+ * the tree. Drag and drop comes with its own slice.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { Plus, RefreshCw } from "lucide-react"
 import {
   LinkBase,
@@ -56,7 +59,6 @@ import {
   useBasename,
   useCanAccess,
   useCreatePath,
-  useDataProvider,
   useGetResourceLabel,
   useHasDashboard,
   useRequireAccess,
@@ -64,10 +66,10 @@ import {
 } from "ra-core"
 import {
   useCallback,
-  useMemo,
   useState,
   type ComponentType,
   type ReactNode,
+  type RefObject,
 } from "react"
 import { Outlet, Route, Routes, useLocation, useParams } from "react-router-dom"
 
@@ -81,16 +83,21 @@ import {
   BreadcrumbPage,
 } from "@/components/admin/breadcrumb"
 import { Button, buttonVariants } from "@/components/ui/button"
-import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 import { truncateText } from "@/resources/truncate-text"
 
-import { MoveButtons, useTreeMove, type TreeMove } from "./MoveButtons"
+import {
+  MoveButtons,
+  usePressedMove,
+  useTreeMove,
+  type PressedMove,
+  type TreeMove,
+} from "./MoveButtons"
 import { Tree, type TreeNodeState } from "./Tree"
 import { treeKey, type TreeRecord } from "./tree-model"
-import { siblingPlaces, type SiblingPlace } from "./tree-moves"
-import { treeQueryKey } from "./tree-queries"
+import { nodeMoves, siblingPlaces } from "./tree-moves"
+import { treeQueryKey, useTreeRecords } from "./tree-queries"
 
 /** The texts of one tree screen, as keys of `hu.ts` in its own namespace. */
 export interface TreeWithDetailsMessages {
@@ -132,8 +139,8 @@ export interface TreeWithDetailsProps<R extends TreeRecord> {
   readonly resource: string
   /**
    * The depth cap, 1 being the top level (ADR 0018 §3.2); by default the
-   * tree has any depth. It decides which nodes offer a new child; the
-   * server's rule is the one that counts.
+   * tree has any depth. It decides which nodes offer a new child and which
+   * moves the buttons offer; the server's rule is the one that counts.
    */
   readonly maxDepth?: number
   /** The screen's texts, see {@link TreeWithDetailsMessages}. */
@@ -177,30 +184,6 @@ export { treeQueryKey } from "./tree-queries"
  */
 export function newChildSearch(parent: Identifier): string {
   return `?${new URLSearchParams({ source: JSON.stringify({ parent_id: parent }) })}`
-}
-
-/**
- * Reads a resource's tree.
- *
- * @param resource - the ra-core resource.
- * @returns react-query's result, whose data is every live record.
- */
-function useTreeRecords<R extends TreeRecord>(resource: string) {
-  const dataProvider = useDataProvider<AdminDataProvider>()
-  return useQuery({
-    queryKey: treeQueryKey(resource),
-    queryFn: async ({ signal }) => {
-      const { data } = await dataProvider.getTree<R>(resource, { signal })
-      // A refusal that signed the user out arrives as `{ data: {} }`
-      // (ra-core's useDataProvider); the sign-in page replaces the screen.
-      return Array.isArray(data) ? data : []
-    },
-    // ra-core's lists never retry; three retries would hold back the
-    // message for seconds. Without a network it fails at once, as any other
-    // request, instead of waiting for one.
-    retry: false,
-    networkMode: "always",
-  })
 }
 
 /**
@@ -314,37 +297,42 @@ function NewChildButton<R extends TreeRecord>({
 }
 
 /**
- * The buttons beside a node: „Fel” and „Le” on the selected node, for an
- * account that may edit records of the resource (ADR 0018 §3.4, "on the
- * selected node"), and the new child's.
+ * The buttons beside a node: „Fel”, „Le”, „Beljebb” and „Kijjebb” on the
+ * selected node, for an account that may edit records of the resource
+ * (ADR 0018 §3.4, "on the selected node"), and the new child's.
  *
  * @param props.state - the node and what the tree knows of it.
  * @param props.screen - the screen's props.
- * @param props.place - the node's place among its siblings, if known.
+ * @param props.records - the records that the tree shows, in which the
+ *   buttons' moves are counted.
  * @param props.move - the screen's move.
+ * @param props.pressedRef - the screen's last press of a move button.
  * @returns the buttons.
  */
 function NodeActions<R extends TreeRecord>({
   state,
   screen,
-  place,
+  records,
   move,
+  pressedRef,
 }: {
   readonly state: TreeNodeState<R>
   readonly screen: TreeWithDetailsProps<R>
-  readonly place: SiblingPlace | undefined
+  readonly records: readonly R[]
   readonly move: TreeMove<R>["move"]
+  readonly pressedRef: RefObject<PressedMove | null>
 }) {
   const { record } = state.node
   return (
     <>
-      {state.selected && place !== undefined ? (
+      {state.selected ? (
         <ResourceAccessGate action="edit" resource={screen.resource}>
           <MoveButtons
             record={record}
-            place={place}
+            moves={nodeMoves(records, record, screen.maxDepth)}
             name={screen.nodeName(record)}
             move={move}
+            pressedRef={pressedRef}
           />
         </ResourceAccessGate>
       ) : null}
@@ -383,16 +371,34 @@ function TreeColumn<R extends TreeRecord>({
       const key = treeKey(record.id)
       const place = siblingPlaces(tree).get(key)
       // The server's record, whose name may have changed since the press.
-      const current = tree.find((each) => treeKey(each.id) === key) ?? record
-      setMoved(
-        place === undefined
-          ? ""
-          : t("tree.moved", {
-              name: nodeName(current),
-              place: place.index + 1,
-              count: place.count,
-            })
-      )
+      const current = tree.find((each) => treeKey(each.id) === key)
+      if (place === undefined || current === undefined) {
+        setMoved("")
+        return
+      }
+      const values = {
+        name: nodeName(current),
+        place: place.index + 1,
+        count: place.count,
+      }
+      // The parent before this press, as the tree showed it, and after it.
+      const before =
+        record.parent_id === null ? null : treeKey(record.parent_id)
+      const after =
+        current.parent_id === null ? null : treeKey(current.parent_id)
+      const parent =
+        after === null
+          ? undefined
+          : tree.find((each) => treeKey(each.id) === after)
+      if (before === after) {
+        setMoved(t("tree.moved", values))
+      } else if (after === null) {
+        setMoved(t("tree.moved_top", values))
+      } else if (parent === undefined) {
+        setMoved(t("tree.moved", values))
+      } else {
+        setMoved(t("tree.moved_under", { ...values, parent: nodeName(parent) }))
+      }
     },
     [nodeName, t]
   )
@@ -400,7 +406,9 @@ function TreeColumn<R extends TreeRecord>({
     setMoved("")
   }, [])
   const { move } = useTreeMove<R>(screen.resource, { onMoved, onRefused })
-  const places = useMemo(() => siblingPlaces(data ?? []), [data])
+  // The last press of a move button, which outlives the node's buttons when
+  // the node moves to another parent and is mounted anew.
+  const pressedRef = usePressedMove()
   const failure = isError ? (
     <div role="alert" className="flex flex-col items-start gap-2 p-2">
       <p className="text-sm">{t(screen.messages.failed)}</p>
@@ -447,8 +455,9 @@ function TreeColumn<R extends TreeRecord>({
             <NodeActions
               state={state}
               screen={screen}
-              place={places.get(state.node.key)}
+              records={data}
               move={move}
+              pressedRef={pressedRef}
             />
           )}
         />

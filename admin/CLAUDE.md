@@ -84,11 +84,12 @@ ADR 0005 (bindings) before changing anything here.
   its record holds, and „Zárolás feloldása”
   (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a
   resource's whole tree, and `moveInTree`, the move of a record among its
-  siblings, which answers the whole tree (`src/data-provider/tree-methods.ts`),
-  registered with `createTreeHandlers`, and `moveInList`, the move of a record
-  to an index of a flat list whose order the editors set by hand, which
-  answers the moved record (`src/data-provider/list-order-methods.ts`),
-  registered with `createListOrderHandlers`. They are called through
+  siblings or to another parent, which answers the whole tree
+  (`src/data-provider/tree-methods.ts`), registered with
+  `createTreeHandlers`, and `moveInList`, the move of a record to an index of
+  a flat list whose order the editors set by hand, which answers the moved
+  record (`src/data-provider/list-order-methods.ts`), registered with
+  `createListOrderHandlers`. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -116,11 +117,16 @@ ADR 0005 (bindings) before changing anything here.
   clean-room screen `TreeWithDetails` of `src/components/tree/`, which reads
   the rows with `getTree`, nests them in its `Tree`, shows the create and
   edit forms in a details pane beside it, offers the new top-level and
-  new child buttons behind the `create` access gate, and „Fel” and „Le” on
-  the selected node behind the `edit` gate (`MoveButtons.tsx`): the move
-  shows at once, the server's tree replaces it, and a refused one is put
-  back with its message. Its pure moves (`tree-moves.ts`) are the server's
-  `domain::tree::plan_move`, held together by
+  new child buttons behind the `create` access gate, and „Fel”, „Le”,
+  „Beljebb” and „Kijjebb” on the selected node behind the `edit` gate
+  (`MoveButtons.tsx`), each disabled where the depth cap or a cycle rules
+  its move out: the move shows at once, the server's tree replaces it, a
+  refused one is put back with its message, and the focus stays on the
+  node's buttons, also when the node is mounted anew under another parent.
+  A create form picks the parent with `TreeParentInput.tsx`, the whole
+  tree as radio buttons with the nodes at the cap disabled. Its pure rules
+  (`tree-moves.ts`) are the server's `domain::tree` (`plan_move`,
+  `plan_tree_move`, `check_new_parent`), held together by
   `../tests/fixtures/menu_move_cases.json`, which both test suites run.
   The resource's screen passes only its texts, the depth cap, its forms and
   what a node shows beside its name: so far the menu items'

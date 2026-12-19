@@ -1,6 +1,6 @@
 # 0080. A menu move locked to its own list, not a content update
 
-- Status: Accepted (2026-12-11)
+- Status: Amended by [0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md) (2026-12-18)
 - Decision questions: none: records the maintainer's answers of 2026-12-11 to items D261 and D262 of the third decision register (research: DECISIONS R57 (D261, D262)), on how a move of a menu item among its siblings locks the menu items, and on what it writes to the history. D261: "Keep it as built". D262: "Keep it as built". It amends the Move row of [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3, and [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2 and §4 for that one step.
 
 ## Context
