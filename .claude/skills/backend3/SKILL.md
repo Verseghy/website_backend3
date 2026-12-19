@@ -1174,7 +1174,11 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      entry of a menu item's move to another parent, `menu::move_entry_details`
      with the ids of the old and the new parent, `null` for the top level
      (`{"old_parent_id", "new_parent_id"}`; ADR 0090 §2 amends ADR 0011 §5
-     for it), and none for a move among the siblings;
+     for it), and none for a move among the siblings. The admin API sends
+     none of `details` but a media entry's paths and, for that one
+     `reorder` entry, the two parents with their names (`parent_change`,
+     ADR 0098): a detail that the admin must show is a member of its own on
+     `dtos::admin::history`'s types, never the whole object;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
@@ -2501,7 +2505,9 @@ one revision. The handlers are generic over the entity
    from a resource that is registered under its `ENTITY_TYPE` (recipe 10
    step 6) with a `recordRepresentation`: it links an entry to the resource's
    edit page, or its show page when there is none, and its type filter offers
-   the resource.
+   the resource. Both views show an entry's `parent_change`, a menu item's
+   move to another parent, in the column of the changed fields
+   (`admin/src/resources/history/ParentChangeText.tsx`, ADR 0098).
 4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4, ADR
    0063), comes with the panel and `createWriteHandlers`: the button sets
    each field of the revision, but those the form keeps (below), in the edit

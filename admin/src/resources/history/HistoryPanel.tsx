@@ -2,7 +2,8 @@
  * The history panel, „Előzmények”, under the form of every edit page
  * (parity NEW-06, NEW-07; ADR 0011 §8): the record's revisions with their
  * number, time, author and reason, a before/after table of any two of them,
- * and the record's activity entries.
+ * and the record's activity entries, among them where a menu item's move to
+ * another parent took it (`./ParentChangeText.tsx`, ADR 0098).
  *
  * `ResourceEdit` renders it, so a screen does nothing for it. It shows only
  * to an account whose access map offers `history` on the resource, which is
@@ -70,6 +71,7 @@ import {
   type HistoryRecord,
 } from "./history-queries"
 import { linkedPair } from "./linked-revision"
+import { ParentChangeText } from "./ParentChangeText"
 
 /** The snapshot field that holds a day, `YYYY-MM-DD`. */
 const DAY_FIELD = "date"
@@ -652,11 +654,17 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
                 </TableCell>
                 <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
                 <TableCell data-label={t("history.columns.changed")}>
-                  {entry.changed_fields
-                    .map((source) =>
-                      translateLabel({ source, resource: record.resource })
-                    )
-                    .join(", ")}
+                  {/* A menu item's move to another parent says where it
+                      went; it changes no field (ADR 0098). */}
+                  {entry.parent_change === null ? (
+                    entry.changed_fields
+                      .map((source) =>
+                        translateLabel({ source, resource: record.resource })
+                      )
+                      .join(", ")
+                  ) : (
+                    <ParentChangeText change={entry.parent_change} />
+                  )}
                 </TableCell>
                 <TableCell>
                   {entry.revision_no === null

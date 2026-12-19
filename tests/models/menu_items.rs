@@ -2,9 +2,12 @@
 //! §3): the live finders leave trashed items out, a row carries its page's
 //! title and whether the public menu hides it for its page, and its parent's
 //! name, the admin list orders, searches and filters the live items, the
-//! tree reads them all in the menu's order, and `App::truncate` empties the
+//! tree reads them all in the menu's order, `stored_names` reads the names of
+//! live and trashed items (ADR 0098), and `App::truncate` empties the
 //! table. Rows are written in SQL with explicit ids, as the importer will
 //! write them. Every name is invented.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::{
     app::App,
@@ -253,6 +256,31 @@ async fn the_tree_reads_every_live_item_the_top_level_first_then_each_parents_in
             )
         );
         assert_eq!(tree[6].parent_name.as_deref(), Some("Régi menüpont"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_stored_names_are_the_rows_live_or_in_the_trash_and_no_other_id_has_one() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_menu(db).await;
+        // No ids, no names.
+        assert_eq!(
+            Model::stored_names(db, &BTreeSet::new())
+                .await
+                .expect("names"),
+            BTreeMap::new()
+        );
+        // A live item (1) by its name, one in the trash (7) by the name its
+        // row keeps, which the history shows for a move's parent (ADR 0098);
+        // an id without a row (99, as after a purge) is not in the answer.
+        assert_eq!(
+            Model::stored_names(db, &BTreeSet::from([1, 7, 99]))
+                .await
+                .expect("names"),
+            BTreeMap::from([(1, "Rólunk".to_owned()), (7, "Régi menüpont".to_owned())])
+        );
     })
     .await;
 }

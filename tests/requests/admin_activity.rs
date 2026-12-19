@@ -134,13 +134,14 @@ async fn the_log_shows_every_type_newest_first_and_people_without_a_label() {
                     {
                         "id": 904, "occurred_at": "2026-11-15T11:00:00Z", "action": "update",
                         "actor": {"kind": "system"}, "changed_fields": ["name"],
-                        "revision_no": null, "entity_type": "labels", "entity_id": 7,
-                        "label": "Ünnepség", "record_state": "live",
+                        "revision_no": null, "parent_change": null, "entity_type": "labels",
+                        "entity_id": 7, "label": "Ünnepség", "record_state": "live",
                         "old_path": null, "new_path": null, "client_address": null,
                     },
                     {
                         "id": 903, "occurred_at": "2026-11-15T10:00:00Z", "action": "media_move",
                         "actor": person, "changed_fields": [], "revision_no": null,
+                        "parent_change": null,
                         "entity_type": null, "entity_id": null, "label": null,
                         "record_state": null, "old_path": "a/x.pdf", "new_path": "b/x.pdf",
                         "client_address": null,
@@ -149,6 +150,7 @@ async fn the_log_shows_every_type_newest_first_and_people_without_a_label() {
                     {
                         "id": 902, "occurred_at": "2026-11-15T09:00:00Z", "action": "login",
                         "actor": person, "changed_fields": [], "revision_no": null,
+                        "parent_change": null,
                         "entity_type": "users", "entity_id": viewer.id, "label": null,
                         "record_state": "live", "old_path": null, "new_path": null,
                         "client_address": "192.0.2.7",
@@ -156,6 +158,7 @@ async fn the_log_shows_every_type_newest_first_and_people_without_a_label() {
                     {
                         "id": 901, "occurred_at": "2026-11-15T08:00:00Z", "action": "import",
                         "actor": {"kind": "import"}, "changed_fields": [], "revision_no": null,
+                        "parent_change": null,
                         "entity_type": "post_labels", "entity_id": null, "label": null,
                         "record_state": null, "old_path": null, "new_path": null,
                         "client_address": null,
