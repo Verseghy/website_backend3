@@ -45,9 +45,9 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    authors, banners, diaktoll, dishes, envelope_response, events, history::deletion_response,
-    json_rejection_response, labels, notices, pages, posts, request_id_of, session::AdminSession,
-    users,
+    authors, banners, colleagues, diaktoll, dishes, envelope_response, events,
+    history::deletion_response, json_rejection_response, labels, notices, pages, posts,
+    request_id_of, session::AdminSession, users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -89,6 +89,7 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &diaktoll::DiaktollTrash,
     &banners::BannerTrash,
     &dishes::DishTrash,
+    &colleagues::ColleagueTrash,
     &notices::NoticeTrash,
 ];
 

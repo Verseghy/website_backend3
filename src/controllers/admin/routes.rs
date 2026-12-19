@@ -526,9 +526,10 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::menu_items::Entity>,
         )
         .serving("menu_items", &[AccessAction::History]),
-        // The colleagues (COL-01 to COL-04, COL-06): the list, the record,
-        // the create, the edit, the image upload and the history, `edit
-        // colleagues` (ADR 0007 §4). The trash adds its routes with its slice.
+        // The colleagues (COL-01 to COL-06): the list, the record, the
+        // create, the edit, the image upload, the trash and the history, `edit
+        // colleagues` (ADR 0007 §4), but the permanent delete, the `admin`
+        // role's (ADR 0007 §2, ADR 0011 §6).
         AdminRoute::get("/colleagues", colleagues::READ, colleagues::list)
             .serving("colleagues", &[AccessAction::List]),
         AdminRoute::post("/colleagues", colleagues::WRITE, colleagues::create)
@@ -545,6 +546,35 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .upload()
         .serving("colleagues", &[AccessAction::Edit]),
+        // The colleague trash (COL-01, COL-05, NEW-05), as the events' is:
+        // into the trash and back with `edit colleagues`, and the permanent
+        // delete, which also removes the image files, with the `admin` role.
+        AdminRoute::delete("/colleagues/{id}", colleagues::WRITE, colleagues::delete)
+            .serving("colleagues", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/colleagues/{id}/restore",
+            colleagues::WRITE,
+            colleagues::restore,
+        )
+        .serving("colleagues", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/colleagues/{id}/purge",
+            colleagues::PURGE,
+            colleagues::purge,
+        )
+        .serving("colleagues", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/colleagues/delete",
+            colleagues::WRITE,
+            trash::delete_ids::<colleagues::ColleagueTrash>,
+        )
+        .serving("colleagues", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/colleagues/restore",
+            colleagues::WRITE,
+            trash::restore_ids::<colleagues::ColleagueTrash>,
+        )
+        .serving("colleagues", &[AccessAction::Restore]),
         AdminRoute::get(
             "/colleagues/{id}/revisions",
             colleagues::HISTORY,
@@ -1843,69 +1873,74 @@ mod tests {
     }
 
     #[test]
-    fn colleagues_are_read_and_written_with_edit_colleagues_only() {
+    fn colleague_routes_ask_for_edit_colleagues_and_the_purge_for_admins() {
         // ADR 0007 §4: the colleagues row asks `edit colleagues` for every
-        // operation, the secretary's permission; no picker reads them.
+        // operation, the secretary's permission, but the permanent delete,
+        // which is the `admin` role's (ADR 0007 §2, ADR 0011 §6); no picker
+        // reads them.
         use crate::domain::authz::Permission;
-        let edit = Requirement::Permission(Permission::EditColleagues);
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/colleagues"))
             .map(|route| {
                 assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
-                assert_eq!(route.requirement(), edit, "{}", route.path());
-                let [served] = route.serves() else {
-                    panic!("{} serves one row", route.path());
-                };
-                assert_eq!(served.resource, "colleagues", "{}", route.path());
-                (route.method().clone(), route.path(), served.actions)
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
             })
             .collect();
-        assert_eq!(
-            declared,
-            [
-                (
-                    Method::GET,
-                    "/api/admin/colleagues".to_owned(),
-                    &[AccessAction::List][..],
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/colleagues".to_owned(),
-                    &[AccessAction::Create][..],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/colleagues/{id}".to_owned(),
-                    &[AccessAction::Show][..],
-                ),
-                (
-                    Method::PUT,
-                    "/api/admin/colleagues/{id}".to_owned(),
-                    &[AccessAction::Edit][..],
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/colleagues/{id}/image".to_owned(),
-                    &[AccessAction::Edit][..],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/colleagues/{id}/revisions".to_owned(),
-                    &[AccessAction::History][..],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/colleagues/{id}/revisions/{no}".to_owned(),
-                    &[AccessAction::History][..],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/colleagues/{id}/activity".to_owned(),
-                    &[AccessAction::History][..],
-                ),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditColleagues);
+        let expected = [
+            (Method::GET, "", edit, &[AccessAction::List]),
+            (Method::POST, "", edit, &[AccessAction::Create]),
+            (Method::GET, "/{id}", edit, &[AccessAction::Show]),
+            (Method::PUT, "/{id}", edit, &[AccessAction::Edit]),
+            (Method::POST, "/{id}/image", edit, &[AccessAction::Edit]),
+            (Method::DELETE, "/{id}", edit, &[AccessAction::Delete]),
+            (
+                Method::POST,
+                "/{id}/restore",
+                edit,
+                &[AccessAction::Restore],
+            ),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                &[AccessAction::Purge],
+            ),
+            (Method::POST, "/delete", edit, &[AccessAction::Delete]),
+            (Method::POST, "/restore", edit, &[AccessAction::Restore]),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                edit,
+                &[AccessAction::History],
+            ),
+        ]
+        .map(|(method, path, asks, actions)| {
+            let served = vec![ServedAccess {
+                resource: "colleagues",
+                actions,
+            }];
+            (method, format!("/api/admin/colleagues{path}"), asks, served)
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

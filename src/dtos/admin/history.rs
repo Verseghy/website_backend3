@@ -14,10 +14,11 @@
 //! `ListResponse<LogActorResponse>`, the choices of its filter.
 //!
 //! The types are allow-lists: an entry's request id and `details` (but the
-//! paths of a media entry), and an account's e-mail address, have no member
-//! here (ADR 0005). An entry's client address is a member of
-//! [`LogEntryResponse`] only, never of a record's history (research: DECISIONS
-//! R46 (D200)). An actor is named without its id.
+//! paths of a media entry, and the two parents of a menu item's move to
+//! another parent, with their names: ADR 0098), and an account's e-mail
+//! address, have no member here (ADR 0005). An entry's client address is a
+//! member of [`LogEntryResponse`] only, never of a record's history
+//! (research: DECISIONS R46 (D200)). An actor is named without its id.
 //! The log's entries about an account hold the account's id, as those about
 //! any record do, and so do the choices of its actor filter.
 //!
@@ -287,6 +288,57 @@ pub struct ActivityEntryResponse {
     /// The number of the revision that the action wrote; `null` when it wrote
     /// none.
     pub revision_no: Option<i32>,
+    /// Where a menu item's move to another parent took it: the parent that it
+    /// left and the one that it joined. `null` for every other entry, a move
+    /// among the siblings included.
+    pub parent_change: Option<ParentChangeResponse>,
+}
+
+/// The two parents of a menu item's move to another parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct ParentChangeResponse {
+    /// The parent that the item left; `null` for the top level.
+    pub old_parent: Option<MenuParentResponse>,
+    /// The parent that the item joined; `null` for the top level.
+    pub new_parent: Option<MenuParentResponse>,
+}
+
+impl From<history::ParentChange> for ParentChangeResponse {
+    /// The wire form of a move's parents.
+    ///
+    /// - `change`: the domain value.
+    fn from(change: history::ParentChange) -> Self {
+        Self {
+            old_parent: change.old_parent.map(Into::into),
+            new_parent: change.new_parent.map(Into::into),
+        }
+    }
+}
+
+/// A menu item that an entry names as a parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MenuParentResponse {
+    /// The item's id.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// Its name now, or the last one it had: in the trash, its stored name;
+    /// once it is deleted for good, the name that the log keeps of it. `null`
+    /// when the log keeps none.
+    pub name: Option<String>,
+}
+
+impl From<history::ShownParent> for MenuParentResponse {
+    /// The wire form of a parent.
+    ///
+    /// - `parent`: the domain value.
+    fn from(parent: history::ShownParent) -> Self {
+        Self {
+            id: parent.id,
+            name: parent.name,
+        }
+    }
 }
 
 /// Where the record of an activity entry is now.
@@ -459,6 +511,7 @@ mod tests {
             actor: ActorResponse::System,
             changed_fields: Vec::new(),
             revision_no: None,
+            parent_change: None,
         };
         assert_eq!(
             serde_json::to_value(entry).expect("serializes"),
@@ -469,7 +522,58 @@ mod tests {
                 "actor": {"kind": "system"},
                 "changed_fields": [],
                 "revision_no": null,
+                "parent_change": null,
             })
+        );
+    }
+
+    #[test]
+    fn a_moves_parents_are_sent_by_id_and_name_and_the_top_level_as_null() {
+        let parent = |id, name: Option<&str>| history::ShownParent {
+            id,
+            name: name.map(str::to_owned),
+        };
+        let mut entry = ActivityEntryResponse {
+            id: 9,
+            occurred_at: at(),
+            action: ActivityAction::Reorder,
+            actor: ActorResponse::System,
+            changed_fields: Vec::new(),
+            revision_no: None,
+            parent_change: Some(
+                history::ParentChange {
+                    old_parent: Some(parent(4, Some("Rólunk"))),
+                    new_parent: None,
+                }
+                .into(),
+            ),
+        };
+        assert_eq!(
+            serde_json::to_value(&entry).expect("serializes"),
+            json!({
+                "id": 9,
+                "occurred_at": "2026-10-24T12:05:00Z",
+                "action": "reorder",
+                "actor": {"kind": "system"},
+                "changed_fields": [],
+                "revision_no": null,
+                "parent_change": {
+                    "old_parent": {"id": 4, "name": "Rólunk"},
+                    "new_parent": null,
+                },
+            })
+        );
+        // Into a menücsoport whose name nothing keeps any more.
+        entry.parent_change = Some(
+            history::ParentChange {
+                old_parent: None,
+                new_parent: Some(parent(7, None)),
+            }
+            .into(),
+        );
+        assert_eq!(
+            serde_json::to_value(&entry).expect("serializes")["parent_change"],
+            json!({"old_parent": null, "new_parent": {"id": 7, "name": null}})
         );
     }
 
@@ -483,6 +587,7 @@ mod tests {
                 actor: ActorResponse::Import,
                 changed_fields: vec!["name".to_owned()],
                 revision_no: Some(2),
+                parent_change: None,
             },
             entity_type: Some("labels".to_owned()),
             entity_id: Some(7),
@@ -501,6 +606,7 @@ mod tests {
                 "actor": {"kind": "import"},
                 "changed_fields": ["name"],
                 "revision_no": 2,
+                "parent_change": null,
                 "entity_type": "labels",
                 "entity_id": 7,
                 "label": "Ünnepség",

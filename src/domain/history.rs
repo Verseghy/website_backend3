@@ -3,12 +3,15 @@
 //! §8): what their lists accept, the number in a revision's path, who to show
 //! as a revision's author, a snapshot's fields in the order an editor knows
 //! them, a stored instant as the Budapest wall time that the editor typed
-//! ([`wall_time_value`]), and where the record of an entry is now.
+//! ([`wall_time_value`]), where the record of an entry is now, and the named
+//! parents of a menu item's move to another parent ([`parent_change`]).
 //!
 //! The revisions themselves are `super::revision`'s and the activity entries
 //! `super::activity`'s; this module only prepares them for the screens. The
 //! reads are in `models::history`, the routes in `controllers::admin::history`
 //! and `controllers::admin::activity`.
+
+use std::collections::BTreeMap;
 
 use chrono::DateTime;
 use serde_json::Value;
@@ -17,6 +20,7 @@ use super::{
     activity::{Action, Actor, CHANGED_FIELDS_KEY},
     budapest, date_text,
     list_query::{Direction, FilterKey, ListSpec, SortKey},
+    menu::MovedParents,
     revision::{Reason, RevisionSnapshot, SnapshotObject},
     v1_params,
 };
@@ -135,6 +139,49 @@ pub enum ShownActor {
     System,
     /// The legacy importer.
     Import,
+}
+
+/// A menu item that an activity entry names as a parent, as the history shows
+/// it (ADR 0098).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownParent {
+    /// The item's id, as the entry stores it.
+    pub id: i64,
+    /// The last name stored for it: the row's, live or in the trash, or, once
+    /// the item is deleted for good, the label of the newest labelled entry
+    /// about it, as the log goes on naming a purged record (ADR 0011 §5);
+    /// `None` when neither holds one.
+    pub name: Option<String>,
+}
+
+/// Where a menu item's move to another parent took it, as the history shows
+/// it: each parent named, `None` for the top level (ADR 0090 §2, ADR 0098).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentChange {
+    /// The parent that the item left.
+    pub old_parent: Option<ShownParent>,
+    /// The parent that the item joined.
+    pub new_parent: Option<ShownParent>,
+}
+
+/// The parents of a move, each with its name.
+///
+/// - `moved`: the parents that the entry stores
+///   ([`super::menu::moved_parents`]).
+/// - `names`: the last stored name of each parent that has one, by its id.
+///   An id that it lacks is shown without a name.
+#[must_use]
+pub fn parent_change(moved: MovedParents, names: &BTreeMap<i64, String>) -> ParentChange {
+    let shown = |parent: Option<i64>| {
+        parent.map(|id| ShownParent {
+            id,
+            name: names.get(&id).cloned(),
+        })
+    };
+    ParentChange {
+        old_parent: shown(moved.old_parent),
+        new_parent: shown(moved.new_parent),
+    }
 }
 
 /// The field names that an activity entry says were changed, in their stored
@@ -404,6 +451,43 @@ mod tests {
     }
 
     #[test]
+    fn a_moves_parents_are_named_and_the_top_level_is_none() {
+        let names = BTreeMap::from([(4, "Rólunk".to_owned()), (7, "Hírek".to_owned())]);
+        let shown = |id: i64, name: Option<&str>| ShownParent {
+            id,
+            name: name.map(str::to_owned),
+        };
+        let moved = |old_parent, new_parent| MovedParents {
+            old_parent,
+            new_parent,
+        };
+        // Out of a menücsoport onto the top level, and back.
+        assert_eq!(
+            parent_change(moved(Some(4), None), &names),
+            ParentChange {
+                old_parent: Some(shown(4, Some("Rólunk"))),
+                new_parent: None,
+            }
+        );
+        assert_eq!(
+            parent_change(moved(None, Some(4)), &names),
+            ParentChange {
+                old_parent: None,
+                new_parent: Some(shown(4, Some("Rólunk"))),
+            }
+        );
+        // From one to another; a parent that no name was found for keeps its
+        // id.
+        assert_eq!(
+            parent_change(moved(Some(7), Some(9)), &names),
+            ParentChange {
+                old_parent: Some(shown(7, Some("Hírek"))),
+                new_parent: Some(shown(9, None)),
+            }
+        );
+    }
+
+    #[test]
     fn the_fields_come_in_the_declared_order_and_no_other_is_sent() {
         let snapshot = object(json!({
             "body": null, "label_ids": [2, 1], "title": "Ünnepség",
@@ -498,6 +582,29 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn each_parent_keeps_its_id_and_takes_its_own_name(
+            old_parent in proptest::option::of(0i64..20),
+            new_parent in proptest::option::of(0i64..20),
+            names in proptest::collection::btree_map(
+                0i64..20,
+                "[A-Za-zÁÉÍÓÖŐÚÜŰáéíóöőúüű ]{0,12}",
+                0..20,
+            ),
+        ) {
+            // Ids from a small range, so that a name is found about half the
+            // time.
+            let change = parent_change(MovedParents { old_parent, new_parent }, &names);
+            let pairs = [(old_parent, change.old_parent), (new_parent, change.new_parent)];
+            for (stored, shown) in pairs {
+                prop_assert_eq!(shown.as_ref().map(|parent| parent.id), stored);
+                prop_assert_eq!(
+                    shown.and_then(|parent| parent.name),
+                    stored.and_then(|id| names.get(&id).cloned())
+                );
+            }
+        }
+
         #[test]
         fn a_stored_instant_goes_out_as_the_wall_time_that_converts_back_to_it(
             seconds in -62_135_000_000i64..253_402_200_000,

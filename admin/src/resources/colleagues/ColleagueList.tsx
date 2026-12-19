@@ -1,7 +1,7 @@
 /**
  * The „Munkatársak” list (parity COL-01: name, jobs, image and category,
- * ordered by name, searched by name and jobs; SHR-02, SHR-03, SHR-04,
- * SHR-05).
+ * ordered by name, searched by name and jobs; COL-05; SHR-02, SHR-03,
+ * SHR-04, SHR-05; NEW-05): the live colleagues, or those in the trash.
  *
  * A `ResourceList` over `GET /api/admin/colleagues`, as the author list is
  * over its own endpoint. Every column has a sortable header (SHR-03). The
@@ -22,17 +22,29 @@
  * cut (SHR-05). For an account that the access map offers the forms, „Új”
  * opens the create form, and a row, or its „Szerkesztés” link, the
  * colleague's edit form (`./ColleagueForm.tsx`); for any other account a row
- * opens nothing. The list selects no rows: the trash comes with its own
- * slice.
+ * opens nothing.
+ *
+ * „Törlés”, the selection and the „Lomtár” filter are those of the label list
+ * (ADR 0011 §8, ADR 0056; `src/resources/trash/`): „Törlés” moves the row's
+ * colleague to the trash, or the selected colleagues at once, and „Lomtár”
+ * lists the trash (`trashed=true`) in the same order, with the same search.
+ * In the trash a row has „Visszaállítás”, which brings the colleague back
+ * with its image, and, for an admin, „Végleges törlés”, which deletes the
+ * colleague and its earlier versions and then the files of its images that
+ * nothing else names (parity COL-05, ADR 0011 §6). No other record refers to
+ * a colleague, so the server refuses none of these steps but for a colleague
+ * that is no longer where the step expects it.
  */
 import type { SortPayload } from "ra-core"
 
 import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { ColleagueResponse } from "@/bindings/ColleagueResponse"
 import { DataTable, SearchInput } from "@/components/admin"
-import { SEARCH_PARAM } from "@/data-provider/list-contract"
+import { SEARCH_PARAM, TRASH_PARAM } from "@/data-provider/list-contract"
 import { useT } from "@/i18n/keys"
 import { ResourceList } from "@/resources/ResourceList"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { ColleagueImageField } from "./ColleagueImageField"
@@ -44,9 +56,13 @@ import { ColleagueImageField } from "./ColleagueImageField"
  */
 const COLLEAGUE_LIST_SORT: SortPayload = { field: "name", order: "ASC" }
 
-/** The colleagues' filters: the search box, always in view. */
+/**
+ * The colleagues' filters, always in view: the search box over the names and
+ * the jobs, and „Lomtár”.
+ */
 const COLLEAGUE_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
 ]
 
 /**
@@ -71,9 +87,7 @@ export function ColleagueList() {
       sort={COLLEAGUE_LIST_SORT}
       filters={COLLEAGUE_LIST_FILTERS}
     >
-      {/* No rowClick: ra-core then opens the edit form only for an account
-          that the access map offers it. */}
-      <DataTable<ColleagueResponse> bulkActionButtons={false}>
+      <TrashDataTable<ColleagueResponse> rowButtons={<CanAccessEditButton />}>
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="jobs" field={TruncatedTextField} />
         <DataTable.Col source="image">
@@ -83,10 +97,7 @@ export function ColleagueList() {
           source="category"
           render={(colleague) => <Category colleague={colleague} />}
         />
-        <DataTable.Col cellClassName="text-right">
-          <CanAccessEditButton />
-        </DataTable.Col>
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

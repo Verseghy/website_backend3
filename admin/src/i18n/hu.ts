@@ -1442,6 +1442,12 @@ export const hu = {
     inactive_actor: "%{name} (inaktív)",
     // The paths of a media file that was renamed or moved.
     moved: "%{from} → %{to}",
+    // Where a menu item's move to another parent took it (ADR 0098;
+    // research: DECISIONS R63 (D285)): each side a menücsoport's name, `#12`
+    // for one whose name is not known, or `top_level` for the top of the
+    // menu, lower-case in the middle of the line.
+    parent_change: "Áthelyezve: %{from} → %{to}",
+    top_level: "felső szint",
     action: {
       create: "Létrehozás",
       update: "Módosítás",

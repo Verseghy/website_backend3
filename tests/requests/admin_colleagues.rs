@@ -10,8 +10,9 @@
 //! The record route answers a live colleague, and `404` for anything else.
 //! Each answered colleague carries its version (ADR 0064), which
 //! `admin_stale_save.rs` compares with the stored one. The create and the
-//! edit are `admin_colleagues_write.rs`'s; the trash comes with its own
-//! slice, so its methods are `405`. Every account and colleague is invented.
+//! edit are `admin_colleagues_write.rs`'s, and the trash is
+//! `admin_colleagues_trash.rs`'s; every other method of the two paths is
+//! `405`. Every account and colleague is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -103,7 +104,8 @@ fn assert_envelope(response: &TestResponse, status: StatusCode, code: &str, fiel
 #[tokio::test]
 async fn edit_colleagues_may_read_colleagues_and_nobody_else() {
     // ADR 0007 §2, §4: the secretary and the admin hold `edit colleagues`;
-    // the content roles do not.
+    // the content roles do not. The permanent delete is the `admin` role's
+    // alone (ADR 0011 §6).
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -141,10 +143,16 @@ async fn edit_colleagues_may_read_colleagues_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
+            let offered = if !reads {
                 Value::Null
+            } else if roles.contains(&Role::Admin) {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ])
+            } else {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ])
             };
             assert_eq!(
                 me.json::<Value>()["access"]["colleagues"],
@@ -346,7 +354,9 @@ async fn the_list_pages_sorts_filters_and_searches_as_the_contract_says() {
             ("sort=created_at", "invalid_sort", "sort"),
             ("order=asc", "invalid_order", "order"),
             ("category=1", "unknown_filter", "category"),
-            ("trashed=true", "unknown_filter", "trashed"),
+            // The trash filter takes `true` only (its own tests:
+            // `admin_colleagues_trash.rs`).
+            ("trashed=false", "invalid_filter", "trashed"),
             ("id=abc", "invalid_filter", "id"),
             ("q=a%00b", "search.invalid_term", "q"),
             (too_long.as_str(), "search.term_too_long", "q"),
@@ -402,10 +412,10 @@ async fn the_record_route_answers_a_live_colleague_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn colleagues_have_no_trash_route_yet() {
-    // The trash comes with its own slice; until then axum answers 405 to the
-    // other methods of the two paths. The create and the edit are
-    // `admin_colleagues_write.rs`'s.
+async fn every_other_method_of_the_two_paths_is_405() {
+    // The list and the record take only the methods of their reads, writes
+    // and trash; axum answers 405 to every other. The create and the edit are
+    // `admin_colleagues_write.rs`'s, the delete `admin_colleagues_trash.rs`'s.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -417,8 +427,8 @@ async fn colleagues_have_no_trash_route_yet() {
             (Method::DELETE, LIST.to_owned()),
             (Method::PUT, LIST.to_owned()),
             (Method::POST, format!("{LIST}/1")),
-            (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
+            (Method::PATCH, LIST.to_owned()),
         ] {
             let response = server
                 .method(method.clone(), &path)

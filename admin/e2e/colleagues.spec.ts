@@ -56,11 +56,11 @@ const BY_NAME = [
  * The name cells of the table's rows, top to bottom.
  *
  * @param page - the test's page.
- * @returns the locator of the first cell of every body row: the list selects
- *   no rows, so it has no checkbox column.
+ * @returns the locator of the second cell of every body row; the first one
+ *   has the row's tick box for the bulk delete (ADR 0056).
  */
 function nameCells(page: Page): Locator {
-  return page.locator("table tbody tr td:nth-child(1)")
+  return page.locator("table tbody tr td:nth-child(2)")
 }
 
 /**
@@ -112,23 +112,30 @@ test.describe("the „Munkatársak” list", () => {
     expect(BY_NAME.length).toBe(SEED_COLLEAGUES.length)
 
     // A colleague without jobs or an image, and one with jobs: each
-    // category by its heading on the public page, and the link to the edit
-    // form, which the seed account is offered.
+    // category by its heading on the public page, in the cells between the
+    // row's tick box and its buttons, the last of which hold the link to the
+    // edit form, which the seed account is offered.
     const rows = page.locator("table tbody tr")
-    await expect(rows.nth(0).locator("td")).toHaveText([
+    const fields = "td:not(:first-child):not(:last-child)"
+    await expect(rows.nth(0).locator(fields)).toHaveText([
       "Ábra Próba",
       "",
       "",
       "Nevelő, oktató munkát közvetlenül segítők",
-      "Szerkesztés",
     ])
-    await expect(rows.nth(5).locator("td")).toHaveText([
+    await expect(rows.nth(5).locator(fields)).toHaveText([
       "Zúgó Próba",
       "Portás",
       "",
       "Karbantartók, portások, takarítók",
-      "Szerkesztés",
     ])
+    for (const row of [rows.nth(0), rows.nth(5)]) {
+      await expect(
+        row
+          .locator("td:last-child")
+          .getByRole("link", { name: "Szerkesztés", exact: true })
+      ).toBeVisible()
+    }
 
     const thumbnail = page.getByRole("img", { name: "Dr. Csiga Próba képe" })
     await expect(thumbnail).toHaveAttribute(

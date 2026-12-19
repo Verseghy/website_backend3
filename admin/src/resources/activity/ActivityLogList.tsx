@@ -3,7 +3,9 @@
  * in the admin, newest first, with the time in Europe/Budapest, who did it,
  * to what, and links to the record and to what changed (`./entry-links.tsx`).
  * A sign-in or another account action also shows the client address it came
- * from (ADR 0050; research: DECISIONS R46 (D200)).
+ * from (ADR 0050; research: DECISIONS R46 (D200)), and a menu item's move to
+ * another parent where it went, in the column of the changed fields
+ * (ADR 0098; research: DECISIONS R63 (D285)).
  *
  * The filters are ADR 0011 §8's: who, what type of record, what was done, and
  * the first and the last day. The filter button adds the record's id, which a
@@ -27,6 +29,7 @@ import { hu } from "@/i18n/hu"
 import { useT } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
 import { DateInput } from "@/resources/DateInput"
+import { ParentChangeText } from "@/resources/history/ParentChangeText"
 import {
   RecordIdFilter,
   RecordTypeFilter,
@@ -155,14 +158,18 @@ function EntryType({ entry: { entity_type, entity_id } }: EntryProps) {
 }
 
 /**
- * The names of the fields that an update changed.
+ * What an entry changed: the names of the fields that an update changed, or
+ * where a menu item's move to another parent took it (ADR 0098).
  *
  * @param props - see {@link EntryProps}.
- * @returns the names; nothing for any other action.
+ * @returns the names, or the line of the move; nothing for any other action.
  */
 function ChangedFields({ entry }: EntryProps) {
   const translateLabel = useTranslateLabel()
-  const { changed_fields, entity_type } = entry
+  const { changed_fields, entity_type, parent_change } = entry
+  if (parent_change !== null) {
+    return <ParentChangeText change={parent_change} />
+  }
   return changed_fields
     .map((source) =>
       translateLabel({ source, resource: entity_type ?? undefined })

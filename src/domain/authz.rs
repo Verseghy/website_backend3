@@ -782,10 +782,10 @@ pub struct ResourceAccess {
 ///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
 ///   „Információk menü” screen. The tree, the moves and the trash add their
 ///   actions with their routes.
-/// - `colleagues`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   colleagues`, the secretary's permission (ADR 0007 §4), the
-///   „Munkatársak” screen. The image upload and the trash come with their
-///   own slices.
+/// - `colleagues`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit colleagues`, the secretary's permission (ADR 0007
+///   §4), the „Munkatársak” screen, the image upload among the edits, and
+///   `purge`, for the `admin` role (ADR 0011 §6).
 /// - `events`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit events`, the secretary's permission (ADR 0007 §4),
 ///   the „Események” screen, and `purge`, for the `admin` role (ADR 0011
@@ -1102,6 +1102,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditColleagues)],
             ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditColleagues)],
@@ -3015,13 +3024,20 @@ mod tests {
     }
 
     #[test]
-    fn the_colleagues_row_offers_the_list_the_forms_and_the_history_to_edit_colleagues_only() {
+    fn the_colleagues_row_offers_the_screens_to_edit_colleagues_and_the_purge_to_admins() {
         // ADR 0007 §2, §4: the secretary and the admin hold `edit
-        // colleagues`; the writer and the supervisor do not.
-        let editor: &[&str] = &["list", "show", "create", "edit", "history"];
+        // colleagues`; the writer and the supervisor do not. The permanent
+        // delete asks for the `admin` role, which no permission stands in for
+        // (§2, ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
         for (grants, expected) in [
             (account(&[Role::Secretary], &[]), editor),
-            (account(&[Role::Admin], &[]), editor),
+            (account(&[Role::Admin], &[]), admin),
             (account(&[], &[Permission::EditColleagues]), editor),
             (account(&[], &Permission::ALL), editor),
             (account(&[Role::Writer], &[]), &[]),

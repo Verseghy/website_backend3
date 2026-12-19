@@ -1,16 +1,20 @@
 /**
  * The data-provider handlers of the colleagues, „munkatársak” (parity
- * COL-01 to COL-04): the generic list reads of
+ * COL-01 to COL-05): the generic list reads of
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/colleagues`, with
- * the reader of one colleague and the writers of its requests, and the
- * history of `src/data-provider/history-handlers.ts`.
+ * the reader of one colleague and the writers of its requests, the trash of
+ * `src/data-provider/trash-handlers.ts` and the history of
+ * `src/data-provider/history-handlers.ts`.
  *
  * The server answers a colleague as the `ColleagueResponse` binding. A create
  * sends the `ColleagueRequest` binding, and then uploads a chosen image to
  * `/api/admin/colleagues/{id}/image`, as an author's (`imageField`); an
  * update sends the `ColleagueEditRequest` after the upload. Every route lets
- * in `edit colleagues` (ADR 0007 §4). The trash comes with its own slice.
+ * in `edit colleagues` (ADR 0007 §4), the delete, the restore and the list of
+ * the trash included; the permanent delete needs the `admin` role, and only
+ * it removes the files of the colleague's images (ADR 0011 §6, parity
+ * COL-05).
  */
 import type { ColleagueCategory } from "@/bindings/ColleagueCategory"
 import type { ColleagueEditRequest } from "@/bindings/ColleagueEditRequest"
@@ -21,6 +25,10 @@ import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 
 /** The ra-core resource name of the colleagues, as the access map names it. */
@@ -91,14 +99,26 @@ function isOptionalText(value: unknown): value is string | null {
  *   record id, `name` a string, `jobs`, `subjects`, `roles` and `awards` each
  *   a string or `null`, `image` an address below
  *   `/storage/colleagues_images/` or `null`, `category` one of the five
- *   categories, and `version` a version (`isVersion`); otherwise `undefined`.
+ *   categories, `version` a version (`isVersion`), and `deleted`, which only
+ *   the list of the trash sends, a deletion if it is there; otherwise
+ *   `undefined`.
  */
 export function parseColleague(value: unknown): ColleagueResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, jobs, subjects, roles, awards, image, category, version } =
-    value as Record<string, unknown>
+  const {
+    id,
+    name,
+    jobs,
+    subjects,
+    roles,
+    awards,
+    image,
+    category,
+    version,
+    deleted,
+  } = value as Record<string, unknown>
   if (
     !isRecordId(id) ||
     typeof name !== "string" ||
@@ -113,7 +133,7 @@ export function parseColleague(value: unknown): ColleagueResponse | undefined {
   ) {
     return undefined
   }
-  return {
+  const colleague = {
     id,
     name,
     jobs,
@@ -124,6 +144,11 @@ export function parseColleague(value: unknown): ColleagueResponse | undefined {
     category,
     version,
   }
+  if (deleted === undefined) {
+    return colleague
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...colleague, deleted: deletion }
 }
 
 /**
@@ -189,7 +214,8 @@ export function colleagueEditRequest(
  * Builds the colleagues' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
+ *   `delete`, `restore`, `purge`, `trashMany` and `restoreMany`, and the
  *   history methods for `colleagues`. A save with a newly chosen image
  *   uploads it first (`imageField`).
  */
@@ -203,6 +229,7 @@ export function createColleagueHandlers(): ResourceHandlers {
       toUpdateRequest: colleagueEditRequest,
       imageField: "image",
     }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(COLLEAGUES_PATH),
   }
 }

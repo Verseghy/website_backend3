@@ -19,6 +19,7 @@ const ENTRY = {
   actor: { kind: "system" },
   changed_fields: ["name"],
   revision_no: 2,
+  parent_change: null,
   entity_type: "labels",
   entity_id: 7,
   label: "Sport",
@@ -83,6 +84,16 @@ describe("the activity log's handlers", () => {
     { record_state: "trashed" },
     { record_state: "purged", revision_no: null },
     { action: "login", client_address: "2001:db8::7" },
+    {
+      action: "reorder",
+      entity_type: "menu_items",
+      changed_fields: [],
+      revision_no: null,
+      parent_change: {
+        old_parent: null,
+        new_parent: { id: 4, name: "Rólunk" },
+      },
+    },
   ])("accept an entry with %j", (change) => {
     const entry = { ...ENTRY, ...change }
     expect(parseLogEntry(entry)).toEqual(entry)
@@ -98,6 +109,8 @@ describe("the activity log's handlers", () => {
     { old_path: undefined },
     { new_path: 1 },
     { client_address: undefined },
+    { parent_change: undefined },
+    { parent_change: { old_parent: { id: 4, name: "Rólunk" } } },
   ])("refuse an entry with %j", (change) => {
     expect(parseLogEntry({ ...ENTRY, ...change })).toBeUndefined()
   })

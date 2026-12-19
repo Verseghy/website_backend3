@@ -164,7 +164,9 @@ ADR 0005 (bindings) before changing anything here.
   (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
   ask `canAccess` about the row's resource, without a record.
 - **Activity log.** „Tevékenységnapló” (`src/resources/activity/`, parity
-  NEW-07) lists what was done to the records of every type. Its links lead to
+  NEW-07) lists what was done to the records of every type, and where a menu
+  item's move to another parent took it, as the item's „Előzmények” does
+  (`src/resources/history/ParentChangeText.tsx`, ADR 0098). Its links lead to
   the record, its trash entry or the entry of its permanent delete, and, with
   `?revision=<number>` on the edit page's address
   (`src/resources/history/linked-revision.ts`), to what a revision changed. A

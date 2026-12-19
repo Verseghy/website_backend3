@@ -1,8 +1,8 @@
 //! Colleagues, „munkatársak”, the school's staff directory (parity COL-01,
-//! COL-02, COL-04, COL-06), on top of the generated `colleagues` entity: the
-//! live-row finders that every read of colleagues goes through (ADR 0011
-//! §3), and the create and the edit of a colleague, which write it under the
-//! safety net (ADR 0011 §7).
+//! COL-02, COL-04, COL-05, COL-06), on top of the generated `colleagues`
+//! entity: the live-row finders that every read of colleagues goes through
+//! (ADR 0011 §3), the create and the edit of a colleague, which write it
+//! under the safety net (ADR 0011 §7), and the three steps of the trash.
 //!
 //! A colleague in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every other finder here starts
@@ -30,12 +30,20 @@
 //! the colleague; an edit keeps the image, clears it or brings an earlier one
 //! back. Neither removes the file of the image it replaces: the colleague's
 //! revisions still show it, and a revert needs it (ADR 0011 §6; parity
-//! SHR-15). The colleagues' permanent delete, which comes with their trash,
-//! will remove those files; until then they stay.
+//! SHR-15). Only the colleague's permanent delete lets those files go.
+//!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) follows `super::trash` with no refusal of its own
+//! (ADR 0011 §3, §6): no other row refers to a colleague, no unique index
+//! covers its columns, and it depends on no content record. A delete and a
+//! restore leave the image's file alone, so a restore brings the colleague
+//! back with its image (§3). The purge deletes the row and its revisions and
+//! gives the caller the files of every image that the row or a revision
+//! named, to remove after the commit (parity COL-05, SHR-15, MEDIA-01): the
+//! `DeleteOwnedFiles` job removes each one that nothing refers to any more.
 //!
 //! **The history** reads a colleague through [`Trashable`], which names its
-//! snapshot type, before the colleagues have a trash (recipe 14 of the
-//! project skill), as the menu items do.
+//! snapshot type (recipe 14 of the project skill).
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
 //! actor's user id, NULL for the system; the instants are PostgreSQL's: an
@@ -63,15 +71,16 @@ use sea_orm::{
 pub use super::_entities::colleagues::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
-    owned_files::kept_image,
+    owned_files::{files_of_record, kept_image},
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::Actor,
     colleagues::{ColleagueCategory, ColleagueInput, ColleagueRevision, IMAGE_OWNER},
     list_query::ListQuery,
+    owned_files::{FileOwner, OwnedPath},
     revision::Reason,
     seed::SeedColleague,
 };
@@ -79,12 +88,10 @@ use crate::domain::{
 /// The `colleagues` entity, under the name Loco's generated models use.
 pub type Colleagues = Entity;
 
-/// The history of a colleague reads like any other's
-/// (`controllers::admin::history`, recipe 14 of the project skill): the
-/// handlers find the record and its revisions through this trait. Colleagues
-/// have no trash route yet, and none is in the global trash
-/// (`controllers::admin::trash::REGISTRY`): the trash comes with its own
-/// slice.
+/// Colleagues join the shared trash convention (`super::trash`, recipe 13):
+/// the steps of [`ActiveModel`], the list of the trash, the global trash
+/// (`controllers::admin::trash::REGISTRY`) and the history
+/// (`controllers::admin::history`, recipe 14) read them through this.
 impl Trashable for Entity {
     type Snapshot = ColleagueRevision;
 
@@ -247,6 +254,32 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The select of every colleague in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The colleague with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the colleague's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no colleague has the id or it is
+    /// live; a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
     /// One page of the live colleagues and their total, as a checked list
     /// request asks (the shared admin list contract,
     /// `crate::domain::list_query`; the request was checked against
@@ -264,6 +297,24 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<Self>> {
         list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// One page of the colleagues in the trash and their total, each with
+    /// when and by whom it was deleted, as a checked list request with the
+    /// trash filter asks ([`trash::trashed_page`]): the live list's sorts and
+    /// search, by name without a leading „Dr. ” by default.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot.
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
     }
 
     /// Creates the seed's colleagues that no live colleague names yet: the
@@ -488,6 +539,118 @@ impl ActiveModel {
         let colleague = update_live(txn, self.stored_id()?, columns).await?;
         record_save(txn, actor, &colleague, Reason::Update, None, request_id).await?;
         Ok(colleague)
+    }
+
+    /// Moves this live colleague to the trash as `actor`, with a `delete`
+    /// entry that has no label ([`trash::move_to_trash`]), and returns the
+    /// stored row. The image's file stays, so a restore brings the colleague
+    /// back with it (ADR 0011 §3). Every live finder leaves the colleague out
+    /// from then on, so the public staff page will not show it.
+    ///
+    /// - `self`: the colleague, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// Nothing refuses it but its state: no other row refers to a colleague
+    /// (ADR 0011 §3). The `UPDATE` takes the row's lock, so a delete that
+    /// meets a running save waits for it and then trashes what it saved, and
+    /// a save that comes later finds no live colleague.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live colleague has the id, and
+    /// every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed colleague back as `actor`, with a `restore` entry
+    /// that has no label ([`trash::restore`]), and returns the stored row,
+    /// its image included. Nothing refuses it: two colleagues may share a
+    /// name, and a colleague depends on no content record (its audit columns
+    /// name accounts, which the restore refusals of ADR 0011 §3 do not
+    /// count).
+    ///
+    /// - `self`: the colleague, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction; the caller commits it, or rolls
+    ///   it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no trashed colleague has the id,
+    /// and every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::restore::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Deletes this trashed colleague for good as `actor`, with its revisions
+    /// and a `purge` entry that keeps only the id ([`trash::purge`], ADR 0011
+    /// §5, §6), and returns the row as it was and the files of the images
+    /// that the row and the revisions named (parity COL-05, SHR-15).
+    ///
+    /// - `self`: the colleague, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, which becomes a
+    ///   permanent-delete transaction. The caller ends it with
+    ///   `crate::workers::delete_owned_files::commit_then_enqueue` and the
+    ///   returned files, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `owners`: the file-owner registry
+    ///   (`crate::workers::delete_owned_files::OwnedFiles`).
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The returned files are candidates, not a verdict: the job removes
+    /// only those that no row and no revision names after the commit
+    /// (ADR 0011 §6), so a file that another record still names stays.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditColleagueError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed colleague has the id;
+    /// - [`ModelError::Any`] with an `OwnedFilesError` of
+    ///   [`files_of_record`];
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        owners: &[FileOwner],
+        request_id: Option<String>,
+    ) -> ModelResult<(Model, Vec<OwnedPath>)> {
+        let id = self.stored_id()?;
+        // The lock that the DELETE takes, from here on: a restore, after
+        // which the colleague could get another image, waits for the purge,
+        // and a purge that waited for a restore, an upload and a new delete
+        // reads the image that they left.
+        Model::find_trashed()
+            .filter(Column::Id.eq(id))
+            .lock_exclusive()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)?;
+        // Read before the purge: nothing names the files once it has run.
+        let files = files_of_record::<ColleagueRevision>(txn, owners, id)
+            .await
+            .map_err(ModelError::wrap)?;
+        let colleague = trash::purge::<Entity>(txn, actor, self, request_id).await?;
+        Ok((colleague, files))
     }
 
     /// The id of the stored row that this active model was built from.

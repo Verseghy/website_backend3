@@ -24,7 +24,11 @@
  * `required()` gives the name and the category the marker (SHR-07). Every
  * other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the author form. The edit page ends with the colleague's
- * history (`ResourceEdit`).
+ * history (`ResourceEdit`). Its „Törlés”, which `ResourceEdit` shows to an
+ * account that may delete colleagues, asks first and then moves the
+ * colleague to the trash, image included, and opens the list (parity COL-05,
+ * `../trash/TrashButtons.tsx`). A replaced or cleared image's file stays
+ * until the colleague's permanent delete.
  */
 import { required } from "ra-core"
 

@@ -334,10 +334,12 @@ impl RevisionSnapshot for ColleagueRevision {
 ///   come in the opposite order to the public list, which breaks ties by id
 ///   ascending, as the maintainer accepted (ADR 0020 §4; research: DECISIONS
 ///   R37 (D157)).
-/// - Filters: `id`, for ra-core's `getMany`; and the search box, `q`, over
-///   the name and the jobs, the columns backend1's search box covered
-///   (ADR 0020 §3, parity COL-01; SHR-04). A search for `Dr` finds the
-///   doctors: the search reads the name as stored, prefix included.
+/// - Filters: `id`, for ra-core's `getMany`; the search box, `q`, over the
+///   name and the jobs, the columns backend1's search box covered
+///   (ADR 0020 §3, parity COL-01; SHR-04), so a search for `Dr` finds the
+///   doctors: the search reads the name as stored, prefix included; and
+///   `trashed`, the colleagues in the trash instead of the live ones
+///   (ADR 0011 §8), with the same sorts and search.
 ///
 /// The field names are those of the colleague DTO
 /// (`dtos::admin::colleagues::ColleagueResponse`), because ra-core sorts on
@@ -355,6 +357,7 @@ pub const LIST: ListSpec = ListSpec {
     filters: &[
         FilterKey::ids("id", "id"),
         FilterKey::search(&["name", "jobs"]),
+        FilterKey::trash(),
     ],
 };
 
@@ -444,17 +447,29 @@ mod tests {
     }
 
     #[test]
-    fn the_list_reads_colleagues_by_id_and_searches_the_name_and_the_jobs() {
+    fn the_list_reads_colleagues_by_id_searches_them_and_lists_the_trash() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("getMany");
         assert_eq!(query.filters.len(), 1);
         assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
         let searched = parse(&LIST, Some("q=igazgato")).expect("the search box");
         assert_eq!(searched.filters.len(), 1);
         assert_eq!(searched.filters[0].key.kind.columns(), ["name", "jobs"]);
-        // The trash filter comes with the trash (ADR 0011 §8), and the list
-        // has no category filter: the public page groups by it, the admin
-        // sorts by it.
-        for param in ["name", "category", "trashed"] {
+        assert!(!query.in_trash() && !searched.in_trash());
+        // The trash filter (ADR 0011 §8) takes the search and the sorts of
+        // the live list, the name order without „Dr. ” included.
+        let trashed =
+            parse(&LIST, Some("trashed=true&q=igazgato&sort=category")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.sort.column, "category");
+        for value in ["false", "", "1"] {
+            assert!(
+                parse(&LIST, Some(&format!("trashed={value}"))).is_err(),
+                "trashed={value}"
+            );
+        }
+        // The list has no category filter: the public page groups by it, the
+        // admin sorts by it.
+        for param in ["name", "category", "deleted", "deleted_at"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),

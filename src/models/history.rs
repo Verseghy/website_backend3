@@ -22,6 +22,13 @@
 //! - **The log itself says where a record is now** ([`record_states`]): the
 //!   log names records of every type, and a look into each type's table would
 //!   need a registry of them. A purged record is in none of them anyway.
+//! - **A menu item's move to another parent names both parents**
+//!   ([`parent_names`], ADR 0098; research: DECISIONS R63 (D285)): the entry
+//!   stores their ids ([`crate::domain::menu::moved_parents`] reads them, and
+//!   nothing else of `details`), and the page's parents are named after the
+//!   page is read, as the records' states are: by the row's name, live or in
+//!   the trash, and for an item deleted for good by the label of the newest
+//!   labelled entry about it, the name that the log keeps of it (ADR 0011 §5).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -42,15 +49,17 @@ use serde_json::Value;
 use super::{
     _entities::{activity_log, revisions, users},
     list_page::{self, Page},
+    menu_items,
     trash::{Trashable, is_outside_trash},
 };
 use crate::domain::{
     activity::{Action, Actor, media_paths},
     history::{
-        RecordState, ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor,
-        wall_time_value,
+        ParentChange, RecordState, ShownActor, changed_fields, ordered_fields, parent_change,
+        reference_ids, revision_actor, wall_time_value,
     },
     list_query::{Collation, Direction, ListQuery, OrderTerm},
+    menu::{MenuItemRevision, MovedParents, moved_parents},
     owned_files::{FILE_OWNERS, column_addresses},
     revision::{Reason, RevisionSnapshot, comparable_snapshot},
 };
@@ -142,6 +151,9 @@ pub struct HistoryEntry {
     pub changed_fields: Vec<String>,
     /// The number of the revision that the action wrote, if it wrote one.
     pub revision_no: Option<i32>,
+    /// The old and the new parent of a menu item's move to another parent,
+    /// each with its name; `None` for every other entry (ADR 0098).
+    pub parent_change: Option<ParentChange>,
 }
 
 /// An activity entry as the log of all records lists it.
@@ -285,10 +297,32 @@ impl EntryRow {
         )
     }
 
+    /// The parents that the entry names, if it is the `reorder` entry of a
+    /// menu item's move to another parent; `None` for every other entry, and
+    /// for an action that this release does not know, which
+    /// [`EntryRow::entry`] refuses.
+    ///
+    /// - `entity_type`: the table of the entry's record, `None` without one.
+    fn moved_parents(&self, entity_type: Option<&str>) -> Option<MovedParents> {
+        let action = Action::from_str(&self.action).ok()?;
+        moved_parents(entity_type, action, self.details.as_ref())
+    }
+
     /// The entry, its stored names read.
-    fn entry(self) -> ModelResult<HistoryEntry> {
+    ///
+    /// - `entity_type`: the table of the entry's record, `None` without one.
+    /// - `parents`: the names of the parents of the page's moves
+    ///   ([`parent_names`]).
+    fn entry(
+        self,
+        entity_type: Option<&str>,
+        parents: &BTreeMap<i64, String>,
+    ) -> ModelResult<HistoryEntry> {
         let actor =
             Actor::from_stored(&self.actor_kind, self.actor_id).map_err(ModelError::wrap)?;
+        let parent_change = self
+            .moved_parents(entity_type)
+            .map(|moved| parent_change(moved, parents));
         Ok(HistoryEntry {
             id: self.id,
             occurred_at: self.occurred_at,
@@ -296,6 +330,7 @@ impl EntryRow {
             actor: self.account.shown(actor)?,
             changed_fields: changed_fields(self.details.as_ref()),
             revision_no: self.entry_revision_no,
+            parent_change,
         })
     }
 }
@@ -477,13 +512,22 @@ pub async fn activity_page(
             .filter(activity_log::Column::EntityId.eq(entity_id)),
     );
     let page = list_page::fetch_rows::<activity_log::Entity, EntryRow>(db, select, query).await?;
-    try_map(page, EntryRow::entry)
+    let parents = parent_names(
+        db,
+        page.rows
+            .iter()
+            .filter_map(|row| row.moved_parents(Some(entity_type)))
+            .flat_map(MovedParents::ids)
+            .collect(),
+    )
+    .await?;
+    try_map(page, |row| row.entry(Some(entity_type), &parents))
 }
 
 /// One page of the activity log of all records and the total of its entries.
 ///
-/// - `db`: the pool, as for [`revisions_page`]. The records' states are read
-///   after the page.
+/// - `db`: the pool, as for [`revisions_page`]. The records' states and the
+///   names of a move's parents are read after the page.
 /// - `query`: the request, checked against `crate::domain::history::LOG`.
 ///
 /// The caller has checked that the account may see the log (ADR 0007 §4).
@@ -505,9 +549,18 @@ pub async fn log_page(db: &DatabaseConnection, query: &ListQuery) -> ModelResult
         .filter_map(|row| Some((row.entity_type.clone()?, row.entity_id?)))
         .collect();
     let states = record_states(db, records).await?;
+    let parents = parent_names(
+        db,
+        page.rows
+            .iter()
+            .filter_map(|row| row.entry.moved_parents(row.entity_type.as_deref()))
+            .flat_map(MovedParents::ids)
+            .collect(),
+    )
+    .await?;
     try_map(page, |row| {
         let details = row.entry.details.clone();
-        let entry = row.entry.entry()?;
+        let entry = row.entry.entry(row.entity_type.as_deref(), &parents)?;
         let (old_path, new_path) = media_paths(entry.action, details.as_ref());
         Ok(LogEntry {
             record_state: row
@@ -584,6 +637,52 @@ async fn record_states(
             Ok((record, RecordState::after(step)))
         })
         .collect()
+}
+
+/// The last stored name of each menu item of `ids`, the parents that the
+/// moves of a page of entries name (ADR 0098): the row's name, for an item
+/// that is live or in the trash, and for one deleted for good the label of the
+/// newest labelled entry about it, which is how the log goes on naming a purged
+/// record (ADR 0011 §5: the label keeps the log readable after a purge; the
+/// purge's own entry carries the item's name, `Trashable::entry_label`).
+///
+/// - `db`: the connection or transaction to read with.
+/// - `ids`: the parents' ids; none reads nothing.
+///
+/// An id that neither names is not in the answer, and its parent is shown
+/// without a name; every purge writes a labelled entry, so only a row
+/// removed by hand leaves one so.
+///
+/// # Errors
+///
+/// A database error.
+async fn parent_names(
+    db: &impl ConnectionTrait,
+    ids: BTreeSet<i64>,
+) -> ModelResult<BTreeMap<i64, String>> {
+    let mut names = menu_items::Model::stored_names(db, &ids).await?;
+    let purged: BTreeSet<i64> = ids
+        .into_iter()
+        .filter(|id| !names.contains_key(id))
+        .collect();
+    if purged.is_empty() {
+        return Ok(names);
+    }
+    // The newest by id, not by `occurred_at`, as in `record_states`.
+    let labels = activity_log::Entity::find()
+        .select_only()
+        .columns([activity_log::Column::EntityId, activity_log::Column::Label])
+        .distinct_on([(activity_log::Entity, activity_log::Column::EntityId)])
+        .filter(activity_log::Column::EntityType.eq(MenuItemRevision::ENTITY_TYPE))
+        .filter(activity_log::Column::EntityId.is_in(purged))
+        .filter(activity_log::Column::Label.is_not_null())
+        .order_by_asc(activity_log::Column::EntityId)
+        .order_by_desc(activity_log::Column::Id)
+        .into_tuple::<(i64, String)>()
+        .all(db)
+        .await?;
+    names.extend(labels);
+    Ok(names)
 }
 
 /// The accounts that the log names as actors, by name in the Hungarian

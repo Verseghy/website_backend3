@@ -34,6 +34,7 @@ const UPDATED: LogEntryResponse = {
   actor: { kind: "user", name: "Volt Író", active: false },
   changed_fields: ["name", "color"],
   revision_no: 3,
+  parent_change: null,
   entity_type: "labels",
   entity_id: 1,
   label: "Hírek",
@@ -286,6 +287,43 @@ describe("the „Tevékenységnapló” screen", () => {
     expect(
       await screen.findByRole("link", { name: "2. változat" })
     ).toHaveAttribute("href", "/admin/users/5?revision=2")
+  })
+
+  it("says where a menu item's move to another parent took it, and nothing for a move among the siblings", async () => {
+    const moved: LogEntryResponse = {
+      ...UPDATED,
+      ...PLAIN,
+      action: "reorder",
+      entity_type: "menu_items",
+      entity_id: 3,
+      label: "Történet",
+    }
+    mount(ADMIN, [
+      {
+        ...moved,
+        parent_change: {
+          old_parent: { id: 4, name: "Rólunk" },
+          new_parent: null,
+        },
+      },
+      {
+        ...moved,
+        id: 8,
+        parent_change: {
+          old_parent: null,
+          new_parent: { id: 12, name: null },
+        },
+      },
+      { ...moved, id: 7 },
+    ])
+    const changed = (await rows()).map(
+      (row) => within(row).getAllByRole("cell")[5].textContent
+    )
+    expect(changed).toEqual([
+      "Áthelyezve: Rólunk → felső szint",
+      "Áthelyezve: felső szint → #12",
+      "",
+    ])
   })
 
   it("shows the same texts without the links that the account may not follow", async () => {
