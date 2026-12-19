@@ -1,8 +1,8 @@
 /**
- * The „Menzanapok” list (parity CAN-01; SHR-02, SHR-03, SHR-05; ADR 0018
- * §4.6): the live canteen days, by date, the latest first
- * (`domain::canteen::LIST`), each with its date, its day of the week and its
- * dishes labelled by course.
+ * The „Menzanapok” list (parity CAN-01, CAN-04; SHR-02, SHR-03, SHR-05;
+ * NEW-05; ADR 0018 §4.6): the live canteen days, or those in the trash, by
+ * date, the latest first (`domain::canteen::LIST`), each with its date, its
+ * day of the week and its dishes labelled by course.
  *
  * A `ResourceList` (25 rows to a page, 10, 25, 50 or 100 on offer, no "all")
  * over `GET /api/admin/canteen-days`. The date is the calendar day that the
@@ -11,24 +11,38 @@
  * `Date`, whose time zone could move it (ADR 0010). Only the date sorts: the
  * day of the week and the dishes are no stored column of a day, and the
  * server refuses a sort on them. The server breaks a tie by id, descending
- * (SHR-03), which only trashed days of one date could need.
+ * (SHR-03), which only trashed days of one date need: a delete frees the
+ * date for a new day (ADR 0018 §4.1).
  *
  * The dishes come by course, soups first and two of one course in the order
  * of the day's slots, as the server orders them; the screen keeps that
  * order and labels each dish with its course. A dish name longer than 40
  * characters is cut, with the whole name in its tooltip (SHR-05). A day has
- * no text to search, so the list has no search box. A row opens the day's
- * single-day form, and „Új” the create form (`./CanteenDayForm.tsx`). The
- * week editor and the trash come with their own slices, so the list selects
- * no rows.
+ * no text to search, so the list has no search box; „Lomtár” lists the
+ * trash (`trashed=true`, ADR 0011 §8) in the same order. A row opens the
+ * day's single-day form, as its „Szerkesztés” link does, and „Új” the create
+ * form (`./CanteenDayForm.tsx`), for an account that the access map offers
+ * them. „Törlés” moves the row's day to the trash, or the selected days at
+ * once (ADR 0056); in the trash a row has „Visszaállítás” and, for an
+ * admin, „Végleges törlés”, which deletes the day, its links to its dishes
+ * and its earlier versions (`src/resources/trash/`). The server refuses the
+ * restore of a day while another live day has its date, while one of its
+ * dishes is in the trash, or for a legacy day without two or three dishes
+ * (CAN-04, ADR 0011 §3, ADR 0018 §4.1); the notice names the date or the
+ * dishes, so that the editor knows what to move first. The week editor
+ * comes with its own slice.
  */
 import type { SortPayload } from "ra-core"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { CanteenDayResponse } from "@/bindings/CanteenDayResponse"
 import { DataTable } from "@/components/admin"
+import { TRASH_PARAM } from "@/data-provider/list-contract"
 import { formatDay } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { ResourceList } from "@/resources/ResourceList"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { truncateText } from "@/resources/truncate-text"
 
 /**
@@ -40,6 +54,11 @@ export const CANTEEN_DAY_LIST_SORT: SortPayload = {
   field: "date",
   order: "DESC",
 }
+
+/** The canteen days' one filter, always in view: „Lomtár”. */
+const CANTEEN_DAY_LIST_FILTERS = [
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
+]
 
 /**
  * A day's date, as ADR 0021 §5's date.
@@ -98,8 +117,11 @@ function Dishes({ day }: { readonly day: CanteenDayResponse }) {
  */
 export function CanteenDayList() {
   return (
-    <ResourceList<CanteenDayResponse> sort={CANTEEN_DAY_LIST_SORT}>
-      <DataTable<CanteenDayResponse> bulkActionButtons={false}>
+    <ResourceList<CanteenDayResponse>
+      sort={CANTEEN_DAY_LIST_SORT}
+      filters={CANTEEN_DAY_LIST_FILTERS}
+    >
+      <TrashDataTable<CanteenDayResponse> rowButtons={<CanAccessEditButton />}>
         <DataTable.Col<CanteenDayResponse>
           source="date"
           render={({ date }) => <Day date={date} />}
@@ -114,7 +136,7 @@ export function CanteenDayList() {
           disableSort
           render={(day) => <Dishes day={day} />}
         />
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

@@ -1,6 +1,8 @@
 /**
- * The dishes that the dish specs (`dishes.spec.ts`, `dish-trash.spec.ts`)
- * write themselves, beside the seeded ones of `seed-canteen-days.ts`.
+ * The dishes that the dish and canteen specs (`dishes.spec.ts`,
+ * `dish-trash.spec.ts`, `canteen-day-form.spec.ts`,
+ * `canteen-day-trash.spec.ts`) write themselves, beside the seeded ones of
+ * `seed-canteen-days.ts`.
  *
  * - **Their names** start with „E2E” and end in random characters, so the
  *   tests that run beside each other find only their own dishes, and none is
@@ -9,10 +11,9 @@
  *   an `afterEach`, which runs also when a time limit cut the test off: a
  *   dish that stayed live would join the lists of the other tests, and one in
  *   the trash would fill the global trash. The server refuses the permanent
- *   delete of a dish that a canteen day uses (DSH-04), so these tests never
- *   put a dish that they write on a day. The canteen day form's test, whose
- *   dishes are on its days, moves both out of the live ones with `psql`
- *   instead (`canteen-day-form.spec.ts`).
+ *   delete of a dish that a canteen day uses, one in the trash included
+ *   (DSH-04), so a test that puts its dishes on its days deletes the days for
+ *   good first (`purgeCanteenDays` of `written-canteen-days.ts`).
  */
 import { randomUUID } from "node:crypto"
 

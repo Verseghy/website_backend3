@@ -13,9 +13,10 @@
  * It needs the seed account and the seed's canteen days
  * (`seed-canteen-days.ts`): `LOCO_ENV=e2e cargo loco db seed` after the
  * server has migrated `backend3_e2e` (the E2E CI job does both). The form's
- * test (`canteen-day-form.spec.ts`) writes days decades after the seed's
- * beside these tests, so they read only the rows of the seed's days, which
- * keep their order among the others.
+ * and the trash's tests (`canteen-day-form.spec.ts`,
+ * `canteen-day-trash.spec.ts`) write days decades after the seed's beside
+ * these tests, so they read only the rows of the seed's days, which keep
+ * their order among the others.
  */
 import type { Locator, Page } from "@playwright/test"
 
@@ -77,7 +78,11 @@ function shownDishes(
     .map(([name, course]) => `${COURSE_NAMES[course]}: ${name}`)
 }
 
-/** The first cell of a seeded day's row: its date, as the list shows it. */
+/**
+ * The date cell of a seeded day's row, as the list shows it. The first cell
+ * of a live row is its tick box (`TrashDataTable`), so the date is the
+ * second, the weekday the third and the dishes the fourth.
+ */
 const SEEDED_DATE = new RegExp(
   `^(${SEED_CANTEEN_DAYS.map(([date]) => shownDate(date).replaceAll(".", "\\.")).join("|")})$`
 )
@@ -91,7 +96,7 @@ const SEEDED_DATE = new RegExp(
 function seededRows(page: Page): Locator {
   return page
     .locator("table tbody tr")
-    .filter({ has: page.locator("td:nth-child(1)", { hasText: SEEDED_DATE }) })
+    .filter({ has: page.locator("td:nth-child(2)", { hasText: SEEDED_DATE }) })
 }
 
 /**
@@ -128,15 +133,15 @@ test.describe("the „Menzanapok” list", () => {
     await openCanteenDays(page)
     await expect(page).toHaveURL(/\/admin\/canteen_days(\?|$)/)
     await expect(
-      cells(page, 1),
+      cells(page, 2),
       "the seed's canteen days: run `LOCO_ENV=e2e cargo loco db seed` first"
     ).toHaveText(LATEST_FIRST.map(([date]) => shownDate(date)))
-    await expect(cells(page, 2)).toHaveText(
+    await expect(cells(page, 3)).toHaveText(
       LATEST_FIRST.map(([, weekday]) => WEEKDAY_NAMES[weekday])
     )
     const rows = seededRows(page)
     for (const [index, [, , dishes]] of LATEST_FIRST.entries()) {
-      await expect(rows.nth(index).locator("td:nth-child(3) li")).toHaveText(
+      await expect(rows.nth(index).locator("td:nth-child(4) li")).toHaveText(
         shownDishes(dishes)
       )
     }
@@ -145,7 +150,7 @@ test.describe("the „Menzanapok” list", () => {
     // before it in the seed created, has the lower id, so this order is the
     // slots' and not the ids'.
     const monday = page.locator("table tbody tr", { hasText: "2026. 12. 14." })
-    await expect(monday.locator("td").nth(1)).toHaveText("Hétfő")
+    await expect(monday.locator("td").nth(2)).toHaveText("Hétfő")
     await expect(monday.locator("li")).toHaveText([
       "Leves: Zöldborsóleves",
       "Főétel: Rakott krumpli",
@@ -155,12 +160,12 @@ test.describe("the „Menzanapok” list", () => {
 
   test("sorts by date, and by nothing else", async ({ page }) => {
     await openCanteenDays(page)
-    await expect(cells(page, 1)).toHaveText(
+    await expect(cells(page, 2)).toHaveText(
       LATEST_FIRST.map(([date]) => shownDate(date))
     )
     await page.getByRole("button", { name: "Dátum", exact: true }).click()
     await expect(page).toHaveURL(/[?&]order=ASC(&|$)/)
-    await expect(cells(page, 1)).toHaveText(
+    await expect(cells(page, 2)).toHaveText(
       [...LATEST_FIRST].reverse().map(([date]) => shownDate(date))
     )
     // The weekday and the dishes are no stored column of a day, and a day

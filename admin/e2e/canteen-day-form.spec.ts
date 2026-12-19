@@ -11,28 +11,30 @@
  * The browser runs in another time zone than Budapest's, New York's, so a
  * form that turned the calendar day into a `Date` would save the day before.
  *
- * It needs the seed account. The canteen days have no trash yet, so each
- * test's days are moved out of the live ones with `psql` when the test ends
- * (`database.ts`), and then its dishes the same way: the days still name
- * them, so the dish trash's permanent delete would refuse them (DSH-04).
- * Every dish's name holds random characters and every day is a random day
- * decades ahead, so the tests that run beside each other find only their own
- * records; the list's test (`canteen-days.spec.ts`) reads only the seed's
- * days.
+ * It needs the seed account, an admin. Each test's days are deleted for good
+ * when the test ends, and then its dishes, which no day names by then
+ * (`written-canteen-days.ts`, `written-dishes.ts`). Every dish's name holds
+ * random characters and every day is a random day of 2040 to 2089, decades
+ * ahead and before the trash test's (`canteen-day-trash.spec.ts`), so the
+ * tests that run beside each other find only their own records; the list's
+ * test (`canteen-days.spec.ts`) reads only the seed's days.
  */
-import { randomInt, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import {
+  DAYS_PATH,
+  purgeCanteenDays,
+  randomDay as randomDayOf,
+  type WrittenDay,
+} from "./written-canteen-days.ts"
+import { purgeDishes } from "./written-dishes.ts"
 
 test.use({ timezoneId: "America/New_York" })
-
-/** The canteen days' endpoint. */
-const DAYS_PATH = "/api/admin/canteen-days"
 
 /** The dishes' endpoint. */
 const DISHES_PATH = "/api/admin/dishes"
@@ -52,20 +54,12 @@ let written: { canteen_days: number[]; dishes: number[] } = {
   dishes: [],
 }
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const { canteen_days, dishes } = written
   written = { canteen_days: [], dishes: [] }
-  // The days first: no live day then names the dishes.
-  for (const [table, ids] of [
-    ["canteen_days", canteen_days],
-    ["dishes", dishes],
-  ] as const) {
-    for (const id of ids) {
-      await updateOneRow(
-        `UPDATE ${table} SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-      )
-    }
-  }
+  // The days first: no day then names the dishes.
+  await purgeCanteenDays(page, canteen_days)
+  await purgeDishes(page, dishes)
 })
 
 /**
@@ -74,12 +68,8 @@ test.afterEach(async () => {
  *
  * @returns the day as the API sends it and as the form shows it.
  */
-function randomDay(): { iso: string; shown: string } {
-  const pad = (value: number) => String(value).padStart(2, "0")
-  const year = String(randomInt(2040, 2090))
-  const month = pad(randomInt(1, 13))
-  const day = pad(randomInt(1, 29))
-  return { iso: `${year}-${month}-${day}`, shown: `${year}. ${month}. ${day}.` }
+function randomDay(): WrittenDay {
+  return randomDayOf(2040, 2089)
 }
 
 /**

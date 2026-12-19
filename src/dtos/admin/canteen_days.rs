@@ -1,9 +1,13 @@
-//! Wire types of the canteen's days, „menzanapok” (parity CAN-01, CAN-02;
-//! ADR 0018 §4.5, §4.6).
+//! Wire types of the canteen's days, „menzanapok” (parity CAN-01, CAN-02,
+//! CAN-04; ADR 0018 §4.5, §4.6).
 //!
 //! `GET /api/admin/canteen-days` answers a
-//! `ListResponse<CanteenDayResponse>` (`super::list`), and
-//! `GET /api/admin/canteen-days/{id}` one [`CanteenDayResponse`].
+//! `ListResponse<CanteenDayResponse>` (`super::list`), whose rows carry
+//! `deleted` only in the list of the trash (`trashed=true`, ADR 0011 §8),
+//! and `GET /api/admin/canteen-days/{id}` one [`CanteenDayResponse`]. The
+//! delete and the restore answer the day too; a restore that the date of
+//! another live day or the day's dishes refuse is answered with
+//! [`restore_refusal_envelope`] (ADR 0011 §3, ADR 0018 §4.1).
 //! `POST /api/admin/canteen-days` and `PUT /api/admin/canteen-days/{id}`, the
 //! single-day form's saves, read a [`CanteenDayRequest`], which the write
 //! contract of `super::write` reads (only its declared members, from a JSON
@@ -15,17 +19,23 @@
 //! day has with [`date_taken_envelope`]. The week editor's routes come with
 //! their own slice.
 
-use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{
     dishes::DishCourse,
-    error::{ErrorCode, ErrorEnvelope},
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
 };
 use crate::{
-    domain::canteen::{CanteenDayInputError, DATE_FIELD, DayDish},
+    domain::{
+        canteen::{CanteenDayInputError, DATE_FIELD, DayDish, RestoreRefusal},
+        dishes::day_label,
+    },
     dtos::shared::CalendarDate,
 };
 
@@ -132,6 +142,10 @@ pub struct CanteenDayResponse {
     /// `version` (ADR 0064). Compare it only for equality, as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of a canteen day save, `POST /api/admin/canteen-days` (create)
@@ -232,6 +246,55 @@ pub fn date_taken_envelope() -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope for a restore of a canteen day in the trash
+/// whose date another live day has (`409 canteen.restore_date_taken`, ADR
+/// 0011 §3, ADR 0018 §4.1).
+///
+/// - `date`: the trashed day's calendar day, which the live day has too.
+///
+/// `field` is `null`: a restore sends no field, so the admin shows the
+/// message as a notification, which names the date, `date`, as ADR 0021 §5
+/// writes a day (`crate::domain::dishes::day_label`). The date is what names
+/// the live day in the way, so nothing is read after the index's refusal.
+fn restore_date_taken_envelope(date: NaiveDate) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("date".to_owned(), ErrorParam::Text(day_label(date)))]),
+        ..ErrorEnvelope::new(ErrorCode::CanteenRestoreDateTaken)
+    }
+}
+
+/// The admin error envelope for a restore of a canteen day that its date
+/// or its dishes refuse (ADR 0011 §3, ADR 0018 §4.1).
+///
+/// - `refusal`: why: another live day has the date
+///   (`409 canteen.restore_date_taken`, with `date`, the day as ADR 0021 §5
+///   writes it), the day does not hold 2 or 3 dishes
+///   (`409 canteen.restore_dish_count`, with `count`, the number it holds),
+///   or dishes of the day are in the trash (`409
+///   canteen.restore_dish_trashed`, with `dishes`, their names in quotation
+///   marks in the order of the day's slots,
+///   `domain::trash::Dependents::named`).
+///
+/// `field` is `null`: a restore sends no field.
+#[must_use]
+pub fn restore_refusal_envelope(refusal: &RestoreRefusal) -> ErrorEnvelope {
+    match refusal {
+        RestoreRefusal::DateTaken { date } => restore_date_taken_envelope(*date),
+        RestoreRefusal::DishCount { count } => ErrorEnvelope {
+            params: BTreeMap::from([(
+                "count".to_owned(),
+                // At most a handful: a day has at most three slots.
+                ErrorParam::Number(i64::try_from(*count).unwrap_or(i64::MAX)),
+            )]),
+            ..ErrorEnvelope::new(ErrorCode::CanteenRestoreDishCount)
+        },
+        RestoreRefusal::DishesTrashed { dishes } => ErrorEnvelope {
+            params: BTreeMap::from([("dishes".to_owned(), ErrorParam::Text(dishes.named()))]),
+            ..ErrorEnvelope::new(ErrorCode::CanteenRestoreDishTrashed)
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{Datelike, NaiveDate};
@@ -243,7 +306,9 @@ mod tests {
         canteen::DISH_IDS_FIELD,
         dishes,
         input::{FieldError, FieldRule},
+        trash::Dependents,
     };
+    use crate::dtos::admin::history::ActorResponse;
 
     #[test]
     fn a_canteen_day_serializes_with_its_date_weekday_dishes_slots_and_version() {
@@ -269,21 +334,30 @@ mod tests {
             // The main dish is in the first slot, the soup in the second.
             dish_ids: vec![8, 3],
             version: "2026-12-11T08:15:30.123456Z".parse().expect("RFC 3339"),
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(&day).expect("serializes"),
-            json!({
-                "id": 12,
-                "date": "2026-09-01",
-                "weekday": "tuesday",
-                "dishes": [
-                    {"id": 3, "name": "Gulyásleves", "course": "soup"},
-                    {"id": 8, "name": "Rántott sajt", "course": "main_dish"},
-                ],
-                "dish_ids": [8, 3],
-                "version": "2026-12-11T08:15:30.123456Z",
-            })
-        );
+        let mut sent = json!({
+            "id": 12,
+            "date": "2026-09-01",
+            "weekday": "tuesday",
+            "dishes": [
+                {"id": 3, "name": "Gulyásleves", "course": "soup"},
+                {"id": 8, "name": "Rántott sajt", "course": "main_dish"},
+            ],
+            "dish_ids": [8, 3],
+            "version": "2026-12-11T08:15:30.123456Z",
+        });
+        // Every answer but the list of the trash leaves `deleted` out.
+        assert_eq!(serde_json::to_value(&day).expect("serializes"), sent);
+        let trashed = CanteenDayResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-12-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..day
+        };
+        sent["deleted"] = json!({"at": "2026-12-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), sent);
     }
 
     #[test]
@@ -488,6 +562,55 @@ mod tests {
                 "description": "Another canteen day has this date",
                 "field": "date",
                 "params": {},
+            })
+        );
+    }
+
+    #[test]
+    fn a_restore_on_a_taken_date_is_a_409_that_names_the_date_and_no_field() {
+        // ADR 0011 §3: a restore has no field, so the message names the
+        // date, as ADR 0021 §5 writes a day.
+        let date = NaiveDate::from_ymd_opt(2027, 1, 4).expect("a day");
+        let envelope = restore_refusal_envelope(&RestoreRefusal::DateTaken { date });
+        assert_eq!(envelope.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "canteen.restore_date_taken",
+                "description": ErrorCode::CanteenRestoreDateTaken.default_description(),
+                "field": null,
+                "params": {"date": "2027. 01. 04."},
+            })
+        );
+    }
+
+    #[test]
+    fn a_restore_that_its_dishes_refuse_is_a_409_with_the_count_or_the_dishes() {
+        let count = restore_refusal_envelope(&RestoreRefusal::DishCount { count: 1 });
+        assert_eq!(count.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&count).expect("serializes"),
+            json!({
+                "error": "canteen.restore_dish_count",
+                "description": ErrorCode::CanteenRestoreDishCount.default_description(),
+                "field": null,
+                "params": {"count": 1},
+            })
+        );
+        let trashed = restore_refusal_envelope(&RestoreRefusal::DishesTrashed {
+            dishes: Dependents {
+                total: 2,
+                names: vec!["Gulyásleves".to_owned(), "Almás pite".to_owned()],
+            },
+        });
+        assert_eq!(trashed.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&trashed).expect("serializes"),
+            json!({
+                "error": "canteen.restore_dish_trashed",
+                "description": ErrorCode::CanteenRestoreDishTrashed.default_description(),
+                "field": null,
+                "params": {"dishes": "„Gulyásleves”, „Almás pite”"},
             })
         );
     }

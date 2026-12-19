@@ -781,8 +781,8 @@ pub fn table() -> Vec<AdminRoute> {
         // single-day form's create and edit and the history, every route
         // `edit canteens` (ADR 0007 §4, ADR 0018 §4.8), under the table's
         // name `canteen_days` in the access map and the hyphenated
-        // `/canteen-days` here. The week editor and the trash add their
-        // routes with their slices.
+        // `/canteen-days` here. The week editor adds its routes with its
+        // slice.
         AdminRoute::get("/canteen-days", canteen_days::READ, canteen_days::list)
             .serving("canteen_days", &[AccessAction::List]),
         AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
@@ -795,6 +795,40 @@ pub fn table() -> Vec<AdminRoute> {
             canteen_days::update,
         )
         .serving("canteen_days", &[AccessAction::Edit]),
+        // The canteen day trash (CAN-01, CAN-04, NEW-05), as the dishes'
+        // is: into the trash and back with `edit canteens` (ADR 0018 §4.8),
+        // and the permanent delete with the `admin` role (ADR 0007 §2, ADR
+        // 0011 §6).
+        AdminRoute::delete(
+            "/canteen-days/{id}",
+            canteen_days::WRITE,
+            canteen_days::delete,
+        )
+        .serving("canteen_days", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/canteen-days/{id}/restore",
+            canteen_days::WRITE,
+            canteen_days::restore,
+        )
+        .serving("canteen_days", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/canteen-days/{id}/purge",
+            canteen_days::PURGE,
+            canteen_days::purge,
+        )
+        .serving("canteen_days", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/canteen-days/delete",
+            canteen_days::WRITE,
+            trash::delete_ids::<canteen_days::CanteenDayTrash>,
+        )
+        .serving("canteen_days", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/canteen-days/restore",
+            canteen_days::WRITE,
+            trash::restore_ids::<canteen_days::CanteenDayTrash>,
+        )
+        .serving("canteen_days", &[AccessAction::Restore]),
         AdminRoute::get(
             "/canteen-days/{id}/revisions",
             canteen_days::HISTORY,
@@ -1998,9 +2032,10 @@ mod tests {
     #[test]
     fn canteen_days_are_read_and_written_with_edit_canteens_under_their_table_name() {
         // ADR 0007 §4, ADR 0018 §4.8: `edit canteens` covers the dishes and
-        // the canteen days, every route of them, the single-day form's and
-        // the history included. The routes keep the hyphen, the access map
-        // the table's name.
+        // the canteen days, every route of them, the single-day form's, the
+        // trash's and the history included, but the permanent delete, which
+        // the `admin` role alone may (ADR 0007 §2, ADR 0011 §6). The routes
+        // keep the hyphen, the access map the table's name.
         use crate::domain::authz::Permission;
         let canteens = Requirement::Permission(Permission::EditCanteens);
         let declared: Vec<_> = table()
@@ -2048,6 +2083,36 @@ mod tests {
                     "/api/admin/canteen-days/{id}".to_owned(),
                     canteens,
                     served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::DELETE,
+                    "/api/admin/canteen-days/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Delete]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/canteen-days/{id}/restore".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Restore]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/canteen-days/{id}/purge".to_owned(),
+                    Requirement::AdminRole,
+                    served(&[AccessAction::Purge]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/canteen-days/delete".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Delete]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/canteen-days/restore".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Restore]),
                 ),
                 (
                     Method::GET,

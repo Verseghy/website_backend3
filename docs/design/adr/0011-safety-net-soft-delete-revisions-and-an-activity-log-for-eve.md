@@ -146,10 +146,12 @@ One append-only table records who did what and when:
 | `action` | `text NOT NULL` | from the list below |
 | `entity_type`, `entity_id` | `text NULL`, `bigint NULL` | the record concerned, if any |
 | `revision_id` | `bigint NULL` | the revision this action wrote, if any |
-| `label` | `text NULL` | a display label for content records (post title, page title, label name, dish name, event title, menu item name), so the log stays readable after a purge. Empty for users, authors and colleagues, which are people: the log keeps only their id |
+| `label` | `text NULL` | a display label for content records (post title, page title, label name, dish name, a canteen day's calendar day as `YYYY-MM-DD`, event title, menu item name), so the log stays readable after a purge. Empty for users, authors and colleagues, which are people: the log keeps only their id |
 | `details` | `jsonb NULL` | for updates, the names of the changed fields (not their values); for media operations, the old and new path and the size; for batch actions, counts |
 | `request_id` | `text NULL` | groups the entries of one request, such as a week-editor save or a bulk action |
 | `ip` | `inet NULL` | filled only for sign-in and account events |
+
+Editorial note (2026-12-19, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the `label` row's list named no canteen day, and read "(post title, page title, label name, dish name, event title, menu item name)". A canteen day has no title. Its entries, those of its saves and of its trash, and its row in the global trash are labelled by its calendar day, `YYYY-MM-DD` (`Trashable::entry_label` and `DAY_LABEL_SQL` in `src/models/canteen_days.rs`). The register asked (research: third decision register D291): "ADR 0011's list of record labels does not name canteen days. They are labelled by their date: the stored activity and trash entries hold `2026-09-01` […]. Keep it?" The maintainer answered "Keep it as built", the recommended option, whose consequence is: "A canteen day is labelled by its date; ADR 0011 §5's list gains canteen days in a later docs touch." (research: DECISIONS R65 (D291)). The row above now names it; nothing else in this section changes.
 
 Indexes: `(occurred_at DESC)`, `(actor_id, occurred_at DESC)`, `(entity_type, entity_id, occurred_at DESC)`.
 
