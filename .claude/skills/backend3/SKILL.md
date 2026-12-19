@@ -464,7 +464,11 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    instead of `txn.commit()`: it commits, then enqueues the jobs, so no
    job runs while the purge may still roll back. After the commit it
    never fails; `AfterCommit::NotEnqueued` means the files stay as harmless
-   orphans, which the log names.
+   orphans, which the log names, until an operator's `orphan_sweep` run
+   queues them again (`AGENTS.md`, "Queue workers"; research: DECISIONS
+   R31 (D141)). That task lists the registered folders of `FILE_OWNERS`,
+   so a new entity image column that joins the registry is swept with no
+   change to it, and a folder of its own appears in its output.
 8. **Admin API and UI**: the restore, purge and history routes of ADR 0011
    section 8 (recipe 13 for the first two, with the delete, and recipe 14
    for the history) behind the resource's permission (ADR 0007 section 4),
@@ -1013,7 +1017,11 @@ apart (ADR 0016 §4).
    under them.
 3. **Idempotent**: two runs give the same result as one, because the
    `CronJob` retries a failed run. A task that needs the uploads volume only
-   enqueues a job for the worker (ADR 0015 §3).
+   enqueues a job for the worker (ADR 0015 §3). The one task that reads the
+   volume itself, `orphan_sweep`, runs by hand in a backend3 pod, which
+   mounts it, never as a `CronJob`, and it too only lists the files and
+   leaves their removal to the `DeleteOwnedFiles` job (research: DECISIONS
+   R31 (D141)).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
@@ -1324,7 +1332,14 @@ this recipe follows.
    media trash purge, the sitemap) has no row to mark: its outcome is the
    state of the files, a failure leaves only orphans that nothing refers to
    (ADR 0011 §6), and its recovery is an operator's `jobs retry` once the
-   cause is fixed (`AGENTS.md`, "Queue workers"). Either way a failure
+   cause is fixed (`AGENTS.md`, "Queue workers"). The owned files of a job
+   that was never enqueued, of an upload dropped after its rename, and the
+   legacy files that no backend1 row names have no failed job to retry: the
+   `orphan_sweep` task finds them (two guards:
+   no run before the cut-over import's `import` entry, and no file younger
+   than `domain::orphan_sweep::MIN_AGE`) and queues `DeleteOwnedFiles` for
+   them, whose reference check decides what it removes (research:
+   DECISIONS R31 (D141)). Either way a failure
    returns an error, and never loops with `sleep` or retries by itself.
    The worker leaves the `max_retries()` of the vendored Loco skill at its
    default, 0: adopting Loco's retries is a PR of its own (ADR 0016,
@@ -1343,7 +1358,7 @@ this recipe follows.
    the other items were still done), the order around the commit (a commit
    that fails enqueues nothing), and, with a `PgQueue` on the test's pool
    in `BackgroundQueue` mode, the job as the queue stores it
-   (`tests/workers/delete_owned_files.rs` has the set-up).
+   (`tests/support::queued`: `queued_context` and `queued_jobs`).
 
 ---
 
@@ -2270,6 +2285,19 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    one that the step sets itself, `models::trash::STEP_COLUMNS` (the `id`
    and the audit columns): both refuse such a column with
    `TrashError::OwnColumn` before any query.
+   An entity whose live rows hold the places `0..n-1` of a list (the menu
+   items, ADR 0018 §3.3) also closes the gap that a delete leaves, and gives
+   a restored record the last place, in the same transaction, and the
+   records that the gap moves up keep their audit columns and get no entry
+   and no revision (the banners' ADR 0082 §3; the menu items' ADR 0099
+   §5); such a step
+   takes the lock of the moves between the lists (the menu items'
+   `LOCK TABLE menu_items IN EXCLUSIVE MODE`, ADR 0090 §1) and runs at
+   `READ COMMITTED`, so that its read after the lock sees what a move
+   committed (`models::menu_items`, `ActiveModel::move_to_trash`,
+   `restore`). A restore that only the record's place stands in the way of
+   (a parent in the trash or too deep) is refused like one that a trashed
+   row is in the way of (step 3).
    `purge` sets the permanent-delete flag, so its transaction is the
    outermost one, never a savepoint. The `purge` of an entity with files
    also takes the file-owner registry and returns the files, which it collects
@@ -2423,6 +2451,10 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
    names a type with `resources.<name>.name`, and offers a row the steps that
    the access map has for its resource.
+   A tree screen has no list to filter: its trash is a list of its own that
+   `TreeWithDetails` shows at `<list>/trash` in the tree's place, from the
+   screen's `trash` prop (`admin/CLAUDE.md`, "List screens"; the menu items'
+   `MenuTrashList`).
    A record-level rule that the server asks of a delete or a restore is in
    `RECORD_RULES` for `delete` and `restore` too (the posts' writer lock), so
    that „Törlés” and „Visszaállítás” show only where they may, and the

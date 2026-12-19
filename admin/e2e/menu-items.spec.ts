@@ -15,21 +15,21 @@
  * places that the server keeps.
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
- * which, a hidden one, it links. The menu has no trash yet, so each test's
- * items are moved out of the live ones with `psql` when the test ends
- * (`database.ts`): no tree shows them, and they take no place in the menu.
- * Every name ends in random characters, so the tests that run beside each
- * other find only their own items in the one tree they share. The moves'
- * tests end with a reload of an item's form, and waits until the form has
- * read the item, so that no read of it comes after the cleanup.
+ * which, a hidden one, it links. Each test's items are deleted for good
+ * when the test ends (`written-menu-items.ts`): no tree shows them, and they
+ * take no place in the menu. Every name ends in random characters, so the
+ * tests that run beside each other find only their own items in the one
+ * tree they share. The moves' tests end with a reload of an item's form,
+ * and waits until the form has read the item, so that no read of it comes
+ * after the cleanup.
  */
 import { randomUUID } from "node:crypto"
 
 import type { Locator, Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
+import { purgeMenuItems } from "./written-menu-items.ts"
 
 /** The menu items' endpoint. */
 const MENU_ITEMS_PATH = "/api/admin/menu-items"
@@ -59,14 +59,10 @@ test.use({
 /** The ids of the items that the running test has created. */
 let written: number[] = []
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const ids = written
   written = []
-  for (const id of ids) {
-    await updateOneRow(
-      `UPDATE menu_items SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-    )
-  }
+  await purgeMenuItems(page, ids)
 })
 
 /**
@@ -400,7 +396,7 @@ test.describe("the „Információk menü”", () => {
     await link.fill("/hirek")
     const created = await save(page, BACK, "POST")
     expect(created).toMatchObject({ status: 201 })
-    const { id, position } = created.body as { id: number; position: number }
+    const { id } = created.body as { id: number }
 
     // Back on the tree alone; the item's node opens its form beside it.
     await expect(page).toHaveURL(new RegExp(`${TREE}$`))
@@ -428,7 +424,11 @@ test.describe("the „Információk menü”", () => {
     ).toHaveCount(0)
     await expect(parentPicker(page)).toHaveCount(0)
 
-    // To a page link: the link goes, the page comes, the place stays.
+    // To a page link: the link goes, the page comes, the place stays: the
+    // top level. Its number there is not compared: the tests that run beside
+    // this one add items to the top level and delete theirs, which closes
+    // their gaps. That an edit keeps the number is
+    // `tests/requests/admin_menu_items_write.rs`'s.
     await name.fill(`${item} oldal`)
     await pageLink.click()
     // A published page whose title no other seed title holds, so that the
@@ -452,7 +452,6 @@ test.describe("the „Információk menü”", () => {
         page_hidden: false,
         link: null,
         parent_id: null,
-        position,
       },
     })
     // The tree shows the new name and where it leads, still selected.
@@ -531,9 +530,9 @@ test.describe("the „Információk menü”", () => {
       (await childrenOf(page, group)).list.getByRole("link")
     ).toHaveText([first, third, second])
     // The reload also reads the selected item for its form beside the tree.
-    // The test ends only once that read has been answered: `afterEach` moves
-    // the item out of the live ones, and a read sent after that answers
-    // `404` (`admin/CLAUDE.md`, "The admin gate").
+    // The test ends only once that read has been answered: `afterEach` deletes
+    // the item for good, and a read sent after that answers `404`
+    // (`admin/CLAUDE.md`, "The admin gate").
     await expect(
       page.getByRole("heading", { name: `Menüpont szerkesztése: ${third}` })
     ).toBeVisible()

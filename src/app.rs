@@ -917,6 +917,7 @@ impl Hooks for App {
         tasks.register(tasks::create_account::CreateAccount);
         tasks.register(tasks::events_tz_report::EventsTzReport);
         tasks.register(tasks::rebuild_search_text::RebuildSearchText);
+        tasks.register(tasks::orphan_sweep::OrphanSweep);
         // tasks-inject (do not remove)
     }
 

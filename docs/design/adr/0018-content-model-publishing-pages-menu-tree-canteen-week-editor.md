@@ -1,6 +1,6 @@
 # 0018. Content model: publishing, pages, menu tree, canteen week editor
 
-- Status: Amended by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09) and by [0077](0077-a-copied-page-s-address-and-the-menu-s-link-rules.md) and [0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) (2026-12-11) and by [0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md) (2026-12-18)
+- Status: Amended by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09) and by [0077](0077-a-copied-page-s-address-and-the-menu-s-link-rules.md) and [0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) (2026-12-11) and by [0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md) (2026-12-18) and by [0099](0099-the-menu-item-trash-keeps-each-list-dense-not-a-content-upda.md) (2026-12-19)
 - Decision questions: Q21 (post publishing), Q22 (pages), Q23 (menu editor and storage) with its follow-up 23b (menu depth and import order), Q39 (canteen entry)
 
 ## Context
