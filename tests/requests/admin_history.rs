@@ -183,6 +183,7 @@ async fn a_history_holds_every_save_and_every_step_of_the_trash() {
                 "actor": actor,
                 "changed_fields": changed,
                 "revision_no": number,
+                "parent_change": null,
             })
         };
         assert_eq!(

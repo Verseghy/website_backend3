@@ -20,6 +20,17 @@ const ENTRY = {
   actor: { kind: "system" },
   changed_fields: [],
   revision_no: null,
+  parent_change: null,
+}
+
+/** A menu item's move from Rólunk to the top level (ADR 0098). */
+const MOVE = {
+  ...ENTRY,
+  action: "reorder",
+  parent_change: {
+    old_parent: { id: 4, name: "Rólunk" },
+    new_parent: null,
+  },
 }
 
 /**
@@ -92,6 +103,35 @@ describe("createHistoryHandlers", () => {
     ).resolves.toEqual({ data: [ENTRY], total: 1 })
   })
 
+  it("reads the parents of a move, a parent without a name and the top level", async () => {
+    const extra = { position: 3 }
+    const nameless = {
+      ...MOVE,
+      id: 10,
+      parent_change: {
+        old_parent: null,
+        new_parent: { id: 12, name: null },
+      },
+    }
+    const { provider: data } = provider({
+      data: [
+        {
+          ...MOVE,
+          parent_change: {
+            ...MOVE.parent_change,
+            ...extra,
+            old_parent: { ...MOVE.parent_change.old_parent, ...extra },
+          },
+        },
+        nameless,
+      ],
+      total: 2,
+    })
+    await expect(
+      data.getActivity("labels", { id: 7, page: 1 })
+    ).resolves.toEqual({ data: [MOVE, nameless], total: 2 })
+  })
+
   it.each([
     null,
     { ...REVISION, revision_no: 0 },
@@ -117,6 +157,22 @@ describe("createHistoryHandlers", () => {
     { ...ENTRY, changed_fields: [1] },
     { ...ENTRY, changed_fields: "name" },
     { ...ENTRY, revision_no: undefined },
+    { ...ENTRY, parent_change: undefined },
+    { ...ENTRY, parent_change: "Rólunk" },
+    { ...MOVE, parent_change: { old_parent: null } },
+    { ...MOVE, parent_change: { old_parent: 4, new_parent: null } },
+    {
+      ...MOVE,
+      parent_change: {
+        old_parent: { id: "4", name: "Rólunk" },
+        new_parent: null,
+      },
+    },
+    { ...MOVE, parent_change: { old_parent: { id: 4 }, new_parent: null } },
+    {
+      ...MOVE,
+      parent_change: { old_parent: { id: 4, name: 7 }, new_parent: null },
+    },
   ])("refuses the entry %j", async (row) => {
     const { provider: data } = provider({ data: [row], total: 1 })
     await expect(

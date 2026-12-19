@@ -13,6 +13,8 @@ import { basePathProblem } from "@/api/base-path"
 import type { ActivityAction } from "@/bindings/ActivityAction"
 import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
 import type { ActorResponse } from "@/bindings/ActorResponse"
+import type { MenuParentResponse } from "@/bindings/MenuParentResponse"
+import type { ParentChangeResponse } from "@/bindings/ParentChangeResponse"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { RevisionReason } from "@/bindings/RevisionReason"
@@ -115,6 +117,51 @@ export function parseRevisionFields(
 }
 
 /**
+ * Reads one parent of a menu item's move (ADR 0098).
+ *
+ * @param value - the `old_parent` or `new_parent` of a `parent_change`.
+ * @returns the parent with exactly the binding's members, `null` for the top
+ *   level, or `undefined` for another shape.
+ */
+function parseMenuParent(
+  value: unknown
+): MenuParentResponse | null | undefined {
+  if (value === null) {
+    return null
+  }
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { id, name } = value
+  return isRecordId(id) && (name === null || typeof name === "string")
+    ? { id, name }
+    : undefined
+}
+
+/**
+ * Reads where a menu item's move to another parent took it (ADR 0098).
+ *
+ * @param value - the `parent_change` of an entry.
+ * @returns the two parents with exactly the binding's members, `null` for an
+ *   entry without them, or `undefined` for another shape.
+ */
+export function parseParentChange(
+  value: unknown
+): ParentChangeResponse | null | undefined {
+  if (value === null) {
+    return null
+  }
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const old_parent = parseMenuParent(value.old_parent)
+  const new_parent = parseMenuParent(value.new_parent)
+  return old_parent === undefined || new_parent === undefined
+    ? undefined
+    : { old_parent, new_parent }
+}
+
+/**
  * Reads one activity entry of the list.
  *
  * @param value - one row of the answer's `data`.
@@ -129,6 +176,7 @@ export function parseActivityEntry(
   }
   const { id, occurred_at, action, changed_fields, revision_no } = value
   const actor = parseActor(value.actor)
+  const parent_change = parseParentChange(value.parent_change)
   if (
     !isRecordId(id) ||
     !isInstant(occurred_at) ||
@@ -137,7 +185,8 @@ export function parseActivityEntry(
     actor === undefined ||
     !Array.isArray(changed_fields) ||
     !changed_fields.every((name) => typeof name === "string") ||
-    !(revision_no === null || isRecordId(revision_no))
+    !(revision_no === null || isRecordId(revision_no)) ||
+    parent_change === undefined
   ) {
     return undefined
   }
@@ -148,6 +197,7 @@ export function parseActivityEntry(
     actor,
     changed_fields,
     revision_no,
+    parent_change,
   }
 }
 

@@ -50,17 +50,17 @@ async fn editor(ctx: &AppContext) -> User {
 
 /// The ids of the test's menu: Rólunk (with Történet and Tablók), Hírek and
 /// Kapcsolat on the top level, in that order.
-struct Menu {
-    rolunk: i64,
-    hirek: i64,
-    kapcsolat: i64,
-    tortenet: i64,
-    tablok: i64,
+pub(super) struct Menu {
+    pub(super) rolunk: i64,
+    pub(super) hirek: i64,
+    pub(super) kapcsolat: i64,
+    pub(super) tortenet: i64,
+    pub(super) tablok: i64,
 }
 
 /// Creates an internal link named `name` under `parent_id` through the API
 /// as `user`, and returns its id.
-async fn create(
+pub(super) async fn create(
     server: &TestServer,
     ctx: &AppContext,
     user: &User,
@@ -80,7 +80,7 @@ async fn create(
 }
 
 /// Creates [`Menu`] through the API as `user`.
-async fn menu(server: &TestServer, ctx: &AppContext, user: &User) -> Menu {
+pub(super) async fn menu(server: &TestServer, ctx: &AppContext, user: &User) -> Menu {
     let rolunk = create(server, ctx, user, "Rólunk", None).await;
     let hirek = create(server, ctx, user, "Hírek", None).await;
     let kapcsolat = create(server, ctx, user, "Kapcsolat", None).await;
@@ -101,7 +101,7 @@ fn move_path(id: impl std::fmt::Display) -> String {
 }
 
 /// Posts the move `{parentId, index}` of item `id` as `user`.
-async fn move_item(
+pub(super) async fn move_item(
     server: &TestServer,
     ctx: &AppContext,
     user: &User,

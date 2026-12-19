@@ -93,6 +93,7 @@ pub(super) fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
         actor: entry.actor.into(),
         changed_fields: entry.changed_fields,
         revision_no: entry.revision_no,
+        parent_change: entry.parent_change.map(Into::into),
     }
 }
 
