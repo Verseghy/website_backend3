@@ -1244,6 +1244,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
             ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
@@ -3095,15 +3104,22 @@ mod tests {
     }
 
     #[test]
-    fn the_canteen_days_row_offers_the_list_the_form_and_the_history_to_edit_canteens_only() {
+    fn the_canteen_days_row_offers_the_screens_to_edit_canteens_and_the_purge_to_admins() {
         // ADR 0007 §2, §4, ADR 0018 §4.8: the secretary and the admin hold
-        // `edit canteens`, which covers the dishes and the canteen days; the
-        // writer and the supervisor do not. The row is under the table's
+        // `edit canteens`, which covers the dishes and the canteen days,
+        // their trash included; the writer and the supervisor do not. The
+        // permanent delete asks for the `admin` role, which no permission
+        // stands in for (§2, ADR 0011 §6). The row is under the table's
         // name.
-        let canteen_editor: &[&str] = &["list", "show", "create", "edit", "history"];
+        let canteen_editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
         for (grants, expected) in [
             (account(&[Role::Secretary], &[]), canteen_editor),
-            (account(&[Role::Admin], &[]), canteen_editor),
+            (account(&[Role::Admin], &[]), admin),
             (account(&[], &[Permission::EditCanteens]), canteen_editor),
             (account(&[], &Permission::ALL), canteen_editor),
             (account(&[Role::Writer], &[]), &[]),

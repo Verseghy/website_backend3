@@ -1,9 +1,9 @@
-//! The canteen's days, „menzanapok”, of the admin API (parity CAN-01, CAN-02;
-//! ADR 0018 §4.5, §4.6): the list, `GET /api/admin/canteen-days`, one day,
-//! `GET /api/admin/canteen-days/{id}`, and the two writes of the single-day
+//! The canteen's days, „menzanapok”, of the admin API (parity CAN-01, CAN-02,
+//! CAN-04; ADR 0018 §4.5, §4.6): the list, `GET /api/admin/canteen-days`, one
+//! day, `GET /api/admin/canteen-days/{id}`, the two writes of the single-day
 //! form, `POST /api/admin/canteen-days` (create) and
-//! `PUT /api/admin/canteen-days/{id}` (edit). A day's history, its revisions
-//! and activity entries, is served by the generic handlers of
+//! `PUT /api/admin/canteen-days/{id}` (edit), and the trash. A day's history,
+//! its revisions and activity entries, is served by the generic handlers of
 //! `super::history` under `/api/admin/canteen-days/{id}/revisions` and
 //! `.../activity` ([`HISTORY`], recipe 14 of the project skill), for the
 //! „Előzmények” panel of the edit page (ADR 0011 §8).
@@ -14,7 +14,8 @@
 //! that names the parameter. By default the days come by date, the latest
 //! first (CAN-01), then by id descending (SHR-03), 25 to a page (SHR-02). The
 //! list has no search: a day has no text column (recipe 11 step 1). A day in
-//! the trash is neither listed nor read.
+//! the trash is neither listed nor read, but for `trashed=true`, the list of
+//! the trash, in the same order and with the same columns.
 //!
 //! A day goes out with its date as the calendar day `YYYY-MM-DD`, built from
 //! the stored midnight by `CalendarDate::from_midnight` (ADR 0010, ADR 0005
@@ -55,14 +56,37 @@
 //! 4. the answer is the saved day, as the record route sends it: `201` for a
 //!    create, `200` for an edit.
 //!
+//! **The trash** follows the shared convention (recipe 13) as the dishes'
+//! does (`super::dishes`, also for the bulk routes and the global trash,
+//! [`CanteenDayTrash`]; parity CAN-01, CAN-04, NEW-05; ADR 0011 §3, §6, ADR
+//! 0018 §4.1). None of the trash routes reads a body. Each acts on a day in
+//! one state, and answers `404 not_found` for a day in the other one, as
+//! for a missing day:
+//!
+//! - the delete moves a live day to the trash and answers `200` with it,
+//!   with its dishes; nothing refuses it, as no other record depends on a
+//!   day, and its date is free for a new day from then on;
+//! - the restore brings a trashed day back with its dishes and answers
+//!   `200` with it, unless another live day has its date, `409
+//!   canteen.restore_date_taken`, which names the date, or the day does not
+//!   hold 2 or 3 dishes, `409 canteen.restore_dish_count`, or one of its
+//!   dishes is in the trash, `409 canteen.restore_dish_trashed`, which names
+//!   them (`crate::models::canteen_days` says which lock makes the last
+//!   hold against a dish's delete);
+//! - the purge, „Végleges törlés”, deletes a trashed day, its links to its
+//!   dishes and its revisions, and answers `204`: there is no day left to
+//!   send. The dishes stay.
+//!
 //! Who may call them: an account with `edit canteens`
-//! („Menza szerkesztése”), every route ([`READ`], [`WRITE`], [`HISTORY`];
-//! ADR 0007 §4, ADR 0018 §4.8: the permission covers the dishes, the days
-//! and the week editor). The admin route table checks that before any
-//! handler runs, so a refused account's body is never read. The ra-core
+//! („Menza szerkesztése”), every route but the purge ([`READ`], [`WRITE`],
+//! [`HISTORY`]; ADR 0007 §4, ADR 0018 §4.8: the permission covers the
+//! dishes, the days and the week editor, delete and restore included); the
+//! purge ([`PURGE`]) the `admin` role only (ADR 0007 §2, ADR 0011 §6). The
+//! admin route table checks that before any handler runs, so a refused
+//! account's body is never read. No picker reads the list of the days, so
+//! the list's trash asks for nothing more than the list does. The ra-core
 //! resource is the table's name, `canteen_days`, while the routes keep the
-//! hyphen (recipe 10 step 6). The week editor and the trash come with their
-//! own slices.
+//! hyphen (recipe 10 step 6). The week editor comes with its own slice.
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a day (the public API's id rule,
@@ -79,11 +103,14 @@ use axum::{
 };
 use chrono::Datelike;
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
-use sea_orm::DatabaseTransaction;
+use sea_orm::{DatabaseConnection, DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -97,7 +124,7 @@ use crate::{
         admin::{
             canteen_days::{
                 CanteenDayRequest, CanteenDayResponse, canteen_day_input_envelope,
-                date_taken_envelope,
+                date_taken_envelope, restore_refusal_envelope,
             },
             error::{ErrorCode, ErrorEnvelope},
             list::{ListResponse, list_query_error_envelope},
@@ -106,7 +133,8 @@ use crate::{
         shared::CalendarDate,
     },
     models::{
-        canteen_days::{self, CanteenDayRow},
+        canteen_days::{self, CanteenDayRow, restore_refusal},
+        global_trash::trashed_rows,
         stale_save,
     },
 };
@@ -116,13 +144,20 @@ use crate::{
 pub const READ: Requirement = Requirement::Permission(Permission::EditCanteens);
 
 /// What the canteen day writes ask of the account: `edit canteens` (ADR 0007
-/// §4, ADR 0018 §4.8).
+/// §4, "create, update, delete, restore"; ADR 0018 §4.8). It is [`READ`]: no
+/// picker reads the list of the days, so the list's trash filter asks for
+/// nothing more than the list does (ADR 0011 §8), as the dishes' does.
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditCanteens);
 
 /// What a canteen day's history asks of the account: `edit canteens`, the
 /// requirement of the list that the access map offers (ADR 0007 §4,
 /// „Előzmények”). Its routes are the generic ones of `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditCanteens);
+
+/// What the permanent delete of a canteen day asks of the account: the
+/// `admin` role, which no permission stands in for (ADR 0007 §2, ADR 0011
+/// §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The wire form of a canteen day: its id, its calendar day with the day of
 /// the week, its dishes by course and in slot order, and its version.
@@ -154,6 +189,7 @@ fn canteen_day_response(day: &CanteenDayRow) -> Result<CanteenDayResponse> {
         dishes: dishes.into_iter().map(Into::into).collect(),
         dish_ids: day.dish_ids.clone(),
         version: day.updated_at.to_utc(),
+        deleted: None,
     })
 }
 
@@ -232,16 +268,18 @@ async fn answer(
     }
 }
 
-/// `GET /api/admin/canteen-days`: one page of the live canteen days, with
-/// their dishes, and their total.
+/// `GET /api/admin/canteen-days`: one page of the live canteen days, or of
+/// those in the trash, with their dishes, and their total.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order` and the `id` filter (`crate::domain::canteen::LIST`).
+///   `order`, the `id` filter and the trash filter `trashed`
+///   (`crate::domain::canteen::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything. The trash needs no check of its own: the
+/// route asks for [`READ`], which is [`WRITE`] (ADR 0011 §8).
 ///
 /// # Errors
 ///
@@ -253,6 +291,23 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        let page = canteen_days::Model::list_trashed_page(&ctx.db, &query).await?;
+        let data = page
+            .rows
+            .into_iter()
+            .map(|(day, deletion)| {
+                Ok(CanteenDayResponse {
+                    deleted: Some(deletion_response(deletion)),
+                    ..canteen_day_response(&day)?
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(format::json(ListResponse {
+            data,
+            total: page.total,
+        })?);
+    }
     let page = canteen_days::Model::list_live_page(&ctx.db, &query).await?;
     let data = page
         .rows
@@ -409,4 +464,354 @@ pub async fn update(
     }
     .await;
     answer(txn, saved, StatusCode::OK).await
+}
+
+/// `DELETE /api/admin/canteen-days/{id}`: moves a live canteen day to the
+/// trash, with a `delete` entry and no revision, and answers `200` with the
+/// day and its dishes. Its date is free for a new day from then on (ADR 0018
+/// §4.1).
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   day's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live day, or that cannot name one, answers `404
+/// not_found`. Nothing else refuses it: no other record depends on a day.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = canteen_day_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match delete_day(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(day) => Ok(format::json(canteen_day_response(&day)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/canteen-days/{id}/restore`: brings a canteen day back
+/// from the trash with its dishes, with a `restore` entry and no revision,
+/// and answers `200` with the day.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   day's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals (ADR 0011 §3, ADR 0018 §4.1): `404 not_found` for an id
+/// that names no day in the trash, a live day's included, or that cannot
+/// name one; `409 canteen.restore_dish_count` for a day without 2 or 3
+/// dishes, which only a legacy day can be; `409
+/// canteen.restore_dish_trashed` while one of its dishes is in the trash,
+/// which names them; and `409 canteen.restore_date_taken` while another live
+/// day has its date, which names the date. A refused restore writes nothing.
+///
+/// # Errors
+///
+/// As for [`delete`].
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = canteen_day_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match restore_day(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(day) => Ok(format::json(canteen_day_response(&day)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/canteen-days/{id}/purge`, „Végleges törlés”: deletes a
+/// canteen day in the trash for good, with its links to its dishes and its
+/// revisions, writes a `purge` entry that keeps its calendar day, and
+/// answers `204 No Content` (ADR 0011 §6). The dishes stay, and a day owns
+/// no file, so no job follows.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no day in the trash, a live day's included, or that
+/// cannot name one, answers `404 not_found`. Nothing else refuses it.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = canteen_day_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_day(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// The envelope of a trash step that the model refused, or `None` for an
+/// error that is no refusal.
+///
+/// - `error`: the model's error.
+///
+/// `404 not_found` for a day on the other side of the trash or missing, and
+/// for a restore the `409` of [`restore_refusal_envelope`]: the date that
+/// another live day has, which the model read under the day's lock, or the
+/// day's dishes. A bare `ModelError::EntityAlreadyExists` is no refusal of
+/// these steps: the model's restore turns the index's refusal into one that
+/// names the date, and a delete and a purge never meet it.
+fn step_refusal(error: &ModelError) -> Option<ErrorEnvelope> {
+    match error {
+        ModelError::EntityNotFound => Some(ErrorEnvelope::new(ErrorCode::NotFound)),
+        error => restore_refusal(error).map(restore_refusal_envelope),
+    }
+}
+
+/// Ends the transaction of one trash step and says what became of the day:
+/// `txn` is committed when the step went through, and rolled back, with the
+/// refusal of [`step_refusal`], when it did not.
+///
+/// - `txn`: the step's transaction; the index's refusal aborted it, so only
+///   a rollback is left to do then.
+/// - `done`: the step's outcome.
+///
+/// # Errors
+///
+/// The step's own error when it is no refusal (dropping `txn` rolls it
+/// back), or the commit's or the rollback's.
+async fn end_step<T>(txn: DatabaseTransaction, done: ModelResult<T>) -> Result<StepOutcome<T>> {
+    match done {
+        Ok(value) => {
+            txn.commit().await?;
+            Ok(Ok(value))
+        }
+        Err(error) => match step_refusal(&error) {
+            Some(refusal) => {
+                txn.rollback().await?;
+                Ok(Err(refusal))
+            }
+            None => Err(error.into()),
+        },
+    }
+}
+
+/// Moves one canteen day to the trash in a transaction of its own, for
+/// [`delete`] and for the bulk delete ([`CanteenDayTrash`]): the deleted day
+/// with its dishes, as the list of the trash shows it, read in the delete's
+/// transaction, or the refusal that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the day's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_day(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<CanteenDayRow>> {
+    let txn = canteen_days::begin_trash_step(db).await?;
+    let deleted = async {
+        canteen_days::Model::find_live_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .move_to_trash(&txn, actor, request_id)
+            .await?;
+        canteen_days::Model::find_trashed_row_by_id(&txn, id).await
+    }
+    .await;
+    end_step(txn, deleted).await
+}
+
+/// Restores one canteen day in a transaction of its own, for [`restore`],
+/// the bulk restore and the global trash ([`CanteenDayTrash`]): the restored
+/// day with its dishes, read in the restore's transaction, or the refusal
+/// that [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the day's id, unchecked.
+///
+/// The date that a refusal names is the model's, read under the day's lock
+/// (`canteen_days::ActiveModel::restore`), not the one of the read here,
+/// which another restore, edit and delete of the day may all follow before
+/// the lock.
+///
+/// # Errors
+///
+/// An internal error when the database fails, or for a stored date that is
+/// no Budapest midnight.
+async fn restore_day(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<CanteenDayRow>> {
+    let txn = canteen_days::begin_trash_step(db).await?;
+    let restored = async {
+        canteen_days::Model::find_trashed_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .restore(&txn, actor, request_id)
+            .await?;
+        canteen_days::Model::find_live_row_by_id(&txn, id).await
+    }
+    .await;
+    end_step(txn, restored).await
+}
+
+/// Deletes one canteen day for good in a transaction of its own, for
+/// [`purge`] and for the global trash ([`CanteenDayTrash`]), or says why
+/// not, as [`purge`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the day's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_day(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = canteen_days::begin_trash_step(db).await?;
+    let purged = async {
+        canteen_days::Model::find_trashed_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .purge(&txn, actor, request_id)
+            .await
+    }
+    .await;
+    end_step(txn, purged.map(|_| ())).await
+}
+
+/// The canteen days as a type with a trash (`super::trash::REGISTRY`),
+/// listed under their calendar day.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CanteenDayTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for CanteenDayTrash {
+    fn resource(&self) -> &'static str {
+        "canteen_days"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<canteen_days::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_day(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_day(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_day(&caller.ctx.db, caller.actor(), request_id, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{canteen::RestoreRefusal, trash::Dependents};
+
+    #[test]
+    fn the_list_of_the_trash_asks_for_what_its_steps_ask() {
+        // ADR 0011 §8: the trash of a resource needs its write permission.
+        // The list route asks for `READ` and checks nothing more in the
+        // trash, which holds only while the two are one requirement.
+        assert_eq!(READ, WRITE);
+        assert_eq!(CanteenDayTrash.restore_requires(), WRITE);
+        assert_eq!(PURGE, Requirement::AdminRole);
+    }
+
+    #[test]
+    fn a_step_is_refused_only_for_what_it_can_meet() {
+        assert_eq!(
+            step_refusal(&ModelError::EntityNotFound),
+            Some(ErrorEnvelope::new(ErrorCode::NotFound))
+        );
+        // The restore's refusal of a taken date carries the date that the
+        // model read under the lock.
+        let taken = RestoreRefusal::DateTaken {
+            date: chrono::NaiveDate::from_ymd_opt(2027, 1, 4).expect("a day"),
+        };
+        assert_eq!(
+            step_refusal(&ModelError::wrap(taken.clone())),
+            Some(restore_refusal_envelope(&taken))
+        );
+        // A bare refusal of the index, without the date, is none of these
+        // steps' refusals: the restore never returns one, and a delete and a
+        // purge never meet the index.
+        assert_eq!(step_refusal(&ModelError::EntityAlreadyExists), None);
+        let trashed = RestoreRefusal::DishesTrashed {
+            dishes: Dependents {
+                total: 1,
+                names: vec!["Gulyásleves".to_owned()],
+            },
+        };
+        assert_eq!(
+            step_refusal(&ModelError::wrap(trashed.clone())),
+            Some(restore_refusal_envelope(&trashed))
+        );
+        let count = RestoreRefusal::DishCount { count: 1 };
+        assert_eq!(
+            step_refusal(&ModelError::wrap(count.clone())),
+            Some(restore_refusal_envelope(&count))
+        );
+        assert_eq!(
+            step_refusal(&ModelError::Message("broken".to_owned())),
+            None
+        );
+    }
 }

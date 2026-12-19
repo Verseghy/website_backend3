@@ -5,7 +5,8 @@
  * empty one as `null`), a stored day of two dishes, the history with the
  * day in its Hungarian form and a revert that loads both fields, and the
  * refusals at their inputs: a taken day at the day, the count under the
- * slots and a repeated dish at its slot. What every resource form shares is
+ * slots and a repeated dish at its slot; and „Törlés” on the edit page
+ * (CAN-01). What every resource form shares is
  * tested with the labels (`labels/LabelForm.test.tsx`), the picker itself in
  * `RecordPicker.test.tsx`. The rules are the server's
  * (`tests/requests/admin_canteen_days_write.rs`, and
@@ -31,6 +32,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 import { canteenDayRepresentation } from "./CanteenDayForm"
@@ -132,16 +134,19 @@ const { fields, help, slots } = hu.resources.canteen_days
  *
  * @param entry - the initial path.
  * @param options - `day`: the stored day; `refuse`: the answer to the first
- *   save, if it is refused.
- * @returns the memory router and the saves received so far, each as its
- *   method and path and its body, parsed.
+ *   save, if it is refused; `me`: the signed-in account, {@link ME} by
+ *   default.
+ * @returns the memory router, the saves received so far, each as its method
+ *   and path and its body, parsed (`null` for none, as a delete's), and the
+ *   query client that ra-core caches its answers in.
  */
 function mount(
   entry: string,
   {
     day = DAY,
     refuse,
-  }: { day?: CanteenDayResponse; refuse?: () => Response } = {}
+    me = ME,
+  }: { day?: CanteenDayResponse; refuse?: () => Response; me?: MeResponse } = {}
 ) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -150,14 +155,18 @@ function mount(
     const method = init?.method ?? "GET"
     if (method !== "GET") {
       const isFirst = saves.length === 0
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      const body = init?.body
+      saves.push([
+        `${method} ${path}`,
+        body === undefined || body === null ? null : JSON.parse(String(body)),
+      ])
       return isFirst && refuse !== undefined
         ? refuse()
         : Response.json(day, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/canteen-days/7":
         return Response.json(day)
       case "/canteen-days":
@@ -186,6 +195,7 @@ function mount(
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -195,7 +205,7 @@ function mount(
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -205,7 +215,7 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves }
+  return { router, saves, queryClient }
 }
 
 /** The day's input, once the form is on screen. */
@@ -390,6 +400,48 @@ describe("editing a canteen day", () => {
         ],
       ])
     })
+  })
+
+  it("offers „Törlés”, which asks with the day and then moves it to the trash and opens the list (CAN-01)", async () => {
+    const me: MeResponse = {
+      ...ME,
+      access: {
+        ...ME.access,
+        canteen_days: [...(ME.access.canteen_days ?? []), "delete", "restore"],
+      },
+    }
+    const { router, saves } = mount("/admin/canteen_days/7", { me })
+    await dateInput()
+    await click(hu.ra.action.delete)
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(
+        hu.trash.delete.question.replace("%{name}", "2026. 09. 01.")
+      )
+    ).toBeInTheDocument()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/canteen_days")
+    })
+    expect(saves).toEqual([["DELETE /canteen-days/7", null]])
+    expect(
+      await screen.findByText(
+        hu.trash.delete.done.replace("%{name}", "2026. 09. 01.")
+      )
+    ).toBeInTheDocument()
+  })
+
+  it("offers no „Törlés” to an account that may not delete canteen days", async () => {
+    const { queryClient } = mount("/admin/canteen_days/7")
+    await dateInput()
+    // A missing button proves nothing until the questions have their answers.
+    await accessChecksAnswered(queryClient)
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
   })
 })
 

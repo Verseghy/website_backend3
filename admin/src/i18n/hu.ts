@@ -2005,6 +2005,19 @@ export const hu = {
       "Az étel nem törölhető, mert %{count} menzanap étlapján szerepel. Előbb válassz ezeken a napokon másik ételt! Napok: %{days}",
     "dish.has_days":
       "Az étel nem törölhető véglegesen, mert %{count} menzanap étlapján szerepel, a lomtárban lévőket is számítva. Napok: %{days}",
+    // A restore of a canteen day from the trash (parity CAN-04; ADR 0011
+    // §3, ADR 0018 §4.1). None belongs to a field, so each is a
+    // notification. `date` is the day, as ADR 0021 §5 writes one, which a
+    // live day has meanwhile; `dishes` is the names of the day's dishes in
+    // the trash, in quotation marks, so it ends the text; `count` is the
+    // number of dishes of a legacy day, which a live day may not have: such
+    // a day comes back only as a new one.
+    "canteen.restore_date_taken":
+      "A menzanap nem állítható vissza, mert erre a napra (%{date}) már van étlap. Előbb annak a napnak adj másik dátumot, vagy töröld!",
+    "canteen.restore_dish_trashed":
+      "A menzanap nem állítható vissza, mert az étlapján lomtárban lévő étel szerepel. Előbb állítsd vissza az Ételek lomtárából! Ételek: %{dishes}",
+    "canteen.restore_dish_count":
+      "A menzanap nem állítható vissza, mert %{count} étel tartozik hozzá, egy naphoz pedig legalább két és legfeljebb három étel tartozhat. Vedd fel a napot újra, két vagy három étellel!",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such

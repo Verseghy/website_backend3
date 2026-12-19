@@ -24,6 +24,12 @@
 //! - The revision snapshot of a day ([`CanteenDayRevision`], version 1): the
 //!   calendar day and the dishes' ids in position order (ADR 0011 §4, ADR
 //!   0018 §4.1), so a revert restores the order of the slots.
+//! - What the restore of a day from the trash asks of its stored dishes
+//!   ([`check_restore`], parity CAN-04; ADR 0011 §3, ADR 0018 §4.1): 2 or 3
+//!   of them, as on every write path, and none in the trash. Whether a dish
+//!   is in the trash only the database can tell; the model locks and reads
+//!   them, and this module decides. The refusals are [`RestoreRefusal`]'s,
+//!   with the date that another live day has, which the index tells.
 //!
 //! A day is stored as the instant of its Europe/Budapest midnight (ADR 0010
 //! point 2) and goes on the wire as the calendar day `YYYY-MM-DD`
@@ -43,6 +49,7 @@ use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reference, RevisionSnapshot},
+    trash::Dependents,
 };
 
 /// The date field of a canteen day save, as the request DTO and the revision
@@ -306,11 +313,13 @@ impl RevisionSnapshot for CanteenDayRevision {
 /// - Default order: by date, the latest first (CAN-01, "ordered by date,
 ///   descending"), then by id descending (SHR-03). No two live days share a
 ///   date (the index `canteen_days_live_date`), so the tie-break decides only
-///   between trashed days, once the trash lists them.
-/// - Filters: `id`, for ra-core's `getMany`. No search: a canteen day has
-///   no text column (SHR-04 searches "the entity's text columns"; recipe 11
-///   step 1 of the project skill), and backend1's search box matched only
-///   the text of the date (research: SYNTHESIS §2.15).
+///   between days in the trash, which its filter lists.
+/// - Filters: `id`, for ra-core's `getMany`, and the trash filter
+///   `trashed=true` (ADR 0011 §8), which lists the days in the trash in the
+///   same order. No search: a canteen day has no text column (SHR-04
+///   searches "the entity's text columns"; recipe 11 step 1 of the project
+///   skill), and backend1's search box matched only the text of the date
+///   (research: SYNTHESIS §2.15).
 ///
 /// The field names are those of the canteen day DTO
 /// (`dtos::admin::canteen_days::CanteenDayResponse`), because ra-core sorts
@@ -319,8 +328,100 @@ pub const LIST: ListSpec = ListSpec {
     sort_keys: &[SortKey::plain("date", "date"), SortKey::plain("id", "id")],
     default_sort: "date",
     default_direction: Direction::Desc,
-    filters: &[FilterKey::ids("id", "id")],
+    filters: &[FilterKey::ids("id", "id"), FilterKey::trash()],
 };
+
+/// One stored dish of a canteen day in the trash, as its restore reads it:
+/// what [`check_restore`] asks of each.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RestoredDish {
+    /// The dish's name, as stored, which a refusal names.
+    pub name: String,
+    /// Whether the dish is in the trash.
+    pub trashed: bool,
+}
+
+/// Why a canteen day in the trash may not come back (ADR 0011 §3, ADR 0018
+/// §4.1): a live day holds 2 or 3 live dishes, as every save of one does,
+/// and no other live day has its date.
+///
+/// [`check_restore`] gives the two refusals of the dishes. The date's,
+/// [`Self::DateTaken`], is the database's: the unique index over the live
+/// days' dates refuses the restore's write, and the model names the date
+/// that it read under the day's lock.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreRefusal {
+    /// Another live day has the day's date: a delete freed it, and a new
+    /// day took it meanwhile (ADR 0018 §4.1). A code of its own
+    /// (`canteen.restore_date_taken`), whose message names the date, because
+    /// a restore has no date field that could show it.
+    #[error("another live canteen day has the date {date}")]
+    DateTaken {
+        /// The calendar day of the day in the trash, as its locked row holds
+        /// it.
+        date: NaiveDate,
+    },
+    /// The day holds fewer than [`MIN_DISHES`] or more than [`MAX_DISHES`]
+    /// dishes: only a legacy day that the import kept unchanged can
+    /// (data-migration.md §8, D7). A code of its own
+    /// (`canteen.restore_dish_count`), because the day cannot be edited in
+    /// the trash, and its message says how to enter the day again.
+    #[error("the canteen day holds {count} dishes, and a live day holds 2 or 3")]
+    DishCount {
+        /// How many dishes the day holds.
+        count: usize,
+    },
+    /// Dishes of the day are in the trash: the restore would give a live day
+    /// a dish that is not live (ADR 0011 §3, "a canteen day with a trashed
+    /// dish"). A code of its own (`canteen.restore_dish_trashed`), whose
+    /// message names them.
+    #[error("{} dishes of the canteen day are in the trash", dishes.total)]
+    DishesTrashed {
+        /// The trashed dishes, by name in the order of the day's slots, and
+        /// how many there are: at most [`MAX_DISHES`], so all are named.
+        dishes: Dependents,
+    },
+}
+
+/// Whether a canteen day in the trash may come back with the dishes it
+/// stores (ADR 0011 §3, ADR 0018 §4.1: the rule of 2 or 3 dishes runs on
+/// every write path, the restore included).
+///
+/// - `dishes`: the day's dishes as stored, in the order of its slots, each
+///   with whether it is in the trash.
+///
+/// The count comes first: no restore of a dish can mend it, while a dish in
+/// the trash can be restored first. A day's dishes are kept whatever happens
+/// to them while it is in the trash (a dish that a day names, live or
+/// trashed, cannot be deleted for good), so the count is the one that the
+/// day had when it went.
+///
+/// # Errors
+///
+/// [`RestoreRefusal::DishCount`] for fewer than [`MIN_DISHES`] or more than
+/// [`MAX_DISHES`] dishes, then [`RestoreRefusal::DishesTrashed`] with every
+/// dish in the trash, in slot order; never [`RestoreRefusal::DateTaken`],
+/// which only the database can tell.
+pub fn check_restore(dishes: &[RestoredDish]) -> Result<(), RestoreRefusal> {
+    if !(MIN_DISHES..=MAX_DISHES).contains(&dishes.len()) {
+        return Err(RestoreRefusal::DishCount {
+            count: dishes.len(),
+        });
+    }
+    let names: Vec<String> = dishes
+        .iter()
+        .filter(|dish| dish.trashed)
+        .map(|dish| dish.name.clone())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    // At most three, so the number fits and every one is named.
+    let total = i64::try_from(names.len()).unwrap_or(i64::MAX);
+    Err(RestoreRefusal::DishesTrashed {
+        dishes: Dependents { total, names },
+    })
+}
 
 /// One dish of a canteen day, as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -502,15 +603,113 @@ mod tests {
             query.filters[0].value,
             FilterValue::Ids(BTreeSet::from([2, 4]))
         );
-        // No text column, so no search box; the trash filter comes with the
-        // trash (ADR 0011 §8), and the week has its own editor.
-        for param in ["q", "date", "dish_id", "week", "trashed"] {
+        assert!(!query.in_trash());
+        // No text column, so no search box, and the week has its own editor.
+        for param in ["q", "date", "dish_id", "week"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),
                 "{param}"
             );
         }
+    }
+
+    #[test]
+    fn the_trash_filter_lists_the_trashed_days_in_the_live_lists_order() {
+        // ADR 0011 §8: the trash filter takes the sorts and the paging of
+        // the live list, and only `true`.
+        let trashed = parse(&LIST, Some("trashed=true&sort=date&order=ASC&perPage=10"))
+            .expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.sort.column, "date");
+        assert_eq!(trashed.direction, Direction::Asc);
+        assert_eq!(trashed.per_page, 10);
+        let by_ids = parse(&LIST, Some("trashed=true&id=3")).expect("getMany in the trash");
+        assert!(by_ids.in_trash());
+        assert_eq!(by_ids.filters.len(), 2);
+        for value in ["false", "", "1"] {
+            assert!(
+                matches!(
+                    parse(&LIST, Some(&format!("trashed={value}"))),
+                    Err(ListQueryError::Filter("trashed", _))
+                ),
+                "trashed={value}"
+            );
+        }
+    }
+
+    /// A stored dish of a day in the trash.
+    fn restored(name: &str, trashed: bool) -> RestoredDish {
+        RestoredDish {
+            name: name.to_owned(),
+            trashed,
+        }
+    }
+
+    #[test]
+    fn a_day_with_two_or_three_live_dishes_comes_back() {
+        let soup = restored("Gulyásleves", false);
+        let main = restored("Rakott krumpli", false);
+        let dessert = restored("Almás pite", false);
+        assert_eq!(check_restore(&[soup.clone(), main.clone()]), Ok(()));
+        assert_eq!(check_restore(&[soup, main, dessert]), Ok(()));
+    }
+
+    #[test]
+    fn a_day_with_another_number_of_dishes_is_refused_before_its_trashed_dishes() {
+        // ADR 0018 §4.1: the rule of 2 or 3 runs on the restore too, and a
+        // legacy day that the import kept may hold fewer (D7). The count
+        // comes first: restoring the dish would not mend it.
+        assert_eq!(
+            check_restore(&[]),
+            Err(RestoreRefusal::DishCount { count: 0 })
+        );
+        assert_eq!(
+            check_restore(&[restored("Gulyásleves", true)]),
+            Err(RestoreRefusal::DishCount { count: 1 })
+        );
+        let four: Vec<_> = ["A", "B", "C", "D"]
+            .into_iter()
+            .map(|name| restored(name, false))
+            .collect();
+        assert_eq!(
+            check_restore(&four),
+            Err(RestoreRefusal::DishCount { count: 4 })
+        );
+    }
+
+    #[test]
+    fn every_trashed_dish_is_named_in_slot_order() {
+        // ADR 0011 §3: "a canteen day with a trashed dish" is refused, and
+        // the refusal names the blocking rows.
+        let refused = check_restore(&[
+            restored("Paradicsomleves", true),
+            restored("Rakott krumpli", false),
+            restored("Almás pite", true),
+        ]);
+        assert_eq!(
+            refused,
+            Err(RestoreRefusal::DishesTrashed {
+                dishes: Dependents {
+                    total: 2,
+                    names: vec!["Paradicsomleves".to_owned(), "Almás pite".to_owned()],
+                },
+            })
+        );
+        let Err(RestoreRefusal::DishesTrashed { dishes }) = refused else {
+            unreachable!("asserted above");
+        };
+        assert_eq!(dishes.named(), "„Paradicsomleves”, „Almás pite”");
+        // Two dishes of one name are two dishes.
+        assert_eq!(
+            check_restore(&[restored("Leves", true), restored("Leves", true)]),
+            Err(RestoreRefusal::DishesTrashed {
+                dishes: Dependents {
+                    total: 2,
+                    names: vec!["Leves".to_owned(), "Leves".to_owned()],
+                },
+            })
+        );
     }
 
     /// A dish of the tests.
@@ -1031,6 +1230,34 @@ mod tests {
                 read_snapshot::<CanteenDayRevision>(1, Value::Object(stored)),
                 Ok(revision)
             );
+        }
+
+        #[test]
+        fn a_restore_is_refused_exactly_for_another_count_or_a_trashed_dish(
+            dishes in proptest::collection::vec((".{0,12}", any::<bool>()), 0..=5),
+        ) {
+            let dishes: Vec<RestoredDish> = dishes
+                .into_iter()
+                .map(|(name, trashed)| RestoredDish { name, trashed })
+                .collect();
+            let trashed: Vec<String> = dishes
+                .iter()
+                .filter(|dish| dish.trashed)
+                .map(|dish| dish.name.clone())
+                .collect();
+            let expected = if !(MIN_DISHES..=MAX_DISHES).contains(&dishes.len()) {
+                Err(RestoreRefusal::DishCount { count: dishes.len() })
+            } else if trashed.is_empty() {
+                Ok(())
+            } else {
+                Err(RestoreRefusal::DishesTrashed {
+                    dishes: Dependents {
+                        total: i64::try_from(trashed.len()).expect("at most three"),
+                        names: trashed,
+                    },
+                })
+            };
+            prop_assert_eq!(check_restore(&dishes), expected);
         }
     }
 }

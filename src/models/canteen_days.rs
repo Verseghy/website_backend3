@@ -1,18 +1,53 @@
-//! The canteen's days, „menzanapok” (parity CAN-01, CAN-02; ADR 0018 §4), on
-//! top of the generated `canteen_days` entity: the live-row finders that
-//! every read of canteen days goes through (ADR 0011 §3), the rows of the
-//! „Menzanapok” list, each day with its dishes, and the create and the edit
-//! of the single-day form, which write a day and its dishes under the safety
-//! net (ADR 0011 §7, ADR 0018 §4.5).
+//! The canteen's days, „menzanapok” (parity CAN-01, CAN-02, CAN-04; ADR
+//! 0018 §4), on top of the generated `canteen_days` entity: the live-row
+//! finders that every read of canteen days goes through (ADR 0011 §3), the
+//! rows of the „Menzanapok” list, each day with its dishes, the create and
+//! the edit of the single-day form, which write a day and its dishes under
+//! the safety net (ADR 0011 §7, ADR 0018 §4.5), and the three steps of the
+//! trash.
 //!
 //! A day in the trash has `deleted_at` set. [`Model::find_live`] is the one
-//! place that leaves such rows out, and every other finder here starts from
-//! it, so no read of live days can forget the filter. The word `live` in
-//! their names is what lets the public API call them
+//! place that leaves such rows out, and every other live finder here starts
+//! from it, so no read of live days can forget the filter. The word `live`
+//! in their names is what lets the public API call them
 //! (`tests/architecture.rs`; recipe 2 step 4 of the project skill). The
 //! history routes read a day's revisions and entries through its
-//! [`Trashable`] impl (recipe 14 of the project skill), before canteen days
-//! have a trash.
+//! [`Trashable`] impl (recipe 14 of the project skill).
+//!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) follows `super::trash` (recipe 13 of the project
+//! skill; parity CAN-01, CAN-04; ADR 0011 §3, §6, ADR 0018 §4.1). Nothing
+//! depends on a day, so nothing refuses its delete or its purge.
+//!
+//! - **A delete frees the date.** [`LIVE_DATE_INDEX`] covers the live days
+//!   only, so a new day may take the date of one in the trash (ADR 0018
+//!   §4.1: "re-entering a deleted day is normal"). The day keeps its links
+//!   to its dishes in the trash.
+//! - **A restore keeps the rules of a live day.** It is refused while
+//!   another live day has the date, by the index, which aborts the
+//!   transaction, and, before any write, while the day does not hold 2 or 3
+//!   dishes or one of them is in the trash
+//!   (`crate::domain::canteen::check_restore`): a live day holds 2 or 3 live
+//!   dishes, on every write path (ADR 0018 §4.1), and a restore never brings
+//!   back a day that depends on a row in the trash (ADR 0011 §3). Each
+//!   refusal is a `crate::domain::canteen::RestoreRefusal`
+//!   ([`restore_refusal`]); the date's names the date of the locked row.
+//! - **A restore and a dish's delete run one after the other.** The restore
+//!   locks the day's row, then its dishes `FOR SHARE` in either state
+//!   (`super::dishes::Model::lock_by_ids`), the lock that a day save takes
+//!   on them, which a dish's delete waits for and which waits for that
+//!   delete: a restore that came second reads the dish in the trash and is
+//!   refused, and a delete that came second reads the restored day among
+//!   the live days that use the dish and is refused (`super::dishes`).
+//! - **A purge removes the row, its links and its revisions** (ADR 0011 §6):
+//!   the links go with the row through the foreign key's `ON DELETE
+//!   CASCADE`, the dishes stay, and a dish that only this day held may then
+//!   be deleted for good. Its `DELETE` matches only a day in the trash, and
+//!   a restore locks the row first, so of a restore and a purge of one day
+//!   only the first happens.
+//! - Every step runs in a transaction from [`begin_trash_step`], under `READ
+//!   COMMITTED`: a locking read that waited sees what was committed
+//!   meanwhile only under that level.
 //!
 //! **The date** is stored as the instant of the day's Europe/Budapest
 //! midnight (ADR 0010 point 2). This module reads and writes it only as an
@@ -39,9 +74,10 @@
 //! refuses it there, so the editor sees which dish to replace, where a form
 //! that did not know the link would drop it unseen. A live day should never
 //! hold a trashed dish: the dish trash refuses to trash a dish that a live
-//! day uses (`super::dishes`), and the restore of a day will refuse one
-//! whose dish is in the trash (ADR 0011 §3); a link to one would still be
-//! listed.
+//! day uses (`super::dishes`), and the restore of a day refuses one whose
+//! dish is in the trash (ADR 0011 §3); a link to one would still be
+//! listed. A day in the trash lists its dishes in the same way, so the list
+//! of the trash shows the dishes that a restore would bring back.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked `CanteenDayInput`, the only value
@@ -63,12 +99,11 @@
 //! from an earlier revision) that names it, through `revisions::record_save`
 //! (ADR 0011 §4, §5, §7). The entries carry the day's calendar day,
 //! `YYYY-MM-DD`: a canteen day is content (ADR 0011 §5), and its date is
-//! what names it. The week editor's save, the trash and the restore, which
-//! keeps the rule of 2 or 3 dishes too (ADR 0018 §4.1), come with their own
-//! slices. [`Model::seed_canteen_days`] writes the invented days of the
-//! development, test and E2E seed, which, like the seed's labels and events,
-//! carry no revision and no activity entry, because only local databases
-//! ever hold them (ADR 0040).
+//! what names it, in the entries of the trash too. The week editor's save
+//! comes with its own slice. [`Model::seed_canteen_days`] writes the
+//! invented days of the development, test and E2E seed, which, like the
+//! seed's labels and events, carry no revision and no activity entry,
+//! because only local databases ever hold them (ADR 0040).
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
 //! actor's user id, NULL for the system; the instants are PostgreSQL's: an
@@ -84,8 +119,8 @@
 use chrono::NaiveDate;
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, FromQueryResult, PaginatorTrait, QueryOrder,
-    QuerySelect, Select, TransactionSession, TransactionTrait, sea_query::LockType,
+    DatabaseConnection, DatabaseTransaction, FromQueryResult, IsolationLevel, PaginatorTrait,
+    QueryOrder, QuerySelect, Select, TransactionSession, TransactionTrait, sea_query::LockType,
 };
 
 pub use super::_entities::canteen_days::{ActiveModel, Column, Entity, Model};
@@ -94,13 +129,16 @@ use super::{
     list_page::{self, Page},
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
     unique_index,
 };
 use crate::domain::{
     activity::Actor,
     budapest,
-    canteen::{self, CanteenDayInput, CanteenDayRevision, DayDish, StoredDishesError},
+    canteen::{
+        self, CanteenDayInput, CanteenDayRevision, DayDish, RestoreRefusal, RestoredDish,
+        StoredDishesError,
+    },
     date_text,
     list_query::ListQuery,
     revision::Reason,
@@ -158,13 +196,11 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-/// The history of a canteen day reads like any other's
-/// (`controllers::admin::history`, recipe 14 of the project skill): the
-/// handlers find the record and its revisions through this trait. Canteen
-/// days have no trash route yet, and none is in the global trash
-/// (`controllers::admin::trash::REGISTRY`): the trash comes with its own
-/// slice, whose restore keeps the rule of 2 or 3 dishes and the one live day
-/// per date (ADR 0018 §4.1).
+/// The history and the trash of a canteen day read and write like any
+/// other's (`controllers::admin::history`, recipe 14 of the project skill;
+/// `super::trash`, recipe 13): the handlers find the record and its
+/// revisions through this trait, and the global trash lists a day under its
+/// calendar day (`controllers::admin::trash::REGISTRY`).
 impl Trashable for Entity {
     type Snapshot = CanteenDayRevision;
 
@@ -209,6 +245,45 @@ pub enum EditCanteenDayError {
          (`into_active_model`)"
     )]
     NoId,
+}
+
+/// The refusal of a restore by the day's date or by its dishes (ADR 0011
+/// §3, ADR 0018 §4.1), for the caller's `409`
+/// (`crate::dtos::admin::canteen_days::restore_refusal_envelope`).
+///
+/// - `error`: the error of [`ActiveModel::restore`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn restore_refusal(error: &ModelError) -> Option<&RestoreRefusal> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref(),
+        _ => None,
+    }
+}
+
+/// Begins the transaction of a step of a canteen day's trash
+/// ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+/// [`ActiveModel::purge`]) under `READ COMMITTED`, whatever the
+/// `default_transaction_isolation` of the server, the database or the role.
+///
+/// - `db`: the application's pool.
+///
+/// A restore locks the day's dishes and reads them with the same statement.
+/// When the lock waited for a dish's delete, `READ COMMITTED` reads the dish
+/// as the delete left it, in the trash, and the restore is refused; a
+/// stricter level fails with a serialization error instead, a `500`. A
+/// restore and a purge that meet a step of the same day committed meanwhile
+/// find the row on the other side of the trash (`404`) for the same reason,
+/// as the dishes' steps do (`super::dishes::begin_trash_step`). sea-orm sets
+/// the level right after `BEGIN`, before any query, as PostgreSQL requires.
+///
+/// # Errors
+///
+/// A database error when the transaction cannot begin.
+pub async fn begin_trash_step(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
+        .await
 }
 
 /// Locks the live rows of all the dishes of a save, and refuses the save
@@ -297,6 +372,20 @@ pub struct CanteenDayRow {
     pub dish_courses: Vec<i16>,
 }
 
+/// A canteen day in the trash as its list reads it: the [`CanteenDayRow`]
+/// and the audit columns of the delete, which `trash::with_deletions` turns
+/// into a [`Deletion`].
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+struct TrashedCanteenDayRow {
+    /// The day's columns, read under their own names.
+    #[sea_orm(nested)]
+    day: CanteenDayRow,
+    /// `canteen_days.deleted_at`, set for every day in the trash.
+    deleted_at: DateTimeWithTimeZone,
+    /// `canteen_days.deleted_by`; NULL for the system.
+    deleted_by: Option<i64>,
+}
+
 impl CanteenDayRow {
     /// The day's dishes, by course, two of one course in slot order, as the
     /// list shows them (`crate::domain::canteen::listed_dishes`).
@@ -328,12 +417,100 @@ impl Model {
     /// and version with the arrays of its dishes.
     #[must_use]
     pub fn find_live_rows() -> Select<Entity> {
-        Self::find_live()
-            .select_only()
+        Self::rows_of(Self::find_live())
+    }
+
+    /// `days` as [`CanteenDayRow`]s: the day's id, date and version with the
+    /// arrays of its dishes, in one row per day.
+    ///
+    /// - `days`: the days to read, the live ones or those in the trash.
+    fn rows_of(days: Select<Entity>) -> Select<Entity> {
+        days.select_only()
             .columns([Column::Id, Column::Date, Column::UpdatedAt])
             .expr_as(Expr::cust(DISH_IDS_SQL), "dish_ids")
             .expr_as(Expr::cust(DISH_NAMES_SQL), "dish_names")
             .expr_as(Expr::cust(DISH_COURSES_SQL), "dish_courses")
+    }
+
+    /// The select of every canteen day in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The canteen day with `id` in the trash, as its row is stored.
+    ///
+    /// - `db`: the connection or transaction to read with; a step reads its
+    ///   record in its own transaction.
+    /// - `id`: the day's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no day has the id or it is live;
+    /// a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The canteen day with `id` in the trash, with its dishes, as the list
+    /// of the trash shows it: what a delete answers, read in its
+    /// transaction.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the day's id.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_trashed_by_id`].
+    pub async fn find_trashed_row_by_id<C>(db: &C, id: i64) -> ModelResult<CanteenDayRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::rows_of(Self::find_trashed())
+            .filter(Column::Id.eq(id))
+            .into_model::<CanteenDayRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// One page of the canteen days in the trash, with their dishes, and
+    /// their total, each with when and by whom it was deleted, as a checked
+    /// list request with the trash filter asks: the [`CanteenDayRow`] of the
+    /// live list, so the trash shows the same columns, in the same order.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot
+    ///   ([`list_page::fetch_rows`]), the names of the accounts in a second
+    ///   read (`trash::with_deletions`).
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(CanteenDayRow, Deletion)>> {
+        let select = Self::rows_of(Self::find_trashed())
+            .column(Column::DeletedAt)
+            .column(Column::DeletedBy);
+        let page = list_page::fetch_rows::<Entity, TrashedCanteenDayRow>(db, select, query).await?;
+        let rows = page
+            .rows
+            .into_iter()
+            .map(|row| (row.day, row.deleted_at, row.deleted_by))
+            .collect();
+        Ok(Page {
+            total: page.total,
+            rows: trash::with_deletions(db, rows).await?,
+        })
     }
 
     /// One page of the live canteen days with their dishes, and their total,
@@ -651,5 +828,186 @@ impl ActiveModel {
         )
         .await?;
         Ok(day)
+    }
+
+    /// Moves this live canteen day to the trash as `actor`, with a `delete`
+    /// entry ([`trash::move_to_trash`]), and returns the stored row. Nothing
+    /// refuses it: no other record depends on a day. The day keeps its links
+    /// to its dishes, and its date is free for a new live day from the commit
+    /// on ([`LIVE_DATE_INDEX`], ADR 0018 §4.1).
+    ///
+    /// - `self`: the day, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction, from [`begin_trash_step`]; the
+    ///   caller commits it, or rolls it back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live day has the id;
+    /// - every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        self.stored_id()?;
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this canteen day back from the trash as `actor`, with a
+    /// `restore` entry ([`trash::restore`]), and returns the stored row,
+    /// with the dishes it had.
+    ///
+    /// - `self`: the day, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction, from [`begin_trash_step`]; the
+    ///   caller commits it, or rolls it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The day's row is locked first, with the lock of the `UPDATE`, so that
+    /// another step of the day waits, and its date is read with the lock,
+    /// for the refusal of a date that another live day has. Then its dishes
+    /// are locked `FOR SHARE` in either state and read in the same statement
+    /// (`dishes::Model::lock_by_ids`): a dish's delete that holds one makes
+    /// the restore wait and then read the dish in the trash, and a delete
+    /// that comes later waits for the restore and then reads the restored
+    /// day among the live ones (the module documentation). The dishes must
+    /// pass `crate::domain::canteen::check_restore` (ADR 0011 §3, ADR 0018
+    /// §4.1) before anything is written.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed day has the id;
+    /// - [`ModelError::Any`] with a [`RestoreRefusal`] ([`restore_refusal`])
+    ///   for a day without 2 or 3 dishes, or with a dish in the trash;
+    ///   nothing was written then;
+    /// - [`ModelError::Any`] with [`RestoreRefusal::DateTaken`] when another
+    ///   live day has the date, the calendar day that the locked row holds:
+    ///   [`LIVE_DATE_INDEX`] refused the restore, and `txn` is aborted, so
+    ///   only a rollback is left to do (ADR 0011 §3, ADR 0018 §4.1);
+    /// - [`ModelError::Any`] with a `budapest::BudapestTimeError` for a
+    ///   stored date that is no Budapest midnight, which the table's CHECK
+    ///   `canteen_days_date_budapest_midnight` refuses;
+    /// - [`ModelError::Message`] for a link to a dish that the database does
+    ///   not have, which the foreign key `canteen_day_dishes_dish_id_fkey`
+    ///   refuses;
+    /// - every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        // The date comes from the locked row, not from the caller's earlier
+        // read: a restore, an edit of the date and a delete may all commit
+        // between that read and this lock, and the refusal must name the
+        // date that the index compares.
+        let stored_date = Model::find_trashed()
+            .select_only()
+            .column(Column::Date)
+            .filter(Column::Id.eq(id))
+            .lock(LockType::NoKeyUpdate)
+            .into_tuple::<DateTimeWithTimeZone>()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)?;
+        let date = budapest::midnight_to_date(stored_date.to_utc()).map_err(ModelError::wrap)?;
+        // The links of a day in the trash change no more: a save edits only
+        // a live day, and a dish that a day names is never purged.
+        let dish_ids = canteen_day_dishes::Model::dish_ids(txn, id).await?;
+        let locked = dishes::Model::lock_by_ids(txn, &dish_ids.iter().copied().collect()).await?;
+        let stored = dish_ids
+            .iter()
+            .map(|dish_id| {
+                locked
+                    .iter()
+                    .find(|dish| dish.id == *dish_id)
+                    .map(|dish| RestoredDish {
+                        name: dish.name.clone(),
+                        trashed: dish.deleted_at.is_some(),
+                    })
+                    .ok_or_else(|| {
+                        ModelError::Message(format!(
+                            "canteen day {id} names dish {dish_id}, which does not exist: the \
+                             foreign key canteen_day_dishes_dish_id_fkey refuses such a link"
+                        ))
+                    })
+            })
+            .collect::<ModelResult<Vec<_>>>()?;
+        canteen::check_restore(&stored).map_err(ModelError::wrap)?;
+        trash::restore::<Entity>(txn, actor, self, request_id)
+            .await
+            .map_err(|error| match error {
+                ModelError::DbErr(error) => {
+                    match unique_index::conflict_or_error(error, LIVE_DATE_INDEX) {
+                        // Unlike a save's `EntityAlreadyExists`, the refusal
+                        // carries the date: the caller cannot read it again
+                        // in the aborted transaction.
+                        ModelError::EntityAlreadyExists => {
+                            ModelError::wrap(RestoreRefusal::DateTaken { date })
+                        }
+                        error => error,
+                    }
+                }
+                error => error,
+            })
+    }
+
+    /// Deletes this canteen day in the trash for good as `actor`, with its
+    /// links to its dishes and its revisions, and a `purge` entry that keeps
+    /// its calendar day ([`trash::purge`]), and returns the row as it was
+    /// (ADR 0011 §6). A day owns no file, and its dishes stay.
+    ///
+    /// - `self`: the day, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, from
+    ///   [`begin_trash_step`], which becomes a permanent-delete transaction;
+    ///   the caller commits it, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The links go with the row through the foreign key's `ON DELETE
+    /// CASCADE` (ADR 0009), so a dish that only this day used may be deleted
+    /// for good afterwards. The `DELETE` is the purge's first statement on
+    /// the row and matches only a day in the trash: a restore that it waited
+    /// for leaves it nothing to delete (`404`), and a restore that waits for
+    /// it finds no row.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed day has the id;
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        self.stored_id()?;
+        trash::purge::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// The id of the stored row that this active model was built from.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when it has
+    /// none.
+    fn stored_id(&self) -> ModelResult<i64> {
+        match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+            ActiveValue::NotSet => Err(ModelError::wrap(EditCanteenDayError::NoId)),
+        }
     }
 }
