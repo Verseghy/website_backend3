@@ -47,7 +47,21 @@
 //! `revisions::record_save`, in the caller's transaction (ADR 0011 §4, §5,
 //! §7). The entries carry the name: a dish is content (ADR 0011 §5). A name
 //! that another dish has is no conflict: names are not unique (DSH-03), so
-//! the table has no unique index and a save looks no other dish up.
+//! the table has no unique index and these saves look no other dish up.
+//!
+//! **The dish picker** of a canteen day's slots (ADR 0018 §4.3; parity
+//! CAN-03, DSH-03) reads its dishes with [`Model::picker`]: at most 20 live
+//! dishes whose name contains the term (ADR 0020 §3, `super::search`),
+//! ordered in SQL, since the Hungarian alphabet is PostgreSQL's (ADR 0020
+//! §4), with each dish's usage count, the number of live canteen days that
+//! use it, and the latest of them, and grouped by `crate::domain::dish_picker`.
+//! Its inline create, „Új étel: <név>” ([`Model::create_in_picker`]), is the
+//! one save that looks other dishes up: it refuses a name that a live dish
+//! of its course has after case and accent folding ([`NameTaken`]). It takes
+//! a transaction-level advisory lock per course instead of a unique index,
+//! which could not keep the legacy duplicate groups and the „Ételek”
+//! create's duplicates, nor fold with `unaccent` (ADR 0020 §3), and it runs
+//! under the `READ COMMITTED` of [`begin_inline_create`].
 //!
 //! **The course** is stored as its code, the `smallint` 0 to 2 that the
 //! table's CHECK allows (ADR 0009), and read back with
@@ -65,8 +79,9 @@ use std::collections::BTreeSet;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, IsolationLevel, QueryOrder,
-    QuerySelect, Select, sea_query::LockType,
+    DatabaseConnection, DatabaseTransaction, DbBackend, FromQueryResult, IntoSimpleExpr,
+    IsolationLevel, JoinType, Order, QueryOrder, QuerySelect, QueryTrait, Select, Statement,
+    sea_query::{Alias, CaseStatement, LockType},
 };
 
 pub use super::_entities::dishes::{ActiveModel, Column, Entity, Model, Relation};
@@ -74,12 +89,16 @@ use super::{
     canteen_day_dishes, canteen_days,
     list_page::{self, Page},
     revisions::{self, Save},
+    search,
     stale_save::Versioned,
     trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::Actor,
     budapest,
+    dish_picker::{
+        PickerGroup, PickerQuery, PickerRow, course_order, inline_create_lock_key, picker_groups,
+    },
     dishes::{DishCourse, DishInput, DishRevision, day_label},
     list_query::ListQuery,
     revision::Reason,
@@ -178,6 +197,198 @@ pub fn days_in_the_way(error: &ModelError) -> Option<&Dependents> {
             .map(|refusal| &refusal.days),
         _ => None,
     }
+}
+
+/// The refusal of the dish picker's inline create („Új étel”): a live dish
+/// of the course has the name already, compared after case and accent
+/// folding (ADR 0018 §4.3). [`name_taken`] reads it from the error, and the
+/// picker offers this dish instead.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "dish {id} has the name and the course already, compared without regard to case \
+     and accents"
+)]
+pub struct NameTaken {
+    /// The id of the live dish that has the name, the one that the picker
+    /// lists first where several have it (the legacy duplicates, DSH-03).
+    pub id: i64,
+    /// That dish's name, as stored.
+    pub name: String,
+}
+
+/// The dish that kept the picker's inline create from creating another, for
+/// the caller's `409` (`crate::dtos::admin::dishes::name_taken_envelope`).
+///
+/// - `error`: the error of [`Model::create_in_picker`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn name_taken(error: &ModelError) -> Option<&NameTaken> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref::<NameTaken>(),
+        _ => None,
+    }
+}
+
+/// The alias of the picker's derived table of each dish's live canteen days
+/// ([`picker_select`]).
+const USAGE_ALIAS: &str = "dish_usage";
+
+/// A dish as the picker's query answers it: the columns of
+/// [`PickerRow`] as PostgreSQL gives them.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+struct PickerDbRow {
+    /// `dishes.id`.
+    id: i64,
+    /// `dishes.name`.
+    name: String,
+    /// `dishes.course`, the stored code.
+    course: i16,
+    /// The number of live canteen days that use the dish.
+    days: i64,
+    /// The stored midnight of the latest of them; `None` for none.
+    last_used: Option<DateTimeWithTimeZone>,
+    /// The number of live dishes of the course with the same folded name,
+    /// this one included.
+    same_name: i64,
+}
+
+impl PickerDbRow {
+    /// The row as the pure rules take it.
+    ///
+    /// # Errors
+    ///
+    /// [`UnknownCourse`] inside [`ModelError::Any`] for a stored course that
+    /// is none of the three, which the table's CHECK refuses.
+    fn into_domain(self) -> ModelResult<PickerRow> {
+        let course = DishCourse::from_code(self.course).ok_or_else(|| {
+            ModelError::wrap(UnknownCourse {
+                id: self.id,
+                code: self.course,
+            })
+        })?;
+        Ok(PickerRow {
+            id: self.id,
+            name: self.name,
+            course,
+            days: self.days,
+            last_used: self.last_used.map(|instant| instant.to_utc()),
+            same_name: self.same_name,
+        })
+    }
+}
+
+/// The live dishes as [`PickerDbRow`]s, in the picker's order for a slot of
+/// `slot`'s course (ADR 0018 §4.3): the courses in
+/// `crate::domain::dish_picker::course_order`, then the most used first,
+/// then by name in the Hungarian alphabet (ADR 0020 §4), then the newer
+/// first, the `id` tie-break of every admin list (SHR-03). Neither filtered
+/// by a term nor cut: [`Model::picker`] and [`Model::create_in_picker`] add
+/// theirs.
+///
+/// - `slot`: the course of the slot that the picker fills.
+///
+/// The usage count is that of the live canteen days only: a day in the
+/// trash is no menu that anybody sees, and the dish trash counts the same
+/// days (`dish.has_live_days`; `crate::domain::dish_picker` says more). The
+/// days come from a derived table, grouped by dish, left-joined so that an
+/// unused dish counts 0. The number of dishes with the same folded name is a
+/// window over the course and [`search::folded`] name, which PostgreSQL
+/// counts over the rows that the `WHERE` kept, before the `LIMIT`. That is
+/// the whole group: the search matches the folded name and nothing else
+/// ([`search::contains`]), so two names with one fold both match a term or
+/// neither does.
+fn picker_select(slot: DishCourse) -> Select<Entity> {
+    let usage = Alias::new(USAGE_ALIAS);
+    let used = canteen_days::Model::find_live()
+        .inner_join(canteen_day_dishes::Entity)
+        .select_only()
+        .column(canteen_day_dishes::Column::DishId)
+        .expr_as(Expr::cust("COUNT(*)"), "days")
+        .expr_as(canteen_days::Column::Date.max(), "last_used")
+        .group_by(canteen_day_dishes::Column::DishId)
+        .into_query();
+    let days = Expr::cust_with_exprs(
+        "COALESCE($1, 0)",
+        [Expr::col((usage.clone(), Alias::new("days")))],
+    );
+    let [first, second, _] = course_order(slot);
+    let course_rank = CaseStatement::new()
+        .case(Column::Course.eq(first.code()), 0)
+        .case(Column::Course.eq(second.code()), 1)
+        .finally(2);
+    let mut select = Model::find_live()
+        .select_only()
+        .columns([Column::Id, Column::Name, Column::Course])
+        .expr_as(days.clone(), "days")
+        .expr_as(
+            Expr::col((usage.clone(), Alias::new("last_used"))),
+            "last_used",
+        )
+        .expr_as(
+            Expr::cust_with_exprs(
+                "COUNT(*) OVER (PARTITION BY $1, $2)",
+                [
+                    Column::Course.into_simple_expr(),
+                    search::folded(Column::Name.into_simple_expr()),
+                ],
+            ),
+            "same_name",
+        )
+        .order_by(Into::<Expr>::into(course_rank), Order::Asc)
+        .order_by(days, Order::Desc)
+        .order_by(
+            Expr::cust_with_expr("$1 COLLATE hu_icu", Column::Name.into_simple_expr()),
+            Order::Asc,
+        )
+        .order_by_desc(Column::Id);
+    join_usage(&mut select, used, usage);
+    select
+}
+
+/// Left-joins `used`, the derived table of each dish's live canteen days, to
+/// `select` as `usage`, on its `dish_id`.
+///
+/// - `select`: the dishes' select.
+/// - `used`: the derived table.
+/// - `usage`: its alias.
+fn join_usage(
+    select: &mut Select<Entity>,
+    used: sea_orm::sea_query::SelectStatement,
+    usage: Alias,
+) {
+    // Here only, for `equals` on a joined column: in a wider scope, its `eq`
+    // would compete with `ColumnTrait::eq` (`super::pages` says the same).
+    use sea_orm::sea_query::ExprTrait as _;
+
+    // sea-orm's `Select` joins entities and relations only; a derived table
+    // is joined on the statement underneath.
+    QueryTrait::query(select).join_subquery(
+        JoinType::LeftJoin,
+        used,
+        usage.clone(),
+        Expr::col((usage, canteen_day_dishes::Column::DishId)).equals((Entity, Column::Id)),
+    );
+}
+
+/// Begins the transaction of the picker's inline create
+/// ([`Model::create_in_picker`]) under `READ COMMITTED`, whatever the
+/// `default_transaction_isolation` of the server, the database or the role.
+///
+/// - `db`: the application's pool.
+///
+/// The create waits for the advisory lock of its course and then looks for
+/// a dish with the name, so that it sees the dish that the create it waited
+/// for committed. Under `REPEATABLE READ` or `SERIALIZABLE` the snapshot is
+/// that of the lock's statement, taken before the wait ended, so the look-up
+/// would miss that dish and the create would make a second one.
+///
+/// # Errors
+///
+/// A database error when the transaction cannot begin.
+pub async fn begin_inline_create(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
+        .await
 }
 
 /// Which canteen days keep a dish from a step of the trash (ADR 0011 §3,
@@ -487,6 +698,103 @@ impl Model {
         .await?;
         record_save(txn, actor, &dish, Reason::Create, None, request_id).await?;
         Ok(dish)
+    }
+
+    /// What the dish picker offers for `query` (ADR 0018 §4.3; parity
+    /// CAN-03, DSH-03): at most `crate::domain::search_term::TYPE_AHEAD_LIMIT`
+    /// live dishes whose name contains the term ([`search::type_ahead_rows`];
+    /// every live dish before the editor typed one), grouped by course, the
+    /// slot's first, each with its usage count, and the last day it was used
+    /// where its name is repeated in its course
+    /// (`crate::domain::dish_picker::picker_groups`).
+    ///
+    /// - `db`: the connection to read with; the one statement reads one
+    ///   snapshot.
+    /// - `query`: the checked query: the term and the slot's course.
+    ///
+    /// # Errors
+    ///
+    /// [`UnknownCourse`] inside [`ModelError::Any`] for a stored course that
+    /// is none of the three, and a database error.
+    pub async fn picker<C>(db: &C, query: &PickerQuery) -> ModelResult<Vec<PickerGroup>>
+    where
+        C: ConnectionTrait,
+    {
+        let rows: Vec<PickerDbRow> = search::type_ahead_rows(
+            db,
+            picker_select(query.course()),
+            [Column::Name.into_simple_expr()],
+            query.term(),
+        )
+        .await?;
+        let rows = rows
+            .into_iter()
+            .map(PickerDbRow::into_domain)
+            .collect::<ModelResult<Vec<_>>>()?;
+        Ok(picker_groups(query.course(), rows))
+    }
+
+    /// Creates a dish from the picker („Új étel: <név>”) as `actor`, unless
+    /// a live dish of its course has its name, compared without regard to
+    /// case and accents (ADR 0018 §4.3): then nothing is written, and the
+    /// error names that dish, which the picker offers instead. Otherwise it
+    /// is [`Model::create`]: the row, its revision 1 and its `create` entry.
+    ///
+    /// - `txn`: the create's transaction, from [`begin_inline_create`]; the
+    ///   caller commits it, or rolls it back on any error.
+    /// - `actor`: who creates it, as for [`Model::create`].
+    /// - `input`: the checked fields: the name and the slot's course.
+    /// - `request_id`: Loco's request id; `None` outside a request.
+    ///
+    /// Two inline creates of one course never both pass the check: each
+    /// takes the transaction-level advisory lock of its course first
+    /// (`crate::domain::dish_picker::inline_create_lock_key`), so the second
+    /// waits until the first commits or rolls back, and then, under the
+    /// `READ COMMITTED` of [`begin_inline_create`], finds the dish that the
+    /// first created. The lock serialises nothing else: the „Ételek” create
+    /// and edit keep duplicates (DSH-03) and take no lock, and the creates
+    /// of the other courses do not wait. The lock ends with `txn`.
+    ///
+    /// Where several live dishes have the name (the legacy duplicates), the
+    /// error names the one that the picker lists first.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`NameTaken`] when a live dish of the
+    ///   course has the name; nothing was written then;
+    /// - [`UnknownCourse`] inside [`ModelError::Any`] for a stored course
+    ///   that is none of the three;
+    /// - every error of [`Model::create`].
+    pub async fn create_in_picker(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &DishInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        let course = input.course();
+        let (class, key) = inline_create_lock_key(course);
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            [class.into(), key.into()],
+        ))
+        .await?;
+        let taken = picker_select(course)
+            .filter(Column::Course.eq(course.code()))
+            .filter(search::same_folded(
+                Column::Name.into_simple_expr(),
+                input.name(),
+            ))
+            .into_model::<PickerDbRow>()
+            .one(txn)
+            .await?;
+        if let Some(taken) = taken {
+            return Err(ModelError::wrap(NameTaken {
+                id: taken.id,
+                name: taken.name,
+            }));
+        }
+        Self::create(txn, actor, input, request_id).await
     }
 
     /// The dish's course, read from its stored code.

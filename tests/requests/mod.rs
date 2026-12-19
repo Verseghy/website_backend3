@@ -22,6 +22,7 @@ mod admin_colleagues_write;
 mod admin_diaktoll_issues;
 mod admin_diaktoll_issues_trash;
 mod admin_diaktoll_issues_write;
+mod admin_dish_picker;
 mod admin_dishes;
 mod admin_dishes_trash;
 mod admin_dishes_write;

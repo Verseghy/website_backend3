@@ -76,6 +76,11 @@ ADR 0005 (bindings) before changing anything here.
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads
   when it opens (`src/data-provider/label-usage-methods.ts`),
+  `getDishPicker` and `createDishInPicker`, what the dish picker of a canteen
+  day's slots offers for a term in a course, and its inline create, „Új
+  étel”, which a live dish of the course with the name after case and accent
+  folding refuses with `409 dish.name_taken`, whose params name that dish
+  (`src/data-provider/dish-picker-methods.ts`, ADR 0018 §4.3),
   `getPageMenuItems`, the live menu items that link a page and those under
   them, which the page form reads when „Közzétéve” of a published page is
   switched off, so that its warning names every item that leaves the menu
@@ -272,9 +277,14 @@ ADR 0005 (bindings) before changing anything here.
   autocomplete inputs, which hide an id whose record is in the trash. A
   value that holds several such fields, each refused at its own path, renders
   one `RecordPickerControl` of the same module per item under one input of
-  the whole value, as the canteen day's three slots do
-  (`src/resources/canteen-days/DishSlotsInput.tsx`): react-hook-form clears a
-  refusal only when it checks an input that the refusal's path is under. An
+  the whole value: react-hook-form clears a refusal only when it checks an
+  input that the refusal's path is under. The canteen day's three slots
+  (`src/resources/canteen-days/DishSlotsInput.tsx`) do the same with the
+  dish picker's `DishPickerControl` (`src/resources/dishes/DishPicker.tsx`,
+  ADR 0018 §4.3), which groups the dishes by course with the slot's first,
+  shows how many live days use each, and the last of them beside a repeated
+  name, and creates a dish of the slot's course inline when nothing matches;
+  it reads the server's order and never sorts or filters itself. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long

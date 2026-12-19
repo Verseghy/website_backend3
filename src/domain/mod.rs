@@ -40,6 +40,7 @@ pub mod database_failure;
 pub mod database_target;
 pub mod date_text;
 pub mod diaktoll;
+pub mod dish_picker;
 pub mod dishes;
 pub mod email_address;
 pub mod etag;

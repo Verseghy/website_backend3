@@ -1,0 +1,789 @@
+/**
+ * The dish picker of a canteen day's slot (parity CAN-03, DSH-03; ADR 0018
+ * §4.3, §4.5): the chosen dish by name with a button that takes it off, and a
+ * button that opens a popup with a search box, the slot's course and the
+ * dishes that the server offers for the term, grouped by course.
+ *
+ * Why it is not the record pickers' `RecordPickerControl`
+ * (`src/resources/RecordPicker.tsx`): ADR 0018 §4.3 asks for more than a list
+ * of names. The server (`GET /api/admin/dishes/picker`) answers at most 20
+ * live dishes whose name contains the term without regard to case and
+ * accents, grouped by course with the slot's course first, each group by how
+ * often the dish is used, then by name in the Hungarian alphabet. Each dish
+ * shows its usage count („12 napon”), the live canteen days that use it, and,
+ * where another dish of its course has the same name, the last of those days,
+ * so that the legacy duplicates can be told apart (DSH-03). The order is the
+ * server's: this module never sorts or filters.
+ *
+ * - **The slot's course** starts as the course that its caller gives it (the
+ *   single-day form's slots: soup, main dish, dessert, ADR 0018 §4.2),
+ *   follows the chosen dish's course, and is switched with „Fogás” in the
+ *   popup; a switch holds until a dish is chosen. It decides which dishes come
+ *   first and the course that an inline create gives the new dish.
+ * - **„Új étel: <név>”** is offered when nothing matches the typed term, as
+ *   ADR 0018 §4.3 has it. Choosing it creates the dish in the slot's course
+ *   (`POST /api/admin/dishes/picker`) and puts it into the slot. A live dish
+ *   of the course with that name, compared without regard to case and
+ *   accents, refuses the create (`409 dish.name_taken`; it can only have
+ *   been created meanwhile, since the answer matched nothing); the popup
+ *   then shows the refusal and offers that dish instead. Any other refusal is
+ *   shown in the popup in Hungarian, and nothing goes into the slot. While
+ *   the create runs, „Fogás” cannot be switched, and the dish that a refusal
+ *   offers keeps the course that the create asked for.
+ * - **A dish in the trash** that the slot holds is shown by name, marked as
+ *   the record pickers mark one (`app.form.picker.unavailable`): the server
+ *   refuses it at its slot, so the editor sees which one to replace.
+ *
+ * The popup's focus stays in the search box, as the ARIA combobox pattern
+ * has it: the arrow keys move the highlight over every entry, „Új étel”
+ * included, and Enter chooses it. The list is a `listbox` of `group`s, each
+ * named by its course.
+ */
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
+import { CheckIcon, PlusIcon, XIcon } from "lucide-react"
+import {
+  FieldTitle,
+  HttpError,
+  useDataProvider,
+  useGetMany,
+  useResourceContext,
+} from "ra-core"
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
+import { get, useFormState } from "react-hook-form"
+
+import {
+  REFUSED_WITHOUT_ENVELOPE_KEY,
+  envelopeMessage,
+  keyMessage,
+  parseErrorEnvelope,
+  type UiMessage,
+} from "@/api/error-envelope"
+import type { DishCourse } from "@/bindings/DishCourse"
+import type { DishPickerOption } from "@/bindings/DishPickerOption"
+import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
+import { FormError, FormField, FormLabel } from "@/components/admin"
+import { InputHelperText } from "@/components/admin/input-helper-text"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import type { AdminDataProvider } from "@/data-provider/data-provider"
+import type { DishInPickerParams } from "@/data-provider/dish-picker-methods"
+import { formatDay } from "@/i18n/dates"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { cn } from "@/lib/utils"
+
+import {
+  DISHES_RESOURCE,
+  DISH_COURSES,
+  isDishCourse,
+  takenDish,
+  type TakenDish,
+} from "./dish-handlers"
+
+/** The longest search term that the server takes (`search.term_too_long`). */
+const MAX_TERM = 200
+
+/**
+ * How many dishes the server answers at most (`TYPE_AHEAD_LIMIT` of
+ * `src/models/search.rs`, ADR 0020 §3); an answer that long may leave some
+ * out, and it sends no total.
+ */
+export const PICKER_LIMIT = 20
+
+/** How long the typing must rest before the server is asked, in ms. */
+const TYPING_PAUSE = 250
+
+/** How far the arrow keys move the highlight of the list. */
+const STEPS = new Map([
+  ["ArrowDown", 1],
+  ["ArrowUp", -1],
+])
+
+/**
+ * What the picker's read asks of react-query: the previous answer stays
+ * until the next one is there, nothing outlives the popup, and a failure is
+ * shown at once.
+ */
+const PICKER_QUERY = {
+  // The counts of the moment: nothing is kept once the popup closes, so a
+  // popup opened again never offers an old answer, such as „Új étel” for a
+  // name that was created since, while it asks again.
+  gcTime: 0,
+  placeholderData: keepPreviousData,
+  retry: false,
+  // Without a network it fails at once, as any other request.
+  networkMode: "always",
+} as const
+
+/** A dish as the slot holds it: what the picker shows of it. */
+export interface PickedDish {
+  /** The dish's id. */
+  readonly id: number
+  /** Its name. */
+  readonly name: string
+  /** Its course. */
+  readonly course: DishCourse
+}
+
+/** A dish that the server offered, under the course of its group. */
+interface DishEntry {
+  readonly kind: "dish"
+  /** The dish as the answer sent it. */
+  readonly dish: DishPickerOption
+  /** The course of its group. */
+  readonly course: DishCourse
+}
+
+/** „Új étel: <név>”, the inline create of the typed name. */
+interface CreateEntry {
+  readonly kind: "create"
+  /** The trimmed term, which becomes the dish's name. */
+  readonly name: string
+}
+
+/** The dish that refused an inline create, offered instead. */
+interface ExistingEntry {
+  readonly kind: "existing"
+  /**
+   * The dish, as the refusal named it, with the course that the refused
+   * create asked for.
+   */
+  readonly dish: TakenDish
+}
+
+/** One entry of the popup's list that the editor can choose. */
+export type PickerEntry = DishEntry | CreateEntry | ExistingEntry
+
+/** One group of an answer, with its entries. */
+interface ShownGroup {
+  /** The group's course, which heads it. */
+  readonly course: DishCourse
+  /** Its dishes, in the server's order. */
+  readonly entries: readonly DishEntry[]
+}
+
+/**
+ * The key of an entry, unique in one list: the part of its element's id
+ * after the list's id.
+ *
+ * @param entry - the entry.
+ * @returns `dish-<id>`, `create` or `existing-<id>`.
+ */
+export function entryKey(entry: PickerEntry): string {
+  switch (entry.kind) {
+    case "dish":
+      return `dish-${String(entry.dish.id)}`
+    case "create":
+      return "create"
+    case "existing":
+      return `existing-${String(entry.dish.id)}`
+  }
+}
+
+/**
+ * The groups of an answer as the list shows them.
+ *
+ * @param answer - the server's answer, or `undefined` while there is none to
+ *   show.
+ * @returns every group with its dishes, the server's order kept.
+ */
+export function shownGroups(
+  answer: DishPickerResponse | undefined
+): ShownGroup[] {
+  return (answer?.groups ?? []).map(({ course, dishes }) => ({
+    course,
+    entries: dishes.map((dish): DishEntry => ({ kind: "dish", dish, course })),
+  }))
+}
+
+/** What {@link extraEntries} decides on. */
+export interface ExtraEntriesState {
+  /** The trimmed term that the answer is for. */
+  readonly term: string
+  /** Whether the answer is the term's own and was read without a failure. */
+  readonly isAnswered: boolean
+  /** How many dishes the answer holds. */
+  readonly offered: number
+  /** The dish that refused the last inline create, if any. */
+  readonly taken: TakenDish | undefined
+}
+
+/**
+ * The entries that follow the groups.
+ *
+ * @param state - what the popup knows; see {@link ExtraEntriesState}.
+ * @returns the dish that refused the last inline create, when one did;
+ *   otherwise „Új étel” when an answer for a term matched nothing; nothing
+ *   otherwise.
+ */
+export function extraEntries({
+  term,
+  isAnswered,
+  offered,
+  taken,
+}: ExtraEntriesState): (CreateEntry | ExistingEntry)[] {
+  if (taken !== undefined) {
+    return [{ kind: "existing", dish: taken }]
+  }
+  if (isAnswered && offered === 0 && term !== "") {
+    return [{ kind: "create", name: term }]
+  }
+  return []
+}
+
+/**
+ * The message of a refused inline create.
+ *
+ * @param error - the rejection of `createDishInPicker`.
+ * @returns the envelope's message (`errors.<code>` with its params, or the
+ *   server's text for a code this build does not know), or the message of
+ *   an answer without an envelope, such as a network failure's.
+ */
+export function createFailure(error: unknown): UiMessage {
+  const envelope =
+    error instanceof HttpError ? parseErrorEnvelope(error.body) : undefined
+  return envelope === undefined
+    ? keyMessage(REFUSED_WITHOUT_ENVELOPE_KEY)
+    : envelopeMessage(envelope)
+}
+
+/**
+ * The course of a slot.
+ *
+ * @param switched - the course that the editor switched the slot to, if any.
+ * @param chosen - the course of the dish that the slot holds, if known.
+ * @param defaultCourse - the slot's own course.
+ * @returns the first of the three that is given.
+ */
+export function slotCourse(
+  switched: DishCourse | undefined,
+  chosen: DishCourse | undefined,
+  defaultCourse: DishCourse
+): DishCourse {
+  return switched ?? chosen ?? defaultCourse
+}
+
+/** Props of {@link DishSearch}. */
+interface DishSearchProps {
+  /** The slot's course. */
+  readonly course: DishCourse
+  /** Called with the course that the editor switched the slot to. */
+  readonly onCourse: (course: DishCourse) => void
+  /** The id of the dish that the slot holds, which is ticked. */
+  readonly chosen: number | undefined
+  /** Called with the dish that the editor chose or created. */
+  readonly onChoose: (dish: PickedDish) => void
+  /**
+   * Whether the popup is open. A closing popup asks the server nothing more:
+   * the chosen dish's course becomes the slot's at once, which would be a
+   * new question while the popup goes away.
+   */
+  readonly isOpen: boolean
+}
+
+/**
+ * The inside of the popup: the search box, which has the focus when the
+ * popup opens, the slot's course, the offered dishes and a line that says
+ * what else there is. It is mounted while the
+ * popup is open, so every opening starts with an empty term and asks the
+ * server again.
+ *
+ * @param props - see {@link DishSearchProps}.
+ * @returns the search.
+ */
+function DishSearch({
+  course,
+  onCourse,
+  chosen,
+  onChoose,
+  isOpen,
+}: DishSearchProps) {
+  const t = useT()
+  const input = useRef<HTMLInputElement>(null)
+  const listId = useId()
+  const courseName = useId()
+  const dataProvider = useDataProvider<AdminDataProvider>()
+  const queryClient = useQueryClient()
+  const [text, setText] = useState("")
+  const [term, setTerm] = useState("")
+  const [highlightedKey, setHighlightedKey] = useState<string>()
+  // What a refused inline create left: the dish that has the name, and the
+  // refusal's message. A new term or course clears both.
+  const [taken, setTaken] = useState<TakenDish>()
+  const [failure, setFailure] = useState<UiMessage>()
+  useEffect(() => {
+    const pause = setTimeout(() => {
+      setTerm(text.trim())
+    }, TYPING_PAUSE)
+    return () => {
+      clearTimeout(pause)
+    }
+  }, [text])
+  const answer = useQuery({
+    queryKey: [DISHES_RESOURCE, "getDishPicker", { term, course }] as const,
+    queryFn: async ({ signal }) => {
+      const { data } = await dataProvider.getDishPicker(DISHES_RESOURCE, {
+        term,
+        course,
+        signal,
+      })
+      return data
+    },
+    ...PICKER_QUERY,
+    enabled: isOpen,
+  })
+  // The course goes in with the name, so that a refusal is read with the
+  // course that the create asked for, whatever the slot shows when it comes
+  // (the chosen dish's record can arrive meanwhile and move the slot's course).
+  const create = useMutation({
+    mutationFn: async (params: DishInPickerParams) => {
+      const { data } = await dataProvider.createDishInPicker(
+        DISHES_RESOURCE,
+        params
+      )
+      return data
+    },
+    onSuccess: (dish) => {
+      // Every list, record and picker answer of the dishes lacks it.
+      void queryClient.invalidateQueries({ queryKey: [DISHES_RESOURCE] })
+      onChoose(dish)
+    },
+    onError: (error, { course: asked }) => {
+      setTaken(takenDish(error, asked))
+      setFailure(createFailure(error))
+      // A click on „Új étel” took the focus: Enter chooses the offered dish.
+      input.current?.focus()
+    },
+  })
+
+  // The last answer stays until the next one is there. Nothing can be chosen
+  // from it: Enter right after the typing would take a dish of the old one.
+  const isStale = text.trim() !== term || answer.isPlaceholderData
+  const groups = answer.isError ? [] : shownGroups(answer.data)
+  const offered = groups.flatMap((group) => group.entries)
+  const isAnswered = answer.isSuccess && !isStale
+  const extras = extraEntries({
+    term,
+    isAnswered,
+    offered: offered.length,
+    taken,
+  })
+  const entries: readonly PickerEntry[] = [...offered, ...extras]
+  // The first entry, until the arrow keys or the mouse move on.
+  const highlighted = Math.max(
+    entries.findIndex((entry) => entryKey(entry) === highlightedKey),
+    0
+  )
+  const highlightedEntry = entries.at(highlighted)
+  const idOf = (entry: PickerEntry) => `${listId}-${entryKey(entry)}`
+
+  const forget = () => {
+    setTaken(undefined)
+    setFailure(undefined)
+    setHighlightedKey(undefined)
+  }
+  const choose = (entry: PickerEntry) => {
+    if (create.isPending) {
+      return
+    }
+    switch (entry.kind) {
+      case "dish":
+        if (!isStale) {
+          onChoose({ ...entry.dish, course: entry.course })
+        }
+        return
+      case "create":
+        if (!isStale) {
+          setFailure(undefined)
+          create.mutate({ name: entry.name, course })
+        }
+        return
+      case "existing":
+        // The refusal named a live dish of the course that the create asked
+        // for, which the entry carries.
+        onChoose(entry.dish)
+        return
+    }
+  }
+  const press = (event: KeyboardEvent) => {
+    const step = STEPS.get(event.key)
+    if (step === undefined && event.key !== "Enter") {
+      return
+    }
+    event.preventDefault()
+    if (highlightedEntry === undefined) {
+      return
+    }
+    if (step === undefined) {
+      choose(highlightedEntry)
+      return
+    }
+    const next =
+      entries[Math.min(Math.max(highlighted + step, 0), entries.length - 1)]
+    setHighlightedKey(entryKey(next))
+    document.getElementById(idOf(next))?.scrollIntoView({ block: "nearest" })
+  }
+
+  /**
+   * The props that every entry's `option` element shares.
+   *
+   * @param entry - the entry.
+   * @returns its id, state, look and handlers.
+   */
+  const optionProps = (entry: PickerEntry) => ({
+    id: idOf(entry),
+    role: "option",
+    "aria-selected": entry.kind === "dish" && entry.dish.id === chosen,
+    className: cn(
+      "flex cursor-default items-baseline gap-2 rounded-sm px-2 py-1.5 text-sm select-none",
+      highlightedEntry !== undefined &&
+        entryKey(highlightedEntry) === entryKey(entry) &&
+        "bg-muted"
+    ),
+    onMouseMove: () => {
+      setHighlightedKey(entryKey(entry))
+    },
+    onClick: () => {
+      choose(entry)
+    },
+  })
+
+  let status: MessageKey | undefined
+  if (create.isPending) {
+    status = "resources.dishes.picker.creating"
+  } else if (answer.isError) {
+    status = "app.form.picker.failed"
+  } else if (isAnswered) {
+    if (offered.length === 0) {
+      status = "app.form.picker.no_match"
+    } else if (offered.length >= PICKER_LIMIT) {
+      status = "resources.dishes.picker.limit"
+    }
+  }
+  return (
+    <div className="flex flex-col gap-2 p-1">
+      <Input
+        ref={input}
+        role="combobox"
+        aria-label={t("app.form.picker.search")}
+        aria-autocomplete="list"
+        aria-expanded
+        aria-controls={listId}
+        aria-activedescendant={
+          highlightedEntry === undefined ? undefined : idOf(highlightedEntry)
+        }
+        autoComplete="off"
+        maxLength={MAX_TERM}
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+          forget()
+        }}
+        onKeyDown={press}
+      />
+      {/* The course stays while an inline create runs: its refusal says that
+          this course has the name, and is shown under the course it is about. */}
+      <fieldset
+        disabled={create.isPending}
+        className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pt-1 text-sm"
+      >
+        <legend className="float-left mr-2 font-medium">
+          {t("resources.dishes.picker.course")}
+        </legend>
+        {DISH_COURSES.map((one) => (
+          <label key={one} className="flex items-center gap-1.5">
+            <input
+              type="radio"
+              name={courseName}
+              value={one}
+              checked={one === course}
+              className="accent-primary"
+              onChange={(event) => {
+                if (isDishCourse(event.target.value)) {
+                  forget()
+                  onCourse(event.target.value)
+                }
+              }}
+            />
+            {t(`enums.dish_course.${one}`)}
+          </label>
+        ))}
+      </fieldset>
+      <div
+        id={listId}
+        role="listbox"
+        aria-label={t("app.form.picker.offered")}
+        aria-busy={isStale || create.isPending}
+        className={cn("max-h-80 overflow-y-auto", isStale && "opacity-50")}
+      >
+        {groups.map((group) => (
+          <div
+            key={group.course}
+            role="group"
+            aria-labelledby={`${listId}-${group.course}`}
+          >
+            <div
+              id={`${listId}-${group.course}`}
+              role="presentation"
+              className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+            >
+              {t(`enums.dish_course.${group.course}`)}
+            </div>
+            {group.entries.map((entry) => (
+              <div key={entry.dish.id} {...optionProps(entry)}>
+                <span className="min-w-0 wrap-anywhere">{entry.dish.name}</span>
+                {/* A word gap in the option's name, which the flex layout hides. */}{" "}
+                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                  {entry.dish.last_used === null
+                    ? t("resources.dishes.picker.usage", {
+                        days: entry.dish.days,
+                      })
+                    : t("resources.dishes.picker.usage_last", {
+                        days: entry.dish.days,
+                        day: formatDay(entry.dish.last_used),
+                      })}
+                </span>
+                {entry.dish.id === chosen ? (
+                  <CheckIcon className="size-4 shrink-0 self-center" />
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ))}
+        {extras.map((entry) => (
+          <div key={entryKey(entry)} {...optionProps(entry)}>
+            <PlusIcon className="size-4 shrink-0 self-center" />
+            <span className="min-w-0 wrap-anywhere">
+              {entry.kind === "create"
+                ? t("resources.dishes.picker.create", { name: entry.name })
+                : t("resources.dishes.picker.existing", {
+                    name: entry.dish.name,
+                  })}
+            </span>
+          </div>
+        ))}
+      </div>
+      {failure === undefined ? null : (
+        <p role="alert" className="px-2 text-sm text-destructive">
+          {failure.kind === "key"
+            ? t(failure.key, failure.values)
+            : failure.text}
+        </p>
+      )}
+      <p role="status" className="px-2 py-1 text-sm text-muted-foreground">
+        {status === undefined ? null : t(status)}
+      </p>
+    </div>
+  )
+}
+
+/** Props of {@link DishPickerControl}. */
+export interface DishPickerControlProps {
+  /** The id of the field's button, which its label and messages name. */
+  readonly id: string
+  /**
+   * The field's path in the form, whose error the field shows, such as
+   * `dish_ids.1`.
+   */
+  readonly name: string
+  /** The form value's source, for the label's marker. */
+  readonly source: string
+  /** The `hu.ts` key of the field's label. */
+  readonly label: MessageKey
+  /** The dish's id or `null`, as the form holds it. */
+  readonly value: unknown
+  /**
+   * The slot's course while it holds no dish and the editor has not switched
+   * it.
+   */
+  readonly defaultCourse: DishCourse
+  /**
+   * Called with the slot's new value.
+   *
+   * @param value - the chosen dish's id, or `null` when it was taken off.
+   */
+  readonly onChange: (value: number | null) => void
+  /** Called when the field's button loses the focus. */
+  readonly onBlur?: () => void
+  /**
+   * Called with the field's button, which react-hook-form focuses when the
+   * field is refused.
+   *
+   * @param button - the button, or `null` when it goes away.
+   */
+  readonly buttonRef?: (button: HTMLButtonElement | null) => void
+  /** Whether the field takes no input. */
+  readonly disabled?: boolean
+  /** The `hu.ts` key of the help text under the field. */
+  readonly helperText?: MessageKey
+}
+
+/**
+ * Renders one dish slot whose value its caller holds, such as one of a
+ * canteen day's three slots (`src/resources/canteen-days/DishSlotsInput.tsx`).
+ *
+ * @param props - see {@link DishPickerControlProps}.
+ * @returns the label, the chosen dish, the button of the popup, the help text
+ *   and the error of `name`.
+ */
+export function DishPickerControl({
+  id,
+  name,
+  source,
+  label,
+  value,
+  defaultCourse,
+  onChange,
+  onBlur,
+  buttonRef,
+  disabled,
+  helperText,
+}: DishPickerControlProps) {
+  const t = useT()
+  const resource = useResourceContext()
+  const labelId = useId()
+  const actionId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [isOpen, setOpen] = useState(false)
+  // The course that the editor switched the slot to, until a dish is chosen.
+  const [switched, setSwitched] = useState<DishCourse>()
+  // The dishes chosen here, until the server has answered them.
+  const [picked, setPicked] = useState<readonly PickedDish[]>([])
+  const { errors } = useFormState({ name })
+  const error: unknown = get(errors, name)
+
+  const ids = typeof value === "number" ? [value] : []
+  const names = useGetMany(
+    DISHES_RESOURCE,
+    { ids },
+    { placeholderData: keepPreviousData }
+  )
+  // A refused dish may have gone to the trash since its name was read.
+  const { refetch } = names
+  useEffect(() => {
+    if (error !== undefined) {
+      void refetch()
+    }
+  }, [error, refetch])
+
+  const isAnswered = names.isSuccess && !names.isPlaceholderData
+  const stored = names.data?.find((dish) => dish.id === value)
+  const known = picked.find((dish) => dish.id === value)
+  const storedName: unknown = stored?.name
+  const storedCourse: unknown = stored?.course
+  const course = slotCourse(
+    switched,
+    isDishCourse(storedCourse) ? storedCourse : known?.course,
+    defaultCourse
+  )
+  let shown: string | undefined
+  if (typeof value === "number") {
+    const text = typeof storedName === "string" ? storedName : known?.name
+    if (text === undefined && names.isPending) {
+      shown = "…"
+    } else if (stored === undefined && isAnswered) {
+      shown = t("app.form.picker.unavailable", {
+        name: text ?? `#${String(value)}`,
+      })
+    } else {
+      shown = text ?? `#${String(value)}`
+    }
+  }
+
+  const choose = (dish: PickedDish) => {
+    setPicked((before) => [...before, dish])
+    setSwitched(undefined)
+    onChange(dish.id)
+    setOpen(false)
+  }
+  const action: MessageKey =
+    shown === undefined ? "app.form.picker.choose" : "app.form.picker.replace"
+  // The ids that the kit gives its help text and its error.
+  const describedBy = [
+    helperText === undefined ? "" : `${id}-description`,
+    error === undefined ? "" : `${id}-message`,
+  ]
+    .join(" ")
+    .trim()
+  return (
+    <FormField id={id} name={name}>
+      <FormLabel id={labelId}>
+        <FieldTitle label={label} source={source} resource={resource} />
+      </FormLabel>
+      {shown === undefined ? null : (
+        <ul aria-labelledby={labelId} className="flex flex-wrap gap-2">
+          <li className="max-w-full">
+            <Badge
+              variant="secondary"
+              className="h-auto max-w-full py-0 pr-0 text-sm whitespace-normal"
+            >
+              <span className="min-w-0 wrap-anywhere">{shown}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("app.form.picker.remove", { name: shown })}
+                disabled={disabled}
+                onClick={() => {
+                  onChange(null)
+                  // This button goes away, and the focus with it.
+                  trigger.current?.focus()
+                }}
+              >
+                <XIcon />
+              </Button>
+            </Badge>
+          </li>
+        </ul>
+      )}
+      <Popover open={isOpen} onOpenChange={setOpen}>
+        <PopoverTrigger
+          ref={(button: HTMLButtonElement | null) => {
+            trigger.current = button
+            buttonRef?.(button)
+          }}
+          id={id}
+          // Both: the field's label alone would hide what the button says.
+          aria-labelledby={`${labelId} ${actionId}`}
+          aria-describedby={describedBy === "" ? undefined : describedBy}
+          disabled={disabled}
+          onBlur={onBlur}
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              className="justify-self-start"
+            />
+          }
+        >
+          <span id={actionId}>{t(action)}</span>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          aria-labelledby={labelId}
+          className="w-96 max-w-[calc(100vw-2rem)] p-0"
+        >
+          <DishSearch
+            course={course}
+            onCourse={setSwitched}
+            chosen={typeof value === "number" ? value : undefined}
+            onChoose={choose}
+            isOpen={isOpen}
+          />
+        </PopoverContent>
+      </Popover>
+      <InputHelperText helperText={helperText} />
+      <FormError />
+    </FormField>
+  )
+}

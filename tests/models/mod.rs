@@ -19,6 +19,7 @@ mod database_failure;
 mod diaktoll_issues;
 mod diaktoll_issues_trash;
 mod diaktoll_issues_write;
+mod dish_picker;
 mod dishes;
 mod dishes_trash;
 mod dishes_write;
