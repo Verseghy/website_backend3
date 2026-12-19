@@ -365,8 +365,11 @@ pub const MAX_NESTING_DEPTH_RANGE: core::ops::RangeInclusive<usize> = 32..=1024;
 
 /// The most attributes one tag of a body may carry, start or end tag, each
 /// attribute counted as it is written, so a repeated name counts each time
-/// (editor.md §7.2). A tag with more is refused before anything is parsed,
-/// with `content_too_large` ([`super::attribute_count`]). content-v1 allows
+/// (editor.md §7.2), and the most that all the `<html>` start tags of a body
+/// may carry together, since the parser gathers theirs on one element (ADR
+/// 0093 §6; research: DECISIONS R63 (D283)). A body with more is refused
+/// before anything is parsed, with `content_too_large`
+/// ([`super::attribute_count`]). content-v1 allows
 /// at most eight attributes on an element (`iframe`), and the editor writes
 /// no more, so the limit leaves ample room for pasted and legacy markup.
 /// It is the maintainer's answer (ADR 0093; research: DECISIONS R41

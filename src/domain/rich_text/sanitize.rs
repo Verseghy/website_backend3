@@ -4,7 +4,8 @@
 //! §7.2, §7.5, ADR 0013 §5).
 //!
 //! [`Sanitizer::sanitize`] first bounds the work (input size, then the
-//! attributes of each tag and the nesting depth, each by a scan of the tags),
+//! attributes of each tag and of the `<html>` tags together, and the nesting
+//! depth, each by a scan of the tags),
 //! then repeats one pass, ammonia followed by the
 //! structural pass, until a pass returns its own input. That output `z` has
 //! `P(z) == z`, so sanitising it again returns it after one pass: this is
@@ -167,18 +168,19 @@ pub enum SanitizeError {
         /// The input's length.
         actual: usize,
     },
-    /// A tag of the input has more attributes than
-    /// [`MAX_ATTRIBUTES_PER_TAG`], as the attribute scan counts them
-    /// ([`super::attribute_count`]). It has the code of an input that is too
-    /// large, as the maintainer decided (ADR 0093; research: DECISIONS R41
-    /// (D181)).
+    /// A tag of the input, or all its `<html>` start tags together, have
+    /// more attributes than [`MAX_ATTRIBUTES_PER_TAG`], as the attribute
+    /// scan counts them ([`super::attribute_count`]). It has the code of an
+    /// input that is too large, as the maintainer decided (ADR 0093;
+    /// research: DECISIONS R41 (D181), R63 (D283)).
     #[error(
-        "a tag of the content has {actual} attributes, more than the limit of {limit} (line {line})"
+        "the content has {actual} attributes on one tag or on its <html> tags together, more than the limit of {limit} (line {line})"
     )]
     TooManyAttributes {
         /// The limit, [`MAX_ATTRIBUTES_PER_TAG`].
         limit: usize,
-        /// The most attributes the scan counted on one tag of the input.
+        /// The most attributes the scan counted on one tag of the input, or
+        /// on its `<html>` start tags together.
         actual: usize,
         /// The line of the attribute that first went over the limit.
         line: u64,
@@ -277,7 +279,8 @@ impl Sanitizer {
     ///
     /// - [`SanitizeError::TooLarge`] when `input` is longer than the
     ///   policy's `max_input_bytes`, [`SanitizeError::TooManyAttributes`]
-    ///   when a tag has more than [`MAX_ATTRIBUTES_PER_TAG`] attributes, and
+    ///   when a tag, or the `<html>` start tags together, have more than
+    ///   [`MAX_ATTRIBUTES_PER_TAG`] attributes, and
     ///   [`SanitizeError::TooDeep`] when it nests deeper than
     ///   `max_nesting_depth`; all three are refused in that order, before
     ///   any parser reads the input.
@@ -296,7 +299,8 @@ impl Sanitizer {
             });
         }
         // Before the depth scan, which runs html5ever's tokenizer: no parser
-        // reads a tag with more attributes than the limit (ADR 0093).
+        // reads a tag with more attributes than the limit, nor `<html>` tags
+        // that would give the root element more (ADR 0093 §6).
         if let Some(exceeded) = exceeds_attributes(input, MAX_ATTRIBUTES_PER_TAG) {
             return Err(SanitizeError::TooManyAttributes {
                 limit: MAX_ATTRIBUTES_PER_TAG,
@@ -1238,7 +1242,7 @@ mod tests {
         assert_eq!(error.code(), Some("content_too_large"));
         assert_eq!(
             error.to_string(),
-            "a tag of the content has 257 attributes, more than the limit of 256 (line 2)"
+            "the content has 257 attributes on one tag or on its <html> tags together, more than the limit of 256 (line 2)"
         );
         // A repeated name counts each time, and so does an end tag's.
         for input in [
@@ -1257,6 +1261,58 @@ mod tests {
                 "{input:.20}"
             );
         }
+    }
+
+    #[test]
+    fn the_html_tags_of_a_body_are_refused_together() {
+        // `<html>` tags whose attributes the parser would gather on the
+        // root element, in any case (ADR 0093 §6).
+        let html = |name: &str, first: usize, attributes: usize| {
+            let names = (first..first + attributes).fold(String::new(), |mut names, i| {
+                let _ = write!(names, " data-h{i}=\"x\"");
+                names
+            });
+            format!("<{name}{names}>")
+        };
+        // Two of 100 each: the root's 200 are within the limit, and the
+        // root is not written out.
+        let within = format!(
+            "<p>Bevezető</p>{}\n<p>Szöveg</p>{}",
+            html("html", 0, 100),
+            html("HTML", 100, 100)
+        );
+        let result = sanitizer().sanitize(&within).unwrap();
+        assert_eq!(result.html.as_str(), "<p>Bevezető</p>\n<p>Szöveg</p>");
+        // Two of 200 each: no tag is over the limit, the root would be.
+        let over = format!(
+            "<p>Bevezető</p>{}\n<p>Szöveg</p>{}",
+            html("html", 0, 200),
+            html("Html", 200, 200)
+        );
+        let error = sanitizer().sanitize(&over).unwrap_err();
+        assert_eq!(
+            error,
+            SanitizeError::TooManyAttributes {
+                limit: 256,
+                actual: 400,
+                line: 2
+            }
+        );
+        assert_eq!(error.code(), Some("content_too_large"));
+        assert_eq!(
+            error.to_string(),
+            "the content has 400 attributes on one tag or on its <html> tags together, more than the limit of 256 (line 2)"
+        );
+        // An end tag's attributes count only as its own.
+        let end = format!(
+            "<p>Szöveg</p>{}{}",
+            html("html", 0, 200),
+            html("/html", 200, 200)
+        );
+        assert_eq!(
+            sanitizer().sanitize(&end).unwrap().html.as_str(),
+            "<p>Szöveg</p>"
+        );
     }
 
     #[test]
