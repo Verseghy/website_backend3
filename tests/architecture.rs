@@ -69,7 +69,17 @@
 //! `DeletedAt.is_null()` in code, `deleted_at IS NULL` in its SQL, or a
 //! call of another live-row finder. What a finder that reads several tables
 //! filters on each is beyond a text check; the soft-deleted twins of the
-//! public fixtures (`tests/support/fixtures.rs`) catch that.
+//! public fixtures (`tests/support/fixtures.rs`) catch that. The one
+//! exception is the model file of a table without a trash
+//! ([`TABLES_WITHOUT_TRASH`], so far the site settings, which cannot be
+//! deleted: ADR 0011 §1, ADR 0019 §5): every row of such a table is live, so
+//! a live-row finder there that reads that table alone needs no filter. The
+//! scan holds such a finder to its own `Entity` and `Column`: no other path,
+//! no SQL text, no join, relation or loader and no other model function that
+//! takes a connection ([`reads_only_its_own_table`]); one that reads more
+//! filters the trash as any other. A test holds the list to tables whose
+//! generated entity has no `deleted_at`, so the exception ends when a table
+//! gets a trash.
 //!
 //! A seventh check also covers all of `src/`: the legacy MySQL source is
 //! reached only through the import's source layer,
@@ -2104,9 +2114,108 @@ fn filters_trash_in_sql(text: &str) -> bool {
     })
 }
 
+/// The tables without a trash, by the name of their model file in
+/// `src/models/` and of their generated entity in `src/models/_entities/`:
+/// records that cannot be deleted, so that every row is live. The site
+/// settings are the one record that ADR 0011 §1 and ADR 0019 §5 give no
+/// trash; its public read, `GET /api/v1/settings`, goes through
+/// `find_live_record` all the same.
+///
+/// A live-row finder in such a model file needs no trash filter only while
+/// it reads that table alone ([`reads_only_its_own_table`]): its own
+/// `Entity` and `Column`, with no SQL text, join, relation or other model
+/// function. One that reads another table, a trashable one such as `users`
+/// for an editor's name, filters the trash as every other finder does.
+/// `every_table_without_a_trash_has_no_deleted_at_column` holds this list
+/// to tables that really have no `deleted_at`.
+const TABLES_WITHOUT_TRASH: &[&str] = &["site_settings"];
+
+/// Whether `relative`, a path below `src/`, is the model file of a table in
+/// [`TABLES_WITHOUT_TRASH`].
+fn is_model_without_trash(relative: &Path) -> bool {
+    let Ok(file) = relative.strip_prefix("models") else {
+        return false;
+    };
+    TABLES_WITHOUT_TRASH
+        .iter()
+        .any(|table| file == Path::new(&format!("{table}.rs")))
+}
+
+/// Whether the called `name` is one of Sea-ORM's reads that reach another
+/// table without naming it by a path: a join (`join`, `inner_join`,
+/// `left_join`, `reverse_join`, ...), a read through a relation or a link
+/// (`find_related`, `find_also_related`, `find_with_linked`, `find_also`,
+/// ...), a loader (`load_one`, `load_many`, ...), which take the other
+/// entity under any name, an imported alias included, and the raw reads
+/// (`from_raw_sql`, `find_by_statement`, `query_one`, `execute`, ...).
+fn reads_through_another_table(name: &str) -> bool {
+    name.split('_').any(|word| {
+        matches!(
+            word,
+            "join" | "related" | "linked" | "raw" | "statement" | "query" | "execute"
+        )
+    }) || ["find_also", "find_with", "load_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether the body of a live-row finder in the model file of a table
+/// without a trash reads that table alone, so that it needs no trash
+/// filter ([`TABLES_WITHOUT_TRASH`]).
+///
+/// - `body`: the tokens of the finder's body, literals and comments
+///   stripped.
+/// - `has_literal`: whether the body holds a string or character literal,
+///   which could be SQL text that names any table.
+/// - `models`: the functions of `src/models/`, whose reading ones may read
+///   any table.
+///
+/// A text check cannot type an expression, so the rule is strict: every
+/// path in the body starts with the file's own `Entity` or `Column` (no
+/// `Self::`, `super::`, `crate::`, another model's module, `Relation::` or
+/// `Statement::`; a turbofish is no path), and it calls no model function
+/// that takes a connection and no [`reads_through_another_table`] method. A
+/// call of another live-row finder needs no such check: that finder
+/// filters the trash of what it reads, or is held to this rule itself.
+fn reads_only_its_own_table(body: &[Token], has_literal: bool, models: &ModelFunctions) -> bool {
+    if has_literal {
+        return false;
+    }
+    let own_paths = body.iter().enumerate().all(|(index, token)| {
+        if *token != Token::PathSep || body.get(index + 1) == Some(&Token::Punct('<')) {
+            return true;
+        }
+        let Some(segment) = index
+            .checked_sub(1)
+            .and_then(|before| ident(body.get(before)))
+        else {
+            // `<T as Trait>::`, `Vec::<T>::new`: a path the rule cannot read.
+            return false;
+        };
+        let later_segment = index >= 2 && body[index - 2] == Token::PathSep;
+        later_segment || matches!(segment, "Entity" | "Column")
+    });
+    own_paths
+        && body.iter().enumerate().all(|(index, token)| {
+            let Some(name) = ident(Some(token)) else {
+                return true;
+            };
+            !is_called(body, index)
+                || !(models.reading.contains_key(name) || reads_through_another_table(name))
+        })
+}
+
 /// The live-row finders of one model file that do not filter the trash, one
-/// line each.
-fn live_finder_report(relative: &Path, source: &str) -> Vec<String> {
+/// line each. In the model of a table without a trash
+/// ([`TABLES_WITHOUT_TRASH`]), whose rows are all live, a finder that reads
+/// that table alone ([`reads_only_its_own_table`]) needs no filter.
+///
+/// - `relative`: the file's path below `src/`.
+/// - `source`: the file's source.
+/// - `models`: the functions of `src/models/`, for the rule of a table
+///   without a trash.
+fn live_finder_report(relative: &Path, source: &str, models: &ModelFunctions) -> Vec<String> {
+    let without_trash = is_model_without_trash(relative);
     let code: Vec<char> = strip(source).chars().collect();
     let text: Vec<char> = strip_comments(source).chars().collect();
     let tokens = tokenize(&strip(source));
@@ -2155,7 +2264,22 @@ fn live_finder_report(relative: &Path, source: &str) -> Vec<String> {
             ident(Some(token)).is_some_and(|other| other != name && is_live_finder(other))
                 && is_called(&body, position)
         });
-        if !(filters_trash_in_code(&body) || filters_trash_in_sql(&body_text) || calls_live) {
+        if filters_trash_in_code(&body) || filters_trash_in_sql(&body_text) || calls_live {
+            continue;
+        }
+        if without_trash {
+            // `strip` blanks a literal that `strip_comments` keeps, so the
+            // two differ only where the body holds one.
+            if !reads_only_its_own_table(&body, body_text != body_code, models) {
+                found.push(format!(
+                    "src/{}: `{name}` is a live-row finder of a table without a trash \
+                     (TABLES_WITHOUT_TRASH), but may read another table: read only through this \
+                     model's own `Entity` and `Column`, with no SQL text, join, relation or other \
+                     model function, or filter the trash of what else it reads",
+                    relative.display()
+                ));
+            }
+        } else {
             found.push(format!(
                 "src/{}: `{name}` is named as a live-row finder but does not filter the trash: \
                  add `deleted_at IS NULL` (Column::DeletedAt.is_null()) or call another live-row \
@@ -2258,15 +2382,202 @@ fn the_public_api_reads_only_through_live_row_finders() {
 fn every_live_row_finder_filters_the_trash() {
     let sources = model_sources();
     assert!(!sources.is_empty(), "src/models/ has no Rust files");
+    let models = model_functions(&sources);
     let report: Vec<String> = sources
         .iter()
-        .flat_map(|(relative, source)| live_finder_report(relative, source))
+        .flat_map(|(relative, source)| live_finder_report(relative, source, &models))
         .collect();
     assert!(
         report.is_empty(),
         "ADR 0011 §3: a live-row finder filters the trash:\n{}",
         report.join("\n")
     );
+}
+
+#[test]
+fn every_table_without_a_trash_has_no_deleted_at_column() {
+    let models = src_dir().join("models");
+    for table in TABLES_WITHOUT_TRASH {
+        assert!(
+            models.join(format!("{table}.rs")).is_file(),
+            "{table}: src/models/{table}.rs does not exist; TABLES_WITHOUT_TRASH names model files"
+        );
+        let entity = models.join("_entities").join(format!("{table}.rs"));
+        let source = fs::read_to_string(&entity)
+            .unwrap_or_else(|error| panic!("read {}: {error}", entity.display()));
+        // The generated entity lists every column as a field of `Model`.
+        assert!(
+            !strip(&source).contains("deleted_at"),
+            "{table} has a deleted_at column now, so its rows can be in the trash: take it off \
+             TABLES_WITHOUT_TRASH and let its live-row finders filter deleted_at (ADR 0011 §3)"
+        );
+    }
+}
+
+/// What [`live_finder_report`] finds in `source` as the model file of the
+/// table without a trash, `models/site_settings.rs`, beside a users model
+/// whose `editor_name` takes a connection.
+fn no_trash_findings(source: &str) -> Vec<String> {
+    let users = (
+        PathBuf::from("models/users.rs"),
+        "impl Model { pub async fn editor_name(&self, db: &DatabaseConnection) -> String { \
+         todo!() } }"
+            .to_owned(),
+    );
+    live_finder_report(
+        Path::new("models/site_settings.rs"),
+        source,
+        &model_functions(&[users]),
+    )
+}
+
+/// The report line of [`live_finder_report`] for the finder `name` of the
+/// table without a trash that may read another table.
+fn reads_beyond_itself(name: &str) -> String {
+    format!(
+        "src/models/site_settings.rs: `{name}` is a live-row finder of a table without a trash \
+         (TABLES_WITHOUT_TRASH), but may read another table: read only through this model's \
+         own `Entity` and `Column`, with no SQL text, join, relation or other model function, \
+         or filter the trash of what else it reads"
+    )
+}
+
+#[test]
+fn live_finder_scanner_lets_a_table_without_a_trash_read_only_itself() {
+    let accepted = r"
+        impl Model {
+            pub async fn find_live_record<C>(db: &C) -> ModelResult<Option<Self>>
+            where
+                C: ConnectionTrait,
+            {
+                Ok(Entity::find_by_id(RECORD_ID).one(db).await?)
+            }
+            pub async fn live_with_address(db: &C) -> ModelResult<Vec<Self>> {
+                Ok(Entity::find()
+                    .filter(Column::Address.is_not_null())
+                    .into_model::<Self>()
+                    .all(db)
+                    .await?)
+            }
+            pub async fn live_address(db: &C) -> ModelResult<Option<String>> {
+                Ok(Self::find_live_record(db).await?.and_then(|record| record.address))
+            }
+        }
+    ";
+    assert_eq!(no_trash_findings(accepted), Vec::<String>::new());
+    // The same finders in any other model file must filter the trash.
+    assert_eq!(
+        finder_findings(accepted),
+        [
+            unfiltered("find_live_record"),
+            unfiltered("live_with_address")
+        ]
+    );
+    // Each of these reads, or may read, a table other than its own.
+    let flagged = r#"
+        impl Model {
+            pub async fn find_live_record(db: &C) -> ModelResult<Option<Self>> {
+                Self::find_record(db).await
+            }
+            pub async fn live_with_editor(db: &C) -> ModelResult<Option<(Self, Option<U>)>> {
+                Ok(Entity::find_by_id(RECORD_ID).find_also_related(Users).one(db).await?)
+            }
+            pub async fn live_joined(db: &C) -> ModelResult<Vec<Self>> {
+                Ok(Entity::find().inner_join(Users).all(db).await?)
+            }
+            pub async fn live_by_path(db: &C) -> ModelResult<Vec<users::Model>> {
+                Ok(users::Entity::find().all(db).await?)
+            }
+            pub async fn live_by_alias(db: &C) -> ModelResult<Vec<users::Model>> {
+                Ok(<Users as EntityTrait>::find().all(db).await?)
+            }
+            pub async fn live_by_sql(db: &C) -> ModelResult<i64> {
+                count(db, "SELECT count(*) FROM users").await
+            }
+            pub async fn live_editor(db: &C) -> ModelResult<String> {
+                let record = Entity::find_by_id(RECORD_ID).one(db).await?;
+                record.editor_name(db).await
+            }
+            pub async fn live_loaded(db: &C) -> ModelResult<Vec<Option<users::Model>>> {
+                let records = Entity::find().all(db).await?;
+                Ok(records.load_one(Users, db).await?)
+            }
+        }
+    "#;
+    assert_eq!(
+        no_trash_findings(flagged),
+        [
+            reads_beyond_itself("find_live_record"),
+            reads_beyond_itself("live_with_editor"),
+            reads_beyond_itself("live_joined"),
+            reads_beyond_itself("live_by_path"),
+            reads_beyond_itself("live_by_alias"),
+            reads_beyond_itself("live_by_sql"),
+            reads_beyond_itself("live_editor"),
+            reads_beyond_itself("live_loaded"),
+        ]
+    );
+    // A file of that name elsewhere is no model file.
+    assert!(!is_model_without_trash(Path::new(
+        "models/_entities/site_settings.rs"
+    )));
+    assert!(!is_model_without_trash(Path::new(
+        "controllers/site_settings.rs"
+    )));
+    assert!(is_model_without_trash(Path::new("models/site_settings.rs")));
+}
+
+#[test]
+fn reads_through_another_table_knows_sea_orms_joins_relations_loaders_and_raw_reads() {
+    // Sea-ORM 2.0's methods that join, read through a relation or a link,
+    // load related rows, or run SQL text.
+    for name in [
+        "join",
+        "join_rev",
+        "join_as",
+        "join_as_rev",
+        "inner_join",
+        "left_join",
+        "right_join",
+        "reverse_join",
+        "find_related",
+        "find_linked",
+        "find_also",
+        "find_also_related",
+        "find_also_linked",
+        "find_with_related",
+        "find_with_linked",
+        "find_with_linked_recursive",
+        "load_one",
+        "load_many",
+        "load_many_to_many",
+        "load_self",
+        "from_raw_sql",
+        "find_by_statement",
+        "query_one",
+        "query_all",
+        "query_one_raw",
+        "query_all_raw",
+        "execute",
+        "execute_raw",
+        "execute_unprepared",
+    ] {
+        assert!(reads_through_another_table(name), "{name}");
+    }
+    // What reads the receiver's own table.
+    for name in [
+        "find",
+        "find_by_id",
+        "one",
+        "all",
+        "filter",
+        "order_by_asc",
+        "into_model",
+        "count",
+        "Ok",
+    ] {
+        assert!(!reads_through_another_table(name), "{name}");
+    }
 }
 
 /// A model file for the scanner tests: functions that take a connection
@@ -2523,9 +2834,10 @@ fn live_row_scanner_accepts_live_finders_and_other_code() {
     assert_eq!(public_findings(source), Vec::<String>::new());
 }
 
-/// What [`live_finder_report`] finds in a model file `source`.
+/// What [`live_finder_report`] finds in a model file `source` of a table
+/// with a trash, where the model functions do not matter.
 fn finder_findings(source: &str) -> Vec<String> {
-    live_finder_report(Path::new("models/x.rs"), source)
+    live_finder_report(Path::new("models/x.rs"), source, &ModelFunctions::default())
 }
 
 /// The report line of [`live_finder_report`] for the finder `name`.

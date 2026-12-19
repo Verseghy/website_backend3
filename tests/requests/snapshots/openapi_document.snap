@@ -11,9 +11,58 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.2.0"
+    "version": "1.3.0"
   },
-  "paths": {},
+  "paths": {
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "The site settings: the contact details that the site's footer shows.",
+        "description": "One object, the site's single settings record: the postal address, the\nphone numbers in display order, the school's contact e-mail address, the\ne-mail address for feedback about the website and the OM identifier. A\nfield that nobody filled is `null`, and `phones` is then `[]`; until the\nrecord is first saved, every field is empty. The endpoint takes no\nparameters.",
+        "operationId": "getSettings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The site settings.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteSettings"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "components": {
     "schemas": {
       "Error": {
@@ -47,6 +96,75 @@ expression: document
           "not_found",
           "internal_server_error"
         ]
+      },
+      "Phone": {
+        "type": "object",
+        "description": "One phone number of the site settings.",
+        "required": [
+          "label",
+          "number"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A caption shown with the number, for example `Titkárság`, or `null`\nfor a number without one."
+          },
+          "number": {
+            "type": "string",
+            "description": "The number as written, for example `56/514-953`."
+          }
+        }
+      },
+      "SiteSettings": {
+        "type": "object",
+        "description": "The school's contact details that the site's footer shows: the postal\naddress, the phone numbers, the contact e-mail address, the e-mail\naddress for feedback about the website and the OM identifier. A field\nthat nobody filled is `null`, and `phones` is then `[]`.",
+        "required": [
+          "address",
+          "phones",
+          "contactEmail",
+          "footerEmail",
+          "omIdentifier"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The postal address."
+          },
+          "contactEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The school's contact e-mail address, shown in the footer's contact\nblock."
+          },
+          "footerEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The e-mail address for feedback about the website, shown on the\nfooter's bottom line."
+          },
+          "omIdentifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The school's OM identifier in the Hungarian education register: six\ndigits, sent as a string so that a leading zero is kept, for example\n`035992`."
+          },
+          "phones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Phone"
+            },
+            "description": "The phone numbers, in display order; `[]` when there are none."
+          }
+        }
       }
     },
     "responses": {

@@ -1,6 +1,7 @@
 //! The `site_settings` model (parity NEW-03; ADR 0011 §1-§7, ADR 0019 §5,
 //! ADR 0064): the table is empty until the first save, which writes record 1
-//! with its revision 1 and a `create` entry without a label; the save passes
+//! with its revision 1 and a `create` entry without a label, and the public
+//! read's live-row finder reads what `find_record` reads; the save passes
 //! every check of the safety-net helper (`tests/support/safety_net.rs`) for a
 //! user and for the system, its failed first save included; a save compares
 //! the version it is based on, the never-saved one before the first save,
@@ -296,6 +297,32 @@ async fn the_table_is_empty_until_the_first_save_writes_record_one() {
             .expect("revision 1");
         assert_eq!(revision.reason(), Ok(Reason::Create));
         assert_eq!(entry.revision_id, Some(revision.id));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_live_row_finder_reads_what_find_record_reads() {
+    // The finder of the public read, `GET /api/v1/settings`: the record has
+    // no trash, so its one row is always live, and the finder reads it on
+    // its own (the architecture check's rule for a table without a trash).
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        assert_eq!(Model::find_live_record(db).await.expect("read"), None);
+        let record = save(db, Actor::System, &filled(), FIRST, None)
+            .await
+            .expect("the first save");
+        assert_eq!(
+            Model::find_live_record(db).await.expect("read"),
+            Some(record)
+        );
+        // On a transaction too, as the finder takes any connection.
+        let txn = db.begin().await.expect("begin");
+        assert_eq!(
+            Model::find_live_record(&txn).await.expect("read"),
+            Model::find_record(&txn).await.expect("read")
+        );
+        txn.rollback().await.expect("roll back");
     })
     .await;
 }

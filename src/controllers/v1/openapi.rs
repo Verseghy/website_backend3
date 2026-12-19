@@ -82,8 +82,9 @@ const DESCRIPTION: &str = concat!(
 ///
 /// `components(schemas(...))` lists the error body of public-api.md §6.15
 /// and its code enum explicitly. Every error response of every operation
-/// refers to them (ADR 0005 §3), but the document has no operation yet, and
-/// the schemas are part of the contract from the first public route on.
+/// refers to them (ADR 0005 §3); they are listed so that both stay in the
+/// document whichever operations declare them, as part of the contract
+/// from the first public route on.
 ///
 /// `info(...)` sets every field the document carries, because utoipa fills
 /// the ones left out from Cargo's package metadata (`CARGO_PKG_*`), which
@@ -99,10 +100,11 @@ const DESCRIPTION: &str = concat!(
         title = "backend3 public read API",
         // The contract version (ADR 0005 §4): bump the minor by hand for an
         // added operation or field, in the PR that updates the snapshot.
-        version = "1.2.0",
+        version = "1.3.0",
         description = DESCRIPTION,
         license(name = "AGPL-3.0-only", identifier = "AGPL-3.0-only"),
     ),
+    paths(crate::controllers::v1::site_settings::show),
     components(schemas(
         crate::dtos::v1::error::Error,
         crate::dtos::v1::error::ErrorCode

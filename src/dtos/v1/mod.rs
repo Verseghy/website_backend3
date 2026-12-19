@@ -9,8 +9,11 @@
 //!
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
+//! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its
+//!   `Phone` (public-api.md §6.13).
 //!
-//! The response types arrive with the public endpoint slices (ADR 0025 §3,
-//! class (c)).
+//! The other response types arrive with the public endpoint slices (ADR 0025
+//! §3, class (c)).
 
 pub mod error;
+pub mod site_settings;
