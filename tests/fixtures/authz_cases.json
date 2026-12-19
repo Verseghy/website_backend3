@@ -1481,7 +1481,7 @@
       "resource": "menu_items",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1491,7 +1491,7 @@
       "resource": "menu_items",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1501,7 +1501,7 @@
       "resource": "menu_items",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1511,7 +1511,7 @@
       "resource": "menu_items",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1521,7 +1521,7 @@
       "resource": "menu_items",
       "action": "history",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1561,14 +1561,70 @@
       "expected": false
     },
     {
-      "name": "the menu trash is not offered before its routes exist",
+      "name": "edit menu alone moves a menu item to the trash",
       "permissions": ["edit menu"],
       "is_admin": false,
       "resource": "menu_items",
       "action": "delete",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone restores a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone may not purge a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
+    },
+    {
+      "name": "the admin role may purge a menu item",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "menu_items",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
     },
     {
       "name": "edit canteens alone lists the dishes",

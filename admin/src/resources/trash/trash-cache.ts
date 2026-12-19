@@ -4,14 +4,20 @@
  * here, so that no list shows a record on the wrong side: the lists on screen
  * are read again, and the cached ones are dropped, so that a page that is
  * opened next does not first show the old rows. The global trash lists the
- * records of every type, so it counts as a list of each resource.
+ * records of every type, so it counts as a list of each resource. A tree
+ * (`src/components/tree/tree-queries.ts`, the menu items') is a list read
+ * whole: a delete or a restore changes the places of the other records in
+ * it, so it is read again too.
  */
 import type { QueryClient } from "@tanstack/react-query"
 
 import { TRASH_RESOURCE } from "./global-trash-handlers"
 
-/** The ra-core reads that list the records of a resource. */
-const LIST_READS = ["getList", "getMany", "getManyReference"]
+/**
+ * The reads that list the records of a resource: ra-core's, and the tree's
+ * `getTree` (`treeQueryKey`), which a resource without a tree never reads.
+ */
+const LIST_READS = ["getList", "getMany", "getManyReference", "getTree"]
 
 /**
  * Reads the lists of some resources, and of the global trash, again.

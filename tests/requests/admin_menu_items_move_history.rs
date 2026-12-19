@@ -15,17 +15,19 @@
 //! only a removal by hand leaves, is sent with `name: null`.
 //!
 //! The moves go through the API, as the tree screen sends them; the trash
-//! steps through the generic trash of `models::trash`, which the menu's own
-//! trash routes will call. Every account and item is invented.
+//! steps through the menu's own steps, `menu_items::ActiveModel::move_to_trash`
+//! and `purge`, which its trash routes call, so a parent's delete also closes
+//! its gap, which writes no `reorder` entry. Every account and item is
+//! invented.
 
 use axum::http::{Method, StatusCode};
 use axum_test::TestServer;
 use backend3::{
     domain::{activity::Actor, authz::Permission},
-    models::{menu_items, trash, users::Model as User},
+    models::{menu_items, users::Model as User},
 };
 use loco_rs::app::AppContext;
-use sea_orm::{ActiveValue, ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use sea_orm::{ActiveValue, ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 
 use super::{
@@ -86,20 +88,23 @@ async fn rename(server: &TestServer, ctx: &AppContext, user: &User, id: i64, nam
 }
 
 /// Moves item `id` to the trash as `user`, and, with `purge`, deletes it for
-/// good, each step in a transaction of its own, as the trash routes take them.
+/// good, each step in a transaction of its own from
+/// `menu_items::begin_write`, as the menu's trash routes take them.
 async fn trash_item(ctx: &AppContext, user: &User, id: i64, purge: bool) {
     let record = || menu_items::ActiveModel {
         id: ActiveValue::Unchanged(id),
         ..Default::default()
     };
-    let txn = ctx.db.begin().await.expect("begin");
-    trash::move_to_trash::<menu_items::Entity>(&txn, Actor::User(user.id), record(), None)
+    let txn = menu_items::begin_write(&ctx.db).await.expect("begin");
+    record()
+        .move_to_trash(&txn, Actor::User(user.id), None)
         .await
         .expect("trashed");
     txn.commit().await.expect("commit");
     if purge {
-        let txn = ctx.db.begin().await.expect("begin");
-        trash::purge::<menu_items::Entity>(&txn, Actor::User(user.id), record(), None)
+        let txn = menu_items::begin_write(&ctx.db).await.expect("begin");
+        record()
+            .purge(&txn, Actor::User(user.id), None)
             .await
             .expect("purged");
         txn.commit().await.expect("commit");

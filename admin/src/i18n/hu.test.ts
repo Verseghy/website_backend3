@@ -114,6 +114,13 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.external_link_invalid": [],
   "menu.cycle": [],
   "menu.max_depth": [],
+  // The menu item trash (src/dtos/admin/menu_items.rs;
+  // tests/requests/admin_menu_items_trash.rs).
+  "menu.has_children": ["count", "items"],
+  "menu.has_any_children": ["count", "items"],
+  "menu.restore_parent_trashed": ["parent"],
+  "menu.restore_max_depth": ["parent"],
+  "menu.restore_page_trashed": ["page"],
   "event.ends_before_start": [],
   "canteen.dish_count": [],
   "canteen.dish_repeated": [],

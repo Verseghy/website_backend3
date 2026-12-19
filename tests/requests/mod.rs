@@ -39,6 +39,7 @@ mod admin_media_urls;
 mod admin_menu_items;
 mod admin_menu_items_move;
 mod admin_menu_items_move_history;
+mod admin_menu_items_trash;
 mod admin_menu_items_write;
 mod admin_origin;
 mod admin_pages;

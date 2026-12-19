@@ -485,7 +485,8 @@ pub fn table() -> Vec<AdminRoute> {
         .serving("pages", &[AccessAction::History]),
         // The menu items of the „Információk menü” (MENU-01, MENU-02): every
         // route `edit menu` (ADR 0007 §4, ADR 0018 §3.3), the history
-        // included (ADR 0011 §8). The resource is
+        // included (ADR 0011 §8), but the purge, which asks for the `admin`
+        // role. The resource is
         // named after its table, as the access map's rows are, while the
         // routes keep the hyphen.
         AdminRoute::get("/menu-items", menu_items::READ, menu_items::list)
@@ -508,6 +509,35 @@ pub fn table() -> Vec<AdminRoute> {
             menu_items::move_item,
         )
         .serving("menu_items", &[AccessAction::Edit]),
+        // The menu item trash (MENU-01, NEW-05), as the pages' is: into the
+        // trash and back with `edit menu`, and the permanent delete with the
+        // `admin` role (ADR 0007 §2, ADR 0011 §6).
+        AdminRoute::delete("/menu-items/{id}", menu_items::WRITE, menu_items::delete)
+            .serving("menu_items", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/menu-items/{id}/restore",
+            menu_items::WRITE,
+            menu_items::restore,
+        )
+        .serving("menu_items", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/menu-items/{id}/purge",
+            menu_items::PURGE,
+            menu_items::purge,
+        )
+        .serving("menu_items", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/menu-items/delete",
+            menu_items::WRITE,
+            trash::delete_ids::<menu_items::MenuItemTrash>,
+        )
+        .serving("menu_items", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/menu-items/restore",
+            menu_items::WRITE,
+            trash::restore_ids::<menu_items::MenuItemTrash>,
+        )
+        .serving("menu_items", &[AccessAction::Restore]),
         AdminRoute::get(
             "/menu-items/{id}/revisions",
             menu_items::HISTORY,
@@ -2043,8 +2073,10 @@ mod tests {
 
     #[test]
     fn menu_items_are_read_and_written_with_edit_menu_under_their_table_name() {
-        // ADR 0018 §3.3: "Every menu operation requires `edit menu`". The
-        // routes keep the hyphen, the access map the table's name.
+        // ADR 0018 §3.3: "Every menu operation requires `edit menu`", but the
+        // permanent delete, which is the `admin` role's (ADR 0007 §2, ADR
+        // 0011 §6). The routes keep the hyphen, the access map the table's
+        // name.
         use crate::domain::authz::Permission;
         let menu = Requirement::Permission(Permission::EditMenu);
         // The row each route serves: `menu_items` with the one action.
@@ -2076,6 +2108,15 @@ mod tests {
             (Method::PUT, "/{id}", serves(&[AccessAction::Edit])),
             // A move is an edit of the tree (ADR 0018 §3.3, §3.4).
             (Method::POST, "/{id}/move", serves(&[AccessAction::Edit])),
+            (Method::DELETE, "/{id}", serves(&[AccessAction::Delete])),
+            (
+                Method::POST,
+                "/{id}/restore",
+                serves(&[AccessAction::Restore]),
+            ),
+            (Method::POST, "/{id}/purge", serves(&[AccessAction::Purge])),
+            (Method::POST, "/delete", serves(&[AccessAction::Delete])),
+            (Method::POST, "/restore", serves(&[AccessAction::Restore])),
             (
                 Method::GET,
                 "/{id}/revisions",
@@ -2093,10 +2134,15 @@ mod tests {
             ),
         ]
         .map(|(method, below, served)| {
+            let asks = if below == "/{id}/purge" {
+                Requirement::AdminRole
+            } else {
+                menu
+            };
             (
                 method,
                 format!("/api/admin/menu-items{below}"),
-                menu,
+                asks,
                 served,
             )
         });

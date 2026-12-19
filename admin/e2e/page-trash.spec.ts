@@ -16,21 +16,19 @@
  *
  * It needs the seed account, an admin, and writes pages of its own, which it
  * deletes for good after each test (`written-pages.ts`), and menu items,
- * which it turns into internal links and moves to the trash with `psql`
- * first (`database.ts`), as the menu has no trash yet: the items take no
- * place in the menu, and the page may go. The E2E database has no second
- * account (ADR 0040), so the editor's test takes the admin's rights out of
- * the answer of `/auth/me`, from which the admin UI decides what to offer;
- * what the server refuses an editor is in
- * `tests/requests/admin_pages_trash.rs`. Every title and name ends in
- * random characters, so the tests that run beside it find only their own
- * records; no title holds a term that `pages.spec.ts` searches for.
+ * which it deletes for good first (`written-menu-items.ts`), so that the
+ * pages may go. The E2E database has no second account (ADR 0040), so the
+ * editor's test takes the admin's rights out of the answer of `/auth/me`,
+ * from which the admin UI decides what to offer; what the server refuses an
+ * editor is in `tests/requests/admin_pages_trash.rs`. Every title and name
+ * ends in random characters, so the tests that run beside it find only their
+ * own records; no title holds a term that `pages.spec.ts` searches for.
  */
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { purgeMenuItems } from "./written-menu-items.ts"
 import { purgePages, writtenPage } from "./written-pages.ts"
 
 /** The first words of every title that this file writes. */
@@ -47,11 +45,7 @@ test.afterEach(async ({ page }) => {
   written = []
   writtenItems = []
   // The items first: a page that an item refers to cannot go for good.
-  for (const id of items) {
-    await updateOneRow(
-      `UPDATE menu_items SET kind = 'internal_link', page_id = NULL, link = '/e2e', deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)}`
-    )
-  }
+  await purgeMenuItems(page, items)
   await purgePages(page, ids)
 })
 

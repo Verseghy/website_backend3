@@ -133,6 +133,13 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
   with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
   to its pane itself, and ra-core's own routes for them would hide the tree.
+  A tree has no list to filter, so a resource with a trash also passes
+  `trash` (`TreeTrash`): „Lomtár” in the header, for an account that may
+  restore, opens `<list>/trash`, where the resource's own list of the trash
+  (`MenuTrashList.tsx`, a `ListBase` with `trashed: true` around a
+  `TrashDataTable`) stands in the tree's place, with a link back; the global
+  trash would not do, since it needs `view logs`. A trash step reads the
+  tree again (`getTree` in `trash-cache.ts`).
   A flat list whose order the editors set by hand (the partner banners,
   ADR 0082) shows each record's place in a column of
   `ListOrderButtons` (`src/resources/ListOrderButtons.tsx`), with „Fel” and

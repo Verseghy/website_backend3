@@ -3,8 +3,8 @@
  * the menu items in the generic tree screen of
  * `src/components/tree/TreeWithDetails.tsx`, capped at the menu's two
  * levels ({@link MENU_MAX_DEPTH}), with the item's edit and create forms
- * (`./MenuItemForm.tsx`) in its details pane. It replaces the flat list of
- * the items.
+ * (`./MenuItemForm.tsx`) in its details pane, and its trash. It replaces the
+ * flat list of the items.
  *
  * The generic screen holds the tree, the pane, the addresses and the
  * new-item buttons; this module supplies only what is the menu's own:
@@ -29,18 +29,32 @@
  * screen holds them too, and disables every move that would make a third
  * level ({@link MENU_MAX_DEPTH}): a menücsoport with items cannot go into
  * another. Drag and drop comes with its own slice.
+ *
+ * „Lomtár” in the header, for an account that may restore items, shows the
+ * items in the trash in place of the tree (`./MenuTrashList.tsx`, ADR 0011
+ * §8); „Törlés” on an item's edit form moves it there, which the server
+ * refuses for a menücsoport that live items are in (`menu.has_children`,
+ * ADR 0018 §3.3), and the notice of a delete offers „Visszavonás”. The tree
+ * is read again after every step of the trash: a delete closes the gap that
+ * the item leaves, and a restore puts it last into its menücsoport.
  */
 import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
 import type { TreeNodeState } from "@/components/tree/Tree"
 import {
   TreeWithDetails,
+  type TreeTrash,
   type TreeWithDetailsMessages,
 } from "@/components/tree/TreeWithDetails"
 import { Badge } from "@/components/ui/badge"
 import { useT } from "@/i18n/keys"
 
 import { MenuItemCreate, MenuItemEdit } from "./MenuItemForm"
-import { MENU_ITEMS_RESOURCE, MENU_MAX_DEPTH } from "./menu-item-handlers"
+import {
+  MENU_ITEMS_RESOURCE,
+  MENU_MAX_DEPTH,
+  menuItemTarget,
+} from "./menu-item-handlers"
+import { MenuTrashList } from "./MenuTrashList"
 
 /** The screen's texts. */
 const MESSAGES: TreeWithDetailsMessages = {
@@ -52,17 +66,10 @@ const MESSAGES: TreeWithDetailsMessages = {
   failed: "resources.menu_items.tree.failed",
 }
 
-/**
- * Where an item leads, for the line under its name.
- *
- * @param item - the item.
- * @returns the linked page's title, `#` and its id while the title is
- *   unknown, or the link.
- */
-function itemTarget(item: MenuItemResponse): string {
-  return item.kind === "page_link"
-    ? (item.page_title ?? `#${String(item.page_id)}`)
-    : (item.link ?? "")
+/** The trash, which the header's „Lomtár” opens in place of the tree. */
+const TRASH: TreeTrash = {
+  list: MenuTrashList,
+  back: "resources.menu_items.tree.back",
 }
 
 /**
@@ -111,10 +118,11 @@ export function MenuTree() {
       maxDepth={MENU_MAX_DEPTH}
       messages={MESSAGES}
       nodeName={(item) => item.name}
-      nodeDescription={itemTarget}
+      nodeDescription={menuItemTarget}
       renderBadges={(state) => <MenuBadges {...state} />}
       create={MenuItemCreate}
       edit={MenuItemEdit}
+      trash={TRASH}
     />
   )
 }
