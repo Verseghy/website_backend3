@@ -756,6 +756,30 @@ export const hu = {
         // The course, shown as `enums.dish_course`.
         course: "Fogás",
       },
+      // The dish picker of a canteen day's slots (ADR 0018 §4.3). Its
+      // button, search box, list and the name of a dish in the trash are
+      // `app.form.picker.*`, as for every picker; its groups are headed by
+      // `enums.dish_course`.
+      picker: {
+        // The slot's course, whose dishes come first; the switch above the
+        // search box.
+        course: "Fogás",
+        // How many canteen days use the dish („12 napon”), those in the
+        // trash left out.
+        usage: "%{days} napon",
+        // The same with the last of those days, as ADR 0021 §5 writes a
+        // day, for a name that another dish of the course has too.
+        usage_last: "%{days} napon, utoljára %{day}",
+        // The offer to create the typed name in the slot's course, when
+        // no dish matches.
+        create: "Új étel: %{name}",
+        // The dish that refused that create, offered instead.
+        existing: "A meglévő „%{name}” választása",
+        // The status while the new dish is being saved.
+        creating: "Az étel mentése…",
+        // The server sends at most 20 dishes, without a total.
+        limit: "Legfeljebb 20 étel látszik. Írj be többet a névből!",
+      },
     },
     // The canteen's days, „menzanapok” (ADR 0018 §4, ADR 0021 §6).
     canteen_days: {
@@ -2018,6 +2042,14 @@ export const hu = {
       "A menzanap nem állítható vissza, mert az étlapján lomtárban lévő étel szerepel. Előbb állítsd vissza az Ételek lomtárából! Ételek: %{dishes}",
     "canteen.restore_dish_count":
       "A menzanap nem állítható vissza, mert %{count} étel tartozik hozzá, egy naphoz pedig legalább két és legfeljebb három étel tartozhat. Vedd fel a napot újra, két vagy három étellel!",
+    // The dish picker's inline create, „Új étel” (ADR 0018 §4.3), of a name
+    // that a live dish of the course has: the comparison ignores case and
+    // accents, so the message says so. `name` is that dish's stored name,
+    // which the picker offers right under the message; the envelope's `id`
+    // is for the picker, not for the text. The „Ételek” form keeps
+    // duplicates (DSH-03), so only the picker shows this.
+    "dish.name_taken":
+      "Ebben a fogásban már van „%{name}” nevű étel (a kis- és nagybetűk és az ékezetek nem számítanak). Válaszd ki azt, vagy adj meg más nevet!",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such

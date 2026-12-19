@@ -1722,7 +1722,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    resolved by name on the entity; a name it lacks is a `500`, which the
    model tests catch. A type-ahead with an endpoint of its own reads its rows
    with `models::search::type_ahead`, which returns at most 20 (ADR 0020
-   §3). A ra-core picker that searches through this list endpoint asks for
+   §3), or with `type_ahead_rows` when its rows carry more than the
+   entity's columns (the dish picker's usage counts, `models::dishes`). A
+   ra-core picker that searches through this list endpoint asks for
    `perPage=10`, the one page size within that cap.
 4. **The handlers** (`src/controllers/admin/<resource>.rs`): the list takes
    axum's `RawQuery`, calls `domain::list_query::parse(&LIST, raw.as_deref())`,

@@ -60,7 +60,9 @@
  * `POST_LINK_METHODS` (`./post-link-methods.ts`), the copy of a record,
  * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
  * or at least one of several, which the question of a delete shows,
- * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), the live menu items
+ * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), what the dish picker
+ * of a canteen day's slots offers and its inline create,
+ * `DISH_PICKER_METHODS` (`./dish-picker-methods.ts`), the live menu items
  * that link a page, which the page form's warning names before the page is
  * hidden, `PAGE_MENU_ITEMS_METHODS` (`./page-menu-items-methods.ts`), an
  * account's sign-in lock and its end, `SIGN_IN_LOCK_METHODS`
@@ -92,6 +94,10 @@ import {
 } from "./credential-methods"
 import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
+import {
+  DISH_PICKER_METHODS,
+  type DishPickerMethods,
+} from "./dish-picker-methods"
 import {
   ACTIVITY_LOG_METHODS,
   HISTORY_METHODS,
@@ -151,6 +157,7 @@ export const ALL_METHODS = [
   ...POST_LINK_METHODS,
   ...CLONE_METHODS,
   ...LABEL_USAGE_METHODS,
+  ...DISH_PICKER_METHODS,
   ...PAGE_MENU_ITEMS_METHODS,
   ...SIGN_IN_LOCK_METHODS,
   ...TREE_METHODS,
@@ -173,6 +180,7 @@ export type AdminDataProvider = DataProvider &
   PostLinkMethods &
   CloneMethods &
   LabelUsageMethods &
+  DishPickerMethods &
   PageMenuItemsMethods &
   SignInLockMethods &
   TreeMethods &

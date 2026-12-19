@@ -7,8 +7,8 @@
  * refusals at their inputs: a taken day at the day, the count under the
  * slots and a repeated dish at its slot; and „Törlés” on the edit page
  * (CAN-01). What every resource form shares is
- * tested with the labels (`labels/LabelForm.test.tsx`), the picker itself in
- * `RecordPicker.test.tsx`. The rules are the server's
+ * tested with the labels (`labels/LabelForm.test.tsx`), the dish picker itself
+ * in `dishes/DishPicker.test.tsx`. The rules are the server's
  * (`tests/requests/admin_canteen_days_write.rs`, and
  * `e2e/canteen-day-form.spec.ts` against backend3).
  */
@@ -23,6 +23,8 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { CanteenDayResponse } from "@/bindings/CanteenDayResponse"
+import type { DishCourse } from "@/bindings/DishCourse"
+import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
 import type { DishResponse } from "@/bindings/DishResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
@@ -58,6 +60,37 @@ const DISHES: readonly DishResponse[] = [
     version: DISH_VERSION,
   },
 ]
+
+/** The courses in the order of a meal, which the picker's groups keep. */
+const MEAL: readonly DishCourse[] = ["soup", "main_dish", "dessert"]
+
+/**
+ * What the dish picker's stub answers, as the server would for
+ * {@link DISHES}: the dishes whose name contains the term, grouped by
+ * course with the slot's course first, each used on as many days as its id.
+ *
+ * @param query - the picker's query, `q` and `course`.
+ * @returns the answer.
+ */
+function pickerAnswer(query: URLSearchParams): DishPickerResponse {
+  const term = (query.get("q") ?? "").trim().toLowerCase()
+  const slot = query.get("course")
+  const order = [
+    ...MEAL.filter((course) => course === slot),
+    ...MEAL.filter((course) => course !== slot),
+  ]
+  return {
+    groups: order
+      .map((course) => ({
+        course,
+        dishes: DISHES.filter(
+          (dish) =>
+            dish.course === course && dish.name.toLowerCase().includes(term)
+        ).map(({ id, name }) => ({ id, name, days: id, last_used: null })),
+      }))
+      .filter(({ dishes }) => dishes.length > 0),
+  }
+}
 
 /**
  * An invented canteen day: the dessert stands in the first slot, so the
@@ -171,8 +204,10 @@ function mount(
         return Response.json(day)
       case "/canteen-days":
         return Response.json({ data: [day], total: 1 })
+      case "/dishes/picker":
+        return Response.json(pickerAnswer(url.searchParams))
       case "/dishes": {
-        // The slots' names (`getMany`, by id) and the picker's search.
+        // The slots' names (`getMany`, by id).
         const ids = url.searchParams.getAll("id").map(Number)
         const data =
           ids.length === 0
@@ -261,7 +296,10 @@ const slotDish = (slot: 0 | 1 | 2) => {
  */
 async function choose(slot: 0 | 1 | 2, name: string): Promise<void> {
   await userEvent.click(slotButton(slot))
-  await userEvent.click(await screen.findByRole("option", { name }))
+  // The option names the dish and how often it is used.
+  await userEvent.click(
+    await screen.findByRole("option", { name: new RegExp(`^${name} `) })
+  )
   await waitFor(() => {
     expect(slotDish(slot)).toBe(name)
   })
@@ -337,6 +375,30 @@ describe("creating a canteen day", () => {
     expect(saves).toEqual([
       ["POST /canteen-days", { date: "2026-09-01", dish_ids: [9, null, 3] }],
     ])
+  })
+  it("opens each empty slot's dish picker on its own course, in the order of a meal", async () => {
+    mount("/admin/canteen_days/create")
+    await slotGroup()
+    const own: readonly [0 | 1 | 2, DishCourse][] = [
+      [0, "soup"],
+      [1, "main_dish"],
+      [2, "dessert"],
+    ]
+    for (const [slot, course] of own) {
+      await userEvent.click(slotButton(slot))
+      const name = hu.enums.dish_course[course]
+      expect(await screen.findByRole("radio", { name })).toBeChecked()
+      // The slot's course heads the list.
+      await waitFor(() => {
+        expect(
+          within(screen.getByRole("listbox")).getAllByRole("group")[0]
+        ).toHaveAccessibleName(name)
+      })
+      await userEvent.keyboard("{Escape}")
+      await waitFor(() => {
+        expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+      })
+    }
   })
 })
 

@@ -335,6 +335,11 @@ describe("hu.ts", () => {
       invalid_filter: [],
       "search.term_too_long": [],
       "search.invalid_term": [],
+      // The dish picker's inline create also sends the existing dish's `id`,
+      // which the picker reads to offer that dish; the message names it by
+      // its `name` (src/dtos/admin/dishes.rs,
+      // tests/requests/admin_dish_picker.rs).
+      "dish.name_taken": ["id", "name"],
       ...WRITE_REFUSAL_PARAMS,
     }
     const unknown = Object.entries(hu.errors).flatMap(([code, message]) =>

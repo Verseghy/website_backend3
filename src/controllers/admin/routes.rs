@@ -682,6 +682,15 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("dishes", &[AccessAction::Create]),
         AdminRoute::put("/dishes/{id}", dishes::WRITE, dishes::update)
             .serving("dishes", &[AccessAction::Edit]),
+        // The dish picker of a canteen day's slots (CAN-03, DSH-03; ADR 0018
+        // §4.3): its type-ahead, which the day's create and edit call, and
+        // its inline create, „Új étel”, which also creates a dish. axum's
+        // router matches the fixed `picker` before the `{id}` of the record.
+        AdminRoute::get("/dishes/picker", dishes::READ, dishes::picker)
+            .serving("canteen_days", &[AccessAction::Create, AccessAction::Edit]),
+        AdminRoute::post("/dishes/picker", dishes::WRITE, dishes::create_in_picker)
+            .serving("dishes", &[AccessAction::Create])
+            .serving("canteen_days", &[AccessAction::Create, AccessAction::Edit]),
         // The dish trash (DSH-01, DSH-04, NEW-05), as the events' is: into
         // the trash and back with `edit canteens` (ADR 0018 §4.8), and the
         // permanent delete with the `admin` role (ADR 0007 §2, ADR 0011 §6).
@@ -2220,6 +2229,7 @@ mod tests {
         // days, every route of them but the permanent delete, which asks for
         // the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
+        use AccessAction::{Create, Delete, Edit, History, List, Purge, Restore, Show};
         let canteens = Requirement::Permission(Permission::EditCanteens);
         let declared: Vec<_> = table()
             .iter()
@@ -2240,83 +2250,52 @@ mod tests {
                 actions,
             }]
         };
-        assert_eq!(
-            declared,
-            [
-                (
-                    Method::GET,
-                    "/api/admin/dishes".to_owned(),
-                    canteens,
-                    served(&[AccessAction::List]),
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/dishes/{id}".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Show]),
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/dishes".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Create]),
-                ),
-                (
-                    Method::PUT,
-                    "/api/admin/dishes/{id}".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Edit]),
-                ),
-                (
-                    Method::DELETE,
-                    "/api/admin/dishes/{id}".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Delete]),
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/dishes/{id}/restore".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Restore]),
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/dishes/{id}/purge".to_owned(),
-                    Requirement::AdminRole,
-                    served(&[AccessAction::Purge]),
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/dishes/delete".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Delete]),
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/dishes/restore".to_owned(),
-                    canteens,
-                    served(&[AccessAction::Restore]),
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/dishes/{id}/revisions".to_owned(),
-                    canteens,
-                    served(&[AccessAction::History]),
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/dishes/{id}/revisions/{no}".to_owned(),
-                    canteens,
-                    served(&[AccessAction::History]),
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/dishes/{id}/activity".to_owned(),
-                    canteens,
-                    served(&[AccessAction::History]),
-                ),
-            ]
-        );
+        // The dish picker serves the canteen day form, a create and an edit
+        // (ADR 0018 §4.3, §4.5); its inline create also creates a dish.
+        let day_form = vec![ServedAccess {
+            resource: "canteen_days",
+            actions: &[Create, Edit],
+        }];
+        let expected = [
+            (Method::GET, "", canteens, served(&[List])),
+            (Method::GET, "/{id}", canteens, served(&[Show])),
+            (Method::POST, "", canteens, served(&[Create])),
+            (Method::PUT, "/{id}", canteens, served(&[Edit])),
+            (Method::GET, "/picker", canteens, day_form.clone()),
+            (
+                Method::POST,
+                "/picker",
+                canteens,
+                [served(&[Create]), day_form].concat(),
+            ),
+            (Method::DELETE, "/{id}", canteens, served(&[Delete])),
+            (Method::POST, "/{id}/restore", canteens, served(&[Restore])),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                served(&[Purge]),
+            ),
+            (Method::POST, "/delete", canteens, served(&[Delete])),
+            (Method::POST, "/restore", canteens, served(&[Restore])),
+            (Method::GET, "/{id}/revisions", canteens, served(&[History])),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                canteens,
+                served(&[History]),
+            ),
+            (Method::GET, "/{id}/activity", canteens, served(&[History])),
+        ]
+        .map(|(method, below, requirement, served)| {
+            (
+                method,
+                format!("/api/admin/dishes{below}"),
+                requirement,
+                served,
+            )
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

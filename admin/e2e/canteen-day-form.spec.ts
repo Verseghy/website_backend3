@@ -4,20 +4,25 @@
  * three dishes in slots whose order is neither the courses' nor the ids',
  * edited to another order, and restored to its first version, each save
  * answered with the dishes in their slots' order, and the list showing the
- * two main dishes in that order after the revert; and the server's rules at
- * their inputs: one dish under the slots, and a day that another live day
- * has at the day.
+ * two main dishes in that order after the revert; the dish picker of each
+ * slot (ADR 0018 §4.3): a repeated name told apart by its usage count and
+ * last day, dishes created inline in the slot's course, one of them after
+ * the course was switched, and an inline create refused because another
+ * editor created the name meanwhile, which offers that dish; and the
+ * server's rules at their inputs: one dish under the slots, and a day that
+ * another live day has at the day.
  *
  * The browser runs in another time zone than Budapest's, New York's, so a
  * form that turned the calendar day into a `Date` would save the day before.
  *
  * It needs the seed account, an admin. Each test's days are deleted for good
- * when the test ends, and then its dishes, which no day names by then
- * (`written-canteen-days.ts`, `written-dishes.ts`). Every dish's name holds
- * random characters and every day is a random day of 2040 to 2089, decades
- * ahead and before the trash test's (`canteen-day-trash.spec.ts`), so the
- * tests that run beside each other find only their own records; the list's
- * test (`canteen-days.spec.ts`) reads only the seed's days.
+ * when the test ends, and then its dishes, those that the picker created
+ * included, which no day names by then (`written-canteen-days.ts`,
+ * `written-dishes.ts`). Every dish's name holds random characters and every
+ * day is a random day of 2040 to 2089, decades ahead and before the trash
+ * test's (`canteen-day-trash.spec.ts`), so the tests that run beside each
+ * other find only their own records; the list's test
+ * (`canteen-days.spec.ts`) reads only the seed's days.
  */
 import { randomUUID } from "node:crypto"
 
@@ -38,6 +43,9 @@ test.use({ timezoneId: "America/New_York" })
 
 /** The dishes' endpoint. */
 const DISHES_PATH = "/api/admin/dishes"
+
+/** The dish picker's endpoint (ADR 0018 §4.3). */
+const PICKER_PATH = `${DISHES_PATH}/picker`
 
 /** The admin's path of the canteen day list. */
 const LIST = "/admin/canteen_days"
@@ -113,13 +121,21 @@ async function createDay(page: Page, date: string, dishIds: number[]) {
 }
 
 /**
- * Fills a slot with a dish through its picker, found by its name.
+ * Escapes a text for a regular expression.
+ *
+ * @param text - the text, such as a dish's name.
+ * @returns the expression's source that matches exactly the text.
+ */
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/**
+ * Opens a slot's dish picker.
  *
  * @param page - the test's page.
  * @param slot - the slot's index, 0 to 2.
- * @param name - the dish's name.
+ * @returns the popup and its search box.
  */
-async function choose(page: Page, slot: 0 | 1 | 2, name: string) {
+async function openPicker(page: Page, slot: 0 | 1 | 2) {
   await page
     .getByRole("button", {
       name: new RegExp(`^${SLOTS[slot]} (Kiválasztás|Csere)$`),
@@ -127,16 +143,79 @@ async function choose(page: Page, slot: 0 | 1 | 2, name: string) {
     .click()
   const popup = page.getByRole("dialog", { name: SLOTS[slot], exact: true })
   const search = popup.getByRole("combobox", { name: "Keresés név szerint" })
-  await search.fill(name)
-  // The search's answer first, as in `menu-items.spec.ts`: the picker takes
-  // no Enter while its list is busy, and a click on a list that is being
-  // replaced may land beside the option.
+  await expect(search).toBeVisible()
+  return { popup, search }
+}
+
+/**
+ * Types a term into an open picker and waits for its answer, as in
+ * `menu-items.spec.ts`: the picker takes no Enter while its list is busy,
+ * and a click on a list that is being replaced may land beside the option.
+ *
+ * @param picker - the popup and its search box, as {@link openPicker} gives
+ *   them.
+ * @param picker.popup - the popup.
+ * @param picker.search - its search box.
+ * @param term - the term.
+ */
+async function search(
+  { popup, search: box }: Awaited<ReturnType<typeof openPicker>>,
+  term: string
+) {
+  await box.fill(term)
   await expect(popup.getByRole("listbox")).toHaveAttribute("aria-busy", "false")
-  await expect(popup.getByRole("option")).toHaveText([name])
-  await search.press("Enter")
+}
+
+/**
+ * Fills a slot with a dish through its picker, found by its name.
+ *
+ * @param page - the test's page.
+ * @param slot - the slot's index, 0 to 2.
+ * @param name - the dish's name.
+ */
+async function choose(page: Page, slot: 0 | 1 | 2, name: string) {
+  const picker = await openPicker(page, slot)
+  await search(picker, name)
+  // The option names the dish and the days that use it.
+  await expect(picker.popup.getByRole("option")).toHaveText([
+    new RegExp(`^${literal(name)} \\d+ napon`),
+  ])
+  await picker.search.press("Enter")
   // The popup closes by itself; the next slot's popup must not meet it.
-  await expect(search).toBeHidden()
+  await expect(picker.search).toBeHidden()
   await expect(slotDish(page, slot)).toHaveText(name)
+}
+
+/**
+ * Creates a dish in an open picker with „Új étel”, which the picker offers
+ * for a term that matches nothing. The new dish joins {@link written}.
+ *
+ * @param page - the test's page.
+ * @param picker - the open picker, as {@link openPicker} gives it.
+ * @param name - the new dish's name, which no dish's name contains.
+ * @returns the server's answer to the create: its status and body.
+ */
+async function createInPicker(
+  page: Page,
+  picker: Awaited<ReturnType<typeof openPicker>>,
+  name: string
+) {
+  await search(picker, name)
+  await expect(picker.popup.getByRole("status")).toHaveText("Nincs találat.")
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === PICKER_PATH &&
+      response.request().method() === "POST"
+  )
+  await picker.popup
+    .getByRole("option", { name: `Új étel: ${name}`, exact: true })
+    .click()
+  const response = await answer
+  const body = (await response.json()) as { id: number }
+  if (response.status() === 201) {
+    written.dishes.push(body.id)
+  }
+  return { status: response.status(), body }
 }
 
 /**
@@ -276,6 +355,126 @@ test.describe("the single-day canteen form", () => {
     await expect(
       page.locator("table tbody tr", { hasText: day.shown }).locator("li")
     ).toHaveText([`Leves: ${soup}`, `Főétel: ${first}`, `Főétel: ${second}`])
+  })
+
+  test("picks a repeated dish by its usage, and creates dishes inline in the slot's course", async ({
+    page,
+  }) => {
+    const unique = randomUUID().slice(0, 8)
+    const soup = `E2E menzaleves ${unique}`
+    const repeated = `E2E menzaismétlés ${unique}`
+    const newSoup = `E2E új leves ${unique}`
+    const newMain = `E2E új főétel ${unique}`
+    const used = randomDay()
+    let day = randomDay()
+    while (day.iso === used.iso) {
+      day = randomDay()
+    }
+    await signIn(page)
+    // Two main dishes of one name, as the legacy data has them (DSH-03):
+    // one used on a day, the other on none.
+    const soupId = await createDish(page, soup, "soup")
+    await createDish(page, repeated, "main_dish")
+    const usedId = await createDish(page, repeated, "main_dish")
+    await createDay(page, used.iso, [soupId, usedId])
+
+    await openCreate(page)
+    await page.getByRole("textbox", { name: /^Dátum/ }).fill(day.shown)
+    // The second slot is a main dish's: the used one comes first, and both
+    // show their counts and, for the repeated name, the last day.
+    const second = await openPicker(page, 1)
+    await expect(
+      second.popup.getByRole("radio", { name: "Főétel", exact: true })
+    ).toBeChecked()
+    await search(second, repeated.toUpperCase())
+    await expect(
+      second.popup.getByRole("group", { name: "Főétel", exact: true })
+    ).toBeVisible()
+    await expect(second.popup.getByRole("option")).toHaveText([
+      `${repeated} 1 napon, utoljára ${used.shown}`,
+      `${repeated} 0 napon`,
+    ])
+    await second.search.press("Enter")
+    await expect(slotDish(page, 1)).toHaveText(repeated)
+
+    // The first slot is a soup's: a name that no dish has is created there.
+    const first = await openPicker(page, 0)
+    const soupCreated = await createInPicker(page, first, newSoup)
+    expect(soupCreated).toMatchObject({
+      status: 201,
+      body: { name: newSoup, course: "soup" },
+    })
+    await expect(first.search).toBeHidden()
+    await expect(slotDish(page, 0)).toHaveText(newSoup)
+
+    // The third slot is a dessert's, switched to a main dish.
+    const third = await openPicker(page, 2)
+    await third.popup
+      .getByRole("radio", { name: "Főétel", exact: true })
+      .check()
+    const mainCreated = await createInPicker(page, third, newMain)
+    expect(mainCreated).toMatchObject({
+      status: 201,
+      body: { name: newMain, course: "main_dish" },
+    })
+    await expect(slotDish(page, 2)).toHaveText(newMain)
+
+    expect(await save(page, GO_ON, "POST")).toMatchObject({
+      status: 201,
+      body: {
+        date: day.iso,
+        dish_ids: [soupCreated.body.id, usedId, mainCreated.body.id],
+      },
+    })
+
+    // The new soup is used on one day now, which the picker shows.
+    const again = await openPicker(page, 0)
+    await search(again, newSoup)
+    await expect(again.popup.getByRole("option")).toHaveText([
+      `${newSoup} 1 napon`,
+    ])
+  })
+
+  test.describe("an inline create of a name that a dish of the course got meanwhile", () => {
+    test.use({
+      expectedHttpErrors: [{ status: 409, path: PICKER_PATH }],
+    })
+
+    test("is refused, and the picker offers that dish instead", async ({
+      page,
+    }) => {
+      const unique = randomUUID().slice(0, 8)
+      const name = `E2E rántott menza ${unique}`
+      await signIn(page)
+      await openCreate(page)
+      const picker = await openPicker(page, 1)
+      await search(picker, name)
+      await expect(
+        picker.popup.getByRole("option", { name: `Új étel: ${name}` })
+      ).toBeVisible()
+      // Another editor creates the dish meanwhile, in another case and with
+      // accents of its own.
+      const othersName = `E2E RÁNTOTT MÉNZA ${unique}`
+      const othersId = await createDish(page, othersName, "main_dish")
+      expect(await createInPicker(page, picker, name)).toMatchObject({
+        status: 409,
+        body: {
+          error: "dish.name_taken",
+          field: "name",
+          params: { id: othersId, name: othersName },
+        },
+      })
+      await expect(picker.popup.getByRole("alert")).toHaveText(
+        `Ebben a fogásban már van „${othersName}” nevű étel (a kis- és nagybetűk és az ékezetek nem számítanak). Válaszd ki azt, vagy adj meg más nevet!`
+      )
+      await picker.popup
+        .getByRole("option", {
+          name: `A meglévő „${othersName}” választása`,
+        })
+        .click()
+      await expect(picker.search).toBeHidden()
+      await expect(slotDish(page, 1)).toHaveText(othersName)
+    })
   })
 
   test.describe("refusals", () => {

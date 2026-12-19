@@ -1,9 +1,12 @@
 //! The one case- and accent-insensitive substring match (parity SHR-04;
 //! ADR 0020 §3). A model module without an entity (ADR 0008 rule 5): the
 //! admin list search (`super::list_page`) matches through [`contains`], and
-//! so must the type-ahead pickers and the public post search when their
-//! slices add them. So they cannot disagree, and no query writes the
-//! predicate by hand.
+//! so do the type-ahead pickers ([`type_ahead`], [`type_ahead_rows`]; the
+//! dish picker of ADR 0018 §4.3 is the first) and must the public post search
+//! when its slice adds it. So they cannot disagree, and no query writes the
+//! predicate by hand. Where two names must be the same rather than one
+//! contain the other (the dish picker's inline create and its repeated
+//! names), both sides go through the same fold, [`folded`] ([`same_folded`]).
 //!
 //! The predicate, for a column and a term:
 //!
@@ -34,7 +37,7 @@
 //! `unaccent`, which is `STABLE`, in an index expression (ADR 0020 §3).
 
 use loco_rs::prelude::*;
-use sea_orm::{Condition, QuerySelect, Select, sea_query::Expr};
+use sea_orm::{Condition, FromQueryResult, QuerySelect, Select, sea_query::Expr};
 
 use crate::domain::search_term::{SearchTerm, TYPE_AHEAD_LIMIT};
 
@@ -42,6 +45,40 @@ use crate::domain::search_term::{SearchTerm, TYPE_AHEAD_LIMIT};
 /// column and `$2` the term. sea-query reads the `'\'` literals as
 /// PostgreSQL does (no backslash escapes in a plain string).
 const CONTAINS: &str = r"unaccent(lower($1 COLLATE hu_icu)) LIKE ('%' || replace(replace(replace(unaccent(lower($2 COLLATE hu_icu)), '\', '\\'), '%', '\%'), '_', '\_') || '%') ESCAPE '\'";
+
+/// The fold of ADR 0020 §3, with sea-query's placeholder `$1` for the text:
+/// the one that [`CONTAINS`] applies to both of its sides.
+const FOLD: &str = "unaccent(lower($1 COLLATE hu_icu))";
+
+/// The text of `text` without regard to case and accents: ADR 0020 §3's
+/// `fold(x)`, as [`contains`] folds both of its sides.
+///
+/// - `text`: a text column or value, table-qualified where the query joins.
+///
+/// Two names are the same to the dish picker when their folds are equal
+/// (ADR 0018 §4.3, `crate::domain::dish_picker`): its inline create refuses
+/// such a name in the course, and it marks such names as repeated. A name
+/// whose fold equals another's also [`contains`] it, so the picker and the
+/// refusal never disagree. PostgreSQL refuses `unaccent` in an index
+/// expression (it is `STABLE`), so a query that compares folds scans, which
+/// this table size allows (ADR 0020 §3, "No index").
+#[must_use]
+pub fn folded(text: Expr) -> Expr {
+    Expr::cust_with_exprs(FOLD, [text])
+}
+
+/// Whether the text of `column` is `text` without regard to case and
+/// accents: their [`folded`] forms are equal.
+///
+/// - `column`: the text column, table-qualified where the query joins. A
+///   NULL equals nothing.
+/// - `text`: the text to compare with, as typed: it is bound as one
+///   parameter and folded by PostgreSQL, never in Rust.
+#[must_use]
+pub fn same_folded(column: Expr, text: &str) -> Expr {
+    use sea_orm::ExprTrait as _;
+    folded(column).eq(folded(Expr::val(text)))
+}
 
 /// Whether the text of `column` contains `term`, without regard to case and
 /// accents; `%`, `_` and `\` in the term mean themselves.
@@ -85,11 +122,42 @@ pub async fn type_ahead<E: EntityTrait>(
     columns: impl IntoIterator<Item = Expr>,
     term: Option<&SearchTerm>,
 ) -> ModelResult<Vec<E::Model>> {
+    type_ahead_rows::<E, E::Model>(db, select, columns, term).await
+}
+
+/// [`type_ahead`] for a select whose columns are not the entity's own, such
+/// as the dish picker's, which adds each dish's usage count
+/// (`super::dishes::Model::picker`): the first [`TYPE_AHEAD_LIMIT`] rows of
+/// `select` in which one of `columns` contains `term`, read as `R`.
+///
+/// - `db`: the connection or transaction to read through.
+/// - `select`: the select, narrowed to the rows the picker offers and in the
+///   picker's order, with the columns that `R` reads.
+/// - `columns`: the text columns to search.
+/// - `term`: the checked term, or `None`: then nothing is filtered.
+///
+/// # Errors
+///
+/// A database error, among them a row that `R` cannot read.
+pub async fn type_ahead_rows<E, R>(
+    db: &impl ConnectionTrait,
+    select: Select<E>,
+    columns: impl IntoIterator<Item = Expr>,
+    term: Option<&SearchTerm>,
+) -> ModelResult<Vec<R>>
+where
+    E: EntityTrait,
+    R: FromQueryResult,
+{
     let matching = match term {
         Some(term) => select.filter(any_contains(columns, term)),
         None => select,
     };
-    Ok(matching.limit(TYPE_AHEAD_LIMIT).all(db).await?)
+    Ok(matching
+        .limit(TYPE_AHEAD_LIMIT)
+        .into_model::<R>()
+        .all(db)
+        .await?)
 }
 
 #[cfg(test)]
@@ -154,5 +222,24 @@ mod tests {
             "{sql}"
         );
         assert_eq!(values, [Value::from("x"), Value::from("x")]);
+    }
+
+    #[test]
+    fn the_fold_is_the_one_that_the_predicate_applies() {
+        // Equal folds, as the dish picker compares two names: both sides go
+        // through ADR 0020 §3's fold, the value as one bound parameter.
+        let name = labels::Column::Name.into_simple_expr();
+        let typed = "Rántott HÚS";
+        let (sql, values) = statement(Condition::all().add(same_folded(name, typed)));
+        assert!(
+            sql.ends_with(
+                r#" WHERE (unaccent(lower("labels"."name" COLLATE hu_icu))) = (unaccent(lower($1 COLLATE hu_icu)))"#
+            ),
+            "{sql}"
+        );
+        assert_eq!(values, [Value::from(typed)]);
+        // The predicate's two sides are this fold.
+        assert!(CONTAINS.starts_with(FOLD));
+        assert!(CONTAINS.contains(&FOLD.replace("$1", "$2")));
     }
 }

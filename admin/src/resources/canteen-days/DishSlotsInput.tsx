@@ -16,14 +16,17 @@
  * inputs at `dish_ids.0` to `dish_ids.2` would keep a refusal at `dish_ids`
  * for ever, and every later save would be refused in the browser.
  *
- * Each slot is a {@link RecordPickerControl} over the dishes, which searches
- * the live ones on the server by name (parity CAN-03) and shows a dish of the
+ * Each slot is the dish picker of ADR 0018 §4.3, a {@link DishPickerControl}
+ * (parity CAN-03): it searches the live dishes on the server by name, grouped
+ * by course with the slot's course first and each with its usage count,
+ * creates a new dish of the slot's course inline, and shows a dish of the
  * day that went to the trash by its name, marked, so that the editor sees
  * which one to replace: the server refuses such a dish at its slot, since a
- * live day holds 2 or 3 live dishes (ADR 0018 §4.4, §4.5). This is the plain
- * picker of the record forms; the dish picker of ADR 0018 §4.3, with its
- * courses, usage counts and inline create, comes with its own slice and
- * replaces it in each slot.
+ * live day holds 2 or 3 live dishes (ADR 0018 §4.4, §4.5). The slots' own
+ * courses are soup, main dish and dessert, the order of a meal
+ * ({@link SLOT_COURSES}, ADR 0018 §4.2); a slot that holds a dish takes the
+ * dish's course, and the editor switches it in the picker, for a day of
+ * two main dishes, say.
  *
  * The form's value starts as three empty slots on a new day. A stored day and
  * a revision that „Visszaállítás erre a változatra” loads name only their
@@ -40,8 +43,8 @@ import { useId } from "react"
 import { FormError, FormField } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
 import type { MessageKey } from "@/i18n/keys"
-import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
-import { RecordPickerControl } from "@/resources/RecordPicker"
+import type { DishCourse } from "@/bindings/DishCourse"
+import { DishPickerControl } from "@/resources/dishes/DishPicker"
 
 import { DISH_SLOTS, dishSlots } from "./canteen-day-handlers"
 
@@ -54,6 +57,17 @@ const SLOT_LABELS = [
   "resources.canteen_days.slots.second",
   "resources.canteen_days.slots.third",
 ] as const satisfies readonly MessageKey[]
+
+/**
+ * The course of each slot while it holds no dish and the editor has not
+ * switched it, in the order of the slots: a meal's soup, main dish and
+ * dessert (ADR 0018 §4.2).
+ */
+export const SLOT_COURSES = [
+  "soup",
+  "main_dish",
+  "dessert",
+] as const satisfies readonly DishCourse[]
 
 /**
  * A new day's slots: all empty. One array for every render, so that
@@ -114,18 +128,16 @@ export function DishSlotsInput() {
       </span>
       <div className="grid gap-4 sm:grid-cols-3">
         {SLOT_LABELS.map((label, slot) => (
-          <RecordPickerControl
+          <DishPickerControl
             key={label}
             id={`${id}-${slot}`}
             name={`${field.name}.${slot}`}
             source={`${DISH_SLOTS_SOURCE}.${slot}`}
             label={label}
-            reference={DISHES_RESOURCE}
+            defaultCourse={SLOT_COURSES[slot]}
             value={slots[slot]}
             onChange={(value) => {
-              field.onChange(
-                slots.with(slot, typeof value === "number" ? value : null)
-              )
+              field.onChange(slots.with(slot, value))
             }}
             onBlur={field.onBlur}
             // react-hook-form focuses the first slot when the slots are

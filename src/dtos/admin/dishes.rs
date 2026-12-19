@@ -9,7 +9,7 @@
 //! the saved dish as a [`DishResponse`]. A refused field, the name or a course
 //! that is `null`, is answered with the shared field envelope
 //! (`super::write::field_error_envelope`). Names are not unique (DSH-03), so
-//! no save is refused for a name that another dish has.
+//! neither save is refused for a name that another dish has.
 //!
 //! `DELETE /api/admin/dishes/{id}` (into the trash) and
 //! `POST /api/admin/dishes/{id}/restore` read no body and answer the dish as
@@ -18,6 +18,17 @@
 //! answer has the member. A delete while a live canteen day uses the dish,
 //! and a purge while any day does, are refused with
 //! [`has_days_envelope`], which names the days by their dates (DSH-04).
+//!
+//! The dish picker of a canteen day's slots (parity CAN-03, DSH-03; ADR
+//! 0018 §4.3): `GET /api/admin/dishes/picker?q=&course=` answers a
+//! [`DishPickerResponse`], the dishes grouped by course with their usage
+//! counts and, for a repeated name, the last day each was used, as a
+//! calendar day (`CalendarDate`); a refused query is a `422` that names the
+//! parameter ([`picker_query_error_envelope`]). Its inline create, „Új étel”,
+//! `POST /api/admin/dishes/picker`, reads a [`DishRequest`] and answers the
+//! new dish as a [`DishResponse`], or refuses a name that a live dish of the
+//! course has after case and accent folding with [`name_taken_envelope`],
+//! whose `id` names that dish.
 
 use std::collections::BTreeMap;
 
@@ -30,7 +41,15 @@ use super::{
     trash::DeletionResponse,
     write::deserialize_object,
 };
-use crate::domain::{dishes, trash::Dependents};
+use crate::{
+    domain::{
+        dish_picker::{PickerGroup, PickerQueryError},
+        dishes,
+        search_term::SearchTermError,
+        trash::Dependents,
+    },
+    dtos::shared::{CalendarDate, WireTimeError},
+};
 
 /// The course of a dish: `soup` („Leves”), `main_dish` („Főétel”) or
 /// `dessert` („Desszert”).
@@ -129,6 +148,137 @@ pub fn has_days_envelope(error: ErrorCode, days: &Dependents) -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope of the picker's inline create of a dish whose
+/// name a live dish of the course has, compared without regard to case and
+/// accents (ADR 0018 §4.3): `409 dish.name_taken` on `name`.
+///
+/// - `id`: the id of that dish, which the picker offers instead.
+/// - `name`: its name as stored, which the Hungarian message quotes; its
+///   case and accents may differ from the name that was sent.
+#[must_use]
+pub fn name_taken_envelope(id: i64, name: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        field: Some(dishes::NAME_FIELD.to_owned()),
+        params: BTreeMap::from([
+            ("id".to_owned(), ErrorParam::Number(id)),
+            ("name".to_owned(), ErrorParam::Text(name.to_owned())),
+        ]),
+        ..ErrorEnvelope::new(ErrorCode::DishNameTaken)
+    }
+}
+
+/// The dish picker's answer, `GET /api/admin/dishes/picker?q=&course=`: at
+/// most 20 live dishes whose name contains the term, grouped by course, the
+/// slot's course first and then the others in the order of a meal. A group
+/// without a dish is left out, so no dish matched when `groups` is empty.
+// The doc comment above is exported into the TypeScript binding. The limit
+// is `domain::search_term::TYPE_AHEAD_LIMIT` (ADR 0020 §3) and the rules
+// are `domain::dish_picker`'s (ADR 0018 §4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct DishPickerResponse {
+    /// The groups, in the picker's order of the courses.
+    pub groups: Vec<DishPickerGroup>,
+}
+
+/// One course of the dish picker's answer.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct DishPickerGroup {
+    /// The course of every dish of the group.
+    pub course: DishCourse,
+    /// The dishes, the most used first, then by name in the Hungarian
+    /// alphabet, then the newer first.
+    pub dishes: Vec<DishPickerOption>,
+}
+
+/// One dish that the picker offers.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct DishPickerOption {
+    /// The dish's id.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The dish's name, as the editors wrote it.
+    pub name: String,
+    /// On how many canteen days the dish is, those in the trash left out:
+    /// its usage count („12 napon”).
+    #[ts(type = "number")]
+    pub days: i64,
+    /// The latest of those days, only where another dish of the course has
+    /// the same name (compared without regard to case and accents), so that
+    /// the two can be told apart; `null` otherwise, and for a dish on no day.
+    pub last_used: Option<CalendarDate>,
+}
+
+impl DishPickerResponse {
+    /// The wire form of the picker's groups.
+    ///
+    /// - `groups`: the groups as `crate::domain::dish_picker::picker_groups`
+    ///   built them.
+    ///
+    /// # Errors
+    ///
+    /// The id of the first dish whose last day is no stored calendar day (no
+    /// Budapest midnight, or a year outside 0001 to 9999), with the error: a
+    /// defect in the stored data, which the caller reports as a server error.
+    pub fn from_groups(groups: Vec<PickerGroup>) -> Result<Self, (i64, WireTimeError)> {
+        let groups = groups
+            .into_iter()
+            .map(|group| {
+                let dishes = group
+                    .options
+                    .into_iter()
+                    .map(|option| {
+                        let last_used = option
+                            .last_used
+                            .map(CalendarDate::from_midnight)
+                            .transpose()
+                            .map_err(|error| (option.id, error))?;
+                        Ok(DishPickerOption {
+                            id: option.id,
+                            name: option.name,
+                            days: option.days,
+                            last_used,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(DishPickerGroup {
+                    course: group.course.into(),
+                    dishes,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { groups })
+    }
+}
+
+/// The admin error envelope of a refused picker query, a `422` that names
+/// the parameter in `field`, with the codes of the list contract's query
+/// (`super::list::list_query_error_envelope`): `unknown_filter` for a
+/// parameter that the picker does not take, `invalid_filter` for a repeated
+/// one and for a missing or unknown course, and `search.term_too_long` and
+/// `search.invalid_term` for the term (ADR 0020 §3). The admin always sends
+/// a valid query, so these meet only a hand-made request.
+///
+/// - `error`: the refusal of `crate::domain::dish_picker::PickerQuery::parse`.
+#[must_use]
+pub fn picker_query_error_envelope(error: &PickerQueryError) -> ErrorEnvelope {
+    let code = match error {
+        PickerQueryError::UnknownParameter(_) => ErrorCode::UnknownFilter,
+        PickerQueryError::Repeated(_) | PickerQueryError::Course => ErrorCode::InvalidFilter,
+        PickerQueryError::Term(SearchTermError::TooLong) => ErrorCode::SearchTermTooLong,
+        PickerQueryError::Term(SearchTermError::InvalidCharacter) => ErrorCode::SearchInvalidTerm,
+    };
+    ErrorEnvelope {
+        description: format!("the parameter {:?} {error}", error.parameter()),
+        field: Some(error.parameter().to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
 /// The body of a dish save, `POST /api/admin/dishes` (create) and
 /// `PUT /api/admin/dishes/{id}` (edit): the dish's two writable fields.
 ///
@@ -186,7 +336,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        domain::dishes::{COURSE_FIELD, NAME_FIELD},
+        domain::{
+            dish_picker::{PickerOption, PickerQuery},
+            dishes::{COURSE_FIELD, NAME_FIELD},
+        },
         dtos::admin::history::ActorResponse,
     };
 
@@ -355,5 +508,135 @@ mod tests {
         );
         assert!(!declaration.contains("number"), "{declaration}");
         assert!(!declaration.contains("course?"), "{declaration}");
+    }
+
+    #[test]
+    fn a_name_that_a_dish_of_the_course_has_is_a_409_on_the_name_with_that_dish() {
+        assert_eq!(ErrorCode::DishNameTaken.status(), 409);
+        assert_eq!(
+            serde_json::to_value(name_taken_envelope(12, "Rántott HÚS")).expect("serializes"),
+            json!({
+                "error": "dish.name_taken",
+                "description": ErrorCode::DishNameTaken.default_description(),
+                "field": "name",
+                "params": {"id": 12, "name": "Rántott HÚS"},
+            })
+        );
+    }
+
+    /// A picker option of the domain.
+    fn option(id: i64, name: &str, days: i64, last_used: Option<&str>) -> PickerOption {
+        PickerOption {
+            id,
+            name: name.to_owned(),
+            days,
+            last_used: last_used.map(|instant| instant.parse().expect("RFC 3339")),
+        }
+    }
+
+    #[test]
+    fn the_picker_sends_its_groups_with_each_last_day_as_a_calendar_day() {
+        let groups = vec![
+            PickerGroup {
+                course: dishes::DishCourse::MainDish,
+                options: vec![
+                    // Budapest midnights in winter and in summer time.
+                    option(4, "Rántott sajt", 12, Some("2026-12-13T23:00:00Z")),
+                    option(9, "rántott sajt", 3, Some("2026-03-29T22:00:00Z")),
+                    option(2, "Pörkölt", 0, None),
+                ],
+            },
+            PickerGroup {
+                course: dishes::DishCourse::Soup,
+                options: vec![option(7, "Gulyásleves", 1, None)],
+            },
+        ];
+        let response = DishPickerResponse::from_groups(groups).expect("stored midnights");
+        assert_eq!(
+            serde_json::to_value(response).expect("serializes"),
+            json!({"groups": [
+                {"course": "main_dish", "dishes": [
+                    {"id": 4, "name": "Rántott sajt", "days": 12, "last_used": "2026-12-14"},
+                    {"id": 9, "name": "rántott sajt", "days": 3, "last_used": "2026-03-30"},
+                    {"id": 2, "name": "Pörkölt", "days": 0, "last_used": null},
+                ]},
+                {"course": "soup", "dishes": [
+                    {"id": 7, "name": "Gulyásleves", "days": 1, "last_used": null},
+                ]},
+            ]})
+        );
+        let nothing = DishPickerResponse::from_groups(Vec::new()).expect("no dish");
+        assert_eq!(
+            serde_json::to_value(nothing).expect("serializes"),
+            json!({"groups": []})
+        );
+    }
+
+    #[test]
+    fn a_last_day_that_is_no_budapest_midnight_names_its_dish() {
+        let groups = vec![PickerGroup {
+            course: dishes::DishCourse::Dessert,
+            options: vec![
+                option(3, "Palacsinta", 2, Some("2026-12-13T23:00:00Z")),
+                option(5, "Palacsinta", 1, Some("2026-12-14T08:00:00Z")),
+            ],
+        }];
+        let (id, error) = DishPickerResponse::from_groups(groups).expect_err("not a midnight");
+        assert_eq!(id, 5);
+        assert!(error.to_string().contains("midnight"), "{error}");
+    }
+
+    #[test]
+    fn a_refused_picker_query_names_its_parameter_with_the_list_contracts_codes() {
+        for (raw, code, field) in [
+            ("course=soup&page=1", ErrorCode::UnknownFilter, "page"),
+            ("course=soup&q=a&q=b", ErrorCode::InvalidFilter, "q"),
+            (
+                "course=soup&course=dessert",
+                ErrorCode::InvalidFilter,
+                "course",
+            ),
+            ("q=leves", ErrorCode::InvalidFilter, "course"),
+            ("course=leves", ErrorCode::InvalidFilter, "course"),
+            ("course=soup&q=%00", ErrorCode::SearchInvalidTerm, "q"),
+        ] {
+            let error = PickerQuery::parse(Some(raw)).expect_err(raw);
+            let envelope = picker_query_error_envelope(&error);
+            assert_eq!(envelope.error, code, "{raw}");
+            assert_eq!(code.status(), 422, "{raw}");
+            assert_eq!(envelope.field.as_deref(), Some(field), "{raw}");
+            assert!(
+                envelope
+                    .description
+                    .starts_with(&format!("the parameter {field:?} ")),
+                "{raw}: {}",
+                envelope.description
+            );
+        }
+        let long = format!("course=soup&q={}", "a".repeat(201));
+        let error = PickerQuery::parse(Some(&long)).expect_err("too long");
+        let envelope = picker_query_error_envelope(&error);
+        assert_eq!(envelope.error, ErrorCode::SearchTermTooLong);
+        assert_eq!(envelope.field.as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn the_picker_binding_has_numbers_and_a_nullable_calendar_day() {
+        let option = DishPickerOption::decl(&ts_rs::Config::default());
+        assert!(option.contains("id: number"), "{option}");
+        assert!(option.contains("days: number"), "{option}");
+        assert!(
+            option.contains("last_used: CalendarDate | null"),
+            "{option}"
+        );
+        assert!(!option.contains("bigint"), "{option}");
+        let group = DishPickerGroup::decl(&ts_rs::Config::default());
+        assert!(group.contains("course: DishCourse"), "{group}");
+        assert!(group.contains("dishes: Array<DishPickerOption>"), "{group}");
+        let response = DishPickerResponse::decl(&ts_rs::Config::default());
+        assert!(
+            response.contains("groups: Array<DishPickerGroup>"),
+            "{response}"
+        );
     }
 }
