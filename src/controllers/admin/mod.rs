@@ -46,13 +46,15 @@ use chrono::{DateTime, Utc};
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
 use crate::{
-    controllers::metrics::logins::LoginMetrics,
-    domain::throttle::Locked,
+    controllers::{error::HandlerResult, metrics::logins::LoginMetrics},
+    domain::{rich_text::ContentError, throttle::Locked},
     dtos::admin::{
+        content::content_error_envelope,
         error::{ErrorCode, ErrorEnvelope},
         write::{field_error_envelope, record_changed_envelope, revert_of_envelope},
     },
     models::{
+        content::ContentSanitising,
         password_hashing::PasswordHashing,
         revisions::{refused_field, unknown_revert_of},
         sign_in_connections::SignInConnections,
@@ -164,8 +166,9 @@ pub fn too_many_attempts_response(
 
 /// The answer to a sign-in, or another check of a password, whose turn did
 /// not come in time, for the hashing ([`crate::models::password_hashing`]) or
-/// for the database ([`crate::models::sign_in_connections`]):
-/// `503 server_busy` with `Retry-After`.
+/// for the database ([`crate::models::sign_in_connections`]), and to a write
+/// whose rich-text body did not get its turn at the sanitiser
+/// ([`crate::models::content`]): `503 server_busy` with `Retry-After`.
 ///
 /// - `retry_after_secs`: the `retry_after_secs` of the refusal.
 #[must_use]
@@ -210,6 +213,41 @@ pub fn password_hashing(ctx: &AppContext) -> Result<PasswordHashing> {
              registers them, so this context was not built by App::boot",
         )
     })
+}
+
+/// The sanitiser of this process and the permits under which it cleans
+/// admin writes, which every handler that writes a rich-text body passes down
+/// to the content write service ([`crate::models::content`]).
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has it (`App::after_context`), one built by hand does not.
+pub fn content_sanitising(ctx: &AppContext) -> Result<ContentSanitising> {
+    ctx.shared_store.get::<ContentSanitising>().ok_or_else(|| {
+        Error::string(
+            "the content sanitiser is missing from the shared store; App::after_context \
+             registers it, so this context was not built by App::boot",
+        )
+    })
+}
+
+/// The answer to a write whose rich-text body the server refused: `422`
+/// with the [`ContentErrorEnvelope`](crate::dtos::admin::content::ContentErrorEnvelope)
+/// of its findings (ADR 0094).
+///
+/// - `findings`: the findings, at least one.
+///
+/// # Errors
+///
+/// An internal error (`500`) for no findings, which the content write service
+/// never gives for a refusal.
+pub fn content_refusal_response(findings: &[ContentError]) -> HandlerResult {
+    let envelope = content_error_envelope(findings)
+        .ok_or_else(|| Error::string("a refused rich-text body came without a finding"))?;
+    Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(envelope)).into_response())
 }
 
 /// The places under which the sign-ins of this process use the database,
@@ -431,6 +469,22 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, body.to_vec()),
             envelope(ErrorCode::ServerBusy)
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_body_answers_422_with_its_findings_and_none_is_a_bug() {
+        let findings = [ContentError::IframeContent {
+            index: std::num::NonZeroUsize::new(2),
+        }];
+        let response = content_refusal_response(&findings).expect("a refusal");
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), 4096).await.expect("body");
+        let expected = content_error_envelope(&findings).expect("one finding");
+        assert_eq!(body, serde_json::to_vec(&expected).expect("serializes"));
+
+        let bug = content_refusal_response(&[]).expect_err("no finding");
+        let response = bug.into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

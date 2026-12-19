@@ -497,6 +497,9 @@ export const hu = {
         label_ids: "Címkék azonosítói",
         author_id: "Szerző azonosítója",
         images: "Galéria",
+        // Only in the history's list of changed fields: the history never
+        // shows the body itself (ADR 0011 §4).
+        content: "Tartalom",
       },
       // The help texts under the inputs (SHR-08): where the public site shows
       // the value.
@@ -1755,9 +1758,11 @@ export const hu = {
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
     // The server is checking or hashing as many passwords as it can (the
-    // sign-ins, the password changes, the issue of a temporary password), or
-    // its database is too slow for another sign-in. It says nothing about what
-    // was typed, and a few seconds later it works again.
+    // sign-ins, the password changes, the issue of a temporary password), its
+    // database is too slow for another sign-in, or it is sanitising as many
+    // rich-text bodies as it may (a post saved with its body). It says nothing
+    // about what was typed or written, nothing was saved, and a few seconds
+    // later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what

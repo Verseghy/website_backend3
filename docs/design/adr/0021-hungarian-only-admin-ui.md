@@ -1,6 +1,6 @@
 # 0021. Hungarian-only admin UI
 
-- Status: Amended by [0030](0030-app-and-kit-namespaces-in-the-hungarian-message-file.md) (2026-10-25) and by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09)
+- Status: Amended by [0030](0030-app-and-kit-namespaces-in-the-hungarian-message-file.md) (2026-10-25), by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09) and by [0094](0094-refused-rich-text-bodies-the-envelope-with-every-finding.md) (2026-12-18)
 - Decision questions: Q40
 
 ## Context

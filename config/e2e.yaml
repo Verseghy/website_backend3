@@ -151,6 +151,15 @@ settings:
   password_hashing:
     permits: auto
     wait_secs: 5
+  # The rich-text sanitiser's limits on one body, and how many admin writes
+  # it cleans at once (src/models/content.rs); config/production.yaml
+  # explains the values.
+  rich_text:
+    max_input_bytes: 2097152
+    max_nesting_depth: 256
+    max_output_bytes: 8388608
+    permits: 2
+    wait_secs: 5
   # The set-up of the job queue's table that `db migrate` runs after the
   # migrations (src/workers/queue_table.rs, ADR 0075); config/production.yaml
   # explains the value (ADR 0076).

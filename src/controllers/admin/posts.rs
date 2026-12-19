@@ -19,9 +19,9 @@
 //! with when and by whom it was deleted.
 //!
 //! The reads of posts and the writes answer the same [`PostResponse`], without
-//! the post's body, which comes with the content tab of the post form. The
-//! index image and the gallery go out as the root-relative addresses that the
-//! admin loads them from (ADR 0015 §3).
+//! the post's body, which the content tab of the post form will read on its
+//! own. The index image and the gallery go out as the root-relative addresses
+//! that the admin loads them from (ADR 0015 §3).
 //!
 //! The writes follow the shared write contract (recipe 12), as the authors'
 //! do, in this order: the body is a [`PostRequest`], or for an edit a
@@ -38,6 +38,19 @@
 //! (SHR-11, ADR 0011 §7), with the signed-in account as the actor. They write
 //! the title, the description, the date, the labels, the author, the colour,
 //! `featured` and `published`, and the images.
+//!
+//! **The body** (ADR 0013 §5, editor.md §7.7). An edit may also bring the
+//! post's body, `content`, the rich-text editor's HTML; without the member the
+//! stored body stays. Once its fields have passed, and before any
+//! transaction, the content write service (`crate::models::content`)
+//! sanitises the body on a blocking thread and checks it: a body that it
+//! refuses is `422` with the field `content`, the first finding's code and
+//! every finding in `problems` (ADR 0094), and one that gets no turn within
+//! `settings.rich_text.wait_secs` is `503 server_busy`. The edit then stores
+//! the sanitiser's output, its search text and the policy version in the
+//! post's own `UPDATE`, and its revision holds the body. When the stored body
+//! differs from the sent one, the answer carries `normalized`, the drift
+//! canary.
 //!
 //! **The index image is required** on every save and can be replaced, never
 //! cleared (parity POS-H13), or the save is `422 post.index_image_required`.
@@ -98,14 +111,14 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::{DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    envelope_response, error_response,
+    content_refusal_response, content_sanitising, envelope_response, error_response,
     history::deletion_response,
     json_rejection_response,
     media::{
         ImageFailure, MediaUploads, discard_rest, fields_part, media_uploads, opened,
         store_image_part, store_next_image, upload_error_response, version_part,
     },
-    refusal_envelope, request_id_of,
+    refusal_envelope, request_id_of, server_busy_response,
     session::AdminSession,
     trash::{StepCaller, StepOutcome, TrashedType},
 };
@@ -120,11 +133,13 @@ use crate::{
         budapest, list_query,
         media_rules::EntityImageFolder,
         owned_files::column_values,
-        posts::{LIST, PostFlags, PostInput, PostInputError},
+        posts::{LIST, PostFlags, PostInput, PostInputError, PostRevision},
+        revision::RevisionSnapshot,
         storage_rules, v1_params,
     },
     dtos::{
         admin::{
+            content::ContentNormalized,
             error::{ErrorCode, ErrorEnvelope},
             list::{ListResponse, list_query_error_envelope},
             posts::{
@@ -137,9 +152,10 @@ use crate::{
         shared::{CalendarDate, WireTimeError},
     },
     models::{
+        content::AdminContent,
         global_trash::trashed_rows,
         media::StoredImage,
-        posts::{self, EditedImages, PostRow},
+        posts::{self, EditedImages, PostEdit, PostRow},
         stale_save::{self, BasedOn},
     },
     workers::delete_owned_files::{commit_then_enqueue, owned_files},
@@ -221,6 +237,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
         published: post.published,
         version: post.updated_at.to_utc(),
         deleted: None,
+        normalized: None,
     })
 }
 
@@ -820,10 +837,13 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// index image and the gallery's are kept or brought back from the post's
 /// history, never new files ([`upload_index_image`], [`upload_gallery_image`]).
 /// The body states the version of the post that the form read (`version`, and
-/// `overwrite` to save over a newer one on purpose; ADR 0064).
+/// `overwrite` to save over a newer one on purpose; ADR 0064). With `content`,
+/// the save also stores the post's body as the sanitiser writes it, and the
+/// answer carries `normalized` when that differs from what was sent (the
+/// module documentation, "The body").
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   content sanitiser from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -833,7 +853,10 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name a post,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
-/// field, the missing index image included (`post.index_image_required`), `404
+/// field, the missing index image included (`post.index_image_required`), a
+/// `422` on `content` for a body that the content write service refuses, with
+/// every finding in `problems` (ADR 0094), `503 server_busy` with
+/// `Retry-After` when the body got no turn at the sanitiser in time, `404
 /// not_found` for a post that is missing or in the trash, `409 record_changed`
 /// when the post was saved again after the version that the body states, and
 /// for an account without `publish posts` the writer lock ([`check_post_save`]): `403
@@ -848,7 +871,8 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, and when the
+/// sanitiser broke one of its own invariants on the body, which is logged.
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
@@ -866,6 +890,7 @@ pub async fn update(
                 properties,
                 index_image,
                 images: gallery,
+                content,
             },
         revert_of,
         based_on,
@@ -877,6 +902,24 @@ pub async fn update(
     let (input, index_image) = match checked(&properties).and_then(|input| Ok((input, required?))) {
         Ok(fields) => fields,
         Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
+    };
+    // The body before the transaction: the sanitiser can take seconds, and
+    // no connection waits for it (`crate::models::content`).
+    let content = match content {
+        Some(body) => {
+            let sanitising = content_sanitising(&ctx)?;
+            match sanitising
+                .check_admin_write(PostRevision::ENTITY_TYPE, body)
+                .await?
+            {
+                Ok(AdminContent::Accepted(accepted)) => Some(accepted),
+                Ok(AdminContent::Refused(findings)) => {
+                    return content_refusal_response(&findings);
+                }
+                Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+            }
+        }
+        None => None,
     };
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
@@ -899,16 +942,26 @@ pub async fn update(
                 index_image: &index_image,
                 gallery: &gallery,
             };
+            let edit = PostEdit::new(&input, images);
+            let edit = match &content {
+                Some(accepted) => edit.with_content(&accepted.stored),
+                None => edit,
+            };
             post.into_active_model()
-                .edit(&txn, actor, &input, images, revert_of, request_id)
+                .edit(&txn, actor, edit, revert_of, request_id)
                 .await
         }
         Err(error) => Err(error),
     };
     match saved {
         Ok(post) => {
-            let response = saved_response(&txn, post.id).await?;
+            let mut response = saved_response(&txn, post.id).await?;
             txn.commit().await?;
+            // The drift canary: only for a body that the sanitiser changed.
+            if let Some(accepted) = content.filter(|accepted| accepted.changed) {
+                let stored = accepted.stored.html();
+                response.normalized = Some(ContentNormalized::new(stored, &accepted.report));
+            }
             Ok(format::json(response)?)
         }
         Err(ModelError::EntityNotFound) => {

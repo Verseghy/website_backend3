@@ -34,6 +34,10 @@ pub struct Model {
     pub updated_by: Option<i64>,
     pub deleted_at: Option<DateTimeWithTimeZone>,
     pub deleted_by: Option<i64>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub content_policy: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub content_mac: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

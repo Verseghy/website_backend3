@@ -42,6 +42,7 @@ mod admin_pages_clone;
 mod admin_pages_trash;
 mod admin_pages_write;
 mod admin_posts;
+mod admin_posts_content;
 mod admin_posts_gallery;
 mod admin_posts_image;
 mod admin_posts_links;

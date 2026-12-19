@@ -202,6 +202,10 @@ pub async fn import(
                 // (data-migration.md §7, ADR 0020).
                 content: Set(None),
                 content_text: Set(String::new()),
+                // Only the content write service sets these, with the body
+                // (ADR 0013 §6).
+                content_policy: Set(None),
+                content_mac: Set(None),
                 index_image: Set(imported.index_image.clone()),
                 author_id: Set(imported.author_id),
                 images: Set(imported.gallery.to_json()),

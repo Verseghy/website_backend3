@@ -430,7 +430,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
         let ([revision], [entry]) = (&revisions[..], &entries[..]) else {
             panic!("{revisions:?} {entries:?}");
         };
-        assert_eq!((revision.revision_no, revision.schema_version), (1, 1));
+        assert_eq!((revision.revision_no, revision.schema_version), (1, 2));
         assert_eq!(revision.reason(), Ok(Reason::Create));
         assert_eq!(revision.created_by, Some(user.id));
         assert_eq!(
@@ -446,6 +446,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "images": [],
                 "featured": false,
                 "published": false,
+                "content": null,
             })
         );
         assert_eq!(entry.action(), Ok(Action::Create));

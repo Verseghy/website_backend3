@@ -600,6 +600,11 @@ impl ImportedPost {
             images: self.gallery.to_json(),
             featured: self.featured,
             published: self.published,
+            // No body yet: the bodies come with their own step
+            // (data-migration.md §7). The revision cannot be amended later,
+            // so that step must hand the body in here, as the labels step
+            // hands in the label ids.
+            content: None,
         }
     }
 }
@@ -752,6 +757,7 @@ mod tests {
                 images: legacy.images.clone(),
                 featured: true,
                 published: true,
+                content: None,
             }
         );
     }

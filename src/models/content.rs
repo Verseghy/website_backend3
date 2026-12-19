@@ -1,0 +1,1048 @@
+//! The content write service: the one way a rich-text body reaches a table
+//! (ADR 0013 §5, §6; editor.md §7.7). A model module without an entity
+//! (ADR 0008 rule 5), because the posts' and the pages' writes share it.
+//!
+//! Every body that backend3 stores is the sanitiser's output, so the service
+//! takes only [`SanitizedHtml`], which only `Sanitizer::sanitize`
+//! constructs, wrapped in a [`StoredContent`] with its plain-text copy for
+//! search (ADR 0020 §2). [`StoredContent::post_columns`] sets the body, that
+//! copy and the policy version together on the columns of the record's own
+//! `UPDATE`, so the three never disagree, and a revision and an activity
+//! entry written in the same transaction see the stored body. `content_mac`
+//! stays `NULL` until the integrity tag comes with its own slice; no
+//! production body exists before then (the pre-import invariant,
+//! `AGENTS.md`).
+//!
+//! An admin write's body goes through [`ContentSanitising::check_admin_write`]
+//! first, which decides between three outcomes
+//! (`crate::domain::rich_text::check_admin_write`):
+//!
+//! - **Accepted.** The body is stored as the sanitiser wrote it. When those
+//!   bytes differ from the submitted ones, the drift canary fires
+//!   ([`AcceptedContent::changed`]): the answer says so, with what was
+//!   removed (`crate::dtos::admin::content::ContentNormalized`), the server
+//!   logs a warning with the counts per rule, and [`CanaryMetrics`] counts
+//!   it per rule in `backend3_rich_text_normalized_total{rule}` (ADR 0013
+//!   §5). The editor never fires it, so each one is a client that is not
+//!   the editor, or a drift between the editor and the sanitiser.
+//! - **Refused.** The sanitiser's own refusal, or the findings of
+//!   `validate_content`: the admin API answers `422` with them, and nothing
+//!   is written. A body that did not reach a fixed point
+//!   (`content_not_normalisable`) is also logged as an error, because it
+//!   means that the parser and the serializer disagree (editor.md §7.4).
+//! - **A defect.** The sanitiser broke one of its own invariants: logged as
+//!   an error and answered `500`, never as the client's mistake.
+//!
+//! The sanitiser runs on tokio's blocking pool, under one of a few permits
+//! (`settings.rich_text.permits`, `crate::domain::rich_text::run_limits`),
+//! as the password hashing does (`super::password_hashing`), because a body
+//! within the limits can keep a CPU busy for seconds (editor.md §7.4). A
+//! write that gets no permit within `settings.rich_text.wait_secs` is
+//! [`Busy`], and its body is never read: the admin API answers
+//! `503 server_busy`. The permit belongs to the run
+//! ([`ContentSanitising::run`]), so a client that disconnects cannot add
+//! runs beyond the permits.
+//!
+//! **The search text** of the posts (`content_text`, ADR 0020 §2) is
+//! derived from the stored body, so the write service sets it with every
+//! body, in the same `UPDATE`, not in a `before_save` hook (editor.md §7.7;
+//! the editorial note of ADR 0020 §2), and [`rebuild_post_search_text`]
+//! recomputes it for every post when [`html_to_search_text`] changes (the
+//! `rebuild_search_text` task), in batches bounded by posts and by bytes
+//! ([`SearchTextBatches`]).
+//!
+//! Hold no database connection or transaction across
+//! [`ContentSanitising::check_admin_write`]: it can take seconds, and the
+//! pool is small. A write sanitises first and opens its transaction after.
+
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    sync::Arc,
+    time::Duration,
+};
+
+use loco_rs::model::{ModelError, ModelResult};
+use prometheus_client::{
+    metrics::{counter::Counter, family::Family},
+    registry::Registry,
+};
+use sea_orm::{
+    ActiveValue, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, sea_query::Expr,
+};
+use tokio::{sync::Semaphore, time::timeout};
+
+use super::_entities::posts;
+use crate::domain::{
+    hashing_limits::retry_after_secs,
+    rich_text::{
+        AdminWrite, ContentError, POLICY_VERSION, RemovalReport, RemovalRule, SanitizePolicy,
+        SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
+        search_text::posts_within_bytes,
+    },
+};
+
+/// A body that the write service may store: the sanitiser's output and its
+/// plain-text copy for search.
+///
+/// Only [`StoredContent::new`] builds one, from [`SanitizedHtml`], so no
+/// other text can reach a body column through it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredContent {
+    /// The body as stored.
+    html: SanitizedHtml,
+    /// [`html_to_search_text`] of the body, for `content_text`.
+    text: String,
+}
+
+impl StoredContent {
+    /// The stored form of a sanitised body, with its search text.
+    ///
+    /// - `html`: the sanitiser's output.
+    ///
+    /// The search text is computed here, from the stored bytes, so it always
+    /// matches them. Its cost grows with the body, so an admin write builds
+    /// it on the blocking thread that ran the sanitiser.
+    #[must_use]
+    pub fn new(html: SanitizedHtml) -> Self {
+        let text = html_to_search_text(html.as_str());
+        Self { html, text }
+    }
+
+    /// The body as it is stored.
+    #[must_use]
+    pub fn html(&self) -> &str {
+        self.html.as_str()
+    }
+
+    /// The body's plain-text copy, as `content_text` stores it.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// `columns` with the body set on it: `content`, `content_text`,
+    /// `content_policy` (the current `POLICY_VERSION`) and `content_mac`
+    /// (`NULL` until the integrity tag exists), for the post's own `UPDATE`.
+    ///
+    /// - `columns`: the other columns that the same statement writes.
+    #[must_use]
+    pub fn post_columns(&self, columns: posts::ActiveModel) -> posts::ActiveModel {
+        posts::ActiveModel {
+            content: ActiveValue::Set(Some(self.html().to_owned())),
+            content_text: ActiveValue::Set(self.text.clone()),
+            content_policy: ActiveValue::Set(Some(POLICY_VERSION.to_owned())),
+            content_mac: ActiveValue::Set(None),
+            ..columns
+        }
+    }
+}
+
+/// What an admin write's body comes to, once the sanitiser ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminContent {
+    /// The body may be stored.
+    Accepted(AcceptedContent),
+    /// The body is refused with these findings, at least one and at most
+    /// `crate::domain::rich_text::validate::MAX_FINDINGS`, in the order of
+    /// `validate_content`.
+    Refused(Vec<ContentError>),
+}
+
+/// A body that an admin write may store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedContent {
+    /// The body to store.
+    pub stored: StoredContent,
+    /// What the sanitiser removed or rewrote.
+    pub report: RemovalReport,
+    /// Whether the stored bytes differ from the submitted ones: the drift
+    /// canary (ADR 0013 §5).
+    pub changed: bool,
+}
+
+/// The `rule` value of a drift canary whose change no rule of the removal
+/// report recorded, such as the serializer's own spelling of a void tag
+/// (`<br/>` stored as `<br>`).
+pub const UNRECORDED_RULE: &str = "unrecorded";
+
+/// One label: its name and its value.
+type RuleLabel = [(&'static str, &'static str); 1];
+
+/// The drift canary's metric, `backend3_rich_text_normalized_total{rule}`
+/// (ADR 0013 §5: "backend3 counts the event per rule in a metric"; editor.md
+/// §7.7). A new family that only backend3 has, so it takes the prefix
+/// `backend3_` (`AGENTS.md`, "Metrics"; research: DECISIONS R43 (D195)).
+///
+/// Each admin write whose body the sanitiser changed counts once under every
+/// rule that removed something from it (`rule` is a name of
+/// [`RemovalRule::as_str`]), or once under [`UNRECORDED_RULE`] when no rule
+/// recorded the change. So the values count writes, not removals, and a
+/// write that several rules changed counts under each of them. The labels
+/// are the 18 rules and [`UNRECORDED_RULE`], a set the code bounds, and
+/// every series exists from the start, so an alert on any increase needs no
+/// first canary. It counts when the sanitiser accepts the body, as the
+/// canary's log line does, also when the save then fails on something else.
+///
+/// `App::after_context` registers it and hands it to [`ContentSanitising`];
+/// clones share the same series. The default handle is registered nowhere,
+/// for tests that do not read it.
+#[derive(Debug, Clone, Default)]
+pub struct CanaryMetrics {
+    /// `backend3_rich_text_normalized_total{rule}`.
+    normalized: Family<RuleLabel, Counter>,
+}
+
+impl CanaryMetrics {
+    /// Registers the canary's family on `registry`, with a series for every
+    /// rule and for [`UNRECORDED_RULE`], and returns its handle.
+    ///
+    /// - `registry`: the application's registry, still being built in
+    ///   `App::after_context`.
+    #[must_use]
+    pub fn register(registry: &mut Registry) -> Self {
+        let metrics = Self::default();
+        for rule in RemovalRule::ALL {
+            let _ = metrics.normalized.get_or_create(&[("rule", rule.as_str())]);
+        }
+        let _ = metrics
+            .normalized
+            .get_or_create(&[("rule", UNRECORDED_RULE)]);
+        registry.register(
+            "backend3_rich_text_normalized",
+            "Admin writes whose rich-text body the sanitiser changed (the drift canary), once \
+             for each removal rule that changed it, or as unrecorded for a change that no rule \
+             recorded",
+            metrics.normalized.clone(),
+        );
+        metrics
+    }
+
+    /// Counts one drift canary.
+    ///
+    /// - `report`: what the sanitiser removed from the body that it changed.
+    pub fn count(&self, report: &RemovalReport) {
+        let rules = report.per_rule();
+        if rules.is_empty() {
+            self.normalized
+                .get_or_create(&[("rule", UNRECORDED_RULE)])
+                .inc();
+        }
+        for rule in rules.into_keys() {
+            self.normalized
+                .get_or_create(&[("rule", rule.as_str())])
+                .inc();
+        }
+    }
+}
+
+/// The sanitiser of this process, the permits under which it cleans admin
+/// writes, and the drift canary's metric.
+///
+/// `App::after_context` builds one per process from `settings.rich_text`
+/// and puts it into the shared store; the controllers take it from there
+/// (`controllers::admin::content_sanitising`) and pass it down. Clones share
+/// the sanitiser, the permits and the metric.
+#[derive(Debug, Clone)]
+pub struct ContentSanitising {
+    /// The sanitiser, built once at boot (editor.md §7.2).
+    sanitizer: Arc<Sanitizer>,
+    /// The permits; one is taken for each running sanitiser.
+    free: Arc<Semaphore>,
+    /// How many there are in all.
+    permits: NonZeroUsize,
+    /// How long a write waits for one.
+    wait: Duration,
+    /// Where the drift canary is counted.
+    canary: CanaryMetrics,
+}
+
+/// No permit became free in time, so the body was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the server is sanitising as many bodies as it may (settings.rich_text); try again in \
+     {retry_after_secs} s"
+)]
+pub struct Busy {
+    /// The seconds a client should wait before it tries again, for the
+    /// `Retry-After` header.
+    pub retry_after_secs: u64,
+}
+
+impl ContentSanitising {
+    /// A sanitiser with a new set of permits, all of them free.
+    ///
+    /// - `sanitizer`: the sanitiser, built from the deployment's policy.
+    /// - `permits`: how many bodies may be sanitised at once
+    ///   (`crate::domain::rich_text::run_limits::RunPermits::count`).
+    /// - `wait`: how long a write waits for a permit.
+    /// - `canary`: where the drift canary is counted, the handle that
+    ///   `App::after_context` registered ([`CanaryMetrics::register`]).
+    #[must_use]
+    pub fn new(
+        sanitizer: Sanitizer,
+        permits: NonZeroUsize,
+        wait: Duration,
+        canary: CanaryMetrics,
+    ) -> Self {
+        Self {
+            sanitizer: Arc::new(sanitizer),
+            free: Arc::new(Semaphore::new(permits.get())),
+            permits,
+            wait,
+            canary,
+        }
+    }
+
+    /// The policy the sanitiser was built from.
+    #[must_use]
+    pub fn policy(&self) -> &SanitizePolicy {
+        self.sanitizer.policy()
+    }
+
+    /// How many bodies may be sanitised at once.
+    #[must_use]
+    pub fn permits(&self) -> NonZeroUsize {
+        self.permits
+    }
+
+    /// How long a write waits for a permit.
+    #[must_use]
+    pub fn wait(&self) -> Duration {
+        self.wait
+    }
+
+    /// Runs `work` on a blocking thread under one of the permits, and
+    /// returns its result, or [`Busy`] when no permit became free within the
+    /// wait, in which case `work` never runs.
+    ///
+    /// - `work`: rich-text work that can keep a CPU busy, such as
+    ///   [`Self::check_admin_write`]'s sanitiser run. It owns what it needs.
+    ///
+    /// The permit is moved into the blocking thread's closure, so it is
+    /// released when `work` ends, also by a panic, and not when the caller's
+    /// future is dropped: a client that disconnects cannot add runs beyond
+    /// the permits. `spawn_blocking` is the runtime's own pool for blocking
+    /// work, not the `tokio::spawn` that ADR 0016 keeps background work away
+    /// from: the caller awaits it.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when `work` panicked. Its permit is free again.
+    pub async fn run<T, F>(&self, work: F) -> ModelResult<Result<T, Busy>>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let acquire = Arc::clone(&self.free).acquire_owned();
+        let Ok(permit) = timeout(self.wait, acquire).await else {
+            return Ok(Err(Busy {
+                retry_after_secs: retry_after_secs(self.wait),
+            }));
+        };
+        // Only a closed semaphore fails, and nothing closes this one.
+        let permit = permit.map_err(ModelError::wrap)?;
+        let ran = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        });
+        ran.await.map(Ok).map_err(ModelError::wrap)
+    }
+
+    /// Sanitises and checks the body of an admin write, on a blocking
+    /// thread under a permit ([`Self::run`]), and says whether it may be
+    /// stored.
+    ///
+    /// - `entity`: the table of the record that the body is written to, for
+    ///   the log lines, for example `posts`.
+    /// - `body`: the body as the admin sent it.
+    ///
+    /// Counts the drift canary ([`CanaryMetrics`]) and logs it as a warning,
+    /// and logs a refusal for a body that did not reach a fixed point, a
+    /// defect and a style that broke the alphabet guard as errors (the
+    /// module documentation says why); no log line holds the body.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with the `SanitizeError` when the sanitiser
+    ///   broke one of its own invariants, a bug;
+    /// - [`ModelError::Any`] when the run panicked. Its permit is free again.
+    pub async fn check_admin_write(
+        &self,
+        entity: &'static str,
+        body: String,
+    ) -> ModelResult<Result<AdminContent, Busy>> {
+        let sanitizer = Arc::clone(&self.sanitizer);
+        let ran = self
+            .run(move || {
+                let checked =
+                    check_admin_write(&body, sanitizer.sanitize(&body), sanitizer.policy());
+                match checked {
+                    AdminWrite::Accepted(accepted) => Ok(AdminContent::Accepted(AcceptedContent {
+                        stored: StoredContent::new(accepted.html),
+                        report: accepted.report,
+                        changed: accepted.changed,
+                    })),
+                    AdminWrite::Refused(findings) => Ok(AdminContent::Refused(findings)),
+                    AdminWrite::Defect(error) => Err(error),
+                }
+            })
+            .await?;
+        let outcome = match ran {
+            Ok(outcome) => outcome,
+            Err(busy) => return Ok(Err(busy)),
+        };
+        match &outcome {
+            Ok(AdminContent::Accepted(accepted)) => self.record_accepted(entity, accepted),
+            Ok(AdminContent::Refused(findings)) => log_refused(entity, findings),
+            Err(error) => tracing::error!(
+                entity,
+                error = %error,
+                "the sanitiser broke one of its invariants on an admin write; the write is refused"
+            ),
+        }
+        outcome.map(Ok).map_err(ModelError::wrap)
+    }
+
+    /// Records what an accepted body says about the sanitiser: the drift
+    /// canary, counted ([`CanaryMetrics::count`]) and logged as a warning,
+    /// and a style that broke the alphabet guard, a bug of the style grammar
+    /// (`RemovalRule::StyleOutsideAlphabet`), logged as an error.
+    ///
+    /// - `entity`: the table the body is written to.
+    /// - `accepted`: the accepted body.
+    fn record_accepted(&self, entity: &'static str, accepted: &AcceptedContent) {
+        let outside_alphabet = accepted.report.count(RemovalRule::StyleOutsideAlphabet);
+        if outside_alphabet > 0 {
+            tracing::error!(
+                entity,
+                styles = outside_alphabet,
+                "the style grammar wrote a style outside the alphabet guard; the styles were \
+                 dropped"
+            );
+        }
+        if accepted.changed {
+            self.canary.count(&accepted.report);
+            tracing::warn!(
+                entity,
+                rules = %rule_counts(&accepted.report),
+                "the sanitiser changed an admin write's body (the drift canary)"
+            );
+        }
+    }
+}
+
+/// Logs a refusal that means a bug rather than the client's mistake: a body
+/// that did not reach a fixed point.
+///
+/// - `entity`: the table the body was to be written to.
+/// - `findings`: the refusal's findings.
+fn log_refused(entity: &'static str, findings: &[ContentError]) {
+    for finding in findings {
+        if let ContentError::ContentNotNormalisable { passes } = finding {
+            tracing::error!(
+                entity,
+                passes,
+                "an admin write's body did not reach a fixed point; the parser and the \
+                 serializer disagree"
+            );
+        }
+    }
+}
+
+/// How [`rebuild_post_search_text`] reads the posts: by id, in batches that
+/// hold at most `rows` posts and, from the second post of a batch on, at
+/// most `bytes` of stored body and search text.
+///
+/// The rebuild holds a whole batch in memory, and one stored body may be
+/// several MiB (`settings.rich_text.max_output_bytes`, editor.md §7.2), so
+/// a row limit alone would let a batch of large bodies take hundreds of MiB
+/// in the pod beside the server. A post larger than `bytes` is read alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchTextBatches {
+    /// The most posts that one batch reads.
+    pub rows: NonZeroU64,
+    /// The most bytes of `content` and `content_text` that one batch reads
+    /// (`posts_within_bytes`); its first post is read whatever its size.
+    pub bytes: u64,
+}
+
+impl SearchTextBatches {
+    /// The `rebuild_search_text` task's batches: 100 posts and 16 MiB. A
+    /// batch of the usual bodies, a few KiB each, is 100 posts; one of the
+    /// largest that the write service stores is a single post.
+    pub const TASK: Self = Self {
+        rows: NonZeroU64::new(100).expect("positive"),
+        bytes: 16 * 1024 * 1024,
+    };
+}
+
+/// What [`rebuild_post_search_text`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchTextRebuild {
+    /// The batches it read (`SearchTextBatches`).
+    pub batches: u64,
+    /// The posts it read, those in the trash included.
+    pub posts: u64,
+    /// The posts whose `content_text` it rewrote.
+    pub rewritten: u64,
+    /// The posts whose body a write changed between the read and the
+    /// rewrite: that write stored their search text itself, so they were
+    /// left as it left them.
+    pub skipped: u64,
+}
+
+/// What [`refresh_post_search_text`] did with one post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchTextStep {
+    /// The search text that was read is already the body's.
+    InStep,
+    /// The search text was rewritten.
+    Rewritten,
+    /// The post's body is no longer the one that was read, or the post is
+    /// gone: nothing was written.
+    Skipped,
+}
+
+/// Brings the search text of post `id` in step with the body that was read
+/// with it: [`rebuild_post_search_text`]'s step for one post.
+///
+/// - `db`: the application's pool; the rewrite is a statement of its own.
+/// - `id`: the post.
+/// - `read_body`: its `content` as it was read, `None` for NULL.
+/// - `read_text`: its `content_text` as it was read with that body.
+///
+/// When `read_text` is already [`html_to_search_text`] of the body (the
+/// empty text for no body, the column's default), it writes nothing.
+/// Otherwise it sets only `content_text`, and only while the row still holds
+/// `read_body`, compared in the `UPDATE` itself (`IS NULL` for no body): a
+/// save that changed the body after the read stored the search text of its
+/// own body, which this never undoes. `updated_at` and `updated_by` stay,
+/// and no revision or activity entry is written, because the search text is
+/// derived from the body that the last revision already holds.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the `UPDATE` fails.
+pub async fn refresh_post_search_text(
+    db: &DatabaseConnection,
+    id: i64,
+    read_body: Option<&str>,
+    read_text: &str,
+) -> ModelResult<SearchTextStep> {
+    let text = html_to_search_text(read_body.unwrap_or_default());
+    if text == read_text {
+        return Ok(SearchTextStep::InStep);
+    }
+    let unchanged = match read_body {
+        Some(body) => posts::Column::Content.eq(body),
+        None => posts::Column::Content.is_null(),
+    };
+    let rewritten = posts::Entity::update_many()
+        .col_expr(posts::Column::ContentText, Expr::value(text))
+        .filter(posts::Column::Id.eq(id))
+        .filter(unchanged)
+        .exec(db)
+        .await?;
+    Ok(if rewritten.rows_affected == 0 {
+        SearchTextStep::Skipped
+    } else {
+        SearchTextStep::Rewritten
+    })
+}
+
+/// Recomputes `content_text` of every post, live or in the trash, from its
+/// stored body with [`html_to_search_text`] (ADR 0020 §2: "an idempotent task
+/// recomputes every row, to be run whenever the function changes"), and
+/// rewrites the rows whose copy differs. The `rebuild_search_text` task runs
+/// it under its task lock.
+///
+/// - `db`: the application's pool; each rewrite is a statement of its own.
+/// - `batches`: how many posts, and how many of their bytes, one read takes
+///   ([`SearchTextBatches::TASK`] for the task).
+///
+/// Each batch reads the sizes of the next posts first, then the bodies and
+/// texts of as many as `batches` allows. `octet_length` gives a value's
+/// stored size from its header, without reading a value that PostgreSQL
+/// keeps out of line, so the first read stays small whatever the bodies
+/// hold. Each post then goes through [`refresh_post_search_text`], which
+/// never undoes a save that came meanwhile. A second run rewrites nothing.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when a query fails; the rows rewritten before it
+/// stay rewritten, which a second run completes.
+pub async fn rebuild_post_search_text(
+    db: &DatabaseConnection,
+    batches: SearchTextBatches,
+) -> ModelResult<SearchTextRebuild> {
+    let mut done = SearchTextRebuild::default();
+    let mut after = i64::MIN;
+    loop {
+        // Both columns count: the text can be as long as the body.
+        let sizes: Vec<(i64, i64)> = posts::Entity::find()
+            .select_only()
+            .column(posts::Column::Id)
+            .column_as(
+                Expr::cust(
+                    "(COALESCE(octet_length(content), 0) + octet_length(content_text))::bigint",
+                ),
+                "bytes",
+            )
+            .filter(posts::Column::Id.gt(after))
+            .order_by_asc(posts::Column::Id)
+            .limit(batches.rows.get())
+            .into_tuple()
+            .all(db)
+            .await?;
+        let bytes: Vec<u64> = sizes
+            .iter()
+            .map(|&(_, size)| u64::try_from(size).unwrap_or_default())
+            .collect();
+        let taken = posts_within_bytes(&bytes, batches.bytes);
+        let Some(&(last, _)) = taken.checked_sub(1).and_then(|index| sizes.get(index)) else {
+            return Ok(done);
+        };
+        // The posts up to the last one that fits; a post purged since the
+        // first read is no longer there, and ids only grow, so no other
+        // comes in between.
+        let batch: Vec<(i64, Option<String>, String)> = posts::Entity::find()
+            .select_only()
+            .columns([
+                posts::Column::Id,
+                posts::Column::Content,
+                posts::Column::ContentText,
+            ])
+            .filter(posts::Column::Id.gt(after))
+            .filter(posts::Column::Id.lte(last))
+            .order_by_asc(posts::Column::Id)
+            .into_tuple()
+            .all(db)
+            .await?;
+        after = last;
+        done.batches += 1;
+        for (id, content, stored_text) in batch {
+            done.posts += 1;
+            match refresh_post_search_text(db, id, content.as_deref(), &stored_text).await? {
+                SearchTextStep::InStep => {}
+                SearchTextStep::Rewritten => done.rewritten += 1,
+                SearchTextStep::Skipped => done.skipped += 1,
+            }
+        }
+    }
+}
+
+/// The removal counts per rule of `report` as one log value, such as
+/// `attribute_not_allowed=2 comment_removed=1`, or `none` for an empty
+/// report (a rewrite that the report does not record).
+///
+/// - `report`: what the sanitiser removed.
+fn rule_counts(report: &RemovalReport) -> String {
+    let counts: Vec<String> = report
+        .per_rule()
+        .into_iter()
+        .map(|(rule, count)| format!("{}={count}", rule.as_str()))
+        .collect();
+    if counts.is_empty() {
+        "none".to_owned()
+    } else {
+        counts.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Sender};
+
+    use prometheus_client::encoding::text::encode;
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    /// Ends a test that would hang; no passing test waits this long.
+    const HANG: Duration = Duration::from_secs(60);
+
+    /// A sanitiser of content-v1 with `permits` permits, for which a write
+    /// waits `wait`, counting its canaries nowhere.
+    fn sanitising(permits: usize, wait: Duration) -> ContentSanitising {
+        counted(permits, wait, CanaryMetrics::default())
+    }
+
+    /// [`sanitising`], counting its canaries in `canary`.
+    fn counted(permits: usize, wait: Duration, canary: CanaryMetrics) -> ContentSanitising {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        ContentSanitising::new(
+            sanitizer,
+            NonZeroUsize::new(permits).expect("positive"),
+            wait,
+            canary,
+        )
+    }
+
+    /// Work for [`ContentSanitising::run`] that takes until the test releases
+    /// it: the work, the signal that it has started, and the sender that
+    /// ends it. The work returns whether the test released it.
+    fn held_work() -> (
+        impl FnOnce() -> bool + Send + 'static,
+        oneshot::Receiver<()>,
+        Sender<()>,
+    ) {
+        let (started, has_started) = oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let work = move || {
+            // A test that has failed may have dropped the receiver.
+            let _ = started.send(());
+            released.recv_timeout(HANG).is_ok()
+        };
+        (work, has_started, release)
+    }
+
+    /// The canary's series of `registry` that are not zero, as `rule=value`,
+    /// sorted.
+    fn canaries(registry: &Registry) -> Vec<String> {
+        let mut text = String::new();
+        encode(&mut text, registry).expect("encodes");
+        let mut counted: Vec<String> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("backend3_rich_text_normalized_total{rule=\""))
+            .filter_map(|rest| rest.split_once("\"} "))
+            .filter(|(_, value)| *value != "0")
+            .map(|(rule, value)| format!("{rule}={value}"))
+            .collect();
+        counted.sort();
+        counted
+    }
+
+    #[test]
+    fn the_stored_content_is_the_sanitiser_s_output_with_its_search_text() {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let output = sanitizer
+            .sanitize("<p>Árvíztűrő <strong>tükörfúrógép</strong></p>")
+            .expect("a small body");
+        let stored = StoredContent::new(output.html.clone());
+        assert_eq!(stored.html(), output.html.as_str());
+        assert_eq!(stored.text(), html_to_search_text(output.html.as_str()));
+        let columns = stored.post_columns(posts::ActiveModel {
+            title: ActiveValue::Set("Cím".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(
+            columns.content,
+            ActiveValue::Set(Some(stored.html().to_owned()))
+        );
+        assert_eq!(
+            columns.content_text,
+            ActiveValue::Set(stored.text().to_owned())
+        );
+        assert_eq!(
+            columns.content_policy,
+            ActiveValue::Set(Some("content-v2".to_owned()))
+        );
+        assert_eq!(columns.content_mac, ActiveValue::Set(None));
+        // The other columns of the statement stay.
+        assert_eq!(columns.title, ActiveValue::Set("Cím".to_owned()));
+        assert_eq!(columns.id, ActiveValue::NotSet);
+    }
+
+    #[test]
+    fn the_rule_counts_name_each_rule_once() {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let report = sanitizer
+            .sanitize(r#"<p class="a" id="b">x<!-- c --></p>"#)
+            .expect("a small body")
+            .report;
+        assert_eq!(
+            rule_counts(&report),
+            "comment_removed=1 attribute_not_allowed=2"
+        );
+        assert_eq!(rule_counts(&RemovalReport::default()), "none");
+    }
+
+    #[tokio::test]
+    async fn an_admin_write_is_accepted_refused_or_a_defect() {
+        let sanitising = sanitising(1, HANG);
+        let accepted = sanitising
+            .check_admin_write("posts", r#"<p onclick="x">Szöveg</p>"#.to_owned())
+            .await
+            .expect("no defect")
+            .expect("a permit");
+        let AdminContent::Accepted(accepted) = accepted else {
+            panic!("{accepted:?}");
+        };
+        assert_eq!(accepted.stored.html(), "<p>Szöveg</p>");
+        assert_eq!(accepted.stored.text(), "Szöveg");
+        assert!(accepted.changed);
+        assert_eq!(accepted.report.count(RemovalRule::AttributeNotAllowed), 1);
+
+        let refused = sanitising
+            .check_admin_write(
+                "posts",
+                "<p><img src=\"/storage/uploads/a.jpg\"></p>".to_owned(),
+            )
+            .await
+            .expect("no defect")
+            .expect("a permit");
+        assert_eq!(
+            refused,
+            AdminContent::Refused(vec![ContentError::ImageAltMissing {
+                index: NonZeroUsize::new(1),
+                src: Some("/storage/uploads/a.jpg".to_owned()),
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_free_permit_the_body_is_never_read() {
+        let sanitising = sanitising(1, Duration::from_millis(20));
+        // Hold the only permit, as a running sanitiser would.
+        let held = Arc::clone(&sanitising.free)
+            .acquire_owned()
+            .await
+            .expect("a permit");
+        let refused = sanitising
+            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .await
+            .expect("no defect");
+        assert_eq!(
+            refused,
+            Err(Busy {
+                retry_after_secs: 1
+            })
+        );
+        drop(held);
+        let accepted = sanitising
+            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .await
+            .expect("no defect");
+        assert!(matches!(accepted, Ok(AdminContent::Accepted(_))));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_write_runs_once_the_permit_is_free() {
+        // A run of the service on a blocking thread holds the only permit.
+        // The runtime's one thread stays free meanwhile, so the test releases
+        // the run while the write waits, and the write then gets the permit.
+        let sanitising = sanitising(1, HANG);
+        let (work, has_started, release) = held_work();
+        let (released, outcome, ()) = tokio::join!(
+            sanitising.run(work),
+            async {
+                has_started.await.expect("the blocking run started");
+                sanitising
+                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .await
+            },
+            async {
+                // Released only once the write waits: it is the run's
+                // permit that it waits for, not a free one.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                release.send(()).expect("the blocking run waits");
+            }
+        );
+        assert_eq!(
+            released.expect("no panic"),
+            Ok(true),
+            "released by the test"
+        );
+        assert!(matches!(
+            outcome.expect("no defect"),
+            Ok(AdminContent::Accepted(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_run_holds_its_permit_until_its_work_ends() {
+        // `check_admin_write` sanitises through `run`, so this is the bound on
+        // how many sanitiser runs go at once: while a run of the service
+        // works, a write finds no permit.
+        let sanitising = sanitising(1, Duration::from_millis(20));
+        let (work, has_started, release) = held_work();
+        let (released, ()) = tokio::join!(sanitising.run(work), async {
+            has_started.await.expect("the run started");
+            for _ in 0..3 {
+                let busy = sanitising
+                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .await
+                    .expect("no defect");
+                assert_eq!(
+                    busy,
+                    Err(Busy {
+                        retry_after_secs: 1
+                    })
+                );
+            }
+            release.send(()).expect("the run still works");
+        });
+        assert_eq!(released.expect("no panic"), Ok(true));
+        let accepted = sanitising
+            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .await
+            .expect("no defect");
+        assert!(matches!(accepted, Ok(AdminContent::Accepted(_))));
+    }
+
+    #[tokio::test]
+    async fn a_run_keeps_its_permit_when_its_caller_is_dropped() {
+        // A client that disconnects drops the request's future; the run goes
+        // on and keeps the permit, so the client cannot start more runs than
+        // there are permits by sending and dropping requests.
+        let sanitising = sanitising(1, Duration::from_millis(20));
+        let (work, has_started, release) = held_work();
+        {
+            let caller = sanitising.run(work);
+            tokio::pin!(caller);
+            tokio::select! {
+                _ = &mut caller => panic!("the work ended before the release"),
+                started = has_started => started.expect("the run started"),
+            }
+        }
+        let busy = sanitising
+            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .await
+            .expect("no defect");
+        assert!(busy.is_err(), "{busy:?}");
+        release.send(()).expect("the run still works");
+        // The permit comes back when the work ends, a moment after the
+        // release.
+        let accepted = timeout(HANG, async {
+            loop {
+                let outcome = sanitising
+                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .await
+                    .expect("no defect");
+                if let Ok(outcome) = outcome {
+                    break outcome;
+                }
+            }
+        })
+        .await
+        .expect("the permit came back");
+        assert!(matches!(accepted, AdminContent::Accepted(_)));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_panics_is_an_error_and_frees_its_permit() {
+        let sanitising = sanitising(1, Duration::from_millis(500));
+        let panicked = sanitising
+            .run(|| -> u8 { panic!("a bug in the work") })
+            .await;
+        assert!(matches!(panicked, Err(ModelError::Any(_))), "{panicked:?}");
+        let ran = sanitising.run(|| 7_u8).await.expect("no panic");
+        assert_eq!(ran, Ok(7));
+    }
+
+    #[tokio::test]
+    async fn the_canary_counts_each_changed_write_once_per_rule() {
+        let mut registry = Registry::default();
+        let sanitising = counted(1, HANG, CanaryMetrics::register(&mut registry));
+        let mut text = String::new();
+        encode(&mut text, &registry).expect("encodes");
+        let series: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("backend3_rich_text_normalized_total{"))
+            .collect();
+        // Every rule and `unrecorded`, from the start, at zero.
+        assert_eq!(series.len(), RemovalRule::ALL.len() + 1, "{text}");
+        assert!(series.iter().all(|line| line.ends_with(" 0")), "{text}");
+        for rule in RemovalRule::ALL
+            .map(RemovalRule::as_str)
+            .iter()
+            .chain([&UNRECORDED_RULE])
+        {
+            let name = format!("backend3_rich_text_normalized_total{{rule=\"{rule}\"}} 0");
+            assert!(series.contains(&name.as_str()), "{name}: {text}");
+        }
+
+        let write = |body: &str| {
+            let body = body.to_owned();
+            let sanitising = sanitising.clone();
+            async move {
+                sanitising
+                    .check_admin_write("posts", body)
+                    .await
+                    .expect("no defect")
+                    .expect("a permit")
+            }
+        };
+        // Two removals of one rule and one of another: once each.
+        let AdminContent::Accepted(accepted) =
+            write(r#"<p class="a" id="b">x<!-- c --></p>"#).await
+        else {
+            panic!("accepted");
+        };
+        assert!(accepted.changed);
+        assert_eq!(
+            canaries(&registry),
+            ["attribute_not_allowed=1", "comment_removed=1"]
+        );
+        write(r#"<p onclick="x">y</p>"#).await;
+        assert_eq!(
+            canaries(&registry),
+            ["attribute_not_allowed=2", "comment_removed=1"]
+        );
+        // A body that stays as it is, and a refused one, count nothing.
+        let AdminContent::Accepted(kept) = write("<p>Szöveg</p>").await else {
+            panic!("accepted");
+        };
+        assert!(!kept.changed);
+        let refused = write(r#"<p><img src="/storage/uploads/a.jpg"></p>"#).await;
+        assert!(matches!(refused, AdminContent::Refused(_)), "{refused:?}");
+        assert_eq!(
+            canaries(&registry),
+            ["attribute_not_allowed=2", "comment_removed=1"]
+        );
+        // A change that no rule recorded.
+        let AdminContent::Accepted(respelled) = write("<p>a<br/>b</p>").await else {
+            panic!("accepted");
+        };
+        assert!(respelled.changed);
+        assert!(respelled.report.per_rule().is_empty());
+        assert_eq!(
+            canaries(&registry),
+            [
+                "attribute_not_allowed=2",
+                "comment_removed=1",
+                "unrecorded=1"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_canary_counts_a_report_under_its_rules() {
+        let mut registry = Registry::default();
+        let canary = CanaryMetrics::register(&mut registry);
+        canary.count(&RemovalReport::default());
+        assert_eq!(canaries(&registry), ["unrecorded=1"]);
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let report = sanitizer
+            .sanitize(r#"<p style="color: url(x)" class="a">x</p>"#)
+            .expect("a small body")
+            .report;
+        canary.count(&report);
+        let mut expected: Vec<String> = report
+            .per_rule()
+            .into_keys()
+            .map(|rule| format!("{}=1", rule.as_str()))
+            .chain(["unrecorded=1".to_owned()])
+            .collect();
+        expected.sort();
+        assert_eq!(canaries(&registry), expected);
+        assert!(expected.len() > 2, "{expected:?}");
+    }
+
+    #[test]
+    fn the_permits_and_the_wait_are_as_built() {
+        let sanitising = sanitising(3, Duration::from_secs(5));
+        assert_eq!(sanitising.permits().get(), 3);
+        assert_eq!(sanitising.wait(), Duration::from_secs(5));
+        assert_eq!(sanitising.policy(), &SanitizePolicy::content_v1());
+        assert_eq!(
+            Busy {
+                retry_after_secs: 5
+            }
+            .to_string(),
+            "the server is sanitising as many bodies as it may (settings.rich_text); try again \
+             in 5 s"
+        );
+    }
+}

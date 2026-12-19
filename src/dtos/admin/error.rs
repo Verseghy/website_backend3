@@ -26,14 +26,16 @@
 //! `Retry-After` header. `server_busy` answers a sign-in, or another check
 //! of a password, that got no permit to hash it
 //! (`models::password_hashing`) or no database connection
-//! (`models::sign_in_connections`) in time, with a `Retry-After` header too.
-//! The seven
-//! codes of a refused rich-text
-//! body (editor.md §7.6) came with the validator that finds them,
-//! `domain::rich_text::validate_content`, before the post and page writes
-//! that answer them: each finding is a [`super::content::ContentError`],
-//! `{code, index, detail}`, and the codes needed their Hungarian messages
-//! first.
+//! (`models::sign_in_connections`) in time, and a write whose rich-text body
+//! got no permit at the sanitiser in time (`models::content`, under
+//! `settings.rich_text`), with a `Retry-After` header too.
+//! The seven codes of a refused rich-text body (editor.md §7.6) came with
+//! the validator that finds them, `domain::rich_text::validate_content`,
+//! before the post write that answers them: each finding is a
+//! [`super::content::ContentError`], `{code, index, detail}`, and the codes
+//! needed their Hungarian messages first. That answer is a
+//! [`super::content::ContentErrorEnvelope`]: this envelope with the first
+//! finding and every finding in `problems` (ADR 0094).
 //!
 //! The shared admin list contract (the first list, labels, parity SHR-02
 //! and SHR-03) adds the six refusals of a list request's query, one per
@@ -296,10 +298,12 @@ pub enum ErrorCode {
     /// same answer, whatever account it names. The `Retry-After` header says
     /// how many seconds to wait.
     TooManyAttempts,
-    /// `503`: the server is checking as many passwords as it can, or has no
-    /// free database connection for another sign-in. Nothing was done or
-    /// counted as a failure, and the answer says nothing about the password.
-    /// The `Retry-After` header says how many seconds to wait.
+    /// `503`: the server is checking as many passwords as it can, has no
+    /// free database connection for another sign-in, or is sanitising as many
+    /// rich-text bodies as it may (`models::content`, `settings.rich_text`).
+    /// Nothing was done, stored or counted as a failure, and the answer says
+    /// nothing about the password or the body. The `Retry-After` header says
+    /// how many seconds to wait.
     ServerBusy,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image

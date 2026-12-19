@@ -78,6 +78,8 @@ The collation gets its own name instead of relying on the predefined `hu-x-icu`,
 | Maintenance | the post model's `before_save` hook recomputes it whenever `content` changes; the importer fills it after body normalisation (ADR 0017); an idempotent `cargo loco` task recomputes every row, to be run whenever the function changes |
 | Scope | posts only. `title` and `description` are already plain text and are searched directly. |
 
+Editorial note (2026-12-19, under [ADR 0001](0001-record-architecture-decisions.md) §6): the "Maintenance" row names a `before_save` hook as the place that recomputes `content_text`. As built, the content write service of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5 recomputes it from the body it stores and sets it in the same `UPDATE` as `content` and `content_policy` (`StoredContent` in `src/models/content.rs`; [editor.md](../editor.md) §7.7), because only that service writes a body and a `before_save` hook cannot be handed the sanitiser's output. The rule of this section is unchanged: `content_text` follows every change of `content`, the importer fills it, and the `rebuild_search_text` task recomputes every row when the function changes.
+
 ### 3. Matching
 
 | Step | Rule |

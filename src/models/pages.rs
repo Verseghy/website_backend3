@@ -407,8 +407,9 @@ struct RowValues<'a> {
     /// write service may (ADR 0013 §6, editor.md §8.1), and a tag binds its
     /// row's id, so the source's would not verify on a copy. Writing the
     /// source's bytes here, untagged, is interim: the content write service
-    /// does not exist yet, no other write sets a page body, and none is
-    /// served yet. Once that service writes page bodies, a copy must write
+    /// (`super::content`) does not write page bodies yet, it has the posts'
+    /// columns only, no other write sets a page body, and none is served
+    /// yet. Once that service writes page bodies, a copy must write
     /// its body through it, in the copy's transaction and tagged for the
     /// copy's id; an untagged body written here would then be an out-of-band
     /// write, which the read path counts and the planned monitoring alerts on
