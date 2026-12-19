@@ -2,7 +2,8 @@
 
 /**
  * A Europe/Budapest wall time, written `YYYY-MM-DD HH:MM:SS`, such as
- * `2026-09-28 08:00:00`: the start or the end of an event.
+ * `2026-09-28 08:00:00`: the start or the end of an event, or the end of a
+ * notice's visibility.
  *
  * The time that the school's clocks show, whatever the browser's time zone,
  * in whole seconds, with no `T`, no fraction and no offset. Show it as it is

@@ -361,6 +361,7 @@ describe("the filters of the log", () => {
       "Bejegyzés",
       "Címke",
       "Diáktoll-szám",
+      "Értesítés",
       "Esemény",
       "Étel",
       "Felhasználó",

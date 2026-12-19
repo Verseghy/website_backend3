@@ -23,6 +23,7 @@ pub mod labels;
 pub mod list;
 pub mod media;
 pub mod menu_items;
+pub mod notices;
 pub mod pages;
 pub mod posts;
 pub mod site_settings;

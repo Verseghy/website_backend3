@@ -5,7 +5,7 @@
 //!
 //! What every resource shares is checked for each of them in turn (labels,
 //! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
-//! Diáktoll issues, partner banners):
+//! Diáktoll issues, partner banners, notices):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -71,10 +71,11 @@ enum Resource {
     Events,
     DiaktollIssues,
     Banners,
+    Notices,
 }
 
 impl Resource {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -86,6 +87,7 @@ impl Resource {
         Self::Events,
         Self::DiaktollIssues,
         Self::Banners,
+        Self::Notices,
     ];
 
     /// The resource's table.
@@ -102,6 +104,7 @@ impl Resource {
             Self::Events => "events",
             Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
+            Self::Notices => "notices",
         }
     }
 
@@ -116,6 +119,7 @@ impl Resource {
         match self {
             Self::Posts | Self::Pages | Self::Events | Self::DiaktollIssues => "title",
             Self::Banners => "alt",
+            Self::Notices => "message",
             _ => "name",
         }
     }
@@ -160,6 +164,7 @@ impl Resource {
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
             Self::DiaktollIssues => &["title", "date", "pdf", "cover_image", "published"],
             Self::Banners => &["image", "alt", "link", "height", "visible"],
+            Self::Notices => &["message", "link", "priority", "visible_until"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
@@ -220,6 +225,11 @@ impl Resource {
                 "/api/admin/banners",
                 json!({"image": "uploads/partnerek/logo.png", "alt": "Partner iskola",
                        "link": "/pages/partner", "height": null, "visible": true}),
+            ),
+            Self::Notices => (
+                "/api/admin/notices",
+                json!({"message": "Holnap zárva", "link": null, "priority": "low",
+                       "visible_until": null}),
             ),
         };
         let response = send_raw(
