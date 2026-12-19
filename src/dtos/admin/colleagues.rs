@@ -1,5 +1,5 @@
 //! Wire types of the colleagues, „munkatársak” (parity COL-01, COL-02,
-//! COL-04, COL-06).
+//! COL-04, COL-05, COL-06).
 //!
 //! `GET /api/admin/colleagues` answers a `ListResponse<ColleagueResponse>`
 //! (`super::list`), and `GET /api/admin/colleagues/{id}` one
@@ -10,12 +10,18 @@
 //! of `super::write` (ADR 0011 §4, ADR 0064). Both answer the saved colleague
 //! as a [`ColleagueResponse`], and so does the image upload,
 //! `POST /api/admin/colleagues/{id}/image`, whose body is no JSON.
+//!
+//! `DELETE /api/admin/colleagues/{id}` (into the trash) and
+//! `POST /api/admin/colleagues/{id}/restore` read no body and answer the
+//! colleague as a [`ColleagueResponse`]. The list of the trash
+//! (`trashed=true`) sends each colleague with `deleted`, when and by whom it
+//! was deleted (`super::trash`); no other answer has the member.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use super::write::deserialize_object;
+use super::{trash::DeletionResponse, write::deserialize_object};
 use crate::domain::colleagues;
 
 /// The heading of the public „Munkatársak” page that a colleague is listed
@@ -112,6 +118,10 @@ pub struct ColleagueResponse {
     /// as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of a colleague create: the fields that it writes, and no other.
@@ -307,9 +317,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::colleagues::{
-        AWARDS_FIELD, CATEGORY_FIELD, IMAGE_FIELD, JOBS_FIELD, NAME_FIELD, ROLES_FIELD,
-        SUBJECTS_FIELD,
+    use crate::{
+        domain::colleagues::{
+            AWARDS_FIELD, CATEGORY_FIELD, IMAGE_FIELD, JOBS_FIELD, NAME_FIELD, ROLES_FIELD,
+            SUBJECTS_FIELD,
+        },
+        dtos::admin::history::ActorResponse,
     };
 
     #[test]
@@ -347,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn a_colleague_serializes_with_its_fields_and_its_version() {
+    fn a_colleague_serializes_with_its_fields_and_its_version_and_a_deletion_in_the_trash() {
         let colleague = ColleagueResponse {
             id: 7,
             name: "Dr. Alma Próba".to_owned(),
@@ -358,21 +371,45 @@ mod tests {
             image: None,
             category: ColleagueCategory::Management,
             version: "2026-12-11T08:15:30.000001Z".parse().expect("RFC 3339"),
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(colleague).expect("serializes"),
-            json!({
-                "id": 7,
-                "name": "Dr. Alma Próba",
-                "jobs": "Igazgató",
-                "subjects": null,
-                "roles": null,
-                "awards": "Első díj\nMásodik díj",
-                "image": null,
-                "category": "management",
-                "version": "2026-12-11T08:15:30.000001Z",
-            })
-        );
+        let mut json = json!({
+            "id": 7,
+            "name": "Dr. Alma Próba",
+            "jobs": "Igazgató",
+            "subjects": null,
+            "roles": null,
+            "awards": "Első díj\nMásodik díj",
+            "image": null,
+            "category": "management",
+            "version": "2026-12-11T08:15:30.000001Z",
+        });
+        // Every answer but the list of the trash leaves `deleted` out.
+        assert_eq!(serde_json::to_value(&colleague).expect("serializes"), json);
+        let trashed = ColleagueResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..colleague
+        };
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+    }
+
+    #[test]
+    fn the_response_binding_sends_the_deletion_only_where_it_has_one() {
+        let response = ColleagueResponse::decl(&ts_rs::Config::default());
+        for member in [
+            "id: number",
+            "version: string",
+            "image: string | null",
+            "category: ColleagueCategory",
+            // Optional: only the list of the trash sends it.
+            "deleted?: DeletionResponse",
+        ] {
+            assert!(response.contains(member), "{member}: {response}");
+        }
     }
 
     #[test]

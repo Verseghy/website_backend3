@@ -86,7 +86,7 @@ async fn draft(ctx: &AppContext, title: &str, id: i64) {
 }
 
 /// A volume of the test's own for the uploads and the `DeleteOwnedFiles` job.
-fn use_owned_volume(ctx: &AppContext) -> TempMedia {
+pub(super) fn use_owned_volume(ctx: &AppContext) -> TempMedia {
     let volume = use_volume(ctx, 0);
     let media = volume.settings().clone();
     let handles = OwnedFiles::with_owners(media, FILE_OWNERS).expect("the registry");

@@ -9,10 +9,10 @@
 //! names the file of a save that failed. The edit: it keeps the image, clears
 //! it or brings an earlier one back, and names no other; a stored value that
 //! names no file is answered as no image, with a warning, until a save clears
-//! it. No step removes a file: the colleagues' permanent delete, which comes
-//! with their trash, will. The upload path that every entity's image shares
-//! has its own tests (`media_upload.rs`), and so has the version that an
-//! upload states (`admin_stale_save.rs`). Every account and colleague is
+//! it. No step here removes a file: the colleague's permanent delete does
+//! (`admin_colleagues_trash.rs`). The upload path that every entity's image
+//! shares has its own tests (`media_upload.rs`), and so has the version that
+//! an upload states (`admin_stale_save.rs`). Every account and colleague is
 //! invented, and every test has a media volume of its own.
 
 use std::{
@@ -63,7 +63,7 @@ use crate::support::{
 };
 
 /// The folder of the colleagues' images on the volume and in their addresses.
-const FOLDER: &str = "colleagues_images";
+pub(super) const FOLDER: &str = "colleagues_images";
 
 /// The module whose log lines the warnings are.
 const TARGET: &str = "backend3::controllers::admin::colleagues";
@@ -81,7 +81,7 @@ async fn upload(
 }
 
 /// Uploads a small PNG for colleague `id` and returns its address.
-async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> String {
+pub(super) async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> String {
     let png = image_fixture("png/rgb.png");
     let response = upload(app, Some(user), id, "kep.png", &png).await;
     assert_eq!(response.status_code(), StatusCode::OK);
@@ -90,7 +90,7 @@ async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> Str
 }
 
 /// The file name in a colleague image's address.
-fn name_in(address: &str) -> &str {
+pub(super) fn name_in(address: &str) -> &str {
     address
         .strip_prefix("/storage/colleagues_images/")
         .unwrap_or_else(|| panic!("{address} is no colleague image"))
@@ -527,7 +527,7 @@ async fn a_save_that_fails_after_the_file_is_stored_is_500_warns_and_changes_no_
 async fn an_edit_keeps_clears_or_reverts_the_image_and_no_write_removes_a_file() {
     // SHR-15, MEDIA-01, ADR 0011 §4 and §6: a replaced or cleared file stays,
     // because a revision shows it and a revert needs it. Only the colleague's
-    // permanent delete will remove it.
+    // permanent delete removes it (`admin_colleagues_trash.rs`).
     with_server(|server, ctx| async move {
         let volume = use_volume(&ctx, 0);
         let app = (&server, &ctx);

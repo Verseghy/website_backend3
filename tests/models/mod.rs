@@ -9,6 +9,7 @@ mod banners_order;
 mod canteen_days;
 mod canteen_days_write;
 mod colleagues;
+mod colleagues_trash;
 mod colleagues_write;
 mod content;
 mod credentials;
