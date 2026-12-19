@@ -14,10 +14,13 @@
 //! shift (a fraction of a second, a session time zone), and only a read-back
 //! shows that it did not.
 //!
-//! So far only the events step runs it, over their start, end and audit
-//! instants. V11's other parts that §10 lists (the UTC columns of the other
-//! tables, the canteen audit rule and the Budapest midnights of
-//! `posts.date` and `canteen_days.date`) are not checked yet.
+//! So far the events step runs it, over their start, end and audit
+//! instants, and the canteen steps, over the dishes' audit instants and
+//! each canteen day's date, a Budapest midnight, and audit values, which
+//! the run's `canteen_audit_local_before` reads as Budapest wall time or as
+//! UTC (§5.2). V11's other parts that §10 lists (the UTC columns of the
+//! other tables and the Budapest midnights of `posts.date`) are not checked
+//! yet.
 //!
 //! The table writer (`tasks::import_mysql::writer`) reads the written rows
 //! back and calls [`verify_times`], which fails the run at once, like V1 to

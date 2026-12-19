@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 
 /// The argument that chooses between a dry run and a committing run.
 pub const MODE: &str = "mode";
@@ -130,6 +130,29 @@ impl CanteenAuditLocalBefore {
         match self {
             Self::Before(instant) => format_instant(instant),
             Self::All => ALL.to_owned(),
+        }
+    }
+
+    /// Whether the `canteen_data` audit value `value` is Europe/Budapest
+    /// wall time under this cut-off (data-migration.md §5.2): every value
+    /// with [`Self::All`], and with [`Self::Before`] a value that lies
+    /// before the cut-off when it is read as UTC; the others are UTC.
+    ///
+    /// - `value`: a `created_at` or `updated_at` of `canteen_data`, as the
+    ///   `+00:00` source session returns it.
+    ///
+    /// The value is compared as UTC because, until it is classified, nothing
+    /// says which zone it is in. The default cut-off falls in January 2022,
+    /// between the last value that backend2's fix 03 shifted to local time
+    /// and the first that Laravel wrote in UTC, so the reading of a value near
+    /// it never decides between the two. Both the source session's check of
+    /// `snapshot_at` and the canteen days step classify a value here, so the
+    /// two cannot read one value in different zones.
+    #[must_use]
+    pub fn is_wall_time(self, value: NaiveDateTime) -> bool {
+        match self {
+            Self::All => true,
+            Self::Before(cutoff) => value.and_utc() < cutoff,
         }
     }
 }
@@ -778,6 +801,50 @@ mod tests {
             DEFAULT_CANTEEN_AUDIT_LOCAL_BEFORE
         );
         assert_eq!(CanteenAuditLocalBefore::All.to_argument(), "all");
+    }
+
+    #[test]
+    fn canteen_audit_values_before_the_cut_off_are_wall_time() {
+        let wall = |value: &str| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").expect("a wall time")
+        };
+        let cutoff = CanteenAuditLocalBefore::default_cutoff();
+        for (value, expected) in [
+            ("2019-09-02 07:15:00", true),
+            ("2022-01-20 23:59:59", true),
+            ("2022-01-21 00:00:00", false),
+            ("2022-01-21 00:00:01", false),
+            ("2024-06-03 10:00:00", false),
+        ] {
+            assert_eq!(cutoff.is_wall_time(wall(value)), expected, "{value}");
+            // `all` reads every value as wall time.
+            assert!(
+                CanteenAuditLocalBefore::All.is_wall_time(wall(value)),
+                "{value}"
+            );
+        }
+        // A cut-off is an instant to the second and beyond.
+        let custom = CanteenAuditLocalBefore::Before(instant("2020-03-01T12:00:00.5Z"));
+        assert!(custom.is_wall_time(wall("2020-03-01 12:00:00")));
+        assert!(!custom.is_wall_time(wall("2020-03-01 12:00:01")));
+    }
+
+    proptest! {
+        /// A value is wall time exactly when, read as UTC, it precedes the
+        /// cut-off, so the values on either side of any cut-off split there.
+        #[test]
+        fn the_cut_off_splits_the_values_at_one_instant(
+            cutoff_secs in 1_500_000_000_i64..1_700_000_000,
+            value_secs in 1_500_000_000_i64..1_700_000_000,
+        ) {
+            let cutoff = DateTime::from_timestamp(cutoff_secs, 0).expect("in range");
+            let value = DateTime::from_timestamp(value_secs, 0).expect("in range").naive_utc();
+            prop_assert_eq!(
+                CanteenAuditLocalBefore::Before(cutoff).is_wall_time(value),
+                value_secs < cutoff_secs
+            );
+            prop_assert!(CanteenAuditLocalBefore::All.is_wall_time(value));
+        }
     }
 
     #[test]

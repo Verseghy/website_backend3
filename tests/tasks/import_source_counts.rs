@@ -14,9 +14,10 @@
 //! refuses in a dry run, in every step, and D8's merge of two labels.
 //!
 //! These are the accounts' `users`, the authors, the labels, the posts, the
-//! events and the colleagues: every entity step on this branch. The join
-//! tables' V1 counts the decoded rows of the session's read
-//! (`writer::JoinTable::new`). Every name and address is invented.
+//! dishes, the canteen days, the events and the colleagues: every entity step
+//! on this branch. The join tables' V1 counts the decoded rows of the
+//! session's read (`writer::JoinTable::new`). Every name and address is
+//! invented.
 
 use std::{fs, num::NonZeroU32, path::Path};
 
@@ -30,7 +31,7 @@ use backend3::{
     },
     models::posts::new_preview_token,
     tasks::import_mysql::{
-        accounts, authors, colleagues, events, labels, posts, report,
+        accounts, authors, canteen, colleagues, events, labels, posts, report,
         session::{self, SourceRead},
         target::in_import_transaction,
         writer::TableWriter,
@@ -53,6 +54,8 @@ enum Step {
     Authors,
     Labels,
     Posts,
+    Dishes,
+    CanteenDays,
     Events,
     Colleagues,
 }
@@ -65,6 +68,8 @@ impl Step {
             Self::Authors => "authors",
             Self::Labels => "labels",
             Self::Posts => "posts",
+            Self::Dishes => "dishes",
+            Self::CanteenDays => "canteen_days",
             Self::Events => "events",
             Self::Colleagues => "colleagues",
         }
@@ -146,6 +151,18 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 let mut source = posts::decode(read)?;
                 source.rows.retain(|row| kept(row.post.id));
                 posts::import(&writer, &detector, &source, new_preview_token, &mut parts).await
+            }
+            Step::Dishes => {
+                let mut source = canteen::decode(read)?;
+                source.dishes.rows.retain(|dish| kept(dish.id));
+                let cutoff = options.canteen_audit_local_before;
+                canteen::import(&writer, &detector, &source, cutoff, &mut parts).await
+            }
+            Step::CanteenDays => {
+                let mut source = canteen::decode(read)?;
+                source.days.rows.retain(|day| kept(day.id));
+                let cutoff = options.canteen_audit_local_before;
+                canteen::import(&writer, &detector, &source, cutoff, &mut parts).await
             }
             Step::Events => {
                 let mut source = events::decode(read)?;
@@ -390,6 +407,44 @@ async fn the_colleagues_are_checked_against_the_colleagues_read() {
         Step::Colleagues,
         rows,
         2,
+        2,
+        &[],
+        "1 rows, expected 2 (3 in the source, 0 dropped by a resolution, 1 refused)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_dishes_are_checked_against_the_dishes_read() {
+    // Dish 7's course code is none of the three; no day uses a dish, and
+    // each is imported all the same (parity DSH-03).
+    let rows = "INSERT INTO canteen_menus (id, menu, type, created_at, updated_at) VALUES \
+                (2, 'Gulyásleves', 0, '2019-08-30 06:00:00', '2019-08-30 06:00:00'), \
+                (4, 'Gulyásleves', 0, '2019-08-30 06:00:00', '2019-08-30 06:00:00'), \
+                (7, 'Ismeretlen fogás', 3, '2019-08-30 06:00:00', '2019-08-30 06:00:00');";
+    assert_counts_the_read(
+        Step::Dishes,
+        rows,
+        4,
+        2,
+        &[],
+        "1 rows, expected 2 (3 in the source, 0 dropped by a resolution, 1 refused)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_canteen_days_are_checked_against_the_days_read() {
+    // Day 6 was created at 02:30 on the day on which the clocks skip that
+    // hour, a Budapest wall time before the cut-off, so it cannot be stored.
+    let rows = "INSERT INTO canteen_data (id, date, created_at, updated_at) VALUES \
+                (1, '2021-03-29', '2021-03-26 08:00:00', '2021-03-26 08:00:00'), \
+                (3, '2021-03-30', '2021-03-26 08:00:00', '2021-03-26 08:00:00'), \
+                (6, '2021-03-31', '2021-03-28 02:30:00', '2021-03-28 02:30:00');";
+    assert_counts_the_read(
+        Step::CanteenDays,
+        rows,
+        3,
         2,
         &[],
         "1 rows, expected 2 (3 in the source, 0 dropped by a resolution, 1 refused)",

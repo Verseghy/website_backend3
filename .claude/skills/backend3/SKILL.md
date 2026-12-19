@@ -744,14 +744,15 @@ is its specification; each slice adds the step for its own tables.
    (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`,
    `optional_reference`, `text`, `optional_text`, `optional_instant` (a
    `TIMESTAMP`, section 5.2), `utc_datetime` (a `DATETIME` that Laravel wrote
-   in UTC), `wall_datetime` (a `DATETIME` that holds a Europe/Budapest wall
-   time, read as it stands: an event's start or end, which the step converts
-   with `input::stored_wall_time`, ADR 0010 point 6), `optional_date` (a
-   `DATE`), `json` and `boolean` apply the global
-   rules of section 5.3
+   in UTC), `wall_datetime` (a `DATETIME` read as it stands, without a zone:
+   an event's start or end, a Europe/Budapest wall time that the step
+   converts with `input::stored_wall_time`, ADR 0010 point 6, or a
+   `canteen_data` audit value, whose zone the run's
+   `canteen_audit_local_before` decides), `date` and `optional_date` (a
+   `DATE`), `json` and `boolean` apply the global rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
    column; a new kind of value gets its rule and its method there.
-   `optional_code` reads a nullable `smallint unsigned` code as it stands
+   `code` and `optional_code` read a `smallint unsigned` code as it stands
    (section 5.3, "Codes"): the step's domain rule checks that the target
    knows it, so an unknown code refuses only its row. Read a
    legacy column that admits NULL with an `optional_` method, whatever its
@@ -803,10 +804,12 @@ is its specification; each slice adds the step for its own tables.
    cannot differ. `TableWriter::write_with_times` adds V11 (section 10) for a
    step that hands over a `TimesPlan`: the legacy value of every compared
    time of every added row (`domain::import_mysql::times::ExpectedTimes`, a
-   `SourceTime::BudapestWall` for an event's start or end, which the stored
-   instant must give back in Budapest to the second, and a
-   `SourceTime::Instant` for a UTC column) and a plain function that gives
-   the same columns' instants of a row read back; `events.rs` is the model.
+   `SourceTime::BudapestWall` for an event's start or end, a canteen day's
+   date (its midnight) or a `canteen_data` audit value before the run's
+   `canteen_audit_local_before`, which the stored instant must give back in
+   Budapest to the second, and a `SourceTime::Instant` for a UTC column) and
+   a plain function that gives the same columns' instants of a row read back;
+   `events.rs` and `canteen.rs` are the models.
    V7 looks below `storage_root` for every file
    that a written row names in a column of the file-owner registry
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose

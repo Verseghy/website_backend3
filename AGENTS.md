@@ -221,7 +221,14 @@ generated; D1 and D5, the post dates one day early and the 1970 sentinel
 gives), are resolved first by `src/domain/import_mysql/post_dates.rs`; the
 posts' `import` revisions are written with the table and cannot be amended
 later, so the step that adds the labels must hand their label ids in
-first), `events` from `events_data` (`src/tasks/import_mysql/events.rs`:
+first), `dishes`, `canteen_days` and `canteen_day_dishes` from `canteen_menus`,
+`canteen_data` and `canteen_pivot_menus_data`
+(`src/tasks/import_mysql/canteen.rs`: a day's date becomes its Budapest
+midnight, its audit values are Budapest wall time before the run's
+`canteen_audit_local_before` and UTC from it on, a day's dishes take the
+positions 0 to 2 by course, then dish id, and D7's days, with fewer than
+two dishes, are listed on the sign-off sheet and imported unchanged as
+exempted rows), `events` from `events_data` (`src/tasks/import_mysql/events.rs`:
 the start and the end, Budapest wall times in the legacy table, become
 their instants by ADR 0010 point 6, the repeated autumn hour taking summer
 time and a time that the spring change skips refusing its row on its
@@ -237,15 +244,16 @@ expected column values (`TableWriter::write_with_digests`, so far
 `posts`), which compares the SHA-256 of every column with what is read
 back and fails at once, V11 for a step that hands over the legacy values
 of its times
-(`TableWriter::write_with_times`, so far `events`), which reads every stored
-start, end and audit instant back and fails at once unless it gives back the
-legacy value to the second (`src/domain/import_mysql/times.rs`), and
-V7, which looks below `storage_root` for every file that a row names in a
-column of `FILE_OWNERS` and fails either mode after the last table, naming
-every missing one. A save-time rule that an imported row may break is a
-named `Exemption` (`src/domain/import_mysql/tables.rs`, data-migration.md
-§4.3): the row is imported and listed in the report. A join table gets its rows,
-its activity entry and V1. The accounts step
+(`TableWriter::write_with_times`, so far `dishes`, `canteen_days` and
+`events`), which reads every stored start, end, day and audit instant back
+and fails at once unless it gives back the legacy value to the second
+(`src/domain/import_mysql/times.rs`), and V7, which looks below
+`storage_root` for every file that a row names in a column of `FILE_OWNERS`
+and fails either mode after the last table, naming every missing one. A
+save-time rule that an imported row may break is a named `Exemption`
+(`src/domain/import_mysql/tables.rs`, data-migration.md §4.3): the row is
+imported and listed in the report. A join table gets its rows, its activity
+entry and V1. The accounts step
 (`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
 roles and permissions as a whole, which stops both modes, and ends with V10;
 no message or report shows an account's name, address or hash. A row that a
