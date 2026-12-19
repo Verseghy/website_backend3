@@ -47,11 +47,12 @@
  * the forms beside it), of the canteen's dishes („Ételek”), of the
  * colleagues („Munkatársak”) and of the Diáktoll issues („Diáktoll-számok”),
  * the list and the create and edit forms of the partner banners
- * („Partnerbannerek”), with „Fel” and „Le” in the list, the lists of the
- * canteen days („Menzanapok”), the roles („Szerepkörök”) and the
- * permissions („Jogosultságok”), the media library („Médiatár”), the global
- * trash („Lomtár”), the activity log („Tevékenységnapló”), and the site
- * settings („Oldalbeállítások”), one record that its list page edits.
+ * („Partnerbannerek”), with „Fel” and „Le” in the list, the list and the
+ * single-day create and edit form of the canteen days („Menzanapok”), the
+ * lists of the roles („Szerepkörök”) and the permissions („Jogosultságok”),
+ * the media library („Médiatár”), the global trash („Lomtár”), the activity
+ * log („Tevékenységnapló”), and the site settings („Oldalbeállítások”), one
+ * record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -90,6 +91,11 @@ import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { CANTEEN_DAYS_RESOURCE } from "@/resources/canteen-days/canteen-day-handlers"
+import {
+  CanteenDayCreate,
+  CanteenDayEdit,
+  canteenDayRepresentation,
+} from "@/resources/canteen-days/CanteenDayForm"
 import { CanteenDayList } from "@/resources/canteen-days/CanteenDayList"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import {
@@ -342,7 +348,13 @@ export function AdminApp({
         edit={DishEdit}
         recordRepresentation="name"
       />
-      <Resource name={CANTEEN_DAYS_RESOURCE} list={CanteenDayList} />
+      <Resource
+        name={CANTEEN_DAYS_RESOURCE}
+        list={CanteenDayList}
+        create={CanteenDayCreate}
+        edit={CanteenDayEdit}
+        recordRepresentation={canteenDayRepresentation}
+      />
       <Resource
         name={DIAKTOLL_ISSUES_RESOURCE}
         list={DiaktollIssueList}

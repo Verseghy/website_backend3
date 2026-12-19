@@ -1,9 +1,9 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
 //! posts, the pages, the menu items, the dishes, the colleagues, the accounts,
-//! the events, the Diáktoll issues and the partner banners. The site
-//! settings compare on their own row, which may not exist yet, so
-//! `tests/models/site_settings.rs` checks theirs.
+//! the events, the Diáktoll issues, the partner banners and the canteen
+//! days. The site settings compare on their own row, which may not exist
+//! yet, so `tests/models/site_settings.rs` checks theirs.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -19,8 +19,8 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, banners, colleagues, diaktoll_issues, dishes, events, labels, menu_items, pages,
-        posts,
+        authors, banners, canteen_days, colleagues, diaktoll_issues, dishes, events, labels,
+        menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -52,10 +52,11 @@ enum Table {
     Events,
     DiaktollIssues,
     Banners,
+    CanteenDays,
 }
 
 impl Table {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -67,6 +68,7 @@ impl Table {
         Self::Events,
         Self::DiaktollIssues,
         Self::Banners,
+        Self::CanteenDays,
     ];
 
     /// The table's name.
@@ -83,6 +85,7 @@ impl Table {
             Self::Events => "events",
             Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
+            Self::CanteenDays => "canteen_days",
         }
     }
 
@@ -135,6 +138,13 @@ impl Table {
             Self::Banners => format!(
                 "INSERT INTO banners (image, alt, link, position) \
                  VALUES ('uploads/partner-{number}.png', 'Partner {number}', '/', {number}) \
+                 RETURNING id"
+            ),
+            // Each on its own Budapest midnight, without dishes: the guard
+            // reads the day's row only.
+            Self::CanteenDays => format!(
+                "INSERT INTO canteen_days (date) \
+                 VALUES (TIMESTAMPTZ '2026-01-01 23:00:00+00' + interval '{number} days') \
                  RETURNING id"
             ),
             Self::Users => {
@@ -211,6 +221,7 @@ impl Table {
                 lock_and_check::<diaktoll_issues::Entity>(txn, id, based_on).await
             }
             Self::Banners => lock_and_check::<banners::Entity>(txn, id, based_on).await,
+            Self::CanteenDays => lock_and_check::<canteen_days::Entity>(txn, id, based_on).await,
         }
     }
 }

@@ -8,13 +8,22 @@ import { createDataProvider } from "@/data-provider/data-provider"
 import {
   CANTEEN_DAYS_PATH,
   CANTEEN_DAYS_RESOURCE,
+  DISH_SLOTS,
   WEEKDAYS,
+  canteenDayRequest,
   createCanteenDayHandlers,
+  dishSlots,
   isWeekday,
   parseCanteenDay,
 } from "./canteen-day-handlers"
 
-/** An invented canteen day, as the server answers it. */
+/** The version of the invented day. */
+const V = "2026-12-11T08:00:00.000001Z"
+
+/**
+ * An invented canteen day, as the server answers it: the dessert stands in
+ * the first slot, so the slots' order is not the courses'.
+ */
 const DAY = {
   id: 7,
   date: "2026-09-01",
@@ -24,6 +33,8 @@ const DAY = {
     { id: 8, name: "Rántott sajt", course: "main_dish" },
     { id: 9, name: "Palacsinta", course: "dessert" },
   ],
+  dish_ids: [9, 3, 8],
+  version: V,
 }
 
 /**
@@ -98,11 +109,12 @@ describe("parseCanteenDay", () => {
         { id: 2, name: "Rakott krumpli", course: "main_dish" },
         { id: 5, name: "Lencsefőzelék", course: "main_dish" },
       ],
+      dish_ids: [5, 4, 2],
     }
     expect(parseCanteenDay(two_mains)).toEqual(two_mains)
-    const two = { ...DAY, dishes: DAY.dishes.slice(0, 2) }
+    const two = { ...DAY, dishes: DAY.dishes.slice(0, 2), dish_ids: [8, 3] }
     expect(parseCanteenDay(two)).toEqual(two)
-    const none = { ...DAY, dishes: [] }
+    const none = { ...DAY, dishes: [], dish_ids: [] }
     expect(parseCanteenDay(none)).toEqual(none)
   })
 
@@ -133,17 +145,28 @@ describe("parseCanteenDay", () => {
       "a dish of an unknown course",
       { ...DAY, dishes: [{ id: 3, name: "Gulyásleves", course: "starter" }] },
     ],
+    ["no slots", { ...DAY, dish_ids: undefined }],
+    ["slots that are no list", { ...DAY, dish_ids: { 0: 9 } }],
+    ["a slot's id as text", { ...DAY, dish_ids: [9, "3", 8] }],
+    ["an empty slot", { ...DAY, dish_ids: [9, null, 8] }],
+    ["no version", { ...DAY, version: undefined }],
+    ["an empty version", { ...DAY, version: "" }],
   ])("refuses %s", (_what, value) => {
     expect(parseCanteenDay(value)).toBeUndefined()
   })
 })
 
 describe("the canteen days' handlers", () => {
-  it("only read: the forms come with their own slices", () => {
+  it("read, create, edit and read the history: the trash comes with its own slice", () => {
     expect(Object.keys(createCanteenDayHandlers()).sort()).toEqual([
+      "create",
+      "getActivity",
       "getList",
       "getMany",
       "getOne",
+      "getRevisionFields",
+      "getRevisions",
+      "update",
     ])
   })
 
@@ -183,5 +206,157 @@ describe("the canteen days' handlers", () => {
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `/api/admin${CANTEEN_DAYS_PATH}?perPage=100&id=7`
     )
+  })
+})
+
+describe("dishSlots", () => {
+  it("is the three slots, the stored ids in their order and empty after them", () => {
+    expect(DISH_SLOTS).toBe(3)
+    expect(dishSlots([9, 3, 8])).toEqual([9, 3, 8])
+    // A loaded day or revision names only its dishes.
+    expect(dishSlots([9, 3])).toEqual([9, 3, null])
+    expect(dishSlots([])).toEqual([null, null, null])
+    expect(dishSlots([null, 3, null])).toEqual([null, 3, null])
+  })
+
+  it("empties a slot that holds no record id, and gives three empty slots for no list", () => {
+    expect(dishSlots([0, "3", 2.5, -1])).toEqual([null, null, null, null])
+    for (const value of [undefined, null, "9,3", { 0: 9 }, 9]) {
+      expect(dishSlots(value)).toEqual([null, null, null])
+    }
+  })
+
+  it("keeps a slot beyond the third, which the server refuses", () => {
+    expect(dishSlots([9, 3, 8, 4])).toEqual([9, 3, 8, 4])
+  })
+})
+
+describe("canteenDayRequest", () => {
+  it("takes the date and the three slots, and nothing else", () => {
+    expect(
+      canteenDayRequest({ ...DAY, dish_ids: [9, null, 8], extra: 1 })
+    ).toEqual({ date: "2026-09-01", dish_ids: [9, null, 8] })
+    // A loaded day: its two dishes and an empty third slot.
+    expect(canteenDayRequest({ ...DAY, dish_ids: [8, 3] })).toEqual({
+      date: "2026-09-01",
+      dish_ids: [8, 3, null],
+    })
+  })
+
+  it("sends an emptied date as null and no slots as three empty ones", () => {
+    for (const date of [undefined, null, ""]) {
+      expect(canteenDayRequest({ date })).toEqual({
+        date: null,
+        dish_ids: [null, null, null],
+      })
+    }
+  })
+})
+
+describe("the canteen days' saves", () => {
+  it("create and edit a day with its slots and its version", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
+      Response.json(DAY, { status: init?.method === "POST" ? 201 : 200 })
+    )
+    const data = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      data.create(CANTEEN_DAYS_RESOURCE, {
+        data: { date: "2026-09-01", dish_ids: [9, null, 8] },
+      })
+    ).resolves.toEqual({ data: DAY })
+    const [created, createInit] = fetch.mock.calls[0] ?? []
+    expect([String(created), createInit?.method]).toEqual([
+      `/api/admin${CANTEEN_DAYS_PATH}`,
+      "POST",
+    ])
+    expect(JSON.parse(String(createInit?.body))).toEqual({
+      date: "2026-09-01",
+      dish_ids: [9, null, 8],
+    })
+
+    await expect(
+      data.update(CANTEEN_DAYS_RESOURCE, {
+        id: 7,
+        data: { ...DAY, dish_ids: [3, 9] },
+        previousData: DAY,
+      })
+    ).resolves.toEqual({ data: DAY })
+    const [updated, updateInit] = fetch.mock.calls[1] ?? []
+    expect([String(updated), updateInit?.method]).toEqual([
+      `/api/admin${CANTEEN_DAYS_PATH}/7`,
+      "PUT",
+    ])
+    expect(JSON.parse(String(updateInit?.body))).toEqual({
+      date: "2026-09-01",
+      dish_ids: [3, 9, null],
+      version: V,
+    })
+  })
+
+  it("shows a slot's refusal at that slot and the count's at the slots", async () => {
+    for (const [field, code] of [
+      ["dish_ids.2", "canteen.dish_repeated"],
+      ["dish_ids", "canteen.dish_count"],
+      ["date", "canteen.date_taken"],
+    ] as const) {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json(
+          { error: code, description: code, field, params: {} },
+          { status: code === "canteen.date_taken" ? 409 : 422 }
+        )
+      )
+      const data = createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      })
+      // A loaded day of two dishes: the request still names three slots.
+      const refusal: unknown = await data
+        .create(CANTEEN_DAYS_RESOURCE, {
+          data: { date: "2026-09-01", dish_ids: [9, 9] },
+        })
+        .catch((error: unknown) => error)
+      expect(refusal).toMatchObject({
+        body: { errors: { [field]: expect.stringContaining(code) } },
+      })
+    }
+  })
+})
+
+describe("the canteen days' history", () => {
+  it("reads the revisions, one revision and the entries under /api/admin/canteen-days", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) =>
+      Response.json(
+        String(input).includes("/revisions/")
+          ? { revision_no: 1, fields: [] }
+          : { data: [], total: 0 }
+      )
+    )
+    const data = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      data.getRevisions(CANTEEN_DAYS_RESOURCE, { id: 7, page: 1 })
+    ).resolves.toEqual({ data: [], total: 0 })
+    await expect(
+      data.getRevisionFields(CANTEEN_DAYS_RESOURCE, { id: 7, revisionNo: 1 })
+    ).resolves.toEqual({ data: { revision_no: 1, fields: [] } })
+    await expect(
+      data.getActivity(CANTEEN_DAYS_RESOURCE, { id: 7, page: 1 })
+    ).resolves.toEqual({ data: [], total: 0 })
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([
+      `/api/admin${CANTEEN_DAYS_PATH}/7/revisions?page=1`,
+      `/api/admin${CANTEEN_DAYS_PATH}/7/revisions/1`,
+      `/api/admin${CANTEEN_DAYS_PATH}/7/activity?page=1`,
+    ])
   })
 })

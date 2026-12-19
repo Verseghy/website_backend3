@@ -4,7 +4,8 @@ import type { CanteenDayDish } from "./CanteenDayDish";
 import type { Weekday } from "./Weekday";
 
 /**
- * A canteen day as the admin reads it, in the „Menzanapok” list.
+ * A canteen day as the admin reads it, in the „Menzanapok” list and on the
+ * day's own form.
  *
  * The list sorts on `date` and `id` only; it refuses a sort on any other
  * field, the weekday and the dishes included.
@@ -29,4 +30,16 @@ weekday: Weekday,
  * unchanged may have fewer, even none, until its next save
  * (data-migration.md §8, D7).
  */
-dishes: Array<CanteenDayDish>, };
+dishes: Array<CanteenDayDish>, 
+/**
+ * The ids of the same dishes in the order of the day's slots, which the
+ * form's slots show: the first is in the first slot. A save sends them
+ * back as its `dish_ids`.
+ */
+dish_ids: Array<number>, 
+/**
+ * The version of the record that this answer shows, its `updated_at` as
+ * an RFC 3339 instant in UTC: an update sends it back unchanged as
+ * `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, };

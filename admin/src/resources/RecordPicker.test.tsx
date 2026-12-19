@@ -2,7 +2,9 @@
  * The record picker in ra-core's form over a stub data provider (parity
  * POS-F01, POS-H11; ADR 0011 §3, ADR 0020): what it asks the server, what it
  * offers and in which order, what it gives the form, and how it shows a record
- * that is in the trash. In the post form it is tested in
+ * that is in the trash; and `RecordPickerControl`, the same field over a value
+ * that its caller holds: what it gives the holder, which refusal it shows and
+ * what it hands the holder's ref. In the post form it is tested in
  * `posts/PostForm.test.tsx`, and in a browser in `e2e/post-forms.spec.ts`.
  */
 import { QueryClient } from "@tanstack/react-query"
@@ -16,12 +18,17 @@ import {
   type GetListParams,
   type GetManyParams,
 } from "ra-core"
+import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 
-import { RecordPicker, type RecordPickerProps } from "./RecordPicker"
+import {
+  RecordPicker,
+  RecordPickerControl,
+  type RecordPickerProps,
+} from "./RecordPicker"
 
 const { picker } = hu.app.form
 
@@ -510,5 +517,136 @@ describe("RecordPicker over another name field and a filter", () => {
     await waitFor(() => {
       expect(chosen()).toEqual(["#2"])
     })
+  })
+})
+
+/**
+ * Mounts ra-core's form with one {@link RecordPickerControl} whose value a
+ * component outside it holds, as `canteen-days/DishSlotsInput.tsx` holds its
+ * three slots, and a save button.
+ *
+ * @param initial - the value that the holder starts with.
+ * @param options - `multiple`: whether the field takes several records;
+ *   `refuse`: the errors that the save answers, by path, as a server's
+ *   refusal reaches the form.
+ * @returns the stubs of the control's callbacks.
+ */
+function mountControl(
+  initial: unknown,
+  {
+    multiple = false,
+    refuse = {},
+  }: {
+    readonly multiple?: boolean
+    readonly refuse?: Readonly<Record<string, string>>
+  } = {}
+) {
+  const onChange = vi.fn()
+  const onBlur = vi.fn()
+  const buttonRef = vi.fn()
+  /** The holder of the value: the control only reports a change. */
+  function Holder() {
+    const [value, setValue] = useState<unknown>(initial)
+    return (
+      <RecordPickerControl
+        id="slot-1"
+        name="held.1"
+        source="held"
+        value={value}
+        onChange={(next) => {
+          onChange(next)
+          setValue(next)
+        }}
+        onBlur={onBlur}
+        buttonRef={buttonRef}
+        reference="labels"
+        label="resources.posts.fields.labels"
+        multiple={multiple}
+      />
+    )
+  }
+  render(
+    <CoreAdminContext
+      dataProvider={testDataProvider({
+        getList: (() =>
+          Promise.resolve({ data: ROWS, total: ROWS.length })) as never,
+        getMany: ((_resource: string, { ids }: GetManyParams) =>
+          Promise.resolve({
+            data: ROWS.filter(({ id }) => ids.includes(id)),
+          })) as never,
+      })}
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+      queryClient={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <ResourceContextProvider value="posts">
+        <Form record={{ id: 7 }} onSubmit={() => Promise.resolve(refuse)}>
+          <Holder />
+          <button type="submit">{hu.ra.action.save}</button>
+        </Form>
+      </ResourceContextProvider>
+    </CoreAdminContext>
+  )
+  return { onChange, onBlur, buttonRef }
+}
+
+describe("RecordPickerControl", () => {
+  it("gives its holder one id, or null once it is taken off", async () => {
+    const { onChange } = mountControl(2)
+    await waitFor(() => {
+      expect(chosen()).toEqual(["őz"])
+    })
+    await userEvent.click(opener(picker.replace))
+    await choose("zsák")
+    expect(onChange).toHaveBeenLastCalledWith(1)
+    expect(chosen()).toEqual(["zsák"])
+    await remove("zsák")
+    expect(onChange).toHaveBeenLastCalledWith(null)
+    expect(chosen()).toEqual([])
+    expect(opener(picker.choose)).toHaveFocus()
+  })
+
+  it("gives its holder several ids in ascending order", async () => {
+    const { onChange } = mountControl([2], { multiple: true })
+    await waitFor(() => {
+      expect(chosen()).toEqual(["őz"])
+    })
+    await userEvent.click(opener())
+    await choose("cukor")
+    expect(onChange).toHaveBeenLastCalledWith([2, 3])
+    await choose("zsák")
+    expect(onChange).toHaveBeenLastCalledWith([1, 2, 3])
+    expect(chosen()).toEqual(["cukor", "őz", "zsák"])
+  })
+
+  it("shows the refusal at its own path only, not at its source or a neighbour's", async () => {
+    mountControl(2, {
+      refuse: {
+        held: "errors.field_required",
+        "held.0": "errors.canteen.dish_repeated",
+        "held.1": "errors.field_unavailable_record",
+      },
+    })
+    await waitFor(() => {
+      expect(chosen()).toEqual(["őz"])
+    })
+    expect(opener(picker.replace)).not.toHaveAccessibleDescription()
+    await userEvent.click(screen.getByRole("button", { name: hu.ra.action.save }))
+    await waitFor(() => {
+      expect(opener(picker.replace)).toHaveAccessibleDescription(
+        hu.errors.field_unavailable_record
+      )
+    })
+  })
+
+  it("hands its button to its holder's ref, and says when it loses the focus", async () => {
+    const { onBlur, buttonRef } = mountControl(null)
+    const button = opener(picker.choose)
+    expect(buttonRef).toHaveBeenCalledWith(button)
+    button.focus()
+    expect(onBlur).not.toHaveBeenCalled()
+    await userEvent.tab()
+    expect(onBlur).toHaveBeenCalledTimes(1)
   })
 })

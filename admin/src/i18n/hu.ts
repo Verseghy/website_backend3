@@ -759,10 +759,25 @@ export const hu = {
         weekday: "Nap",
         // The day's dishes by course, each as `dish`.
         dishes: "Ételek",
+        // The form's three slots, which the history panel names this way
+        // too: the ids of the dishes in the order of their slots.
+        dish_ids: "Ételek",
       },
       // One dish of the list's cell: its course (`enums.dish_course`) and
       // its name.
       dish: "%{course}: %{name}",
+      // The single-day form's three slots, each one dish (ADR 0018 §4.5).
+      slots: {
+        first: "1. étel",
+        second: "2. étel",
+        third: "3. étel",
+      },
+      // The help texts under the inputs (SHR-08).
+      help: {
+        date: "Egy napra egy étlap tartozhat. Hétvégi tanítási napot is itt lehet felvenni.",
+        dish_ids:
+          "Két vagy három étel. A honlap fogásonként mutatja őket, egy fogáson belül ebben a sorrendben; az üresen hagyott hely kimarad.",
+      },
     },
     // The site settings (parity NEW-03, ADR 0019 §5): one record, what the
     // public site's footer shows, which the screen edits in place. It has
@@ -1934,6 +1949,15 @@ export const hu = {
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
+    // A canteen day's own rules (parity CAN-02; ADR 0018 §4.1 gives the
+    // texts of the count and of the date): the dishes as a whole, a dish in a
+    // later slot that an earlier one holds, and a day that another day has,
+    // at the date.
+    "canteen.dish_count":
+      "Egy naphoz legalább két és legfeljebb három étel tartozhat.",
+    "canteen.dish_repeated":
+      "Ez az étel egy korábbi helyen már szerepel: egy étel egy napon egyszer lehet.",
+    "canteen.date_taken": "Erre a napra már van étlap.",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such
