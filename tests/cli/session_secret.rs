@@ -27,8 +27,8 @@ use loco_rs::environment::Environment;
 use sea_orm::prelude::Uuid;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_jwt_secret,
-    cli_totp_key, load_committed_config, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, load_committed_config, run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -48,6 +48,7 @@ fn db_status_with(jwt_secret: Option<&str>, config_folder: Option<&Path>) -> (Cl
         probe.port()
     );
     let totp_key = cli_totp_key();
+    let content_mac_key = cli_content_mac_key();
     let folder = config_folder.map(|folder| folder.to_str().expect("a UTF-8 path").to_owned());
     let mut env = vec![
         ("LOCO_ENV", "production"),
@@ -56,6 +57,7 @@ fn db_status_with(jwt_secret: Option<&str>, config_folder: Option<&Path>) -> (Cl
         ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
         ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
         ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+        ("CONTENT_MAC_KEY", content_mac_key.as_str()),
         // The probe never answers the PostgreSQL handshake; give up fast.
         ("DB_CONNECT_TIMEOUT", "300"),
     ];

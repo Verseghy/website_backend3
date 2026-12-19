@@ -23,8 +23,9 @@ use loco_rs::app::AppContext;
 use serde_json::Value;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, child_database_url, cli_jwt_secret,
-    cli_totp_key, run_cli, wait_for_children_to_disconnect, with_app,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, child_database_url,
+    cli_content_mac_key, cli_jwt_secret, cli_totp_key, run_cli, wait_for_children_to_disconnect,
+    with_app,
 };
 
 /// How long one run may take on a loaded machine.
@@ -38,6 +39,7 @@ const PRODUCTION_MEDIA_ROOT: &str = "/data/app/public";
 fn run(database_url: &str, arguments: &[&str]) -> CliRun {
     let jwt_secret = cli_jwt_secret();
     let totp_key = cli_totp_key();
+    let content_mac_key = cli_content_mac_key();
     let env = [
         ("LOCO_ENV", "production"),
         ("DATABASE_URL", database_url),
@@ -46,6 +48,7 @@ fn run(database_url: &str, arguments: &[&str]) -> CliRun {
         ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
         ("JWT_SECRET", jwt_secret.as_str()),
         ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+        ("CONTENT_MAC_KEY", content_mac_key.as_str()),
         // The child really connects to the test database; a loaded machine
         // can exceed the 5000 ms default of the pool's acquire timeout.
         ("DB_CONNECT_TIMEOUT", "30000"),

@@ -17,8 +17,8 @@ use std::time::Duration;
 use backend3::models::job_queue::{JobsByStatus, jobs_by_status};
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, child_database_url, cli_jwt_secret,
-    cli_totp_key, create_queue_table, enqueue_job, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, child_database_url, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, create_queue_table, enqueue_job, run_cli,
     slow_database::{Delays, slow_database},
     wait_for_children_to_disconnect, with_app,
 };
@@ -45,6 +45,7 @@ async fn production_starts_with_a_database_slower_than_loco_s_queue_default() {
 
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
+        let content_mac_key = cli_content_mac_key();
         // Like every command, `jobs` opens both pools before it runs. It then
         // uses the queue's, and exits with an error when there is no queue.
         let run = run_cli(
@@ -56,6 +57,7 @@ async fn production_starts_with_a_database_slower_than_loco_s_queue_default() {
                 ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
                 ("JWT_SECRET", jwt_secret.as_str()),
                 ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+                ("CONTENT_MAC_KEY", content_mac_key.as_str()),
                 // Longer than the 5000 ms default, which a debug build on a
                 // loaded machine can exceed on top of the delay; TIMEOUT
                 // still bounds the run.

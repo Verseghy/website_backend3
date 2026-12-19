@@ -12,6 +12,7 @@ mod colleagues;
 mod colleagues_trash;
 mod colleagues_write;
 mod content;
+mod content_integrity;
 mod credentials;
 mod database_failure;
 mod diaktoll_issues;

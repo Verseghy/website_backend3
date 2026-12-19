@@ -133,8 +133,8 @@ use crate::{
         budapest, list_query,
         media_rules::EntityImageFolder,
         owned_files::column_values,
-        posts::{LIST, PostFlags, PostInput, PostInputError, PostRevision},
-        revision::RevisionSnapshot,
+        posts::{LIST, PostFlags, PostInput, PostInputError},
+        rich_text::integrity::ContentEntity,
         storage_rules, v1_params,
     },
     dtos::{
@@ -909,7 +909,7 @@ pub async fn update(
         Some(body) => {
             let sanitising = content_sanitising(&ctx)?;
             match sanitising
-                .check_admin_write(PostRevision::ENTITY_TYPE, body)
+                .check_admin_write(ContentEntity::Posts, id, body)
                 .await?
             {
                 Ok(AdminContent::Accepted(accepted)) => Some(accepted),

@@ -388,6 +388,15 @@ pub fn cli_jwt_secret() -> String {
     run_time_key()
 }
 
+/// A `CONTENT_MAC_KEY` (or `CONTENT_MAC_PREVIOUS_KEY`) for the child
+/// processes that load config/production.yaml ([`run_cli`]): a key made when
+/// the test runs ([`run_time_key`]), a new one on every call, so two calls
+/// give two keys of a ring. Tests that need a key production refuses use
+/// `backend3::domain::rich_text::integrity::PUBLISHED_LOCAL_KEY` instead.
+pub fn cli_content_mac_key() -> String {
+    run_time_key()
+}
+
 /// The base64 of 64 bytes made when the test runs, a new value on every
 /// call: what a test that starts the production configuration sets as a
 /// key.
