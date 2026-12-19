@@ -15,9 +15,11 @@
 //!   writes under the safety net (ADR 0011 §7), their order and their trash.
 //! - [`canteen_day_dishes`]: the dishes of each canteen day, one row per day
 //!   and dish in its slot (ADR 0018 §4.1).
-//! - [`canteen_days`]: the canteen's days (parity CAN-01), with the live-row
-//!   finders every read of them goes through (ADR 0011 §3), each day read
-//!   with its dishes.
+//! - [`canteen_days`]: the canteen's days (parity CAN-01, CAN-02), with the
+//!   live-row finders every read of them goes through (ADR 0011 §3), each
+//!   day read with its dishes, and the create and edit of the single-day
+//!   form that write a day and its dishes under the safety net (ADR 0011
+//!   §7).
 //! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
 //!   live-row finders every read of them goes through (ADR 0011 §3).
 //! - [`credentials`]: the operating system's random source of the credentials

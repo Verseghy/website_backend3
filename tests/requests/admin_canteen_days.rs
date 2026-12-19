@@ -6,10 +6,12 @@
 //! (`403`), and nobody without a session (`401`). What the list answers: live
 //! days only, by date, the latest first, as `{data, total}`, each with its
 //! date as the calendar day `YYYY-MM-DD` of the stored Budapest midnight, in
-//! summer time and in winter time, the day of the week of that date, and its
-//! dishes by course. The list has no search. The record route answers a live
-//! day, and `404` for anything else. The writes come with the single-day
-//! form and the week editor, so every other method is `405`. Every account,
+//! summer time and in winter time, the day of the week of that date, its
+//! dishes by course, the ids of its dishes in slot order, which the
+//! single-day form loads, and its version. The list has no search. The record
+//! route answers a live day, and `404` for anything else. The create and the
+//! edit of the single-day form are `admin_canteen_days_write.rs`'s; the trash
+//! comes with its own slice, so `DELETE` and `PATCH` are `405`. Every account,
 //! day and dish is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
@@ -149,7 +151,7 @@ async fn edit_canteens_may_read_canteen_days_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if reads {
-                json!(["list", "show"])
+                json!(["list", "show", "create", "edit", "history"])
             } else {
                 Value::Null
             };
@@ -185,11 +187,12 @@ async fn the_list_answers_live_days_by_date_with_their_weekday_and_dishes_by_cou
              (10, 'Rakott krumpli', 1), (11, 'Zöldborsóleves', 0), \
              (12, 'Lencsefőzelék', 1), (13, 'Palacsinta', 2), (14, 'Húsleves', 0), \
              (15, 'Túrós csusza', 1); \
-             INSERT INTO canteen_days (id, date, deleted_at) VALUES \
-             (1, '2026-08-31 22:00:00+00', NULL), \
-             (2, '2026-12-13 23:00:00+00', NULL), \
-             (3, '2026-10-23 22:00:00+00', NULL), \
-             (4, '2027-01-03 23:00:00+00', TIMESTAMPTZ '2026-12-11 08:00:00+00'); \
+             INSERT INTO canteen_days (id, date, deleted_at, updated_at) VALUES \
+             (1, '2026-08-31 22:00:00+00', NULL, '2026-12-01 08:00:00+00'), \
+             (2, '2026-12-13 23:00:00+00', NULL, '2026-12-02 08:00:00.123456+00'), \
+             (3, '2026-10-23 22:00:00+00', NULL, '2026-12-03 08:00:00+00'), \
+             (4, '2027-01-03 23:00:00+00', TIMESTAMPTZ '2026-12-11 08:00:00+00', \
+             '2026-12-04 08:00:00+00'); \
              INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES \
              (1, 13, 0), (1, 15, 1), (1, 14, 2), \
              (2, 12, 0), (2, 11, 1), (2, 10, 2), \
@@ -213,6 +216,9 @@ async fn the_list_answers_live_days_by_date_with_their_weekday_and_dishes_by_cou
                         {"id": 12, "name": "Lencsefőzelék", "course": "main_dish"},
                         {"id": 10, "name": "Rakott krumpli", "course": "main_dish"},
                     ],
+                    // The slots, as the form loads them.
+                    "dish_ids": [12, 11, 10],
+                    "version": "2026-12-02T08:00:00.123456Z",
                 },
                 {
                     "id": 3,
@@ -222,6 +228,8 @@ async fn the_list_answers_live_days_by_date_with_their_weekday_and_dishes_by_cou
                         {"id": 14, "name": "Húsleves", "course": "soup"},
                         {"id": 15, "name": "Túrós csusza", "course": "main_dish"},
                     ],
+                    "dish_ids": [14, 15],
+                    "version": "2026-12-03T08:00:00Z",
                 },
                 {
                     "id": 1,
@@ -232,6 +240,8 @@ async fn the_list_answers_live_days_by_date_with_their_weekday_and_dishes_by_cou
                         {"id": 15, "name": "Túrós csusza", "course": "main_dish"},
                         {"id": 13, "name": "Palacsinta", "course": "dessert"},
                     ],
+                    "dish_ids": [13, 15, 14],
+                    "version": "2026-12-01T08:00:00Z",
                 },
             ])
         );
@@ -352,8 +362,9 @@ async fn the_record_route_answers_a_live_day_and_404_for_anything_else() {
             &format!(
                 "INSERT INTO dishes (id, name, course) VALUES \
                  (10, 'Gulyásleves', 0), (11, 'Palacsinta', 2); \
-                 INSERT INTO canteen_days (id, date, deleted_at) VALUES \
-                 (5, {}, NULL), (6, {}, TIMESTAMPTZ '2026-12-11 08:00:00+00'); \
+                 INSERT INTO canteen_days (id, date, deleted_at, updated_at) VALUES \
+                 (5, {}, NULL, TIMESTAMPTZ '2026-12-05 09:30:00+00'), \
+                 (6, {}, TIMESTAMPTZ '2026-12-11 08:00:00+00', DEFAULT); \
                  INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES \
                  (5, 11, 0), (5, 10, 1), (6, 10, 0)",
                 midnight("2027-01-04"),
@@ -375,6 +386,8 @@ async fn the_record_route_answers_a_live_day_and_404_for_anything_else() {
                     {"id": 10, "name": "Gulyásleves", "course": "soup"},
                     {"id": 11, "name": "Palacsinta", "course": "dessert"},
                 ],
+                "dish_ids": [11, 10],
+                "version": "2026-12-05T09:30:00Z",
             })
         );
         for id in ["6", "7", "0", "-5", "abc", "9007199254740992", "%FF"] {
@@ -390,10 +403,10 @@ async fn the_record_route_answers_a_live_day_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn canteen_days_have_no_write_route_yet() {
-    // The single-day form, the week editor and the trash come with their own
-    // slices; until then axum answers 405 to every other method of the two
-    // paths.
+async fn canteen_days_have_no_delete_route_yet() {
+    // The trash comes with its own slice; until then axum answers 405 to a
+    // `DELETE` and a `PATCH` of a day, and to a `PUT` or a `DELETE` of the
+    // list.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -405,8 +418,8 @@ async fn canteen_days_have_no_write_route_yet() {
         .await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
+            (Method::PUT, LIST.to_owned()),
+            (Method::DELETE, LIST.to_owned()),
             (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
         ] {

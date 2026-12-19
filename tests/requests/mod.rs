@@ -13,6 +13,7 @@ mod admin_authz;
 mod admin_banners;
 mod admin_banners_move;
 mod admin_canteen_days;
+mod admin_canteen_days_write;
 mod admin_colleagues;
 mod admin_colleagues_image;
 mod admin_colleagues_write;

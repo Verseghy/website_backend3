@@ -696,15 +696,42 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::banners::Entity>,
         )
         .serving("banners", &[AccessAction::History]),
-        // The canteen days (CAN-01): the list and the record, `edit
-        // canteens` (ADR 0007 §4), under the table's name `canteen_days` in
-        // the access map and the hyphenated `/canteen-days` here. The
-        // single-day form, the week editor, the trash and the history add
-        // their routes with their slices.
+        // The canteen days (CAN-01, CAN-02): the list, the record, the
+        // single-day form's create and edit and the history, every route
+        // `edit canteens` (ADR 0007 §4, ADR 0018 §4.8), under the table's
+        // name `canteen_days` in the access map and the hyphenated
+        // `/canteen-days` here. The week editor and the trash add their
+        // routes with their slices.
         AdminRoute::get("/canteen-days", canteen_days::READ, canteen_days::list)
             .serving("canteen_days", &[AccessAction::List]),
         AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
             .serving("canteen_days", &[AccessAction::Show]),
+        AdminRoute::post("/canteen-days", canteen_days::WRITE, canteen_days::create)
+            .serving("canteen_days", &[AccessAction::Create]),
+        AdminRoute::put(
+            "/canteen-days/{id}",
+            canteen_days::WRITE,
+            canteen_days::update,
+        )
+        .serving("canteen_days", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/canteen-days/{id}/revisions",
+            canteen_days::HISTORY,
+            history::revisions::<models::canteen_days::Entity>,
+        )
+        .serving("canteen_days", &[AccessAction::History]),
+        AdminRoute::get(
+            "/canteen-days/{id}/revisions/{no}",
+            canteen_days::HISTORY,
+            history::revision::<models::canteen_days::Entity>,
+        )
+        .serving("canteen_days", &[AccessAction::History]),
+        AdminRoute::get(
+            "/canteen-days/{id}/activity",
+            canteen_days::HISTORY,
+            history::activity::<models::canteen_days::Entity>,
+        )
+        .serving("canteen_days", &[AccessAction::History]),
         // The site settings (NEW-03): the one record and its save, every
         // route `edit site settings` (ADR 0007 §4), the history included
         // (ADR 0011 §8). No create and no delete: the record cannot be
@@ -1883,11 +1910,13 @@ mod tests {
     }
 
     #[test]
-    fn canteen_days_are_read_with_edit_canteens_under_their_table_name() {
-        // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
-        // days. The routes keep the hyphen, the access map the table's name.
+    fn canteen_days_are_read_and_written_with_edit_canteens_under_their_table_name() {
+        // ADR 0007 §4, ADR 0018 §4.8: `edit canteens` covers the dishes and
+        // the canteen days, every route of them, the single-day form's and
+        // the history included. The routes keep the hyphen, the access map
+        // the table's name.
         use crate::domain::authz::Permission;
-        let edit = Requirement::Permission(Permission::EditCanteens);
+        let canteens = Requirement::Permission(Permission::EditCanteens);
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/canteen-days"))
@@ -1901,26 +1930,56 @@ mod tests {
                 )
             })
             .collect();
+        let served = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "canteen_days",
+                actions,
+            }]
+        };
         assert_eq!(
             declared,
             [
                 (
                     Method::GET,
                     "/api/admin/canteen-days".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "canteen_days",
-                        actions: &[AccessAction::List],
-                    }],
+                    canteens,
+                    served(&[AccessAction::List]),
                 ),
                 (
                     Method::GET,
                     "/api/admin/canteen-days/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "canteen_days",
-                        actions: &[AccessAction::Show],
-                    }],
+                    canteens,
+                    served(&[AccessAction::Show]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/canteen-days".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Create]),
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/canteen-days/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days/{id}/revisions".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days/{id}/revisions/{no}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days/{id}/activity".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
                 ),
             ]
         );

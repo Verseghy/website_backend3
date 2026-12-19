@@ -12,8 +12,10 @@
  *
  * It needs the seed account and the seed's canteen days
  * (`seed-canteen-days.ts`): `LOCO_ENV=e2e cargo loco db seed` after the
- * server has migrated `backend3_e2e` (the E2E CI job does both). No other
- * test writes a canteen day.
+ * server has migrated `backend3_e2e` (the E2E CI job does both). The form's
+ * test (`canteen-day-form.spec.ts`) writes days decades after the seed's
+ * beside these tests, so they read only the rows of the seed's days, which
+ * keep their order among the others.
  */
 import type { Locator, Page } from "@playwright/test"
 
@@ -75,15 +77,32 @@ function shownDishes(
     .map(([name, course]) => `${COURSE_NAMES[course]}: ${name}`)
 }
 
+/** The first cell of a seeded day's row: its date, as the list shows it. */
+const SEEDED_DATE = new RegExp(
+  `^(${SEED_CANTEEN_DAYS.map(([date]) => shownDate(date).replaceAll(".", "\\.")).join("|")})$`
+)
+
 /**
- * The cells of one column of the table's rows, top to bottom.
+ * The table's rows of the seed's days, top to bottom.
+ *
+ * @param page - the test's page.
+ * @returns their locator.
+ */
+function seededRows(page: Page): Locator {
+  return page
+    .locator("table tbody tr")
+    .filter({ has: page.locator("td:nth-child(1)", { hasText: SEEDED_DATE }) })
+}
+
+/**
+ * The cells of one column of the seed's days' rows, top to bottom.
  *
  * @param page - the test's page.
  * @param column - the column's number, from 1.
- * @returns the locator of that cell of every body row.
+ * @returns the locator of that cell of every such row.
  */
 function cells(page: Page, column: number): Locator {
-  return page.locator(`table tbody tr td:nth-child(${String(column)})`)
+  return seededRows(page).locator(`td:nth-child(${String(column)})`)
 }
 
 /**
@@ -115,7 +134,7 @@ test.describe("the „Menzanapok” list", () => {
     await expect(cells(page, 2)).toHaveText(
       LATEST_FIRST.map(([, weekday]) => WEEKDAY_NAMES[weekday])
     )
-    const rows = page.locator("table tbody tr")
+    const rows = seededRows(page)
     for (const [index, [, , dishes]] of LATEST_FIRST.entries()) {
       await expect(rows.nth(index).locator("td:nth-child(3) li")).toHaveText(
         shownDishes(dishes)

@@ -260,7 +260,12 @@ ADR 0005 (bindings) before changing anything here.
   `createWriteHandlers` shows it at that input when the save sent that item.
   A colour is a `ColorInput`. A field that names other records
   by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
-  autocomplete inputs, which hide an id whose record is in the trash. An
+  autocomplete inputs, which hide an id whose record is in the trash. A
+  value that holds several such fields, each refused at its own path, renders
+  one `RecordPickerControl` of the same module per item under one input of
+  the whole value, as the canteen day's three slots do
+  (`src/resources/canteen-days/DishSlotsInput.tsx`): react-hook-form clears a
+  refusal only when it checks an input that the refusal's path is under. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long

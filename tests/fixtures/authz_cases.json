@@ -4265,7 +4265,7 @@
       "resource": "canteen_days",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -4275,7 +4275,7 @@
       "resource": "canteen_days",
       "action": "show",
       "record": { "id": 3 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -4305,13 +4305,78 @@
       "expected": false
     },
     {
-      "name": "the canteen day forms are not offered before their routes exist",
+      "name": "edit canteens alone creates a canteen day",
       "permissions": ["edit canteens"],
       "is_admin": false,
       "resource": "canteen_days",
       "action": "create",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "a secretary edits a canteen day",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "edit",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone reads a canteen day's history",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "history",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "a writer creates no canteen day",
+      "permissions": [
+        "edit posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit events edits no canteen day",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "edit",
+      "record": { "id": 3 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "view logs alone reads no canteen day's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "history",
+      "record": { "id": 3 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the canteen day trash is not offered before its routes exist",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "delete",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {

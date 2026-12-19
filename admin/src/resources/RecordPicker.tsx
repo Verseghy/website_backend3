@@ -23,6 +23,10 @@
  *   (`nameField`: a page's `title`), and the popup may offer only the records
  *   that a filter of the list lets through (`filter`: the menücsoportok, the
  *   top-level menu items, for a menu item's parent).
+ * - {@link RecordPicker} holds its value at its `source`;
+ *   {@link RecordPickerControl} is the same field over a value that its
+ *   caller holds, for one item of a list input that is one value of the form
+ *   (a canteen day's dish slots).
  */
 import { keepPreviousData } from "@tanstack/react-query"
 import { CheckIcon, XIcon } from "lucide-react"
@@ -36,6 +40,7 @@ import {
   type RaRecord,
 } from "ra-core"
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
+import { get, useFormState } from "react-hook-form"
 
 import { FormError, FormField, FormLabel } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
@@ -310,14 +315,59 @@ function Search({
   )
 }
 
+/** Props of {@link RecordPickerControl}. */
+export interface RecordPickerControlProps extends Omit<
+  RecordPickerProps,
+  "disabled"
+> {
+  /** The id of the field's button, which its label and messages name. */
+  readonly id: string
+  /**
+   * The field's path in the form, whose error the field shows: the
+   * `source`, or for one item of a list the item's dotted path, such as
+   * `dish_ids.1`.
+   */
+  readonly name: string
+  /** The id or `null`, or with `multiple` the ids, as the form holds them. */
+  readonly value: unknown
+  /**
+   * Called with the field's new value: the id or `null`, or with `multiple`
+   * the ids in ascending order.
+   *
+   * @param value - the new value.
+   */
+  readonly onChange: (value: number | readonly number[] | null) => void
+  /** Called when the field's button loses the focus. */
+  readonly onBlur?: () => void
+  /**
+   * Called with the field's button, which react-hook-form focuses when the
+   * field is refused.
+   *
+   * @param button - the button, or `null` when it goes away.
+   */
+  readonly buttonRef?: (button: HTMLButtonElement | null) => void
+  /** Whether the field takes no input. */
+  readonly disabled?: boolean
+}
+
 /**
- * Renders the field of the surrounding form.
+ * Renders a field that refers to other records by id, whose value its
+ * caller holds: {@link RecordPicker} for a field of its own, or one item of
+ * a list input, such as a canteen day's three dish slots, which are one
+ * value of the form (`src/resources/canteen-days/DishSlotsInput.tsx`).
  *
- * @param props - see {@link RecordPickerProps}.
+ * @param props - see {@link RecordPickerControlProps}.
  * @returns the label, the chosen records, the button of the popup, the help
- *   text and the error.
+ *   text and the error of `name`.
  */
-export function RecordPicker({
+export function RecordPickerControl({
+  id,
+  name,
+  value,
+  onChange,
+  onBlur,
+  buttonRef,
+  disabled,
   source,
   label,
   reference,
@@ -325,9 +375,8 @@ export function RecordPicker({
   filter = NO_FILTER,
   multiple = false,
   isRequired = false,
-  disabled,
   helperText,
-}: RecordPickerProps) {
+}: RecordPickerControlProps) {
   const t = useT()
   const resource = useResourceContext()
   const labelId = useId()
@@ -336,14 +385,10 @@ export function RecordPicker({
   const [isOpen, setOpen] = useState(false)
   // The names of the records picked here, until the server has answered them.
   const [picked, setPicked] = useState<readonly NamedRecord[]>([])
-  const {
-    id,
-    field,
-    fieldState: { error },
-  } = useInput({ source, disabled })
+  const { errors } = useFormState({ name })
+  const error: unknown = get(errors, name)
 
-  const held: unknown = field.value
-  const ids = [held].flat().filter((one) => typeof one === "number")
+  const ids = [value].flat().filter((one) => typeof one === "number")
   const names = useGetMany(
     reference,
     { ids },
@@ -365,24 +410,22 @@ export function RecordPicker({
       const found = names.data?.find(({ id: other }) => other === one)
       const live =
         found === undefined ? undefined : namedRecord(found, nameField)
-      const name = (live ?? picked.find(isSame))?.name
-      if (name === undefined && names.isPending) {
+      const shown = (live ?? picked.find(isSame))?.name
+      if (shown === undefined && names.isPending) {
         return { id: one, name: "…" }
       }
       return {
         id: one,
         name:
           live === undefined && isAnswered
-            ? t("app.form.picker.unavailable", { name: name ?? `#${one}` })
-            : (name ?? `#${one}`),
+            ? t("app.form.picker.unavailable", { name: shown ?? `#${one}` })
+            : (shown ?? `#${one}`),
       }
     })
     .sort(byName)
 
   const give = (next: readonly number[]) => {
-    field.onChange(
-      multiple ? next.toSorted((a, b) => a - b) : (next.at(-1) ?? null)
-    )
+    onChange(multiple ? next.toSorted((a, b) => a - b) : (next.at(-1) ?? null))
   }
   const remove = (one: number) => {
     give(ids.filter((other) => other !== one))
@@ -412,7 +455,7 @@ export function RecordPicker({
     .join(" ")
     .trim()
   return (
-    <FormField id={id} name={field.name}>
+    <FormField id={id} name={name}>
       <FormLabel id={labelId}>
         <FieldTitle
           label={label}
@@ -437,7 +480,7 @@ export function RecordPicker({
                   aria-label={t("app.form.picker.remove", {
                     name: record.name,
                   })}
-                  disabled={field.disabled}
+                  disabled={disabled}
                   onClick={() => {
                     remove(record.id)
                     // This button goes away, and the focus with it.
@@ -455,14 +498,14 @@ export function RecordPicker({
         <PopoverTrigger
           ref={(button: HTMLButtonElement | null) => {
             trigger.current = button
-            field.ref(button)
+            buttonRef?.(button)
           }}
           id={id}
           // Both: the field's label alone would hide what the button says.
           aria-labelledby={`${labelId} ${actionId}`}
           aria-describedby={describedBy === "" ? undefined : describedBy}
-          disabled={field.disabled}
-          onBlur={field.onBlur}
+          disabled={disabled}
+          onBlur={onBlur}
           render={
             <Button
               type="button"
@@ -487,5 +530,34 @@ export function RecordPicker({
       <InputHelperText helperText={helperText} />
       <FormError />
     </FormField>
+  )
+}
+
+/**
+ * Renders the field of the surrounding form, which holds its value at
+ * `source`.
+ *
+ * @param props - see {@link RecordPickerProps}.
+ * @returns the label, the chosen records, the button of the popup, the help
+ *   text and the error.
+ */
+export function RecordPicker({
+  source,
+  disabled,
+  ...props
+}: RecordPickerProps) {
+  const { id, field } = useInput({ source, disabled })
+  return (
+    <RecordPickerControl
+      {...props}
+      source={source}
+      id={id}
+      name={field.name}
+      value={field.value}
+      onChange={field.onChange}
+      onBlur={field.onBlur}
+      buttonRef={field.ref}
+      disabled={field.disabled}
+    />
   )
 }
