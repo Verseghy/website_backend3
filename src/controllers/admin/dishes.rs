@@ -1,9 +1,9 @@
-//! The canteen's dishes, „ételek”, in the admin API (parity DSH-01, DSH-02,
-//! DSH-03; ADR 0018 §4): the list, `GET /api/admin/dishes`, one dish,
-//! `GET /api/admin/dishes/{id}`, and the two writes of a dish,
+//! The canteen's dishes, „ételek”, in the admin API (parity DSH-01 to
+//! DSH-04; ADR 0018 §4): the list, `GET /api/admin/dishes`, one dish,
+//! `GET /api/admin/dishes/{id}`, the two writes of a dish,
 //! `POST /api/admin/dishes` (create) and `PUT /api/admin/dishes/{id}`
-//! (edit). A dish's history, its revisions and activity entries, is served by
-//! the generic handlers of `super::history` under
+//! (edit), and the trash. A dish's history, its revisions and activity
+//! entries, is served by the generic handlers of `super::history` under
 //! `/api/admin/dishes/{id}/revisions` and `.../activity` ([`HISTORY`], recipe
 //! 14 of the project skill), for the „Előzmények” panel of the edit page
 //! (ADR 0011 §8).
@@ -13,7 +13,7 @@
 //! a refused one is a `422` envelope that names the parameter. By default the
 //! dishes come by name in the Hungarian alphabet, then by id descending
 //! (DSH-01, ADR 0020 §4); `q` searches the names. A dish in the trash is
-//! neither listed nor read.
+//! neither listed nor read, but for `trashed=true`, the list of the trash.
 //!
 //! The writes follow the shared write contract (recipe 12), in this order:
 //!
@@ -44,11 +44,32 @@
 //! the dish picker's inline create, a later slice, not to these routes
 //! (`crate::domain::dishes` says more).
 //!
+//! **The trash** follows the shared convention (recipe 13) as the pages'
+//! does (`super::pages`, also for the bulk routes and the global trash,
+//! [`DishTrash`]), with the dish's own refusals (parity DSH-04; ADR 0011 §3,
+//! §6, ADR 0018 §4.1): a delete is `409 dish.has_live_days` while a live
+//! canteen day uses the dish, and a purge `409 dish.has_days` while any day
+//! does, one in the trash included; both give the number of the days and
+//! name the latest ones by their dates (`crate::models::dishes` says which
+//! lock makes the check hold against a day save). None of the trash routes
+//! reads a body. Each acts on a dish in one state, and answers `404
+//! not_found` for a dish in the other one, as for a missing dish:
+//!
+//! - the delete moves a live dish to the trash and answers `200` with it;
+//! - the restore brings a trashed dish back and answers `200` with it;
+//!   nothing refuses it, as names are not unique (DSH-03);
+//! - the purge, „Végleges törlés”, deletes a trashed dish and its
+//!   revisions and answers `204`: there is no dish left to send.
+//!
 //! Who may call them: an account with `edit canteens`
-//! („Menza szerkesztése”), every route ([`READ`], [`WRITE`], [`HISTORY`];
-//! ADR 0007 §4: the permission covers the dishes and the canteen days). The
-//! admin route table checks that before any handler runs, so a refused
-//! account's body is never read.
+//! („Menza szerkesztése”), every route but the purge ([`READ`], [`WRITE`],
+//! [`HISTORY`]; ADR 0007 §4: the permission covers the dishes and the
+//! canteen days, delete and restore included, ADR 0018 §4.8); the purge
+//! ([`PURGE`]) the `admin` role only (ADR 0007 §2, ADR 0011 §6). The admin
+//! route table checks that before any handler runs, so a refused account's
+//! body is never read. The one picker that reads the dish list, the slots of
+//! the canteen day form, is behind `edit canteens` too, so the list's trash
+//! asks for nothing more than the list does.
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a dish (the public API's id rule,
@@ -65,10 +86,14 @@ use axum::{
 };
 use chrono::Utc;
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::{DatabaseConnection, DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -79,24 +104,37 @@ use crate::{
         list_query, v1_params,
     },
     dtos::admin::{
-        dishes::{DishCourse, DishRequest, DishResponse},
-        error::ErrorCode,
+        dishes::{DishCourse, DishRequest, DishResponse, has_days_envelope},
+        error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         write::{UpdateRequest, field_error_envelope},
     },
-    models::{dishes, stale_save},
+    models::{
+        dishes::{self, days_in_the_way},
+        global_trash::trashed_rows,
+        stale_save,
+    },
 };
 
 /// What the dish reads ask of the account: `edit canteens` (ADR 0007 §4).
 pub const READ: Requirement = Requirement::Permission(Permission::EditCanteens);
 
-/// What the dish writes ask of the account: `edit canteens` (ADR 0007 §4).
+/// What the dish writes ask of the account: `edit canteens` (ADR 0007 §4,
+/// "create, update, delete, restore"; ADR 0018 §4.8). It is [`READ`]: the
+/// one picker that reads the dish list, the slots of the canteen day form,
+/// is behind `edit canteens` too and widens nothing, so the list's trash
+/// filter asks for nothing more than the list does (ADR 0011 §8), as the
+/// events' does.
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditCanteens);
 
 /// What a dish's history asks of the account: `edit canteens`, the
 /// requirement of the list that the access map offers (ADR 0007 §4,
 /// „Előzmények”). Its routes are the generic ones of `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditCanteens);
+
+/// What the permanent delete of a dish asks of the account: the `admin`
+/// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The wire form of a dish: the allow-listed columns only (ADR 0005).
 ///
@@ -114,6 +152,7 @@ fn response(dish: dishes::Model) -> Result<DishResponse> {
         name: dish.name,
         course: DishCourse::from(course),
         version: dish.updated_at.with_timezone(&Utc),
+        deleted: None,
     })
 }
 
@@ -125,15 +164,17 @@ fn dish_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> 
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 
-/// `GET /api/admin/dishes`: one page of the live dishes and their total.
+/// `GET /api/admin/dishes`: one page of the live dishes, or of those in the
+/// trash, and their total.
 ///
 /// - `ctx`: the application context; the handler takes the database from it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id` filter and the search `q`
+///   `order`, the `id` filter, the search `q` and the trash filter `trashed`
 ///   (`crate::domain::dishes::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything. The trash needs no check of its own: the
+/// route asks for [`READ`], which is [`WRITE`] (ADR 0011 §8).
 ///
 /// # Errors
 ///
@@ -144,6 +185,23 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        let page = dishes::Model::list_trashed_page(&ctx.db, &query).await?;
+        let data = page
+            .rows
+            .into_iter()
+            .map(|(dish, deletion)| {
+                Ok(DishResponse {
+                    deleted: Some(deletion_response(deletion)),
+                    ..response(dish)?
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(format::json(ListResponse {
+            data,
+            total: page.total,
+        })?);
+    }
     let page = dishes::Model::list_live_page(&ctx.db, &query).await?;
     Ok(format::json(ListResponse {
         data: page
@@ -320,5 +378,310 @@ pub async fn update(
             }
             None => Err(error.into()),
         },
+    }
+}
+
+/// `DELETE /api/admin/dishes/{id}`: moves a live dish to the trash, with a
+/// `delete` entry and no revision, and answers `200` with the dish.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   dish's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no live dish, or that
+/// cannot name one, and `409 dish.has_live_days` while a live canteen day
+/// uses the dish (parity DSH-04); it gives the number of the days and names
+/// the latest by their dates. A refused delete writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = dish_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match delete_dish(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(dish) => Ok(format::json(response(dish)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/dishes/{id}/restore`: brings a dish back from the trash,
+/// with a `restore` entry and no revision, and answers `200` with the dish.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   dish's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no dish in the trash, a live dish's included, or that
+/// cannot name one, answers `404 not_found`. Nothing else refuses it: names
+/// are not unique (DSH-03).
+///
+/// # Errors
+///
+/// As for [`delete`].
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = dish_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match restore_dish(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(dish) => Ok(format::json(response(dish)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/dishes/{id}/purge`, „Végleges törlés”: deletes a dish in
+/// the trash for good, with its revisions, writes a `purge` entry that keeps
+/// its name, and answers `204 No Content` (ADR 0011 §6). A dish owns no
+/// file, so no job follows.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no dish in the trash,
+/// a live dish's included, or that cannot name one, and `409 dish.has_days`
+/// while a canteen day, live or in the trash, uses the dish; it gives the
+/// number of the days and names the latest by their dates. A refused purge
+/// writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = dish_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_dish(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// The envelope of a trash step that the model refused: `404 not_found` for
+/// a dish on the other side of the trash or missing, and a `409` for
+/// canteen days in the way.
+///
+/// - `error`: the model's error.
+/// - `has_days`: the step's code for days in the way:
+///   [`ErrorCode::DishHasLiveDays`] for a delete, [`ErrorCode::DishHasDays`]
+///   for a purge. A restore meets no days, so its code is never used.
+///
+/// # Errors
+///
+/// `error` itself, as an internal error, when it is no refusal.
+fn step_refusal(error: ModelError, has_days: ErrorCode) -> Result<ErrorEnvelope> {
+    if matches!(error, ModelError::EntityNotFound) {
+        return Ok(ErrorEnvelope::new(ErrorCode::NotFound));
+    }
+    match days_in_the_way(&error) {
+        Some(days) => Ok(has_days_envelope(has_days, days)),
+        None => Err(error.into()),
+    }
+}
+
+/// Ends the transaction of one trash step and says what became of the
+/// dish: `txn` is committed when the step went through, and rolled back,
+/// with the refusal of [`step_refusal`], when it did not.
+///
+/// - `txn`: the step's transaction.
+/// - `done`: the step's outcome.
+/// - `has_days`: the step's code for canteen days in the way.
+///
+/// # Errors
+///
+/// The step's own error when it is no refusal, or the commit's or the
+/// rollback's.
+async fn end_step<T>(
+    txn: DatabaseTransaction,
+    done: ModelResult<T>,
+    has_days: ErrorCode,
+) -> Result<StepOutcome<T>> {
+    match done {
+        Ok(value) => {
+            txn.commit().await?;
+            Ok(Ok(value))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, has_days)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Moves one dish to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`DishTrash`]): the deleted dish, or the refusal
+/// that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the dish's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_dish(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<dishes::Model>> {
+    let txn = dishes::begin_trash_step(db).await?;
+    let deleted = match dishes::Model::find_live_by_id(&txn, id).await {
+        Ok(dish) => {
+            dish.into_active_model()
+                .move_to_trash(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    end_step(txn, deleted, ErrorCode::DishHasLiveDays).await
+}
+
+/// Restores one dish in a transaction of its own, for [`restore`], the bulk
+/// restore and the global trash ([`DishTrash`]): the restored dish, or the
+/// refusal that [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the dish's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn restore_dish(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<dishes::Model>> {
+    let txn = dishes::begin_trash_step(db).await?;
+    let restored = match dishes::Model::find_trashed_by_id(&txn, id).await {
+        Ok(dish) => {
+            dish.into_active_model()
+                .restore(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    // A restore is refused only as `404`, so the code of days in the way is
+    // never reached here.
+    end_step(txn, restored, ErrorCode::DishHasLiveDays).await
+}
+
+/// Deletes one dish for good in a transaction of its own, for [`purge`] and
+/// for the global trash ([`DishTrash`]), or says why not, as [`purge`]
+/// documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the dish's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_dish(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = dishes::begin_trash_step(db).await?;
+    let purged = match dishes::Model::find_trashed_by_id(&txn, id).await {
+        Ok(dish) => {
+            dish.into_active_model()
+                .purge(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    end_step(txn, purged.map(|_| ()), ErrorCode::DishHasDays).await
+}
+
+/// The dishes as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DishTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for DishTrash {
+    fn resource(&self) -> &'static str {
+        "dishes"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<dishes::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_dish(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_dish(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_dish(&caller.ctx.db, caller.actor(), request_id, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_of_the_trash_asks_for_what_its_steps_ask() {
+        // ADR 0011 §8: the trash of a resource needs its write permission.
+        // The list route asks for `READ` and checks nothing more in the
+        // trash, which holds only while the two are one requirement: the
+        // dish picker, if it widened `READ`, would need the labels' `403`
+        // first.
+        assert_eq!(READ, WRITE);
+        assert_eq!(DishTrash.restore_requires(), WRITE);
+        assert_eq!(PURGE, Requirement::AdminRole);
     }
 }

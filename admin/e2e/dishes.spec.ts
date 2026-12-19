@@ -7,18 +7,18 @@
  * and the list in the Hungarian alphabet, with two dishes of one name, found
  * by a search that ignores case and accents.
  *
- * It needs the seed account. The dishes have no trash yet, so each test's
- * dishes are moved out of the live ones with `psql` when the test ends
- * (`database.ts`). Every name holds random characters, so the tests that run
- * beside each other find only their own dishes.
+ * It needs the seed account, an admin, and deletes each test's dishes for good
+ * when the test ends (`written-dishes.ts`); the trash itself is
+ * `dish-trash.spec.ts`'s. Every name holds random characters, so the tests
+ * that run beside each other find only their own dishes.
  */
 import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { purgeDishes } from "./written-dishes.ts"
 
 /** The dishes' endpoint. */
 const DISHES_PATH = "/api/admin/dishes"
@@ -40,14 +40,10 @@ test.use({
 /** The ids of the dishes that the running test has created. */
 let written: number[] = []
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const ids = written
   written = []
-  for (const id of ids) {
-    await updateOneRow(
-      `UPDATE dishes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-    )
-  }
+  await purgeDishes(page, ids)
 })
 
 /**
@@ -248,18 +244,29 @@ test.describe("the „Ételek”", () => {
     await expect(page.getByRole("heading", { name: "Ételek" })).toBeVisible()
     const search = page.getByRole("textbox", { name: "Keresés" })
     await search.fill(unique.toUpperCase())
-    const rows = page.getByRole("row").filter({ hasText: unique })
-    await expect(rows).toHaveText([
-      `${unique} ábraLeves`,
-      `${unique} cukorDesszert`,
-      `${unique} cukorLeves`,
-      `${unique} csigaFőétel`,
-      `${unique} zúgóFőétel`,
-      `${unique} zsákDesszert`,
+    // The name and the course of each row, between the row's tick box for
+    // the selection (ADR 0056) and its buttons.
+    const shown = page
+      .locator("table tbody tr")
+      .filter({ hasText: unique })
+      .locator("td:not(:first-child):not(:last-child)")
+    await expect(shown).toHaveText([
+      `${unique} ábra`,
+      "Leves",
+      `${unique} cukor`,
+      "Desszert",
+      `${unique} cukor`,
+      "Leves",
+      `${unique} csiga`,
+      "Főétel",
+      `${unique} zúgó`,
+      "Főétel",
+      `${unique} zsák`,
+      "Desszert",
     ])
 
     // Without the accents and in capitals, the search finds „ábra” alone.
     await search.fill(`${unique.replace("étel", "ETEL")} ABRA`)
-    await expect(rows).toHaveText([`${unique} ábraLeves`])
+    await expect(shown).toHaveText([`${unique} ábra`, "Leves"])
   })
 })

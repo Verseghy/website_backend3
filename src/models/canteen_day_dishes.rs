@@ -26,10 +26,10 @@
 //! A link stays while its day is in the trash, so a restore brings it back.
 //! A permanent delete of the day removes its links (`ON DELETE CASCADE`),
 //! while a dish that a day names, live or trashed, cannot be deleted for
-//! good (`ON DELETE RESTRICT`). The dishes have no trash yet, so that key is
-//! the one guard so far; the dish trash will refuse the delete of a dish
-//! that a live day uses and the purge of one that any day names, before the
-//! key is reached (ADR 0011 §3, ADR 0018 §4.1).
+//! good (`ON DELETE RESTRICT`). That key is the last guard: the dish trash
+//! refuses the delete of a dish that a live day uses and the purge of one
+//! that any day names, before the key is reached (ADR 0011 §3, ADR 0018
+//! §4.1; `super::dishes`).
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{ActiveValue, DatabaseTransaction, QueryOrder, QuerySelect, entity::prelude::*};

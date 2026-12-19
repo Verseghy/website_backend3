@@ -6,9 +6,11 @@
 //! a session (`401`). What the list answers: the live dishes as
 //! `{data, total}`, by name in the Hungarian alphabet, dishes of one name the
 //! newer first; the search box over the name; the list contract's refusals.
-//! The record route answers a live dish, and `404` for anything else.
-//! `tests/models/dishes.rs` covers every sort, and `admin_dishes_write.rs`
-//! the writes. Every account and dish is invented.
+//! The record route answers a live dish, and `404` for anything else; the
+//! two paths answer `405` to every other method.
+//! `tests/models/dishes.rs` covers every sort, `admin_dishes_write.rs`
+//! the writes and `admin_dishes_trash.rs` the trash. Every account and dish
+//! is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -129,10 +131,16 @@ async fn edit_canteens_may_read_the_dishes_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
+            let offered = if !reads {
                 Value::Null
+            } else if roles.contains(&Role::Admin) {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ])
+            } else {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ])
             };
             assert_eq!(me.json::<Value>()["access"]["dishes"], offered, "{email}");
         }
@@ -233,8 +241,8 @@ async fn the_list_searches_sorts_and_refuses_as_the_contract_says() {
             ("perPage=20", "invalid_per_page", "perPage"),
             ("sort=updated_at", "invalid_sort", "sort"),
             ("course=0", "unknown_filter", "course"),
-            // No trash before the dishes' trash.
-            ("trashed=true", "unknown_filter", "trashed"),
+            // Only `trashed=true` is the trash filter.
+            ("trashed=false", "invalid_filter", "trashed"),
             ("id=abc", "invalid_filter", "id"),
             ("q=a%00b", "search.invalid_term", "q"),
         ] {
@@ -279,14 +287,18 @@ async fn the_record_route_answers_a_live_dish_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn dishes_have_no_delete_or_restore_route_yet() {
-    // The trash comes with its own slice; the dish picker reads the list.
+async fn every_other_method_of_the_two_paths_is_405() {
+    // The list and the record take only the methods of their reads, writes
+    // and trash; axum answers 405 to every other. The trash routes are
+    // `admin_dishes_trash.rs`'s.
     with_server(|server, ctx| async move {
         insert_dishes(&ctx).await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
+            (Method::PUT, LIST.to_owned()),
+            (Method::DELETE, LIST.to_owned()),
+            (Method::POST, format!("{LIST}/1")),
         ] {
             let response = server
                 .method(method.clone(), &path)
@@ -297,19 +309,6 @@ async fn dishes_have_no_delete_or_restore_route_yet() {
                 response.status_code(),
                 StatusCode::METHOD_NOT_ALLOWED,
                 "{method} {path}"
-            );
-        }
-        for path in [format!("{LIST}/6/restore"), format!("{LIST}/6/purge")] {
-            let response = server
-                .post(&path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert!(
-                [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED]
-                    .contains(&response.status_code()),
-                "{path}: {}",
-                response.status_code()
             );
         }
     })
