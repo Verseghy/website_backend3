@@ -1,7 +1,7 @@
 //! `DELETE /api/admin/menu-items/{id}`, `POST /api/admin/menu-items/{id}/restore`
 //! and `POST /api/admin/menu-items/{id}/purge`: the menu item trash (parity
 //! MENU-01, NEW-05, SHR-12; ADR 0007 §4, ADR 0011 §2 to §6, §8, ADR 0018
-//! §3.3, ADR 0090, ADR 0099, proposed).
+//! §3.3, ADR 0090, ADR 0099).
 //!
 //! The shared checks of every resource's trash routes are
 //! `tests/support/trash.rs`'s: who may call them, the `404`s, a trashed item
@@ -576,7 +576,7 @@ async fn a_save_or_a_restore_that_waits_for_its_pages_delete_is_refused_under_re
     // refuse it; under `REPEATABLE READ` the wait would end in a
     // serialization error, a `500`. The handlers' sessions start under
     // `REPEATABLE READ` here, so a handler that leaves the level to the
-    // server fails this test (ADR 0099 §4, proposed).
+    // server fails this test (ADR 0099 §4).
     with_server(|server, ctx| async move {
         let app = (&server, &ctx);
         let editor = editor(&ctx).await;

@@ -162,10 +162,10 @@
 //!   the two steps of a move, with no entry and no revision of their own, so
 //!   the positions stay `0..n-1` and „Fel” and „Le” move an item by one
 //!   place. Their `updated_at`, `updated_by` and version stay as they were,
-//!   as after a move: an exception to ADR 0011 §2 and §4 that ADR 0099,
-//!   proposed, asks the maintainer about (as ADR 0082 did for the partner
-//!   banners). The item keeps its stored position, which no live item's
-//!   index counts.
+//!   as after a move: an exception to ADR 0011 §2 and §4 that ADR 0099 §5
+//!   records (research: DECISIONS R65 (D300)), as ADR 0082 does for the
+//!   partner banners. The item keeps its stored position, which no live
+//!   item's index counts.
 //! - **A restore** brings the item back under the parent that it kept, last
 //!   among the live items there (`position` set in the step's own
 //!   statement), and is refused while that parent is in the trash, while the
@@ -180,7 +180,7 @@
 //!   item owns no file.
 //! - **Every step takes [`PARENT_CHANGE_LOCK`]** before it reads the menu,
 //!   at `READ COMMITTED` ([`begin_write`]), as a move to another parent does
-//!   (ADR 0090 §1; ADR 0099 §4, proposed, records the steps' locks): a
+//!   (ADR 0090 §1; ADR 0099 §4 records the steps' locks): a
 //!   delete and a restore change the positions of a list
 //!   and a restore reads the parent's depth, so no move, create, edit or
 //!   other step may run between their read and their write, and none does
@@ -1611,7 +1611,7 @@ impl ActiveModel {
     /// It takes [`PARENT_CHANGE_LOCK`] first and reads the menu under it
     /// (the module documentation says why). The live items after it in its
     /// list move up by one, with no entry and no revision of their own, and
-    /// keep their audit columns (ADR 0099 §5, proposed); the item keeps its
+    /// keep their audit columns (ADR 0099 §5); the item keeps its
     /// stored position.
     ///
     /// # Errors

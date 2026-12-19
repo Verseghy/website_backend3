@@ -2274,8 +2274,8 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    items, ADR 0018 §3.3) also closes the gap that a delete leaves, and gives
    a restored record the last place, in the same transaction, and the
    records that the gap moves up keep their audit columns and get no entry
-   and no revision (the banners' ADR 0082 §3; the menu items' ADR 0099,
-   proposed); such a step
+   and no revision (the banners' ADR 0082 §3; the menu items' ADR 0099
+   §5); such a step
    takes the lock of the moves between the lists (the menu items'
    `LOCK TABLE menu_items IN EXCLUSIVE MODE`, ADR 0090 §1) and runs at
    `READ COMMITTED`, so that its read after the lock sees what a move

@@ -1,7 +1,7 @@
 # 0099. The menu item trash keeps each list dense, not a content update
 
-- Status: Proposed (2026-12-19)
-- Decision questions: Q1 (end of the Context), on what the delete of a menu item writes for the items after it in its list, which it moves up one place. Until the maintainer answers, it stays Proposed ([ADR 0001](0001-record-architecture-decisions.md) §6). Accepted, it would amend [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2 and §4 for those items, and the Trash and Restore rows of [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3. It also records how the slice that builds the menu item trash (parity MENU-01) reads ADR 0011 §3 and §6, ADR 0018 §3.2 and §3.3, and the follow-up work of [ADR 0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md); those readings ask nothing new.
+- Status: Accepted (2026-12-19)
+- Decision questions: none: records the maintainer's answer of 2026-12-19 to item D300 of the third decision register (research: DECISIONS R65 (D300)), on what the delete of a menu item writes for the items after it in its list, which it moves up one place (Q1, end of the Context). D300: "Yes, accept ADR 0099". It amends [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2 and §4 for those items and §3 for one refusal of a restore (section 6), and the Trash and Restore rows of [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3. It also records how the slice that builds the menu item trash (parity MENU-01) reads ADR 0011 §3 and §6, ADR 0018 §3.2 and §3.3, and the follow-up work of [ADR 0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md); those readings ask nothing new.
 
 ## Context
 
@@ -21,9 +21,13 @@
 | A create of a menu item takes `LOCK TABLE menu_items IN SHARE ROW EXCLUSIVE MODE`, and its insert takes the parent's row `FOR KEY SHARE` for the foreign key. A save of a `page_link` item locks its page `FOR SHARE` until it commits, so a step of the page's trash waits for it or it for that step. | `models::menu_items` (`Model::create`, `check_page`) |
 | `EXCLUSIVE` conflicts with every table lock mode but `ACCESS SHARE`, `SHARE ROW EXCLUSIVE` and the `ROW SHARE` of a row lock among them. Under `REPEATABLE READ`, a row lock that waited for a transaction that changed the row ends in a serialization error; under `READ COMMITTED` it returns the row's newest version. | PostgreSQL 18 documentation, §13.2 "Transaction Isolation", §13.3.1 "Table-Level Locks" |
 
-The slice that builds the menu item trash builds its delete, its restore and its permanent delete (purge) under these texts. ADR 0018 §3.3 says that a delete compacts the positions of the remaining siblings, but not what that writes to the history. Read with ADR 0011 §2 and §4 as written, every item that moves up is updated, so it would get a new `updated_at` and `updated_by`, a new version and a revision. The slice builds it as ADR 0080, ADR 0090 and ADR 0082 build a change of place instead, which only a maintainer's answer may do (ADR 0001 §6). The maintainer is asked:
+The slice that builds the menu item trash builds its delete, its restore and its permanent delete (purge) under these texts. ADR 0018 §3.3 says that a delete compacts the positions of the remaining siblings, but not what that writes to the history. Read with ADR 0011 §2 and §4 as written, every item that moves up is updated, so it would get a new `updated_at` and `updated_by`, a new version and a revision. The slice builds it as ADR 0080, ADR 0090 and ADR 0082 build a change of place instead, which only a maintainer's answer may do (ADR 0001 §6). The maintainer was asked:
 
 - **Q1, the items that a delete moves up.** "When a menu item goes to the trash, the live items after it in its list move up one place, so that the places stay 0 to n-1. As for a move (ADR 0080, ADR 0090) and the partner banners' delete (ADR 0082), they get no entry and no revision of their own, and keep their last-changed time, editor and version, so no open form of them is refused because of another item's delete. Keep it as built?" A position is none of an item's fields: its revision holds the name, the kind, the page and the link, the fields of its form (`domain::menu::MenuItemRevision`).
+
+The maintainer answered on 2026-12-19, with the recommended option:
+
+- **D300**, on Q1, "When a menu item goes to the trash, the items after it in the same list move up one place, so the places stay 0 to n-1 (ADR 0018 §3.3). Should those moved-up items keep their last-changed time, editor and version, with no entry and no revision of their own, as moves (ADR 0080, ADR 0090) and the partner banners' delete (ADR 0082) already do?": "Yes, accept ADR 0099" (research: DECISIONS R65 (D300)). The recommendation's reason: it is the reading already chosen for the menu's moves (D262, D277) and the partner banners' delete (D269), and a place in the list is not something an editor types into the item's form.
 
 Everything else that the slice builds reads an Accepted text, and the Decision names the text for each part.
 
@@ -56,7 +60,7 @@ The permanent delete needs the `admin` role and is refused, with `409 menu.has_a
 
 ### 5. The items that a delete moves up: no content update (Q1)
 
-ADR 0080 §2's reading, for the delete:
+ADR 0080 §2's reading, for the delete, as the maintainer accepted it (Q1, D300):
 
 - the delete changes the `position` of the items after the deleted one in its list, and no other column of theirs;
 - it writes its `delete` entry for the deleted item (ADR 0011 §4), and the items that move up get no entry of their own;
@@ -92,7 +96,7 @@ Everything else in ADR 0011 holds for the menu items: a create and an edit write
 
 | Option | Source | Why not |
 |---|---|---|
-| Write a revision and set the audit columns of every item that a delete moves up | ADR 0011 §2, §4 as written | An open form of a sibling would be refused after another item's delete, and its „Előzmények” panel would show a version with no field changed: the history that ADR 0080 §2 and ADR 0082 §3 left out for a move and for the banners' delete. |
+| Write a revision and set the audit columns of every item that a delete moves up, the register's other option, "No, the moved-up items get a version" | ADR 0011 §2, §4 as written; research: DECISIONS R65 (D300) | Not chosen: "Yes, accept ADR 0099". An open form of a sibling would be refused after another item's delete, and its „Előzmények” panel would show a version with no field changed: the history that ADR 0080 §2 and ADR 0082 §3 left out for a move and for the banners' delete. |
 | Leave gaps: a delete keeps the other places | — | ADR 0018 §3.1 and §3.3 ask for dense places, and with gaps „Fel” and „Le” would move an item by no visible place. |
 | Lock the live items of the list `FOR NO KEY UPDATE`, as the banners' delete does | ADR 0082 §2 | A create under the item holds `SHARE ROW EXCLUSIVE`, and its foreign key takes `FOR KEY SHARE`, which `FOR NO KEY UPDATE` lets through: it could commit after the delete counted no live items under the item, and leave a live item under a trashed one. A restore also needs a lock that waits for a move to another parent (ADR 0090, Follow-up work). |
 | `SHARE ROW EXCLUSIVE`, as a create takes | `models::menu_items` | It lets the row locks of a move among the siblings through, which then waits with its `UPDATE` for the step while the step waits with its own for the move's rows: a deadlock, as ADR 0090's Alternatives describe for a move to another parent. |
@@ -101,7 +105,8 @@ Everything else in ADR 0011 holds for the menu items: a create and an edit write
 
 ## References
 
-- Amends (when Accepted): [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §3, §4; [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3
+- research: DECISIONS R65 (D300)
+- Amends: [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §3, §4; [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3
 - Reads: [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) §2 and [ADR 0082](0082-the-partner-banners-order-kept-dense-not-a-content-update.md) §3 for the delete of a menu item; [ADR 0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md) §1 and its Follow-up work for the locks of the trash
 - Related: [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0056](0056-deleting-several-records-at-once-from-a-list.md); [ADR 0064](0064-saves-refused-when-the-record-changed-meanwhile.md) §4; [parity.md](../parity.md) MENU-01
 - PostgreSQL 18 documentation, §13.2 "Transaction Isolation", §13.3 "Explicit Locking"
