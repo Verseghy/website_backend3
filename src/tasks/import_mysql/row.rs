@@ -157,6 +157,21 @@ impl<'r> LegacyRow<'r> {
         self.value(column)
     }
 
+    /// The number in the `smallint unsigned` column `column`, unchanged: a
+    /// code such as `canteen_menus.type`, which data-migration.md §5.3
+    /// copies as a `smallint` and which must be one that the target knows.
+    /// As for [`Self::optional_code`], that is the step's rule, which refuses
+    /// only the row.
+    ///
+    /// - `column`: a `smallint unsigned` column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL, or a column that is missing or of another type.
+    pub fn code(&self, column: &'static str) -> Result<u16> {
+        self.required(column)
+    }
+
     /// The instant in the `TIMESTAMP` column `column`, or `None` for NULL,
     /// which the step replaces with `snapshot_at` and counts in the report
     /// (data-migration.md §5.2).
@@ -221,6 +236,21 @@ impl<'r> LegacyRow<'r> {
     /// A column that is missing or of another type.
     pub fn optional_date(&self, column: &'static str) -> Result<Option<NaiveDate>> {
         self.value(column)
+    }
+
+    /// The calendar day in the `DATE` column `column`, such as
+    /// `canteen_data.date`.
+    ///
+    /// - `column`: a `DATE` column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL, or a column that is missing or of another type.
+    /// MySQL's zero date, `0000-00-00`, counts as NULL: the driver reads it
+    /// so ([`Self::optional_date`]), and the run stops on it. The legacy data
+    /// holds none (research: SYNTHESIS §4.10).
+    pub fn date(&self, column: &'static str) -> Result<NaiveDate> {
+        self.required(column)
     }
 
     /// The JSON value in the `json` column `column`, as MySQL returns it.

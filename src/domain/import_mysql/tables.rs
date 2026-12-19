@@ -216,6 +216,15 @@ pub enum Exemption {
     /// POS-H13). A published post without one is the CHECK
     /// `posts_published_has_index_image`'s to refuse (D3).
     IndexImageRequired,
+    /// A canteen day with fewer than the two dishes that a save asks for
+    /// (ADR 0018 §4.1): D7 imports it unchanged (data-migration.md §8.1), so
+    /// its next save asks for two or three. A day with more than three
+    /// dishes has no such exemption: the target has three slots, and the
+    /// position CHECK refuses the fourth link.
+    DishCount {
+        /// How many dishes the day has: 0 or 1.
+        dishes: usize,
+    },
 }
 
 impl Exemption {
@@ -227,6 +236,7 @@ impl Exemption {
             Self::ImagesOnly { .. } => "images_only",
             Self::DateRequired => "date_required",
             Self::IndexImageRequired => "index_image_required",
+            Self::DishCount { .. } => "dish_count",
         }
     }
 }
@@ -245,6 +255,15 @@ impl fmt::Display for Exemption {
             Self::DateRequired => f.write_str("a draft without a date; its next save sets one"),
             Self::IndexImageRequired => {
                 f.write_str("a draft without an index image; its next save sets one")
+            }
+            Self::DishCount { dishes: 1 } => {
+                f.write_str("a canteen day with 1 dish; its next save asks for 2 or 3")
+            }
+            Self::DishCount { dishes } => {
+                write!(
+                    f,
+                    "a canteen day with {dishes} dishes; its next save asks for 2 or 3"
+                )
             }
         }
     }
@@ -954,6 +973,32 @@ mod tests {
             assert_eq!(exemption.as_str(), name);
             assert_eq!(exemption.to_string(), detail);
         }
+    }
+
+    #[test]
+    fn the_dish_count_exemption_has_a_name_and_shows_the_count() {
+        for (dishes, detail) in [
+            (
+                0,
+                "a canteen day with 0 dishes; its next save asks for 2 or 3",
+            ),
+            (
+                1,
+                "a canteen day with 1 dish; its next save asks for 2 or 3",
+            ),
+        ] {
+            let exemption = Exemption::DishCount { dishes };
+            assert_eq!(exemption.as_str(), "dish_count");
+            assert_eq!(exemption.to_string(), detail);
+        }
+        // The rule it exempts from is the canteen day save's.
+        assert_eq!(
+            (
+                crate::domain::canteen::MIN_DISHES,
+                crate::domain::canteen::MAX_DISHES
+            ),
+            (2, 3)
+        );
     }
 
     #[test]

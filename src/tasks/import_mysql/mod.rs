@@ -54,13 +54,17 @@
 //!    names), the posts without their bodies and labels ([`posts`], with
 //!    the gallery, date and preview-token rules of §6.1, after D1 and D5
 //!    resolve the dates that are one day early or the 1970 sentinel), the
-//!    events ([`events`], whose Budapest wall times become instants by ADR
-//!    0010 point 6) and the colleagues ([`colleagues`], whose photos V7 looks
-//!    for). A step builds the target rows with pure functions and hands them
-//!    to the shared [`writer`], which writes them with their revisions and
-//!    activity entry, sets the sequence, runs the checks V1 to V3 (and V4 for
-//!    the posts, V11 for the events), and looks for the files that the rows
-//!    name below `storage_root` (V7, [`files`]);
+//!    dishes, canteen days and their dishes ([`canteen`], whose dates become
+//!    Budapest midnights and whose audit values `canteen_audit_local_before`
+//!    reads, with D7, the days with fewer than two dishes, listed and
+//!    imported unchanged), the events ([`events`], whose Budapest wall times
+//!    become instants by ADR 0010 point 6) and the colleagues
+//!    ([`colleagues`], whose photos V7 looks for). A step builds the target
+//!    rows with pure functions and hands them to the shared [`writer`], which
+//!    writes them with their revisions and activity entry, sets the sequence,
+//!    runs the checks V1 to V3 (and V4 for the posts, V11 for the dishes,
+//!    the canteen days and the events), and looks for the files that the
+//!    rows name below `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -69,10 +73,11 @@
 //!    (§10).
 //!
 //! The other table steps follow. Each brings the defect rules of its tables,
-//! as the labels step brings D8 and the posts step D1 and D5, and runs them
-//! through the run's one `DefectDetector`, built from its mode and the
-//! validated resolution file (`domain::import_mysql::defects`). Until they
-//! arrive their tables stay empty. The rows of a legacy table are read with
+//! as the labels step brings D8, the posts step D1 and D5 and the canteen
+//! step D7, and runs them through the run's one `DefectDetector`, built from
+//! its mode and the validated resolution file
+//! (`domain::import_mysql::defects`). Until they arrive their tables stay
+//! empty. The rows of a legacy table are read with
 //! [`source::select_rows`] on the session's connection, the source query
 //! layer, which reads only the tables of the source allow-list
 //! (`domain::import_mysql::source_tables`; the newsletter is never read,
@@ -85,6 +90,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod canteen;
 pub mod colleagues;
 pub mod events;
 pub mod expected_schema;
@@ -256,6 +262,7 @@ pub async fn run(
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
         let legacy_posts = posts::decode(&read)?;
+        let legacy_canteen = canteen::decode(&read)?;
         let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
@@ -264,6 +271,14 @@ pub async fn run(
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
         posts::import(&writer, &detector, &legacy_posts, new_preview_token, parts).await?;
+        canteen::import(
+            &writer,
+            &detector,
+            &legacy_canteen,
+            options.canteen_audit_local_before,
+            parts,
+        )
+        .await?;
         events::import(&writer, &legacy_events, parts).await?;
         colleagues::import(&writer, &legacy_colleagues, parts).await?;
         // Last, so that a dry run has gone through every step before it
