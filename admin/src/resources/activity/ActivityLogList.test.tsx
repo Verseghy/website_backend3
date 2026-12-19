@@ -365,6 +365,7 @@ describe("the filters of the log", () => {
       "Étel",
       "Felhasználó",
       "Menüpont",
+      "Menzanap",
       "Munkatárs",
       "Oldal",
       "Oldalbeállítások",

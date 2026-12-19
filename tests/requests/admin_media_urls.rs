@@ -110,7 +110,7 @@ const UPLOADS: [(&str, &str); 5] = [
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 10] {
+fn first_revisions() -> [(&'static str, Value); 11] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -165,6 +165,11 @@ fn first_revisions() -> [(&'static str, Value); 10] {
             }),
         ),
         ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
+        // The calendar day of canteen day 1's stored midnight.
+        (
+            "canteen_days",
+            json!({"date": "2026-09-01", "dish_ids": [1]}),
+        ),
         (
             "site_settings",
             json!({

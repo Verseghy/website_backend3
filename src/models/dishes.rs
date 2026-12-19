@@ -33,8 +33,12 @@
 //! the row, its revision and its entry carry one instant, the start of the
 //! transaction.
 
+use std::collections::BTreeSet;
+
 use loco_rs::prelude::*;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, Select};
+use sea_orm::{
+    DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, QueryOrder, QuerySelect, Select,
+};
 
 pub use super::_entities::dishes::{ActiveModel, Column, Entity, Model, Relation};
 use super::{
@@ -234,6 +238,43 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// Locks the live dishes among `ids` until `txn` ends, and returns the
+    /// ids of those it found: what a canteen day save asks of all its dishes
+    /// (`super::canteen_days`; ADR 0018 §4.1, §4.4).
+    ///
+    /// - `txn`: the save's transaction.
+    /// - `ids`: the dishes' ids; none asks nothing.
+    ///
+    /// The lock is `FOR SHARE`: other saves may name the same dishes, while a
+    /// move to the trash or a permanent delete waits, so a day is never
+    /// committed with a dish that went to the trash meanwhile, nor fails on a
+    /// foreign key. The rows are locked in the order of their ids. A missing
+    /// or trashed dish is simply not among the returned ids; the caller names
+    /// the slot that held it.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn lock_live_ids(
+        txn: &DatabaseTransaction,
+        ids: &BTreeSet<i64>,
+    ) -> ModelResult<BTreeSet<i64>> {
+        if ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        // One array parameter and no list of them, as `posts` locks labels.
+        let found: Vec<i64> = Self::find_live()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.eq_any(ids.iter().copied()))
+            .order_by_asc(Column::Id)
+            .lock_shared()
+            .into_tuple()
+            .all(txn)
+            .await?;
+        Ok(found.into_iter().collect())
     }
 
     /// Creates a dish as `actor`: the row, then its revision 1 and its

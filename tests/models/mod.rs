@@ -7,6 +7,7 @@ mod authors_write;
 mod banners;
 mod banners_order;
 mod canteen_days;
+mod canteen_days_write;
 mod colleagues;
 mod colleagues_write;
 mod credentials;

@@ -40,14 +40,19 @@ async fn run(db: &DatabaseConnection, sql: &str) {
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
 }
 
+/// The version of every day that [`day`] writes: a fixed `updated_at`, so
+/// that the tests stay off the database's clock.
+const VERSION: &str = "2026-12-01T10:00:00Z";
+
 /// Inserts a live canteen day on `date`, a `YYYY-MM-DD` day, at its Budapest
-/// midnight.
+/// midnight, with the version [`VERSION`].
 async fn day(db: &DatabaseConnection, id: i64, date: &str) {
     run(
         db,
         &format!(
-            "INSERT INTO canteen_days (id, date) \
-             VALUES ({id}, TIMESTAMP '{date} 00:00' AT TIME ZONE 'Europe/Budapest')"
+            "INSERT INTO canteen_days (id, date, updated_at) \
+             VALUES ({id}, TIMESTAMP '{date} 00:00' AT TIME ZONE 'Europe/Budapest', \
+             TIMESTAMPTZ '{VERSION}')"
         ),
     )
     .await;
@@ -116,12 +121,14 @@ async fn the_live_finders_leave_trashed_days_out() {
 
         let live = Model::find_live().all(db).await.expect("live days");
         assert_eq!(live.iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(Model::find_live_by_id(db, 1).await.expect("live").id, 1);
         let found = Model::find_live_row_by_id(db, 1).await.expect("live");
         assert_eq!(
             found,
             CanteenDayRow {
                 id: 1,
                 date: utc("2026-08-31T22:00:00Z").into(),
+                updated_at: utc(VERSION).into(),
                 dish_ids: vec![],
                 dish_names: vec![],
                 dish_courses: vec![],
@@ -131,6 +138,13 @@ async fn the_live_finders_leave_trashed_days_out() {
             assert!(
                 matches!(
                     Model::find_live_row_by_id(db, missing).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+            assert!(
+                matches!(
+                    Model::find_live_by_id(db, missing).await,
                     Err(ModelError::EntityNotFound)
                 ),
                 "{missing}"

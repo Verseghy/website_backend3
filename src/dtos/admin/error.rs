@@ -532,6 +532,20 @@ pub enum ErrorCode {
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
     EventEndsBeforeStart,
+    /// `422`: a canteen day save holds fewer than two or more than three
+    /// dishes, or more than three slots (parity CAN-02, ADR 0018 §4.1).
+    /// `field`: `dish_ids`.
+    #[serde(rename = "canteen.dish_count")]
+    CanteenDishCount,
+    /// `422`: a slot of a canteen day save holds a dish that an earlier slot
+    /// holds too: a dish is on a day once. `field`: the later slot's path,
+    /// such as `dish_ids.2`.
+    #[serde(rename = "canteen.dish_repeated")]
+    CanteenDishRepeated,
+    /// `409`: another live canteen day has the date (ADR 0018 §4.1, the
+    /// index `canteen_days_live_date`). `field`: `date`.
+    #[serde(rename = "canteen.date_taken")]
+    CanteenDateTaken,
     /// `422`: a save of the site settings holds more phone numbers than the
     /// record takes. `field`: `phones`; `params`: `max`, the limit.
     #[serde(rename = "site_settings.too_many_phones")]
@@ -799,6 +813,8 @@ impl ErrorCode {
             | Self::MenuCycle
             | Self::MenuMaxDepth
             | Self::EventEndsBeforeStart
+            | Self::CanteenDishCount
+            | Self::CanteenDishRepeated
             | Self::SiteSettingsTooManyPhones
             | Self::SiteSettingsPhoneInvalid
             | Self::SiteSettingsOmIdentifierInvalid
@@ -830,6 +846,7 @@ impl ErrorCode {
             | Self::PageHasLiveMenuItems
             | Self::PageHasMenuItems
             | Self::PageRestoreSlugTaken
+            | Self::CanteenDateTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -1008,6 +1025,9 @@ impl ErrorCode {
             }
             Self::MenuMaxDepth => "The menu has at most two levels",
             Self::EventEndsBeforeStart => "The event's end is before its start",
+            Self::CanteenDishCount => "A canteen day has at least two and at most three dishes",
+            Self::CanteenDishRepeated => "A dish is on a canteen day once",
+            Self::CanteenDateTaken => "Another canteen day has this date",
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
                 "A phone number must hold at least one digit, and only the digits, spaces and the \
@@ -1315,6 +1335,9 @@ mod tests {
                 422,
                 "event.ends_before_start",
             ),
+            (ErrorCode::CanteenDishCount, 422, "canteen.dish_count"),
+            (ErrorCode::CanteenDishRepeated, 422, "canteen.dish_repeated"),
+            (ErrorCode::CanteenDateTaken, 409, "canteen.date_taken"),
             (
                 ErrorCode::SiteSettingsTooManyPhones,
                 422,
@@ -1435,7 +1458,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

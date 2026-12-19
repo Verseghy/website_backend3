@@ -1,19 +1,30 @@
-//! The canteen's days, „menzanapok” (parity CAN-01; ADR 0018 §4), on top of
-//! the generated `canteen_days` entity: the live-row finders that every read
-//! of canteen days goes through (ADR 0011 §3), and the rows of the
-//! „Menzanapok” list, each day with its dishes.
+//! The canteen's days, „menzanapok” (parity CAN-01, CAN-02; ADR 0018 §4), on
+//! top of the generated `canteen_days` entity: the live-row finders that
+//! every read of canteen days goes through (ADR 0011 §3), the rows of the
+//! „Menzanapok” list, each day with its dishes, and the create and the edit
+//! of the single-day form, which write a day and its dishes under the safety
+//! net (ADR 0011 §7, ADR 0018 §4.5).
 //!
 //! A day in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every other finder here starts from
 //! it, so no read of live days can forget the filter. The word `live` in
 //! their names is what lets the public API call them
-//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill).
+//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill). The
+//! history routes read a day's revisions and entries through its
+//! [`Trashable`] impl (recipe 14 of the project skill), before canteen days
+//! have a trash.
 //!
 //! **The date** is stored as the instant of the day's Europe/Budapest
 //! midnight (ADR 0010 point 2). This module reads and writes it only as an
 //! instant: the calendar day of the API is `crate::dtos::shared::CalendarDate`'s,
-//! and the seed's is converted by `crate::domain::budapest`, the one
-//! conversion module (ADR 0010 point 5).
+//! a save's comes checked and converted from
+//! `crate::domain::canteen::CanteenDayInput`, and the seed's and a
+//! revision's are converted by `crate::domain::budapest`, the one conversion
+//! module (ADR 0010 point 5). One live day per date is the rule of the unique
+//! index [`LIVE_DATE_INDEX`] over the Budapest date, which a save's write
+//! meets: its refusal is `ModelError::EntityAlreadyExists`, which the
+//! handlers answer `409 canteen.date_taken`, never a lookup before the write
+//! that a concurrent save could race (recipe 12 step 3).
 //!
 //! **The dishes of a listed day** ([`CanteenDayRow`]) come in the same
 //! statement as the day, as three arrays over its `canteen_day_dishes` rows
@@ -24,42 +35,88 @@
 //! array orders by `position`, which is unique per day
 //! (`canteen_day_dishes_canteen_day_id_position_key`), so the three agree on
 //! the order. The arrays list a day's links as stored, trashed dishes
-//! included: a form that did not know a link would drop it with its next
-//! save. A live day should never hold a trashed dish, because the dish trash
-//! will refuse to trash a dish that a live day uses (ADR 0011 §3); the dishes
-//! have no trash yet, and the list shows such a link all the same.
+//! included: the form shows such a link at its slot, marked, and a save
+//! refuses it there, so the editor sees which dish to replace, where a form
+//! that did not know the link would drop it unseen. A live day should never
+//! hold a trashed dish, because the dish trash will refuse to trash a dish
+//! that a live day uses (ADR 0011 §3); the dishes have no trash yet, and the
+//! list shows such a link all the same.
 //!
-//! The writes under the safety net (ADR 0011 §7: the single-day form and the
-//! week editor, with the rule of 2 or 3 dishes) come with their own slices.
-//! [`Model::seed_canteen_days`] is the one write so far: the invented days of
-//! the development, test and E2E seed, which, like the seed's labels and
-//! events, carry no revision and no activity entry, because only local
-//! databases ever hold them (ADR 0040).
+//! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
+//! transaction, the actor and a checked `CanteenDayInput`, the only value
+//! they write, so a save sets the date and the dishes and nothing else
+//! (parity SHR-10). Each locks the live rows of all the save's dishes
+//! `FOR SHARE` (`super::dishes::Model::lock_live_ids`), so none goes to the
+//! trash before the save ends, and refuses one that is missing or in the
+//! trash at its slot (`field_unavailable_record` on `dish_ids.<slot>`), also
+//! one that the day had already: a live day holds 2 or 3 live dishes (ADR
+//! 0018 §4.4, §4.5), as a post's author, which a live post depends on too,
+//! is checked on every save (ADR 0011 §3; only a tag, a post's label, may
+//! stay from the trash, research: DECISIONS R48 (D208)). Then it writes
+//! the day's row, an `UPDATE` that also runs when only the dishes changed
+//! (ADR 0011 §2: a relation's change updates the parent's audit columns),
+//! then the day's links, deleted and inserted again in position order in the
+//! same transaction (ADR 0018 §4.1, `super::canteen_day_dishes`), then the
+//! day's next revision ([`CanteenDayRevision`], built from the stored rows)
+//! and the `create` or `update` entry (`revert` for an edit that was loaded
+//! from an earlier revision) that names it, through `revisions::record_save`
+//! (ADR 0011 §4, §5, §7). The entries carry the day's calendar day,
+//! `YYYY-MM-DD`: a canteen day is content (ADR 0011 §5), and its date is
+//! what names it. The week editor's save, the trash and the restore, which
+//! keeps the rule of 2 or 3 dishes too (ADR 0018 §4.1), come with their own
+//! slices. [`Model::seed_canteen_days`] writes the invented days of the
+//! development, test and E2E seed, which, like the seed's labels and events,
+//! carry no revision and no activity entry, because only local databases
+//! ever hold them (ADR 0040).
+//!
+//! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
+//! actor's user id, NULL for the system; the instants are PostgreSQL's: an
+//! insert leaves `created_at` and `updated_at` to their `CURRENT_TIMESTAMP`
+//! defaults, and an edit sets `updated_at` to `Expr::current_timestamp()`, so
+//! the row, its revision and its entry carry one instant, the start of the
+//! transaction.
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): a day goes out only through
 //! `crate::dtos::admin::canteen_days::CanteenDayResponse`.
 
+use chrono::NaiveDate;
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, FromQueryResult, PaginatorTrait, QueryOrder, QuerySelect, Select,
-    TransactionSession, TransactionTrait, sea_query::Expr,
+    DatabaseConnection, DatabaseTransaction, FromQueryResult, PaginatorTrait, QueryOrder,
+    QuerySelect, Select, TransactionSession, TransactionTrait, sea_query::LockType,
 };
 
 pub use super::_entities::canteen_days::{ActiveModel, Column, Entity, Model};
 use super::{
     canteen_day_dishes, dishes,
     list_page::{self, Page},
+    revisions::{self, Save},
+    stale_save::Versioned,
+    trash::Trashable,
+    unique_index,
 };
 use crate::domain::{
+    activity::Actor,
     budapest,
-    canteen::{self, DayDish, StoredDishesError},
+    canteen::{self, CanteenDayInput, CanteenDayRevision, DayDish, StoredDishesError},
+    date_text,
     list_query::ListQuery,
+    revision::Reason,
     seed::SeedCanteenDay,
 };
 
 /// The `canteen_days` entity, under the name Loco's generated models use.
 pub type CanteenDays = Entity;
+
+/// The partial unique index that keeps one live day per Budapest date (ADR
+/// 0018 §4.1): a day in the trash does not hold its date.
+pub const LIVE_DATE_INDEX: &str = "canteen_days_live_date";
+
+/// A day's calendar day in SQL, `YYYY-MM-DD`, over the stored midnight: the
+/// SQL form of [`Trashable::entry_label`], for the global trash. `$1` binds
+/// `budapest::ZONE_NAME` (ADR 0010 point 10: SQL names the school's zone).
+const DAY_LABEL_SQL: &str = "to_char((canteen_days.date AT TIME ZONE $1), 'YYYY-MM-DD')";
 
 /// The ids of a day's dishes in a select of `canteen_days`, in slot order:
 /// an empty array for a day without links, never NULL.
@@ -100,6 +157,125 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
+/// The history of a canteen day reads like any other's
+/// (`controllers::admin::history`, recipe 14 of the project skill): the
+/// handlers find the record and its revisions through this trait. Canteen
+/// days have no trash route yet, and none is in the global trash
+/// (`controllers::admin::trash::REGISTRY`): the trash comes with its own
+/// slice, whose restore keeps the rule of 2 or 3 dishes and the one live day
+/// per date (ADR 0018 §4.1).
+impl Trashable for Entity {
+    type Snapshot = CanteenDayRevision;
+
+    /// The day's calendar day, `YYYY-MM-DD`: a canteen day is content, not a
+    /// person (ADR 0011 §5), and its date is what names it on every screen.
+    /// `None` only for a stored date that is not a Budapest midnight, which
+    /// the table's CHECK refuses.
+    ///
+    /// - `record`: the stored day.
+    fn entry_label(record: &Model) -> Option<String> {
+        record.day().ok().map(date_text::format_date)
+    }
+
+    fn label_expr() -> Option<Expr> {
+        Some(Expr::cust_with_values(DAY_LABEL_SQL, [budapest::ZONE_NAME]))
+    }
+}
+
+/// Every update of a canteen day states the version that it is based on
+/// (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
+}
+
+/// Why [`ActiveModel::edit`] refused a canteen day before it wrote anything.
+/// A programming error of the caller, never of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditCanteenDayError {
+    /// The active model has no `id`, so no row can be addressed.
+    #[error(
+        "edit needs the canteen day's id: build the active model from a stored row \
+         (`into_active_model`)"
+    )]
+    NoId,
+}
+
+/// Locks the live rows of all the dishes of a save, and refuses the save
+/// when one of them is missing or in the trash.
+///
+/// - `txn`: the save's transaction, which keeps the locks until it ends.
+/// - `input`: the checked save.
+///
+/// A dish that the day had before the save is asked about too: a live day
+/// holds 2 or 3 live dishes (ADR 0018 §4.4, §4.5; the module documentation
+/// says why). The locks keep every dish of the day out of the trash until
+/// the save ends, so the dish trash's check of the days that use a dish sees
+/// the day as this save leaves it.
+///
+/// # Errors
+///
+/// A [`crate::domain::input::FieldError`] inside [`ModelError::Any`] with
+/// `field_unavailable_record` on the slot of the first such dish
+/// (`CanteenDayInput::unavailable_dish`), which `revisions::refused_field`
+/// finds; a database error otherwise.
+async fn check_dishes(txn: &DatabaseTransaction, input: &CanteenDayInput) -> ModelResult<()> {
+    let live = dishes::Model::lock_live_ids(txn, &input.dish_id_set()).await?;
+    match input.unavailable_dish(&live) {
+        Some(refused) => Err(ModelError::wrap(refused)),
+        None => Ok(()),
+    }
+}
+
+/// Writes the revision and the entry of a stored canteen day save
+/// (`revisions::record_save`), labelled with the day (ADR 0011 §5).
+///
+/// - `txn`: the save's transaction.
+/// - `actor`: who saves it.
+/// - `day`: the day as stored by the save.
+/// - `reason`: why it was saved.
+/// - `revert_of`: the revision that an edit was loaded from, if any.
+/// - `request_id`: Loco's request id; `None` outside a request.
+///
+/// The snapshot's dishes are read back from the stored links, in position
+/// order, so the revision is the day as the database holds it.
+///
+/// # Errors
+///
+/// The errors of [`Model::revision_snapshot`] and of
+/// `revisions::record_save`.
+async fn record_save(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    day: &Model,
+    reason: Reason,
+    revert_of: Option<i32>,
+    request_id: Option<String>,
+) -> ModelResult<()> {
+    let snapshot = day.revision_snapshot(txn).await?;
+    revisions::record_save(
+        txn,
+        actor,
+        Save {
+            revert_of,
+            label: Some(date_text::format_date(snapshot.date)),
+            request_id,
+            ..Save::new(day.id, reason, &snapshot)
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// A canteen day as its list and its record read it: the day and its
 /// dishes, in one row.
 #[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
@@ -109,6 +285,9 @@ pub struct CanteenDayRow {
     /// `canteen_days.date`, the instant of the day's Europe/Budapest
     /// midnight.
     pub date: DateTimeWithTimeZone,
+    /// `canteen_days.updated_at`, the version that an edit states (ADR
+    /// 0064).
+    pub updated_at: DateTimeWithTimeZone,
     /// The ids of the day's dishes, in slot order.
     pub dish_ids: Vec<i64>,
     /// Their names, in the same order.
@@ -144,13 +323,13 @@ impl Model {
         Entity::find().filter(Column::DeletedAt.is_null())
     }
 
-    /// The select of the live days as [`CanteenDayRow`]s: the day's id and
-    /// date with the arrays of its dishes.
+    /// The select of the live days as [`CanteenDayRow`]s: the day's id, date
+    /// and version with the arrays of its dishes.
     #[must_use]
     pub fn find_live_rows() -> Select<Entity> {
         Self::find_live()
             .select_only()
-            .columns([Column::Id, Column::Date])
+            .columns([Column::Id, Column::Date, Column::UpdatedAt])
             .expr_as(Expr::cust(DISH_IDS_SQL), "dish_ids")
             .expr_as(Expr::cust(DISH_NAMES_SQL), "dish_names")
             .expr_as(Expr::cust(DISH_COURSES_SQL), "dish_courses")
@@ -195,6 +374,103 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The live canteen day with `id`, as its row is stored.
+    ///
+    /// - `db`: the connection or transaction to read with; a save reads its
+    ///   record in its own transaction.
+    /// - `id`: the day's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no day has the id or it is in the
+    /// trash; a database error otherwise.
+    pub async fn find_live_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The day's calendar day, read from its stored Budapest midnight (ADR
+    /// 0010 point 2).
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the stored instant is no Budapest midnight,
+    /// which the table's CHECK `canteen_days_date_budapest_midnight` refuses.
+    pub fn day(&self) -> ModelResult<NaiveDate> {
+        budapest::midnight_to_date(self.date.to_utc()).map_err(ModelError::wrap)
+    }
+
+    /// The day's revision snapshot: its calendar day and the ids of its
+    /// dishes in position order, as stored (ADR 0011 §4, ADR 0018 §4.1).
+    ///
+    /// - `db`: the connection or transaction to read the links with; a save
+    ///   reads them in its own transaction, after it wrote them.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Model::day`], and a database error.
+    pub async fn revision_snapshot<C>(&self, db: &C) -> ModelResult<CanteenDayRevision>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(CanteenDayRevision {
+            date: self.day()?,
+            dish_ids: canteen_day_dishes::Model::dish_ids(db, self.id).await?,
+        })
+    }
+
+    /// Creates a canteen day as `actor`: the row and its dishes, then its
+    /// revision 1 and its `create` entry, in `txn` (ADR 0011 §7), and
+    /// returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it: the signed-in account ([`Actor::User`]),
+    ///   whose id becomes `created_by` and `updated_by`, or [`Actor::System`],
+    ///   which leaves both NULL (ADR 0011 §2).
+    /// - `input`: the checked date and dishes.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// `id`, `created_at` and `updated_at` come from the database: the
+    /// identity and the `CURRENT_TIMESTAMP` defaults, the start of `txn`.
+    ///
+    /// # Errors
+    ///
+    /// - a `FieldError` inside [`ModelError::Any`] for a dish that is missing
+    ///   or in the trash, at its slot ([`check_dishes`]), before any write;
+    /// - [`ModelError::EntityAlreadyExists`] when another live day has the
+    ///   date ([`LIVE_DATE_INDEX`]); `txn` is aborted then;
+    /// - every error of `revisions::record_save`, among them a refused
+    ///   activity entry;
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn create(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &CanteenDayInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        check_dishes(txn, input).await?;
+        let day = ActiveModel {
+            date: ActiveValue::Set(input.midnight().into()),
+            created_by: ActiveValue::Set(actor.user_id()),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        }
+        .insert(txn)
+        .await
+        .map_err(|error| unique_index::conflict_or_error(error, LIVE_DATE_INDEX))?;
+        canteen_day_dishes::Model::replace_dishes(txn, day.id, &input.dish_ids()).await?;
+        record_save(txn, actor, &day, Reason::Create, None, request_id).await?;
+        Ok(day)
     }
 
     /// Creates the seed's canteen days whose date no live day has yet, with
@@ -275,5 +551,104 @@ impl Model {
         }
         txn.commit().await?;
         Ok(created)
+    }
+}
+
+impl ActiveModel {
+    /// Saves `input` over this live canteen day as `actor`: the row and its
+    /// dishes, then its next revision and the `update` entry (`revert` for a
+    /// save that was loaded from an earlier revision) with the names of the
+    /// fields that changed since the latest revision, in `txn` (ADR 0011 §7),
+    /// and returns the stored row.
+    ///
+    /// - `self`: the day, from a stored row (`into_active_model`). Only its
+    ///   `id` is read: the columns the edit writes come from `input`, so a
+    ///   column set on `self` is never written (parity SHR-10).
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
+    /// - `input`: the checked date and dishes.
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
+    ///   request gave it.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// The day's row is locked first, so that a missing day is
+    /// `EntityNotFound` before its dishes are asked about, and a second save
+    /// of the day waits and then compares with what this one stored. The
+    /// `UPDATE` of the row runs whatever changed, so a save that changes only
+    /// the dishes, their order included, moves `updated_at` and the version
+    /// too. Its links are deleted and inserted again in position order (ADR
+    /// 0018 §4.1). A save that changes nothing still writes a revision and an
+    /// entry that lists no field: ADR 0011 §4 writes one revision per update.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when `self`
+    ///   has no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live day has the id;
+    /// - a `FieldError` inside [`ModelError::Any`] for a dish of the save that
+    ///   is missing or in the trash, one that the day had already included,
+    ///   at its slot ([`check_dishes`]), before any write;
+    /// - [`ModelError::EntityAlreadyExists`] when another live day has the
+    ///   new date ([`LIVE_DATE_INDEX`]); `txn` is aborted then;
+    /// - every error of `revisions::record_save`, among them a `revert_of`
+    ///   that names no revision of the day (`revisions::unknown_revert_of`)
+    ///   and a refused activity entry;
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &CanteenDayInput,
+        revert_of: Option<i32>,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
+            ActiveValue::NotSet => return Err(ModelError::wrap(EditCanteenDayError::NoId)),
+        };
+        // The lock of `stale_save::lock_and_check` and of `record_save`, so
+        // that the save's later statements on the row ask for nothing more.
+        Model::find_live()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.eq(id))
+            .lock(LockType::NoKeyUpdate)
+            .into_tuple::<i64>()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)?;
+        check_dishes(txn, input).await?;
+        let columns = ActiveModel {
+            date: ActiveValue::Set(input.midnight().into()),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        // The id addresses the row and is never part of the `SET` list.
+        let day = Entity::update_many()
+            .set(columns)
+            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+            .filter(Column::Id.eq(id))
+            .filter(Column::DeletedAt.is_null())
+            .exec_with_returning(txn)
+            .await
+            .map_err(|error| unique_index::conflict_or_error(error, LIVE_DATE_INDEX))?
+            .into_iter()
+            .next()
+            .ok_or(ModelError::EntityNotFound)?;
+        canteen_day_dishes::Model::replace_dishes(txn, id, &input.dish_ids()).await?;
+        record_save(
+            txn,
+            actor,
+            &day,
+            Reason::of_edit(revert_of),
+            revert_of,
+            request_id,
+        )
+        .await?;
+        Ok(day)
     }
 }

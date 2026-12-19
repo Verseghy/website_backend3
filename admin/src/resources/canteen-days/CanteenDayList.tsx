@@ -17,9 +17,10 @@
  * of the day's slots, as the server orders them; the screen keeps that
  * order and labels each dish with its course. A dish name longer than 40
  * characters is cut, with the whole name in its tooltip (SHR-05). A day has
- * no text to search, so the list has no search box. The single-day form,
- * the week editor and the trash come with their own slices, so a row opens
- * nothing yet, and the list selects no rows.
+ * no text to search, so the list has no search box. A row opens the day's
+ * single-day form, and „Új” the create form (`./CanteenDayForm.tsx`). The
+ * week editor and the trash come with their own slices, so the list selects
+ * no rows.
  */
 import type { SortPayload } from "ra-core"
 
@@ -98,7 +99,7 @@ function Dishes({ day }: { readonly day: CanteenDayResponse }) {
 export function CanteenDayList() {
   return (
     <ResourceList<CanteenDayResponse> sort={CANTEEN_DAY_LIST_SORT}>
-      <DataTable<CanteenDayResponse> rowClick={false} bulkActionButtons={false}>
+      <DataTable<CanteenDayResponse> bulkActionButtons={false}>
         <DataTable.Col<CanteenDayResponse>
           source="date"
           render={({ date }) => <Day date={date} />}
