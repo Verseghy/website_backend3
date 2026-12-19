@@ -794,6 +794,12 @@ pub struct ResourceAccess {
 ///   `history`, for `edit canteens` („Menza szerkesztése”), which covers the
 ///   dishes and the canteen days (ADR 0007 §4, ADR 0018 §4.8), the „Ételek”
 ///   screen, and `purge`, for the `admin` role (ADR 0011 §6).
+/// - `canteen_weeks`: `list` only, for `edit canteens` (ADR 0018 §4.8), the
+///   week view „Heti étlap” (§4.2), a screen of its own without a table,
+///   whose routes are under `/canteen-weeks`: `list` opens it from the
+///   sidebar and reads its weeks. Its links open the single-day form, which
+///   the `canteen_days` row covers. The week save adds its action with its
+///   route.
 /// - `banners`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit banners` („Partnerbannerek szerkesztése”, ADR 0007
 ///   §4), the „Partnerbannerek” screen, and `purge`, for the `admin` role.
@@ -1189,6 +1195,13 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
         ],
+    },
+    ResourceAccess {
+        resource: "canteen_weeks",
+        rules: &[ActionRule::new(
+            AccessAction::List,
+            &[Requirement::Permission(Permission::EditCanteens)],
+        )],
     },
     ResourceAccess {
         resource: "banners",
@@ -3100,6 +3113,35 @@ mod tests {
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_canteen_weeks_row_offers_the_week_view_to_edit_canteens_only() {
+        // ADR 0018 §4.8: `edit canteens` covers the week editor, which the
+        // secretary and the admin hold and the writer and the supervisor do
+        // not. The row names the screen, not its hyphenated routes.
+        let viewer: &[&str] = &["list"];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), viewer),
+            (account(&[Role::Admin], &[]), viewer),
+            (account(&[], &[Permission::EditCanteens]), viewer),
+            (account(&[], &Permission::ALL), viewer),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditColleagues]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            let offered: Vec<&str> = map
+                .get("canteen_weeks")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+            assert!(!map.contains_key("canteen-weeks"), "{grants:?}");
         }
     }
 

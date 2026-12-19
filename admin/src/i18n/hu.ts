@@ -781,6 +781,12 @@ export const hu = {
         limit: "Legfeljebb 20 étel látszik. Írj be többet a névből!",
       },
     },
+    // The canteen's week view, „Heti étlap” (ADR 0018 §4.2, ADR 0021 §6):
+    // a screen of its own, one name in both forms, as the sidebar shows it.
+    // Its texts are `canteen.*`.
+    canteen_weeks: {
+      name: "Heti étlap |||| Heti étlap",
+    },
     // The canteen's days, „menzanapok” (ADR 0018 §4, ADR 0021 §6).
     canteen_days: {
       name: "Menzanap |||| Menzanapok",
@@ -1201,6 +1207,63 @@ export const hu = {
     // The parent picker of a form (ADR 0018 §3.4, "Parent picker"): an
     // option that the depth cap rules out says why in its tooltip.
     parent_over_cap: "Ez alá nem kerülhet új elem: túl mély lenne.",
+  },
+  // The canteen's week view, „Heti étlap” (ADR 0018 §4.2; ADR 0021 §2, §5).
+  canteen: {
+    week: {
+      // The week picker's label, as ADR 0018 §4.2 writes it: the ISO year,
+      // the week's number and its Monday to Friday, each a `short_day`
+      // („2026. 44. hét (okt. 26. – okt. 30.)”).
+      label: "%{year}. %{week}. hét (%{from} – %{to})",
+      // A day of the label: the month's abbreviation (`canteen.months`) and
+      // the day of the month.
+      short_day: "%{month} %{day}.",
+      // The picker's buttons, which step one week back and forth.
+      previous: "Előző hét",
+      next: "Következő hét",
+      // The picker's group, for a screen reader.
+      picker: "Hét választása",
+      // The grid's columns: the day with its date, its dishes by course, and
+      // the link to the single-day form.
+      columns: {
+        day: "Nap",
+        dishes: "Ételek",
+        actions: "Műveletek",
+      },
+      // A weekday without a canteen day: no menu that day (ADR 0018 §4.2,
+      // "Empty row").
+      no_menu: "Nincs étlap",
+      // The links to the single-day form: a new day with the date filled
+      // in, and the form of an existing day.
+      create: "Étlap felvétele",
+      edit: "Szerkesztés",
+      // The Saturday and Sunday days of the week, read-only (ADR 0018 §4.2).
+      weekend: "Hétvégi napok",
+      weekend_help:
+        "Hétvégi tanítási napot a menzanap űrlapján lehet felvenni és szerkeszteni.",
+      // What `canteen.week.edit` opens, for a screen reader: the day's date.
+      edit_day: "%{date} étlapjának szerkesztése",
+      create_day: "Étlap felvétele erre a napra: %{date}",
+      // A week that the server refused or could not read: back to the week
+      // that the page opens on.
+      opening: "Ugrás a következő hétre",
+    },
+    // The months' abbreviations of ADR 0021 §5's Hungarian dates, as the
+    // week picker's label writes a day („okt. 26.”).
+    months: {
+      january: "jan.",
+      february: "febr.",
+      march: "márc.",
+      april: "ápr.",
+      may: "máj.",
+      june: "jún.",
+      july: "júl.",
+      august: "aug.",
+      september: "szept.",
+      october: "okt.",
+      november: "nov.",
+      december: "dec.",
+    },
   },
   // The media library screen (ADR 0015 §5).
   media: {

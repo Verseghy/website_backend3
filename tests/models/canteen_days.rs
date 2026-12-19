@@ -2,7 +2,9 @@
 //! §4.1 and §4.6): the live finders leave trashed days out; a page of the
 //! list comes by date, the latest first, with the id tie-break, and filtered
 //! by id as the checked query asks; each day is read with its dishes in slot
-//! order, which `domain::canteen::listed_dishes` then orders by course;
+//! order, which `domain::canteen::listed_dishes` then orders by course; the
+//! days of a week of the week view are the live ones of its Budapest
+//! calendar days (ADR 0018 §4.4);
 //! `App::truncate` empties the days and their links; and the seed's days are
 //! created once each, at their Budapest midnights, with the dishes they
 //! name. Rows are written in SQL with explicit ids, as the importer will
@@ -183,6 +185,76 @@ async fn days_come_by_date_the_latest_first_then_by_id() {
         assert_eq!(page(db, "sort=id&order=DESC").await.0, [7, 5, 4, 3, 2, 1]);
         assert_eq!(page(db, "perPage=10&page=1").await.0.len(), 6);
         assert_eq!(page(db, "perPage=10&page=2").await, (vec![], 6));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_days_of_a_week_are_the_live_ones_of_its_budapest_calendar_days() {
+    // ADR 0018 §4.4, ADR 0010 point 10: the week view reads the live days
+    // whose Budapest calendar day is in the week, by date, each with its
+    // dishes. 2026-W43 runs from Monday 19 October to Sunday 25 October, the
+    // day the clocks go back; a midnight in summer time is 22:00 UTC the day
+    // before, so a filter on the UTC day would take the Sunday before and
+    // miss the week's own Sunday.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // A day in the trash on the date of a live one, day 6's: a delete
+        // frees the date (ADR 0018 §4.1), and the week holds the live day.
+        day(db, 7, "2026-10-22").await;
+        trash(db, 7).await;
+        for (id, date) in [
+            (1, "2026-10-18"),
+            (2, "2026-10-25"),
+            (3, "2026-10-19"),
+            (4, "2026-10-26"),
+            (5, "2026-10-21"),
+            (6, "2026-10-22"),
+        ] {
+            day(db, id, date).await;
+        }
+        trash(db, 5).await;
+        run(
+            db,
+            "INSERT INTO dishes (id, name, course) VALUES (10, 'Gulyásleves', 0), \
+             (11, 'Rakott krumpli', 1); \
+             INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES \
+             (6, 11, 0), (6, 10, 1)",
+        )
+        .await;
+        let between = |first: (u32, u32), last: (u32, u32)| {
+            let db = db.clone();
+            async move {
+                let first = NaiveDate::from_ymd_opt(2026, first.0, first.1).expect("a day");
+                let last = NaiveDate::from_ymd_opt(2026, last.0, last.1).expect("a day");
+                Model::live_rows_between(&db, first, last)
+                    .await
+                    .expect("the week's days")
+            }
+        };
+        let week = between((10, 19), (10, 25)).await;
+        assert_eq!(week.iter().map(|row| row.id).collect::<Vec<_>>(), [3, 6, 2]);
+        assert_eq!(week[1].dish_ids, [11, 10]);
+        assert_eq!(week[1].dish_names, ["Rakott krumpli", "Gulyásleves"]);
+        assert_eq!(week[1].dish_courses, [1, 0]);
+        assert_eq!(week[2].date, utc("2026-10-24T22:00:00Z"));
+        for (first, last, ids) in [
+            // One day; the trashed one reads like none.
+            ((10, 26), (10, 26), &[4][..]),
+            ((10, 21), (10, 21), &[]),
+            // The live day of a date with a trashed one too.
+            ((10, 22), (10, 22), &[6]),
+            // A range that ends before it starts holds nothing.
+            ((10, 25), (10, 19), &[]),
+            ((10, 1), (10, 31), &[1, 3, 6, 2, 4]),
+        ] {
+            let rows = between(first, last).await;
+            assert_eq!(
+                rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+                ids,
+                "{first:?} {last:?}"
+            );
+        }
     })
     .await;
 }
