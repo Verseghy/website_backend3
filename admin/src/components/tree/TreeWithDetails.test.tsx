@@ -40,6 +40,7 @@ import {
   TreeWithDetails,
   treeQueryKey,
   type TreeFormProps,
+  type TreeTrash,
   type TreeWithDetailsMessages,
 } from "./TreeWithDetails"
 
@@ -140,8 +141,23 @@ function ProbeCreate({ disableBreadcrumb }: TreeFormProps) {
   )
 }
 
+/**
+ * The trash list's stand-in.
+ *
+ * @returns a line that names it.
+ */
+function ProbeTrash() {
+  return <p>probes in the trash</p>
+}
+
+/** The probes' trash, with the menu's key for the way back. */
+const TRASH: TreeTrash = {
+  list: ProbeTrash,
+  back: "resources.menu_items.tree.back",
+}
+
 /** What the account may do with the probes. */
-type Action = "list" | "create" | "edit"
+type Action = "list" | "create" | "edit" | "restore"
 
 /** Options of {@link mountTree}. */
 interface MountOptions {
@@ -151,6 +167,8 @@ interface MountOptions {
   readonly reads?: readonly (readonly Probe[] | "fails")[]
   /** What the access map allows. */
   readonly actions?: readonly Action[]
+  /** The trash that the screen gets; none by default. */
+  readonly trash?: TreeTrash
 }
 
 /**
@@ -163,6 +181,7 @@ function mountTree({
   entry = "/probes",
   reads = [PROBES],
   actions = ["list", "create", "edit"],
+  trash,
 }: MountOptions = {}) {
   let count = 0
   const getTree = vi.fn(async () => {
@@ -217,6 +236,7 @@ function mountTree({
                   }
                   create={ProbeCreate}
                   edit={ProbeEdit}
+                  trash={trash}
                 />
               }
             />
@@ -423,5 +443,66 @@ describe("TreeWithDetails", () => {
     })
     expect(screen.queryByRole("navigation", { name: tree.label })).toBeNull()
     expect(reads()).toBe(0)
+  })
+})
+
+describe("TreeWithDetails' trash", () => {
+  it("offers „Lomtár”, which shows the trash in place of the tree and the pane, and the way back", async () => {
+    const { location } = mountTree({
+      entry: "/probes/2",
+      actions: ["list", "edit", "restore"],
+      trash: TRASH,
+    })
+    await findTree()
+    const trashLink = await screen.findByRole("link", { name: hu.trash.name })
+    expect(trashLink).toHaveAttribute("href", "/probes/trash")
+    await userEvent.click(trashLink)
+    expect(await screen.findByText("probes in the trash")).toBeInTheDocument()
+    expect(location()?.pathname).toBe("/probes/trash")
+    expect(
+      screen.getByRole("region", { name: hu.trash.name })
+    ).toBeInTheDocument()
+    // Neither the tree nor the pane: a record in the trash has no place in
+    // the tree.
+    expect(screen.queryByRole("navigation", { name: tree.label })).toBeNull()
+    expect(screen.queryByTestId("pane")).toBeNull()
+    const back = screen.getByRole("link", { name: tree.back })
+    expect(back).toHaveAttribute("href", "/probes")
+    expect(screen.queryByRole("link", { name: hu.trash.name })).toBeNull()
+    await userEvent.click(back)
+    await findTree()
+    expect(screen.queryByText("probes in the trash")).toBeNull()
+    expect(location()?.pathname).toBe("/probes")
+  })
+
+  it("opens the trash that the address names", async () => {
+    mountTree({
+      entry: "/probes/trash",
+      actions: ["list", "restore"],
+      trash: TRASH,
+    })
+    expect(await screen.findByText("probes in the trash")).toBeInTheDocument()
+    expect(screen.queryByRole("navigation", { name: tree.label })).toBeNull()
+  })
+
+  it("offers no trash to an account that may not restore, even at its address", async () => {
+    const { queryClient } = mountTree({
+      entry: "/probes/trash",
+      actions: ["list", "create", "edit"],
+      trash: TRASH,
+    })
+    await accessChecksAnswered(queryClient, 3)
+    expect(screen.queryByText("probes in the trash")).toBeNull()
+    expect(screen.queryByRole("link", { name: hu.trash.name })).toBeNull()
+    expect(screen.queryByRole("link", { name: tree.back })).toBeNull()
+  })
+
+  it("offers no trash for a resource that hands none over", async () => {
+    const { queryClient } = mountTree({
+      actions: ["list", "create", "edit", "restore"],
+    })
+    await findTree()
+    await accessChecksAnswered(queryClient, 2)
+    expect(screen.queryByRole("link", { name: hu.trash.name })).toBeNull()
   })
 })

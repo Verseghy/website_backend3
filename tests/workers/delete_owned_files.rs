@@ -8,14 +8,13 @@
 //! the context's shared store, where `App::after_context` put the
 //! production handles. Two tests switch a copy of the context to
 //! `BackgroundQueue` with a Postgres queue on the test's database
-//! (`queued_context`), to see the jobs as the production queue stores them,
-//! and that a commit that fails leaves none.
+//! (`support::queued::queued_context`), to see the jobs as the production
+//! queue stores them, and that a commit that fails leaves none.
 
 use std::{
     collections::BTreeSet,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use backend3::{
@@ -28,14 +27,7 @@ use backend3::{
         AfterCommit, OwnedFiles, Worker, WorkerArgs, commit_then_enqueue, owned_files,
     },
 };
-use loco_rs::{
-    app::AppContext,
-    bgworker::{
-        BackgroundWorker, Queue,
-        pg::{JobRegistry, PgQueue, RunOpts},
-    },
-    config::WorkerMode,
-};
+use loco_rs::{app::AppContext, bgworker::BackgroundWorker};
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait, Value,
 };
@@ -45,6 +37,7 @@ use crate::support::{
     owned_file_probes::{
         self, OWNERS, ProbeRevision, append_revision, insert, new_name, path, stored, update,
     },
+    queued::{queued_context, queued_jobs},
     with_app,
 };
 
@@ -99,61 +92,6 @@ async fn run(ctx: &AppContext, paths: &[OwnedPath]) -> loco_rs::Result<String> {
         },
     )
     .await
-}
-
-/// A copy of `ctx` in production's mode, `BackgroundQueue`, with a Postgres
-/// queue on the test's own pool, which `with_app` closes. No worker runs
-/// its jobs, so they stay in `pg_loco_queue` as a request leaves them.
-///
-/// - `ctx`: the test's context, whose database holds the queue table
-///   (`create_queue_table`).
-fn queued_context(ctx: &AppContext) -> AppContext {
-    let mut queued = ctx.clone();
-    queued.config.workers.mode = WorkerMode::BackgroundQueue;
-    #[allow(
-        clippy::default_trait_access,
-        reason = "the token is tokio-util's CancellationToken, a crate backend3 does not \
-                  depend on, so its type is not named here"
-    )]
-    let queue = PgQueue {
-        pool: ctx.db.get_postgres_connection_pool().clone(),
-        registry: Arc::new(tokio::sync::Mutex::new(JobRegistry::new())),
-        run_opts: RunOpts {
-            num_workers: 1,
-            poll_interval_sec: 5,
-            reaper: None,
-            retention: None,
-        },
-        token: Default::default(),
-    };
-    queued.queue_provider = Some(Arc::new(Queue::from_provider(Arc::new(queue))));
-    queued
-}
-
-/// The jobs in `pg_loco_queue`, as `(name, status, task_data)`, the one
-/// with the most paths first.
-///
-/// - `ctx`: the test's context.
-async fn queued_jobs(ctx: &AppContext) -> Vec<(String, String, serde_json::Value)> {
-    let rows = ctx
-        .db
-        .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
-            "SELECT name, status, task_data FROM pg_loco_queue \
-             ORDER BY jsonb_array_length(task_data -> 'paths') DESC"
-                .to_owned(),
-        ))
-        .await
-        .expect("the queue");
-    rows.iter()
-        .map(|row| {
-            (
-                row.try_get("", "name").expect("name"),
-                row.try_get("", "status").expect("status"),
-                row.try_get("", "task_data").expect("task_data"),
-            )
-        })
-        .collect()
 }
 
 /// A transaction that deletes probe `id` and then fails at its commit: a

@@ -94,7 +94,21 @@ const ITEMS: readonly MenuItemResponse[] = [
 ]
 
 /** All that an account with `edit menu` may do with the menu items. */
-const ALL_ACTIONS = ["list", "show", "create", "edit", "history"] as const
+const ALL_ACTIONS = [
+  "list",
+  "show",
+  "create",
+  "edit",
+  "delete",
+  "restore",
+  "history",
+] as const
+
+/** How the list of the trash sends when and by whom an item was deleted. */
+const DELETION = {
+  at: "2026-12-11T09:00:00Z",
+  by: { kind: "user", name: "Próba Adminisztrátor", active: true },
+} as const
 
 /**
  * An invented account with `edit menu`.
@@ -130,6 +144,8 @@ interface MountOptions {
   readonly actions?: readonly (typeof ALL_ACTIONS)[number][]
   /** How many reads of the tree fail with a `500` before one is answered. */
   readonly failures?: number
+  /** The items in the trash. */
+  readonly trashed?: readonly MenuItemResponse[]
 }
 
 /**
@@ -144,13 +160,51 @@ function mountMenu({
   items = ITEMS,
   actions,
   failures = 0,
+  trashed: inTrash = [],
 }: MountOptions = {}) {
   const stored = [...items]
+  const trashed = [...inTrash]
   const saves: [string, unknown][] = []
   let treeReads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
     const method = init?.method ?? "GET"
+    if (method === "DELETE" || url.pathname.endsWith("/restore")) {
+      // The trash's steps (MENU-01), which send no body: a delete takes the
+      // item out of the tree, or is refused while live items are under it;
+      // a restore puts it back last into its menücsoport.
+      saves.push([`${method} ${url.pathname}`, null])
+      const id = Number(/\/menu-items\/(\d+)/.exec(url.pathname)?.[1])
+      if (method === "DELETE") {
+        if (stored.some((each) => each.parent_id === id)) {
+          return Response.json(
+            {
+              error: "menu.has_children",
+              description: "x",
+              field: null,
+              params: { count: 2, items: "„Partner”, „Beiskolázás”" },
+            },
+            { status: 409 }
+          )
+        }
+        const at = stored.findIndex((each) => each.id === id)
+        const [deleted] = stored.splice(at, 1)
+        trashed.push({ ...deleted, deleted: DELETION })
+        return Response.json(deleted)
+      }
+      const at = trashed.findIndex((each) => each.id === id)
+      const [restored] = trashed.splice(at, 1)
+      // The server's restore: the item last among the live items of its
+      // parent, without its deletion.
+      const back = {
+        ...restored,
+        position: stored.filter((each) => each.parent_id === restored.parent_id)
+          .length,
+      }
+      delete back.deleted
+      stored.push(back)
+      return Response.json(back)
+    }
     if (method !== "GET") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       saves.push([`${method} ${url.pathname}`, body])
@@ -209,6 +263,12 @@ function mountMenu({
       )
       stored[index] = { ...stored[index], name: String(body.name) }
       return Response.json(stored[index])
+    }
+    if (
+      url.pathname === "/api/admin/menu-items" &&
+      url.searchParams.get("trashed") === "true"
+    ) {
+      return Response.json({ data: trashed, total: trashed.length })
     }
     if (url.pathname === TREE) {
       treeReads += 1
@@ -796,5 +856,198 @@ describe("the „Információk menü” tree", () => {
         name: "Tanulóknak",
       })
     ).toBeNull()
+  })
+})
+
+describe("the „Információk menü” trash", () => {
+  /** Hírek, a top-level item in the trash. */
+  const HIREK: MenuItemResponse = {
+    ...BASE,
+    id: 6,
+    name: "Hírek",
+    kind: "internal_link",
+    link: "/hirek",
+    position: 2,
+    deleted: DELETION,
+  }
+
+  /** Pályázatok, an item of Rólunk in the trash, which links a page. */
+  const PALYAZATOK: MenuItemResponse = {
+    ...BASE,
+    id: 7,
+    name: "Pályázatok",
+    kind: "page_link",
+    page_id: 8,
+    page_title: "Elnyert pályázatok",
+    parent_id: 1,
+    parent_name: "Rólunk",
+    position: 2,
+    deleted: DELETION,
+  }
+
+  /**
+   * The rows of the trash's table, without its header.
+   *
+   * @returns each row's cells' texts.
+   */
+  const trashRows = async () => {
+    const table = await screen.findByRole("table")
+    return within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) =>
+        within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent)
+      )
+  }
+
+  it("offers „Lomtár” to an account that may restore, and lists the items in the trash in place of the tree", async () => {
+    const { router } = mountMenu({ trashed: [PALYAZATOK, HIREK] })
+    await findTree()
+    await userEvent.click(
+      await screen.findByRole("link", { name: hu.trash.name })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/menu_items/trash")
+    })
+    const rows = await trashRows()
+    expect(rows).toHaveLength(2)
+    // Where an item leads is a page's title or a link, so its column is
+    // „Hová mutat”, not „Link”.
+    const fields = hu.resources.menu_items.fields
+    const table = within(screen.getByRole("table"))
+    for (const name of [
+      fields.name,
+      fields.parent_name,
+      fields.kind,
+      fields.target,
+    ]) {
+      expect(table.getByRole("columnheader", { name })).toBeInTheDocument()
+    }
+    expect(table.queryByRole("columnheader", { name: fields.link })).toBeNull()
+    // The name, the menücsoport (the top level for none), the kind, where
+    // it leads, and when and by whom it was deleted.
+    expect(rows[0]).toEqual(
+      expect.arrayContaining([
+        "Pályázatok",
+        "Rólunk",
+        hu.enums.menu_item_kind.page_link,
+        "Elnyert pályázatok",
+        "Próba Adminisztrátor",
+      ])
+    )
+    expect(rows[1]).toEqual(
+      expect.arrayContaining([
+        "Hírek",
+        TOP_LEVEL,
+        hu.enums.menu_item_kind.internal_link,
+        "/hirek",
+      ])
+    )
+    expect(screen.queryByRole("navigation", { name: tree.label })).toBeNull()
+    expect(
+      await screen.findAllByRole("button", { name: hu.trash.restore.action })
+    ).toHaveLength(2)
+    // The permanent delete is the admin role's (ADR 0011 §6).
+    expect(
+      screen.queryByRole("button", { name: hu.trash.purge.action })
+    ).toBeNull()
+  })
+
+  it("offers no „Lomtár” to an account that may not restore", async () => {
+    mountMenu({ actions: ["list", "show", "create", "edit", "history"] })
+    await findTree()
+    await screen.findByRole("link", { name: tree.new_top_level })
+    expect(screen.queryByRole("link", { name: hu.trash.name })).toBeNull()
+  })
+
+  it("restores an item, which the tree shows last in its menücsoport on the way back", async () => {
+    const { saves } = mountMenu({
+      entry: "/admin/menu_items/trash",
+      trashed: [PALYAZATOK],
+    })
+    await trashRows()
+    await userEvent.click(
+      await screen.findByRole("button", { name: hu.trash.restore.action })
+    )
+    await waitFor(() => {
+      expect(saves).toContainEqual([
+        "POST /api/admin/menu-items/7/restore",
+        null,
+      ])
+    })
+    expect(
+      await screen.findByText(
+        hu.trash.restore.done.replace("%{name}", "Pályázatok")
+      )
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("link", { name: tree.back }))
+    const nav = await findTree()
+    await waitFor(() => {
+      expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+        "Rólunk",
+        "Partner",
+        "Beiskolázás",
+        "Pályázatok",
+        "Tanulóknak",
+      ])
+    })
+  })
+
+  it("moves an item to the trash from its form, back to the tree without it", async () => {
+    const { router, saves, treeReads } = mountMenu({
+      entry: "/admin/menu_items/4",
+    })
+    const nav = await findTree()
+    await screen.findByDisplayValue("Tanulóknak")
+    const before = treeReads()
+    await userEvent.click(
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/menu_items")
+    })
+    expect(saves).toContainEqual(["DELETE /api/admin/menu-items/4", null])
+    // The tree is read again: the server closed the gap that the item left.
+    await waitFor(() => {
+      expect(treeReads()).toBeGreaterThan(before)
+    })
+    await waitFor(() => {
+      expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+        "Rólunk",
+        "Partner",
+        "Beiskolázás",
+      ])
+    })
+  })
+
+  it("says that a menücsoport with items cannot go to the trash, and names them", async () => {
+    // ra-core logs the refused delete, which the test setup would fail the
+    // test for.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const { router } = mountMenu({ entry: "/admin/menu_items/1" })
+    await findTree()
+    await screen.findByDisplayValue("Rólunk")
+    await userEvent.click(
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    expect(
+      await screen.findByText(
+        hu.errors["menu.has_children"]
+          .replace("%{count}", "2")
+          .replace("%{items}", "„Partner”, „Beiskolázás”"),
+        { exact: false }
+      )
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/menu_items/1")
   })
 })

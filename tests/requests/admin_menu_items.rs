@@ -9,9 +9,9 @@
 //! menücsoport's name. The tree answers every live item, the top level
 //! first, then each menücsoport's items in the public menu's order, and takes
 //! no query. The record route answers a live item, and `404` for anything
-//! else. `tests/models/menu_items.rs` covers every sort, and
-//! `admin_menu_items_write.rs` the writes. Every account and item is
-//! invented.
+//! else. `tests/models/menu_items.rs` covers every sort,
+//! `admin_menu_items_write.rs` the writes and `admin_menu_items_trash.rs` the
+//! trash. Every account and item is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -126,10 +126,18 @@ async fn edit_menu_may_read_the_menu_items_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
+            // The trash: delete and restore with `edit menu`, the purge with the
+            // `admin` role alone (ADR 0011 §6).
+            let offered = if !reads {
                 Value::Null
+            } else if roles.contains(&Role::Admin) {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ])
+            } else {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ])
             };
             assert_eq!(
                 me.json::<Value>()["access"]["menu_items"],
@@ -331,14 +339,14 @@ async fn the_tree_takes_no_query_and_is_empty_without_live_items() {
 }
 
 #[tokio::test]
-async fn menu_items_have_no_delete_route_yet_the_tree_is_read_only_and_a_move_is_posted() {
-    // The trash comes with its own slice (ADR 0018 §3.3); the tree is only
-    // read (§3.4), and a move is a `POST` alone (`admin_menu_items_move.rs`).
+async fn the_tree_is_read_only_and_a_move_and_the_trash_steps_take_their_own_methods() {
+    // The tree is only read (ADR 0018 §3.4), a move is a `POST` alone
+    // (`admin_menu_items_move.rs`), and so are a restore and a purge
+    // (`admin_menu_items_trash.rs`); an item has no `PATCH`.
     with_server(|server, ctx| async move {
         insert_menu(&ctx.db).await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
             (Method::POST, format!("{LIST}/tree")),
             (Method::PUT, format!("{LIST}/tree")),
@@ -346,6 +354,10 @@ async fn menu_items_have_no_delete_route_yet_the_tree_is_read_only_and_a_move_is
             (Method::GET, format!("{LIST}/1/move")),
             (Method::PUT, format!("{LIST}/1/move")),
             (Method::DELETE, format!("{LIST}/1/move")),
+            (Method::GET, format!("{LIST}/1/restore")),
+            (Method::DELETE, format!("{LIST}/1/restore")),
+            (Method::GET, format!("{LIST}/1/purge")),
+            (Method::DELETE, format!("{LIST}/1/purge")),
         ] {
             let response = server
                 .method(method.clone(), &path)
@@ -356,19 +368,6 @@ async fn menu_items_have_no_delete_route_yet_the_tree_is_read_only_and_a_move_is
                 response.status_code(),
                 StatusCode::METHOD_NOT_ALLOWED,
                 "{method} {path}"
-            );
-        }
-        for path in [format!("{LIST}/1/restore"), format!("{LIST}/1/purge")] {
-            let response = server
-                .post(&path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert!(
-                [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED]
-                    .contains(&response.status_code()),
-                "{path}: {}",
-                response.status_code()
             );
         }
     })

@@ -29,7 +29,10 @@
 //!   day without its dish.
 //! - A day in the trash that uses a dish in the trash cannot come back on
 //!   its own: the restore of a canteen day is refused while one of its
-//!   dishes is in the trash (ADR 0011 §3), which comes with the days' trash.
+//!   dishes is in the trash (ADR 0011 §3). It locks the day's dishes
+//!   `FOR SHARE` in either state ([`Model::lock_by_ids`]), so a delete and
+//!   a day's restore that meet each other run one after the other, and the
+//!   second sees the first.
 //! - Every step runs in a transaction from [`begin_trash_step`], under `READ
 //!   COMMITTED`: the read after the lock sees what was committed while the
 //!   lock waited only under that level.
@@ -370,6 +373,42 @@ impl Model {
         Ok(found.into_iter().collect())
     }
 
+    /// Locks the dishes among `ids`, live or in the trash, until `txn` ends,
+    /// and returns them: what the restore of a canteen day asks of its
+    /// dishes (`super::canteen_days`; ADR 0011 §3, ADR 0018 §4.1).
+    ///
+    /// - `txn`: the restore's transaction, under `READ COMMITTED`
+    ///   (`super::canteen_days::begin_trash_step`).
+    /// - `ids`: the dishes' ids; none asks nothing.
+    ///
+    /// The lock is `FOR SHARE`, as a day save's ([`Model::lock_live_ids`]),
+    /// and it takes a dish in either state, so that the caller can name one
+    /// in the trash. Of this lock and the one that a dish's delete takes
+    /// ([`ActiveModel::move_to_trash`]) the second waits for the first: a
+    /// restore that came second reads the dish as the delete left it, in
+    /// the trash, and a delete that came second reads the restored day among
+    /// the live days that use the dish. The rows are locked in the order of
+    /// their ids, as a day save locks them, and come back in that order. A
+    /// missing id is simply not among them.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn lock_by_ids(
+        txn: &DatabaseTransaction,
+        ids: &BTreeSet<i64>,
+    ) -> ModelResult<Vec<Self>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(Entity::find()
+            .filter(Column::Id.eq_any(ids.iter().copied()))
+            .order_by_asc(Column::Id)
+            .lock_shared()
+            .all(txn)
+            .await?)
+    }
+
     /// The select of every dish in the trash.
     #[must_use]
     pub fn find_trashed() -> Select<Entity> {
@@ -663,10 +702,10 @@ impl ActiveModel {
 /// - `id`: the dish's id.
 ///
 /// The lock is the one that an `UPDATE` takes, which a canteen day save's
-/// `FOR SHARE` on its dishes ([`Model::lock_live_ids`]) waits for, and which
-/// waits for that save: a stronger one would also hold up the foreign key
-/// check of a day that keeps the dish, and the day saves that already hold
-/// it.
+/// `FOR SHARE` on its dishes ([`Model::lock_live_ids`]) and a day restore's
+/// ([`Model::lock_by_ids`]) wait for, and which waits for either of them:
+/// a stronger one would also hold up the foreign key check of a day that
+/// keeps the dish, and the day saves that already hold it.
 ///
 /// # Errors
 ///

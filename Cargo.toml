@@ -227,7 +227,8 @@ ego-tree = "0.11"
 # the same crate, is never enabled (ADR 0013 §5).
 cssparser = "0.38"
 # Two-factor sign-in (ADR 0006 §6), used by the pure modules
-# src/domain/totp.rs and src/domain/totp_secret.rs. All are RustCrypto crates
+# src/domain/totp.rs and src/domain/totp_secret.rs, and, for hmac and sha2,
+# the content integrity tag (below). All are RustCrypto crates
 # (pure Rust, MIT OR Apache-2.0) of one generation, the digest 0.11 and
 # cipher 0.5 traits: sqlx-postgres already builds hkdf, hmac and sha2 from it,
 # so only the AES-GCM crates and sha1 are new to the build. hmac and hkdf
@@ -240,21 +241,25 @@ cssparser = "0.38"
 #   hkdf    - HKDF-SHA-256 (RFC 5869), which derives the cipher key from the
 #             TOTP_ENCRYPTION_KEY secret.
 #   hmac, sha1 - HMAC-SHA-1, the HOTP function under TOTP (RFC 4226,
-#             RFC 6238).
-#   sha2    - SHA-256 for HKDF, and for the weak ETag of every cacheable
-#             public answer (src/domain/etag.rs, public-api.md §9), and for
-#             the stored hash of a reset link's token (ADR 0006 §5,
-#             src/domain/credentials.rs).
+#             RFC 6238). hmac also gives HMAC-SHA256, the integrity tag of a
+#             stored rich-text body and its key id
+#             (src/domain/rich_text/integrity.rs, ADR 0013 §6).
+#   sha2    - SHA-256 for HKDF, for the content integrity tag's HMAC, for
+#             the weak ETag of every cacheable public answer
+#             (src/domain/etag.rs, public-api.md §9), and for the stored hash
+#             of a reset link's token (ADR 0006 §5, src/domain/credentials.rs).
 # sha1 and sha2 need neither `alloc` nor `oid`, their default features.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 hkdf = "0.13"
 hmac = "0.13"
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
-# Decodes the TOTP_ENCRYPTION_KEY secret (ADR 0006 §6), and JWT_SECRET for
-# its boot check (ADR 0006 §1, src/domain/configured_key.rs), with the engine
-# that Loco's JWT decodes JWT_SECRET with (STANDARD, canonical padding). Also
-# encodes a reset link's token (ADR 0006 §5, src/domain/credentials.rs).
+# Decodes the TOTP_ENCRYPTION_KEY secret (ADR 0006 §6), CONTENT_MAC_KEY and
+# CONTENT_MAC_PREVIOUS_KEY (ADR 0013 §6, ADR 0023 §11), and JWT_SECRET for its
+# boot check (ADR 0006 §1), all in src/domain/configured_key.rs, with the
+# engine that Loco's JWT decodes JWT_SECRET with (STANDARD, canonical
+# padding). Also encodes a reset link's token (ADR 0006 §5,
+# src/domain/credentials.rs).
 # loco-rs 1.4.0 is on the 0.22 line; 0.23's STANDARD decodes exactly as
 # 0.22's (same alphabet and `=`, canonical padding, no trailing bits), and
 # bcrypt builds the 0.23 line too.

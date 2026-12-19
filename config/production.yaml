@@ -4,11 +4,13 @@
 # Only this file reads the environment, through `get_env` (ADR 0008,
 # ADR 0023 §11). A secret or an address takes no default: `get_env` without a
 # default fails at startup when the variable is unset, which is safer than
-# falling back to a development value. The one exception is
+# falling back to a development value. There are two exceptions.
 # IMPORT_SOURCE_DATABASE_URL (below): only the import_mysql task reads it, so
 # the server and every other command run without it; its empty default means
 # unset, and the task, not the boot, refuses to run without a source
-# (data-migration.md §4.1). Required variables:
+# (data-migration.md §4.1). CONTENT_MAC_PREVIOUS_KEY (below): it is set only
+# during a key rotation, and its empty default means no previous key, never a
+# development value. Required variables:
 #
 #   DATABASE_URL  postgres://website_backend3:<password>@postgres:5432/verseghy
 #                 (built by the Deployment from the backend-secrets key,
@@ -35,6 +37,14 @@
 #                 refuses to start when it is unset, not base64 or shorter,
 #                 or the public throwaway key of the local configuration
 #                 files (ADR 0034 §3; D75, research: DECISIONS R15).
+#   CONTENT_MAC_KEY
+#                 the key of the integrity tag of every stored rich-text
+#                 body: base64 (standard alphabet, `=` padding) of at least
+#                 32 random bytes, on one line with no trailing newline, the
+#                 backend-secrets key backend3-content-mac-key (ADR 0013 §6,
+#                 ADR 0023 §11). Every command refuses to start when it is
+#                 unset, not base64 or shorter, or the public throwaway key
+#                 of the local configuration files (ADR 0034 §3).
 #   MEDIA_PUBLIC_BASE_URL
 #                 https://backend.microshift.verseghy-gimnazium.net/storage,
 #                 the base of the public API's media URLs, which backend2
@@ -58,7 +68,10 @@
 # PNG_PRESET_THRESHOLD_PIXELS (below; set by the Deployment from the
 # measurement on the production node, ADR 0033 §5), PASSWORD_HASHING_PERMITS
 # (default auto: from the container's CPU limit, below), MEDIA_SERVE_STORAGE
-# (default false; true only for the /storage fallback of ADR 0015 §4), and
+# (default false; true only for the /storage fallback of ADR 0015 §4),
+# CONTENT_MAC_PREVIOUS_KEY (default empty, no previous key; during a key
+# rotation the key that was current before, which still verifies until
+# content_normalize has re-tagged every body, editor.md §8.3; below), and
 # IMPORT_SOURCE_DATABASE_URL, the legacy MySQL source of the import_mysql
 # task (below; unset, empty or `disabled` outside the cut-over window and
 # the rehearsals, data-migration.md §4.1).
@@ -311,6 +324,22 @@ settings:
     max_output_bytes: 8388608
     permits: 2
     wait_secs: 5
+  # The key ring of the integrity tag that every stored rich-text body
+  # carries (ADR 0013 §6, editor.md §8.1): a body leaves backend3 verbatim
+  # only when its tag verifies with a key of the ring. `key` signs and
+  # verifies: CONTENT_MAC_KEY, with no default, base64 (standard alphabet,
+  # `=` padding) of at least 32 random bytes, on one line with no trailing
+  # newline, the backend-secrets key backend3-content-mac-key (ADR 0023
+  # §11). `previous_key` only verifies: CONTENT_MAC_PREVIOUS_KEY, empty (the
+  # default) outside a key rotation; during one, the key that was current
+  # before (editor.md §8.3). Every command refuses to start when the key is
+  # unset, either is not base64 or shorter, the previous key is the current
+  # one, or either is the public throwaway key of the local configuration
+  # files (ADR 0034 §3), naming the key. Both are escaped for their
+  # double-quoted strings as the TOTP key above is.
+  content_integrity:
+    key: "<%= get_env(name='CONTENT_MAC_KEY') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>"
+    previous_key: "<%= get_env(name='CONTENT_MAC_PREVIOUS_KEY', default='') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>"
   # The set-up of the job queue's table that `db migrate` runs after the
   # migrations (src/workers/queue_table.rs, ADR 0075) takes an ACCESS
   # EXCLUSIVE lock on pg_loco_queue, and every reader of the table, the

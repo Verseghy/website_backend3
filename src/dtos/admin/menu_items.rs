@@ -20,21 +20,34 @@
 //! refused parent of a create with [`menu_parent_envelope`], and a refused
 //! parent of a move with [`menu_move_envelope`]; a page or a parent that is
 //! missing or in the trash is the shared `field_unavailable_record`.
+//!
+//! `DELETE /api/admin/menu-items/{id}` (into the trash) and
+//! `POST /api/admin/menu-items/{id}/restore` read no body and answer the
+//! item as a [`MenuItemResponse`]. The list of the trash (`trashed=true`)
+//! sends each item with `deleted`, when and by whom it was deleted
+//! (`super::trash`); no other answer has the member. A delete or a purge
+//! that items under the item are in the way of is answered with
+//! [`has_children_envelope`], and a refused restore with
+//! [`restore_refused_envelope`] (ADR 0011 §3, §6, ADR 0018 §3.3).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
+use std::collections::BTreeMap;
+
 use super::{
-    error::{ErrorCode, ErrorEnvelope},
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
 };
 use crate::domain::{
     input::{FieldError, FieldRule},
     menu::{
         self, MOVE_PARENT_FIELD, MenuItemInputError, MenuMoveError, MenuParentError,
-        PARENT_ID_FIELD,
+        MenuRestoreError, PARENT_ID_FIELD,
     },
+    trash::Dependents,
 };
 
 /// What a menu item links: a page of the site (`page_link`), a path of the
@@ -125,6 +138,10 @@ pub struct MenuItemResponse {
     /// The last change, as an RFC 3339 instant in UTC.
     #[ts(type = "string")]
     pub updated_at: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of `POST /api/admin/menu-items`: a new menu item, which is added
@@ -399,6 +416,55 @@ pub fn menu_parent_envelope(error: MenuParentError) -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope for a delete or a purge of a menu item that
+/// other items are under (ADR 0011 §3, §6, ADR 0018 §3.3).
+///
+/// - `error`: [`ErrorCode::MenuHasChildren`] for the delete, refused by the
+///   live items, [`ErrorCode::MenuHasAnyChildren`] for the purge, refused by
+///   every item, those in the trash included.
+/// - `items`: the items under it, which the Hungarian message names.
+///
+/// `field` is `null`: neither step sends a field, so the admin shows the
+/// message as a notification. `params` are `count` and `items`, as a page's
+/// refusals name the menu items that link it.
+#[must_use]
+pub fn has_children_envelope(error: ErrorCode, items: &Dependents) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("count".to_owned(), ErrorParam::Number(items.total)),
+            ("items".to_owned(), ErrorParam::Text(items.named())),
+        ]),
+        ..ErrorEnvelope::new(error)
+    }
+}
+
+/// The admin error envelope for a restore of a menu item that the menu
+/// cannot take back (ADR 0011 §3, ADR 0090 "Follow-up work"), a `409` that
+/// names the row in the way.
+///
+/// - `reason`: why: `menu.restore_parent_trashed` for a parent in the trash,
+///   `menu.restore_max_depth` for a parent that has moved under another item,
+///   `menu.restore_page_trashed` for a page in the trash.
+/// - `name`: the parent's name for the first two, as `parent`, and the
+///   page's title for the third, as `page`.
+///
+/// `None` for [`MenuRestoreError::Defect`], which is no refusal of the
+/// request but a defect of the stored rows. `field` is `null`: a restore
+/// sends no field.
+#[must_use]
+pub fn restore_refused_envelope(reason: MenuRestoreError, name: &str) -> Option<ErrorEnvelope> {
+    let (code, param) = match reason {
+        MenuRestoreError::ParentTrashed => (ErrorCode::MenuRestoreParentTrashed, "parent"),
+        MenuRestoreError::MaxDepth => (ErrorCode::MenuRestoreMaxDepth, "parent"),
+        MenuRestoreError::PageTrashed => (ErrorCode::MenuRestorePageTrashed, "page"),
+        MenuRestoreError::Defect(_) => return None,
+    };
+    Some(ErrorEnvelope {
+        params: BTreeMap::from([(param.to_owned(), ErrorParam::Text(name.to_owned()))]),
+        ..ErrorEnvelope::new(code)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -407,6 +473,7 @@ mod tests {
     use crate::domain::menu::{
         KIND_FIELD, LINK_FIELD, MOVE_INDEX_FIELD, NAME_FIELD, PAGE_ID_FIELD,
     };
+    use crate::dtos::admin::history::ActorResponse;
 
     #[test]
     fn a_menu_item_serializes_with_its_target_place_and_version() {
@@ -423,6 +490,7 @@ mod tests {
             position: 1,
             version: "2026-12-10T08:15:30.123456Z".parse().expect("RFC 3339"),
             updated_at: "2026-12-10T08:15:30.123456Z".parse().expect("RFC 3339"),
+            deleted: None,
         };
         assert_eq!(
             serde_json::to_value(&item).expect("serializes"),
@@ -440,6 +508,104 @@ mod tests {
                 "version": "2026-12-10T08:15:30.123456Z",
                 "updated_at": "2026-12-10T08:15:30.123456Z",
             })
+        );
+    }
+
+    #[test]
+    fn a_menu_item_in_the_trash_serializes_with_its_deletion() {
+        let item = MenuItemResponse {
+            id: 8,
+            name: "Iskolatörténet".to_owned(),
+            kind: MenuItemKind::InternalLink,
+            page_id: None,
+            page_title: None,
+            page_hidden: false,
+            link: Some("/tortenet".to_owned()),
+            parent_id: None,
+            parent_name: None,
+            position: 3,
+            version: "2026-12-10T08:15:30Z".parse().expect("RFC 3339"),
+            updated_at: "2026-12-10T08:15:30Z".parse().expect("RFC 3339"),
+            deleted: Some(DeletionResponse {
+                at: "2026-12-11T09:00:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+        };
+        let json = serde_json::to_value(&item).expect("serializes");
+        assert_eq!(
+            json["deleted"],
+            json!({"at": "2026-12-11T09:00:00Z", "by": {"kind": "system"}})
+        );
+        // Optional in TypeScript: only the list of the trash sends it.
+        let declaration = MenuItemResponse::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains("deleted?: DeletionResponse"),
+            "{declaration}"
+        );
+    }
+
+    #[test]
+    fn items_under_an_item_are_a_409_with_their_names_and_their_number() {
+        let items = Dependents {
+            total: 6,
+            names: vec!["Történet".to_owned(), "Névadónk".to_owned()],
+        };
+        for (code, wire) in [
+            (ErrorCode::MenuHasChildren, "menu.has_children"),
+            (ErrorCode::MenuHasAnyChildren, "menu.has_any_children"),
+        ] {
+            assert_eq!(code.status(), 409);
+            assert_eq!(
+                serde_json::to_value(has_children_envelope(code, &items)).expect("serializes"),
+                json!({
+                    "error": wire,
+                    "description": code.default_description(),
+                    "field": null,
+                    "params": {"count": 6, "items": "„Történet”, „Névadónk”, …"},
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_restore_is_a_409_without_a_field_that_names_the_row_in_the_way() {
+        for (reason, wire, param) in [
+            (
+                MenuRestoreError::ParentTrashed,
+                "menu.restore_parent_trashed",
+                "parent",
+            ),
+            (
+                MenuRestoreError::MaxDepth,
+                "menu.restore_max_depth",
+                "parent",
+            ),
+            (
+                MenuRestoreError::PageTrashed,
+                "menu.restore_page_trashed",
+                "page",
+            ),
+        ] {
+            let envelope = restore_refused_envelope(reason, "Rólunk").expect("a refusal");
+            assert_eq!(envelope.error.status(), 409);
+            assert_eq!(
+                serde_json::to_value(&envelope).expect("serializes"),
+                json!({
+                    "error": wire,
+                    "description": envelope.error.default_description(),
+                    "field": null,
+                    "params": {param: "Rólunk"},
+                })
+            );
+        }
+        // A menu that is no tree is a defect of the rows, never the
+        // request's: no envelope, so the handler answers `500`.
+        assert_eq!(
+            restore_refused_envelope(
+                MenuRestoreError::Defect(crate::domain::tree::TreeMoveError::BrokenAncestry),
+                "Rólunk"
+            ),
+            None
         );
     }
 

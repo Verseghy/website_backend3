@@ -33,9 +33,16 @@
 //! without the check a bad secret would show up as a `500` at the first
 //! correct sign-in.
 //!
+//! The content MAC key and its previous key during a rotation
+//! (`settings.content_integrity`, ADR 0013 §6, editor.md §8.1) are decoded
+//! and checked here in the same way, so every command refuses a missing,
+//! malformed or short key at boot, naming it, instead of the first save of a
+//! body failing; the settings keep the keys behind a `Debug` that shows
+//! their ids only.
+//!
 //! Production also refuses every public throwaway key this repository
-//! publishes for the local environments, the TOTP key and the JWT secrets
-//! ([`Settings::refuse_published_keys`], ADR 0034 §3).
+//! publishes for the local environments, the TOTP key, the JWT secrets and
+//! the content MAC key ([`Settings::refuse_published_keys`], ADR 0034 §3).
 //!
 //! The PNG encoder effort (`settings.image_optimisation.png`, ADR 0033 §5)
 //! is checked here in full, through [`PngEffort::new`], so a value that would
@@ -116,6 +123,7 @@ use crate::domain::{
     queue_setup::SetupLockTimeout,
     rich_text::{
         SanitizePolicy,
+        integrity::{ContentIntegrity, MacKey, RingError},
         run_limits::{RunPermits, RunWait},
     },
     session::AbsoluteLimit,
@@ -149,6 +157,9 @@ pub struct Settings {
     /// The sanitiser's limits on a rich-text body and on how many admin
     /// writes it cleans at once (editor.md §7.2, `crate::models::content`).
     pub rich_text: RichTextSettings,
+    /// The key ring of the integrity tag of every stored rich-text body
+    /// (ADR 0013 §6, editor.md §8.1, `crate::models::content`).
+    pub content_integrity: ContentIntegritySettings,
     /// The set-up of the job queue's table that `db migrate` runs
     /// (`crate::workers::queue_table`, ADR 0075, ADR 0076).
     pub job_queue: JobQueueSettings,
@@ -533,6 +544,125 @@ fn run_wait<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunWait, D::Er
     RunWait::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
+/// The key ring of the integrity tag that every stored rich-text body
+/// carries (ADR 0013 §6, editor.md §8.1): the current key, which signs, and
+/// the previous one, which still verifies during a key rotation (§8.3).
+///
+/// Neither key has a default in the code. Production reads the current key
+/// from `CONTENT_MAC_KEY`, which has no default, and the previous one from
+/// `CONTENT_MAC_PREVIOUS_KEY`, whose default, the empty string, means no
+/// previous key; the local environments write the public throwaway key and
+/// no previous one. Production refuses that throwaway key as either
+/// ([`Settings::refuse_published_keys`], ADR 0034 §3). [`Self::ring`]
+/// builds the ring, which [`Settings::from_section`] checks once at boot.
+///
+/// `Debug` never shows a key: [`MacKey`] prints its id only.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentIntegritySettings {
+    /// The current key: base64 of at least 32 random bytes (ADR 0023 §11),
+    /// the `backend-secrets` key `backend3-content-mac-key` in production.
+    #[serde(deserialize_with = "content_mac_key")]
+    pub key: MacKey,
+    /// The previous key, during a rotation only: the key that was current
+    /// before `key`, so that the bodies it tagged are still served verbatim
+    /// until `content_normalize` re-tags them. `None` for the empty string,
+    /// which every committed configuration but a rotation writes.
+    #[serde(deserialize_with = "previous_content_mac_key")]
+    pub previous_key: Option<MacKey>,
+}
+
+impl ContentIntegritySettings {
+    /// The key ring: [`Self::key`] current, then [`Self::previous_key`].
+    ///
+    /// # Errors
+    ///
+    /// [`RingError::SameKeyId`] when the previous key is the current one
+    /// (or, with a chance of one in four billion, a key whose id collides
+    /// with it). [`Settings::from_section`] reports it at
+    /// [`CONTENT_MAC_PREVIOUS_KEY_KEY`].
+    pub fn ring(&self) -> Result<ContentIntegrity, RingError> {
+        let keys = std::iter::once(self.key.clone())
+            .chain(self.previous_key.clone())
+            .collect();
+        ContentIntegrity::new(keys)
+    }
+}
+
+/// The full key of [`Settings::content_integrity`], for error messages.
+pub const CONTENT_INTEGRITY_KEY: &str = "settings.content_integrity";
+
+/// The full key of [`ContentIntegritySettings::key`], for error messages.
+pub const CONTENT_MAC_KEY_KEY: &str = "settings.content_integrity.key";
+
+/// The environment variable that `config/production.yaml` reads
+/// [`ContentIntegritySettings::key`] from, named in error messages so the
+/// operator knows which secret to fix.
+pub const CONTENT_MAC_KEY_ENV: &str = "CONTENT_MAC_KEY";
+
+/// The full key of [`ContentIntegritySettings::previous_key`], for error
+/// messages.
+pub const CONTENT_MAC_PREVIOUS_KEY_KEY: &str = "settings.content_integrity.previous_key";
+
+/// The environment variable that `config/production.yaml` reads
+/// [`ContentIntegritySettings::previous_key`] from, named in error messages.
+pub const CONTENT_MAC_PREVIOUS_KEY_ENV: &str = "CONTENT_MAC_PREVIOUS_KEY";
+
+/// Reads [`ContentIntegritySettings::key`] with [`MacKey::from_base64`].
+///
+/// - `deserializer`: the deserializer positioned at the value.
+///
+/// As for the TOTP key ([`totp_encryption_key`]), the value is read as any
+/// JSON value first, so that serde's own type error cannot quote a value
+/// that YAML typed as a number or a boolean: the value is the secret. The
+/// message names the variable and never the value; `serde_path_to_error`
+/// adds the key path.
+fn content_mac_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<MacKey, D::Error> {
+    let refuse = |problem: &dyn std::fmt::Display| {
+        D::Error::custom(format!(
+            "the content MAC key ({CONTENT_MAC_KEY_ENV} in production) {problem}"
+        ))
+    };
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(configured) => {
+            MacKey::from_base64(&configured).map_err(|error| refuse(&error))
+        }
+        serde_json::Value::Null => Err(refuse(&"is empty")),
+        _ => Err(refuse(
+            &"is not a string; write it in quotes, as config/production.yaml does",
+        )),
+    }
+}
+
+/// Reads [`ContentIntegritySettings::previous_key`]: `None` for the empty
+/// string, otherwise a key as [`content_mac_key`] reads one.
+///
+/// - `deserializer`: the deserializer positioned at the value.
+///
+/// A missing key is refused by serde (`deserialize_with` gives the field no
+/// default), so a misspelt key cannot pass for "no previous key"; YAML's
+/// `null` is refused too, with the spelling to write instead.
+fn previous_content_mac_key<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<MacKey>, D::Error> {
+    let refuse = |problem: &dyn std::fmt::Display| {
+        D::Error::custom(format!(
+            "the previous content MAC key ({CONTENT_MAC_PREVIOUS_KEY_ENV} in production) \
+             {problem}"
+        ))
+    };
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(configured) if configured.is_empty() => Ok(None),
+        serde_json::Value::String(configured) => MacKey::from_base64(&configured)
+            .map(Some)
+            .map_err(|error| refuse(&error)),
+        _ => Err(refuse(
+            &"is not a string; write it in quotes, as config/production.yaml does, or as \"\" \
+              when no rotation is under way",
+        )),
+    }
+}
+
 /// The set-up of the job queue's table that `backend3-cli` runs after
 /// `db migrate` (`crate::workers::queue_table`, ADR 0075, ADR 0076).
 ///
@@ -909,7 +1039,8 @@ pub enum SettingsError {
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
          {LOGIN_THROTTLE_ACCOUNT_KEY}, {LOGIN_THROTTLE_ADDRESS_KEY}, \
          {PASSWORD_HASHING_KEY} (permits, wait_secs), {RICH_TEXT_KEY} (max_input_bytes, \
-         max_nesting_depth, max_output_bytes, permits, wait_secs), {SETUP_LOCK_TIMEOUT_MS_KEY}, \
+         max_nesting_depth, max_output_bytes, permits, wait_secs), {CONTENT_INTEGRITY_KEY} \
+         (key, previous_key), {SETUP_LOCK_TIMEOUT_MS_KEY}, \
          {MIGRATION_LOCK_TIMEOUT_MS_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
@@ -994,6 +1125,28 @@ pub enum SettingsError {
         /// Not named `source`, which thiserror reads as the error's cause.
         published_in: &'static str,
     },
+    /// Production was given the public throwaway content MAC key of the
+    /// local environments (ADR 0034 §3): anyone could make a tag that
+    /// verifies, so a body written outside backend3 would be served
+    /// verbatim. The message names where the real key comes from, the
+    /// `backend-secrets` key that ADR 0023 §11 gives, not a value.
+    #[error(
+        "refusing to start: {CONTENT_MAC_KEY_KEY} ({CONTENT_MAC_KEY_ENV}) is the public throwaway \
+         key of config/development.yaml, config/test.yaml and config/e2e.yaml, which production \
+         refuses; set {CONTENT_MAC_KEY_ENV} to the key from the secret store (the backend-secrets \
+         key backend3-content-mac-key): base64 of at least 32 random bytes (ADR 0013 §6, ADR 0034 \
+         §3)"
+    )]
+    PublishedContentMacKey,
+    /// Production was given the public throwaway content MAC key as the
+    /// previous key, which verifies like the current one (ADR 0034 §3).
+    #[error(
+        "refusing to start: {CONTENT_MAC_PREVIOUS_KEY_KEY} ({CONTENT_MAC_PREVIOUS_KEY_ENV}) is the \
+         public throwaway key of config/development.yaml, config/test.yaml and config/e2e.yaml, \
+         which production refuses; set {CONTENT_MAC_PREVIOUS_KEY_ENV} to the key that was \
+         current before the rotation, or leave it empty (ADR 0013 §6, ADR 0034 §3)"
+    )]
+    PublishedPreviousContentMacKey,
 }
 
 impl Settings {
@@ -1013,7 +1166,9 @@ impl Settings {
     /// throttle that [`AccountThrottle::new`] refuses, hashing limits that
     /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, rich-text limits
     /// that [`SanitizePolicy::validate`] refuses or run limits that
-    /// [`RunPermits::new`] or [`RunWait::new`] refuses, a bound of the
+    /// [`RunPermits::new`] or [`RunWait::new`] refuses, a content MAC key
+    /// that is not base64 of at least 32 bytes or a previous one with the
+    /// current one's id ([`ContentIntegritySettings::ring`]), a bound of the
     /// queue set-up's lock wait that [`SetupLockTimeout::new`] refuses, a PNG
     /// effort that
     /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
@@ -1048,6 +1203,19 @@ impl Settings {
                 path: format!("{RICH_TEXT_KEY}.{}", error.key),
                 message: error.problem,
             })?;
+        // The keys were checked one by one; the ring refuses only a previous
+        // key that has the current one's id, which is the previous key's
+        // fault.
+        settings
+            .content_integrity
+            .ring()
+            .map_err(|error| SettingsError::Invalid {
+                path: CONTENT_MAC_PREVIOUS_KEY_KEY.to_owned(),
+                message: format!(
+                    "the previous content MAC key ({CONTENT_MAC_PREVIOUS_KEY_ENV} in production) \
+                     has the id of {CONTENT_MAC_KEY_KEY} ({CONTENT_MAC_KEY_ENV}): {error}"
+                ),
+            })?;
         Ok(settings)
     }
 
@@ -1074,9 +1242,10 @@ impl Settings {
 
     /// Refuses, in production, every key that this public repository
     /// publishes for development, test and e2e (ADR 0034 §2 item 3 allows
-    /// them there, §3 refuses them in production): the TOTP encryption key
-    /// and the JWT secrets of
-    /// [`PUBLISHED_JWT_SECRETS`](crate::domain::session_jwt::PUBLISHED_JWT_SECRETS).
+    /// them there, §3 refuses them in production): the TOTP encryption key,
+    /// the JWT secrets of
+    /// [`PUBLISHED_JWT_SECRETS`](crate::domain::session_jwt::PUBLISHED_JWT_SECRETS)
+    /// and the content MAC key, as the current key and as the previous one.
     /// `Hooks::load_config` runs it, so every command stops before it
     /// connects anywhere.
     ///
@@ -1094,17 +1263,21 @@ impl Settings {
     ///   these settings do not hold.
     ///
     /// The configuration cannot bring a published key into production by
-    /// itself: `config/production.yaml` reads `TOTP_ENCRYPTION_KEY` and
-    /// `JWT_SECRET` with no default. This check stops the one remaining way,
-    /// a public value copied into one of those variables. When both are
-    /// published, the TOTP key is reported first.
+    /// itself: `config/production.yaml` reads `TOTP_ENCRYPTION_KEY`,
+    /// `JWT_SECRET` and `CONTENT_MAC_KEY` with no default, and
+    /// `CONTENT_MAC_PREVIOUS_KEY` with the empty one, no previous key. This
+    /// check stops the one remaining way, a public value copied into one of
+    /// those variables. When several are published, the TOTP key is reported
+    /// first, then the JWT secret, then the content MAC keys.
     ///
     /// # Errors
     ///
-    /// Returns [`SettingsError::PublishedTotpKey`] or
-    /// [`SettingsError::PublishedJwtSecret`] in production when a configured
-    /// key is a published one. The message names the key and the variable,
-    /// not the value.
+    /// Returns [`SettingsError::PublishedTotpKey`],
+    /// [`SettingsError::PublishedJwtSecret`],
+    /// [`SettingsError::PublishedContentMacKey`] or
+    /// [`SettingsError::PublishedPreviousContentMacKey`] in production when a
+    /// configured key is a published one. The message names the key and the
+    /// variable, not the value.
     pub fn refuse_published_keys(
         &self,
         environment: &Environment,
@@ -1118,6 +1291,17 @@ impl Settings {
         }
         if let Some(published_in) = jwt_secret.published_in() {
             return Err(SettingsError::PublishedJwtSecret { published_in });
+        }
+        let integrity = &self.content_integrity;
+        if integrity.key.is_published_local_key() {
+            return Err(SettingsError::PublishedContentMacKey);
+        }
+        if integrity
+            .previous_key
+            .as_ref()
+            .is_some_and(MacKey::is_published_local_key)
+        {
+            return Err(SettingsError::PublishedPreviousContentMacKey);
         }
         Ok(())
     }
@@ -1145,6 +1329,7 @@ fn media_dirs_error(error: MediaDirsError) -> SettingsError {
 mod tests {
     use super::*;
     use crate::domain::{
+        rich_text::integrity::PUBLISHED_LOCAL_KEY as PUBLISHED_MAC_KEY,
         session_cookie::SESSION_COOKIE_NAME,
         session_jwt::{PUBLISHED_JWT_SECRETS, SESSION_LIFETIME_SECS},
         totp_secret::{PUBLISHED_LOCAL_KEY, PUBLISHED_LOCAL_KEY_TEXT},
@@ -1209,6 +1394,268 @@ mod tests {
             "permits": 2,
             "wait_secs": 5,
         })
+    }
+
+    /// A content MAC key that this repository does not publish, of
+    /// `byte` repeated 32 times: a fixed input of these tests alone. A test
+    /// that starts the production configuration makes its key when it runs
+    /// (tests/support `cli_content_mac_key`, ADR 0034 §3).
+    fn unpublished_mac_key(byte: u8) -> String {
+        STANDARD.encode([byte; 32])
+    }
+
+    /// A valid `content_integrity` value, with an unpublished key and no
+    /// previous one, so that production accepts it unless a test says
+    /// otherwise.
+    fn content_integrity() -> Value {
+        json!({ "key": unpublished_mac_key(0x24), "previous_key": "" })
+    }
+
+    /// A complete section whose `content_integrity` is `content_integrity`.
+    fn with_content_integrity(content_integrity: Value) -> Value {
+        let mut section = section("x", &metrics());
+        section["content_integrity"] = content_integrity;
+        section
+    }
+
+    #[test]
+    fn the_content_mac_keys_make_the_ring() {
+        let section = with_content_integrity(json!({
+            "key": unpublished_mac_key(0x31),
+            "previous_key": unpublished_mac_key(0x32),
+        }));
+        let settings = Settings::from_section(Some(&section)).expect("valid");
+        let current = MacKey::new(vec![0x31; 32]).expect("32 bytes");
+        let previous = MacKey::new(vec![0x32; 32]).expect("32 bytes");
+        assert_eq!(settings.content_integrity.key, current);
+        assert_eq!(
+            settings.content_integrity.previous_key,
+            Some(previous.clone())
+        );
+        let ring = settings.content_integrity.ring().expect("two keys");
+        assert_eq!(ring.current(), &current);
+        assert_eq!(
+            ring.key_ids().collect::<Vec<_>>(),
+            [current.id(), previous.id()]
+        );
+        // No previous key: a ring of one.
+        let section = with_content_integrity(json!({
+            "key": PUBLISHED_MAC_KEY,
+            "previous_key": "",
+        }));
+        let settings = Settings::from_section(Some(&section)).expect("valid");
+        assert_eq!(settings.content_integrity.previous_key, None);
+        let ring = settings.content_integrity.ring().expect("one key");
+        assert_eq!(ring.key_ids().count(), 1);
+    }
+
+    #[test]
+    fn a_missing_malformed_or_short_content_mac_key_names_its_key() {
+        let short = STANDARD.encode([0x31_u8; 31]);
+        let previous_ok = json!("");
+        for (value, problem) in [
+            (
+                json!(""),
+                "the content MAC key (CONTENT_MAC_KEY in production) is empty",
+            ),
+            (
+                json!(null),
+                "the content MAC key (CONTENT_MAC_KEY in production) is empty",
+            ),
+            (
+                json!(short),
+                "the content MAC key (CONTENT_MAC_KEY in production) decodes to 31 bytes; it \
+                 must be base64 of at least 32 random bytes",
+            ),
+            (
+                json!("not base64 at all"),
+                "the content MAC key (CONTENT_MAC_KEY in production) is not valid base64",
+            ),
+            (
+                json!(format!("{}\n", unpublished_mac_key(0x31))),
+                "the content MAC key (CONTENT_MAC_KEY in production) is not valid base64",
+            ),
+            (
+                json!(12_345),
+                "the content MAC key (CONTENT_MAC_KEY in production) is not a string",
+            ),
+        ] {
+            let section = with_content_integrity(json!({
+                "key": value,
+                "previous_key": previous_ok,
+            }));
+            let (path, message) = invalid(&section);
+            assert_eq!(path, CONTENT_MAC_KEY_KEY, "{value}: {message}");
+            assert!(message.starts_with(problem), "{value}: {message}");
+            // No message quotes the value.
+            assert!(!message.contains("12345"), "{message}");
+            assert!(!message.contains(&short), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_or_short_previous_content_mac_key_or_a_missing_one_names_its_key() {
+        let short = STANDARD.encode([0x31_u8; 31]);
+        for (value, problem) in [
+            (
+                json!(short),
+                "the previous content MAC key (CONTENT_MAC_PREVIOUS_KEY in production) decodes \
+                 to 31 bytes",
+            ),
+            (
+                json!(null),
+                "the previous content MAC key (CONTENT_MAC_PREVIOUS_KEY in production) is not a \
+                 string",
+            ),
+            (
+                json!("Pasted Secret"),
+                "the previous content MAC key (CONTENT_MAC_PREVIOUS_KEY in production) is not \
+                 valid base64",
+            ),
+        ] {
+            let section = with_content_integrity(json!({
+                "key": unpublished_mac_key(0x31),
+                "previous_key": value,
+            }));
+            let (path, message) = invalid(&section);
+            assert_eq!(path, CONTENT_MAC_PREVIOUS_KEY_KEY, "{value}: {message}");
+            assert!(message.starts_with(problem), "{value}: {message}");
+            assert!(!message.contains("Pasted"), "{message}");
+        }
+        // No default and no other key.
+        for (content_integrity, path, problem) in [
+            (
+                json!({ "previous_key": "" }),
+                CONTENT_INTEGRITY_KEY,
+                "missing field `key`",
+            ),
+            (
+                json!({ "key": unpublished_mac_key(0x31) }),
+                CONTENT_INTEGRITY_KEY,
+                "missing field `previous_key`",
+            ),
+            (
+                json!({ "key": unpublished_mac_key(0x31), "previous_key": "", "key_id": 1 }),
+                "settings.content_integrity.key_id",
+                "unknown field `key_id`",
+            ),
+        ] {
+            let (found, message) = invalid(&with_content_integrity(content_integrity));
+            assert_eq!(found, path, "{message}");
+            assert!(message.starts_with(problem), "{message}");
+        }
+        let mut section = section("x", &metrics());
+        section
+            .as_object_mut()
+            .expect("an object")
+            .remove("content_integrity");
+        let (path, message) = invalid(&section);
+        assert_eq!(path, SETTINGS_KEY, "{message}");
+        assert!(
+            message.starts_with("missing field `content_integrity`"),
+            "{message}"
+        );
+        assert!(
+            SettingsError::Missing
+                .to_string()
+                .contains("settings.content_integrity (key, previous_key)")
+        );
+    }
+
+    #[test]
+    fn the_previous_content_mac_key_is_never_the_current_one() {
+        let key = unpublished_mac_key(0x33);
+        let (path, message) = invalid(&with_content_integrity(json!({
+            "key": key,
+            "previous_key": key,
+        })));
+        assert_eq!(path, CONTENT_MAC_PREVIOUS_KEY_KEY, "{message}");
+        assert!(
+            message.starts_with(
+                "the previous content MAC key (CONTENT_MAC_PREVIOUS_KEY in production) has the \
+                 id of settings.content_integrity.key (CONTENT_MAC_KEY): two keys of the content \
+                 MAC key ring have the id "
+            ),
+            "{message}"
+        );
+        assert!(!message.contains(&key), "{message}");
+    }
+
+    #[test]
+    fn production_refuses_the_published_content_mac_key_as_either_key() {
+        let totp = STANDARD.encode([0x42_u8; 64]);
+        let with_keys = |key: &str, previous: &str| {
+            let mut section = with_totp_key(&json!(totp));
+            section["content_integrity"] = json!({ "key": key, "previous_key": previous });
+            Settings::from_section(Some(&section)).expect("valid")
+        };
+        let current = with_keys(PUBLISHED_MAC_KEY, "");
+        let error = current
+            .refuse_published_keys(&Environment::Production, &unpublished_jwt())
+            .expect_err("the published key in production");
+        assert!(matches!(error, SettingsError::PublishedContentMacKey));
+        let message = error.to_string();
+        assert!(
+            message.starts_with(
+                "refusing to start: settings.content_integrity.key (CONTENT_MAC_KEY) is the public \
+                 throwaway key of config/development.yaml, config/test.yaml and config/e2e.yaml, \
+                 which production refuses; set CONTENT_MAC_KEY to the key from the secret store \
+                 (the backend-secrets key backend3-content-mac-key)"
+            ),
+            "{message}"
+        );
+        assert!(!message.contains(PUBLISHED_MAC_KEY), "{message}");
+
+        let previous = with_keys(&unpublished_mac_key(0x34), PUBLISHED_MAC_KEY);
+        let error = previous
+            .refuse_published_keys(&Environment::Production, &unpublished_jwt())
+            .expect_err("the published key as the previous one");
+        assert!(matches!(
+            error,
+            SettingsError::PublishedPreviousContentMacKey
+        ));
+        let message = error.to_string();
+        assert!(
+            message.contains(CONTENT_MAC_PREVIOUS_KEY_KEY)
+                && message.contains(CONTENT_MAC_PREVIOUS_KEY_ENV),
+            "{message}"
+        );
+
+        // Keys of its own pass; the local environments keep the published
+        // one; and the TOTP key and the JWT secret are reported first.
+        let own = with_keys(&unpublished_mac_key(0x35), &unpublished_mac_key(0x36));
+        assert!(
+            own.refuse_published_keys(&Environment::Production, &unpublished_jwt())
+                .is_ok()
+        );
+        for environment in [
+            Environment::Development,
+            Environment::Test,
+            Environment::Any("e2e".to_owned()),
+        ] {
+            assert!(
+                current
+                    .refuse_published_keys(&environment, &published_jwt(0))
+                    .is_ok(),
+                "{environment}"
+            );
+        }
+        assert!(matches!(
+            current.refuse_published_keys(&Environment::Production, &published_jwt(0)),
+            Err(SettingsError::PublishedJwtSecret { .. })
+        ));
+    }
+
+    #[test]
+    fn debug_never_shows_a_content_mac_key() {
+        let section = with_content_integrity(json!({
+            "key": PUBLISHED_MAC_KEY,
+            "previous_key": unpublished_mac_key(0x37),
+        }));
+        let printed = format!("{:?}", Settings::from_section(Some(&section)));
+        assert!(printed.contains("MacKey(id "), "{printed}");
+        assert!(!printed.contains(PUBLISHED_MAC_KEY), "{printed}");
+        assert!(!printed.contains(&unpublished_mac_key(0x37)), "{printed}");
     }
 
     /// The `job_queue` value of the committed configurations.
@@ -1678,6 +2125,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1713,6 +2161,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1739,6 +2188,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
@@ -1757,6 +2207,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1775,6 +2226,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1871,6 +2323,10 @@ mod tests {
                     permits: RunPermits::new(2).expect("in range"),
                     wait_secs: RunWait::new(5).expect("in range"),
                 },
+                content_integrity: ContentIntegritySettings {
+                    key: MacKey::new(vec![0x24; 32]).expect("32 bytes"),
+                    previous_key: None,
+                },
                 job_queue: JobQueueSettings {
                     setup_lock_timeout_ms: SetupLockTimeout::new(2000).expect("in range"),
                 },
@@ -1926,6 +2382,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -2107,6 +2564,7 @@ mod tests {
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
                 "rich_text": rich_text(),
+                "content_integrity": content_integrity(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": image_optimisation(),
@@ -2125,6 +2583,7 @@ mod tests {
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
                 "rich_text": rich_text(),
+                "content_integrity": content_integrity(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": image_optimisation(),
@@ -2184,6 +2643,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -2344,6 +2804,7 @@ mod tests {
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
                 "rich_text": rich_text(),
+                "content_integrity": content_integrity(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
@@ -2364,6 +2825,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": { "png": png() },
@@ -2381,6 +2843,12 @@ mod tests {
 
     #[test]
     fn errors_name_the_full_key_path() {
+        // A complete section with one more, misspelt sub-section, and one
+        // with an empty `admin_auth`.
+        let mut misspelt = section("x", &metrics());
+        misspelt["admin_uii"] = json!({});
+        let mut empty_admin_auth = section("x", &metrics());
+        empty_admin_auth["admin_auth"] = json!({});
         let cases = [
             (json!({}), "settings"),
             (with_admin_ui(&json!({})), "settings.admin_ui"),
@@ -2392,24 +2860,7 @@ mod tests {
                 with_admin_ui(&json!({ "dist_dir": "x", "extra": 1 })),
                 "settings.admin_ui.extra",
             ),
-            (
-                json!({
-                    "admin_ui": { "dist_dir": "x" },
-                    "metrics": metrics(),
-                    "admin_auth": admin_auth(),
-                    "login_throttle": login_throttle(),
-                    "password_hashing": password_hashing(),
-                    "rich_text": rich_text(),
-                    "job_queue": job_queue(),
-                    "migrations": migrations(),
-                    "image_optimisation": image_optimisation(),
-                    "import": import(),
-                    "media": media(),
-                    "public_site_url": SITE_URL,
-                    "admin_uii": {},
-                }),
-                "settings.admin_uii",
-            ),
+            (misspelt, "settings.admin_uii"),
             (json!("text"), "settings"),
             (
                 json!({
@@ -2456,23 +2907,7 @@ mod tests {
                 }),
                 "settings",
             ),
-            (
-                json!({
-                    "admin_ui": { "dist_dir": "x" },
-                    "metrics": metrics(),
-                    "admin_auth": {},
-                    "login_throttle": login_throttle(),
-                    "password_hashing": password_hashing(),
-                    "rich_text": rich_text(),
-                    "job_queue": job_queue(),
-                    "migrations": migrations(),
-                    "image_optimisation": image_optimisation(),
-                    "import": import(),
-                    "media": media(),
-                    "public_site_url": SITE_URL,
-                }),
-                "settings.admin_auth",
-            ),
+            (empty_admin_auth, "settings.admin_auth"),
             (
                 with_admin_auth("extra", Some(json!(1))),
                 "settings.admin_auth.extra",
@@ -2560,6 +2995,7 @@ mod tests {
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
                     "rich_text": rich_text(),
+                    "content_integrity": content_integrity(),
                     "job_queue": job_queue(),
                     "migrations": migrations(),
                     "import": import(),
@@ -2929,6 +3365,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
             "rich_text": rich_text(),
+            "content_integrity": content_integrity(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),

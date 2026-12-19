@@ -17,6 +17,10 @@
  * status and path; the guard then ignores exactly those log entries and
  * still fails on every other console error, a `401` of any other path
  * included. The default is none, so a signed-in test fails on any of them.
+ *
+ * Both `test`s of this file also remove a test's request handlers before its
+ * browser context closes (`unguardedTest`, below), so every spec takes its
+ * `test` from here, never from `@playwright/test`.
  */
 import { test as base, expect, type Page } from "@playwright/test"
 
@@ -81,7 +85,79 @@ export function isExpectedHttpError(
   )
 }
 
-export const test = base.extend<{
+/**
+ * Playwright's `test`, whose `context` fixture removes every request handler
+ * of the context and of every page that the context had during the test,
+ * closed pages included, once the test and its hooks are done, before the
+ * context closes. `e2e/storage.spec.ts` takes this one, because it must not
+ * have the guard of `test`; every other spec takes `test`, which is built on
+ * it. `e2e/route-cleanup.spec.ts` holds both to this cleanup.
+ *
+ * Why: a handler that answers with `route.fetch()` reads the answer's body
+ * from the context's request context, and `context.close()` frees those
+ * bodies first, before it closes the pages. A handler that is between
+ * `route.fetch()` and `response.json()` when a test ends (the admin asks
+ * `/api/admin/auth/me` again on its own, so one may be in flight after the
+ * last check) then throws "apiResponse.json: Response has been disposed", and
+ * Playwright fails the test that has passed, or the next test in the same
+ * worker, or the run with an error of that worker. Only the context's close
+ * frees those bodies: a navigation, a reload or a closed page does not, so in
+ * the middle of a test the handler is safe, and this cleanup at the end is
+ * the whole fix.
+ *
+ * `unrouteAll({ behavior: "ignoreErrors" })` stops routing at once and
+ * swallows what a handler still in flight throws after that; it is the
+ * cleanup Playwright's own error message advises. Not `"wait"`, which lets
+ * each running handler finish first: a handler that waits on something the
+ * test never released, such as the held answers of `e2e/sign-in.spec.ts`
+ * after an earlier check failed, would then hold the teardown until the time
+ * limit and report a time-out instead of the real failure. The test is over
+ * at that point, so nothing a handler still does belongs to what it checks;
+ * a handler that throws while the test runs still fails it.
+ */
+export const unguardedTest = base.extend({
+  // Playwright's `use` is named `runTest` here: in a function named
+  // `context`, React's rules-of-hooks lint takes a call of `use` for the
+  // React hook.
+  context: async ({ context }, runTest) => {
+    // Every page of the context, noted as it opens: `context.pages()` lists
+    // only the open ones, but a handler of a page that the test closed (or
+    // that closed itself, as a popup may) still runs, and still throws once
+    // the context frees its bodies.
+    const pages = new Set(context.pages())
+    context.on("page", (page) => pages.add(page))
+    await runTest(context)
+    // A test that closed the context itself has nothing left to clean up:
+    // its bodies were freed while it ran, and what a handler threw then
+    // belongs to that test.
+    if (context.isClosed()) {
+      return
+    }
+    await Promise.all(
+      [...pages].map((page) =>
+        page
+          .unrouteAll({ behavior: "ignoreErrors" })
+          // On a closed page the call rejects with Playwright's "Target page,
+          // context or browser has been closed" once it has already marked
+          // the page's handlers to ignore their errors (playwright-core
+          // 1.66: `RouteHandler.stop` runs before the call to the browser),
+          // which is all this needs. On an open page an error is real.
+          .catch((error: unknown) => {
+            if (!page.isClosed()) {
+              throw error
+            }
+          })
+      )
+    )
+    await context.unrouteAll({ behavior: "ignoreErrors" })
+  },
+})
+
+/**
+ * The `test` of every admin spec: `unguardedTest` with the guard of this
+ * file's documentation (`pageGuard`) and its `expectedHttpErrors` option.
+ */
+export const test = unguardedTest.extend<{
   expectedHttpErrors: readonly ExpectedHttpError[]
   pageGuard: void
 }>({

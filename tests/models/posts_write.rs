@@ -5,7 +5,8 @@
 //! activity entries labelled with the title; a new post is a draft with a
 //! preview token, which an edit keeps, and has the index image that the create
 //! was given; an edit without a body leaves the content alone, one with a body
-//! stores it with its search text and policy and without an integrity tag,
+//! stores it with its search text, its policy and its integrity tag for the
+//! post, which verifies under the ring that made it and in no other post,
 //! writes the two flags, and its snapshot holds them all, the body included;
 //! `ActiveModel::set_index_image` replaces the image and nothing else, and an
 //! edit brings an earlier one back; `ActiveModel::add_gallery_image` puts an
@@ -19,13 +20,20 @@
 //! reads is locked, and two edits that add one label both succeed; and an edit
 //! of a missing or trashed post is `EntityNotFound`. Every post is invented.
 
+use std::sync::Arc;
+
 use backend3::{
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::Role,
         input::{FieldError, FieldRule},
         posts::{PostFlags, PostInput, PostRevision, PublishError},
-        rich_text::{POLICY_VERSION, SanitizePolicy, Sanitizer},
+        rich_text::{
+            POLICY_VERSION, SanitizePolicy, Sanitizer,
+            integrity::{
+                ContentEntity, ContentIntegrity, MacKey, StoredBody, Unverified, Verdict, verify,
+            },
+        },
     },
     models::{
         activity_log,
@@ -403,7 +411,7 @@ async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_record
 }
 
 #[tokio::test]
-async fn an_edit_with_a_body_stores_it_with_its_search_text_and_policy_in_its_revision() {
+async fn an_edit_with_a_body_stores_it_with_its_search_text_policy_and_tag_in_its_revision() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let id = create(db, &input("Hír", None, "2026-10-24", COLOR))
@@ -414,7 +422,13 @@ async fn an_edit_with_a_body_stores_it_with_its_search_text_and_policy_in_its_re
             .sanitize("<h2>Cím</h2><p>Első&nbsp;sor</p>")
             .expect("a small body")
             .html;
-        let body = StoredContent::new(html);
+        // A ring of this test's own: the tag is the ring's, whatever the app's
+        // key is.
+        let ring = Arc::new(
+            ContentIntegrity::new(vec![MacKey::new(vec![0x3c; 32]).expect("32 bytes")])
+                .expect("one key"),
+        );
+        let body = StoredContent::new(html, Arc::clone(&ring));
         let next = input("Hír", None, "2026-10-24", COLOR);
         let txn = db.begin().await.expect("begin");
         let post = Model::lock_live_by_id(&txn, id).await.expect("live");
@@ -433,8 +447,19 @@ async fn an_edit_with_a_body_stores_it_with_its_search_text_and_policy_in_its_re
         );
         assert_eq!(saved.content_text, "Cím Első sor");
         assert_eq!(saved.content_policy.as_deref(), Some(POLICY_VERSION));
-        // The integrity tag comes with content-integrity-mac.
-        assert_eq!(saved.content_mac, None);
+        // The tag of the body in this post, under the ring's current key and
+        // the stored policy, in the same row (ADR 0013 §6); it would not
+        // verify in another post.
+        assert_eq!(saved.content_mac, Some(body.tag(ContentEntity::Posts, id)));
+        assert_eq!(verify(&saved.stored_body(), &ring), Verdict::Current);
+        let elsewhere = StoredBody {
+            id: id + 1,
+            ..saved.stored_body()
+        };
+        assert_eq!(
+            verify(&elsewhere, &ring),
+            Verdict::Unverified(Unverified::Mismatch)
+        );
         let revisions = revisions::Model::for_record(db, "posts", id)
             .await
             .expect("revisions");

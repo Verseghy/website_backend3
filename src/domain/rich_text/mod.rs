@@ -29,11 +29,14 @@
 //! depth scan, the removal report, the checks
 //! of an admin write ([`validate`], editor.md §7.6), the bounds on how many of
 //! them run at once ([`run_limits`]), the plain-text copy that
-//! search matches against ([`search_text`], ADR 0020 §2) and the policy
-//! manifest that the admin imports ([`manifest`], editor.md §3.9).
+//! search matches against ([`search_text`], ADR 0020 §2), the integrity tag
+//! of a stored body and its key ring ([`integrity`], ADR 0013 §6, editor.md
+//! §8.1) and the policy manifest that the admin imports ([`manifest`],
+//! editor.md §3.9).
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008): the
-//! policy comes in as an argument, built once at boot from the settings.
+//! policy and the integrity key ring come in as arguments, built once at
+//! boot from the settings.
 //!
 //! ```
 //! use backend3::domain::rich_text::{RemovalRule, SanitizePolicy, Sanitizer};
@@ -52,6 +55,7 @@ pub mod attribute_count;
 pub mod attrs;
 pub mod css;
 pub mod depth;
+pub mod integrity;
 pub mod manifest;
 pub mod policy;
 pub mod report;

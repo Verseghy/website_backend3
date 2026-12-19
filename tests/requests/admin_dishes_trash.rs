@@ -78,9 +78,10 @@ async fn write(ctx: &AppContext, sql: &str) {
 
 /// Writes a canteen day on `date`, a `YYYY-MM-DD` day, at its Budapest
 /// midnight, with `dish_ids` in its slots in their order, in the trash when
-/// `trashed`. Only SQL puts a day in the trash while the canteen days have no
-/// trash, so the live days are written in SQL too; the day save itself is
-/// `tests/requests/admin_canteen_days_write.rs`'s.
+/// `trashed`. SQL writes a day with any dishes, also one in the trash beside a
+/// live day of its date; the day save itself is
+/// `tests/requests/admin_canteen_days_write.rs`'s, and the day trash
+/// `tests/requests/admin_canteen_days_trash.rs`'s.
 async fn day(ctx: &AppContext, date: &str, dish_ids: &[i64], trashed: bool) {
     let deleted_at = if trashed {
         "TIMESTAMPTZ '2026-12-11 08:00:00+00'"

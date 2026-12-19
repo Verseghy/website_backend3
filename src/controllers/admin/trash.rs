@@ -45,9 +45,9 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    authors, banners, colleagues, diaktoll, dishes, envelope_response, events,
-    history::deletion_response, json_rejection_response, labels, pages, posts, request_id_of,
-    session::AdminSession, users,
+    authors, banners, canteen_days, colleagues, diaktoll, dishes, envelope_response, events,
+    history::deletion_response, json_rejection_response, labels, menu_items, pages, posts,
+    request_id_of, session::AdminSession, users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -90,6 +90,8 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &banners::BannerTrash,
     &dishes::DishTrash,
     &colleagues::ColleagueTrash,
+    &menu_items::MenuItemTrash,
+    &canteen_days::CanteenDayTrash,
 ];
 
 /// What a step did with one record: `T`, or the envelope that says why the

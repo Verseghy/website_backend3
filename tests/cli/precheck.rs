@@ -10,17 +10,17 @@ use std::time::Duration;
 use loco_rs::environment::Environment;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key,
-    run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The environment of a production pod, with the database pointed at
-/// `probe`. `HOST`, `MEDIA_PUBLIC_BASE_URL`, `PUBLIC_SITE_URL`, `JWT_SECRET`
-/// and `TOTP_ENCRYPTION_KEY` are required by config/production.yaml; both
-/// keys are made when the test runs, because production refuses a committed
-/// one (ADR 0034 §3).
+/// `probe`. `HOST`, `MEDIA_PUBLIC_BASE_URL`, `PUBLIC_SITE_URL`, `JWT_SECRET`,
+/// `TOTP_ENCRYPTION_KEY` and `CONTENT_MAC_KEY` are required by
+/// config/production.yaml; the three keys are made when the test runs,
+/// because production refuses a committed one (ADR 0034 §3).
 fn production_env(database_url: &str) -> Vec<(&'static str, String)> {
     vec![
         ("LOCO_ENV", "production".to_owned()),
@@ -33,6 +33,7 @@ fn production_env(database_url: &str) -> Vec<(&'static str, String)> {
         ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL.to_owned()),
         ("JWT_SECRET", cli_jwt_secret()),
         ("TOTP_ENCRYPTION_KEY", cli_totp_key()),
+        ("CONTENT_MAC_KEY", cli_content_mac_key()),
         // Keep the positive control fast: the probe never answers the
         // PostgreSQL handshake, so the driver gives up after this.
         ("DB_CONNECT_TIMEOUT", "300".to_owned()),
@@ -186,7 +187,7 @@ fn doctor_config_is_refused_in_production_before_connecting() {
         );
         assert!(run.stdout.is_empty(), "{args:?} printed: {}", run.stdout);
         for (key, value) in &env {
-            if ["JWT_SECRET", "TOTP_ENCRYPTION_KEY"].contains(key) {
+            if ["JWT_SECRET", "TOTP_ENCRYPTION_KEY", "CONTENT_MAC_KEY"].contains(key) {
                 assert!(
                     !run.stderr.contains(value.as_str()),
                     "{key}: {}",

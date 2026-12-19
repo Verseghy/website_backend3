@@ -651,6 +651,9 @@ export const hu = {
         // An address on the site or elsewhere: the „link”, as on the page
         // form (ADR 0021 §6: one term per concept).
         link: "Link",
+        // The trash list's column of the page or the link, whichever the
+        // kind uses (`menuItemTarget`).
+        target: "Hová mutat",
         parent_id: "Menücsoport",
         parent_name: "Menücsoport",
         position: "Sorrend",
@@ -695,6 +698,8 @@ export const hu = {
         no_children: "Üres menücsoport",
         no_children_help:
           "A felső szintű menüpont a honlapon menücsoport, amely a benne lévő menüpontokat nyitja meg. Tegyél bele legalább egy menüpontot!",
+        // The header's link from the trash (`trash.name`) back to the tree.
+        back: "Vissza az Információk menühöz",
       },
     },
     // The school's staff (ADR 0021 §6: a colleague is a „munkatárs”).
@@ -1958,6 +1963,26 @@ export const hu = {
     "menu.cycle":
       "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
     "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
+    // The menu item trash (parity MENU-01; ADR 0011 §3, §6, ADR 0018 §3.3).
+    // ADR 0018 §3.2 gives the first sentence of `menu.has_children`. `items`
+    // is the names of the newest few items under the item, in quotation
+    // marks, with „…” at the end when there are more, so it ends the text;
+    // `count` is the number of all. The permanent delete counts those in the
+    // trash too.
+    "menu.has_children":
+      "A menücsoport nem törölhető, amíg menüpontok vannak benne. Előbb helyezd át vagy töröld a benne lévő %{count} menüpontot! Menüpontok: %{items}",
+    "menu.has_any_children":
+      "A menüpont nem törölhető véglegesen, amíg %{count} menüpont tartozik alá, a lomtárban lévőket is számítva. Előbb ezeket töröld véglegesen! Menüpontok: %{items}",
+    // A restore whose place is gone (ADR 0011 §3): its menücsoport, `parent`,
+    // is in the trash, or has moved under another menücsoport meanwhile
+    // (ADR 0090), or its page, `page`, is in the trash. A restore belongs
+    // to no field, so each is a notification.
+    "menu.restore_parent_trashed":
+      "A menüpont nem állítható vissza, mert a menücsoportja, „%{parent}”, a lomtárban van. Előbb azt állítsd vissza!",
+    "menu.restore_max_depth":
+      "A menüpont nem állítható vissza, mert a menücsoportja, „%{parent}”, közben egy másik menücsoportba került, az Információk menü pedig legfeljebb két szintű lehet. Előbb ezt a menücsoportot helyezd vissza a felső szintre!",
+    "menu.restore_page_trashed":
+      "A menüpont nem állítható vissza, mert az oldal, amelyre mutat, „%{page}”, a lomtárban van. Előbb az oldalt állítsd vissza!",
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
@@ -1980,6 +2005,19 @@ export const hu = {
       "Az étel nem törölhető, mert %{count} menzanap étlapján szerepel. Előbb válassz ezeken a napokon másik ételt! Napok: %{days}",
     "dish.has_days":
       "Az étel nem törölhető véglegesen, mert %{count} menzanap étlapján szerepel, a lomtárban lévőket is számítva. Napok: %{days}",
+    // A restore of a canteen day from the trash (parity CAN-04; ADR 0011
+    // §3, ADR 0018 §4.1). None belongs to a field, so each is a
+    // notification. `date` is the day, as ADR 0021 §5 writes one, which a
+    // live day has meanwhile; `dishes` is the names of the day's dishes in
+    // the trash, in quotation marks, so it ends the text; `count` is the
+    // number of dishes of a legacy day, which a live day may not have: such
+    // a day comes back only as a new one.
+    "canteen.restore_date_taken":
+      "A menzanap nem állítható vissza, mert erre a napra (%{date}) már van étlap. Előbb annak a napnak adj másik dátumot, vagy töröld!",
+    "canteen.restore_dish_trashed":
+      "A menzanap nem állítható vissza, mert az étlapján lomtárban lévő étel szerepel. Előbb állítsd vissza az Ételek lomtárából! Ételek: %{dishes}",
+    "canteen.restore_dish_count":
+      "A menzanap nem állítható vissza, mert %{count} étel tartozik hozzá, egy naphoz pedig legalább két és legfeljebb három étel tartozhat. Vedd fel a napot újra, két vagy három étellel!",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such

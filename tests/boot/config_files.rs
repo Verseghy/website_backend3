@@ -5,9 +5,10 @@
 //! out. Values that the files take from the environment through `get_env`
 //! (the database URI, for example) are only checked through the guard,
 //! because the CI job may set them. `config/production.yaml` needs
-//! variables without defaults; the CLI tests in `tests/cli/` and
-//! `totp_encryption_key.rs` load it in a child process. `published_keys.rs`
-//! checks every key value these files hold against the production refusal.
+//! variables without defaults; the CLI tests in `tests/cli/`,
+//! `totp_encryption_key.rs` and `content_mac_key.rs` load it in a child
+//! process. `published_keys.rs` checks every key value these files hold
+//! against the production refusal.
 
 use std::{net::Ipv4Addr, path::PathBuf};
 
@@ -15,8 +16,11 @@ use backend3::{
     app::enforce_database_guard,
     domain::{
         image_optimise::{PixelBudget, PngEffort},
+        rich_text::integrity::{
+            MacKey, PUBLISHED_LOCAL_KEY as MAC_KEY, PUBLISHED_LOCAL_KEY_TEXT as MAC_KEY_TEXT,
+        },
         session::AbsoluteLimit,
-        session_jwt::SESSION_LIFETIME_SECS,
+        session_jwt::{JwtSecret, SESSION_LIFETIME_SECS},
         totp_secret::{PUBLISHED_LOCAL_KEY, PUBLISHED_LOCAL_KEY_TEXT, TotpEncryptionKey},
     },
     settings::{Settings, SettingsError, check_session_jwt},
@@ -27,7 +31,7 @@ use loco_rs::{
     environment::Environment,
 };
 
-use crate::support::{cli_totp_key, load_committed_config, repository_root};
+use crate::support::{cli_jwt_secret, cli_totp_key, load_committed_config, repository_root};
 
 /// The committed `config/<environment>.yaml`, without a developer's
 /// git-ignored `<environment>.local.yaml` merged over it
@@ -525,6 +529,78 @@ fn production_reads_the_totp_key_from_the_environment_without_a_default() {
         lines,
         [
             r#"    totp_encryption_key: "<%= get_env(name='TOTP_ENCRYPTION_KEY') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>""#
+        ]
+    );
+}
+
+#[test]
+fn local_configs_use_the_published_content_mac_key_and_no_previous_key() {
+    // ADR 0013 §6 and ADR 0034 §2 item 3: the local environments tag the
+    // bodies they store with one fixed key that is no secret and says so
+    // when decoded, and no rotation is under way in them. The local
+    // environments keep it; production refuses the same settings, once the
+    // TOTP key and the JWT secret are its own (ADR 0034 §3).
+    let text = std::str::from_utf8(MAC_KEY_TEXT).expect("readable text");
+    assert!(text.contains("public and throwaway"), "{text}");
+    let expected = MacKey::from_base64(MAC_KEY).expect("a valid key");
+    for environment in local_environments() {
+        let config = load(&environment);
+        let settings = Settings::from_section(config.settings.as_ref())
+            .unwrap_or_else(|error| panic!("{environment}: {error}"));
+        assert_eq!(settings.content_integrity.key, expected, "{environment}");
+        assert_eq!(
+            settings.content_integrity.previous_key, None,
+            "{environment}"
+        );
+        let ring = settings
+            .content_integrity
+            .ring()
+            .unwrap_or_else(|error| panic!("{environment}: {error}"));
+        assert_eq!(ring.current(), &expected, "{environment}");
+        assert_eq!(ring.key_ids().count(), 1, "{environment}");
+
+        let mut section = config.settings.clone().expect("settings");
+        section["admin_auth"]["totp_encryption_key"] = cli_totp_key().into();
+        let settings = Settings::from_section(Some(&section)).expect("settings");
+        let own_secret = JwtSecret::from_base64(&cli_jwt_secret()).expect("a valid secret");
+        settings
+            .refuse_published_keys(&environment, &own_secret)
+            .unwrap_or_else(|error| panic!("{environment}: {error}"));
+        assert!(
+            matches!(
+                settings.refuse_published_keys(&Environment::Production, &own_secret),
+                Err(SettingsError::PublishedContentMacKey)
+            ),
+            "{environment}: production must refuse this key"
+        );
+    }
+}
+
+#[test]
+fn production_reads_the_content_mac_keys_from_the_environment() {
+    // ADR 0023 §11: the key takes no default, so an unset variable stops the
+    // process; the previous key's default, the empty string, means no
+    // previous key, never a development value. Both are quoted and escaped
+    // like the TOTP key, so any value reaches the typed check. Read as text,
+    // because loading the file needs the variables
+    // (tests/boot/content_mac_key.rs runs it end to end).
+    let source = std::fs::read_to_string(repository_root().join("config/production.yaml"))
+        .expect("config/production.yaml");
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            line.starts_with("content_integrity:")
+                || line.starts_with("key:")
+                || line.starts_with("previous_key:")
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "  content_integrity:",
+            r#"    key: "<%= get_env(name='CONTENT_MAC_KEY') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>""#,
+            r#"    previous_key: "<%= get_env(name='CONTENT_MAC_PREVIOUS_KEY', default='') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>""#,
         ]
     );
 }

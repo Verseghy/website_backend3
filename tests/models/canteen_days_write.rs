@@ -62,7 +62,7 @@ fn day(year: i32, month: u32, day: u32) -> NaiveDate {
 ///
 /// - `date`: the day.
 /// - `slots`: the slots as the form sends them, `None` for an empty one.
-fn input(date: NaiveDate, slots: &[Option<i64>]) -> CanteenDayInput {
+pub fn input(date: NaiveDate, slots: &[Option<i64>]) -> CanteenDayInput {
     CanteenDayInput::check(Some(date), slots)
         .unwrap_or_else(|error| panic!("{date} {slots:?}: {error}"))
 }
@@ -83,7 +83,7 @@ async fn dish(db: &DatabaseConnection, name: &str, course: DishCourse) -> i64 {
 }
 
 /// Three live dishes, one of each course: a soup, a main dish and a dessert.
-async fn three_dishes(db: &DatabaseConnection) -> [i64; 3] {
+pub async fn three_dishes(db: &DatabaseConnection) -> [i64; 3] {
     [
         dish(db, "Paradicsomleves", DishCourse::Soup).await,
         dish(db, "Rakott krumpli", DishCourse::MainDish).await,
@@ -135,7 +135,7 @@ async fn lockable(db: &DatabaseConnection, id: i64, lock: &str) -> i64 {
 
 /// The number of days, links, revisions and activity entries, to show that
 /// a refused save wrote none.
-async fn totals(db: &DatabaseConnection) -> [i64; 4] {
+pub async fn totals(db: &DatabaseConnection) -> [i64; 4] {
     [
         count(db, "canteen_days").await,
         count(db, "canteen_day_dishes").await,
@@ -164,7 +164,7 @@ async fn links(db: &DatabaseConnection, id: i64) -> Vec<(i64, i16)> {
 /// - `actor`: who creates it.
 /// - `date`: its day.
 /// - `slots`: its slots.
-async fn create(
+pub async fn create(
     db: &DatabaseConnection,
     actor: Actor,
     date: NaiveDate,
@@ -260,7 +260,7 @@ pub struct CanteenDaySaves {
 
 impl CanteenDaySaves {
     /// The saves of days with `dishes`.
-    const fn new(dishes: [i64; 3]) -> Self {
+    pub const fn new(dishes: [i64; 3]) -> Self {
         Self {
             dishes,
             taken: AtomicI64::new(0),
