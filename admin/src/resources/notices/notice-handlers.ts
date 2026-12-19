@@ -10,12 +10,13 @@
  * The server answers a notice as the `NoticeResponse` binding and takes the
  * `NoticeRequest` binding. The end of the visibility goes both ways as the
  * Europe/Budapest wall time `YYYY-MM-DD HH:MM:SS`, as an event's start and
- * end (the `EventWallTime` binding; ADR 0010; research: DECISIONS R62
- * (D279)): the server converts it to and from the instant that it stores,
- * and the admin sends the wall time that the form holds, never converted.
- * Every route needs `edit notices` (ADR 0007 §4), which only the `admin` role
- * holds in release 1, the delete, the restore and the list of the trash
- * included; the permanent delete needs the `admin` role (ADR 0011 §6).
+ * end (the `EventWallTime` binding; ADR 0010, as ADR 0097 §3 amends its "Wire
+ * formats"; research: DECISIONS R62 (D279)): the server converts it to and
+ * from the instant that it stores, and the admin sends the wall time that the
+ * form holds, never converted. Every route needs `edit notices`
+ * (ADR 0007 §4), which only the `admin` role holds in release 1, the delete,
+ * the restore and the list of the trash included; the permanent delete needs
+ * the `admin` role (ADR 0011 §6).
  */
 import type { NoticePriority } from "@/bindings/NoticePriority"
 import type { NoticeRequest } from "@/bindings/NoticeRequest"

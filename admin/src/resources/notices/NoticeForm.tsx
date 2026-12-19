@@ -10,10 +10,11 @@
  * the lowest. The end of the visibility is a `WallTimeInput`, as an event's
  * start and end: Budapest's time, shown and typed as `2026. 10. 24. 14:05`
  * on the 24-hour clock whatever the browser's language and time zone, and
- * sent as typed, never converted; the server converts it to the instant
- * that it stores (ADR 0010, ADR 0021 §5; research: DECISIONS R62 (D279)).
- * A day picked in its calendar gets 23:59, so that the notice shows to the
- * end of that day; an empty field means that the notice never ends.
+ * sent as typed, never converted; the server converts it to the instant that
+ * it stores (ADR 0010, as ADR 0097 §3 amends its "Wire formats",
+ * ADR 0021 §5; research: DECISIONS R62 (D279)). A day picked in its calendar
+ * gets 23:59, so that the notice shows to the end of that day; an empty
+ * field means that the notice never ends.
  *
  * `required()` gives the message and the priority their marker (SHR-07) and
  * catches an empty one before a request; the date and time input also

@@ -19,12 +19,12 @@
 //!
 //! The end of a notice's visibility goes out and comes in as the
 //! Europe/Budapest wall time of `crate::dtos::shared::EventWallTime`, as an
-//! event's start and end (ADR 0010; research: DECISIONS R62 (D279)): the
-//! answer is built from the stored instant by `EventWallTime::from_instant`,
-//! and a save converts the wall time to its instant in
-//! `crate::domain::notices::NoticeInput::check`, which refuses one that the
-//! spring change skips on its field (`field_invalid_time`). This module
-//! converts nothing itself.
+//! event's start and end (ADR 0010, as ADR 0097 §3 amends its "Wire formats";
+//! research: DECISIONS R62 (D279)): the answer is built from the stored
+//! instant by `EventWallTime::from_instant`, and a save converts the wall
+//! time to its instant in `crate::domain::notices::NoticeInput::check`, which
+//! refuses one that the spring change skips on its field
+//! (`field_invalid_time`). This module converts nothing itself.
 //!
 //! The writes follow the shared write contract (recipe 12 of the project
 //! skill), as the events' do: a body that is not the DTO is refused first,

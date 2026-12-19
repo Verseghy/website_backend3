@@ -177,9 +177,9 @@ async fn edit_notices_may_read_notices_and_nobody_else() {
 
 #[tokio::test]
 async fn the_list_answers_live_notices_newest_first_with_budapest_wall_times() {
-    // ADR 0010: the end goes out as the Budapest wall time of the stored
-    // instant, as an event's start and end, whatever offset wrote it
-    // (research: DECISIONS R62 (D279)).
+    // ADR 0010, as ADR 0097 §3 amends its "Wire formats": the end goes out
+    // as the Budapest wall time of the stored instant, as an event's start
+    // and end, whatever offset wrote it (research: DECISIONS R62 (D279)).
     with_server(|server, ctx| async move {
         write(
             &ctx,

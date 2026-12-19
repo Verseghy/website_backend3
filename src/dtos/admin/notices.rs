@@ -21,11 +21,12 @@
 //! The end of a notice's visibility goes on the wire, both ways, as the
 //! Europe/Budapest wall time `YYYY-MM-DD HH:MM:SS` of
 //! `crate::dtos::shared::EventWallTime`, as an event's start and end do
-//! (ADR 0010; the maintainer's answer of 2026-12-18, research: DECISIONS R62
-//! (D279)): the answer writes the wall time of the stored instant, and the
-//! request reads only that form, a value of another form being the body's
-//! refusal, `invalid_body`, as for any malformed member. The server converts
-//! it to and from the stored instant through `domain::budapest`
+//! (ADR 0010, as ADR 0097 §3 amends its "Wire formats"; the maintainer's
+//! answer of 2026-12-18, research: DECISIONS R62 (D279)): the answer writes
+//! the wall time of the stored instant, and the request reads only that form,
+//! a value of another form being the body's refusal, `invalid_body`, as for
+//! any malformed member. The server converts it to and from the stored
+//! instant through `domain::budapest`
 //! (`crate::domain::notices::stored_visible_until`); the admin converts
 //! nothing.
 

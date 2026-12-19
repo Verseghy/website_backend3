@@ -3,14 +3,15 @@
  * backend3 (parity NEW-01, NEW-05; ADR 0010, ADR 0019 §5, ADR 0021 §5): a
  * notice created with its end of the visibility typed as Budapest's time,
  * sent as that wall time, which the server converts to the instant that it
- * stores and sends back unchanged, as an event's times (research: DECISIONS
- * R62 (D279)), then edited, with the history showing both versions' ends
- * and priorities, and a revert that loads the first version but keeps the
- * current end (ADR 0097, which amends ADR 0092; research: DECISIONS
- * R62 (D280)); the list's row; a link that is neither a path of the site
- * nor an address, and a time that the spring change skips, each refused by
- * the server at its input; and the trash: „Törlés” from the list, the
- * notice in „Lomtár”, and „Visszaállítás”.
+ * stores and sends back unchanged, as an event's times (ADR 0097 §3, which
+ * amends ADR 0010's "Wire formats" for it; research: DECISIONS R62 (D279)),
+ * then edited, with the history showing both versions' ends and priorities,
+ * and a revert that loads the first version but keeps the current end
+ * (ADR 0097, which amends ADR 0092; research: DECISIONS R62 (D280)); the
+ * list's row; a link that is neither a path of the site nor an address, and
+ * a time that the spring change skips, each refused by the server at its
+ * input; and the trash: „Törlés” from the list, the notice in „Lomtár”, and
+ * „Visszaállítás”.
  *
  * The browser runs in American English and in New York's time zone, so a
  * screen that used the browser's own date and time input, or converted the

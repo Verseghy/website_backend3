@@ -79,10 +79,10 @@ const DAY_FIELD = "date"
  * The snapshot fields that hold a Europe/Budapest wall time,
  * `YYYY-MM-DD HH:MM:SS`, which the server converts from the stored instant
  * (ADR 0010, `RevisionSnapshot::WALL_TIME_FIELDS`): an event's start and end
- * and a notice's end of the visibility (research: DECISIONS R62 (D279)).
- * They are shown as the forms show them, with the seconds when they are not
- * zero, so that two revisions that differ only in a legacy second do not
- * read the same.
+ * and a notice's end of the visibility (ADR 0097 §3, which amends ADR 0010's
+ * "Wire formats" for it; research: DECISIONS R62 (D279)). They are shown as
+ * the forms show them, with the seconds when they are not zero, so that two
+ * revisions that differ only in a legacy second do not read the same.
  */
 const WALL_TIME_FIELDS: ReadonlySet<string> = new Set([
   "starts_at",

@@ -29,15 +29,16 @@
 //! **The end of the notice's visibility** is stored as an instant (ADR 0010
 //! point 1). The admin API carries it as the Europe/Budapest wall time
 //! `YYYY-MM-DD HH:MM:SS` that the editor types and reads, as it carries an
-//! event's start and end (`dtos::shared::EventWallTime`; the maintainer's
-//! answer of 2026-12-18, research: DECISIONS R62 (D279)), and a save converts
-//! it with `super::input::stored_wall_time`, through `super::budapest`, the
-//! one conversion module (ADR 0010 points 5 and 6): a wall time that the
-//! spring change skips is refused on its field, and one of the repeated
-//! autumn hour takes its first instant, summer time. The admin converts
-//! nothing. The public API sends the stored instant (public-api.md §6.11). A
-//! past end is a notice that the home page no longer shows, which an editor
-//! may want, so no rule compares it with "now".
+//! event's start and end (`dtos::shared::EventWallTime`; ADR 0097 §3, which
+//! amends ADR 0010's "Wire formats" for it; the maintainer's answer of
+//! 2026-12-18, research: DECISIONS R62 (D279)), and a save converts it with
+//! `super::input::stored_wall_time`, through `super::budapest`, the one
+//! conversion module (ADR 0010 points 5 and 6): a wall time that the spring
+//! change skips is refused on its field, and one of the repeated autumn hour
+//! takes its first instant, summer time. The admin converts nothing. The
+//! public API sends the stored instant (public-api.md §6.11). A past end is a
+//! notice that the home page no longer shows, which an editor may want, so no
+//! rule compares it with "now".
 //!
 //! The list sorts and searches the texts in the Hungarian alphabet (ADR
 //! 0020) and comes newest first by default, the order of public-api.md

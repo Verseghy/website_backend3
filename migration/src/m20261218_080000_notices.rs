@@ -17,13 +17,13 @@
 //!   enum that public-api.md §6.11 sends unchanged (ADR 0019 §5), stored as
 //!   text like every other string code (ADR 0009, "Constraints"), so that a
 //!   new code is a migration that replaces the check.
-//! - **The end of the notice's visibility is an instant** (`timestamptz`, ADR
-//!   0010 point 1), or NULL for a notice that never expires. The admin API
-//!   carries it as the Europe/Budapest wall time of an event's times
+//! - **The end of the notice's visibility is an instant** (`timestamptz`,
+//!   ADR 0010 point 1), or NULL for a notice that never expires. The admin
+//!   API carries it as the Europe/Budapest wall time of an event's times
 //!   (`EventWallTime`), which the server converts in `domain::budapest`
-//!   (research: DECISIONS R62 (D279)); the public API sends the instant in
-//!   RFC 3339 in UTC (public-api.md §6.11). No SQL here takes a day or an
-//!   hour from it.
+//!   (ADR 0097 §3, which amends ADR 0010's "Wire formats" for it; research:
+//!   DECISIONS R62 (D279)); the public API sends the instant in RFC 3339 in
+//!   UTC (public-api.md §6.11). No SQL here takes a day or an hour from it.
 //! - **The audit columns** `created_by`, `updated_by` and `deleted_by`
 //!   reference `users (id)` with `ON DELETE RESTRICT`: accounts are
 //!   anonymised, never deleted, and keep every reference (ADR 0011 §6, ADR

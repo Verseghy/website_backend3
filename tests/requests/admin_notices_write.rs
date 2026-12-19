@@ -9,24 +9,25 @@
 //! a write answers: the saved notice (`201` for a create, `200` for an
 //! edit), with the end of the visibility as the Europe/Budapest wall time
 //! `YYYY-MM-DD HH:MM:SS` that was sent, which the server stores as its
-//! instant by ADR 0010 point 6, as an event's start and end (research:
-//! DECISIONS R62 (D279)): the first one in the repeated autumn hour; a link
-//! left out, `null`, empty or only white space stored as NULL; its audit
-//! columns, its revision and its one activity entry written in one
-//! transaction; `422 invalid_body` for a body that is not exactly the notice
-//! request, an end of the visibility in another form than the wall time (an
-//! RFC 3339 instant among them) or a priority outside the three included; a
-//! `422` on the first field that cannot be stored, with its `params`, among
-//! them a link that is neither a path of the site nor an `http` or `https`
-//! address (`field_invalid_link`), a `null` priority (`field_required`) and
-//! an end that the spring change skips (`field_invalid_time`, an event's
-//! code); `404` for an edit of a notice that is missing or in the trash; and
+//! instant by ADR 0010 point 6, as an event's start and end (ADR 0097 §3,
+//! which amends ADR 0010's "Wire formats" for it; research: DECISIONS R62
+//! (D279)): the first one in the repeated autumn hour; a link left out,
+//! `null`, empty or only white space stored as NULL; its audit columns, its
+//! revision and its one activity entry written in one transaction;
+//! `422 invalid_body` for a body that is not exactly the notice request, an
+//! end of the visibility in another form than the wall time (an RFC 3339
+//! instant among them) or a priority outside the three included; a `422` on
+//! the first field that cannot be stored, with its `params`, among them a
+//! link that is neither a path of the site nor an `http` or `https` address
+//! (`field_invalid_link`), a `null` priority (`field_required`) and an end
+//! that the spring change skips (`field_invalid_time`, an event's code);
+//! `404` for an edit of a notice that is missing or in the trash; and
 //! `422 invalid_revert_of` for a revert to a revision that the notice does
-//! not have. A refused write writes nothing. The history is `edit
-//! notices`'s only, and its revision route sends the wall time that the
-//! record route sends, so a revert could load every field (ADR 0073 §2); the
-//! admin's form keeps the current end instead (ADR 0097, research: DECISIONS
-//! R62 (D280)). Every answer is `no-store`. The stale-save guard is
+//! not have. A refused write writes nothing. The history is `edit notices`'s
+//! only, and its revision route sends the wall time that the record route
+//! sends, so a revert could load every field (ADR 0073 §2); the admin's form
+//! keeps the current end instead (ADR 0097, research: DECISIONS R62 (D280)).
+//! Every answer is `no-store`. The stale-save guard is
 //! `admin_stale_save.rs`'s. Every account and notice is invented.
 
 use axum::http::{Method, StatusCode};
@@ -827,10 +828,11 @@ fn the_version_is_spliced_into_the_text_and_keeps_a_repeated_member() {
 
 #[tokio::test]
 async fn a_body_that_is_not_exactly_the_notice_request_is_invalid_body() {
-    // SHR-10: only the declared, writable fields are read, an instant only
-    // with its offset (ADR 0010) and a priority only as one of the three
-    // codes; anything else is refused whole, before anything is checked or
-    // written.
+    // SHR-10: only the declared, writable fields are read, the end only as
+    // the Budapest wall time of an event's times (ADR 0010, "Wire formats",
+    // as ADR 0097 §3 amends it; research: DECISIONS R62 (D279)) and a
+    // priority only as one of the three codes; anything else is refused
+    // whole, before anything is checked or written.
     with_server(|server, ctx| async move {
         let user = admin(&ctx).await;
         let valid = body("Zárva");

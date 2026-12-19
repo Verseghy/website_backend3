@@ -1,6 +1,6 @@
 # 0092. Banners' and Diáktoll issues' public switches kept on restore
 
-- Status: Amended by [0097](0097-a-notice-s-end-of-visibility-kept-when-a-version-is-restored.md) (2026-12-18)
+- Status: Amended by [0097](0097-a-notice-s-end-of-visibility-kept-when-a-version-is-restored.md) (2026-12-19)
 - Decision questions: none: records the maintainer's answer of 2026-12-18 to item D270 of the third decision register (research: DECISIONS R59 (D270)), on whether restoring an old version of a partner banner, or of a Diáktoll issue, also brings back whether the public site showed it then. D270: "Keep the current switch, like posts and pages". It extends [ADR 0063](0063-a-post-s-publishing-switches-kept-when-a-version-is-restored.md) §1 and [ADR 0073](0073-a-page-s-publishing-switch-kept-when-a-version-is-restored.md) §1 to the partner banners' `visible` and the Diáktoll issues' `published`, and amends [ADR 0073](0073-a-page-s-publishing-switch-kept-when-a-version-is-restored.md) §2 and, for these two resources, the "Revert" bullet of [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §4.
 
 ## Context

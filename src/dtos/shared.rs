@@ -1,11 +1,11 @@
 //! Wire types that both APIs share (ADR 0005 §2, the last row of its table):
 //! the calendar day and the event wall time of ADR 0010. The event wall time
 //! also carries the one other time that an editor types as Budapest's, a
-//! notice's end of visibility, in the admin API only (research: DECISIONS
-//! R62 (D279)).
+//! notice's end of visibility, in the admin API only (ADR 0097 §3, which
+//! amends ADR 0010's "Wire formats" for it; research: DECISIONS R62 (D279)).
 //!
-//! Each is a JSON string in exactly one form (ADR 0010, "Wire formats";
-//! public-api.md §2.2 and §4):
+//! Each is a JSON string in exactly one form (ADR 0010, "Wire formats", as
+//! ADR 0097 §3 amends it; public-api.md §2.2 and §4):
 //!
 //! | Type | Form | Example | Stored as |
 //! |---|---|---|---|
@@ -20,7 +20,7 @@
 //!   through `domain::budapest`, the one conversion module (point 5).
 //!   Neither the admin nor the public site converts zones; the admin uses the
 //!   same types, so it never converts an event's times or a notice's end
-//!   itself (ADR 0005 §3).
+//!   itself (ADR 0005 §3 for the events, ADR 0097 §3 for a notice's end).
 //! - **Reading is strict** (`domain::date_text`). Any other form, such as an
 //!   RFC 3339 instant, a `T`, a fraction, an offset, a one-digit field or
 //!   padding, is refused, never reinterpreted; so is any JSON value that is
@@ -172,8 +172,9 @@ impl EventWallTime {
 
     /// The Europe/Budapest wall time of a stored instant, for example
     /// `events.starts_at` (ADR 0010, "Wire formats") or, in the admin API,
-    /// `notices.visible_until` (research: DECISIONS R62 (D279)). Both
-    /// instants of the repeated autumn hour show the same wall time.
+    /// `notices.visible_until` (ADR 0097 §3, which amends that table;
+    /// research: DECISIONS R62 (D279)). Both instants of the repeated autumn
+    /// hour show the same wall time.
     ///
     /// - `instant`: the stored instant.
     ///

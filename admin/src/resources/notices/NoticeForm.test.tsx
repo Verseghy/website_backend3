@@ -2,13 +2,14 @@
  * The notice forms (parity NEW-01, NEW-05; SHR-07, SHR-08, SHR-18; ADR 0010,
  * ADR 0019 §5, ADR 0021 §5) in the whole admin over one `fetch` stub: the
  * fields, what each save sends, the end of the visibility typed and picked
- * as Budapest's time and sent as that wall time, never converted (research:
+ * as Budapest's time and sent as that wall time, never converted
+ * (ADR 0097 §3, which amends ADR 0010's "Wire formats" for it; research:
  * DECISIONS R62 (D279)), the server's refusal of a time that the spring
  * change skips and its other refusals at their inputs, a save refused for a
  * newer version, the edit page's „Törlés”, and the history with its
  * priorities and times and a revert that loads every field but the end of
- * the visibility, which the form keeps and the notice above it names (ADR
- * 0097, which amends ADR 0092; research: DECISIONS R62 (D280)). What
+ * the visibility, which the form keeps and the notice above it names
+ * (ADR 0097, which amends ADR 0092; research: DECISIONS R62 (D280)). What
  * every resource form shares is tested with the labels
  * (`labels/LabelForm.test.tsx`, `history/`), and the date and time input
  * alone in `WallTimeInput.test.tsx`. The rules are the server's

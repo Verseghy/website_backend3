@@ -2454,19 +2454,19 @@ one revision. The handlers are generic over the entity
    the columns of `FILE_OWNERS` into addresses, and the instants that the
    type names in `WALL_TIME_FIELDS` into the Budapest wall times that the
    record route sends (`EventWallTime`, ADR 0010; an event's `starts_at`
-   and `ends_at`, and a notice's `visible_until`, research: DECISIONS R62
-   (D279)), which the admin's `HistoryPanel.tsx` shows in ADR 0021
-   §5's form by the field's name (a new name joins its `WALL_TIME_FIELDS`
-   too); `check_snapshot_type` refuses a name in that list that
-   `FIELDS` lacks. A field that the
-   answer leaves out, which is rich text (step 2), keeps what its input
-   holds. An id that names no row any more is dropped, and the notice above
-   the form names its field; that needs the type's `REFERENCES` (recipe 2
-   step 6). A row in the trash keeps its id. A field that says who sees the
-   record rather than what it holds may stay out of the revert: the form
-   lists it in `keepOnRevert` of `ResourceForm`, with its input's `label`
-   when that differs from `resources.<resource>.fields.<field>`, and the
-   notice names it while the form holds another value than the revision.
+   and `ends_at`, and a notice's `visible_until`, ADR 0097 §3, research:
+   DECISIONS R62 (D279)), which the admin's `HistoryPanel.tsx` shows in
+   ADR 0021 §5's form by the field's name (a new name joins its
+   `WALL_TIME_FIELDS` too); `check_snapshot_type` refuses a name in that
+   list that `FIELDS` lacks. A field that the answer leaves out, which is
+   rich text (step 2), keeps what its input holds. An id that names no row
+   any more is dropped, and the notice above the form names its field; that
+   needs the type's `REFERENCES` (recipe 2 step 6). A row in the trash keeps
+   its id. A field that says who sees the record rather than what it holds
+   may stay out of the revert: the form lists it in `keepOnRevert` of
+   `ResourceForm`, with its input's `label` when that differs from
+   `resources.<resource>.fields.<field>`, and the notice names it while the
+   form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
    research: DECISIONS R49 (D209)), the page form, for `published`
    (ADR 0073; research: DECISIONS R51 (D223)), the partner banner form, for

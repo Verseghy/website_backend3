@@ -4,13 +4,14 @@
 //! (`tests/support/safety_net.rs`) for a user and for the system; a save
 //! stores the checked fields, the priority as its code and the end of the
 //! visibility as the instant of the Budapest wall time that the admin sent
-//! (research: DECISIONS R62 (D279)); an edit of a missing or trashed notice
-//! is `EntityNotFound`; an edit lists exactly the fields that it changed, a
-//! save that changes nothing and one that sends the same wall time again
-//! included; and the history sends a revision's fields as the record route
-//! sends them, the end of the visibility as the same Budapest wall time.
-//! Notices are written through the model, so the identity hands out the ids;
-//! every message is invented.
+//! (ADR 0097 §3, which amends ADR 0010's "Wire formats" for it; research:
+//! DECISIONS R62 (D279)); an edit of a missing or trashed notice is
+//! `EntityNotFound`; an edit lists exactly the fields that it changed, a save
+//! that changes nothing and one that sends the same wall time again included;
+//! and the history sends a revision's fields as the record route sends them,
+//! the end of the visibility as the same Budapest wall time. Notices are
+//! written through the model, so the identity hands out the ids; every
+//! message is invented.
 
 use backend3::{
     domain::{

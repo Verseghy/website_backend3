@@ -309,7 +309,8 @@ ADR 0005 (bindings) before changing anything here.
   A day or an instant that a screen shows goes through
   `formatDay` or `formatInstant` of `src/i18n/dates.ts`, and an event's
   start or end or a notice's end of the visibility, which the server sends
-  as a Budapest wall time (`EventWallTime`, ADR 0010; research: DECISIONS
+  as a Budapest wall time (`EventWallTime`, ADR 0010, as ADR 0097 §3
+  amends its "Wire formats" for a notice's end; research: DECISIONS
   R62 (D279)), through `formatWallTime`, which converts
   nothing: never read a wall time as a `Date`, which would put it in the
   browser's time zone. A form edits one with `WallTimeInput` of

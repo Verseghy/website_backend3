@@ -17,8 +17,9 @@
 //! The end of a notice's visibility is stored as an instant (ADR 0010), and
 //! this module reads and writes it only as one: the admin sends it as a
 //! Europe/Budapest wall time, as an event's times, which
-//! `crate::domain::notices::NoticeInput::check` has converted (research:
-//! DECISIONS R62 (D279)).
+//! `crate::domain::notices::NoticeInput::check` has converted (ADR 0097 §3,
+//! which amends ADR 0010's "Wire formats" for it; research: DECISIONS R62
+//! (D279)).
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked

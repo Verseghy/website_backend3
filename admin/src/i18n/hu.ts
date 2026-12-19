@@ -742,8 +742,8 @@ export const hu = {
     },
     // The home page's notices (parity NEW-01, ADR 0019 §5), the release-1
     // screen „Értesítések” (ADR 0021 §6). The end of the visibility is a
-    // Budapest wall time, as an event's times (ADR 0010; research: DECISIONS
-    // R62 (D279)).
+    // Budapest wall time, as an event's times (ADR 0010, as ADR 0097 §3
+    // amends its "Wire formats"; research: DECISIONS R62 (D279)).
     notices: {
       name: "Értesítés |||| Értesítések",
       fields: {
