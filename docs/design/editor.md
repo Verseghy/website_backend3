@@ -1134,7 +1134,7 @@ These captures are needed before the paste filter and the §3.3 table are frozen
 - **A guard test** fails if `toStoredHtml` output ever contains `rgb(` or `border-width:`, or if prosemirror-model's `style` output branch changes.
 - **The importer's fixtures.** The admin suite loads the importer's fixture outputs and asserts byte equality, including a body with an image without `alt` ([data-migration.md](data-migration.md) §12). CI also runs `J` over every importer fixture output in Playwright Chromium.
 
-### 13.5 L3: paste tests in real browsers (Vitest 5 browser mode, `@vitest/browser-playwright` 5.1.2, Playwright 1.65.2)
+### 13.5 L3: paste tests in real browsers (Vitest 5 browser mode, `@vitest/browser-playwright` 5.1.2, Playwright 1.66.0)
 
 **Fidelity fixtures** run in Chromium and Firefox, the engines of v1's paste targets (Edge is Chromium-based). For every fixture:
 
