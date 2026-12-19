@@ -1,12 +1,12 @@
 /**
- * The dish forms (parity DSH-02; SHR-07, SHR-09, SHR-18; ADR 0018 §4.1) in
- * the whole admin over one `fetch` stub: a new dish is a soup until another
- * course is chosen, what each save sends, the history with its courses named in
- * Hungarian and a revert, the refusals at their inputs, and a save refused
- * for a newer version. What every resource form shares is tested with the
- * labels (`labels/LabelForm.test.tsx`). The rules are the server's
- * (`tests/requests/admin_dishes_write.rs`, and `e2e/dishes.spec.ts` against
- * backend3).
+ * The dish forms (parity DSH-01, DSH-02; SHR-07, SHR-09, SHR-18; ADR 0018
+ * §4.1) in the whole admin over one `fetch` stub: a new dish is a soup until
+ * another course is chosen, what each save sends, the history with its
+ * courses named in Hungarian and a revert, the refusals at their inputs, a
+ * save refused for a newer version, and „Törlés”. What every resource form
+ * shares is tested with the labels (`labels/LabelForm.test.tsx`). The rules
+ * are the server's (`tests/requests/admin_dishes_write.rs`, and
+ * `e2e/dishes.spec.ts` against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -27,6 +27,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 /** An invented main dish. */
@@ -90,11 +91,16 @@ const { dish_course } = hu.enums
  * read and save of a dish.
  *
  * @param entry - the initial path.
- * @param options - `refuse`: the answer to the first save, if it is refused.
- * @returns the memory router and the saves received so far, each as its
- *   method and path and its body, parsed.
+ * @param options - `refuse`: the answer to the first save, if it is refused;
+ *   `me`: the signed-in account, {@link ME} by default.
+ * @returns the memory router, the saves received so far, each as its method
+ *   and path and its body, parsed (`null` for none, as a delete's), and the
+ *   query client that ra-core caches its answers in.
  */
-function mount(entry: string, { refuse }: { refuse?: () => Response } = {}) {
+function mount(
+  entry: string,
+  { refuse, me = ME }: { refuse?: () => Response; me?: MeResponse } = {}
+) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
@@ -102,14 +108,18 @@ function mount(entry: string, { refuse }: { refuse?: () => Response } = {}) {
     const method = init?.method ?? "GET"
     if (method !== "GET") {
       const isFirst = saves.length === 0
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      const body = init?.body
+      saves.push([
+        `${method} ${path}`,
+        body === undefined || body === null ? null : JSON.parse(String(body)),
+      ])
       return isFirst && refuse !== undefined
         ? refuse()
         : Response.json(DISH, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/dishes/7":
         return Response.json(DISH)
       case "/dishes":
@@ -129,6 +139,7 @@ function mount(entry: string, { refuse }: { refuse?: () => Response } = {}) {
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -138,7 +149,7 @@ function mount(entry: string, { refuse }: { refuse?: () => Response } = {}) {
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -148,7 +159,7 @@ function mount(entry: string, { refuse }: { refuse?: () => Response } = {}) {
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves }
+  return { router, saves, queryClient }
 }
 
 /** The name input, once the form is on screen. */
@@ -253,6 +264,43 @@ describe("editing a dish", () => {
         ],
       ])
     })
+  })
+
+  it("offers „Törlés”, which asks first and then moves the dish to the trash and opens the list (DSH-01)", async () => {
+    const me: MeResponse = {
+      ...ME,
+      access: { dishes: [...(ME.access.dishes ?? []), "delete", "restore"] },
+    }
+    const { router, saves } = mount("/admin/dishes/7", { me })
+    await nameInput()
+    await click(hu.ra.action.delete)
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.delete.question.replace("%{name}", DISH.name))
+    ).toBeInTheDocument()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/dishes")
+    })
+    expect(saves).toEqual([["DELETE /dishes/7", null]])
+    expect(
+      await screen.findByText(
+        hu.trash.delete.done.replace("%{name}", DISH.name)
+      )
+    ).toBeInTheDocument()
+  })
+
+  it("offers no „Törlés” to an account that may not delete dishes", async () => {
+    const { queryClient } = mount("/admin/dishes/7")
+    await nameInput()
+    // A missing button proves nothing until the questions have their answers.
+    await accessChecksAnswered(queryClient)
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
   })
 })
 

@@ -856,6 +856,24 @@ fn every_config_hashes_passwords_under_the_same_limits() {
 }
 
 #[test]
+fn every_config_writes_out_the_same_rich_text_limits() {
+    // editor.md §7.2: the sanitiser's defaults, 2 MiB in, 256 levels, 8 MiB
+    // out, and two admin writes cleaned at once. The code has no default,
+    // and a limit tried locally is the one production enforces.
+    let expected = "\n  rich_text:\n    max_input_bytes: 2097152\n    max_nesting_depth: 256\n    \
+                    max_output_bytes: 8388608\n    permits: 2\n    wait_secs: 5\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+    }
+}
+
+#[test]
 fn every_config_bounds_the_queue_set_up_s_lock_wait_alike() {
     // ADR 0076: the set-up that `db migrate` runs waits at most 2 s for its
     // locks, below the readiness probe's timeout. The code has no default,

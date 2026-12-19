@@ -7,10 +7,11 @@
 //! (`<strong>Ünnepi</strong> műsor`) and would match markup that no reader
 //! sees (`width`, `youtube`, the `alt` of an image). Search therefore
 //! matches `posts.content_text`, which holds only what the body says, as
-//! one line of text. The post model recomputes it whenever `content`
-//! changes, the importer fills it after body normalisation (ADR 0017), and a
-//! task recomputes every row when this function changes; all three call
-//! this one function, so they cannot disagree.
+//! one line of text. The content write service sets it with every body it
+//! stores (`models::content`), the importer fills it after body
+//! normalisation (ADR 0017), and a task recomputes every row when this
+//! function changes; all three call this one function, so they cannot
+//! disagree.
 //!
 //! The rules, from ADR 0020 §2:
 //!
@@ -149,6 +150,37 @@ pub fn html_to_search_text(html: &str) -> String {
         }
     }
     text.finish()
+}
+
+/// How many of the next posts one batch of the search-text rebuild reads
+/// (`models::content::rebuild_post_search_text`): the most posts from the
+/// first on whose sizes add up to at most `budget` bytes, and always at least
+/// the first, whatever its size, so that every batch moves on.
+///
+/// - `sizes`: the stored bytes of each next post, in the order the rebuild
+///   reads them, at most one batch's row limit of them.
+/// - `budget`: the most bytes that one batch should hold.
+///
+/// The rebuild holds a whole batch in memory, and a stored body may be
+/// several MiB (editor.md §7.2), so a row limit alone does not bound it.
+/// `0` only for no posts.
+///
+/// ```
+/// use backend3::domain::rich_text::search_text::posts_within_bytes;
+///
+/// assert_eq!(posts_within_bytes(&[10, 20, 30], 35), 2);
+/// assert_eq!(posts_within_bytes(&[50, 1], 35), 1);
+/// ```
+#[must_use]
+pub fn posts_within_bytes(sizes: &[u64], budget: u64) -> usize {
+    let mut total: u64 = 0;
+    for (index, &size) in sizes.iter().enumerate() {
+        total = total.saturating_add(size);
+        if total > budget {
+            return index.max(1);
+        }
+    }
+    sizes.len()
 }
 
 /// Whether `element` is the HTML element `name`.
@@ -531,5 +563,40 @@ mod tests {
             let plain = text(&input);
             prop_assert_eq!(text(&literal(&plain)), plain);
         }
+
+        // A batch is the longest run from the first post that fits the
+        // budget, and never empty while posts are left.
+        #[test]
+        fn a_batch_is_the_longest_run_that_fits(sizes in prop::collection::vec(prop_oneof![0..64_u64, Just(u64::MAX)], 0..40), budget in prop_oneof![0..256_u64, Just(u64::MAX)]) {
+            let taken = posts_within_bytes(&sizes, budget);
+            let bytes = |count: usize| sizes[..count].iter().fold(0_u64, |sum, &size| sum.saturating_add(size));
+            if sizes.is_empty() {
+                prop_assert_eq!(taken, 0);
+            } else {
+                prop_assert!((1..=sizes.len()).contains(&taken));
+                prop_assert!(taken == 1 || bytes(taken) <= budget, "{} > {}", bytes(taken), budget);
+                if taken < sizes.len() {
+                    prop_assert!(bytes(taken + 1) > budget);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_takes_what_fits_and_at_least_one_post() {
+        assert_eq!(posts_within_bytes(&[], 100), 0);
+        assert_eq!(posts_within_bytes(&[], 0), 0);
+        // Everything fits, the budget exactly included.
+        assert_eq!(posts_within_bytes(&[40, 60], 100), 2);
+        assert_eq!(posts_within_bytes(&[40, 60, 1], 100), 2);
+        // The first post alone is over the budget: it is still read.
+        assert_eq!(posts_within_bytes(&[101, 1], 100), 1);
+        assert_eq!(posts_within_bytes(&[5, 5], 0), 1);
+        // Posts without bytes always fit.
+        assert_eq!(posts_within_bytes(&[0, 0, 0], 0), 3);
+        // The sum saturates rather than wraps, so a wrapped sum never lets a
+        // large post in; a budget of `u64::MAX` takes every post.
+        assert_eq!(posts_within_bytes(&[2, u64::MAX], u64::MAX - 1), 1);
+        assert_eq!(posts_within_bytes(&[u64::MAX, u64::MAX], u64::MAX), 2);
     }
 }

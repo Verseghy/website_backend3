@@ -58,7 +58,7 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// The number of dishes, revisions and activity entries, to show that a
 /// refused save wrote none.
-async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
+pub async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
     (
         count(db, "dishes").await,
         count(db, "revisions").await,
@@ -72,7 +72,12 @@ async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
 /// - `actor`: who creates it.
 /// - `name`: its name.
 /// - `course`: its course.
-async fn create(db: &DatabaseConnection, actor: Actor, name: &str, course: DishCourse) -> Model {
+pub async fn create(
+    db: &DatabaseConnection,
+    actor: Actor,
+    name: &str,
+    course: DishCourse,
+) -> Model {
     let txn = db.begin().await.expect("begin");
     let dish = Model::create(&txn, actor, &input(name, course), None)
         .await

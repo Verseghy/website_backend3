@@ -8,8 +8,9 @@
 //! The route tests take every `/api/v1` route from Loco's route table, so a
 //! route that a later slice adds is checked without changing this file. On
 //! the empty test database only the routes that answer `200` without data
-//! (so far the OpenAPI document) exercise the `200` rules; the per-route
-//! fixtures of later slices reach the others.
+//! (so far the OpenAPI document and the site settings, whose empty record
+//! is a `200`) exercise the `200` rules; the per-route fixtures of the
+//! global suite reach the others.
 
 use axum::http::{
     HeaderName, Method, StatusCode,

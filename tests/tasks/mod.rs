@@ -37,4 +37,5 @@ mod import_writer;
 #[cfg(feature = "import-mysql")]
 mod legacy_rows;
 mod purge_login_throttle;
+mod rebuild_search_text;
 pub mod rich_text_manifest;

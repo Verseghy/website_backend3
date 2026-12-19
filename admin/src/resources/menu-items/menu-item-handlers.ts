@@ -14,12 +14,12 @@
  * binding, which states the parent, and an edit the `MenuItemEditRequest`
  * binding, which has none: an edit never moves an item (ADR 0018 §3.3).
  * The tree screen reads every live item at once with `getTree` and moves an
- * item among its siblings with `moveInTree`, which sends the
- * `MenuItemMoveRequest` binding and answers the whole tree
+ * item among its siblings or to another parent with `moveInTree`, which
+ * sends the `MenuItemMoveRequest` binding and answers the whole tree
  * (`src/data-provider/tree-handlers.ts`, `GET /api/admin/menu-items/tree`
  * and `POST /api/admin/menu-items/{id}/move`). Every route needs `edit menu`,
- * the history's, the tree's and the move's too. A move to another parent and
- * the trash come with their own slices.
+ * the history's, the tree's and the move's too. The trash comes with its
+ * own slice.
  */
 import type { MenuItemCreateRequest } from "@/bindings/MenuItemCreateRequest"
 import type { MenuItemEditRequest } from "@/bindings/MenuItemEditRequest"
@@ -46,12 +46,6 @@ export const MENU_ITEMS_PATH = "/menu-items"
  * this copy only decides which nodes of the tree offer a new item.
  */
 export const MENU_MAX_DEPTH = 2
-
-/**
- * The list filter of the top-level items, the menücsoportok that a new item
- * may go into (`domain::menu::LIST`).
- */
-export const TOP_LEVEL_FILTER = "top_level"
 
 /**
  * The three kinds of a menu item, in the order the form offers them: a page

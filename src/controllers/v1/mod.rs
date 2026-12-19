@@ -56,6 +56,8 @@
 //!   preview), the error mapper and the `304` middleware.
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
+//! - [`site_settings`]: `GET /api/v1/settings`, the site settings
+//!   (public-api.md §7.16).
 //!
 //! Each public endpoint slice (ADR 0025 §3, class (c)) merges its module's
 //! routes in [`routes`] and adds its operation to the document.
@@ -81,6 +83,7 @@ use crate::dtos::v1::error::{Error, ErrorCode};
 
 pub mod caching;
 pub mod openapi;
+pub mod site_settings;
 
 /// The `Access-Control-Allow-Origin` value of every `/api/v1` response
 /// (ADR 0014). [`cors_layer`] sends it through `Any`; the router fallback
@@ -112,6 +115,7 @@ pub type PublicLayers = ServiceBuilder<
 pub fn routes() -> Routes {
     Routes::new()
         .merge(openapi::routes())
+        .merge(site_settings::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }
@@ -358,6 +362,13 @@ mod tests {
                 .handlers
                 .iter()
                 .any(|handler| handler.uri == openapi::DOCUMENT_ROUTE
+                    && handler.actions == [Method::GET])
+        );
+        assert!(
+            routes
+                .handlers
+                .iter()
+                .any(|handler| handler.uri == site_settings::ROUTE
                     && handler.actions == [Method::GET])
         );
         assert_eq!(METHODS, [Method::GET, Method::HEAD]);

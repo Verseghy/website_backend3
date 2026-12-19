@@ -1,5 +1,5 @@
 {
-  "description": "The move cases of ADR 0018 §3.3 and §3.4: a record moved among its siblings. Each case is a parent's live children with their stored positions (`siblings`, in any order), and one move, the id of the record to move and the index that the request names (`move`). `order` is the ids in their new order, which are also their new positions, from 0, or null when the record is not among the siblings and the move is refused. `changed` is the ids whose stored position the move changes, in the new order ([] when it changes none), or null with `order`. The index is clamped to the list once the record is taken out of it: 0 or less puts it first, the number of its siblings or more last. The Rust test (tests/domain/menu_move_cases.rs) runs every case through the server's plan of the move (src/domain/tree.rs, plan_move), and the admin's Vitest test (admin/src/components/tree/tree-moves.test.ts) through the tree's optimistic move (admin/src/components/tree/tree-moves.ts), so the two cannot drift. Stored positions are unique and not negative, as the sibling index and the writes keep them, but may have gaps, which a move closes.",
+  "description": "The move cases of ADR 0018 §3.2, §3.3 and §3.4, in two tables. `cases`: a record moved among its siblings. Each case is a parent's live children with their stored positions (`siblings`, in any order), and one move, the id of the record to move and the index that the request names (`move`). `order` is the ids in their new order, which are also their new positions, from 0, or null when the record is not among the siblings and the move is refused. `changed` is the ids whose stored position the move changes, in the new order ([] when it changes none), or null with `order`. `parent_cases`: a record moved in a tree, under another parent or its own. Each case is the live records of the tree with their parents and stored positions (`nodes`, in any order; `parent_id` null on the top level), one move, the id of the record to move, the parent that the request names (`parentId`, null for the top level) and the index (`move`), and the most levels that the tree may have (`max_depth`, null for any depth). `refusal` is null for a move that is taken, or why it is refused, the first rule broken in this order: `not_found`, the record is not in the tree; `unknown_parent`, nor is the parent; `cycle`, the parent is the record itself or one of the records under it; `max_depth`, the parent's depth (1 on the top level) plus the levels of the record with the records under it (1 for a record without children) is more than `max_depth`. A move whose parent stays is a move among siblings, which no depth refuses. `order` is the new parent's list in its new order, the record included; `left` is the old parent's list in its new order, without the record ([] when the parent stays); `changed` is the ids whose stored position the move changes, the old list's first, each list in its new order, and the record whenever its parent changes, even to the position that it had; all three are null for a refused move. In both tables the index is clamped to the list once the record is taken out of it: 0 or less puts it first, the number of its new siblings or more last. The Rust test (tests/domain/menu_move_cases.rs) runs every case through the server's plan of the move (src/domain/tree.rs, plan_move and plan_tree_move), and the admin's Vitest test (admin/src/components/tree/tree-moves.test.ts) through the tree's rules and optimistic moves (admin/src/components/tree/tree-moves.ts), so the two cannot drift. Stored positions are unique and not negative in each list, as the sibling index and the writes keep them, but may have gaps, which a move closes.",
   "cases": [
     {
       "name": "„Fel” moves the middle record up by one",
@@ -190,6 +190,247 @@
       "siblings": [],
       "move": { "id": 10, "index": 0 },
       "order": null,
+      "changed": null
+    }
+  ],
+  "parent_cases": [
+    {
+      "name": "„Beljebb” puts a record last under the record above it",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 12, "parent_id": 1, "position": 1 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 2 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 2, "parentId": 1, "index": 2 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [11, 12, 2],
+      "left": [1, 3],
+      "changed": [3, 2]
+    },
+    {
+      "name": "„Kijjebb” puts a record right after its parent",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 12, "parent_id": 1, "position": 1 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 2 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 12, "parentId": null, "index": 1 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [1, 12, 2, 3],
+      "left": [11],
+      "changed": [12, 2, 3]
+    },
+    {
+      "name": "„Kijjebb” on a first record closes its place in the old list",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 12, "parent_id": 1, "position": 1 },
+        { "id": 2, "parent_id": null, "position": 1 }
+      ],
+      "move": { "id": 11, "parentId": null, "index": 1 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [1, 11, 2],
+      "left": [12],
+      "changed": [12, 11, 2]
+    },
+    {
+      "name": "An index past the new list puts the record last",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 12, "parent_id": 1, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 1 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 31, "parentId": 1, "index": 99 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [11, 12, 31],
+      "left": [],
+      "changed": [31]
+    },
+    {
+      "name": "A negative index puts the record first under its new parent",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 2 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 2, "parentId": 3, "index": -4 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [2, 31],
+      "left": [1, 3],
+      "changed": [3, 2, 31]
+    },
+    {
+      "name": "The record is written at the position that it had, because its parent changes",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 21, "parent_id": 2, "position": 0 }
+      ],
+      "move": { "id": 21, "parentId": 1, "index": 0 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [21],
+      "left": [],
+      "changed": [21]
+    },
+    {
+      "name": "The gaps of both lists are closed",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 3 },
+        { "id": 2, "parent_id": null, "position": 7 },
+        { "id": 3, "parent_id": null, "position": 9 },
+        { "id": 11, "parent_id": 1, "position": 4 },
+        { "id": 12, "parent_id": 1, "position": 8 }
+      ],
+      "move": { "id": 2, "parentId": 1, "index": 1 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [11, 2, 12],
+      "left": [1, 3],
+      "changed": [1, 3, 11, 2, 12]
+    },
+    {
+      "name": "Without a cap, a record goes under another one with its own records",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 12, "parent_id": 1, "position": 1 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 2 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 3, "parentId": 1, "index": 0 },
+      "max_depth": null,
+      "refusal": null,
+      "order": [3, 11, 12],
+      "left": [1, 2],
+      "changed": [3, 11, 12]
+    },
+    {
+      "name": "Under a cap of three levels, a record with its own records fits under a top-level one",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 },
+        { "id": 3, "parent_id": null, "position": 2 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 3, "parentId": 2, "index": 0 },
+      "max_depth": 3,
+      "refusal": null,
+      "order": [3],
+      "left": [1, 2],
+      "changed": [3]
+    },
+    {
+      "name": "A move whose parent stays is a move among siblings, which the cap never refuses",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 111, "parent_id": 11, "position": 0 },
+        { "id": 112, "parent_id": 11, "position": 1 }
+      ],
+      "move": { "id": 112, "parentId": 11, "index": 0 },
+      "max_depth": 2,
+      "refusal": null,
+      "order": [112, 111],
+      "left": [],
+      "changed": [112, 111]
+    },
+    {
+      "name": "A record that is not in the tree is refused",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 }
+      ],
+      "move": { "id": 99, "parentId": 1, "index": 0 },
+      "max_depth": 2,
+      "refusal": "not_found",
+      "order": null,
+      "left": null,
+      "changed": null
+    },
+    {
+      "name": "A parent that is not in the tree is refused",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 }
+      ],
+      "move": { "id": 2, "parentId": 99, "index": 0 },
+      "max_depth": 2,
+      "refusal": "unknown_parent",
+      "order": null,
+      "left": null,
+      "changed": null
+    },
+    {
+      "name": "A record cannot go under itself",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 }
+      ],
+      "move": { "id": 1, "parentId": 1, "index": 0 },
+      "max_depth": null,
+      "refusal": "cycle",
+      "order": null,
+      "left": null,
+      "changed": null
+    },
+    {
+      "name": "A record cannot go under one of its own records, before any depth",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 111, "parent_id": 11, "position": 0 }
+      ],
+      "move": { "id": 1, "parentId": 111, "index": 0 },
+      "max_depth": 2,
+      "refusal": "cycle",
+      "order": null,
+      "left": null,
+      "changed": null
+    },
+    {
+      "name": "A record with its own records cannot go under another top-level one",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 3, "parent_id": null, "position": 1 },
+        { "id": 31, "parent_id": 3, "position": 0 }
+      ],
+      "move": { "id": 3, "parentId": 1, "index": 0 },
+      "max_depth": 2,
+      "refusal": "max_depth",
+      "order": null,
+      "left": null,
+      "changed": null
+    },
+    {
+      "name": "A record cannot go under one on the last level",
+      "nodes": [
+        { "id": 1, "parent_id": null, "position": 0 },
+        { "id": 11, "parent_id": 1, "position": 0 },
+        { "id": 2, "parent_id": null, "position": 1 }
+      ],
+      "move": { "id": 2, "parentId": 11, "index": 0 },
+      "max_depth": 2,
+      "refusal": "max_depth",
+      "order": null,
+      "left": null,
       "changed": null
     }
   ]

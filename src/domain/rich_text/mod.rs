@@ -27,7 +27,8 @@
 //! structural pass with its tree-level style rules, the serializer that writes
 //! every tree (`serialize.rs`), the attribute scan ([`attribute_count`]), the
 //! depth scan, the removal report, the checks
-//! of an admin write ([`validate`], editor.md §7.6), the plain-text copy that
+//! of an admin write ([`validate`], editor.md §7.6), the bounds on how many of
+//! them run at once ([`run_limits`]), the plain-text copy that
 //! search matches against ([`search_text`], ADR 0020 §2) and the policy
 //! manifest that the admin imports ([`manifest`], editor.md §3.9).
 //!
@@ -54,6 +55,7 @@ pub mod depth;
 pub mod manifest;
 pub mod policy;
 pub mod report;
+pub mod run_limits;
 pub mod sanitize;
 pub mod search_text;
 pub(super) mod serialize;
@@ -67,4 +69,6 @@ pub use report::{Removal, RemovalReport, RemovalRule};
 pub use sanitize::{MAX_PASSES, SanitizeError, Sanitized, SanitizedHtml, Sanitizer};
 pub use search_text::html_to_search_text;
 pub use structure::Violation;
-pub use validate::{ContentError, Measured, refusal, validate_content};
+pub use validate::{
+    AcceptedBody, AdminWrite, ContentError, Measured, check_admin_write, refusal, validate_content,
+};

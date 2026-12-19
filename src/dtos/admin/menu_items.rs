@@ -16,11 +16,10 @@
 //! the same way and answers the whole tree, as the tree route does (ADR 0018
 //! §3.3).
 //!
-//! A refused property is answered with [`menu_item_input_envelope`], and a
-//! refused parent with [`menu_parent_envelope`]; a page that is missing or in
-//! the trash is the shared `field_unavailable_record`, and a move that names
-//! another parent, which a move cannot do yet, is answered with
-//! [`menu_move_envelope`].
+//! A refused property is answered with [`menu_item_input_envelope`], a
+//! refused parent of a create with [`menu_parent_envelope`], and a refused
+//! parent of a move with [`menu_move_envelope`]; a page or a parent that is
+//! missing or in the trash is the shared `field_unavailable_record`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -266,15 +265,15 @@ impl<'de> Deserialize<'de> for MenuItemEditRequest {
 }
 
 /// The body of `POST /api/admin/menu-items/{id}/move`: where the menu item
-/// goes among the items of its menücsoport, or of the top level (ADR 0018
-/// §3.3). The answer is the whole tree, as `GET /api/admin/menu-items/tree`
-/// sends it.
+/// goes, among the items of a menücsoport or of the top level (ADR 0018
+/// §3.3), with the items under it. The answer is the whole tree, as
+/// `GET /api/admin/menu-items/tree` sends it.
 ///
 /// Read only from a JSON object with exactly these members; `parentId` may
-/// be `null` but not left out. So far `parentId` is the item's own parent:
-/// a move reorders the item among its siblings. `index` is its place among
-/// them once it is taken out of the list, from 0; a smaller one puts it
-/// first and a larger one last.
+/// be `null` but not left out. The item's own parent reorders it among its
+/// siblings; another one takes it there, if the menu allows it (ADR 0018
+/// §3.2). `index` is its place among its new siblings, counted without it,
+/// from 0; a smaller one puts it first and a larger one last.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as ADR 0018 §3.3 spells them, the `MOVE_*_FIELD` constants of
 // `domain::menu`, the `field` of a refusal; the tests below hold the two
@@ -282,10 +281,11 @@ impl<'de> Deserialize<'de> for MenuItemEditRequest {
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct MenuItemMoveRequest {
-    /// The menücsoport that the item stays in; `null` for the top level.
+    /// The menücsoport that the item goes to, its own or another one; `null`
+    /// for the top level.
     #[ts(rename = "parentId", type = "number | null")]
     pub parent_id: Option<i64>,
-    /// The item's place among its siblings, from 0, clamped to the list.
+    /// The item's place among its new siblings, from 0, clamped to the list.
     #[ts(type = "number")]
     pub index: i64,
 }
@@ -318,13 +318,27 @@ impl<'de> Deserialize<'de> for MenuItemMoveRequest {
 }
 
 /// The admin error envelope for a move that names a parent that the item
-/// cannot be moved to (ADR 0018 §3.3): a `422` on `parentId`.
+/// cannot be moved to (ADR 0018 §3.2, §3.3): a `422` on `parentId`.
 ///
-/// - `error`: the refusal of `domain::menu::check_move_parent`.
+/// - `error`: the refusal of the move (`domain::menu::MenuMoveError::of_tree`).
+///
+/// A parent that is missing or in the trash is the shared
+/// `field_unavailable_record`, as for a create; the item itself or one of the
+/// items under it is `menu.cycle`, and a parent under which the item or one
+/// of the items under it would be deeper than the menu's two levels
+/// `menu.max_depth`, each with the domain's English description, which names
+/// the member.
 #[must_use]
 pub fn menu_move_envelope(error: MenuMoveError) -> ErrorEnvelope {
     let code = match error {
-        MenuMoveError::ParentChange => ErrorCode::MenuParentChangeUnsupported,
+        MenuMoveError::UnavailableParent => {
+            return field_error_envelope(&FieldError::new(
+                MOVE_PARENT_FIELD,
+                FieldRule::UnavailableRecord,
+            ));
+        }
+        MenuMoveError::Cycle => ErrorCode::MenuCycle,
+        MenuMoveError::MaxDepth => ErrorCode::MenuMaxDepth,
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -363,9 +377,9 @@ pub fn menu_item_input_envelope(error: &MenuItemInputError) -> ErrorEnvelope {
 ///
 /// A parent that is missing or in the trash is the shared
 /// `field_unavailable_record`, as every other unavailable record is; the
-/// item itself is `menu.cycle`, which only the moves of the tree can meet (a
-/// create names no item), and a parent too deep for the menu's two levels
-/// `menu.max_depth`.
+/// item itself is `menu.cycle`, which a create never meets (it names no item;
+/// a move answers with [`menu_move_envelope`]), and a parent too deep for the
+/// menu's two levels `menu.max_depth`.
 #[must_use]
 pub fn menu_parent_envelope(error: MenuParentError) -> ErrorEnvelope {
     let code = match error {
@@ -744,14 +758,24 @@ mod tests {
     }
 
     #[test]
-    fn a_move_to_another_parent_is_a_422_on_parent_id() {
-        let envelope = menu_move_envelope(MenuMoveError::ParentChange);
-        assert_eq!(envelope.error.status(), 422);
+    fn a_refused_move_is_a_422_on_parent_id() {
+        for (error, code) in [
+            (MenuMoveError::UnavailableParent, "field_unavailable_record"),
+            (MenuMoveError::Cycle, "menu.cycle"),
+            (MenuMoveError::MaxDepth, "menu.max_depth"),
+        ] {
+            let envelope = menu_move_envelope(error);
+            assert_eq!(envelope.error.status(), 422);
+            let value = serde_json::to_value(&envelope).expect("serializes");
+            assert_eq!(value["error"], code, "{error:?}");
+            assert_eq!(value["field"], "parentId", "{error:?}");
+            assert_eq!(value["params"], json!({}), "{error:?}");
+        }
         assert_eq!(
-            serde_json::to_value(&envelope).expect("serializes"),
+            serde_json::to_value(menu_move_envelope(MenuMoveError::Cycle)).expect("serializes"),
             json!({
-                "error": "menu.parent_change_unsupported",
-                "description": MenuMoveError::ParentChange.to_string(),
+                "error": "menu.cycle",
+                "description": MenuMoveError::Cycle.to_string(),
                 "field": "parentId",
                 "params": {},
             })

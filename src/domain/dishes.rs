@@ -1,5 +1,6 @@
-//! The pure rules of the canteen's dishes, „ételek” (parity DSH-01, DSH-02,
-//! DSH-03; ADR 0009, ADR 0011 §4, ADR 0018 §4, ADR 0020, ADR 0021 §6).
+//! The pure rules of the canteen's dishes, „ételek” (parity DSH-01 to
+//! DSH-04; ADR 0009, ADR 0011 §3, §4, §6, ADR 0018 §4, ADR 0020, ADR 0021
+//! §5, §6).
 //!
 //! - The courses of a dish ([`DishCourse`]): soup („Leves”), main dish
 //!   („Főétel”) and dessert („Desszert”), stored as the `smallint` 0, 1 and
@@ -25,17 +26,22 @@
 //! - The revision snapshot of a dish ([`DishRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4) and the legacy import's
 //!   `import` revisions will use too.
+//! - How the refusal of a dish's delete or purge names the canteen days
+//!   that use it ([`day_label`], [`listed_days`]; ADR 0011 §3, §6, ADR 0018
+//!   §4.1): by their dates, the latest first, written as the admin writes a
+//!   date (ADR 0021 §5).
 //!
 //! The terms are ADR 0021 §6's: a dish is an „étel”, never a „menü”, and
-//! its course a „fogás”. The trash of dishes, the canteen days that use
-//! them and the dish picker come with their own slices.
+//! its course a „fogás”. The dish picker comes with its own slice.
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::RevisionSnapshot,
+    trash::Dependents,
 };
 
 /// The name field of a dish save, as the request DTO spells it
@@ -198,13 +204,14 @@ impl RevisionSnapshot for DishRevision {
 ///   §4), then by id descending (SHR-03), so two dishes of one name keep a
 ///   fixed order, the newer first.
 /// - Filters: `id`, the dishes that a record refers to, read through
-///   ra-core's `getMany`; and the search box, `q`, over the name (SHR-04,
-///   backend1's search box over the name).
+///   ra-core's `getMany`; the search box, `q`, over the name (SHR-04,
+///   backend1's search box over the name); and `trashed=true`, the list's
+///   „Lomtár”, the dishes in the trash in the same order (ADR 0011 §8,
+///   recipe 13 of the project skill).
 ///
 /// The field names are those of the dish DTO
 /// (`dtos::admin::dishes::DishResponse`), because ra-core sorts on a
-/// record's fields, and each is also the column's name. The trash filter
-/// comes with the dishes' trash.
+/// record's fields, and each is also the column's name.
 pub const LIST: ListSpec = ListSpec {
     sort_keys: &[
         SortKey::text("name", "name"),
@@ -213,8 +220,46 @@ pub const LIST: ListSpec = ListSpec {
     ],
     default_sort: "name",
     default_direction: Direction::Asc,
-    filters: &[FilterKey::ids("id", "id"), FilterKey::search(&["name"])],
+    filters: &[
+        FilterKey::ids("id", "id"),
+        FilterKey::search(&["name"]),
+        FilterKey::trash(),
+    ],
 };
+
+/// A canteen day as the refusal of a dish's delete or purge names it: its
+/// date as the admin writes one, `2026. 10. 24.` (ADR 0021 §5), which is
+/// also what the admin's `formatDay` writes for the same day.
+///
+/// - `date`: the day's calendar day in Budapest, the stored midnight's
+///   (`domain::budapest::midnight_to_date`).
+///
+/// A day has no name of its own, so its date stands for it; the year has
+/// four digits, as in the `YYYY-MM-DD` form that the API sends.
+#[must_use]
+pub fn day_label(date: NaiveDate) -> String {
+    date.format("%Y. %m. %d.").to_string()
+}
+
+/// The days that keep a dish from the trash or from its permanent delete,
+/// as the placeholder `days` of the Hungarian message shows them:
+/// `2026. 12. 14., 2026. 09. 01.`, with `, …` at the end when more days use
+/// the dish than the refusal names (ADR 0011 §3, §6, ADR 0018 §4.1).
+///
+/// - `days`: the days' [`day_label`]s, the latest first, at most
+///   `domain::trash::MAX_NAMED_DEPENDENTS`, and how many days there are.
+///
+/// Unlike `Dependents::named`, the dates go without quotation marks: they
+/// are no names that an editor searches for, and a date ends on a full
+/// stop of its own.
+#[must_use]
+pub fn listed_days(days: &Dependents) -> String {
+    let mut parts: Vec<&str> = days.names.iter().map(String::as_str).collect();
+    if usize::try_from(days.total).is_ok_and(|total| total > days.names.len()) {
+        parts.push("…");
+    }
+    parts.join(", ")
+}
 
 #[cfg(test)]
 mod tests {
@@ -327,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ids_and_the_search_box_filter_the_dishes_and_nothing_else() {
+    fn the_ids_the_search_box_and_the_trash_filter_the_dishes_and_nothing_else() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("getMany");
         assert_eq!(query.filters.len(), 1);
         assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
@@ -338,13 +383,68 @@ mod tests {
         let searched = parse(&LIST, Some("q=gulyas")).expect("the search box");
         assert_eq!(searched.filters.len(), 1);
         assert_eq!(searched.filters[0].key.kind.columns(), ["name"]);
-        // No trash before the dishes' trash, and no course filter.
-        for param in ["trashed", "course", "name", "deleted_at"] {
+        assert!(!query.in_trash() && !searched.in_trash());
+        // The trash filter (ADR 0011 §8) takes the search and the sorts of
+        // the live list.
+        let trashed =
+            parse(&LIST, Some("trashed=true&q=gulyas&sort=course")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.sort.column, "course");
+        // The search, and the trash, which names no column.
+        assert_eq!(trashed.filters.len(), 2);
+        assert!(
+            trashed
+                .filters
+                .iter()
+                .any(|filter| filter.key.kind.columns() == ["name"])
+        );
+        for value in ["false", "", "1"] {
+            assert!(
+                parse(&LIST, Some(&format!("trashed={value}"))).is_err(),
+                "trashed={value}"
+            );
+        }
+        // No course filter, and no filter on the audit columns.
+        for param in ["course", "name", "deleted", "deleted_at"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),
                 "{param}"
             );
+        }
+    }
+
+    #[test]
+    fn a_day_is_named_by_its_date_as_the_admin_writes_one() {
+        for ((year, month, day), expected) in [
+            ((2026, 10, 24), "2026. 10. 24."),
+            ((2026, 9, 1), "2026. 09. 01."),
+            ((2027, 1, 4), "2027. 01. 04."),
+            ((999, 12, 31), "0999. 12. 31."),
+        ] {
+            let date = NaiveDate::from_ymd_opt(year, month, day).expect("a date");
+            assert_eq!(day_label(date), expected);
+        }
+    }
+
+    #[test]
+    fn a_refusal_lists_the_days_and_says_when_there_are_more() {
+        let days = |total: i64, names: &[&str]| Dependents {
+            total,
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        for (listed, expected) in [
+            (days(1, &["2026. 12. 14."]), "2026. 12. 14."),
+            (
+                days(2, &["2026. 12. 14.", "2026. 09. 01."]),
+                "2026. 12. 14., 2026. 09. 01.",
+            ),
+            (
+                days(7, &["2026. 12. 14.", "2026. 09. 01."]),
+                "2026. 12. 14., 2026. 09. 01., …",
+            ),
+        ] {
+            assert_eq!(listed_days(&listed), expected, "{listed:?}");
         }
     }
 
@@ -527,6 +627,44 @@ mod tests {
                 read_snapshot::<DishRevision>(1, Value::Object(stored)),
                 Ok(revision)
             );
+        }
+
+        #[test]
+        fn a_day_label_reads_back_as_its_date(
+            days in 0_u64..3_000_000,
+        ) {
+            let date = NaiveDate::from_ymd_opt(1, 1, 1).expect("a date")
+                + chrono::Days::new(days);
+            let label = day_label(date);
+            // The ISO date, with a full stop and a space for each hyphen and
+            // a full stop at the end, which the admin's `formatDay` writes.
+            prop_assert_eq!(
+                &label,
+                &format!("{}.", date.format("%Y-%m-%d").to_string().replace('-', ". "))
+            );
+            prop_assert_eq!(
+                NaiveDate::parse_from_str(&label, "%Y. %m. %d."),
+                Ok(date)
+            );
+        }
+
+        #[test]
+        fn every_day_is_listed_in_its_order_and_the_rest_only_as_dots(
+            dates in proptest::collection::vec(0_u64..3_000_000, 1..=5),
+            more in 0_i64..1000,
+        ) {
+            let start = NaiveDate::from_ymd_opt(1, 1, 1).expect("a date");
+            let names: Vec<String> = dates
+                .iter()
+                .map(|&days| day_label(start + chrono::Days::new(days)))
+                .collect();
+            let total = i64::try_from(names.len()).expect("a few") + more;
+            let listed = listed_days(&Dependents { total, names: names.clone() });
+            let mut parts: Vec<&str> = listed.split(", ").collect();
+            if more > 0 {
+                prop_assert_eq!(parts.pop(), Some("…"));
+            }
+            prop_assert_eq!(parts, names.iter().map(String::as_str).collect::<Vec<_>>());
         }
     }
 }

@@ -1,5 +1,5 @@
 //! `POST /api/admin/menu-items/{id}/move` (parity MENU-03; ADR 0007 §4, ADR
-//! 0011 §4, §5, ADR 0018 §3.3, §3.4, ADR 0021 §4, ADR 0080).
+//! 0011 §4, §5, ADR 0018 §3.2, §3.3, §3.4, ADR 0021 §4, ADR 0080, ADR 0090).
 //!
 //! Who may move: `edit menu` only, as every menu route; `edit pages` gets
 //! `403` like any other account without it, and nobody without a session
@@ -8,13 +8,18 @@
 //! right after, in which the item's list has the positions `0..n-1` in its
 //! new order, with the item at the index, clamped to the list; one
 //! `reorder` entry that names the item, its actor and the request, and no
-//! revision. `422 invalid_body` for a body that is not `{parentId, index}`,
-//! `422 menu.parent_change_unsupported` on `parentId` for another parent than
-//! the item's own, and `404` for an item that is missing, in the trash or
-//! unnamable; a refused move writes nothing. The model tests
-//! (`tests/models/menu_items_move.rs`) cover the locks and two moves at the
-//! same moment. Every request carries the admin origin in `Origin`, as the
-//! admin UI's does (ADR 0044). Every account and item is invented.
+//! revision. A move to another parent answers the same way, with both lists
+//! renumbered, and its entry names the old and the new parent in its
+//! details, null for the top level. `422 invalid_body` for a body that is not
+//! `{parentId, index}`; a `422` on `parentId` for a parent that is missing
+//! or in the trash (`field_unavailable_record`), that is the item or one of
+//! the items under it (`menu.cycle`) or under which they would be deeper
+//! than two levels (`menu.max_depth`); and `404` for an item that is
+//! missing, in the trash or unnamable; a refused move writes nothing. The
+//! model tests (`tests/models/menu_items_move.rs`) cover the locks and two
+//! moves at the same moment. Every request carries the admin origin in
+//! `Origin`, as the admin UI's does (ADR 0044). Every account and item is
+//! invented.
 
 use axum::http::{Method, StatusCode};
 use axum_test::{TestResponse, TestServer};
@@ -301,6 +306,9 @@ async fn a_move_answers_the_whole_tree_with_its_list_renumbered_and_writes_one_r
             entry.request_id.as_deref(),
             Some(request_id(&response).as_str())
         );
+        // Among the siblings, the entry holds no details (ADR 0080 §2): only
+        // a move to another parent names parents.
+        assert_eq!(entry.details, None);
 
         // „Le” on Történet, within Rólunk.
         let response = move_item(&server, &ctx, &user, menu.tortenet, Some(menu.rolunk), 1).await;
@@ -363,23 +371,100 @@ async fn a_move_to_the_items_own_place_answers_the_tree_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_move_to_another_parent_is_a_422_on_parent_id_and_writes_nothing() {
-    // So far a move keeps the item's parent; a change of parent comes with
-    // its own slice (ADR 0018 §3.3).
+async fn a_move_to_another_parent_answers_the_tree_with_both_lists_renumbered() {
     with_server(|server, ctx| async move {
         let user = editor(&ctx).await;
         let menu = menu(&server, &ctx, &user).await;
+        let revisions = count(&ctx, "SELECT count(*) FROM revisions").await;
+        // „Beljebb” on Hírek: last under Rólunk, the item above it.
+        let response = move_item(&server, &ctx, &user, menu.hirek, Some(menu.rolunk), 2).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let answer = response.json::<Value>();
+        assert_eq!(answer, tree(&server, &ctx, &user).await);
+        assert_eq!(answer["total"], json!(5));
+        assert_eq!(list(&answer, None), [(menu.rolunk, 0), (menu.kapcsolat, 1)]);
+        assert_eq!(
+            list(&answer, Some(menu.rolunk)),
+            [(menu.tortenet, 0), (menu.tablok, 1), (menu.hirek, 2)]
+        );
+        // „Kijjebb” on Történet: on the top level right after Rólunk.
+        let response = move_item(&server, &ctx, &user, menu.tortenet, None, 1).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let answer = response.json::<Value>();
+        assert_eq!(
+            list(&answer, None),
+            [(menu.rolunk, 0), (menu.tortenet, 1), (menu.kapcsolat, 2)]
+        );
+        assert_eq!(
+            list(&answer, Some(menu.rolunk)),
+            [(menu.tablok, 0), (menu.hirek, 1)]
+        );
+        // One entry each, and no revision (ADR 0080 §2, ADR 0090 §2). Each
+        // entry names the parent that the item left and the one that it
+        // joined, null for the top level (research: DECISIONS R61 (D277)).
+        assert_eq!(
+            count(&ctx, "SELECT count(*) FROM revisions").await,
+            revisions
+        );
+        let entries = reorder_entries(&ctx).await;
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (
+                    entry.entity_id,
+                    entry.actor_id,
+                    entry.revision_id,
+                    entry.details.clone()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Some(menu.hirek),
+                    Some(user.id),
+                    None,
+                    Some(json!({"old_parent_id": null, "new_parent_id": menu.rolunk}))
+                ),
+                (
+                    Some(menu.tortenet),
+                    Some(user.id),
+                    None,
+                    Some(json!({"old_parent_id": menu.rolunk, "new_parent_id": null}))
+                )
+            ]
+        );
+        assert_eq!(
+            entries[1].request_id.as_deref(),
+            Some(request_id(&response).as_str())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_parent_that_the_menu_refuses_is_a_422_on_parent_id_and_writes_nothing() {
+    with_server(|server, ctx| async move {
+        let user = editor(&ctx).await;
+        let menu = menu(&server, &ctx, &user).await;
+        ctx.db
+            .execute_unprepared(&format!(
+                "UPDATE menu_items SET deleted_at = now() WHERE id = {}",
+                menu.kapcsolat
+            ))
+            .await
+            .expect("trash Kapcsolat");
         let before = snapshot(&ctx).await;
-        for (id, parent) in [
-            (menu.hirek, Some(menu.rolunk)),
-            (menu.tortenet, None),
-            (menu.tortenet, Some(menu.hirek)),
-            (menu.tortenet, Some(999_999)),
+        for (id, parent, code) in [
+            (menu.hirek, Some(999_999), "field_unavailable_record"),
+            (menu.hirek, Some(menu.kapcsolat), "field_unavailable_record"),
+            (menu.rolunk, Some(menu.rolunk), "menu.cycle"),
+            (menu.rolunk, Some(menu.tablok), "menu.cycle"),
+            (menu.rolunk, Some(menu.hirek), "menu.max_depth"),
+            (menu.hirek, Some(menu.tortenet), "menu.max_depth"),
         ] {
             assert_envelope(
                 &move_item(&server, &ctx, &user, id, parent, 0).await,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "menu.parent_change_unsupported",
+                code,
                 &json!("parentId"),
                 &json!({}),
                 &format!("{id} under {parent:?}"),

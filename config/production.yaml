@@ -294,6 +294,23 @@ settings:
   password_hashing:
     permits: <%= get_env(name="PASSWORD_HASHING_PERMITS", default="auto") %>
     wait_secs: 5
+  # The rich-text sanitiser (editor.md §7.2, ADR 0013 §5). `max_input_bytes`:
+  # the largest body it accepts, 2 MiB, above the largest legacy body, from
+  # 1 KiB to 16 MiB; `max_nesting_depth`: the deepest element nesting, from 32
+  # to 1024; `max_output_bytes`: the largest output of one pass, from
+  # max_input_bytes to 64 MiB. A larger or deeper body is refused with 422.
+  # The admin API takes JSON bodies of at most 4 MiB, so a larger input limit
+  # needs a larger body limit too. `permits`: how many admin writes it cleans
+  # at once, off the request threads (src/models/content.rs), from 1 to 8;
+  # each holds a body, its parsed tree and its output in memory. `wait_secs`:
+  # how long a write waits for its turn before it answers 503 with
+  # Retry-After, from 1 to 20. Boot refuses any other value, naming the key.
+  rich_text:
+    max_input_bytes: 2097152
+    max_nesting_depth: 256
+    max_output_bytes: 8388608
+    permits: 2
+    wait_secs: 5
   # The set-up of the job queue's table that `db migrate` runs after the
   # migrations (src/workers/queue_table.rs, ADR 0075) takes an ACCESS
   # EXCLUSIVE lock on pg_loco_queue, and every reader of the table, the

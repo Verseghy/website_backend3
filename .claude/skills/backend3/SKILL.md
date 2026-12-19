@@ -399,7 +399,17 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    calls a method (`post.labels(db)`) with the name of such a model
    function. It also fails when a function with that word in `src/models/`
    has no `DeletedAt.is_null()`, no `deleted_at IS NULL` in its SQL and no
-   call of another live-row finder.
+   call of another live-row finder. A table without a trash (a record that
+   cannot be deleted, so far only the site settings) has only live rows:
+   its public read still goes through a finder with the word `live`
+   (`site_settings::Model::find_live_record`), and the table is listed in
+   `TABLES_WITHOUT_TRASH` of `tests/architecture.rs`. A live-row finder in
+   such a model file needs no trash filter only while its own body reads
+   that table alone: its own `Entity` and `Column`, with no other path
+   (`Self::` included), SQL text, join, relation, loader or other model
+   function that takes a connection. One that reads another table, such as
+   `users` for an editor's name, filters the trash as any other finder. A
+   test there fails once such a table gets a `deleted_at`.
 5. **Dependencies**: refuse a delete while live rows depend on the target, and
    a restore while a row it depends on is trashed or a live row holds its
    unique value (409). The refusal names the blocking rows in a Hungarian
@@ -517,11 +527,18 @@ public DTOs and operations that steps 2 and 5 follow.
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`
-   that gives the full `/api/v1/...` path, a `tag` and a unique
-   `operation_id` (openapi-spike.md section 3, rules 2 and 6), registered
-   through Loco `Routes` (`Routes::get` records the method directly; the
-   route-coverage test fails for a route whose method Loco cannot read) and
-   listed in `paths(...)` of `PublicApi` in `src/controllers/v1/openapi.rs`.
+   that gives the full `/api/v1/...` path (the module's `ROUTE` constant), a
+   `tag` and a unique `operation_id` (openapi-spike.md section 3, rules 2 and
+   6): the tag is the first segment of the path after `/api/v1` and the id a
+   verb and the resource in camel case, as the first endpoint has them
+   (`settings`, `getSettings`). The handler's doc comment is the operation's
+   published summary and description (rule 5), written for API users; its
+   notes for the Rust reader are `//` comments, and it is `pub(crate)`, so
+   that clippy asks for no `# Errors` section in the published text. It is
+   registered through Loco `Routes` (`Routes::get` records the method
+   directly; the route-coverage test fails for a route whose method Loco
+   cannot read) and listed in `paths(...)` of `PublicApi` in
+   `src/controllers/v1/openapi.rs`.
    The module's `routes()` writes each path in full and sets no prefix, and
    is merged in `controllers::v1::routes()` (`src/controllers/v1/mod.rs`)
    before its `.layer(...)` call, never added in `App::routes`: that builder
@@ -549,7 +566,11 @@ public DTOs and operations that steps 2 and 5 follow.
    explicit id below `TWIN_ID_OFFSET`; and writes the soft-deleted twin of
    every public row with `FixtureWriter::twin` (or `twin_with`, for a column
    that is unique over trashed rows too), as ADR 0011 asks of every public
-   row type. A test loads the fixtures it reads with
+   row type. A table without a trash (the site settings) has no twin, and
+   its route's samples say so (`Rows::NoIds`). Each fixture's load function
+   and the values its tests compare with live in a module of
+   `tests/support/fixtures/` named after its table
+   (`fixtures/site_settings.rs`). A test loads the fixtures it reads with
    `fixtures::load(&ctx.db, &["<§17.1 name>", ...])`, which returns the twin
    ids. `tests/requests/public_fixtures.rs` checks that each name is a §17.1
    name and that all fixtures load together. Check that each shape of the
@@ -1136,11 +1157,16 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      operation has no label: its paths go in `details`, and the trash reads
      a deleted file's former path from there. The table's CHECKs refuse
      the same (ADR 0011 section 5), because a label can never be removed;
-   - `details`: a JSON object, never the changed values. For an update,
+   - `details`: a JSON object, never the changed values but for the one
+     exception below. For an update,
      `changed_fields_details(&changed_field_names(&before, &after))` over
      the revision snapshots before and after (`{"changed_fields": [...]}`);
      for a media operation, `media_details` with the old and new path and the
-     size (`None` for a folder); for a batch, the counts;
+     size (`None` for a folder); for a batch, the counts; for the `reorder`
+     entry of a menu item's move to another parent, `menu::move_entry_details`
+     with the ids of the old and the new parent, `null` for the top level
+     (`{"old_parent_id", "new_parent_id"}`; ADR 0090 §2 amends ADR 0011 §5
+     for it), and none for a move among the siblings;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
@@ -1809,13 +1835,18 @@ holds the details pane and the new-record buttons; the resource's screen
 passes its texts, depth cap, forms and node line (`admin/CLAUDE.md`, "List
 screens").
 
-A move of a record among its siblings (ADR 0018 §3.3) is
-`POST /<resource>/{id}/move` with `{parentId, index}`, so far the menu
-items' (`menu_items::move_item`, parity MENU-03), served as the resource's
-`edit`. The pure plan is generic, `domain::tree::plan_move`: the index
-clamped to the list, and each changed position with its two steps,
-`-(position + 1)` and then the final value, because a non-deferrable unique
-index of the positions would refuse a swap in one `UPDATE`. The model
+A move of a record among its siblings or to another parent (ADR 0018
+§3.3) is `POST /<resource>/{id}/move` with `{parentId, index}`, so far
+the menu items' (`menu_items::move_item`, parity MENU-03), served as the
+resource's `edit`. The pure plan is generic, in `domain::tree`:
+`plan_move` among the siblings, and `plan_tree_move`, which takes the cap
+as `max_depth: Option<u8>` and first checks the new parent (`check_new_parent`:
+missing, a cycle, over the cap, from `depth`, `height` and
+`descendants`) and then plans both lists. Each gives the index clamped to
+the list, and each changed position with its two steps, `-(position + 1)`
+and then the final value, the new parent set in the second, because a
+non-deferrable unique index of the positions would refuse a swap in one
+`UPDATE`. The model reads the item's parent first; among the siblings it
 locks only the live siblings, `FOR NO KEY UPDATE`, in id order, under
 `READ COMMITTED` (ADR 0080 §1, which amends the `SELECT … FOR UPDATE` of
 ADR 0018 §3.3): `FOR UPDATE` would deadlock with a create whose foreign key
@@ -1823,14 +1854,28 @@ takes the parent row `FOR KEY SHARE`. It writes the two steps and one
 `reorder` entry for the moved item, and no revision; `updated_at`,
 `updated_by` and so the version stay as they were, and a move that changes
 no position writes nothing (ADR 0080 §2, an exception to ADR 0011 §2 and
-§4). The answer is the whole tree as the tree route sends it, read in the
-same transaction. The admin's copy of the plan is
-`src/components/tree/tree-moves.ts`, and one shared case table,
-`tests/fixtures/menu_move_cases.json`, runs in both test suites. The
-data-provider method is `moveInTree` (`createTreeHandlers`), and
-`TreeWithDetails` offers „Fel” and „Le” on the selected node, which apply
-the move at once and then show the server's tree, or roll it back with the
-Hungarian message (`src/components/tree/MoveButtons.tsx`).
+§4). To another parent, the move first takes `LOCK TABLE menu_items IN
+EXCLUSIVE MODE` and only then reads the whole menu, because the depth rule
+reads more than the two lists that it renumbers; it writes the same
+history, but its entry's `details` name the old and the new parent,
+`{"old_parent_id", "new_parent_id"}`, ids or `null` for the top level
+(`domain::menu::move_entry_details`; ADR 0090 §2). A move among the siblings
+whose item a move to another parent took meanwhile rolls back to its
+savepoint and goes that way (ADR 0090 §1, Q3), and its entry names the
+parent that the other move gave the item.
+A refused parent is a `422` on `parentId` (`MenuMoveError`:
+`field_unavailable_record`, `menu.cycle`, `menu.max_depth`). The answer is
+the whole tree as the tree route sends it, read in the same transaction.
+The admin's copy of the rules is `src/components/tree/tree-moves.ts`, and
+one shared case table, `tests/fixtures/menu_move_cases.json`, with a table
+for each plan, runs in both test suites. The data-provider method is
+`moveInTree` (`createTreeHandlers`), and `TreeWithDetails` offers „Fel”,
+„Le”, „Beljebb” and „Kijjebb” on the selected node, each disabled where the
+cap or a cycle rules its move out (`nodeMoves`), which apply the move at once
+and then show the server's tree, or roll it back with the Hungarian message
+(`src/components/tree/MoveButtons.tsx`). A create form picks the parent with
+`TreeParentInput` (`src/components/tree/`), the whole tree as radio buttons
+with the nodes at the cap disabled.
 
 A flat list whose order the editors set by hand, so far the partner banners
 (`POST /banners/{id}/move` with `{index}`, `src/controllers/admin/banners.rs`,

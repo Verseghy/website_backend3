@@ -158,7 +158,7 @@ actions! {
         Purge => "purge", "A record was deleted permanently.";
         Publish => "publish", "A record was published.";
         Unpublish => "unpublish", "A record was unpublished.";
-        Reorder => "reorder", "Records were put in a new order.";
+        Reorder => "reorder", "Records were put in a new order; a menu item's move to another parent names the old and the new parent in `details`.";
         PreviewLinkRegenerated => "preview_link_regenerated", "A draft's preview link was replaced.";
         Import => "import", "The importer wrote a table; one entry per table per run, with counts.";
     }

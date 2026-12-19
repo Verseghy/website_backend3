@@ -39,6 +39,8 @@ const DAYS: readonly CanteenDayResponse[] = [
       { id: 10, name: "Rakott krumpli", course: "main_dish" },
       { id: 12, name: "Lencsefőzelék", course: "main_dish" },
     ],
+    dish_ids: [10, 11, 12],
+    version: "2026-12-11T08:00:00Z",
   },
   {
     id: 9,
@@ -48,6 +50,8 @@ const DAYS: readonly CanteenDayResponse[] = [
       { id: 14, name: "<b>Hús</b>leves", course: "soup" },
       { id: 15, name: "Túrós csusza", course: "main_dish" },
     ],
+    dish_ids: [14, 15],
+    version: "2026-12-11T08:00:01Z",
   },
   {
     id: 5,
@@ -58,8 +62,16 @@ const DAYS: readonly CanteenDayResponse[] = [
       { id: 8, name: "Rántott sajt", course: "main_dish" },
       { id: 13, name: "Palacsinta", course: "dessert" },
     ],
+    dish_ids: [13, 3, 8],
+    version: "2026-12-11T08:00:02Z",
   },
 ]
+
+/** The dishes of {@link DAYS}, as the dishes' routes answer them. */
+const DISHES = DAYS.flatMap(({ dishes }) => dishes).map((dish) => ({
+  ...dish,
+  version: "2026-12-11T08:00:00Z",
+}))
 
 /** An invented account with `edit canteens`, as the secretary has it. */
 const ME: MeResponse = {
@@ -72,7 +84,10 @@ const ME: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-11T08:00:00.000001Z",
-  access: { canteen_days: ["list", "show"] },
+  access: {
+    canteen_days: ["list", "show", "create", "edit", "history"],
+    dishes: ["list", "show", "create", "edit", "history"],
+  },
 }
 
 /** The default first request: page 1 of 25, the latest date first. */
@@ -91,11 +106,20 @@ const FIRST_PAGE =
 async function mountDays(days = DAYS) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
+    const day = days.find(
+      ({ id }) => pathname === `/api/admin/canteen-days/${String(id)}`
+    )
+    if (day !== undefined) {
+      return Response.json(day)
+    }
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(ME)
       case "/api/admin/canteen-days":
         return Response.json({ data: days, total: days.length })
+      // The edit form's slots read the names of their dishes.
+      case "/api/admin/dishes":
+        return Response.json({ data: DISHES, total: DISHES.length })
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -265,17 +289,22 @@ describe("the „Menzanapok” list", () => {
     ).toBeNull()
   })
 
-  it("opens nothing from a row and offers no „Új” until the forms land", async () => {
+  it("opens a day's single-day form, named by its day, and offers „Új”", async () => {
     const { router } = await mountDays()
-    // `rowClick={false}`: no row looks clickable either.
-    for (const row of screen.getAllByRole("row").slice(1)) {
-      expect(row).not.toHaveClass("cursor-pointer")
-    }
-    await userEvent.click(screen.getByText("2026. 09. 01."))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(router.state.location.pathname).toBe("/admin/canteen_days")
-    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toBeInTheDocument()
+    // The trash comes with its own slice: no row can be selected.
     expect(screen.queryByRole("checkbox")).toBeNull()
+    await userEvent.click(screen.getByText("2026. 09. 01."))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/canteen_days/5")
+    })
+    expect(
+      await screen.findByRole("heading", {
+        name: "Menzanap szerkesztése: 2026. 09. 01.",
+      })
+    ).toBeInTheDocument()
   })
 
   it("is linked from the sidebar for an account with `edit canteens`", async () => {

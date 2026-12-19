@@ -3,7 +3,7 @@ import type { CalendarDate } from "./CalendarDate";
 
 /**
  * The body of a post update: the members of `PostRequest`, under the same
- * rules, the index image and the gallery.
+ * rules, the index image, the gallery and, optionally, the post's body.
  *
  * The image is always sent: the address that the post's `index_image` has
  * keeps it, and the address that one of the post's revisions shows brings that
@@ -18,6 +18,13 @@ import type { CalendarDate } from "./CalendarDate";
  * address is refused with `field_unknown_image`, and a repeated one counts
  * once. A new image is added to the end on its own,
  * `POST /api/admin/posts/{id}/images`.
+ *
+ * The body, `content`, is the rich-text editor's HTML. Left out, the stored
+ * body stays as it is; it cannot be `null`. The server stores it as its
+ * sanitiser writes it (ADR 0013 §5): a body that the sanitiser or the checks
+ * of an admin write refuse answers `422` with the field `content` and every
+ * finding in `problems` (`ContentErrorEnvelope`), and the answer to a body
+ * that the sanitiser changed carries `normalized`, with the stored body.
  */
 export type PostEditRequest = { 
 /**
@@ -29,6 +36,10 @@ index_image: string | null,
  * The addresses of the gallery after the save, in order; `[]` for none.
  */
 images: Array<string>, 
+/**
+ * The post's body, HTML; left out to keep the stored one.
+ */
+content?: string, 
 /**
  * The post's title.
  */

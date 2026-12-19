@@ -385,6 +385,8 @@ column posts.created_by: bigint
 column posts.updated_by: bigint
 column posts.deleted_at: timestamp with time zone
 column posts.deleted_by: bigint
+column posts.content_policy: text
+column posts.content_mac: text
 constraint posts.posts_author_id_fkey: FOREIGN KEY (author_id) REFERENCES authors(id) ON DELETE RESTRICT
 constraint posts.posts_color_format: CHECK ((color ~ '^#[0-9A-Fa-f]{6}$'::text))
 constraint posts.posts_created_by_fkey: FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT

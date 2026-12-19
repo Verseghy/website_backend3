@@ -5,7 +5,7 @@
 //!
 //! What every resource shares is checked for each of them in turn (labels,
 //! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
-//! Diáktoll issues, partner banners, notices):
+//! Diáktoll issues, partner banners, canteen days, notices):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -35,6 +35,7 @@ use backend3::{
     domain::authz::{Permission, Role},
     models::users::Model as User,
 };
+use chrono::NaiveDate;
 use loco_rs::app::AppContext;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
@@ -71,11 +72,12 @@ enum Resource {
     Events,
     DiaktollIssues,
     Banners,
+    CanteenDays,
     Notices,
 }
 
 impl Resource {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -87,6 +89,7 @@ impl Resource {
         Self::Events,
         Self::DiaktollIssues,
         Self::Banners,
+        Self::CanteenDays,
         Self::Notices,
     ];
 
@@ -104,6 +107,7 @@ impl Resource {
             Self::Events => "events",
             Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
+            Self::CanteenDays => "canteen_days",
             Self::Notices => "notices",
         }
     }
@@ -119,9 +123,30 @@ impl Resource {
         match self {
             Self::Posts | Self::Pages | Self::Events | Self::DiaktollIssues => "title",
             Self::Banners => "alt",
+            Self::CanteenDays => "date",
             Self::Notices => "message",
             _ => "name",
         }
+    }
+
+    /// The value that [`Self::edited`] gives [`Self::text_field`] for
+    /// `text`: the text itself, or, for a canteen day, whose fields hold no
+    /// text, a day that stands for it: one of its own for each text that the
+    /// tests save, and a day for a text that is one, so that a loaded day
+    /// stays as it was.
+    fn text_value(self, text: &str) -> Value {
+        if self != Self::CanteenDays {
+            return json!(text);
+        }
+        let day = match text {
+            "Első" => "2027-03-01",
+            "Második" => "2027-03-02",
+            "Mégis" => "2027-03-03",
+            "Más" => "2027-03-04",
+            day if NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok() => day,
+            other => panic!("no canteen day stands for {other:?}"),
+        };
+        json!(day)
     }
 
     /// The route of record `id`.
@@ -164,13 +189,14 @@ impl Resource {
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
             Self::DiaktollIssues => &["title", "date", "pdf", "cover_image", "published"],
             Self::Banners => &["image", "alt", "link", "height", "visible"],
+            Self::CanteenDays => &["date", "dish_ids"],
             Self::Notices => &["message", "link", "priority", "visible_until"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
             body.insert((*member).to_owned(), loaded[*member].clone());
         }
-        body.insert(self.text_field().to_owned(), json!(text));
+        body.insert(self.text_field().to_owned(), self.text_value(text));
         Value::Object(body)
     }
 
@@ -226,6 +252,32 @@ impl Resource {
                 json!({"image": "uploads/partnerek/logo.png", "alt": "Partner iskola",
                        "link": "/pages/partner", "height": null, "visible": true}),
             ),
+            // A day names two live dishes, and takes a date that no day of
+            // the test has yet.
+            Self::CanteenDays => {
+                let mut dishes = Vec::new();
+                for (name, course) in [("Gulyásleves", "soup"), ("Palacsinta", "dessert")] {
+                    let body = json!({"name": name, "course": course});
+                    let created = send_raw(
+                        server,
+                        ctx,
+                        &Method::POST,
+                        "/api/admin/dishes",
+                        Some(user),
+                        body.to_string(),
+                    )
+                    .await;
+                    assert_eq!(created.status_code(), StatusCode::CREATED, "{name}");
+                    dishes.push(created.json::<Value>()["id"].clone());
+                }
+                let taken = u64::try_from(count(ctx, "canteen_days").await).expect("a count");
+                let date =
+                    NaiveDate::from_ymd_opt(2026, 9, 1).expect("a day") + chrono::Days::new(taken);
+                (
+                    "/api/admin/canteen-days",
+                    json!({"date": date.format("%Y-%m-%d").to_string(), "dish_ids": dishes}),
+                )
+            }
             Self::Notices => (
                 "/api/admin/notices",
                 json!({"message": "Holnap zárva", "link": null, "priority": "low",
@@ -353,7 +405,7 @@ async fn every_answer_of_a_record_carries_its_stored_version_and_a_save_the_next
                 assert_ne!(saved["version"], version, "{resource:?} {text}");
                 let stored = version_of(&ctx.db, resource.table(), id).await;
                 assert_eq!(Some(&saved["version"]), stored.as_ref(), "{resource:?}");
-                assert_eq!(saved[resource.text_field()], json!(text));
+                assert_eq!(saved[resource.text_field()], resource.text_value(text));
                 version = saved["version"].clone();
             }
         }
@@ -430,7 +482,11 @@ async fn a_save_over_a_newer_version_on_purpose_replaces_it_with_a_revision_of_i
             let saved = put(&server, &ctx, &editor, &path, &body).await;
             assert_eq!(saved.status_code(), StatusCode::OK, "{resource:?}");
             let saved = saved.json::<Value>();
-            assert_eq!(saved[resource.text_field()], json!("Mégis"), "{resource:?}");
+            assert_eq!(
+                saved[resource.text_field()],
+                resource.text_value("Mégis"),
+                "{resource:?}"
+            );
             assert_eq!(
                 read(&server, &ctx, &editor, &path).await,
                 saved,
@@ -1112,6 +1168,74 @@ async fn a_colleague_over_a_newer_version_is_refused_as_such_first() {
                 actor: &editor,
                 route: (Method::PUT, path),
                 body: with("revert_of", json!(99)),
+                versions,
+                later: (StatusCode::UNPROCESSABLE_ENTITY, "invalid_revert_of"),
+            },
+        ];
+        assert_changed_first(&server, &ctx, &cases).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_canteen_day_over_a_newer_version_is_refused_as_such_first() {
+    with_server(|server, ctx| async move {
+        let editor = admin(&ctx).await;
+        let day = Resource::CanteenDays.create(&server, &ctx, &editor).await;
+        let other = Resource::CanteenDays.create(&server, &ctx, &editor).await;
+        let path = Resource::CanteenDays.path(day);
+        let loaded = read(&server, &ctx, &editor, &path).await;
+        let other_path = Resource::CanteenDays.path(other);
+        let taken = read(&server, &ctx, &editor, &other_path).await["date"].clone();
+        let own = loaded["date"].as_str().expect("a date").to_owned();
+        let trashed = send_raw(
+            &server,
+            &ctx,
+            &Method::POST,
+            "/api/admin/dishes",
+            Some(&editor),
+            json!({"name": "Lomtári főzelék", "course": "main_dish"}).to_string(),
+        )
+        .await
+        .json::<Value>()["id"]
+            .as_i64()
+            .expect("a dish");
+        write(
+            &ctx,
+            &format!("UPDATE dishes SET deleted_at = CURRENT_TIMESTAMP WHERE id = {trashed}"),
+        )
+        .await;
+        let versions = saved_meanwhile(&ctx, "canteen_days", day).await;
+
+        // Each refusal comes after the day's row is locked and read: the
+        // dishes are asked about in the save's transaction, the date meets the
+        // live-date index there, and the revert reads the day's revisions.
+        let mut with_trashed = Resource::CanteenDays.edited(&loaded, &own);
+        with_trashed["dish_ids"] = json!([trashed, loaded["dish_ids"][0], loaded["dish_ids"][1]]);
+        let mut revert = Resource::CanteenDays.edited(&loaded, &own);
+        revert["revert_of"] = json!(99);
+        let cases = [
+            Ordered {
+                case: "a dish in the trash",
+                actor: &editor,
+                route: (Method::PUT, path.clone()),
+                body: with_trashed,
+                versions: versions.clone(),
+                later: (StatusCode::UNPROCESSABLE_ENTITY, "field_unavailable_record"),
+            },
+            Ordered {
+                case: "another live day's date",
+                actor: &editor,
+                route: (Method::PUT, path.clone()),
+                body: Resource::CanteenDays.edited(&loaded, taken.as_str().expect("a date")),
+                versions: versions.clone(),
+                later: (StatusCode::CONFLICT, "canteen.date_taken"),
+            },
+            Ordered {
+                case: "a canteen day's revision that it does not have",
+                actor: &editor,
+                route: (Method::PUT, path),
+                body: revert,
                 versions,
                 later: (StatusCode::UNPROCESSABLE_ENTITY, "invalid_revert_of"),
             },

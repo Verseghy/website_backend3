@@ -123,7 +123,7 @@ async fn assert_import_state(ctx: &AppContext, post: &posts::Model) {
     assert_eq!(history.len(), 1, "post {}", post.id);
     assert_eq!(
         (history[0].reason.as_str(), history[0].schema_version),
-        ("import", 1)
+        ("import", 2)
     );
     assert_eq!(
         history[0].read_snapshot::<PostRevision>(),

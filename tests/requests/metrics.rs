@@ -177,7 +177,8 @@ fn shape(exposition: &str) -> String {
 /// and `process_resident_memory_bytes`. That answer does not cover a family
 /// a later slice adds. The `backend3_` prefix of the sign-in families is the
 /// answer of 2026-12-08 (research: DECISIONS R43 (D195)), and a new family
-/// that only backend3 has takes it too (`AGENTS.md`, "Metrics"). The three
+/// that only backend3 has takes it too (`AGENTS.md`, "Metrics"), as the
+/// drift canary's `backend3_rich_text_normalized_total{rule}` does. The three
 /// `media_` upload families came between the two answers, with the media
 /// library's upload: the first does not cover them, and the second did not
 /// rename them, so they keep the names that slice gave them.
@@ -219,6 +220,10 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # HELP backend3_log_lines_dropped Log lines that were not written, because too many \
              were waiting or the write failed.\n\
              # TYPE backend3_log_lines_dropped counter\n\
+             # HELP backend3_rich_text_normalized Admin writes whose rich-text body the \
+             sanitiser changed (the drift canary), once for each removal rule that changed it, \
+             or as unrecorded for a change that no rule recorded.\n\
+             # TYPE backend3_rich_text_normalized counter\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -240,6 +245,7 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              backend3_login_failures_total{}\n\
              backend3_login_locks_total{target}\n\
              backend3_login_throttled_total{}\n\
+             backend3_rich_text_normalized_total{rule}\n\
              db_client_connections{state}\n\
              http_server_request_duration_seconds_bucket{le,method,route,status}\n\
              http_server_request_duration_seconds_count{method,route,status}\n\

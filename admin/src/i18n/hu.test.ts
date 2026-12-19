@@ -57,13 +57,15 @@ const UPLOAD_REFUSAL_PARAMS = {
  * The `params` of each refusal of a create, an update or a step of the trash
  * (the write contract and the trash convention), as src/dtos/admin/error.rs
  * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
- * src/dtos/admin/authors.rs, src/dtos/admin/posts.rs, src/dtos/admin/account.rs,
- * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
- * send them, and src/controllers/admin/credentials.rs for a reset link; the
- * Rust tests of those modules, tests/requests/admin_labels_write.rs,
+ * src/dtos/admin/authors.rs, src/dtos/admin/posts.rs, src/dtos/admin/dishes.rs,
+ * src/dtos/admin/account.rs, src/dtos/admin/users.rs and, for the password
+ * rule, src/dtos/admin/auth.rs send them, and
+ * src/controllers/admin/credentials.rs for a reset link; the Rust tests of
+ * those modules, tests/requests/admin_labels_write.rs,
  * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
  * tests/requests/admin_posts_trash.rs, tests/requests/admin_pages_trash.rs,
- * tests/requests/admin_banners.rs, tests/requests/account.rs,
+ * tests/requests/admin_dishes_trash.rs, tests/requests/admin_banners.rs,
+ * tests/requests/account.rs,
  * tests/requests/auth_change_password.rs, tests/requests/auth_password_step.rs
  * and tests/requests/auth_reset_password.rs pin the same names.
  */
@@ -112,8 +114,12 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.external_link_invalid": [],
   "menu.cycle": [],
   "menu.max_depth": [],
-  "menu.parent_change_unsupported": [],
   "event.ends_before_start": [],
+  "canteen.dish_count": [],
+  "canteen.dish_repeated": [],
+  "canteen.date_taken": [],
+  "dish.has_live_days": ["count", "days"],
+  "dish.has_days": ["count", "days"],
   "site_settings.too_many_phones": ["max"],
   "site_settings.phone_invalid": [],
   "site_settings.om_identifier_invalid": [],
@@ -360,7 +366,8 @@ describe("hu.ts", () => {
     // The position of the image or embed, the limit, and the line. The size
     // message names the measured number beside its limit, so the two numbers
     // are always about the same thing (the submitted body, what the
-    // sanitiser wrote from it, or the attributes of one tag, ADR 0093).
+    // sanitiser wrote from it, or the attributes of one tag or of all the
+    // body's `<html>` start tags together, ADR 0093 and its §6).
     for (const code of [
       "image_alt_missing",
       "image_src_rejected",

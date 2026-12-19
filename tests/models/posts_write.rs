@@ -4,19 +4,20 @@
 //! helper (`tests/support/safety_net.rs`) for a user and for the system, with
 //! activity entries labelled with the title; a new post is a draft with a
 //! preview token, which an edit keeps, and has the index image that the create
-//! was given; an edit leaves the content alone, writes the two flags, and its
-//! snapshot holds them all; `ActiveModel::set_index_image` replaces the image
-//! and nothing else, and an edit brings an earlier one back;
-//! `ActiveModel::add_gallery_image` puts an image at the end of the gallery,
-//! also when two are added at once, and an edit keeps the gallery, a PDF of the
-//! legacy data included, takes images out and brings them back; a published
-//! post without a live author is refused before any write; an undated draft
-//! gets its date; a save that changes only the labels counts as one of the
-//! post; a label that a save adds and its author are live ones, also when one
-//! goes to the trash while the save waits, and a label in the trash stays on a
-//! post that has it; the row that an edit reads is locked, and two edits that
-//! add one label both succeed; and an edit of a missing or trashed post is
-//! `EntityNotFound`. Every post is invented.
+//! was given; an edit without a body leaves the content alone, one with a body
+//! stores it with its search text and policy and without an integrity tag,
+//! writes the two flags, and its snapshot holds them all, the body included;
+//! `ActiveModel::set_index_image` replaces the image and nothing else, and an
+//! edit brings an earlier one back; `ActiveModel::add_gallery_image` puts an
+//! image at the end of the gallery, also when two are added at once, and an
+//! edit keeps the gallery, a PDF of the legacy data included, takes images out
+//! and brings them back; a published post without a live author is refused
+//! before any write; an undated draft gets its date; a save that changes only
+//! the labels counts as one of the post; a label that a save adds and its
+//! author are live ones, also when one goes to the trash while the save waits,
+//! and a label in the trash stays on a post that has it; the row that an edit
+//! reads is locked, and two edits that add one label both succeed; and an edit
+//! of a missing or trashed post is `EntityNotFound`. Every post is invented.
 
 use backend3::{
     domain::{
@@ -24,10 +25,15 @@ use backend3::{
         authz::Role,
         input::{FieldError, FieldRule},
         posts::{PostFlags, PostInput, PostRevision, PublishError},
+        rich_text::{POLICY_VERSION, SanitizePolicy, Sanitizer},
     },
     models::{
-        activity_log, post_labels,
-        posts::{ActiveModel, EditPostError, EditedImages, Entity, Model, refused_publish},
+        activity_log,
+        content::StoredContent,
+        post_labels,
+        posts::{
+            ActiveModel, EditPostError, EditedImages, Entity, Model, PostEdit, refused_publish,
+        },
         revisions::{self, refused_field},
     },
 };
@@ -163,7 +169,7 @@ pub(super) async fn edit_gallery(
     let post = Model::lock_live_by_id(&txn, id).await.expect("live");
     let saved = post
         .into_active_model()
-        .edit(&txn, Actor::System, next, images, None, None)
+        .edit(&txn, Actor::System, PostEdit::new(next, images), None, None)
         .await;
     txn.commit().await.expect("commit");
     saved
@@ -232,7 +238,7 @@ impl SafetyNetEntity for PostSaves {
         };
         current
             .into_active_model()
-            .edit(txn, actor, &next, KEPT, revert_of, None)
+            .edit(txn, actor, PostEdit::new(&next, KEPT), revert_of, None)
             .await
             .map(|_| ())
     }
@@ -267,14 +273,14 @@ async fn the_post_writes_meet_every_safety_net_check_for_a_user_and_for_the_syst
         let editor = account_with(&ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await;
         for actor in [Actor::User(editor.id), Actor::System] {
             let id = assert_safety_net(&ctx.db, &PostSaves, actor).await;
-            // Create and two updates: revisions 1 to 3, each of version 1.
+            // Create and two updates: revisions 1 to 3, each of version 2.
             let stored: Vec<_> = revisions::Model::for_record(&ctx.db, "posts", id)
                 .await
                 .expect("revisions")
                 .iter()
                 .map(|revision| (revision.revision_no, revision.schema_version))
                 .collect();
-            assert_eq!(stored, [(1, 1), (2, 1), (3, 1)], "{actor:?}");
+            assert_eq!(stored, [(1, 2), (2, 2), (3, 2)], "{actor:?}");
         }
     })
     .await;
@@ -307,8 +313,7 @@ async fn a_new_post_is_a_draft_with_a_token_that_edits_keep_and_the_history_neve
         .edit(
             &txn,
             Actor::System,
-            &input("Új cím", None, "2026-10-25", COLOR),
-            KEPT,
+            PostEdit::new(&input("Új cím", None, "2026-10-25", COLOR), KEPT),
             None,
             None,
         )
@@ -390,7 +395,71 @@ async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_record
                 "images": ["2a3b.jpg"],
                 "featured": true,
                 "published": false,
+                "content": "<p>Törzs</p>",
             })
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_edit_with_a_body_stores_it_with_its_search_text_and_policy_in_its_revision() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let id = create(db, &input("Hír", None, "2026-10-24", COLOR))
+            .await
+            .id;
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1");
+        let html = sanitizer
+            .sanitize("<h2>Cím</h2><p>Első&nbsp;sor</p>")
+            .expect("a small body")
+            .html;
+        let body = StoredContent::new(html);
+        let next = input("Hír", None, "2026-10-24", COLOR);
+        let txn = db.begin().await.expect("begin");
+        let post = Model::lock_live_by_id(&txn, id).await.expect("live");
+        let with_body = PostEdit::new(&next, KEPT).with_content(&body);
+        let saved = post
+            .into_active_model()
+            .edit(&txn, Actor::System, with_body, None, None)
+            .await
+            .expect("saved");
+        txn.commit().await.expect("commit");
+
+        assert_eq!(saved, stored(db, id).await);
+        assert_eq!(
+            saved.content.as_deref(),
+            Some("<h2>Cím</h2><p>Első&nbsp;sor</p>")
+        );
+        assert_eq!(saved.content_text, "Cím Első sor");
+        assert_eq!(saved.content_policy.as_deref(), Some(POLICY_VERSION));
+        // The integrity tag comes with content-integrity-mac.
+        assert_eq!(saved.content_mac, None);
+        let revisions = revisions::Model::for_record(db, "posts", id)
+            .await
+            .expect("revisions");
+        let [first, second] = &revisions[..] else {
+            panic!("{revisions:?}");
+        };
+        assert_eq!(first.snapshot["content"], json!(null));
+        assert_eq!(second.snapshot["content"], json!(saved.content));
+        let entry = activity_log::Entity::find()
+            .filter(activity_log::Column::RevisionId.eq(second.id))
+            .one(db)
+            .await
+            .expect("read the entry")
+            .expect("an entry");
+        assert_eq!(
+            entry.details,
+            Some(json!({ CHANGED_FIELDS_KEY: ["content"] }))
+        );
+
+        // A save without a body leaves the stored one and its columns.
+        let next = input("Más hír", None, "2026-10-24", COLOR);
+        let kept = edit(db, id, &next).await;
+        assert_eq!(
+            (kept.content, kept.content_text, kept.content_policy),
+            (saved.content, saved.content_text, saved.content_policy)
         );
     })
     .await;
@@ -415,7 +484,7 @@ async fn a_post_is_published_only_with_a_live_author() {
             let post = Model::lock_live_by_id(&txn, id).await.expect("live");
             let edited = post
                 .into_active_model()
-                .edit(&txn, Actor::System, &next, KEPT, None, None)
+                .edit(&txn, Actor::System, PostEdit::new(&next, KEPT), None, None)
                 .await
                 .expect_err("not published");
             let checked = Model::check_new(&txn, &next)
@@ -507,7 +576,13 @@ async fn a_new_image_replaces_the_old_one_alone_and_an_edit_brings_the_old_one_b
             };
             let error = post
                 .into_active_model()
-                .edit(&txn, Actor::System, &next, images, None, None)
+                .edit(
+                    &txn,
+                    Actor::System,
+                    PostEdit::new(&next, images),
+                    None,
+                    None,
+                )
                 .await
                 .expect_err(address);
             txn.commit().await.expect("commit");
@@ -693,8 +768,7 @@ async fn a_save_that_changes_only_the_labels_is_a_save_of_the_post() {
             .edit(
                 &txn,
                 Actor::User(editor.id),
-                &links(&[5, 3], Some(7)),
-                KEPT,
+                PostEdit::new(&links(&[5, 3], Some(7)), KEPT),
                 None,
                 None,
             )
@@ -761,7 +835,7 @@ async fn a_save_takes_live_labels_and_a_live_author_only_and_names_the_refused_f
                     Some(id) => {
                         let post = Model::lock_live_by_id(&txn, id).await.expect("live");
                         post.into_active_model()
-                            .edit(&txn, Actor::System, &next, KEPT, None, None)
+                            .edit(&txn, Actor::System, PostEdit::new(&next, KEPT), None, None)
                             .await
                     }
                 };
@@ -806,8 +880,7 @@ async fn a_post_keeps_a_label_in_the_trash_until_an_editor_takes_it_off() {
             .edit(
                 &txn,
                 Actor::System,
-                &links(&[2, 3, 5], None),
-                KEPT,
+                PostEdit::new(&links(&[2, 3, 5], None), KEPT),
                 None,
                 None,
             )
@@ -940,13 +1013,24 @@ async fn two_edits_that_add_the_same_label_at_the_same_time_both_succeed() {
             let first = pool.begin().await.expect("begin");
             post.clone()
                 .into_active_model()
-                .edit(&first, Actor::System, &next, KEPT, None, None)
+                .edit(
+                    &first,
+                    Actor::System,
+                    PostEdit::new(&next, KEPT),
+                    None,
+                    None,
+                )
                 .await
                 .expect("the first edit");
             let second = pool.begin().await.expect("begin");
             let (outcome, ()) = tokio::join!(
-                post.into_active_model()
-                    .edit(&second, Actor::System, &last, KEPT, None, None),
+                post.into_active_model().edit(
+                    &second,
+                    Actor::System,
+                    PostEdit::new(&last, KEPT),
+                    None,
+                    None
+                ),
                 commit_once_one_waits(db, first)
             );
             outcome.expect("the second edit");
@@ -994,7 +1078,7 @@ async fn an_edit_of_a_missing_or_trashed_post_or_without_an_id_is_refused() {
                 .add_gallery_image(&txn, Actor::System, new, None)
                 .await;
             let edit = post
-                .edit(&txn, Actor::System, &next, KEPT, None, None)
+                .edit(&txn, Actor::System, PostEdit::new(&next, KEPT), None, None)
                 .await;
             txn.rollback().await.expect("roll back");
             for outcome in [image, gallery, edit] {

@@ -114,6 +114,10 @@ use crate::domain::{
     migration_locks::{MIGRATION_LOCK_TIMEOUT_MS_KEY, MigrationLockTimeout},
     origin::AdminOrigin,
     queue_setup::SetupLockTimeout,
+    rich_text::{
+        SanitizePolicy,
+        run_limits::{RunPermits, RunWait},
+    },
     session::AbsoluteLimit,
     session_jwt::{
         ExpirationError, JwtSecret, LocationsError, TokenLocation, check_expiration,
@@ -142,6 +146,9 @@ pub struct Settings {
     /// How many passwords are hashed at once
     /// (`crate::models::password_hashing`).
     pub password_hashing: PasswordHashingSettings,
+    /// The sanitiser's limits on a rich-text body and on how many admin
+    /// writes it cleans at once (editor.md §7.2, `crate::models::content`).
+    pub rich_text: RichTextSettings,
     /// The set-up of the job queue's table that `db migrate` runs
     /// (`crate::workers::queue_table`, ADR 0075, ADR 0076).
     pub job_queue: JobQueueSettings,
@@ -452,6 +459,78 @@ fn hash_permits<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashPermit
 /// - `deserializer`: the deserializer at that key.
 fn hash_wait<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashWait, D::Error> {
     HashWait::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+/// The sanitiser's limits on one rich-text body (editor.md §7.2) and how
+/// many admin writes it cleans at once (`crate::models::content`,
+/// [`crate::domain::rich_text::run_limits`]).
+///
+/// The three limits are the ones of [`SanitizePolicy`];
+/// [`Settings::from_section`] checks them with [`SanitizePolicy::validate`],
+/// so a value that the sanitiser would refuse stops the boot, naming its
+/// key. Every other part of the policy (the elements, the embed providers,
+/// the image path) is content-v1's, which only a new policy version
+/// changes (ADR 0013 §6), so it is no setting. No value has a default in the
+/// code, as for the password hashing limits: every committed configuration
+/// writes them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RichTextSettings {
+    /// The largest body the sanitiser accepts, in bytes: 2 MiB (2097152) in
+    /// every committed configuration, from 1 KiB to 16 MiB. A larger one is
+    /// refused with `422 content_too_large`.
+    pub max_input_bytes: usize,
+    /// The deepest element nesting the sanitiser accepts: 256 in every
+    /// committed configuration, from 32 to 1024. A deeper one is refused
+    /// with `422 content_too_deep`.
+    pub max_nesting_depth: usize,
+    /// The largest output of one sanitiser pass, in bytes: 8 MiB (8388608) in
+    /// every committed configuration, from `max_input_bytes` to 64 MiB.
+    pub max_output_bytes: usize,
+    /// How many admin writes the sanitiser cleans at once: 2 in every
+    /// committed configuration, from 1 to 8 ([`RunPermits`]).
+    #[serde(deserialize_with = "run_permits")]
+    pub permits: RunPermits,
+    /// How many seconds an admin write waits for its turn before it is
+    /// answered `503 server_busy`: 5 in every committed configuration, from 1
+    /// to 20 ([`RunWait`]).
+    #[serde(deserialize_with = "run_wait")]
+    pub wait_secs: RunWait,
+}
+
+/// The full key of [`Settings::rich_text`], for error messages.
+pub const RICH_TEXT_KEY: &str = "settings.rich_text";
+
+impl RichTextSettings {
+    /// The sanitiser policy with these limits: content-v1 and the three
+    /// limits of the settings.
+    #[must_use]
+    pub fn policy(&self) -> SanitizePolicy {
+        SanitizePolicy {
+            max_input_bytes: self.max_input_bytes,
+            max_nesting_depth: self.max_nesting_depth,
+            max_output_bytes: self.max_output_bytes,
+            ..SanitizePolicy::content_v1()
+        }
+    }
+}
+
+/// Reads [`RichTextSettings::permits`] and checks it with
+/// [`RunPermits::new`]. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the key's full path.
+///
+/// - `deserializer`: the deserializer at that key.
+fn run_permits<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunPermits, D::Error> {
+    RunPermits::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+/// Reads [`RichTextSettings::wait_secs`] and checks it with
+/// [`RunWait::new`]. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the key's full path.
+///
+/// - `deserializer`: the deserializer at that key.
+fn run_wait<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunWait, D::Error> {
+    RunWait::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
 /// The set-up of the job queue's table that `backend3-cli` runs after
@@ -829,7 +908,8 @@ pub enum SettingsError {
          {TOTP_ENCRYPTION_KEY_KEY}, {SESSION_ABSOLUTE_MAX_SECS_KEY}, {RESET_LINK_TTL_SECS_KEY}, \
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
          {LOGIN_THROTTLE_ACCOUNT_KEY}, {LOGIN_THROTTLE_ADDRESS_KEY}, \
-         {PASSWORD_HASHING_KEY} (permits, wait_secs), {SETUP_LOCK_TIMEOUT_MS_KEY}, \
+         {PASSWORD_HASHING_KEY} (permits, wait_secs), {RICH_TEXT_KEY} (max_input_bytes, \
+         max_nesting_depth, max_output_bytes, permits, wait_secs), {SETUP_LOCK_TIMEOUT_MS_KEY}, \
          {MIGRATION_LOCK_TIMEOUT_MS_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
@@ -931,7 +1011,9 @@ impl Settings {
     /// encryption key that is not base64 of at least 64 bytes, an absolute
     /// session limit below 7,200 s, a credential lifetime of 0 s, a sign-in
     /// throttle that [`AccountThrottle::new`] refuses, hashing limits that
-    /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, a bound of the
+    /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, rich-text limits
+    /// that [`SanitizePolicy::validate`] refuses or run limits that
+    /// [`RunPermits::new`] or [`RunWait::new`] refuses, a bound of the
     /// queue set-up's lock wait that [`SetupLockTimeout::new`] refuses, a PNG
     /// effort that
     /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
@@ -956,6 +1038,16 @@ impl Settings {
         let media = &settings.media;
         check_media_dirs(&media.root, &media.tmp_dir, &media.trash_dir)
             .map_err(media_dirs_error)?;
+        // Only the three limits come from the settings, so only they can
+        // fail here; the key names the one to fix.
+        settings
+            .rich_text
+            .policy()
+            .validate()
+            .map_err(|error| SettingsError::Invalid {
+                path: format!("{RICH_TEXT_KEY}.{}", error.key),
+                message: error.problem,
+            })?;
         Ok(settings)
     }
 
@@ -1106,6 +1198,17 @@ mod tests {
     /// The `password_hashing` value of the committed configurations.
     fn password_hashing() -> Value {
         json!({ "permits": "auto", "wait_secs": 5 })
+    }
+
+    /// The `rich_text` value of the committed configurations.
+    fn rich_text() -> Value {
+        json!({
+            "max_input_bytes": 2_097_152,
+            "max_nesting_depth": 256,
+            "max_output_bytes": 8_388_608,
+            "permits": 2,
+            "wait_secs": 5,
+        })
     }
 
     /// The `job_queue` value of the committed configurations.
@@ -1459,6 +1562,92 @@ mod tests {
         }
     }
 
+    /// A complete section whose `rich_text` value is [`rich_text`] with the
+    /// key `key` set to `value`, or left out for `None`.
+    fn with_rich_text(key: &str, value: Option<Value>) -> Value {
+        let mut section = section("x", &metrics());
+        let rich_text = section["rich_text"].as_object_mut().expect("an object");
+        match value {
+            Some(value) => rich_text.insert(key.to_owned(), value),
+            None => rich_text.remove(key),
+        };
+        section
+    }
+
+    #[test]
+    fn the_rich_text_limits_build_content_v1_with_them() {
+        let smaller = with_rich_text("max_input_bytes", Some(json!(4096)));
+        let settings = Settings::from_section(Some(&smaller)).expect("valid");
+        assert_eq!(
+            settings.rich_text.policy(),
+            SanitizePolicy {
+                max_input_bytes: 4096,
+                ..SanitizePolicy::content_v1()
+            }
+        );
+        // The committed values are the sanitiser's defaults.
+        let committed = section("x", &metrics());
+        let settings = Settings::from_section(Some(&committed)).expect("valid");
+        assert_eq!(settings.rich_text.policy(), SanitizePolicy::content_v1());
+        assert_eq!(settings.rich_text.permits.count().get(), 2);
+        assert_eq!(
+            settings.rich_text.wait_secs.duration(),
+            std::time::Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn bad_rich_text_limits_name_their_key_and_what_to_set() {
+        let key = |key: &str| format!("{RICH_TEXT_KEY}.{key}");
+        for (name, value, problem) in [
+            // The sanitiser's own checks (editor.md §7.2).
+            ("max_input_bytes", json!(1023), "must be from 1024 to"),
+            ("max_input_bytes", json!(16_777_217), "must be from 1024 to"),
+            ("max_nesting_depth", json!(31), "must be from 32 to 1024"),
+            ("max_nesting_depth", json!(1025), "must be from 32 to 1024"),
+            // Below the input limit, an unchanged body of the largest size
+            // would be refused.
+            ("max_output_bytes", json!(2_097_151), "must be from"),
+            ("max_output_bytes", json!(67_108_865), "must be from"),
+            // Serde's.
+            ("max_input_bytes", json!(-1), "invalid value: integer `-1`"),
+            ("max_nesting_depth", json!("256"), "invalid type: string"),
+            // The run limits.
+            ("permits", json!(0), "is 0; set a whole number from 1 to 8"),
+            ("permits", json!(9), "is 9; set a whole number from 1 to 8"),
+            ("permits", json!("auto"), "invalid type: string"),
+            ("wait_secs", json!(0), "is 0; set a whole number of seconds"),
+            (
+                "wait_secs",
+                json!(21),
+                "is 21; set a whole number of seconds",
+            ),
+            // No other key.
+            ("threads", json!(2), "unknown field `threads`"),
+        ] {
+            let found = invalid(&with_rich_text(name, Some(value.clone())));
+            assert_eq!(found.0, key(name), "{name} = {value}: {}", found.1);
+            assert!(
+                found.1.starts_with(problem),
+                "{name} = {value}: {}",
+                found.1
+            );
+        }
+        // No default: every key is written out.
+        for name in [
+            "max_input_bytes",
+            "max_nesting_depth",
+            "max_output_bytes",
+            "permits",
+            "wait_secs",
+        ] {
+            assert_eq!(
+                invalid(&with_rich_text(name, None)),
+                (RICH_TEXT_KEY.to_owned(), format!("missing field `{name}`"))
+            );
+        }
+    }
+
     /// The `public_site_url` of the committed test configuration.
     const SITE_URL: &str = "http://localhost";
 
@@ -1488,6 +1677,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1522,6 +1712,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1547,6 +1738,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
@@ -1564,6 +1756,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1581,6 +1774,7 @@ mod tests {
             "admin_auth": admin_auth_with_key(key),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1670,6 +1864,13 @@ mod tests {
                     permits: HashPermits::AUTO,
                     wait_secs: HashWait::new(5).expect("in range"),
                 },
+                rich_text: RichTextSettings {
+                    max_input_bytes: 2_097_152,
+                    max_nesting_depth: 256,
+                    max_output_bytes: 8_388_608,
+                    permits: RunPermits::new(2).expect("in range"),
+                    wait_secs: RunWait::new(5).expect("in range"),
+                },
                 job_queue: JobQueueSettings {
                     setup_lock_timeout_ms: SetupLockTimeout::new(2000).expect("in range"),
                 },
@@ -1724,6 +1925,7 @@ mod tests {
             "admin_auth": admin_auth,
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -1904,6 +2106,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "rich_text": rich_text(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": image_optimisation(),
@@ -1921,6 +2124,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "rich_text": rich_text(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": image_optimisation(),
@@ -1979,6 +2183,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),
@@ -2138,6 +2343,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "rich_text": rich_text(),
                 "job_queue": job_queue(),
                 "migrations": migrations(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
@@ -2157,6 +2363,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": { "png": png() },
@@ -2192,6 +2399,7 @@ mod tests {
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "rich_text": rich_text(),
                     "job_queue": job_queue(),
                     "migrations": migrations(),
                     "image_optimisation": image_optimisation(),
@@ -2255,6 +2463,7 @@ mod tests {
                     "admin_auth": {},
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "rich_text": rich_text(),
                     "job_queue": job_queue(),
                     "migrations": migrations(),
                     "image_optimisation": image_optimisation(),
@@ -2350,6 +2559,7 @@ mod tests {
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "rich_text": rich_text(),
                     "job_queue": job_queue(),
                     "migrations": migrations(),
                     "import": import(),
@@ -2718,6 +2928,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "rich_text": rich_text(),
             "job_queue": job_queue(),
             "migrations": migrations(),
             "image_optimisation": image_optimisation(),

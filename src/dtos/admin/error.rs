@@ -26,14 +26,16 @@
 //! `Retry-After` header. `server_busy` answers a sign-in, or another check
 //! of a password, that got no permit to hash it
 //! (`models::password_hashing`) or no database connection
-//! (`models::sign_in_connections`) in time, with a `Retry-After` header too.
-//! The seven
-//! codes of a refused rich-text
-//! body (editor.md §7.6) came with the validator that finds them,
-//! `domain::rich_text::validate_content`, before the post and page writes
-//! that answer them: each finding is a [`super::content::ContentError`],
-//! `{code, index, detail}`, and the codes needed their Hungarian messages
-//! first.
+//! (`models::sign_in_connections`) in time, and a write whose rich-text body
+//! got no permit at the sanitiser in time (`models::content`, under
+//! `settings.rich_text`), with a `Retry-After` header too.
+//! The seven codes of a refused rich-text body (editor.md §7.6) came with
+//! the validator that finds them, `domain::rich_text::validate_content`,
+//! before the post write that answers them: each finding is a
+//! [`super::content::ContentError`], `{code, index, detail}`, and the codes
+//! needed their Hungarian messages first. That answer is a
+//! [`super::content::ContentErrorEnvelope`]: this envelope with the first
+//! finding and every finding in `problems` (ADR 0094).
 //!
 //! The shared admin list contract (the first list, labels, parity SHR-02
 //! and SHR-03) adds the six refusals of a list request's query, one per
@@ -104,22 +106,24 @@
 //! that the item's kind does not use; `menu.internal_link_invalid` and
 //! `menu.external_link_invalid`, a link that is no path of the site or no
 //! `http` or `https` address; `menu.cycle`, an item under itself or one of
-//! its descendants, which only the moves of the tree can ask for, so no
-//! route of the menu answers it before they come (a create names no item
-//! and an edit no parent); and `menu.max_depth`, an item below the menu's
-//! two levels. A missing or trashed page or parent is the shared
-//! `field_unavailable_record`.
-//!
-//! The move of a menu item among its siblings (MENU-03, ADR 0018 §3.3) adds
-//! `menu.parent_change_unsupported`, the `422` on `parentId` of a move that
-//! names another parent than the item's own, until the move to another
-//! parent, a slice of its own, takes such a move.
+//! its descendants, which only a move to another parent can ask for (a
+//! create names no item and an edit no parent), on its `parentId`; and
+//! `menu.max_depth`, an item, or one of the items under a moved one, below
+//! the menu's two levels. A missing or trashed page or parent is the shared
+//! `field_unavailable_record`. The move of a menu item (MENU-03, ADR 0018
+//! §3.3) answers these on `parentId`, the member of its body.
 //!
 //! The event writes (parity EVT-02, EVT-03; ADR 0010 point 6) add
 //! `event.ends_before_start`, the `422` of an end before the start, on the
 //! field `ends_at`: the events' own, since no other resource has a start and
 //! an end. A time that the spring change skips is the shared
 //! `field_invalid_time` on its field.
+//!
+//! The dish trash (parity DSH-04; ADR 0011 §3, §6, ADR 0018 §4.1) adds
+//! `dish.has_live_days`, the `409` of a delete while a live canteen day uses
+//! the dish, and `dish.has_days`, that of a purge while any day does, one in
+//! the trash included, both naming the days by their dates, as the pages'
+//! two codes name the menu items.
 //!
 //! The Diáktoll issue writes (parity NEW-04; ADR 0019 §5) add the first
 //! fields that name a file of the media library by its path
@@ -262,8 +266,9 @@ pub enum ErrorCode {
     /// `422`: an embed of a rich-text body holds content.
     IframeContent,
     /// `422`: a rich-text body, or the sanitiser's output for it, is larger
-    /// than its limit, or a tag of the body has more attributes than
-    /// `MAX_ATTRIBUTES_PER_TAG` (ADR 0093).
+    /// than its limit, or a tag of the body, or all its `<html>` start tags
+    /// together, have more attributes than `MAX_ATTRIBUTES_PER_TAG` (ADR
+    /// 0093; its §6 for the `<html>` tags).
     ContentTooLarge,
     /// `422`: a rich-text body nests elements deeper than the limit.
     ContentTooDeep,
@@ -299,10 +304,12 @@ pub enum ErrorCode {
     /// same answer, whatever account it names. The `Retry-After` header says
     /// how many seconds to wait.
     TooManyAttempts,
-    /// `503`: the server is checking as many passwords as it can, or has no
-    /// free database connection for another sign-in. Nothing was done or
-    /// counted as a failure, and the answer says nothing about the password.
-    /// The `Retry-After` header says how many seconds to wait.
+    /// `503`: the server is checking as many passwords as it can, has no
+    /// free database connection for another sign-in, or is sanitising as many
+    /// rich-text bodies as it may (`models::content`, `settings.rich_text`).
+    /// Nothing was done, stored or counted as a failure, and the answer says
+    /// nothing about the password or the body. The `Retry-After` header says
+    /// how many seconds to wait.
     ServerBusy,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image
@@ -522,25 +529,44 @@ pub enum ErrorCode {
     #[serde(rename = "menu.external_link_invalid")]
     MenuExternalLinkInvalid,
     /// `422`: a menu item would be its own parent, or the child of one of its
-    /// descendants. `field`: `parent_id`. Reserved for the moves of the tree
-    /// (ADR 0018 §3.3): no route answers it yet, because a create names no
-    /// item that could be the parent and an edit never moves one.
+    /// descendants. `field`: `parentId`, of a move to another parent (ADR
+    /// 0018 §3.2, §3.3); a create names no item that could be the parent and
+    /// an edit never moves one, so they never answer it.
     #[serde(rename = "menu.cycle")]
     MenuCycle,
-    /// `422`: under the parent, the menu item would be deeper than the two
-    /// levels of the „Információk menü”. `field`: `parent_id`.
+    /// `422`: under the parent, the menu item, or one of the items under a
+    /// moved one, would be deeper than the two levels of the „Információk
+    /// menü”. `field`: `parent_id` of a create, `parentId` of a move.
     #[serde(rename = "menu.max_depth")]
     MenuMaxDepth,
-    /// `422`: a move of a menu item named another parent than the item's own.
-    /// So far a move only reorders an item among its siblings (ADR 0018
-    /// §3.3); the move to another parent comes with its own slice.
-    /// `field`: `parentId`.
-    #[serde(rename = "menu.parent_change_unsupported")]
-    MenuParentChangeUnsupported,
     /// `422`: an event's end is before its start, compared as instants.
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
     EventEndsBeforeStart,
+    /// `422`: a canteen day save holds fewer than two or more than three
+    /// dishes, or more than three slots (parity CAN-02, ADR 0018 §4.1).
+    /// `field`: `dish_ids`.
+    #[serde(rename = "canteen.dish_count")]
+    CanteenDishCount,
+    /// `422`: a slot of a canteen day save holds a dish that an earlier slot
+    /// holds too: a dish is on a day once. `field`: the later slot's path,
+    /// such as `dish_ids.2`.
+    #[serde(rename = "canteen.dish_repeated")]
+    CanteenDishRepeated,
+    /// `409`: another live canteen day has the date (ADR 0018 §4.1, the
+    /// index `canteen_days_live_date`). `field`: `date`.
+    #[serde(rename = "canteen.date_taken")]
+    CanteenDateTaken,
+    /// `409`: a dish cannot be moved to the trash while a canteen day that
+    /// is not in the trash uses it (ADR 0018 §4.1). `params`: `days`, the
+    /// dates of the latest few days, and `count`, how many there are.
+    #[serde(rename = "dish.has_live_days")]
+    DishHasLiveDays,
+    /// `409`: a dish cannot be deleted for good while any canteen day uses
+    /// it, one in the trash included (ADR 0011 §6). `params`: as for
+    /// `dish.has_live_days`.
+    #[serde(rename = "dish.has_days")]
+    DishHasDays,
     /// `422`: a save of the site settings holds more phone numbers than the
     /// record takes. `field`: `phones`; `params`: `max`, the limit.
     #[serde(rename = "site_settings.too_many_phones")]
@@ -807,8 +833,9 @@ impl ErrorCode {
             | Self::MenuExternalLinkInvalid
             | Self::MenuCycle
             | Self::MenuMaxDepth
-            | Self::MenuParentChangeUnsupported
             | Self::EventEndsBeforeStart
+            | Self::CanteenDishCount
+            | Self::CanteenDishRepeated
             | Self::SiteSettingsTooManyPhones
             | Self::SiteSettingsPhoneInvalid
             | Self::SiteSettingsOmIdentifierInvalid
@@ -840,6 +867,9 @@ impl ErrorCode {
             | Self::PageHasLiveMenuItems
             | Self::PageHasMenuItems
             | Self::PageRestoreSlugTaken
+            | Self::CanteenDateTaken
+            | Self::DishHasLiveDays
+            | Self::DishHasDays
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -1017,10 +1047,16 @@ impl ErrorCode {
                 "A menu item cannot be placed under itself or under one of its own items"
             }
             Self::MenuMaxDepth => "The menu has at most two levels",
-            Self::MenuParentChangeUnsupported => {
-                "A move keeps the menu item under its own parent: it reorders the item among its siblings"
-            }
             Self::EventEndsBeforeStart => "The event's end is before its start",
+            Self::CanteenDishCount => "A canteen day has at least two and at most three dishes",
+            Self::CanteenDishRepeated => "A dish is on a canteen day once",
+            Self::CanteenDateTaken => "Another canteen day has this date",
+            Self::DishHasLiveDays => {
+                "The dish cannot be moved to the trash while canteen days use it"
+            }
+            Self::DishHasDays => {
+                "The dish cannot be deleted for good while canteen days, also in the trash, use it"
+            }
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
                 "A phone number must hold at least one digit, and only the digits, spaces and the \
@@ -1324,15 +1360,15 @@ mod tests {
             (ErrorCode::MenuCycle, 422, "menu.cycle"),
             (ErrorCode::MenuMaxDepth, 422, "menu.max_depth"),
             (
-                ErrorCode::MenuParentChangeUnsupported,
-                422,
-                "menu.parent_change_unsupported",
-            ),
-            (
                 ErrorCode::EventEndsBeforeStart,
                 422,
                 "event.ends_before_start",
             ),
+            (ErrorCode::CanteenDishCount, 422, "canteen.dish_count"),
+            (ErrorCode::CanteenDishRepeated, 422, "canteen.dish_repeated"),
+            (ErrorCode::CanteenDateTaken, 409, "canteen.date_taken"),
+            (ErrorCode::DishHasLiveDays, 409, "dish.has_live_days"),
+            (ErrorCode::DishHasDays, 409, "dish.has_days"),
             (
                 ErrorCode::SiteSettingsTooManyPhones,
                 422,
@@ -1453,7 +1489,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

@@ -17,15 +17,19 @@
 //! write (parity SHR-10), as the authors' do (`super::authors`): the title,
 //! the description, the date, the labels, the author, the colour, `featured`
 //! and `published`, and beside it the index image and, for an edit, the
-//! gallery (below). The content comes with its own slice, and a save leaves it
-//! as it is. Each writes the row, the rows of [`super::post_labels`], then the
-//! post's next revision ([`PostRevision`]) and its activity entry, whose label
-//! is the title, through `revisions::record_save`, all in that one transaction
-//! (SHR-11). The row is written also when only the labels changed, so its
-//! `updated_at` and `updated_by` always name the last save (POS-H16). Whether
-//! an account may make a save at all is the caller's question, the writer lock
-//! (`crate::domain::authz::check_post_save`), asked of the row that
-//! [`Model::lock_live_by_id`] holds.
+//! gallery (below). An edit also writes the body when the request sent one,
+//! through the content write service (`super::content`): only a
+//! [`StoredContent`] reaches the body columns, which [`PostEdit`] carries and
+//! the edit's own `UPDATE` sets with the other columns. An edit without one
+//! leaves the stored body as it is, and a create writes none. Each writes the
+//! row, the rows of [`super::post_labels`], then the post's next revision
+//! ([`PostRevision`], which holds the body) and its activity entry, whose
+//! label is the title, through `revisions::record_save`, all in that one
+//! transaction (SHR-11). The row is written also when only the labels
+//! changed, so its `updated_at` and `updated_by` always name the last save
+//! (POS-H16). Whether an account may make a save at all is the caller's
+//! question, the writer lock (`crate::domain::authz::check_post_save`), asked
+//! of the row that [`Model::lock_live_by_id`] holds.
 //!
 //! **A published post has a live author** (ADR 0018 §1.3), or
 //! [`refused_publish`] says what it lacks, on every save of one and not only
@@ -115,7 +119,9 @@ use serde_json::Value;
 pub use super::_entities::posts::{ActiveModel, Column, Entity, Model};
 use super::{
     activity_log::{self, EntityRef, Entry},
-    authors, labels,
+    authors,
+    content::StoredContent,
+    labels,
     list_page::{self, Page},
     owned_files::{files_of_record, kept_image, kept_images},
     post_labels,
@@ -214,6 +220,45 @@ pub struct EditedImages<'a> {
     /// The addresses of the whole gallery after the save, in order
     /// ([`kept_images`]).
     pub gallery: &'a [String],
+}
+
+/// What an edit of a post saves ([`ActiveModel::edit`]): the properties, the
+/// images and, when the request sent one, the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostEdit<'a> {
+    /// The checked properties.
+    pub input: &'a PostInput,
+    /// The index image and the gallery.
+    pub images: EditedImages<'a>,
+    /// The body that the content write service accepted, or `None` to keep
+    /// the stored one.
+    pub content: Option<&'a StoredContent>,
+}
+
+impl<'a> PostEdit<'a> {
+    /// An edit of the properties and the images that keeps the stored body.
+    ///
+    /// - `input`: the checked properties.
+    /// - `images`: the index image and the gallery.
+    #[must_use]
+    pub const fn new(input: &'a PostInput, images: EditedImages<'a>) -> Self {
+        Self {
+            input,
+            images,
+            content: None,
+        }
+    }
+
+    /// This edit with `content` as the post's new body.
+    ///
+    /// - `content`: the body that the content write service accepted.
+    #[must_use]
+    pub const fn with_content(self, content: &'a StoredContent) -> Self {
+        Self {
+            content: Some(content),
+            ..self
+        }
+    }
 }
 
 /// Why a preview token was not replaced, when that is why
@@ -831,12 +876,13 @@ impl Model {
             images: self.images.clone(),
             featured: self.featured,
             published: self.published,
+            content: self.content.clone(),
         })
     }
 }
 
 impl ActiveModel {
-    /// Saves `input` over this live post as `actor`: the row and its labels,
+    /// Saves `edit` over this live post as `actor`: the row and its labels,
     /// then its next revision and the `update` entry (`revert` for a save that
     /// was loaded from an earlier revision) with the names of the changed
     /// fields, in `txn` (ADR 0011 §7), and returns the stored row.
@@ -848,8 +894,9 @@ impl ActiveModel {
     ///   back on any error.
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
-    /// - `input`: the checked properties.
-    /// - `images`: the index image and the gallery.
+    /// - `edit`: the checked properties, the index image and the gallery, and
+    ///   the body that the content write service accepted, if the request
+    ///   sent one ([`PostEdit`]).
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
@@ -857,9 +904,12 @@ impl ActiveModel {
     ///   entry; `None` outside a request.
     ///
     /// A save that changes `published` also writes the `publish` or
-    /// `unpublish` entry (the module documentation). It saves whatever
-    /// `input` says: the caller asks `crate::domain::authz::check_post_save`
-    /// first, of a row it holds with [`Model::lock_live_by_id`].
+    /// `unpublish` entry (the module documentation). A body is written in the
+    /// same `UPDATE` as the other columns, with its search text and policy
+    /// version ([`StoredContent::post_columns`]), so the revision holds it;
+    /// without one, the stored body stays. It saves whatever `edit` says: the
+    /// caller asks `crate::domain::authz::check_post_save` first, of a row it
+    /// holds with [`Model::lock_live_by_id`].
     ///
     /// # Errors
     ///
@@ -883,11 +933,15 @@ impl ActiveModel {
         self,
         txn: &DatabaseTransaction,
         actor: Actor,
-        input: &PostInput,
-        images: EditedImages<'_>,
+        edit: PostEdit<'_>,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
+        let PostEdit {
+            input,
+            images,
+            content,
+        } = edit;
         let id = self.stored_id()?;
         // Before the links are read: a second save of the post waits here, and
         // then compares with what this one stored.
@@ -908,6 +962,12 @@ impl ActiveModel {
             index_image: ActiveValue::Set(index_image),
             images: ActiveValue::Set(gallery.into()),
             ..saved_columns(actor, input)
+        };
+        // One statement for the body and the other columns: the body, its
+        // search text and its policy version never disagree (ADR 0013 §6).
+        let columns = match content {
+            Some(content) => content.post_columns(columns),
+            None => columns,
         };
         let post = update_live(txn, id, Entity::update_many().set(columns)).await?;
         post_labels::Model::replace_label_ids(txn, id, &stored_labels, input.label_ids()).await?;

@@ -9,6 +9,10 @@
 //! the write contract of `super::write`. Both answer the saved post as a
 //! [`PostResponse`], and so do the image uploads, `POST
 //! /api/admin/posts/{id}/index_image` and `POST /api/admin/posts/{id}/images`.
+//! An update may bring the post's body, which the content write service
+//! stores (`crate::models::content`): a refused one answers
+//! `super::content::ContentErrorEnvelope`, and the answer to one that the
+//! sanitiser changed carries `normalized` (`super::content::ContentNormalized`).
 //! [`post_input_envelope`] is the answer to a save that cannot be stored,
 //! [`post_save_refusal_code`] to one that the account may not make, and
 //! [`publish_error_envelope`] to a published post that lacks something.
@@ -33,6 +37,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{
+    content::ContentNormalized,
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
     trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
@@ -54,9 +59,10 @@ use crate::{
 // The doc comment above is exported into the TypeScript binding. The
 // description and the ids of the labels and the author are in the list too,
 // although no column shows them: ra-core opens a record's page with the
-// list's row, so the two have one shape. So is the gallery. The content comes
-// with its own slice. The preview token stays out of the list: whoever
-// holds it can read the draft without signing in (ADR 0018).
+// list's row, so the two have one shape. So is the gallery. The body comes
+// with the post form's content tab, which will read it on its own. The preview
+// token stays out of the list: whoever holds it can read the draft without
+// signing in (ADR 0018).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostResponse {
@@ -104,6 +110,12 @@ pub struct PostResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deleted: Option<DeletionResponse>,
+    /// What the server changed in the body that an update sent, which it
+    /// stored as the sanitiser wrote it: only in the answer to such an
+    /// update (the drift canary, ADR 0013 §5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub normalized: Option<ContentNormalized>,
 }
 
 /// What the post form fills in when it opens: the same for every account.
@@ -282,7 +294,7 @@ impl<'de> Deserialize<'de> for PostRequest {
 }
 
 /// The body of a post update: the members of `PostRequest`, under the same
-/// rules, the index image and the gallery.
+/// rules, the index image, the gallery and, optionally, the post's body.
 ///
 /// The image is always sent: the address that the post's `index_image` has
 /// keeps it, and the address that one of the post's revisions shows brings that
@@ -297,7 +309,16 @@ impl<'de> Deserialize<'de> for PostRequest {
 /// address is refused with `field_unknown_image`, and a repeated one counts
 /// once. A new image is added to the end on its own,
 /// `POST /api/admin/posts/{id}/images`.
-// The doc comment above is exported into the TypeScript binding.
+///
+/// The body, `content`, is the rich-text editor's HTML. Left out, the stored
+/// body stays as it is; it cannot be `null`. The server stores it as its
+/// sanitiser writes it (ADR 0013 §5): a body that the sanitiser or the checks
+/// of an admin write refuse answers `422` with the field `content` and every
+/// finding in `problems` (`ContentErrorEnvelope`), and the answer to a body
+/// that the sanitiser changed carries `normalized`, with the stored body.
+// The doc comment above is exported into the TypeScript binding. The body is
+// optional because the post form's content tab, which sends it, comes with
+// the editor; until then the form leaves it out and every save keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostEditRequest {
@@ -309,6 +330,9 @@ pub struct PostEditRequest {
     pub index_image: Option<String>,
     /// The addresses of the gallery after the save, in order; `[]` for none.
     pub images: Vec<String>,
+    /// The post's body, HTML; left out to keep the stored one.
+    #[ts(optional)]
+    pub content: Option<String>,
 }
 
 /// The members of a [`PostEditRequest`], read as [`PostFields`] are, which
@@ -332,6 +356,18 @@ struct PostEditFields {
     #[serde(deserialize_with = "Option::deserialize")]
     index_image: Option<String>,
     images: Vec<String>,
+    // Optional, and never `null`: absent keeps the stored body, while a `null`
+    // could only mean to clear it, which no form asks for.
+    #[serde(default, deserialize_with = "present_body")]
+    content: Option<String>,
+}
+
+/// Reads a `content` that is present: a string, never `null`. Its absence is
+/// `None`, through `#[serde(default)]`.
+///
+/// - `deserializer`: the deserializer at the member.
+fn present_body<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 impl<'de> Deserialize<'de> for PostEditRequest {
@@ -351,10 +387,11 @@ impl<'de> Deserialize<'de> for PostEditRequest {
             published,
             index_image,
             images,
+            content,
         } = deserialize_object(
             deserializer,
             "a JSON object with the members title, description, date, label_ids, author_id, \
-             color, featured, published, index_image and images",
+             color, featured, published, index_image and images, and optionally content",
         )?;
         Ok(Self {
             properties: PostRequest {
@@ -369,6 +406,7 @@ impl<'de> Deserialize<'de> for PostEditRequest {
             },
             index_image,
             images,
+            content,
         })
     }
 }
@@ -450,8 +488,8 @@ mod tests {
         domain::{
             input::{FieldError, FieldRule},
             posts::{
-                AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, IMAGES_FIELD,
-                LABEL_IDS_FIELD, PUBLISHED_FIELD, TITLE_FIELD,
+                AUTHOR_ID_FIELD, COLOR_FIELD, CONTENT_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD,
+                IMAGES_FIELD, LABEL_IDS_FIELD, PUBLISHED_FIELD, TITLE_FIELD,
             },
         },
         dtos::admin::history::ActorResponse,
@@ -474,6 +512,7 @@ mod tests {
             published: true,
             version: "2026-12-09T08:15:30Z".parse().expect("RFC 3339"),
             deleted: None,
+            normalized: None,
         };
         let mut json = json!({
             "id": 12,
@@ -496,10 +535,25 @@ mod tests {
                 at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
                 by: ActorResponse::System,
             }),
+            ..post.clone()
+        };
+        let mut trashed_json = json.clone();
+        trashed_json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(
+            serde_json::to_value(trashed).expect("serializes"),
+            trashed_json
+        );
+        // The answer to an update whose body the sanitiser changed.
+        let normalized = PostResponse {
+            normalized: Some(ContentNormalized {
+                content: "<p>x</p>".to_owned(),
+                rules: vec![],
+                removals: vec![],
+            }),
             ..post
         };
-        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
-        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+        json["normalized"] = json!({"content": "<p>x</p>", "rules": [], "removals": []});
+        assert_eq!(serde_json::to_value(normalized).expect("serializes"), json);
     }
 
     #[test]
@@ -697,16 +751,33 @@ mod tests {
                     properties: properties.clone(),
                     index_image: image.map(str::to_owned),
                     images: gallery.map(str::to_owned).into(),
+                    content: None,
                 }
             );
         }
-        // What the create refuses, the edit refuses too.
+        // The body is optional: sent, it is taken as it is.
+        for content in ["", "<p>Szöveg</p>", "<p onclick=\"x\">nyers</p>"] {
+            let mut body = body.clone();
+            body[CONTENT_FIELD] = json!(content);
+            assert_eq!(
+                serde_json::from_value::<PostEditRequest>(body)
+                    .expect("valid")
+                    .content
+                    .as_deref(),
+                Some(content)
+            );
+        }
+        // What the create refuses, the edit refuses too, and a body that is
+        // no text, `null` included.
         for (member, value) in [
             ("id", json!(1)),
             (INDEX_IMAGE_FIELD, json!(5)),
             (IMAGES_FIELD, json!(null)),
             (IMAGES_FIELD, json!([null])),
             (IMAGES_FIELD, json!({ "0": "a.jpg" })),
+            (CONTENT_FIELD, json!(null)),
+            (CONTENT_FIELD, json!(5)),
+            (CONTENT_FIELD, json!(["<p>x</p>"])),
         ] {
             let mut body = body.clone();
             body[member] = value;

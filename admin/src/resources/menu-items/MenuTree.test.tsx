@@ -9,8 +9,10 @@
  * `src/components/tree/Tree.test.tsx` and the generic screen around it in
  * `src/components/tree/TreeWithDetails.test.tsx`. These tests check what
  * the menu's screen shows, what it asks for, and where its links and
- * buttons lead, with the real forms in its pane, and a move with „Le”; the
- * test setup fails a test on a missing Hungarian key. The move buttons'
+ * buttons lead, with the real forms in its pane and their parent picker,
+ * which offers the menücsoportok of the tree, a move with „Le”, and moves
+ * with „Beljebb” and „Kijjebb” under the menu's two levels; the test setup
+ * fails a test on a missing Hungarian key. The move buttons'
  * access gate and their focus are tested in
  * `src/components/tree/MoveButtons.test.tsx`.
  */
@@ -154,20 +156,36 @@ function mountMenu({
       saves.push([`${method} ${url.pathname}`, body])
       const moved = /^\/api\/admin\/menu-items\/(\d+)\/move$/.exec(url.pathname)
       if (method === "POST" && moved !== null) {
-        // The server's move among siblings: the list renumbered with the
-        // item at the clamped index, and the whole tree in the answer.
-        const item = stored.find(({ id }) => id === Number(moved[1]))
-        const list = stored
-          .filter((each) => each.parent_id === item?.parent_id)
-          .sort((a, b) => a.position - b.position)
-          .filter((each) => each !== item)
-        const index = Math.max(0, Math.min(Number(body.index), list.length))
-        if (item !== undefined) {
-          list.splice(index, 0, item)
+        // The server's move: the item at the clamped index of its new
+        // parent's list, both lists renumbered, and the whole tree in the
+        // answer.
+        const at = stored.findIndex(({ id }) => id === Number(moved[1]))
+        const parentId = body.parentId as number | null
+        const parent = stored.find(({ id }) => id === parentId)
+        const before = stored[at].parent_id
+        stored[at] = {
+          ...stored[at],
+          parent_id: parentId,
+          parent_name: parent?.name ?? null,
         }
-        list.forEach((each, position) => {
-          stored[stored.indexOf(each)] = { ...each, position }
-        })
+        const listOf = (parentOf: number | null) =>
+          stored
+            .filter(
+              (each) => each.parent_id === parentOf && each !== stored[at]
+            )
+            .sort((a, b) => a.position - b.position)
+        const list = listOf(parentId)
+        list.splice(
+          Math.max(0, Math.min(Number(body.index), list.length)),
+          0,
+          stored[at]
+        )
+        const lists = before === parentId ? [list] : [list, listOf(before)]
+        for (const renumbered of lists) {
+          renumbered.forEach((each, position) => {
+            stored[stored.indexOf(each)] = { ...each, position }
+          })
+        }
         return Response.json({ data: stored, total: stored.length })
       }
       if (method === "POST") {
@@ -208,21 +226,17 @@ function mountMenu({
     if (item !== undefined) {
       return Response.json(item)
     }
+    // The empty history panel of an item's edit form.
+    if (
+      /^\/api\/admin\/menu-items\/\d+\/(revisions|activity)$/.test(url.pathname)
+    ) {
+      return Response.json({ data: [], total: 0 })
+    }
     switch (url.pathname) {
       case "/api/admin/auth/me":
         return Response.json(me(actions))
-      // The parent picker's reads: the chosen menücsoport, and the offered
-      // top level.
-      case "/api/admin/menu-items": {
-        const ids = url.searchParams.getAll("id").map(Number)
-        const rows = stored.filter(({ id, parent_id }) =>
-          ids.length > 0 ? ids.includes(id) : parent_id === null
-        )
-        return Response.json({ data: rows, total: rows.length })
-      }
-      // The empty history panel of the edit form.
-      case "/api/admin/menu-items/2/revisions":
-      case "/api/admin/menu-items/2/activity":
+      // The page picker of a page link's edit form, which reads its page.
+      case "/api/admin/pages":
         return Response.json({ data: [], total: 0 })
       default:
         throw new Error(`unexpected request: ${method} ${url.pathname}`)
@@ -284,16 +298,20 @@ const itemLinks = (nav: HTMLElement) =>
 const newChild = (name: string) => tree.new_child.replace("%{name}", name)
 
 /**
- * The parent picker's button that takes a chosen menücsoport off.
+ * The radio button of the parent picker in the create form.
  *
- * @param name - the menücsoport's name.
- * @returns its label.
+ * @param name - a menücsoport's name, or „Felső szint”.
+ * @returns the button, once the picker shows the tree.
  */
-const takeOff = (name: string) =>
-  hu.app.form.picker.remove.replace("%{name}", name)
+const parentOption = async (name: string) =>
+  within(
+    await screen.findByRole("radiogroup", {
+      name: hu.resources.menu_items.fields.parent_id,
+    })
+  ).getByRole("radio", { name })
 
-/** The parent picker's button while no menücsoport is chosen. */
-const CHOOSE_PARENT = `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.choose}`
+/** The top level's button in the parent picker. */
+const TOP_LEVEL = hu.resources.menu_items.top_level
 
 /**
  * The label of a node's expand button.
@@ -441,12 +459,10 @@ describe("the „Információk menü” tree", () => {
     expect(
       await screen.findByRole("heading", { name: "Menüpont létrehozása" })
     ).toBeInTheDocument()
-    // The parent picker holds the menücsoport, so its button replaces it.
-    expect(
-      await screen.findByRole("button", {
-        name: `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.replace}`,
-      })
-    ).toBeInTheDocument()
+    // The parent picker holds the menücsoport.
+    await waitFor(async () => {
+      expect(await parentOption("Rólunk")).toBeChecked()
+    })
     await userEvent.type(
       await screen.findByRole("textbox", { name: /^Név/ }),
       "Hírek"
@@ -460,9 +476,8 @@ describe("the „Információk menü” tree", () => {
       screen.getByRole("textbox", { name: /^Link/ }),
       "/hirek"
     )
-    // The save makes ra-core read the menu items' queries again, the
-    // picker's among them, and react-query cancels such a read that is
-    // still open; under jsdom ra-core logs that abort, as a browser never
+    // The save makes ra-core read the menu items' queries again, and
+    // react-query cancels such a read that is still open; under jsdom ra-core logs that abort, as a browser never
     // does (`MenuItemForm.test.tsx` says why). This test accepts exactly
     // that.
     const consoleError = vi
@@ -514,11 +529,7 @@ describe("the „Információk menü” tree", () => {
       await screen.findByRole("heading", { name: "Menüpont létrehozása" })
     ).toBeInTheDocument()
     expect(router.state.location.search).toBe("")
-    expect(
-      screen.getByRole("button", {
-        name: `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.choose}`,
-      })
-    ).toBeInTheDocument()
+    expect(await parentOption(TOP_LEVEL)).toBeChecked()
     // No item is marked while a new one is being made.
     expect(
       within(await findTree())
@@ -533,18 +544,18 @@ describe("the „Információk menü” tree", () => {
     await userEvent.click(
       await within(nav).findByRole("link", { name: newChild("Rólunk") })
     )
-    expect(
-      await screen.findByRole("button", { name: takeOff("Rólunk") })
-    ).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await parentOption("Rólunk")).toBeChecked()
+    })
     // ra-core's form reads the parent of the address only when it mounts:
     // the same form would keep Rólunk here.
     await userEvent.click(
       within(nav).getByRole("link", { name: newChild("Tanulóknak") })
     )
-    expect(
-      await screen.findByRole("button", { name: takeOff("Tanulóknak") })
-    ).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: takeOff("Rólunk") })).toBeNull()
+    await waitFor(async () => {
+      expect(await parentOption("Tanulóknak")).toBeChecked()
+    })
+    expect(await parentOption("Rólunk")).not.toBeChecked()
     await userEvent.type(
       await screen.findByRole("textbox", { name: /^Név/ }),
       "Órarend"
@@ -585,16 +596,16 @@ describe("the „Információk menü” tree", () => {
     await userEvent.click(
       await within(nav).findByRole("link", { name: newChild("Rólunk") })
     )
-    expect(
-      await screen.findByRole("button", { name: takeOff("Rólunk") })
-    ).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await parentOption("Rólunk")).toBeChecked()
+    })
     await userEvent.click(
       screen.getByRole("link", { name: tree.new_top_level })
     )
-    expect(
-      await screen.findByRole("button", { name: CHOOSE_PARENT })
-    ).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: takeOff("Rólunk") })).toBeNull()
+    await waitFor(async () => {
+      expect(await parentOption(TOP_LEVEL)).toBeChecked()
+    })
+    expect(await parentOption("Rólunk")).not.toBeChecked()
     expect(router.state.location.search).toBe("")
   })
 
@@ -706,5 +717,84 @@ describe("the „Információk menü” tree", () => {
     expect(
       within(nav).getByRole("button", { name: hu.tree.move_down })
     ).toBeDisabled()
+  })
+
+  it.each([
+    // Partner is the first item of Rólunk: no item above it to go under.
+    ["/admin/menu_items/2", "Partner", false, true],
+    // Under Partner it would be a third level.
+    ["/admin/menu_items/3", "Beiskolázás", false, true],
+    // Rólunk is first; a menücsoport with items could go nowhere anyway.
+    ["/admin/menu_items/1", "Rólunk", false, false],
+    // An empty menücsoport may go into the one above it.
+    ["/admin/menu_items/4", "Tanulóknak", true, false],
+  ] as const)(
+    "at %s offers %s „Beljebb” %s and „Kijjebb” %s within the menu's two levels",
+    async (entry, _name, inEnabled, outEnabled) => {
+      mountMenu({ entry })
+      const nav = await findTree()
+      const moveIn = await within(nav).findByRole("button", {
+        name: hu.tree.move_in,
+      })
+      expect(moveIn.hasAttribute("disabled")).toBe(!inEnabled)
+      expect(
+        within(nav)
+          .getByRole("button", { name: hu.tree.move_out })
+          .hasAttribute("disabled")
+      ).toBe(!outEnabled)
+    }
+  )
+
+  it("moves an empty menücsoport into the one above it with „Beljebb”, and out after it again with „Kijjebb”", async () => {
+    const { saves } = mountMenu({ entry: "/admin/menu_items/4" })
+    const nav = await findTree()
+    await userEvent.click(
+      await within(nav).findByRole("button", { name: hu.tree.move_in })
+    )
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["POST /api/admin/menu-items/4/move", { parentId: 1, index: 2 }],
+      ])
+    })
+    const group = within(nav).getByRole("button", { name: toggle("Rólunk") })
+    const children = () =>
+      document.getElementById(group.getAttribute("aria-controls") ?? "")
+    await waitFor(() => {
+      expect(
+        within(children() as HTMLElement)
+          .getAllByRole("link", { name: /^(Partner|Beiskolázás|Tanulóknak)$/ })
+          .map((link) => link.textContent)
+      ).toEqual(["Partner", "Beiskolázás", "Tanulóknak"])
+    })
+    // In Rólunk it is the last item; going in again would make a third
+    // level.
+    await waitFor(() => {
+      expect(
+        within(nav).getByRole("button", { name: hu.tree.move_in })
+      ).toBeDisabled()
+    })
+    await userEvent.click(
+      within(nav).getByRole("button", { name: hu.tree.move_out })
+    )
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]).toEqual([
+      "POST /api/admin/menu-items/4/move",
+      { parentId: null, index: 1 },
+    ])
+    await waitFor(() => {
+      expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+        "Rólunk",
+        "Partner",
+        "Beiskolázás",
+        "Tanulóknak",
+      ])
+    })
+    expect(
+      within(children() as HTMLElement).queryByRole("link", {
+        name: "Tanulóknak",
+      })
+    ).toBeNull()
   })
 })

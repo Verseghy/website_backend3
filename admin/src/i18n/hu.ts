@@ -498,6 +498,9 @@ export const hu = {
         label_ids: "Címkék azonosítói",
         author_id: "Szerző azonosítója",
         images: "Galéria",
+        // Only in the history's list of changed fields: the history never
+        // shows the body itself (ADR 0011 §4).
+        content: "Tartalom",
       },
       // The help texts under the inputs (SHR-08): where the public site shows
       // the value.
@@ -665,9 +668,9 @@ export const hu = {
         external_link:
           "Egy másik weboldal teljes címe http:// vagy https:// kezdettel, például https://example.org/.",
         parent_id:
-          "Üresen hagyva a menüpont a felső szintre kerül. Csak felső szintű menüpont lehet menücsoport. Az új menüpont a menücsoport végére kerül.",
+          "A „Felső szint” választásával a menüpont maga lesz menücsoport. Csak felső szintű menüpont lehet menücsoport, ezért a többi nem választható. Az új menüpont a választott szint végére kerül.",
         parent_fixed:
-          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik.",
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik. Áthelyezni a fán, a „Fel”, „Le”, „Beljebb” és „Kijjebb” gombokkal lehet.",
       },
       // In the menücsoport column, for an item without one.
       top_level: "Felső szint",
@@ -787,10 +790,25 @@ export const hu = {
         weekday: "Nap",
         // The day's dishes by course, each as `dish`.
         dishes: "Ételek",
+        // The form's three slots, which the history panel names this way
+        // too: the ids of the dishes in the order of their slots.
+        dish_ids: "Ételek",
       },
       // One dish of the list's cell: its course (`enums.dish_course`) and
       // its name.
       dish: "%{course}: %{name}",
+      // The single-day form's three slots, each one dish (ADR 0018 §4.5).
+      slots: {
+        first: "1. étel",
+        second: "2. étel",
+        third: "3. étel",
+      },
+      // The help texts under the inputs (SHR-08).
+      help: {
+        date: "Egy napra egy étlap tartozhat. Hétvégi tanítási napot is itt lehet felvenni.",
+        dish_ids:
+          "Két vagy három étel. A honlap fogásonként mutatja őket, egy fogáson belül ebben a sorrendben; az üresen hagyott hely kimarad.",
+      },
     },
     // The site settings (parity NEW-03, ADR 0019 §5): one record, what the
     // public site's footer shows, which the screen edits in place. It has
@@ -1164,15 +1182,31 @@ export const hu = {
     // The disclosure button of a node with children; `name` is the node's.
     // Its state is in aria-expanded, so the label stays the same.
     toggle: "„%{name}” alatti elemek megjelenítése vagy elrejtése",
-    // The moves of the selected node among its siblings (ADR 0018 §3.4,
-    // "Keyboard and buttons"), with what each does in its tooltip.
+    // The moves of the selected node (ADR 0018 §3.4, "Keyboard and
+    // buttons"), with what each does in its tooltip: up and down among its
+    // siblings, in (last under the sibling above it) and out (right after
+    // its parent).
     move_up: "Fel",
     move_up_help: "„%{name}” mozgatása egy hellyel feljebb, a saját szintjén",
     move_down: "Le",
     move_down_help: "„%{name}” mozgatása egy hellyel lejjebb, a saját szintjén",
+    move_in: "Beljebb",
+    move_in_help:
+      "„%{name}” áthelyezése a fölötte lévő elem alá, annak utolsó elemeként",
+    move_out: "Kijjebb",
+    move_out_help:
+      "„%{name}” áthelyezése egy szinttel kijjebb, közvetlenül a mostani szülője után",
     // The status line after a move, which a screen reader reads: where the
-    // node went among how many.
+    // node went among how many; after a move to another parent, also under
+    // which one (`parent` is its name), or that it is on the top level.
     moved: "„%{name}” új helye: %{place}. a(z) %{count} közül.",
+    moved_under:
+      "„%{name}” új helye: „%{parent}” alatt %{place}. a(z) %{count} közül.",
+    moved_top:
+      "„%{name}” új helye: a felső szinten %{place}. a(z) %{count} közül.",
+    // The parent picker of a form (ADR 0018 §3.4, "Parent picker"): an
+    // option that the depth cap rules out says why in its tooltip.
+    parent_over_cap: "Ez alá nem kerülhet új elem: túl mély lenne.",
   },
   // The media library screen (ADR 0015 §5).
   media: {
@@ -1723,8 +1757,9 @@ export const hu = {
     //   unit of its own. Both numbers measure the same thing (`measured`:
     //   the submitted body, or what the sanitiser wrote from it), so the
     //   message never sets a limit against a size it does not apply to.
-    //   With `measured: "attributes"` both count the attributes of one tag
-    //   (ADR 0093), and the editor fills them in as plain numbers.
+    //   With `measured: "attributes"` both count the attributes of one tag,
+    //   or of the body's `<html>` tags together (ADR 0093), and the editor
+    //   fills them in as plain numbers.
     image_alt_missing: "A(z) %{index}. képnek nincs alternatív szövege.",
     image_src_rejected:
       "A(z) %{index}. kép forrása nem engedélyezett. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",
@@ -1758,9 +1793,11 @@ export const hu = {
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
     // The server is checking or hashing as many passwords as it can (the
-    // sign-ins, the password changes, the issue of a temporary password), or
-    // its database is too slow for another sign-in. It says nothing about what
-    // was typed, and a few seconds later it works again.
+    // sign-ins, the password changes, the issue of a temporary password), its
+    // database is too slow for another sign-in, or it is sanitising as many
+    // rich-text bodies as it may (a post saved with its body). It says nothing
+    // about what was typed or written, nothing was saved, and a few seconds
+    // later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
@@ -1948,19 +1985,33 @@ export const hu = {
       "A belső link perjellel (/) kezdődik, utána nem jöhet még egy perjel vagy fordított perjel, és nem lehet benne szóköz. Például: /misc/colleagues",
     "menu.external_link_invalid":
       "Adj meg egy teljes webcímet http:// vagy https:// kezdettel, például https://example.org/!",
-    // ADR 0018 §3.2 gives both texts. Only the moves of the tree can meet
-    // `menu.cycle`; the code is in the contract already.
+    // ADR 0018 §3.2 gives both texts. A create meets `menu.max_depth`, and a
+    // move to another parent both (on the move's `parentId`).
     "menu.cycle":
       "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
     "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
-    // A move that names another parent than the item's own (ADR 0018 §3.3):
-    // so far a move only reorders an item among its siblings. The tree's
-    // „Fel” and „Le” keep the parent, so only another client meets it.
-    "menu.parent_change_unsupported":
-      "A menüpont csak a saját szintjén belül helyezhető át, a menücsoportja nem változhat.",
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
+    // A canteen day's own rules (parity CAN-02; ADR 0018 §4.1 gives the
+    // texts of the count and of the date): the dishes as a whole, a dish in a
+    // later slot that an earlier one holds, and a day that another day has,
+    // at the date.
+    "canteen.dish_count":
+      "Egy naphoz legalább két és legfeljebb három étel tartozhat.",
+    "canteen.dish_repeated":
+      "Ez az étel egy korábbi helyen már szerepel: egy étel egy napon egyszer lehet.",
+    "canteen.date_taken": "Erre a napra már van étlap.",
+    // A dish on the menus of canteen days (parity DSH-04, ADR 0018 §4.1,
+    // ADR 0011 §3, §6): the delete counts the live days, the permanent
+    // delete every one, those in the trash included. `days` is the dates of
+    // the latest few, as ADR 0021 §5 writes a day, with „…” at the end when
+    // there are more, so it ends the text; `count` is the number of all. A
+    // day gets another dish on its own form among the canteen days.
+    "dish.has_live_days":
+      "Az étel nem törölhető, mert %{count} menzanap étlapján szerepel. Előbb válassz ezeken a napokon másik ételt! Napok: %{days}",
+    "dish.has_days":
+      "Az étel nem törölhető véglegesen, mert %{count} menzanap étlapján szerepel, a lomtárban lévőket is számítva. Napok: %{days}",
     // The site settings' own rules (parity NEW-03), each at its input: the
     // list of phones, one phone's number, the OM identifier. One code
     // refuses a number of another character and one without a digit, such

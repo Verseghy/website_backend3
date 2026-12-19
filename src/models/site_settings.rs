@@ -13,7 +13,10 @@
 //! ADR 0025), and the pre-import invariant keeps the seed's tables empty
 //! until then (`AGENTS.md`). [`Model::find_record`] then finds nothing, and
 //! the admin API answers the empty record, whose version is
-//! [`NEVER_SAVED_VERSION`].
+//! [`NEVER_SAVED_VERSION`]. The public read API, `GET /api/v1/settings`,
+//! reads the record through [`Model::find_live_record`], the table's
+//! live-row finder, and answers the empty record too (research: DECISIONS
+//! R59 (D266)).
 //!
 //! **The save** ([`Model::save`]) takes the transaction, the actor, a
 //! checked [`SiteSettingsInput`], the only value it writes (parity SHR-10),
@@ -207,6 +210,36 @@ impl Model {
     where
         C: ConnectionTrait,
     {
+        Ok(Entity::find_by_id(RECORD_ID).one(db).await?)
+    }
+
+    /// The settings record as the public read API reads it,
+    /// `GET /api/v1/settings` (public-api.md §7.16), or `None` before its
+    /// first save: the live-row finder of the table (ADR 0011 §3).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// The record has no trash (ADR 0011 §1, ADR 0019 §5: it cannot be
+    /// deleted), so the table has no `deleted_at` and every row is live:
+    /// there is nothing to filter, and the finder reads what
+    /// [`Model::find_record`] reads. A public module still calls it under
+    /// this name, because the architecture check of `tests/architecture.rs`
+    /// lets a public module read rows only through a finder named `live`.
+    /// That check lists `site_settings` among the tables without a trash,
+    /// lets their live-row finders go without a trash filter only while
+    /// they read their own table alone, and fails once the table has a
+    /// `deleted_at`, which this finder would then have to filter.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_record<C>(db: &C) -> ModelResult<Option<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        // The same read as `find_record`, written out rather than called:
+        // the check sees in this body alone that only this table is read
+        // (a call of another function through `Self::` is beyond it).
         Ok(Entity::find_by_id(RECORD_ID).one(db).await?)
     }
 

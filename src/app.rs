@@ -25,15 +25,17 @@
 //!   ([`TwoFactorSettings`]: the TOTP key of ADR 0006 §6, and the issuer,
 //!   the admin origin's host), the
 //!   permits under which passwords are hashed
-//!   ([`PasswordHashing`]), the places under which the sign-ins use the
-//!   database pool ([`SignInConnections`]), and the admin origin
-//!   (`settings.admin_auth.origin`), which the admin route table's guard reads
-//!   for the `Origin` check of cookie-authenticated writes (ADR 0006 §3,
-//!   ADR 0044). It checks the file-owner registry before storing it and
-//!   refuses to start on a name that is not a plain identifier, because the
-//!   worker writes the names into SQL. On a read-only
-//!   database it also replaces the job queue with one whose set-up writes
-//!   nothing ([`read_only_queue`], ADR 0003).
+//!   ([`PasswordHashing`]), the rich-text sanitiser, the permits under
+//!   which it cleans admin writes and the drift canary's metric
+//!   ([`ContentSanitising`], [`CanaryMetrics`]), the places under
+//!   which the sign-ins use the database pool ([`SignInConnections`]), and
+//!   the admin origin (`settings.admin_auth.origin`), which the admin route
+//!   table's guard reads for the `Origin` check of cookie-authenticated
+//!   writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry
+//!   before storing it and refuses to start on a name that is not a plain
+//!   identifier, because the worker writes the names into SQL. On a
+//!   read-only database it also replaces the job queue with one whose
+//!   set-up writes nothing ([`read_only_queue`], ADR 0003).
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
 //!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads (ADR 0051),
 //!   refuses a log file, because backend3 logs to stdout only (ADR 0023 §9),
@@ -175,13 +177,15 @@ use crate::{
         connection_share::sign_in_places,
         database_target::{self, Connection},
         migration_locks::migrator_uri,
+        rich_text::Sanitizer,
         seed,
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, banners, canteen_day_dishes, canteen_days, colleagues, diaktoll_issues, dishes,
-        events, labels, login_throttle_accounts, login_throttle_addresses, menu_items, notices,
-        pages,
+        authors, banners, canteen_day_dishes, canteen_days, colleagues,
+        content::{CanaryMetrics, ContentSanitising},
+        diaktoll_issues, dishes, events, labels, login_throttle_accounts, login_throttle_addresses,
+        menu_items, notices, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -600,7 +604,10 @@ impl Hooks for App {
     /// the sign-in metrics that they record ([`LoginMetrics`]), what the
     /// issued credentials take from the settings ([`CredentialSettings`]),
     /// what two-factor sign-in takes from them ([`TwoFactorSettings`]),
-    /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
+    /// the hashing permits ([`PasswordHashing`]), the sanitiser of rich-text
+    /// bodies with the permits under which it cleans admin writes and the
+    /// drift canary's metric ([`ContentSanitising`], [`CanaryMetrics`]) and
+    /// the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
     /// ([`set_admin_origin`]). On a read-only database it also replaces the
@@ -622,6 +629,9 @@ impl Hooks for App {
         // The log lines that were not written, which `serve` hands to the log.
         ctx.shared_store
             .insert(DroppedLines::register(&mut registry));
+        // The drift canary's family, which the content sanitiser below counts
+        // (ADR 0013 §5).
+        let canary = CanaryMetrics::register(&mut registry);
         // Later families register here, on the same registry, before it is
         // frozen.
         ctx.shared_store
@@ -664,6 +674,17 @@ impl Hooks for App {
         ctx.shared_store.insert(PasswordHashing::new(
             settings.password_hashing.permits.count(available_cpus()),
             settings.password_hashing.wait_secs.duration(),
+        ));
+        // The sanitiser, built once from content-v1 and the limits of
+        // `settings.rich_text` (editor.md §7.2), the permits under which it
+        // cleans admin writes, and the canary's family. `load_config` has
+        // validated the limits, so the build cannot fail on them.
+        let sanitizer = Sanitizer::new(settings.rich_text.policy()).map_err(Error::wrap)?;
+        ctx.shared_store.insert(ContentSanitising::new(
+            sanitizer,
+            settings.rich_text.permits.count(),
+            settings.rich_text.wait_secs.duration(),
+            canary,
         ));
         // The sign-ins' share of the pool that Loco opened from this section.
         // They wait for a place as long as the pool itself would wait for a
@@ -889,6 +910,7 @@ impl Hooks for App {
         tasks.register(tasks::purge_login_throttle::PurgeLoginThrottle);
         tasks.register(tasks::create_account::CreateAccount);
         tasks.register(tasks::events_tz_report::EventsTzReport);
+        tasks.register(tasks::rebuild_search_text::RebuildSearchText);
         // tasks-inject (do not remove)
     }
 

@@ -794,20 +794,21 @@ pub struct ResourceAccess {
 ///   `history`, for `edit notices`, a permission of the `admin` role alone
 ///   in release 1 (ADR 0007 §4), the „Értesítések” screen, and `purge`, for
 ///   the `admin` role (ADR 0011 §6).
-/// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   canteens` („Menza szerkesztése”), which covers the dishes and the
-///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
-///   actions with its routes.
+/// - `dishes`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit canteens` („Menza szerkesztése”), which covers the
+///   dishes and the canteen days (ADR 0007 §4, ADR 0018 §4.8), the „Ételek”
+///   screen, and `purge`, for the `admin` role (ADR 0011 §6).
 /// - `banners`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit banners` („Partnerbannerek szerkesztése”, ADR 0007
 ///   §4), the „Partnerbannerek” screen, and `purge`, for the `admin` role.
 ///   „Fel” and „Le”, the move of a banner, come with `edit`, as a menu
 ///   item's move does. The form's image picker reads the media library,
 ///   whose `media` row asks for `manage media` of its own.
-/// - `canteen_days`: `list` and `show`, for `edit canteens`, the
-///   „Menzanapok” screen, under the table's name while its routes are under
-///   `/canteen-days`. The single-day form, the week editor, the trash and the
-///   history add their actions with their routes.
+/// - `canteen_days`: `list`, `show`, `create`, `edit` and `history`, for
+///   `edit canteens` (ADR 0018 §4.8), the „Menzanapok” screen and its
+///   single-day form, under the table's name while its routes are under
+///   `/canteen-days`. The week editor and the trash add their actions with
+///   their routes.
 /// - `site_settings`: `list`, `edit` and `history`, for `edit site
 ///   settings` (ADR 0007 §4, ADR 0019 §5), the „Oldalbeállítások” screen.
 ///   `list` opens it from the sidebar and reads the one record, `edit` saves
@@ -1195,6 +1196,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
             ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
@@ -1243,6 +1253,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditCanteens)],
             ),
         ],
@@ -3089,16 +3111,51 @@ mod tests {
     }
 
     #[test]
-    fn the_canteen_days_row_offers_the_list_and_the_record_to_edit_canteens_only() {
-        // ADR 0007 §2, §4: the secretary and the admin hold `edit canteens`,
-        // which covers the dishes and the canteen days; the writer and the
-        // supervisor do not. The row is under the table's name.
-        let reader: &[&str] = &["list", "show"];
+    fn the_dishes_row_offers_the_screens_to_edit_canteens_and_the_purge_to_admins() {
+        // ADR 0007 §2, §4, ADR 0018 §4.8: the secretary and the admin hold
+        // `edit canteens`, which covers the dishes, their trash included;
+        // the writer and the supervisor do not. The permanent delete asks
+        // for the `admin` role, which no permission stands in for (§2,
+        // ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
         for (grants, expected) in [
-            (account(&[Role::Secretary], &[]), reader),
-            (account(&[Role::Admin], &[]), reader),
-            (account(&[], &[Permission::EditCanteens]), reader),
-            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditCanteens]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditColleagues]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("dishes")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_canteen_days_row_offers_the_list_the_form_and_the_history_to_edit_canteens_only() {
+        // ADR 0007 §2, §4, ADR 0018 §4.8: the secretary and the admin hold
+        // `edit canteens`, which covers the dishes and the canteen days; the
+        // writer and the supervisor do not. The row is under the table's
+        // name.
+        let canteen_editor: &[&str] = &["list", "show", "create", "edit", "history"];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), canteen_editor),
+            (account(&[Role::Admin], &[]), canteen_editor),
+            (account(&[], &[Permission::EditCanteens]), canteen_editor),
+            (account(&[], &Permission::ALL), canteen_editor),
             (account(&[Role::Writer], &[]), &[]),
             (account(&[Role::Supervisor], &[]), &[]),
             (

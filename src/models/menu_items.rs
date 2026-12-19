@@ -2,7 +2,8 @@
 //! parity MENU-01 to MENU-03), on top of the generated `menu_items` entity:
 //! the live-row finders that every read of menu items goes through (ADR 0011
 //! §3), the create and the edit of a menu item, which write it under the
-//! safety net (ADR 0011 §7), and its move among its siblings.
+//! safety net (ADR 0011 §7), and its move, among its siblings or to another
+//! parent.
 //!
 //! A menu item in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every live finder starts from it.
@@ -52,18 +53,21 @@
 //! its item's row lock and waits for the table lock never waits in a cycle.
 //!
 //! **An edit never moves an item** (ADR 0018 §3.3): `parent_id` and
-//! `position` stay as stored. Only [`ActiveModel::move_among_siblings`]
-//! changes positions.
+//! `position` stay as stored. Only [`ActiveModel::move_to`] changes them.
 //!
-//! **A move reorders an item among its siblings** (ADR 0018 §3.3; parity
-//! MENU-03): the live items of its parent take the positions `0..n-1` in
-//! their new order, the item at the requested index, clamped, in two steps
+//! **A move puts an item at an index among the live items of a parent**
+//! (ADR 0018 §3.3; parity MENU-03): of its own parent, which reorders it
+//! among its siblings, or of another one, to which it takes the items under
+//! it. Each list that the move touches gets the positions `0..n-1` in its
+//! new order, the item at the requested index, clamped, in two steps
 //! (`crate::domain::tree` says why), and one `reorder` entry names the item.
-//! So far the move keeps the parent ([`menu::check_move_parent`]); the move
-//! to another parent comes with a slice of its own. The move's transaction
-//! ([`begin_move`]) runs at `READ COMMITTED` and first locks the live
-//! siblings `FOR NO KEY UPDATE`, in the order of their ids (ADR 0080 §1,
-//! which amends the lock of ADR 0018 §3.3):
+//! The move's transaction ([`begin_move`]) runs at `READ COMMITTED`. Which
+//! way a move goes, the model reads from the item's stored parent, without a
+//! lock first and then under the lock of that way.
+//!
+//! **Among its siblings**, a move first locks the live siblings `FOR NO KEY
+//! UPDATE`, in the order of their ids (ADR 0080 §1, which amends the lock of
+//! ADR 0018 §3.3):
 //!
 //! - **Two moves** of the same list wait for each other: the second reads
 //!   the positions that the first committed, because under `READ
@@ -84,14 +88,55 @@
 //! - The move takes no table lock: an edit that holds its row and waits for
 //!   that lock with its `UPDATE` would wait for the move, and the move for
 //!   the edit's row.
+//! - **An item that left the list** between the move's first read and its
+//!   lock, because a move to another parent took it, is not in the locked
+//!   list. The move then gives the list's locks back (it took them after a
+//!   savepoint, and rolls back to it) and goes to the parent that the
+//!   request names, as a move to another parent, which reads the item again
+//!   under its own lock: the request says where the item goes, and that is
+//!   where it goes.
 //!
-//! A move is no content update (ADR 0080 §2, an exception to ADR 0011 §2
-//! and §4): it changes the place of an item, which no revision holds (the
-//! snapshot has the properties only), so it writes no revision and leaves
-//! `updated_at` and `updated_by` as they are: the version that an open form
-//! states (ADR 0064) still matches, as after a new preview token (ADR 0068).
-//! The siblings that move with the item get no entry of their own, and a
-//! move that leaves every position as stored writes nothing.
+//! **To another parent**, a move checks the whole menu (ADR 0018 §3.2): the
+//! new parent must be live, must be neither the item nor one of the items
+//! under it, and must keep the item and the items under it within
+//! [`MENU_MAX_DEPTH`] levels (`crate::domain::tree::plan_tree_move`; a
+//! refusal is a [`MenuMoveError`], [`refused_move`]). Those rules read more
+//! than the two lists that the move renumbers, so the move first takes
+//! [`PARENT_CHANGE_LOCK`], `LOCK TABLE menu_items IN EXCLUSIVE MODE`, and
+//! only then reads every live item, the read that it plans with (ADR 0090
+//! §1, which extends ADR 0080 §1 to this move):
+//!
+//! - **Plain reads go on**: the lists, the tree and the forms read as
+//!   before. **Every other writer of menu items waits** until the move
+//!   commits, and the move waits for those that are under way: another move
+//!   to another parent, so that two of them never take two subtrees deeper
+//!   than the cap together; a move among siblings, whose list the move may
+//!   add an item to or take one from; a create, whose parent's depth and
+//!   next position must still hold when it commits; an edit; and the
+//!   foreign key check of a page's purge.
+//! - Under `READ COMMITTED` the read after the lock sees everything that
+//!   they committed, so the move plans with the menu as it stands.
+//! - **No deadlock**: before the lock the move holds nothing on the table
+//!   but its first, plain read's lock, which no writer waits for. A writer
+//!   that already holds a lock on the table, as an edit holds its row or a
+//!   create its own table lock, gets the next lock it asks for before the
+//!   waiting move (PostgreSQL's lock queue lets a waiter that holds a lock
+//!   in conflict with an earlier waiter's request go first), so it runs to
+//!   its commit, and then the move goes on. Under the lock, no other
+//!   transaction holds a row of the table, so the move's own writes never
+//!   wait.
+//!
+//! **History.** A move is no content update (ADR 0080 §2, an exception to
+//! ADR 0011 §2 and §4): it changes the place of an item, which no revision
+//! holds (the snapshot has the properties only), so it writes no revision
+//! and leaves `updated_at` and `updated_by` as they are: the version that an
+//! open form states (ADR 0064) still matches, as after a new preview token
+//! (ADR 0068). A move to another parent does the same (ADR 0090 §2; research:
+//! DECISIONS R61 (D277)), and its entry names the old and the new parent in
+//! its `details`, `null` for the top level
+//! ([`crate::domain::menu::move_entry_details`]), where a move among the
+//! siblings writes none. The items that move with the item get no entry of
+//! their own, and a move that leaves every place as stored writes nothing.
 //!
 //! **The items that link a page** come from one query,
 //! [`Model::page_links`], for everything that a page asks of the menu (ADR
@@ -136,7 +181,7 @@ use crate::domain::{
     },
     revision::{Reason, RevisionSnapshot},
     trash::{Dependents, MAX_NAMED_DEPENDENTS},
-    tree::{self, MoveError, PositionChange, Sibling},
+    tree::{self, Node, PositionChange, TreeMoveError, TreeMovePlan},
 };
 
 /// The `menu_items` entity, under the name Loco's generated models use.
@@ -150,6 +195,11 @@ pub const PARENTS_ALIAS: &str = "parents";
 /// The statement that serialises the creates of menu items (the module
 /// documentation says why).
 const CREATE_LOCK: &str = "LOCK TABLE menu_items IN SHARE ROW EXCLUSIVE MODE";
+
+/// The statement that a move to another parent takes before it reads the
+/// menu: every other writer of menu items waits, plain reads go on (the
+/// module documentation says why).
+const PARENT_CHANGE_LOCK: &str = "LOCK TABLE menu_items IN EXCLUSIVE MODE";
 
 /// Whether the public menu leaves the item out because of its page: the page
 /// is hidden or in the trash (ADR 0018 §3.5). `false` for an item without a
@@ -239,9 +289,9 @@ impl Versioned for Entity {
     }
 }
 
-/// Why [`ActiveModel::edit`] or [`ActiveModel::move_among_siblings`] refused
-/// a menu item before it wrote anything. A programming error of the caller,
-/// never of the request.
+/// Why [`ActiveModel::edit`] or [`ActiveModel::move_to`] refused a menu item
+/// before it wrote anything. A programming error of the caller, never of the
+/// request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditMenuItemError {
     /// The active model has no `id`, so no row can be addressed.
@@ -253,9 +303,9 @@ pub enum EditMenuItemError {
 }
 
 /// The [`MenuMoveError`] inside `error`, if a move was refused for the
-/// parent that it named.
+/// parent that it named: missing or in the trash, a cycle, or too deep.
 ///
-/// - `error`: the error of [`ActiveModel::move_among_siblings`].
+/// - `error`: the error of [`ActiveModel::move_to`].
 ///
 /// `None` for every other error.
 #[must_use]
@@ -266,17 +316,19 @@ pub fn refused_move(error: &ModelError) -> Option<MenuMoveError> {
     }
 }
 
-/// Begins the transaction of a move ([`ActiveModel::move_among_siblings`])
-/// under `READ COMMITTED`, whatever the `default_transaction_isolation` of
-/// the server, the database or the role.
+/// Begins the transaction of a move ([`ActiveModel::move_to`]) under `READ
+/// COMMITTED`, whatever the `default_transaction_isolation` of the server,
+/// the database or the role.
 ///
 /// - `db`: the application's pool.
 ///
 /// A move that waited for another move's row locks must go on with the
-/// positions that the other one committed; only `READ COMMITTED` hands a
-/// waiting row lock the row's newest version (the module documentation).
-/// sea-orm sets the level right after `BEGIN`, before any query, as
-/// PostgreSQL requires.
+/// positions that the other one committed, and a move to another parent
+/// must read the menu as it stands once its table lock is granted; only
+/// `READ COMMITTED` hands a waiting row lock the row's newest version and
+/// takes a new snapshot for the read after a lock (the module
+/// documentation). sea-orm sets the level right after `BEGIN`, before any
+/// query, as PostgreSQL requires.
 ///
 /// # Errors
 ///
@@ -286,10 +338,11 @@ pub async fn begin_move(db: &DatabaseConnection) -> Result<DatabaseTransaction, 
         .await
 }
 
-/// The live items under `parent_id`, locked `FOR NO KEY UPDATE` until `txn`
-/// ends, in the order of their ids (the module documentation says why both).
+/// The live items under `parent_id`, locked `FOR NO KEY UPDATE` until the
+/// transaction ends, or until it rolls back to a savepoint taken before, in
+/// the order of their ids (the module documentation says why both).
 ///
-/// - `txn`: the move's transaction ([`begin_move`]).
+/// - `txn`: the move's transaction ([`begin_move`]), or a savepoint in it.
 /// - `parent_id`: the parent, `None` for the top level.
 ///
 /// # Errors
@@ -311,32 +364,104 @@ async fn lock_live_children(
         .await?)
 }
 
-/// Writes one step of a renumbering: each changed item's position becomes
-/// `value` of its change, in one `UPDATE` (`crate::domain::tree` says why
-/// two such steps never meet the sibling index, whatever order PostgreSQL
-/// writes the rows in).
+/// Every live menu item, read under [`PARENT_CHANGE_LOCK`], which `txn`
+/// takes first and holds until it ends (the module documentation says why).
+///
+/// - `txn`: the move's transaction ([`begin_move`]), which holds no row of
+///   the table yet.
+///
+/// # Errors
+///
+/// A database error.
+async fn lock_live_menu(txn: &DatabaseTransaction) -> ModelResult<Vec<Model>> {
+    txn.execute_unprepared(PARENT_CHANGE_LOCK).await?;
+    Ok(Model::find_live().order_by_asc(Column::Id).all(txn).await?)
+}
+
+/// The place of `item` in the tree: its id, its parent and its position.
+///
+/// - `item`: a stored menu item.
+const fn node(item: &Model) -> Node<i64> {
+    Node {
+        id: item.id,
+        parent: item.parent_id,
+        position: item.position,
+    }
+}
+
+/// Plans the move of `item` to `index` under `parent_id` in `menu`, with the
+/// menu's cap of [`MENU_MAX_DEPTH`] levels, and turns a refusal into the
+/// model's error.
+///
+/// - `menu`: the live items that the move read under its lock: the item's
+///   siblings for a move among them, every live item for a move to another
+///   parent.
+/// - `item`: the item, one of `menu`.
+/// - `parent_id`: the parent that the request named, `None` for the top
+///   level.
+/// - `index`: the index that the request named.
+///
+/// # Errors
+///
+/// - [`ModelError::EntityNotFound`] when the item is not among `menu`;
+/// - [`ModelError::Any`] with the [`MenuMoveError`] of a refused parent;
+/// - [`ModelError::Message`] when the stored rows cannot take the move, a
+///   defect that the sibling index and the moves' checks keep out.
+fn plan_menu_move(
+    menu: &[Model],
+    item: i64,
+    parent_id: Option<i64>,
+    index: i64,
+) -> ModelResult<TreeMovePlan<i64>> {
+    let nodes: Vec<Node<i64>> = menu.iter().map(node).collect();
+    tree::plan_tree_move(&nodes, item, parent_id, index, Some(MENU_MAX_DEPTH)).map_err(|error| {
+        match (MenuMoveError::of_tree(&error), error) {
+            (Some(refusal), _) => ModelError::wrap(refusal),
+            (None, TreeMoveError::NotFound) => ModelError::EntityNotFound,
+            (None, error) => ModelError::Message(format!(
+                "the menu cannot take the move of item {item} under {parent_id:?}: {error}"
+            )),
+        }
+    })
+}
+
+/// Writes one step of a move: each changed item's position becomes `value`
+/// of its change, and in the second step the moved item's parent its new
+/// one, in one `UPDATE` (`crate::domain::tree` says why two such steps
+/// never meet the sibling index, whatever order PostgreSQL writes the rows
+/// in).
 ///
 /// - `txn`: the move's transaction, which holds the rows' locks.
 /// - `changes`: the changes of the plan; not empty.
 /// - `value`: the step's value of a change, its `temporary` or its `to`.
+/// - `reparented`: the moved item and its new parent, in the second step of
+///   a move to another parent; `None` otherwise.
 ///
 /// `updated_at` and `updated_by` stay as they are (the module documentation
-/// says why), and no save hook runs: `update_many` writes only the column.
+/// says why), and no save hook runs: `update_many` writes only these
+/// columns.
 ///
 /// # Errors
 ///
 /// A database error, and [`ModelError::Message`] when the statement did not
 /// write exactly the changed rows, which the locks keep live.
-async fn write_positions(
+async fn write_step(
     txn: &DatabaseTransaction,
     changes: &[PositionChange<i64>],
     value: fn(&PositionChange<i64>) -> i32,
+    reparented: Option<(i64, Option<i64>)>,
 ) -> ModelResult<()> {
     let position = changes.iter().fold(CaseStatement::new(), |case, change| {
         case.case(Column::Id.eq(change.id), value(change))
     });
-    let written = Entity::update_many()
-        .col_expr(Column::Position, position.into())
+    let mut update = Entity::update_many().col_expr(Column::Position, position.into());
+    if let Some((item, parent_id)) = reparented {
+        let parent = CaseStatement::new()
+            .case(Column::Id.eq(item), Expr::value(parent_id))
+            .finally(Expr::col(Column::ParentId));
+        update = update.col_expr(Column::ParentId, parent.into());
+    }
+    let written = update
         .filter(Column::Id.is_in(changes.iter().map(|change| change.id)))
         .filter(Column::DeletedAt.is_null())
         .exec(txn)
@@ -346,10 +471,57 @@ async fn write_positions(
         Ok(())
     } else {
         Err(ModelError::Message(format!(
-            "a menu item move wrote {written} positions instead of {}",
+            "a menu item move wrote {written} rows instead of {}",
             changes.len()
         )))
     }
+}
+
+/// Writes a planned move of `item` as `actor`: both steps and the `reorder`
+/// entry, labelled with the item's name, and returns the stored item; a
+/// plan without changes writes nothing and returns `item`. The entry of a
+/// move to another parent names the old and the new parent in its `details`
+/// ([`menu::move_entry_details`], ADR 0090 §2), that of a move among the
+/// siblings holds none (ADR 0080 §2).
+///
+/// - `txn`: the move's transaction, which holds the locks of the move's way.
+/// - `actor`: who moves it.
+/// - `item`: the item, as read under the lock, so that its parent is the one
+///   that the move took it from, also when another move changed it after
+///   the editor's screen was drawn (ADR 0090, Q3).
+/// - `plan`: the move's plan.
+/// - `request_id`: Loco's request id, written on the entry.
+///
+/// # Errors
+///
+/// The errors of [`write_step`] and of [`activity_log::record`], among them
+/// a refused entry.
+async fn write_move(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    item: Model,
+    plan: &TreeMovePlan<i64>,
+    request_id: Option<String>,
+) -> ModelResult<Model> {
+    if plan.changes.is_empty() {
+        return Ok(item);
+    }
+    write_step(txn, &plan.changes, |change| change.temporary, None).await?;
+    let reparented = plan.reparented.then_some((item.id, plan.parent));
+    write_step(txn, &plan.changes, |change| change.to, reparented).await?;
+    activity_log::record(
+        txn,
+        actor,
+        Entry {
+            entity: Some(EntityRef::record(MenuItemRevision::ENTITY_TYPE, item.id)),
+            details: menu::move_entry_details(item.parent_id, plan.parent),
+            label: Some(item.name),
+            request_id,
+            ..Entry::new(Action::Reorder)
+        },
+    )
+    .await?;
+    Model::find_live_by_id(txn, item.id).await
 }
 
 /// The [`MenuParentError`] inside `error`, if a save was refused for its
@@ -939,12 +1111,12 @@ impl ActiveModel {
         Ok(item)
     }
 
-    /// Moves this live menu item among its siblings as `actor` (ADR 0018
-    /// §3.3, parity MENU-03): takes it out of the live items of its parent,
-    /// inserts it at `index`, clamped to the list, gives the list the
-    /// positions `0..n-1` in its new order in two steps, writes the
-    /// `reorder` entry, labelled with the item's name, in `txn`, and returns
-    /// the stored item.
+    /// Moves this live menu item as `actor` to `index` among the live items
+    /// of `parent_id` (ADR 0018 §3.3, parity MENU-03): takes it out of its
+    /// list, inserts it at `index`, clamped, gives each list that the move
+    /// touches the positions `0..n-1` in its new order in two steps, writes
+    /// the `reorder` entry, labelled with the item's name, in `txn`, and
+    /// returns the stored item. The items under it go with it.
     ///
     /// - `self`: an active model with the item's `id`, the only column that is
     ///   read: the move reads the item itself, under its lock.
@@ -952,32 +1124,36 @@ impl ActiveModel {
     ///   commits it, or rolls it back on any error.
     /// - `actor`: who moves it.
     /// - `parent_id`: the parent that the request named, `None` for the top
-    ///   level; so far it must be the item's own.
-    /// - `index`: where the item goes among its siblings, from 0, as the
+    ///   level: the item's own, which reorders it among its siblings, or
+    ///   another one.
+    /// - `index`: where the item goes among its new siblings, from 0, as the
     ///   request named it; any integer, clamped to the list
     ///   (`crate::domain::tree::insertion_index`).
     /// - `request_id`: Loco's request id, written on the entry; `None`
     ///   outside a request.
     ///
-    /// It locks the live siblings first (the module documentation says
-    /// how), and reads the item's parent and name from its locked row. It
-    /// writes no revision and leaves the audit columns alone; a move that
-    /// changes no position writes nothing at all.
+    /// It reads the item first without a lock, then locks the live siblings
+    /// when the parent stays, or the table when it changes (the module
+    /// documentation says how and why), and plans with what it read under
+    /// that lock. It writes no revision and leaves the audit columns alone;
+    /// a move that changes no place writes nothing at all.
     ///
     /// # Errors
     ///
     /// - [`ModelError::Any`] with [`EditMenuItemError::NoId`] when `self`
     ///   has no `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no live item has the id;
-    /// - [`ModelError::Any`] with [`MenuMoveError::ParentChange`]
-    ///   ([`refused_move`]) when `parent_id` is not the item's parent;
-    /// - [`ModelError::Message`] when the stored positions of the siblings
-    ///   cannot be renumbered (`crate::domain::tree::MoveError`, a defect in
-    ///   the stored data that the sibling index and the writes keep out);
+    /// - [`ModelError::Any`] with a [`MenuMoveError`] ([`refused_move`]) when
+    ///   the new parent is missing or in the trash, is the item or one of the
+    ///   items under it, or would take them deeper than [`MENU_MAX_DEPTH`]
+    ///   levels;
+    /// - [`ModelError::Message`] when the stored rows cannot take the move
+    ///   (`crate::domain::tree::TreeMoveError`, a defect in the stored data
+    ///   that the sibling index and the moves' checks keep out);
     /// - every error of [`activity_log::record`], among them a refused
     ///   entry;
     /// - [`ModelError::DbErr`] when another statement fails.
-    pub async fn move_among_siblings(
+    pub async fn move_to(
         self,
         txn: &DatabaseTransaction,
         actor: Actor,
@@ -989,49 +1165,30 @@ impl ActiveModel {
             ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
             ActiveValue::NotSet => return Err(ModelError::wrap(EditMenuItemError::NoId)),
         };
-        // Which list to lock: the parent as read now. The locked rows are
-        // the ones that count.
+        // Which way: the parent as read now. The rows read under the way's
+        // lock are the ones that count.
         let current = Model::find_live_by_id(txn, id).await?;
-        let siblings = lock_live_children(txn, current.parent_id).await?;
-        // Missing from its list only if it left it between the two reads,
-        // which only a trash or a move to another parent could do; neither
-        // exists yet, so it reads as missing.
-        let item = siblings
+        if current.parent_id == parent_id {
+            let savepoint = txn.begin().await?;
+            let siblings = lock_live_children(&savepoint, parent_id).await?;
+            if let Some(item) = siblings.iter().find(|sibling| sibling.id == id).cloned() {
+                // The list's locks stay with the move's transaction.
+                savepoint.commit().await?;
+                let plan = plan_menu_move(&siblings, id, parent_id, index)?;
+                return write_move(txn, actor, item, &plan, request_id).await;
+            }
+            // It left the list between the two reads: a move to another
+            // parent took it, or it went to the trash. The list's locks go
+            // back, and the way of a move to another parent reads it again.
+            savepoint.rollback().await?;
+        }
+        let menu = lock_live_menu(txn).await?;
+        let item = menu
             .iter()
-            .find(|sibling| sibling.id == id)
+            .find(|row| row.id == id)
             .cloned()
             .ok_or(ModelError::EntityNotFound)?;
-        menu::check_move_parent(item.parent_id, parent_id).map_err(ModelError::wrap)?;
-        let stored: Vec<Sibling<i64>> = siblings
-            .iter()
-            .map(|sibling| Sibling {
-                id: sibling.id,
-                position: sibling.position,
-            })
-            .collect();
-        let plan = tree::plan_move(&stored, id, index).map_err(|error| match error {
-            MoveError::NotASibling => ModelError::EntityNotFound,
-            error => ModelError::Message(format!(
-                "the menu items under {:?} cannot be renumbered: {error}",
-                item.parent_id
-            )),
-        })?;
-        if plan.changes.is_empty() {
-            return Ok(item);
-        }
-        write_positions(txn, &plan.changes, |change| change.temporary).await?;
-        write_positions(txn, &plan.changes, |change| change.to).await?;
-        activity_log::record(
-            txn,
-            actor,
-            Entry {
-                entity: Some(EntityRef::record(MenuItemRevision::ENTITY_TYPE, id)),
-                label: Some(item.name.clone()),
-                request_id,
-                ..Entry::new(Action::Reorder)
-            },
-        )
-        .await?;
-        Model::find_live_by_id(txn, id).await
+        let plan = plan_menu_move(&menu, id, parent_id, index)?;
+        write_move(txn, actor, item, &plan, request_id).await
     }
 }

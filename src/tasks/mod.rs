@@ -18,10 +18,15 @@
 //!
 //! `events_tz_report` runs by hand only too, for a tz-data bump (ADR 0041 §3
 //! step 5). It writes nothing, so it can run at any time, as often as needed.
+//!
+//! `rebuild_search_text` runs by hand when the search text's function
+//! changes (ADR 0020 §2). It rewrites only rows whose copy is out of step,
+//! so it can run at any time, beside the server, as often as needed.
 
 pub mod create_account;
 pub mod events_tz_report;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;
 pub mod purge_login_throttle;
+pub mod rebuild_search_text;
 pub mod rich_text_manifest;
