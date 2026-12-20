@@ -3,8 +3,9 @@
 //! amends it; editor.md §7.6, §7.7).
 //!
 //! An edit that carries `content` stores the sanitiser's output, never the
-//! HTML that was sent, with its search text and the policy version in the
-//! same save, its revision and its activity entry, and answers the drift
+//! HTML that was sent, with its search text, the policy version and its
+//! integrity tag for the post, which verifies under the app's key ring, in
+//! the same save, its revision and its activity entry, and answers the drift
 //! canary `normalized` only when the sanitiser changed the body. An edit
 //! without `content` keeps the stored body; `null` or a value that is not
 //! text is `422 invalid_body`, and so is a create with a body. Every refusal
@@ -32,7 +33,10 @@ use axum::http::{Method, StatusCode};
 use axum_test::TestServer;
 use backend3::{
     controllers::{admin::content_sanitising, metrics::Metrics},
-    domain::rich_text::{POLICY_VERSION, Sanitizer},
+    domain::rich_text::{
+        POLICY_VERSION, Sanitizer,
+        integrity::{Verdict, verify},
+    },
     models::content::{CanaryMetrics, ContentSanitising},
 };
 use loco_rs::app::AppContext;
@@ -122,15 +126,17 @@ fn canary_count(ctx: &AppContext, rule: &str) -> u64 {
         .expect("a count")
 }
 
-/// Gives the app of `ctx` a content sanitiser with the app's policy and one
-/// permit, for which a write waits `wait`, and returns it.
+/// Gives the app of `ctx` a content sanitiser with the app's policy, the
+/// app's key ring and one permit, for which a write waits `wait`, and
+/// returns it.
 fn one_permit(ctx: &AppContext, wait: Duration) -> ContentSanitising {
-    let policy = content_sanitising(ctx).expect("the app's").policy().clone();
+    let app = content_sanitising(ctx).expect("the app's");
     let sanitising = ContentSanitising::new(
-        Sanitizer::new(policy).expect("the app's policy"),
+        Sanitizer::new(app.policy().clone()).expect("the app's policy"),
         NonZeroUsize::MIN,
         wait,
         CanaryMetrics::default(),
+        app.integrity().as_ref().clone(),
     );
     ctx.shared_store.insert(sanitising.clone());
     sanitising
@@ -152,6 +158,14 @@ fn held_run() -> (
         released.recv_timeout(HANG).is_ok()
     };
     (work, has_started, release)
+}
+
+/// The verdict on the stored body of post `id` under the app's key ring
+/// (ADR 0013 §6, editor.md §8.2): `Current` for a body that the content
+/// write service stored in this very row.
+async fn verdict(ctx: &AppContext, id: i64) -> Verdict {
+    let sanitising = content_sanitising(ctx).expect("the app's");
+    verify(&stored(ctx, id).await.stored_body(), sanitising.integrity())
 }
 
 /// The body columns of post `id`: `content`, `content_text`,
@@ -192,8 +206,11 @@ async fn a_body_is_stored_as_the_sanitiser_writes_it_and_the_canary_names_the_re
         assert_eq!(content, "<h2>Cím</h2><p>Első&nbsp;sor</p>");
         assert_eq!(text, "Cím Első sor");
         assert_eq!(policy.as_deref(), Some(POLICY_VERSION));
-        // The integrity tag comes with content-integrity-mac.
-        assert_eq!(mac, None);
+        // The integrity tag of the body in this post, under the app's current
+        // key: it verifies, and it is the one that the save wrote.
+        assert_eq!(verdict(&ctx, id).await, Verdict::Current);
+        let tag = mac.expect("a tag");
+        assert!(tag.starts_with('k'), "{tag}");
         // The app's own canary family counted the write once per rule.
         assert_eq!(canary_count(&ctx, "attribute_not_allowed"), 1);
         assert_eq!(canary_count(&ctx, "comment_removed"), 1);
@@ -325,16 +342,18 @@ async fn a_body_the_sanitiser_keeps_has_no_canary_and_an_edit_without_one_keeps_
         )
         .await;
         assert_eq!(response.status_code(), StatusCode::OK);
-        let emptied = body_columns(&ctx, id).await;
+        let (content, text, policy, mac) = body_columns(&ctx, id).await;
         assert_eq!(
-            emptied,
+            (content, text, policy),
             (
                 Some(String::new()),
                 String::new(),
-                Some(POLICY_VERSION.to_owned()),
-                None
+                Some(POLICY_VERSION.to_owned())
             )
         );
+        // Tagged like any other body, with a tag of its own.
+        assert_ne!(mac, saved.3);
+        assert_eq!(verdict(&ctx, id).await, Verdict::Current);
     })
     .await;
 }

@@ -38,11 +38,23 @@
 //! 4. the answer is the saved dish, as the record route sends it: `201` for
 //!    a create, `200` for an edit.
 //!
-//! A name that another dish has, in any course, is saved like any other:
-//! names are not unique (DSH-03). ADR 0018 §4.3's refusal of a name and
-//! course that a dish has already, after case and accent folding, belongs to
-//! the dish picker's inline create, a later slice, not to these routes
-//! (`crate::domain::dishes` says more).
+//! A name that another dish has, in any course, is saved like any other by
+//! these two writes: names are not unique (DSH-03). ADR 0018 §4.3's refusal
+//! of a name and course that a dish has already, after case and accent
+//! folding, belongs to the dish picker's inline create alone (below).
+//!
+//! **The dish picker** of a canteen day's slots (ADR 0018 §4.3; parity
+//! CAN-03, DSH-03) has two routes of its own: `GET /api/admin/dishes/picker`
+//! ([`picker`]), the type-ahead, which takes the term `q` and the slot's
+//! `course` and answers at most 20 live dishes grouped by course, each with
+//! its usage count, and `POST /api/admin/dishes/picker`
+//! ([`create_in_picker`]), „Új étel: <név>”, which creates a dish in the
+//! slot's course like the „Ételek” create, unless a live dish of the course
+//! has its name after case and accent folding: `409 dish.name_taken`, with
+//! that dish's id, which the picker offers instead. A route of its own, not
+//! a flag of `POST /api/admin/dishes`: the two creates answer differently,
+//! and the route table states what each one asks and serves. axum's router
+//! matches the fixed `picker` before the `{id}` of a dish's record.
 //!
 //! **The trash** follows the shared convention (recipe 13) as the pages'
 //! does (`super::pages`, also for the bulk routes and the global trash,
@@ -67,9 +79,10 @@
 //! canteen days, delete and restore included, ADR 0018 §4.8); the purge
 //! ([`PURGE`]) the `admin` role only (ADR 0007 §2, ADR 0011 §6). The admin
 //! route table checks that before any handler runs, so a refused account's
-//! body is never read. The one picker that reads the dish list, the slots of
-//! the canteen day form, is behind `edit canteens` too, so the list's trash
-//! asks for nothing more than the list does.
+//! body is never read. The dish picker of the canteen day form's slots is
+//! behind `edit canteens` too, its inline create included, so no route of
+//! dishes widens the permission, and the list's trash asks for nothing more
+//! than the list does.
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a dish (the public API's id rule,
@@ -100,17 +113,21 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
+        dish_picker::PickerQuery,
         dishes::{DishInput, LIST},
         list_query, v1_params,
     },
     dtos::admin::{
-        dishes::{DishCourse, DishRequest, DishResponse, has_days_envelope},
+        dishes::{
+            DishCourse, DishPickerResponse, DishRequest, DishResponse, has_days_envelope,
+            name_taken_envelope, picker_query_error_envelope,
+        },
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         write::{UpdateRequest, field_error_envelope},
     },
     models::{
-        dishes::{self, days_in_the_way},
+        dishes::{self, days_in_the_way, name_taken},
         global_trash::trashed_rows,
         stale_save,
     },
@@ -121,7 +138,7 @@ pub const READ: Requirement = Requirement::Permission(Permission::EditCanteens);
 
 /// What the dish writes ask of the account: `edit canteens` (ADR 0007 §4,
 /// "create, update, delete, restore"; ADR 0018 §4.8). It is [`READ`]: the
-/// one picker that reads the dish list, the slots of the canteen day form,
+/// dish picker of the canteen day form's slots, which has routes of its own,
 /// is behind `edit canteens` too and widens nothing, so the list's trash
 /// filter asks for nothing more than the list does (ADR 0011 §8), as the
 /// events' does.
@@ -292,6 +309,109 @@ pub async fn create(
             }
             None => Err(error.into()),
         },
+    }
+}
+
+/// `GET /api/admin/dishes/picker`: what the dish picker of a canteen day's
+/// slot offers (ADR 0018 §4.3; parity CAN-03, DSH-03): at most 20 live dishes
+/// whose name contains the term, grouped by course, the slot's course
+/// first, each with its usage count and, where its name is repeated in its
+/// course, the last day it was used ([`DishPickerResponse`]).
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `raw`: the query string, still encoded: the term `q`, which may be
+///   empty, and the slot's `course` (`soup`, `main_dish` or `dessert`),
+///   which is required (`crate::domain::dish_picker::PickerQuery`).
+///
+/// A query that the picker refuses answers its `422` envelope, which names
+/// the parameter, before the database is asked anything
+/// ([`picker_query_error_envelope`]).
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, and one that names
+/// the dish for a stored course that is none of the three or a last day that
+/// is no stored calendar day: defects in the stored data, reported and never
+/// guessed at.
+#[debug_handler]
+pub async fn picker(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+    let query = match PickerQuery::parse(raw.as_deref()) {
+        Ok(query) => query,
+        Err(error) => return Ok(envelope_response(picker_query_error_envelope(&error))),
+    };
+    let groups = dishes::Model::picker(&ctx.db, &query).await?;
+    let response = DishPickerResponse::from_groups(groups).map_err(|(id, error)| {
+        Error::string(&format!(
+            "dish {id}: the stored date of its last canteen day has no calendar day to send: \
+             {error}"
+        ))
+    })?;
+    Ok(format::json(response)?)
+}
+
+/// `POST /api/admin/dishes/picker`: the dish picker's inline create, „Új
+/// étel: <név>” (ADR 0018 §4.3): creates a dish with its revision 1 and its
+/// `create` entry, as `POST /api/admin/dishes` does, unless a live dish of
+/// its course has its name, compared without regard to case and accents,
+/// and answers `201 Created` with the saved dish. The picker sends the
+/// slot's course.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `body`: the JSON body, a [`DishRequest`], or why axum could not read it.
+///
+/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
+/// `422` on the first refused field, as for the „Ételek” create, then `409
+/// dish.name_taken` on `name`, whose `params` give the `id` and the `name`
+/// of the live dish that has the name, the one that the picker lists first
+/// ([`name_taken_envelope`]); the picker offers that dish instead. A refused
+/// create writes nothing. The check holds against another inline create
+/// that runs at the same time (`crate::models::dishes::Model::create_in_picker`
+/// says how); the „Ételek” create keeps duplicates (DSH-03) and is no
+/// such create.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole create back.
+#[debug_handler]
+pub async fn create_in_picker(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<DishRequest>, JsonRejection>,
+) -> HandlerResult {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match DishInput::check(&request.name, request.course.map(Into::into)) {
+        Ok(input) => input,
+        Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
+    };
+    let actor = Actor::User(session.user.id);
+    let txn = dishes::begin_inline_create(&ctx.db).await?;
+    match dishes::Model::create_in_picker(&txn, actor, &input, request_id_of(request_id)).await {
+        Ok(dish) => {
+            txn.commit().await?;
+            Ok(format::render()
+                .status(StatusCode::CREATED)
+                .json(response(dish)?)?)
+        }
+        Err(error) => {
+            let refusal = name_taken(&error)
+                .map(|taken| name_taken_envelope(taken.id, &taken.name))
+                .or_else(|| refusal_envelope(&error));
+            match refusal {
+                Some(refusal) => {
+                    txn.rollback().await?;
+                    Ok(envelope_response(refusal))
+                }
+                None => Err(error.into()),
+            }
+        }
     }
 }
 

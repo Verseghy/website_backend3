@@ -449,3 +449,66 @@ async fn the_source_rows_count_every_row_with_its_id() {
         "{message}"
     );
 }
+
+/// The canteen columns: `canteen_menus.type`, a `smallint unsigned` that is
+/// `NOT NULL`, read as it stands, the greatest included, and
+/// `canteen_data.date`, a `DATE`, with its audit value read as the wall time
+/// it holds; a NULL in either stops the run (data-migration.md §5.3).
+#[tokio::test]
+async fn a_required_code_and_a_required_date_decode() {
+    with_legacy_rows(
+        "INSERT INTO canteen_menus (id, menu, type, created_at, updated_at) VALUES \
+         (3, 'Leves', 65535, '2019-08-29 06:00:00', '2019-08-29 06:00:00'); \
+         INSERT INTO canteen_data (id, date, created_at, updated_at) VALUES \
+         (4, '2019-09-02', '2019-08-30 08:00:00', '2022-01-21 00:00:00');",
+        |url| async move {
+            let source = task_pool(&url);
+            let menus = select_rows(&source, "canteen_menus", &["id", "type"], &["id"])
+                .await
+                .unwrap_or_else(|error| panic!("{error}"));
+            let dish = LegacyRow::new(table("canteen_menus"), &menus[0], &["id"]).expect("a key");
+            assert_eq!(dish.code("type").expect("smallint unsigned"), u16::MAX);
+            let days = select_rows(
+                &source,
+                "canteen_data",
+                &["id", "date", "created_at", "updated_at"],
+                &["id"],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+            let day = LegacyRow::new(table("canteen_data"), &days[0], &["id"]).expect("a key");
+            assert_eq!(
+                day.date("date").expect("DATE"),
+                chrono::NaiveDate::from_ymd_opt(2019, 9, 2).expect("a day")
+            );
+            assert_eq!(
+                day.wall_datetime("created_at").expect("DATETIME"),
+                chrono::NaiveDate::from_ymd_opt(2019, 8, 30)
+                    .and_then(|date| date.and_hms_opt(8, 0, 0))
+                    .expect("a wall time")
+            );
+            source.close().await;
+        },
+    )
+    .await;
+
+    let row = literal_row(
+        "SELECT CAST(5 AS UNSIGNED) AS id, CAST(NULL AS UNSIGNED) AS type, CAST(NULL AS DATE) \
+         AS date",
+    )
+    .await;
+    let row = LegacyRow::new(table("canteen_data"), &row, &["id"]).expect("a key");
+    for (column, refusal) in [
+        ("type", row.code("type").err()),
+        ("date", row.date("date").err()),
+    ] {
+        let message = refusal.expect(column).to_string();
+        assert!(
+            message.starts_with(&format!(
+                "refusing to import: the legacy table `canteen_data`, id 5, column `{column}`: \
+                 the value is NULL, but the legacy column is NOT NULL"
+            )),
+            "{message}"
+        );
+    }
+}

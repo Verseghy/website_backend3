@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key,
-    run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, run_cli,
 };
 
 #[test]
@@ -27,6 +27,7 @@ fn a_png_threshold_of_zero_is_refused_before_connecting() {
         // (ADR 0034 §3).
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
+        let content_mac_key = cli_content_mac_key();
         let mut env = vec![
             ("LOCO_ENV", "production"),
             ("DATABASE_URL", url.as_str()),
@@ -35,6 +36,7 @@ fn a_png_threshold_of_zero_is_refused_before_connecting() {
             ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
             ("JWT_SECRET", jwt_secret.as_str()),
             ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+            ("CONTENT_MAC_KEY", content_mac_key.as_str()),
             // The probe never answers the PostgreSQL handshake.
             ("DB_CONNECT_TIMEOUT", "300"),
         ];

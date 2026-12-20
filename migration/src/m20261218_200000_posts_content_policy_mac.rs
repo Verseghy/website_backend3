@@ -8,9 +8,10 @@
 //!   new post, which has no body, and every post until its first body is
 //!   written.
 //! - `content_mac` is the body's integrity tag, `k<key id>:` and a hex
-//!   HMAC-SHA256 under a server-held key. The tag comes with its own slice;
-//!   until then every write leaves it NULL, and no production body exists
-//!   before it (the pre-import invariant, `AGENTS.md`).
+//!   HMAC-SHA256 under a server-held key, made for the row that the write
+//!   service stores the body in (`StoredContent::post_columns`,
+//!   `src/domain/rich_text/integrity.rs`). It is NULL wherever
+//!   `content_policy` is.
 //!
 //! Only the content write service sets the two, in the same `UPDATE` as
 //! `content` (ADR 0013 §6). Neither has a CHECK: what a valid policy name or

@@ -78,7 +78,11 @@ const PAGE: PageResponse = {
   has_menu_item: false,
 }
 
-/** An invented account with `edit menu`, which also reads the pages. */
+/**
+ * An invented account with `edit menu`, which also reads the pages: the
+ * server's access map for it, with the trash's delete and restore and
+ * without the purge, which is the `admin` role's (ADR 0011 §6).
+ */
 const ME: MeResponse = {
   pid: "6b1d3f75-8c2e-4a90-b4d6-1e3f5a7c9b02",
   name: "Próba Szerkesztő",
@@ -90,7 +94,15 @@ const ME: MeResponse = {
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
   access: {
-    menu_items: ["list", "show", "create", "edit", "history"],
+    menu_items: [
+      "list",
+      "show",
+      "create",
+      "edit",
+      "delete",
+      "restore",
+      "history",
+    ],
     pages: ["list", "show"],
   },
 }
@@ -465,10 +477,11 @@ describe("editing a menu item", () => {
         name: new RegExp(`^${fields.parent_id} `),
       })
     ).toBeNull()
-    // No „Törlés”: the menu's trash comes with its own slice.
+    // „Törlés” for an account that may delete; `MenuTree.test.tsx` takes
+    // the delete itself through its question.
     expect(
-      screen.queryByRole("button", { name: hu.ra.action.delete })
-    ).toBeNull()
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    ).toBeVisible()
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([

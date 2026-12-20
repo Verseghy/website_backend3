@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_jwt_secret,
-    cli_totp_key, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ConnectionProbe, cli_content_mac_key,
+    cli_jwt_secret, cli_totp_key, run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -31,6 +31,7 @@ fn db_status_with(site_url: Option<&str>) -> (CliRun, bool) {
     // (ADR 0034 §3).
     let jwt_secret = cli_jwt_secret();
     let totp_key = cli_totp_key();
+    let content_mac_key = cli_content_mac_key();
     let mut env = vec![
         ("LOCO_ENV", "production"),
         ("DATABASE_URL", url.as_str()),
@@ -38,6 +39,7 @@ fn db_status_with(site_url: Option<&str>) -> (CliRun, bool) {
         ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
         ("JWT_SECRET", jwt_secret.as_str()),
         ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+        ("CONTENT_MAC_KEY", content_mac_key.as_str()),
         // The probe never answers the PostgreSQL handshake; give up fast.
         ("DB_CONNECT_TIMEOUT", "300"),
     ];

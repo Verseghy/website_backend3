@@ -40,6 +40,15 @@
  *   reader reads, says where the node is once the server has moved it (and
  *   under which parent, when it changed), and is cleared by a refusal, whose
  *   notification says why.
+ * - **The trash** (ADR 0011 §8), for a resource that hands one over
+ *   ({@link TreeTrash}): the header's „Lomtár” opens the resource's list of
+ *   the records in the trash at `/admin/<resource>/trash`, in place of the
+ *   tree and its pane, and the link beside it there leads back. Both are for
+ *   an account that may restore records of the resource, the one that the
+ *   server shows the trash to. A record in the trash has no place in the
+ *   tree, so its trash is a list. Every step of the trash reads the tree
+ *   again (`src/resources/trash/trash-cache.ts`): the server renumbers the
+ *   siblings of a deleted or restored record.
  *
  * The forms are the resource's own, without their breadcrumb (the screen
  * has one); a save, and a refused save too, reads the tree again, so a new
@@ -51,7 +60,7 @@
  * the tree. Drag and drop comes with its own slice.
  */
 import { useQueryClient } from "@tanstack/react-query"
-import { Plus, RefreshCw } from "lucide-react"
+import { ArrowLeft, Plus, RefreshCw, Trash2 } from "lucide-react"
 import {
   LinkBase,
   Translate,
@@ -71,7 +80,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react"
-import { Outlet, Route, Routes, useLocation, useParams } from "react-router-dom"
+import {
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useMatch,
+  useParams,
+} from "react-router-dom"
 
 import {
   CanAccessCreateButton,
@@ -129,6 +145,22 @@ export interface TreeFormProps {
   }
 }
 
+/**
+ * The trash of a tree's resource (ADR 0011 §8): its records in the trash,
+ * which the screen shows at `trash` in place of the tree and its pane. A
+ * tree shows only live records, and a record in the trash has no place in
+ * it, so the trash is a list of its own, which the header links to.
+ */
+export interface TreeTrash {
+  /**
+   * The list of the records in the trash, with their „Visszaállítás” and
+   * „Végleges törlés” (`src/resources/trash/TrashDataTable.tsx`).
+   */
+  readonly list: ComponentType
+  /** The header's link from the trash back to the tree. */
+  readonly back: MessageKey
+}
+
 /** Props of {@link TreeWithDetails}. */
 export interface TreeWithDetailsProps<R extends TreeRecord> {
   /**
@@ -170,7 +202,20 @@ export interface TreeWithDetailsProps<R extends TreeRecord> {
   readonly create: ComponentType<TreeFormProps>
   /** The resource's edit form, which the pane shows at a record's id. */
   readonly edit: ComponentType<TreeFormProps>
+  /**
+   * The resource's trash; none by default. With it, the header links to
+   * the trash for an account that may restore records of the resource, the
+   * one that the server shows the trash to.
+   */
+  readonly trash?: TreeTrash
 }
+
+/**
+ * Where the trash is, below the resource's list address
+ * (`/admin/<resource>/trash`): no record's id, which is a number, reads as
+ * it, and react-router ranks the fixed segment before `:id` anyway.
+ */
+export const TRASH_PATH = "trash"
 
 // The key stays importable from the screen, where it was first.
 export { treeQueryKey } from "./tree-queries"
@@ -558,6 +603,71 @@ function CreatePane({
 }
 
 /**
+ * The trash in place of the tree and its pane: its heading and the
+ * resource's list of it, for an account that may restore records of the
+ * resource; nothing for another, whom the header offers no link to it.
+ *
+ * @param props.trash - the resource's trash.
+ * @param props.resource - the ra-core resource.
+ * @returns the pane.
+ */
+function TrashPane({
+  trash: { list: List },
+  resource,
+}: {
+  readonly trash: TreeTrash
+  readonly resource: string
+}) {
+  const t = useT()
+  return (
+    <ResourceAccessGate action="restore" resource={resource}>
+      <section
+        aria-labelledby="tree-trash-heading"
+        className="flex flex-col gap-2"
+      >
+        <h3 id="tree-trash-heading" className="text-lg font-semibold">
+          {t("trash.name")}
+        </h3>
+        <List />
+      </section>
+    </ResourceAccessGate>
+  )
+}
+
+/**
+ * The header's links between the tree and the trash, for an account that
+ * may restore records of the resource: „Lomtár” beside the tree, and the
+ * screen's way back in the trash.
+ *
+ * @param props.resource - the ra-core resource.
+ * @param props.trash - the resource's trash.
+ * @returns the link, or nothing.
+ */
+function TrashLink({
+  resource,
+  trash,
+}: {
+  readonly resource: string
+  readonly trash: TreeTrash
+}) {
+  const t = useT()
+  const createPath = useCreatePath()
+  const listPath = createPath({ resource, type: "list" })
+  const inTrash = useMatch(`${listPath}/${TRASH_PATH}/*`) !== null
+  return (
+    <ResourceAccessGate action="restore" resource={resource}>
+      <LinkBase
+        to={inTrash ? listPath : `${listPath}/${TRASH_PATH}`}
+        className={buttonVariants({ variant: "outline" })}
+      >
+        {inTrash ? <ArrowLeft aria-hidden /> : <Trash2 aria-hidden />}
+        {t(inTrash ? trash.back : "trash.name")}
+      </LinkBase>
+    </ResourceAccessGate>
+  )
+}
+
+/**
  * The screen once its access is known: the header with the breadcrumb, the
  * title and the new top-level record's button, over the tree and its pane.
  *
@@ -591,12 +701,25 @@ function TreeScreen<R extends TreeRecord>({
         <h2 className="mb-2 text-2xl font-bold tracking-tight">
           {t("ra.page.list", { name: title })}
         </h2>
-        <CanAccessCreateButton
-          resource={screen.resource}
-          label={screen.messages.newTopLevel}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {screen.trash === undefined ? null : (
+            <TrashLink resource={screen.resource} trash={screen.trash} />
+          )}
+          <CanAccessCreateButton
+            resource={screen.resource}
+            label={screen.messages.newTopLevel}
+          />
+        </div>
       </div>
       <Routes>
+        {screen.trash === undefined ? null : (
+          <Route
+            path={`${TRASH_PATH}/*`}
+            element={
+              <TrashPane trash={screen.trash} resource={screen.resource} />
+            }
+          />
+        )}
         <Route element={<TreeLayout screen={screen} />}>
           <Route
             index

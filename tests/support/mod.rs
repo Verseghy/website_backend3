@@ -15,7 +15,11 @@
 //!   entity.
 //! - [`owned_file_probes`]: a test-only entity that owns files in every
 //!   column shape, with its file-owner registrations, for the owned-files
-//!   model and the `DeleteOwnedFiles` worker (ADR 0011 §6, ADR 0016 §3).
+//!   model, the `DeleteOwnedFiles` worker and the `orphan_sweep` task
+//!   (ADR 0011 §6, ADR 0016 §3).
+//! - [`queued`]: a copy of the test's context that queues jobs as
+//!   production does, and the jobs it queued, for the tests that run under
+//!   `ForegroundBlocking`.
 //! - [`admin_probe`]: probe tables for the admin route table's guard
 //!   (ADR 0007 §5), with invented accounts, their grants and their session
 //!   tokens.
@@ -48,6 +52,7 @@ pub mod owned_file_probes;
 pub mod probe_notes;
 pub mod public_rules;
 pub mod public_samples;
+pub mod queued;
 pub mod safety_net;
 pub mod session_refresh;
 pub mod slow_database;
@@ -380,6 +385,15 @@ pub fn cli_totp_key() -> String {
 /// from `backend3::domain::session_jwt::PUBLISHED_JWT_SECRETS` or from a
 /// local configuration file instead.
 pub fn cli_jwt_secret() -> String {
+    run_time_key()
+}
+
+/// A `CONTENT_MAC_KEY` (or `CONTENT_MAC_PREVIOUS_KEY`) for the child
+/// processes that load config/production.yaml ([`run_cli`]): a key made when
+/// the test runs ([`run_time_key`]), a new one on every call, so two calls
+/// give two keys of a ring. Tests that need a key production refuses use
+/// `backend3::domain::rich_text::integrity::PUBLISHED_LOCAL_KEY` instead.
+pub fn cli_content_mac_key() -> String {
     run_time_key()
 }
 

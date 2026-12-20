@@ -1,4 +1,11 @@
 // @vitest-environment node
+/**
+ * The canteen days' handlers (parity CAN-01, CAN-02, CAN-04, NEW-05): what
+ * they read of an answer, what a save sends, and the routes they call, those
+ * of the trash included. The rules are the server's
+ * (`tests/requests/admin_canteen_days_write.rs` and
+ * `tests/requests/admin_canteen_days_trash.rs`).
+ */
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
@@ -37,15 +44,26 @@ const DAY = {
   version: V,
 }
 
+/** How the list of the trash sends when and by whom a day was deleted. */
+const DELETED = {
+  at: "2026-11-15T08:30:00Z",
+  by: { kind: "user", name: "Próba Titkár", active: true },
+}
+
 /**
- * A provider of the canteen days over a `fetch` that answers `body`.
+ * A provider of the canteen days over a `fetch` that answers `body`, or a
+ * `204` to a permanent delete.
  *
- * @param body - every answer's body.
+ * @param body - every other answer's body.
  * @returns the provider and its `fetch`.
  */
 function provider(body: unknown) {
-  const fetch = vi.fn<typeof globalThis.fetch>(() =>
-    Promise.resolve(Response.json(body))
+  const fetch = vi.fn<typeof globalThis.fetch>((target, init) =>
+    Promise.resolve(
+      init?.method === "POST" && String(target).endsWith("/purge")
+        ? new Response(null, { status: 204 })
+        : Response.json(body)
+    )
   )
   return {
     fetch,
@@ -118,6 +136,16 @@ describe("parseCanteenDay", () => {
     expect(parseCanteenDay(none)).toEqual(none)
   })
 
+  it("reads a row of the trash with its deletion", () => {
+    const trashed = { ...DAY, deleted: DELETED }
+    expect(parseCanteenDay(trashed)).toEqual(trashed)
+    const by_system = {
+      ...DAY,
+      deleted: { ...DELETED, by: { kind: "system" } },
+    }
+    expect(parseCanteenDay(by_system)).toEqual(by_system)
+  })
+
   it.each([
     ["no object", "menzanap"],
     ["null", null],
@@ -151,21 +179,32 @@ describe("parseCanteenDay", () => {
     ["an empty slot", { ...DAY, dish_ids: [9, null, 8] }],
     ["no version", { ...DAY, version: undefined }],
     ["an empty version", { ...DAY, version: "" }],
+    ["a deletion that is none", { ...DAY, deleted: { at: "tegnap" } }],
+    ["a deletion that is null", { ...DAY, deleted: null }],
+    [
+      "a deletion by nobody",
+      { ...DAY, deleted: { at: DELETED.at, by: { kind: "user" } } },
+    ],
   ])("refuses %s", (_what, value) => {
     expect(parseCanteenDay(value)).toBeUndefined()
   })
 })
 
 describe("the canteen days' handlers", () => {
-  it("read, create, edit and read the history: the trash comes with its own slice", () => {
+  it("read, create, edit, take the steps of the trash and read the history", () => {
     expect(Object.keys(createCanteenDayHandlers()).sort()).toEqual([
       "create",
+      "delete",
       "getActivity",
       "getList",
       "getMany",
       "getOne",
       "getRevisionFields",
       "getRevisions",
+      "purge",
+      "restore",
+      "restoreMany",
+      "trashMany",
       "update",
     ])
   })
@@ -358,5 +397,71 @@ describe("the canteen days' history", () => {
       `/api/admin${CANTEEN_DAYS_PATH}/7/revisions/1`,
       `/api/admin${CANTEEN_DAYS_PATH}/7/activity?page=1`,
     ])
+  })
+})
+
+describe("the canteen days' trash", () => {
+  it("moves a day to the trash, back, and away for good", async () => {
+    const { provider: data, fetch } = provider(DAY)
+    await expect(
+      data.delete(CANTEEN_DAYS_RESOURCE, { id: 7, previousData: DAY })
+    ).resolves.toEqual({ data: DAY })
+    await expect(
+      data.restore(CANTEEN_DAYS_RESOURCE, { id: 7 })
+    ).resolves.toEqual({ data: DAY })
+    await data.purge(CANTEEN_DAYS_RESOURCE, { id: 7 })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${CANTEEN_DAYS_PATH}/7`],
+      ["POST", `/api/admin${CANTEEN_DAYS_PATH}/7/restore`],
+      ["POST", `/api/admin${CANTEEN_DAYS_PATH}/7/purge`],
+    ])
+  })
+
+  it.each([
+    ["trashMany", `/api/admin${CANTEEN_DAYS_PATH}/delete`],
+    ["restoreMany", `/api/admin${CANTEEN_DAYS_PATH}/restore`],
+  ] as const)(
+    "sends %s with the ids, and returns what became of each, a day whose date is taken included",
+    async (method, path) => {
+      const records = [7, 8].map((id) => ({
+        resource: CANTEEN_DAYS_RESOURCE,
+        id,
+      }))
+      const taken = {
+        error: "canteen.restore_date_taken",
+        field: null,
+        params: { date: "2026. 09. 01." },
+        description: "English text",
+      }
+      const results = [
+        { ...records[0], refusal: null },
+        { ...records[1], refusal: taken },
+      ]
+      const { provider: data, fetch } = provider({ results })
+      await expect(
+        data[method](CANTEEN_DAYS_RESOURCE, { records })
+      ).resolves.toEqual({ data: results })
+      const [url, init] = fetch.mock.calls[0] ?? []
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 8] }),
+      ])
+    }
+  )
+
+  it("reads a page of the trash with when and by whom each was deleted", async () => {
+    const trashed = { ...DAY, deleted: DELETED }
+    const { provider: data, fetch } = provider({ data: [trashed], total: 1 })
+    await expect(
+      data.getList(CANTEEN_DAYS_RESOURCE, {
+        pagination: { page: 1, perPage: 25 },
+        sort: { field: "date", order: "DESC" },
+        filter: { trashed: true },
+      })
+    ).resolves.toEqual({ data: [trashed], total: 1 })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `/api/admin${CANTEEN_DAYS_PATH}?page=1&perPage=25&sort=date&order=DESC&trashed=true`
+    )
   })
 })

@@ -56,12 +56,19 @@
 //! - [`digests`]: V4, the column digests: what a step expected a table to
 //!   hold, column by column, against what is read back from it (§10);
 //! - [`times`]: V11, the stored times read back against the legacy values:
-//!   an event's start and end give back the Budapest wall time to the second
-//!   (§10);
+//!   an event's start and end, and a canteen day's date and its audit
+//!   values before the cut-off, give back the Budapest wall time to the
+//!   second, and the other compared times their UTC instant (§10);
 //! - [`accounts`]: the accounts step: the rules that the legacy accounts,
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
 //! - [`authors`]: the authors step's row (§6.4);
+//! - [`canteen`]: the canteen steps' rows: the dishes, with their course
+//!   code (§6.6), the days, with the date as its Budapest midnight and the
+//!   audit values read by `canteen_audit_local_before` (§5.2, §6.7), the
+//!   days' dishes positioned by course, then id (§6.8), D7, the days with
+//!   fewer than two dishes, imported unchanged and listed (§8.1), and the
+//!   source's side of V11;
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
 //! - [`events`]: the events step's row: the start and the end converted
 //!   from Budapest wall time to instants, and the source's side of V11 (§6.9);
@@ -89,6 +96,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod canteen;
 pub mod colleagues;
 pub mod defects;
 pub mod digests;

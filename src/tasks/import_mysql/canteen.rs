@@ -1,0 +1,388 @@
+//! The canteen steps (docs/design/data-migration.md §6.6-§6.8): `dishes`
+//! from the legacy `canteen_menus`, `canteen_days` from `canteen_data` and
+//! `canteen_day_dishes` from `canteen_pivot_menus_data`, in that order
+//! (§4.3), each through the shared [`TableWriter`].
+//!
+//! The rules are pure (`domain::import_mysql::canteen`): a dish's name is
+//! copied verbatim and its course code must be 0 to 2; a day's date becomes
+//! its Europe/Budapest midnight, and its audit values are read as Budapest
+//! wall time before the run's `canteen_audit_local_before` and as UTC from
+//! it on (§5.2); a day's dishes take the positions 0 to 2 by course, then by
+//! dish id. Dishes with equal names stay apart, and a dish that no day uses
+//! is imported like any other (parity DSH-03). Both entity tables run V11
+//! ([`TableWriter::write_with_times`]): every stored time gives back its
+//! legacy value, the dishes' audit instants, each day's midnight and each
+//! day's audit values by the same cut-off.
+//!
+//! D7 (§8.1): the days with fewer than two dishes are imported unchanged.
+//! The run's detector lists each on the sign-off sheet and in the report's
+//! Defects part, and the day is an exempted row of its table
+//! (`Exemption::DishCount`, §4.3).
+//!
+//! D6 (§8.1), the duplicate days, comes with its own detector: until then
+//! no day is dropped, and the second live day of a date is refused by the
+//! unique index `canteen_days_live_date` (`apply` stops at it, a dry run
+//! lists it; §4.2). The route for its resolutions is here already: a day
+//! that a resolution drops leaves the table through
+//! `EntityTable::drop_row`, which V1 and V2 take off as a documented delta
+//! (`DOCUMENTED_DROPS`), and its links through `JoinTable::drop_rows`,
+//! whose count V1 of `canteen_day_dishes` takes off (§6.8, §10).
+//!
+//! A row that a rule of the target refuses (a blank dish name, an unknown
+//! course, a day without a stored midnight, a wall time that the spring
+//! change skips, and the tables' constraints, such as a link to a dish that
+//! does not exist or a fourth dish of one day) stops `apply`, naming the
+//! table, the row and the rule; a dry run lists it and goes on without it
+//! (ADR 0047 §2). A link of a dish or a day that a dry run left out is
+//! refused in its turn, by its foreign key. The canteen tables name no file,
+//! so V7 has nothing to look for.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
+use loco_rs::{Error, Result};
+use sea_orm::ActiveValue::Set;
+
+use super::{
+    row::{LegacyRow, source_rows},
+    session::SourceRead,
+    writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter, TimesPlan},
+};
+use crate::{
+    domain::import_mysql::{
+        canteen::{
+            DAY_TIME_COLUMNS, DISH_TIME_COLUMNS, DayLinks, FewDishes, LEGACY_DAYS, LEGACY_DISHES,
+            LEGACY_LINKS, LegacyDay, LegacyDayDish, LegacyDish, counted_days, day_links,
+        },
+        defects::{DefectDetector, DefectId},
+        options::CanteenAuditLocalBefore,
+        report::ReportParts,
+        source_tables::SourceTable,
+        times::ExpectedTimes,
+        values::RowKey,
+    },
+    models::{canteen_day_dishes, canteen_days, dishes},
+};
+
+/// The columns of `canteen_menus` that the step reads, all of them.
+pub const DISH_COLUMNS: [&str; 5] = ["id", "menu", "type", "created_at", "updated_at"];
+
+/// The columns of `canteen_data` that the step reads, all of them.
+pub const DAY_COLUMNS: [&str; 4] = ["id", "date", "created_at", "updated_at"];
+
+/// The columns of `canteen_pivot_menus_data`, which are its primary key, in
+/// the order in which a refusal names a link: the day, then the dish.
+pub const LINK_COLUMNS: [&str; 2] = ["data_id", "menu_id"];
+
+/// The decoded source rows of the canteen steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCanteen {
+    /// Every row of `canteen_menus`, in id order, with what the session read
+    /// of it, which V1 and V2 compare `dishes` with.
+    pub dishes: Decoded<Vec<LegacyDish>>,
+    /// Every row of `canteen_data`, in id order, with what the session read
+    /// of it, which V1 and V2 compare `canteen_days` with.
+    pub days: Decoded<Vec<LegacyDay>>,
+    /// Every row of `canteen_pivot_menus_data`, one link per row read, which
+    /// V1 of `canteen_day_dishes` counts.
+    pub links: Vec<LegacyDayDish>,
+}
+
+/// Decodes the rows that the canteen steps read, with what the session read
+/// of `canteen_menus` and `canteen_data`.
+///
+/// - `read`: what the source session read.
+///
+/// # Errors
+///
+/// The first value that breaks a global rule (data-migration.md §5.3),
+/// naming the row and the column; a zero `DATE` or `DATETIME` counts as
+/// NULL in a column that is `NOT NULL`.
+pub fn decode(read: &SourceRead) -> Result<SourceCanteen> {
+    let dish_table = SourceTable::from_name(LEGACY_DISHES).map_err(Error::msg)?;
+    let dishes = read
+        .dishes
+        .iter()
+        .map(|row| {
+            let row = LegacyRow::new(dish_table, row, &["id"])?;
+            Ok(LegacyDish {
+                id: row.id("id")?,
+                name: row.text("menu")?,
+                course: row.code("type")?,
+                created_at: row.utc_datetime("created_at")?,
+                updated_at: row.utc_datetime("updated_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let day_table = SourceTable::from_name(LEGACY_DAYS).map_err(Error::msg)?;
+    let days = read
+        .canteen_days
+        .iter()
+        .map(|row| {
+            let row = LegacyRow::new(day_table, row, &["id"])?;
+            Ok(LegacyDay {
+                id: row.id("id")?,
+                date: row.date("date")?,
+                // Read as stored: the run's cut-off decides the zone.
+                created_at: row.wall_datetime("created_at")?,
+                updated_at: row.wall_datetime("updated_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let link_table = SourceTable::from_name(LEGACY_LINKS).map_err(Error::msg)?;
+    let links = read
+        .canteen_links
+        .iter()
+        .map(|row| {
+            let row = LegacyRow::new(link_table, row, &LINK_COLUMNS)?;
+            Ok(LegacyDayDish {
+                day_id: row.reference("data_id")?,
+                dish_id: row.reference("menu_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(SourceCanteen {
+        dishes: Decoded {
+            read: source_rows(dish_table, &read.dishes)?,
+            rows: dishes,
+        },
+        days: Decoded {
+            read: source_rows(day_table, &read.canteen_days)?,
+            rows: days,
+        },
+        links,
+    })
+}
+
+/// Writes the legacy dishes, canteen days and their links, in that order,
+/// and checks the two entity tables' times (V11).
+///
+/// - `writer`: the run's table writer.
+/// - `detector`: the run's defect detector, which lists D7.
+/// - `source`: the decoded source rows ([`decode`]).
+/// - `cutoff`: the run's `canteen_audit_local_before`, which decides how
+///   each audit value of `canteen_data` is read (data-migration.md §5.2).
+/// - `parts`: the run's report, which gains the D7 records and the table
+///   reports of the three tables, also when a step fails.
+///
+/// # Errors
+///
+/// Every error of [`TableWriter::write_with_times`] and
+/// [`TableWriter::write_links`]: in `apply`, the first row that a rule of
+/// the target refuses; in both modes, a failed V1 to V3 or V11. D7 has no
+/// entries, so it never fails the run.
+pub async fn import(
+    writer: &TableWriter<'_>,
+    detector: &DefectDetector<'_>,
+    source: &SourceCanteen,
+    cutoff: CanteenAuditLocalBefore,
+    parts: &mut ReportParts,
+) -> Result<()> {
+    let courses: BTreeMap<i64, u16> = source
+        .dishes
+        .rows
+        .iter()
+        .map(|dish| (i64::from(dish.id.get()), dish.course))
+        .collect();
+    // D6 drops no day until its detector comes (module documentation).
+    let dropped_days: BTreeSet<i64> = BTreeSet::new();
+    let links = day_links(&source.links, &courses, &dropped_days);
+
+    // D7 has no entries: its days are listed and imported unchanged, so the
+    // decisions hold nothing for the step to apply. A day that D6 drops is
+    // not imported at all, so D7 does not judge it.
+    let kept_days: Vec<LegacyDay> = source
+        .days
+        .rows
+        .iter()
+        .filter(|day| !dropped_days.contains(&i64::from(day.id.get())))
+        .cloned()
+        .collect();
+    let counted = counted_days(&kept_days, &links.dish_counts());
+    detector
+        .run(&FewDishes, &counted, &mut parts.defects)
+        .map_err(Error::msg)?;
+
+    import_dishes(writer, &source.dishes, parts).await?;
+    import_days(writer, &source.days, &links, &dropped_days, cutoff, parts).await?;
+    import_links(writer, source.links.len(), &links, parts).await
+}
+
+/// Writes the legacy dishes into `dishes` and checks their times (V11).
+///
+/// - `writer`: the run's table writer.
+/// - `source`: the decoded dishes, with what the session read of the table.
+/// - `parts`: the run's report, which gains the table report of `dishes`.
+///
+/// # Errors
+///
+/// Those of [`TableWriter::write_with_times`].
+async fn import_dishes(
+    writer: &TableWriter<'_>,
+    source: &Decoded<Vec<LegacyDish>>,
+    parts: &mut ReportParts,
+) -> Result<()> {
+    let mut table = EntityTable::new(source.read.clone());
+    let mut expected = ExpectedTimes::new(&DISH_TIME_COLUMNS);
+    for dish in &source.rows {
+        let (imported, exempted) = match dish.import() {
+            Ok(imported) => imported,
+            Err(refused) => {
+                table.refuse(dish.id, refused);
+                continue;
+            }
+        };
+        table.exempted.extend(exempted);
+        expected
+            .insert(dish.id.get().into(), dish.expected_times().to_vec())
+            .map_err(Error::msg)?;
+        table.add(EntityRow {
+            id: dish.id,
+            row: dishes::ActiveModel {
+                id: Set(dish.id.get().into()),
+                name: Set(imported.name.clone()),
+                course: Set(imported.course.code()),
+                created_at: Set(dish.created_at.fixed_offset()),
+                updated_at: Set(dish.updated_at.fixed_offset()),
+                created_by: Set(None),
+                updated_by: Set(None),
+                deleted_at: Set(None),
+                deleted_by: Set(None),
+            },
+            snapshot: imported,
+        });
+    }
+    let times: TimesPlan<dishes::Model> = TimesPlan {
+        expected,
+        found: stored_dish_times,
+    };
+    writer
+        .write_with_times(table, times, &mut parts.tables)
+        .await
+}
+
+/// Writes the legacy days into `canteen_days`, each with its dishes in its
+/// revision snapshot, and checks their times (V11).
+///
+/// - `writer`: the run's table writer.
+/// - `source`: the decoded days, with what the session read of the table.
+/// - `links`: the positioned links, from which each day's dish ids come.
+/// - `dropped_days`: the ids of the days that a D6 resolution drops, which
+///   are not written and which V1 and V2 take off as a documented delta.
+/// - `cutoff`: the run's `canteen_audit_local_before`.
+/// - `parts`: the run's report, which gains the table report of
+///   `canteen_days`.
+///
+/// # Errors
+///
+/// Those of [`TableWriter::write_with_times`].
+async fn import_days(
+    writer: &TableWriter<'_>,
+    source: &Decoded<Vec<LegacyDay>>,
+    links: &DayLinks,
+    dropped_days: &BTreeSet<i64>,
+    cutoff: CanteenAuditLocalBefore,
+    parts: &mut ReportParts,
+) -> Result<()> {
+    let mut table = EntityTable::new(source.read.clone());
+    let mut expected = ExpectedTimes::new(&DAY_TIME_COLUMNS);
+    for day in &source.rows {
+        let id = i64::from(day.id.get());
+        if dropped_days.contains(&id) {
+            table.drop_row(day.id, DefectId::D6);
+            continue;
+        }
+        let (imported, exempted) = match day.import(cutoff, links.dish_ids(id)) {
+            Ok(imported) => imported,
+            Err(refused) => {
+                table.refuse(day.id, refused);
+                continue;
+            }
+        };
+        table.exempted.extend(exempted);
+        expected
+            .insert(id, day.expected_times(cutoff).to_vec())
+            .map_err(Error::msg)?;
+        table.add(EntityRow {
+            id: day.id,
+            row: canteen_days::ActiveModel {
+                id: Set(id),
+                date: Set(imported.midnight.fixed_offset()),
+                created_at: Set(imported.created_at.fixed_offset()),
+                updated_at: Set(imported.updated_at.fixed_offset()),
+                created_by: Set(None),
+                updated_by: Set(None),
+                deleted_at: Set(None),
+                deleted_by: Set(None),
+            },
+            snapshot: imported.snapshot,
+        });
+    }
+    let times: TimesPlan<canteen_days::Model> = TimesPlan {
+        expected,
+        found: stored_day_times,
+    };
+    writer
+        .write_with_times(table, times, &mut parts.tables)
+        .await
+}
+
+/// Writes the positioned links into `canteen_day_dishes` (V1).
+///
+/// - `writer`: the run's table writer.
+/// - `source_rows`: how many rows the session read of
+///   `canteen_pivot_menus_data`, one link each.
+/// - `links`: the positioned links, and how many were left out with a
+///   dropped day.
+/// - `parts`: the run's report, which gains the table report of
+///   `canteen_day_dishes`.
+///
+/// # Errors
+///
+/// Those of [`TableWriter::write_links`].
+async fn import_links(
+    writer: &TableWriter<'_>,
+    source_rows: usize,
+    links: &DayLinks,
+    parts: &mut ReportParts,
+) -> Result<()> {
+    let link_table = SourceTable::from_name(LEGACY_LINKS).map_err(Error::msg)?;
+    let mut table = JoinTable::new(link_table, source_rows);
+    table.drop_rows(links.dropped);
+    for link in &links.links {
+        table.add(JoinRow {
+            key: RowKey::new(vec![
+                (LINK_COLUMNS[0], link.day_id),
+                (LINK_COLUMNS[1], link.dish_id),
+            ]),
+            row: canteen_day_dishes::ActiveModel {
+                canteen_day_id: Set(link.day_id),
+                dish_id: Set(link.dish_id),
+                position: Set(link.position),
+            },
+        });
+    }
+    writer.write_links(table, &mut parts.tables).await
+}
+
+/// The id of a row read back from `dishes`, and its instants in the order of
+/// `DISH_TIME_COLUMNS`, for V11.
+fn stored_dish_times(row: &dishes::Model) -> (i64, Vec<DateTime<Utc>>) {
+    (
+        row.id,
+        vec![row.created_at.to_utc(), row.updated_at.to_utc()],
+    )
+}
+
+/// The id of a row read back from `canteen_days`, and its instants in the
+/// order of `DAY_TIME_COLUMNS`, for V11.
+fn stored_day_times(row: &canteen_days::Model) -> (i64, Vec<DateTime<Utc>>) {
+    (
+        row.id,
+        vec![
+            row.date.to_utc(),
+            row.created_at.to_utc(),
+            row.updated_at.to_utc(),
+        ],
+    )
+}

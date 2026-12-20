@@ -480,7 +480,7 @@ mod tests {
         fn shorter_secrets_are_refused(bytes in proptest::collection::vec(any::<u8>(), 1..64)) {
             prop_assert_eq!(
                 JwtSecret::from_base64(&STANDARD.encode(&bytes)),
-                Err(KeyError::TooShort { len: bytes.len() })
+                Err(KeyError::TooShort { len: bytes.len(), min: CONFIGURED_KEY_MIN_LEN })
             );
         }
 

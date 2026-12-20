@@ -158,4 +158,28 @@ export default defineConfig([
       "local/no-undoable-writes": "error",
     },
   },
+  {
+    // admin/CLAUDE.md, "The admin gate": every E2E file takes `test` from
+    // e2e/fixtures.ts, whose fixtures remove the request handlers before the
+    // context closes; Playwright's own `test` would leave a handler in flight
+    // to fail a passed test. Types and `expect` may still come from there.
+    // Playwright's `test` is also the default export of both packages
+    // (@playwright/test re-exports playwright/test), so the default import
+    // and the path of the package behind it are refused as well.
+    files: ["e2e/**/*.ts"],
+    ignores: ["e2e/fixtures.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: ["@playwright/test", "playwright/test"].map((name) => ({
+            name,
+            importNames: ["test", "default"],
+            message:
+              "Import `test` (or `unguardedTest`) from ./fixtures.ts, which removes request handlers before the context closes.",
+          })),
+        },
+      ],
+    },
+  },
 ])

@@ -52,7 +52,7 @@ use sqlx::{
 };
 
 use super::{
-    accounts, authors, colleagues, events,
+    accounts, authors, canteen, colleagues, events,
     expected_schema::EXPECTED_SCHEMA,
     labels, posts,
     source::{select_rows, source_error},
@@ -63,6 +63,7 @@ use crate::domain::import_mysql::{
         LEGACY_USER_ROLES, LEGACY_USERS,
     },
     authors::LEGACY_TABLE as LEGACY_AUTHORS,
+    canteen::{LEGACY_DAYS, LEGACY_DISHES, LEGACY_LINKS},
     colleagues::LEGACY_TABLE as LEGACY_COLLEAGUES,
     events::LEGACY_TABLE as LEGACY_EVENTS,
     fingerprint::{self, ExpectedTable, FoundColumn},
@@ -280,6 +281,13 @@ pub struct SourceRead {
     /// `posts_data`, with the columns of `posts::COLUMNS`: every column but
     /// the body, which its own step reads.
     pub posts: Vec<MySqlRow>,
+    /// `canteen_menus`, with the columns of `canteen::DISH_COLUMNS`.
+    pub dishes: Vec<MySqlRow>,
+    /// `canteen_data`, with the columns of `canteen::DAY_COLUMNS`.
+    pub canteen_days: Vec<MySqlRow>,
+    /// `canteen_pivot_menus_data`, with the columns of
+    /// `canteen::LINK_COLUMNS`, ordered by day, then dish.
+    pub canteen_links: Vec<MySqlRow>,
     /// `events_data`, with the columns of `events::COLUMNS`.
     pub events: Vec<MySqlRow>,
     /// `colleagues_data`, with the columns of `colleagues::COLUMNS`.
@@ -354,6 +362,19 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         )
         .await?;
         let posts = session.rows_by_id(LEGACY_POSTS, &posts::COLUMNS).await?;
+        let dishes = session
+            .rows_by_id(LEGACY_DISHES, &canteen::DISH_COLUMNS)
+            .await?;
+        let canteen_days = session
+            .rows_by_id(LEGACY_DAYS, &canteen::DAY_COLUMNS)
+            .await?;
+        let canteen_links = select_rows(
+            session.connection(),
+            LEGACY_LINKS,
+            &canteen::LINK_COLUMNS,
+            &canteen::LINK_COLUMNS,
+        )
+        .await?;
         let events = session.rows_by_id(LEGACY_EVENTS, &events::COLUMNS).await?;
         let colleagues = session
             .rows_by_id(LEGACY_COLLEAGUES, &colleagues::COLUMNS)
@@ -371,6 +392,9 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             label_groups,
             post_labels,
             posts,
+            dishes,
+            canteen_days,
+            canteen_links,
             events,
             colleagues,
         })

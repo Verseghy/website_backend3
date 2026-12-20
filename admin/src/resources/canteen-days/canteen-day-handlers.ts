@@ -1,9 +1,10 @@
 /**
  * The data-provider handlers of the canteen's days, „menzanapok” (parity
- * CAN-01, CAN-02, NEW-06): the generic list reads of
+ * CAN-01, CAN-02, CAN-04, NEW-05, NEW-06): the generic list reads of
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/canteen-days`, with
- * the reader of one day and the writer of its request, and the history of
+ * the reader of one day and the writer of its request, the trash of
+ * `src/data-provider/trash-handlers.ts` and the history of
  * `src/data-provider/history-handlers.ts`.
  *
  * The ra-core resource is the table's name, `canteen_days`, as the access
@@ -15,8 +16,10 @@
  * §4.6), and the ids of its dishes in the order of their slots, which the
  * single-day form edits. A save takes the `CanteenDayRequest` binding: the
  * day and the form's three slots. Every route needs `edit canteens`, the
- * history's too (ADR 0007 §4). The week editor and the trash come with their
- * own slices, and add their handlers here.
+ * trash's and the history's too, but the permanent delete, which needs the
+ * `admin` role (ADR 0007 §2, §4, ADR 0011 §6). A day in the list of the
+ * trash also carries `deleted`, when and by whom it was deleted. The week
+ * editor comes with its own slice, and adds its handlers here.
  */
 import type { CanteenDayDish } from "@/bindings/CanteenDayDish"
 import type { CanteenDayRequest } from "@/bindings/CanteenDayRequest"
@@ -27,6 +30,10 @@ import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers, isRecord } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
 import { isDishCourse } from "@/resources/dishes/dish-handlers"
@@ -95,7 +102,8 @@ function parseDayDish(value: unknown): CanteenDayDish | undefined {
  *   id, `date` a calendar day as the API writes it, `weekday` one of the
  *   seven days, `dishes` an array of dishes that each have the binding's
  *   fields, `dish_ids` an array of record ids and `version` a version
- *   (`isVersion`); otherwise `undefined`. The dishes are kept in the
+ *   (`isVersion`), and, in the list of the trash, `deleted` a deletion
+ *   (`parseDeletion`); otherwise `undefined`. The dishes are kept in the
  *   server's order, by course, and the ids in the order of the slots: the
  *   admin never orders them itself. The number of dishes is not checked:
  *   the server's save keeps it at 2 or 3 (CAN-02), but a legacy day that the
@@ -108,7 +116,7 @@ export function parseCanteenDay(
   if (!isRecord(value)) {
     return undefined
   }
-  const { id, date, weekday, dishes, dish_ids, version } = value
+  const { id, date, weekday, dishes, dish_ids, version, deleted } = value
   if (
     !isRecordId(id) ||
     typeof date !== "string" ||
@@ -125,7 +133,7 @@ export function parseCanteenDay(
   if (!parsed.every((dish) => dish !== undefined)) {
     return undefined
   }
-  return {
+  const day = {
     id,
     date,
     weekday,
@@ -133,6 +141,11 @@ export function parseCanteenDay(
     dish_ids: [...dish_ids],
     version,
   }
+  if (deleted === undefined) {
+    return day
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...day, deleted: deletion }
 }
 
 /**
@@ -185,14 +198,15 @@ export function canteenDayRequest(
  * Builds the canteen days' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
- *   history methods for `canteen_days`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash
+ *   methods and the history methods for `canteen_days`.
  */
 export function createCanteenDayHandlers(): ResourceHandlers {
   const resource = { path: CANTEEN_DAYS_PATH, parseRow: parseCanteenDay }
   return {
     ...createListHandlers(resource),
     ...createWriteHandlers({ ...resource, toRequest: canteenDayRequest }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(CANTEEN_DAYS_PATH),
   }
 }

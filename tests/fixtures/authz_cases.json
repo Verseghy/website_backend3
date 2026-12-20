@@ -1481,7 +1481,7 @@
       "resource": "menu_items",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1491,7 +1491,7 @@
       "resource": "menu_items",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1501,7 +1501,7 @@
       "resource": "menu_items",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1511,7 +1511,7 @@
       "resource": "menu_items",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1521,7 +1521,7 @@
       "resource": "menu_items",
       "action": "history",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1561,14 +1561,70 @@
       "expected": false
     },
     {
-      "name": "the menu trash is not offered before its routes exist",
+      "name": "edit menu alone moves a menu item to the trash",
       "permissions": ["edit menu"],
       "is_admin": false,
       "resource": "menu_items",
       "action": "delete",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone restores a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone may not purge a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
+    },
+    {
+      "name": "the admin role may purge a menu item",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "menu_items",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
     },
     {
       "name": "edit canteens alone lists the dishes",
@@ -4688,7 +4744,7 @@
       "resource": "canteen_days",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -4698,7 +4754,7 @@
       "resource": "canteen_days",
       "action": "show",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -4734,7 +4790,7 @@
       "resource": "canteen_days",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -4744,7 +4800,7 @@
       "resource": "canteen_days",
       "action": "edit",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -4754,7 +4810,7 @@
       "resource": "canteen_days",
       "action": "history",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -4793,13 +4849,113 @@
       "expected": false
     },
     {
-      "name": "the canteen day trash is not offered before its routes exist",
-      "permissions": ["edit canteens"],
+      "name": "a secretary moves a canteen day to the trash",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
       "is_admin": false,
       "resource": "canteen_days",
       "action": "delete",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone restores a canteen day",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "restore",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit events and edit colleagues never move a canteen day to the trash",
+      "permissions": ["edit events", "edit colleagues"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "delete",
+      "record": { "id": 3 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a supervisor never restores a canteen day",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "restore",
+      "record": { "id": 3 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge a canteen day",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "canteen_days",
+      "action": "purge",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "purge", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge a canteen day",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "purge",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not purge a canteen day",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "purge",
+      "record": { "id": 3 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {

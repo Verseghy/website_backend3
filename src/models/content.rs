@@ -5,13 +5,23 @@
 //! Every body that backend3 stores is the sanitiser's output, so the service
 //! takes only [`SanitizedHtml`], which only `Sanitizer::sanitize`
 //! constructs, wrapped in a [`StoredContent`] with its plain-text copy for
-//! search (ADR 0020 §2). [`StoredContent::post_columns`] sets the body, that
-//! copy and the policy version together on the columns of the record's own
-//! `UPDATE`, so the three never disagree, and a revision and an activity
-//! entry written in the same transaction see the stored body. `content_mac`
-//! stays `NULL` until the integrity tag comes with its own slice; no
-//! production body exists before then (the pre-import invariant,
-//! `AGENTS.md`).
+//! search (ADR 0020 §2) and the deployment's key ring.
+//! [`StoredContent::post_columns`] sets the body, that copy, the policy
+//! version and the integrity tag together on the columns of the record's
+//! own `UPDATE`, so the four never disagree, and a revision and an activity
+//! entry written in the same transaction see the stored body.
+//!
+//! **The integrity tag** (`content_mac`, ADR 0013 §6, editor.md §8.1) is
+//! made for the row that the `UPDATE` writes, under the ring's current key
+//! and the current policy (`crate::domain::rich_text::integrity`); an admin
+//! write makes it ahead, on the sanitiser's thread, for the row that it
+//! names ([`StoredContent::for_row`]). It is what
+//! lets a body that backend3 wrote leave it verbatim, while one that came in
+//! any other way is sanitised again on the way out (editor.md §8.2), so no
+//! write may store a body without it: a [`StoredContent`] always carries the
+//! ring ([`ContentSanitising::integrity`]), and its columns always hold the
+//! tag. `crate::domain::rich_text::integrity::verify` checks a stored row
+//! against the same ring (`posts::Model::stored_body`).
 //!
 //! An admin write's body goes through [`ContentSanitising::check_admin_write`]
 //! first, which decides between three outcomes
@@ -78,35 +88,93 @@ use crate::domain::{
     rich_text::{
         AdminWrite, ContentError, POLICY_VERSION, RemovalReport, RemovalRule, SanitizePolicy,
         SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
+        integrity::{ContentEntity, ContentIntegrity},
         search_text::posts_within_bytes,
     },
 };
 
-/// A body that the write service may store: the sanitiser's output and its
-/// plain-text copy for search.
+/// A body that the write service may store: the sanitiser's output, its
+/// plain-text copy for search and the key ring that tags it.
 ///
-/// Only [`StoredContent::new`] builds one, from [`SanitizedHtml`], so no
-/// other text can reach a body column through it.
+/// Only [`StoredContent::new`] and [`StoredContent::for_row`] build one,
+/// from [`SanitizedHtml`], so no other text can reach a body column through
+/// it, and never without the ring, so no body reaches one without its tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredContent {
     /// The body as stored.
     html: SanitizedHtml,
     /// [`html_to_search_text`] of the body, for `content_text`.
     text: String,
+    /// The deployment's key ring, whose current key tags the body for the
+    /// row that a save writes it to.
+    integrity: Arc<ContentIntegrity>,
+    /// The tag of the body in the row that the write named, made ahead by
+    /// [`Self::for_row`]; `None` from [`Self::new`].
+    prepared: Option<PreparedTag>,
+}
+
+/// An integrity tag made ahead for one row ([`StoredContent::for_row`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparedTag {
+    /// The table of the row.
+    entity: ContentEntity,
+    /// The row's id.
+    id: i64,
+    /// The tag of the body in that row under the ring's current key.
+    tag: String,
 }
 
 impl StoredContent {
     /// The stored form of a sanitised body, with its search text.
     ///
     /// - `html`: the sanitiser's output.
+    /// - `integrity`: the deployment's key ring
+    ///   ([`ContentSanitising::integrity`]), which tags the body when a save
+    ///   writes it ([`Self::post_columns`]).
     ///
     /// The search text is computed here, from the stored bytes, so it always
     /// matches them. Its cost grows with the body, so an admin write builds
-    /// it on the blocking thread that ran the sanitiser.
+    /// it on the blocking thread that ran the sanitiser. The tag binds the
+    /// row's id, so this body gets it when a save writes it
+    /// ([`Self::tag`]); a write that knows its row ahead uses
+    /// [`Self::for_row`] instead.
     #[must_use]
-    pub fn new(html: SanitizedHtml) -> Self {
+    pub fn new(html: SanitizedHtml, integrity: Arc<ContentIntegrity>) -> Self {
         let text = html_to_search_text(html.as_str());
-        Self { html, text }
+        Self {
+            html,
+            text,
+            integrity,
+            prepared: None,
+        }
+    }
+
+    /// [`Self::new`], and the integrity tag of the body in row `id` of
+    /// `entity` made at once, for the save that will write it there.
+    ///
+    /// - `html`, `integrity`: as for [`Self::new`].
+    /// - `entity`, `id`: the row that the save will write the body to, such
+    ///   as the post that an edit names in its path.
+    ///
+    /// An admin write calls this on the blocking thread that ran the
+    /// sanitiser ([`ContentSanitising::check_admin_write`]), because the tag
+    /// is one HMAC-SHA256 pass over the body: about 70 ms for a body at the
+    /// 8 MiB cap of `settings.rich_text.max_output_bytes` on a CPU without
+    /// SHA instructions, twice the JSON copy of the body that the save's
+    /// revision makes. Made when the save writes, it would hold up the async
+    /// executor's thread while the save holds the row's lock. A save into
+    /// another row still gets that row's own tag ([`Self::tag`]).
+    #[must_use]
+    pub fn for_row(
+        html: SanitizedHtml,
+        integrity: Arc<ContentIntegrity>,
+        entity: ContentEntity,
+        id: i64,
+    ) -> Self {
+        let mut stored = Self::new(html, integrity);
+        let tag = stored.integrity.tag(entity, id, stored.html());
+        stored.prepared = Some(PreparedTag { entity, id, tag });
+        stored
     }
 
     /// The body as it is stored.
@@ -121,18 +189,42 @@ impl StoredContent {
         &self.text
     }
 
-    /// `columns` with the body set on it: `content`, `content_text`,
-    /// `content_policy` (the current `POLICY_VERSION`) and `content_mac`
-    /// (`NULL` until the integrity tag exists), for the post's own `UPDATE`.
+    /// The integrity tag of this body in row `id` of `entity`: under the
+    /// ring's current key and the current `POLICY_VERSION`, the policy that
+    /// the same save stores (editor.md §8.1).
     ///
+    /// - `entity`: the table the body is written to.
+    /// - `id`: the id of the row that the save writes it to.
+    ///
+    /// The tag that [`Self::for_row`] made is the answer for its own row;
+    /// any other row's tag is made here. Both come from the same ring and
+    /// the same bytes, so the answer is the same either way: what was made
+    /// ahead only saves the work.
+    #[must_use]
+    pub fn tag(&self, entity: ContentEntity, id: i64) -> String {
+        match &self.prepared {
+            Some(prepared) if prepared.entity == entity && prepared.id == id => {
+                prepared.tag.clone()
+            }
+            _ => self.integrity.tag(entity, id, self.html()),
+        }
+    }
+
+    /// `columns` with the body set on it, for the `UPDATE` of post `id`:
+    /// `content`, `content_text`, `content_policy` (the current
+    /// `POLICY_VERSION`) and `content_mac`, the integrity tag of the body in
+    /// that row ([`Self::tag`]).
+    ///
+    /// - `id`: the post that the statement writes, and no other: the tag
+    ///   binds the id, so it verifies in that row alone.
     /// - `columns`: the other columns that the same statement writes.
     #[must_use]
-    pub fn post_columns(&self, columns: posts::ActiveModel) -> posts::ActiveModel {
+    pub fn post_columns(&self, id: i64, columns: posts::ActiveModel) -> posts::ActiveModel {
         posts::ActiveModel {
             content: ActiveValue::Set(Some(self.html().to_owned())),
             content_text: ActiveValue::Set(self.text.clone()),
             content_policy: ActiveValue::Set(Some(POLICY_VERSION.to_owned())),
-            content_mac: ActiveValue::Set(None),
+            content_mac: ActiveValue::Set(Some(self.tag(ContentEntity::Posts, id))),
             ..columns
         }
     }
@@ -237,12 +329,13 @@ impl CanaryMetrics {
 }
 
 /// The sanitiser of this process, the permits under which it cleans admin
-/// writes, and the drift canary's metric.
+/// writes, the drift canary's metric and the key ring of the integrity tag.
 ///
 /// `App::after_context` builds one per process from `settings.rich_text`
-/// and puts it into the shared store; the controllers take it from there
-/// (`controllers::admin::content_sanitising`) and pass it down. Clones share
-/// the sanitiser, the permits and the metric.
+/// and `settings.content_integrity` and puts it into the shared store; the
+/// controllers take it from there (`controllers::admin::content_sanitising`)
+/// and pass it down. Clones share the sanitiser, the permits, the metric and
+/// the ring.
 #[derive(Debug, Clone)]
 pub struct ContentSanitising {
     /// The sanitiser, built once at boot (editor.md §7.2).
@@ -255,6 +348,9 @@ pub struct ContentSanitising {
     wait: Duration,
     /// Where the drift canary is counted.
     canary: CanaryMetrics,
+    /// The key ring that tags every stored body and verifies it on the way
+    /// out (editor.md §8.1, §8.2).
+    integrity: Arc<ContentIntegrity>,
 }
 
 /// No permit became free in time, so the body was not read.
@@ -278,12 +374,15 @@ impl ContentSanitising {
     /// - `wait`: how long a write waits for a permit.
     /// - `canary`: where the drift canary is counted, the handle that
     ///   `App::after_context` registered ([`CanaryMetrics::register`]).
+    /// - `integrity`: the key ring of `settings.content_integrity`, which
+    ///   tags every body that the service accepts ([`StoredContent::new`]).
     #[must_use]
     pub fn new(
         sanitizer: Sanitizer,
         permits: NonZeroUsize,
         wait: Duration,
         canary: CanaryMetrics,
+        integrity: ContentIntegrity,
     ) -> Self {
         Self {
             sanitizer: Arc::new(sanitizer),
@@ -291,6 +390,7 @@ impl ContentSanitising {
             permits,
             wait,
             canary,
+            integrity: Arc::new(integrity),
         }
     }
 
@@ -298,6 +398,15 @@ impl ContentSanitising {
     #[must_use]
     pub fn policy(&self) -> &SanitizePolicy {
         self.sanitizer.policy()
+    }
+
+    /// The deployment's key ring: what tags a body that the service stores
+    /// ([`StoredContent::new`]) and what a reader checks a stored body
+    /// against (`crate::domain::rich_text::integrity::verify`, editor.md
+    /// §8.2, §8.3).
+    #[must_use]
+    pub fn integrity(&self) -> &Arc<ContentIntegrity> {
+        &self.integrity
     }
 
     /// How many bodies may be sanitised at once.
@@ -353,8 +462,11 @@ impl ContentSanitising {
     /// thread under a permit ([`Self::run`]), and says whether it may be
     /// stored.
     ///
-    /// - `entity`: the table of the record that the body is written to, for
-    ///   the log lines, for example `posts`.
+    /// - `entity`: the table of the record that the body is written to,
+    ///   which the log lines name (`posts`).
+    /// - `id`: the record's id. An accepted body's integrity tag for that
+    ///   row is made on the same thread ([`StoredContent::for_row`] says
+    ///   why).
     /// - `body`: the body as the admin sent it.
     ///
     /// Counts the drift canary ([`CanaryMetrics`]) and logs it as a warning,
@@ -369,17 +481,19 @@ impl ContentSanitising {
     /// - [`ModelError::Any`] when the run panicked. Its permit is free again.
     pub async fn check_admin_write(
         &self,
-        entity: &'static str,
+        entity: ContentEntity,
+        id: i64,
         body: String,
     ) -> ModelResult<Result<AdminContent, Busy>> {
         let sanitizer = Arc::clone(&self.sanitizer);
+        let integrity = Arc::clone(&self.integrity);
         let ran = self
             .run(move || {
                 let checked =
                     check_admin_write(&body, sanitizer.sanitize(&body), sanitizer.policy());
                 match checked {
                     AdminWrite::Accepted(accepted) => Ok(AdminContent::Accepted(AcceptedContent {
-                        stored: StoredContent::new(accepted.html),
+                        stored: StoredContent::for_row(accepted.html, integrity, entity, id),
                         report: accepted.report,
                         changed: accepted.changed,
                     })),
@@ -392,6 +506,7 @@ impl ContentSanitising {
             Ok(outcome) => outcome,
             Err(busy) => return Ok(Err(busy)),
         };
+        let entity = entity.as_str();
         match &outcome {
             Ok(AdminContent::Accepted(accepted)) => self.record_accepted(entity, accepted),
             Ok(AdminContent::Refused(findings)) => log_refused(entity, findings),
@@ -658,6 +773,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::domain::rich_text::integrity::{MacKey, StoredBody, Verdict, verify};
 
     /// Ends a test that would hang; no passing test waits this long.
     const HANG: Duration = Duration::from_secs(60);
@@ -676,7 +792,26 @@ mod tests {
             NonZeroUsize::new(permits).expect("positive"),
             wait,
             canary,
+            ring(),
         )
+    }
+
+    /// A ring of one key of 32 bytes: a fixed input of these tests alone.
+    fn ring() -> ContentIntegrity {
+        ContentIntegrity::new(vec![MacKey::new(vec![0x5c; 32]).expect("32 bytes")])
+            .expect("one key")
+    }
+
+    /// Whether `tag` verifies for `body` in post `id` under [`ring`].
+    fn verifies(tag: &str, body: &str, id: i64) -> bool {
+        let row = StoredBody {
+            entity: ContentEntity::Posts,
+            id,
+            content: Some(body),
+            policy: Some(POLICY_VERSION),
+            mac: Some(tag),
+        };
+        verify(&row, &ring()) == Verdict::Current
     }
 
     /// Work for [`ContentSanitising::run`] that takes until the test releases
@@ -719,13 +854,16 @@ mod tests {
         let output = sanitizer
             .sanitize("<p>Árvíztűrő <strong>tükörfúrógép</strong></p>")
             .expect("a small body");
-        let stored = StoredContent::new(output.html.clone());
+        let stored = StoredContent::new(output.html.clone(), Arc::new(ring()));
         assert_eq!(stored.html(), output.html.as_str());
         assert_eq!(stored.text(), html_to_search_text(output.html.as_str()));
-        let columns = stored.post_columns(posts::ActiveModel {
-            title: ActiveValue::Set("Cím".to_owned()),
-            ..Default::default()
-        });
+        let columns = stored.post_columns(
+            41,
+            posts::ActiveModel {
+                title: ActiveValue::Set("Cím".to_owned()),
+                ..Default::default()
+            },
+        );
         assert_eq!(
             columns.content,
             ActiveValue::Set(Some(stored.html().to_owned()))
@@ -738,10 +876,87 @@ mod tests {
             columns.content_policy,
             ActiveValue::Set(Some("content-v2".to_owned()))
         );
-        assert_eq!(columns.content_mac, ActiveValue::Set(None));
+        // The tag of this body in post 41, under the ring's current key; it
+        // verifies there and in no other post.
+        let ActiveValue::Set(Some(tag)) = &columns.content_mac else {
+            panic!("{:?}", columns.content_mac);
+        };
+        assert_eq!(tag, &stored.tag(ContentEntity::Posts, 41));
+        assert!(verifies(tag, stored.html(), 41));
+        assert!(!verifies(tag, stored.html(), 42));
+        assert_ne!(tag, &stored.tag(ContentEntity::Pages, 41));
         // The other columns of the statement stay.
         assert_eq!(columns.title, ActiveValue::Set("Cím".to_owned()));
         assert_eq!(columns.id, ActiveValue::NotSet);
+    }
+
+    #[tokio::test]
+    async fn an_accepted_body_carries_the_service_s_ring_and_its_row_s_tag() {
+        let sanitising = sanitising(1, HANG);
+        assert_eq!(sanitising.integrity().as_ref(), &ring());
+        let accepted = sanitising
+            .check_admin_write(ContentEntity::Posts, 7, "<p>Szöveg</p>".to_owned())
+            .await
+            .expect("no defect")
+            .expect("a permit");
+        let AdminContent::Accepted(accepted) = accepted else {
+            panic!("{accepted:?}");
+        };
+        // The tag of post 7, the row that the write named, was made on the
+        // sanitiser's thread, and it verifies there.
+        let made = ring().tag(ContentEntity::Posts, 7, "<p>Szöveg</p>");
+        assert_eq!(
+            accepted.stored.prepared,
+            Some(PreparedTag {
+                entity: ContentEntity::Posts,
+                id: 7,
+                tag: made.clone(),
+            })
+        );
+        let tag = accepted.stored.tag(ContentEntity::Posts, 7);
+        assert_eq!(tag, made);
+        assert!(verifies(&tag, "<p>Szöveg</p>", 7));
+    }
+
+    #[test]
+    fn a_tag_made_ahead_is_the_one_a_save_would_make() {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let html = sanitizer
+            .sanitize("<p>Előre</p>")
+            .expect("a small body")
+            .html;
+        let ring = Arc::new(ring());
+        let ahead =
+            StoredContent::for_row(html.clone(), Arc::clone(&ring), ContentEntity::Posts, 5);
+        let later = StoredContent::new(html, ring);
+        assert_eq!(later.prepared, None);
+        assert_eq!((ahead.html(), ahead.text()), (later.html(), later.text()));
+        // Its own row, another post and a page with its id: the same tag
+        // as one made when the save writes, so a save into any row gets
+        // that row's tag.
+        for (entity, id) in [
+            (ContentEntity::Posts, 5),
+            (ContentEntity::Posts, 6),
+            (ContentEntity::Pages, 5),
+        ] {
+            assert_eq!(
+                ahead.tag(entity, id),
+                later.tag(entity, id),
+                "{entity:?} {id}"
+            );
+        }
+        let columns = |stored: &StoredContent, id| {
+            stored
+                .post_columns(id, posts::ActiveModel::default())
+                .content_mac
+        };
+        assert_eq!(columns(&ahead, 5), columns(&later, 5));
+        assert_eq!(columns(&ahead, 6), columns(&later, 6));
+        assert!(verifies(
+            &ahead.tag(ContentEntity::Posts, 6),
+            ahead.html(),
+            6
+        ));
     }
 
     #[test]
@@ -762,7 +977,11 @@ mod tests {
     async fn an_admin_write_is_accepted_refused_or_a_defect() {
         let sanitising = sanitising(1, HANG);
         let accepted = sanitising
-            .check_admin_write("posts", r#"<p onclick="x">Szöveg</p>"#.to_owned())
+            .check_admin_write(
+                ContentEntity::Posts,
+                1,
+                r#"<p onclick="x">Szöveg</p>"#.to_owned(),
+            )
             .await
             .expect("no defect")
             .expect("a permit");
@@ -776,7 +995,8 @@ mod tests {
 
         let refused = sanitising
             .check_admin_write(
-                "posts",
+                ContentEntity::Posts,
+                1,
                 "<p><img src=\"/storage/uploads/a.jpg\"></p>".to_owned(),
             )
             .await
@@ -800,7 +1020,7 @@ mod tests {
             .await
             .expect("a permit");
         let refused = sanitising
-            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
             .await
             .expect("no defect");
         assert_eq!(
@@ -811,7 +1031,7 @@ mod tests {
         );
         drop(held);
         let accepted = sanitising
-            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
             .await
             .expect("no defect");
         assert!(matches!(accepted, Ok(AdminContent::Accepted(_))));
@@ -829,7 +1049,7 @@ mod tests {
             async {
                 has_started.await.expect("the blocking run started");
                 sanitising
-                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
                     .await
             },
             async {
@@ -861,7 +1081,7 @@ mod tests {
             has_started.await.expect("the run started");
             for _ in 0..3 {
                 let busy = sanitising
-                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
                     .await
                     .expect("no defect");
                 assert_eq!(
@@ -875,7 +1095,7 @@ mod tests {
         });
         assert_eq!(released.expect("no panic"), Ok(true));
         let accepted = sanitising
-            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
             .await
             .expect("no defect");
         assert!(matches!(accepted, Ok(AdminContent::Accepted(_))));
@@ -897,7 +1117,7 @@ mod tests {
             }
         }
         let busy = sanitising
-            .check_admin_write("posts", "<p>x</p>".to_owned())
+            .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
             .await
             .expect("no defect");
         assert!(busy.is_err(), "{busy:?}");
@@ -907,7 +1127,7 @@ mod tests {
         let accepted = timeout(HANG, async {
             loop {
                 let outcome = sanitising
-                    .check_admin_write("posts", "<p>x</p>".to_owned())
+                    .check_admin_write(ContentEntity::Posts, 1, "<p>x</p>".to_owned())
                     .await
                     .expect("no defect");
                 if let Ok(outcome) = outcome {
@@ -958,7 +1178,7 @@ mod tests {
             let sanitising = sanitising.clone();
             async move {
                 sanitising
-                    .check_admin_write("posts", body)
+                    .check_admin_write(ContentEntity::Posts, 1, body)
                     .await
                     .expect("no defect")
                     .expect("a permit")

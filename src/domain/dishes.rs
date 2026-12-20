@@ -18,10 +18,11 @@
 //!   table is checked here, so a value that the database would refuse is a
 //!   field error first, never a server error. Names are not unique (DSH-03):
 //!   two dishes may have the same name, even in one course, and the dish
-//!   picker tells them apart by their usage counts (ADR 0018 §4.3). ADR
-//!   0018 §4.3 also refuses a dish whose name and course, compared after
+//!   picker tells them apart by their usage counts and, for a repeated
+//!   name, the last day each was used (ADR 0018 §4.3, `super::dish_picker`).
+//!   ADR 0018 §4.3 also refuses a dish whose name and course, compared after
 //!   case and accent folding, a dish has already, but only where the picker
-//!   creates one inline („Új étel”), which comes with the picker's slice:
+//!   creates one inline („Új étel”, `models::dishes::Model::create_in_picker`):
 //!   the „Ételek” create keeps duplicates, as DSH-03 and backend1 do.
 //! - The revision snapshot of a dish ([`DishRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4) and the legacy import's
@@ -32,7 +33,7 @@
 //!   date (ADR 0021 §5).
 //!
 //! The terms are ADR 0021 §6's: a dish is an „étel”, never a „menü”, and
-//! its course a „fogás”. The dish picker comes with its own slice.
+//! its course a „fogás”. The dish picker's own rules are `super::dish_picker`'s.
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};

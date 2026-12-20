@@ -20,7 +20,8 @@ use std::{fs, time::Duration};
 use crate::{
     support::{
         CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ScratchDir, child_database_url,
-        cli_jwt_secret, cli_totp_key, run_cli, wait_for_children_to_disconnect, with_app,
+        cli_content_mac_key, cli_jwt_secret, cli_totp_key, run_cli,
+        wait_for_children_to_disconnect, with_app,
     },
     tasks::import_mysql::with_importable_source,
 };
@@ -71,6 +72,7 @@ impl Run {
     fn cli_in(&self, environment: &str, database_url: &str, source: Option<&str>) -> CliRun {
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
+        let content_mac_key = cli_content_mac_key();
         let mut env = vec![
             ("LOCO_ENV", environment),
             ("DATABASE_URL", database_url),
@@ -79,6 +81,7 @@ impl Run {
             ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
             ("JWT_SECRET", jwt_secret.as_str()),
             ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
+            ("CONTENT_MAC_KEY", content_mac_key.as_str()),
             // The child really connects to the test database, unlike the
             // other production CLI tests (300 ms, never meant to connect).
             // The 5000 ms default is the acquire timeout of the database

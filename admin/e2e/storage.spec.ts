@@ -29,14 +29,18 @@
  *
  * These tests do not use the CSP and console guard of `fixtures.ts`: a
  * sandboxed document reports the scripts it blocks as console errors and
- * CSP violations, which is exactly what is being tested.
+ * CSP violations, which is exactly what is being tested. They take that
+ * file's `unguardedTest` instead, which has no guard but removes the
+ * header-rewriting handlers of `rewriteHeaders` before the context closes.
  */
 import { randomUUID } from "node:crypto"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { expect, test, type BrowserContext, type Page } from "@playwright/test"
+import type { BrowserContext, Page } from "@playwright/test"
+
+import { expect, unguardedTest as test } from "./fixtures.ts"
 
 /**
  * The E2E server's media root, `settings.media.root` of `config/e2e.yaml`:

@@ -322,11 +322,11 @@ describe("the committed license-policy.json (ADR 0027)", () => {
         "isexe@3.1.5": "BlueOak-1.0.0",
         "minimatch@11.0.12": "BlueOak-1.0.0",
         "@isaacs/nonrecursive-glob-match@1.1.0": "BlueOak-1.0.0",
-        "@fontsource-variable/inter@5.3.0": "OFL-1.1",
+        "@fontsource-variable/inter@5.3.2": "OFL-1.1",
         "caniuse-lite@1.0.30001819": "CC-BY-4.0",
-        // glob 13 is BlueOak-1.0.0 and already in the installed tree as a
+        // glob 14 is BlueOak-1.0.0 and already in the installed tree as a
         // development dependency; it must not reach production unreviewed.
-        "glob@13.0.6": "BlueOak-1.0.0",
+        "glob@14.0.9": "BlueOak-1.0.0",
         "some-helper@1.0.0": "0BSD",
         "some-font@1.0.0": "OFL-1.1",
         "some-data@1.0.0": "CC-BY-4.0",
@@ -334,7 +334,7 @@ describe("the committed license-policy.json (ADR 0027)", () => {
       committed
     )
     expect(result.violations.map((violation) => violation.id)).toEqual([
-      "glob@13.0.6",
+      "glob@14.0.9",
       "some-helper@1.0.0",
       "some-font@1.0.0",
       "some-data@1.0.0",
@@ -347,6 +347,169 @@ describe("the committed license-policy.json (ADR 0027)", () => {
     expect(result.violations[0].problem).toMatch(
       /`allow` takes only the licences of ADR 0022 §4's allow-list/
     )
+  })
+})
+
+/**
+ * The `license-checker-rseidelsohn` block of `overrides` (admin/CLAUDE.md,
+ * Dependencies). It pins tar, glob and minimatch beneath the development-only
+ * checker to releases that fix the `npm audit` advisories of its
+ * `@npmcli/arborist` chain. tar 8 drops the Node.js stream API that pacote
+ * extracts packages with, and the pins are safe only because the checker
+ * reads the installed tree and never installs. So they must stay scoped to
+ * the checker. Dependabot never edits `overrides`, and nothing but these
+ * tests keeps that rule and the lockfile in step with the block.
+ */
+describe("the licence checker's overrides (admin/CLAUDE.md)", () => {
+  const CHECKER = "license-checker-rseidelsohn"
+  const PINNED = ["glob", "minimatch", "tar"]
+  const EXACT = /^[0-9]+\.[0-9]+\.[0-9]+$/
+
+  /**
+   * @typedef {object} LockEntry
+   * @property {string} [version] - the installed version.
+   * @property {Record<string, string>} [dependencies] - required packages.
+   * @property {Record<string, string>} [optionalDependencies] - optional ones.
+   */
+
+  // Read inside each test, like the policy above, so that a syntax error in
+  // either file fails these tests with its message instead of the whole file.
+  /**
+   * @param {string} file - a file of the admin project, such as package.json.
+   * @returns {any} its parsed JSON.
+   */
+  const readAdminJson = (file) =>
+    JSON.parse(readFileSync(resolve(import.meta.dirname, "..", file), "utf8"))
+
+  /**
+   * Every key path in `overrides` that names one of the pinned packages, at
+   * any depth. A key may carry a version range (`tar@7`), so the package
+   * name is compared, not the key.
+   *
+   * @param {Record<string, unknown>} overrides - an `overrides` object.
+   * @param {string[]} [prefix] - the keys above it.
+   * @returns {string[]} the paths, keys joined with " > ".
+   */
+  const pinPaths = (overrides, prefix = []) =>
+    Object.entries(overrides).flatMap(([key, value]) => [
+      ...(PINNED.includes(packageName(key))
+        ? [[...prefix, key].join(" > ")]
+        : []),
+      ...(typeof value === "object" && value !== null
+        ? pinPaths(/** @type {Record<string, unknown>} */ (value), [
+            ...prefix,
+            key,
+          ])
+        : []),
+    ])
+
+  /**
+   * The lockfile path of the copy of `name` that the package at `from`
+   * loads, found the way Node.js looks a package up: in `from`'s own
+   * `node_modules`, then in each enclosing `node_modules` up to the
+   * project's.
+   *
+   * @param {Record<string, LockEntry>} packages - the lockfile's `packages`.
+   * @param {string} from - the dependent's path, such as `node_modules/pacote`.
+   * @param {string} name - the dependency's name.
+   * @returns {string | undefined} the path, or undefined when none is installed.
+   */
+  const resolveCopy = (packages, from, name) => {
+    let base = from
+    for (;;) {
+      const candidate = `${base === "" ? "" : `${base}/`}node_modules/${name}`
+      if (candidate in packages) return candidate
+      if (base === "") return undefined
+      const cut = base.lastIndexOf("node_modules/")
+      base = cut <= 0 ? "" : base.slice(0, cut - 1)
+    }
+  }
+
+  /**
+   * @typedef {object} Edge
+   * @property {string} from - the dependent's lockfile path.
+   * @property {string} name - the dependency's name.
+   * @property {string | undefined} to - the copy it loads.
+   * @property {boolean} optional - whether it is an optional dependency.
+   */
+
+  /**
+   * Every dependency edge of the checker's installed tree: each package the
+   * checker loads, directly or through others, with the copy that each of
+   * its dependencies resolves to. These are the edges npm applies the
+   * checker's `overrides` block to.
+   *
+   * @param {Record<string, LockEntry>} packages - the lockfile's `packages`.
+   * @returns {Edge[]} the edges, breadth first from the checker.
+   */
+  const checkerEdges = (packages) => {
+    const start = `node_modules/${CHECKER}`
+    const seen = new Set([start])
+    const queue = [start]
+    /** @type {Edge[]} */
+    const edges = []
+    for (let from = queue.shift(); from !== undefined; from = queue.shift()) {
+      const entry = packages[from]
+      for (const [optional, dependencies] of /** @type {const} */ ([
+        [false, entry.dependencies],
+        [true, entry.optionalDependencies],
+      ])) {
+        for (const name of Object.keys(dependencies ?? {})) {
+          const to = resolveCopy(packages, from, name)
+          edges.push({ from, name, to, optional })
+          if (to !== undefined && !seen.has(to)) {
+            seen.add(to)
+            queue.push(to)
+          }
+        }
+      }
+    }
+    return edges
+  }
+
+  it("pins tar, glob and minimatch only inside the checker's block", () => {
+    // A top-level key, or one in another package's block, would hand tar 8 to
+    // an installer such as pacote outside the checker.
+    const overrides = readAdminJson("package.json").overrides ?? {}
+    expect(pinPaths(overrides).sort()).toEqual(
+      PINNED.map((name) => `${CHECKER} > ${name}`)
+    )
+  })
+
+  it("pins each of them to one exact version", () => {
+    const block = readAdminJson("package.json").overrides[CHECKER]
+    expect(Object.keys(block).sort()).toEqual(PINNED)
+    for (const name of PINNED) {
+      expect(block[name], name).toMatch(EXACT)
+    }
+  })
+
+  it("installs the pinned version wherever the checker's tree loads one of them", () => {
+    const block = readAdminJson("package.json").overrides[CHECKER]
+    /** @type {Record<string, LockEntry>} */
+    const packages = readAdminJson("package-lock.json").packages
+    expect(packages[`node_modules/${CHECKER}`], CHECKER).toBeDefined()
+    const edges = checkerEdges(packages)
+    // A required dependency that resolves to no copy means this walk, not
+    // the tree, is wrong; optional ones may be absent on this platform.
+    expect(
+      edges
+        .filter((edge) => edge.to === undefined && !edge.optional)
+        .map((edge) => `${edge.from} > ${edge.name}`)
+    ).toEqual([])
+    const pinnedEdges = edges.filter((edge) => PINNED.includes(edge.name))
+    // The tree loads each of them (tar from pacote and node-gyp, glob from
+    // cacache and @npmcli packages, minimatch from arborist and glob, among
+    // others), so a walk that misses one fails here, not silently below.
+    expect([...new Set(pinnedEdges.map((edge) => edge.name))].sort()).toEqual(
+      PINNED
+    )
+    for (const edge of pinnedEdges) {
+      const installed = edge.to === undefined ? undefined : packages[edge.to]
+      expect(installed?.version, `${edge.from} > ${edge.name}`).toBe(
+        block[edge.name]
+      )
+    }
   })
 })
 

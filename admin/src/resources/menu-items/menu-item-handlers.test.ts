@@ -14,6 +14,7 @@ import {
   isMenuItemKind,
   menuItemCreateRequest,
   menuItemEditRequest,
+  menuItemTarget,
   parseMenuItem,
 } from "./menu-item-handlers"
 
@@ -35,6 +36,12 @@ const ITEM: MenuItemResponse = {
   version: V,
   updated_at: "2026-12-10T08:00:00Z",
 }
+
+/** How the list of the trash sends when and by whom an item was deleted. */
+const DELETED = {
+  at: "2026-12-11T09:00:00Z",
+  by: { kind: "user", name: "Próba Adminisztrátor", active: true },
+} as const
 
 /** An invented top-level internal link. */
 const LINK: MenuItemResponse = {
@@ -76,6 +83,16 @@ describe("parseMenuItem", () => {
     expect(parseMenuItem(external)).toEqual(external)
   })
 
+  it("reads a row of the trash with its deletion", () => {
+    const trashed = { ...LINK, deleted: DELETED }
+    expect(parseMenuItem(trashed)).toEqual(trashed)
+    const bySystem = {
+      ...ITEM,
+      deleted: { ...DELETED, by: { kind: "system" } },
+    }
+    expect(parseMenuItem(bySystem)).toEqual(bySystem)
+  })
+
   it.each([
     ["no object", "menüpont"],
     ["null", null],
@@ -99,6 +116,12 @@ describe("parseMenuItem", () => {
     ["no version", { ...ITEM, version: undefined }],
     ["an empty version", { ...ITEM, version: "" }],
     ["a last change that is no instant", { ...ITEM, updated_at: "tegnap" }],
+    ["a deletion that is none", { ...ITEM, deleted: { at: "tegnap" } }],
+    ["a deletion that is null", { ...ITEM, deleted: null }],
+    [
+      "a deletion by a user without a name",
+      { ...ITEM, deleted: { at: DELETED.at, by: { kind: "user" } } },
+    ],
   ])("refuses %s", (_what, value) => {
     expect(parseMenuItem(value)).toBeUndefined()
   })
@@ -288,5 +311,125 @@ describe("the menu items' tree", () => {
 
   it("caps the menu at two levels, as the server does", () => {
     expect(MENU_MAX_DEPTH).toBe(2)
+  })
+})
+
+describe("menuItemTarget", () => {
+  it("names the linked page, its id while the title is unknown, or the link", () => {
+    expect(menuItemTarget(ITEM)).toBe("Felvételi tájékoztató")
+    expect(menuItemTarget({ ...ITEM, page_title: null })).toBe("#3")
+    expect(menuItemTarget(LINK)).toBe("/hirek")
+    expect(menuItemTarget({ ...LINK, link: null })).toBe("")
+  })
+})
+
+describe("the menu items' trash", () => {
+  /**
+   * A provider of the menu items over a `fetch` that answers `body`, or
+   * `204` to a purge.
+   *
+   * @param body - every other answer's body.
+   * @returns the provider and its `fetch`.
+   */
+  function trashProvider(body: unknown) {
+    const fetch = vi.fn<typeof globalThis.fetch>((target, init) =>
+      Promise.resolve(
+        init?.method === "POST" && String(target).endsWith("/purge")
+          ? new Response(null, { status: 204 })
+          : Response.json(body)
+      )
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [MENU_ITEMS_RESOURCE]: createMenuItemHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    return { provider, fetch }
+  }
+
+  it("has every step of the trash beside the reads, the saves, the history and the tree", () => {
+    const methods = Object.keys(createMenuItemHandlers())
+    for (const method of [
+      "getList",
+      "getMany",
+      "getOne",
+      "create",
+      "update",
+      "delete",
+      "trashMany",
+      "restore",
+      "restoreMany",
+      "purge",
+      "getRevisions",
+      "getTree",
+      "moveInTree",
+    ]) {
+      expect(methods).toContain(method)
+    }
+  })
+
+  it("moves an item to the trash, back, and away for good", async () => {
+    const { provider, fetch } = trashProvider(LINK)
+    await expect(
+      provider.delete(MENU_ITEMS_RESOURCE, { id: 8, previousData: LINK })
+    ).resolves.toEqual({ data: LINK })
+    await expect(
+      provider.restore(MENU_ITEMS_RESOURCE, { id: 8 })
+    ).resolves.toEqual({ data: LINK })
+    await provider.purge(MENU_ITEMS_RESOURCE, { id: 8 })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${MENU_ITEMS_PATH}/8`],
+      ["POST", `/api/admin${MENU_ITEMS_PATH}/8/restore`],
+      ["POST", `/api/admin${MENU_ITEMS_PATH}/8/purge`],
+    ])
+  })
+
+  it.each([
+    ["trashMany", `/api/admin${MENU_ITEMS_PATH}/delete`],
+    ["restoreMany", `/api/admin${MENU_ITEMS_PATH}/restore`],
+  ] as const)(
+    "sends %s with the ids, and returns what became of each",
+    async (method, path) => {
+      const records = [7, 8].map((id) => ({
+        resource: MENU_ITEMS_RESOURCE,
+        id,
+      }))
+      const inTheWay = {
+        error: "menu.has_children",
+        field: null,
+        params: { count: 1, items: "„Beiskolázás”" },
+        description: "The menu item cannot be moved to the trash",
+      }
+      const results = [
+        { ...records[0], refusal: inTheWay },
+        { ...records[1], refusal: null },
+      ]
+      const { provider, fetch } = trashProvider({ results })
+      await expect(
+        provider[method](MENU_ITEMS_RESOURCE, { records })
+      ).resolves.toEqual({ data: results })
+      const [url, init] = fetch.mock.calls[0] ?? []
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 8] }),
+      ])
+    }
+  )
+
+  it("reads a page of the trash with when and by whom each was deleted", async () => {
+    const trashed = { ...LINK, deleted: DELETED }
+    const { provider, fetch } = trashProvider({ data: [trashed], total: 1 })
+    await expect(
+      provider.getList(MENU_ITEMS_RESOURCE, {
+        pagination: { page: 1, perPage: 25 },
+        sort: { field: "id", order: "DESC" },
+        filter: { trashed: true },
+      })
+    ).resolves.toEqual({ data: [trashed], total: 1 })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `/api/admin${MENU_ITEMS_PATH}?page=1&perPage=25&sort=id&order=DESC&trashed=true`
+    )
   })
 })

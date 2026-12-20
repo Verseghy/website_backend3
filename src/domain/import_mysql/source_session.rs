@@ -259,11 +259,10 @@ pub fn latest_statement(columns: &TimestampColumns) -> Result<String, TableRefus
 /// - `canteen_audit_local_before`: the run's cut-off for `canteen_data`
 ///   (§5.2); used only for [`TimestampKind::CanteenAudit`].
 ///
-/// A canteen audit value counts as Budapest wall time when, read as UTC, it
-/// lies before the cut-off (or for every value with `all`); the cut-off
-/// falls in January 2022, between the last value that backend2's fix 03
-/// shifted and the first that Laravel wrote in UTC, so the reading of a
-/// value near it never decides between the two.
+/// A canteen audit value counts as Budapest wall time when
+/// [`CanteenAuditLocalBefore::is_wall_time`] says so, the rule that the
+/// canteen days step applies too: when, read as UTC, it lies before the
+/// cut-off (or for every value with `all`).
 ///
 /// Such a value is the instant that the Budapest clock showed it at, through
 /// the `budapest` module (ADR 0010 point 5). Where a clock change leaves two
@@ -281,10 +280,9 @@ pub fn source_instant(
     canteen_audit_local_before: CanteenAuditLocalBefore,
 ) -> DateTime<Utc> {
     let as_utc = value.and_utc();
-    let local = match (kind, canteen_audit_local_before) {
-        (TimestampKind::Utc, _) => false,
-        (TimestampKind::CanteenAudit, CanteenAuditLocalBefore::All) => true,
-        (TimestampKind::CanteenAudit, CanteenAuditLocalBefore::Before(cutoff)) => as_utc < cutoff,
+    let local = match kind {
+        TimestampKind::Utc => false,
+        TimestampKind::CanteenAudit => canteen_audit_local_before.is_wall_time(value),
     };
     if !local {
         return as_utc;

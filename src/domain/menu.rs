@@ -19,6 +19,9 @@
 //!   admin flags ([`check_linked_page`]), and the parent must be live, must
 //!   not be the item itself, and must leave the item within
 //!   [`MENU_MAX_DEPTH`] levels ([`check_parent`], [`fits_depth`]).
+//! - Whether a menu item in the trash may come back where it was
+//!   ([`check_restore`], ADR 0011 §3, ADR 0090 "Follow-up work"): its
+//!   parent live and not too deep, and its page live ([`MenuRestoreError`]).
 //! - Why a move to another parent was refused ([`MenuMoveError`], ADR 0018
 //!   §3.2, §3.3): the generic tree rules of `super::tree` decide, with
 //!   [`MENU_MAX_DEPTH`] as their cap, and [`MenuMoveError::of_tree`] names
@@ -39,8 +42,8 @@
 //! ADR 0018 §3.4). The generic tree functions of ADR 0018 §3.2 live in
 //! `super::tree`: the clamped insertion and the dense renumbering of a move,
 //! and the depth, height, descendants and cycle check of a move to another
-//! parent, which is the only write that changes a parent. The trash of menu
-//! items comes with a slice of its own.
+//! parent, which is the only write that changes a parent, and that a
+//! restore counts too.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -51,7 +54,7 @@ use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reference, RevisionSnapshot},
-    tree::TreeMoveError,
+    tree::{Node, TreeMoveError, check_new_parent},
     v1_params,
 };
 
@@ -502,6 +505,84 @@ pub fn check_parent(item: Option<i64>, parent: Option<ParentItem>) -> Result<(),
     Ok(())
 }
 
+/// Why a menu item in the trash cannot come back (ADR 0011 §3, ADR 0018
+/// §3.3, ADR 0090 "Follow-up work"), by [`check_restore`]: a restore names no
+/// field, so each refusal is a `409` of its own whose message names the row
+/// in the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MenuRestoreError {
+    /// The item's parent is in the trash too (`menu.restore_parent_trashed`):
+    /// the item would be live under a trashed item, which the public menu
+    /// never shows and no other write allows.
+    #[error("the menu item's parent is in the trash")]
+    ParentTrashed,
+    /// Under its parent, the item would be deeper than [`MENU_MAX_DEPTH`]
+    /// levels (`menu.restore_max_depth`): the parent moved under another item
+    /// while the item was in the trash, since a move counts only the live
+    /// items under the one it moves.
+    #[error("under its parent, the menu item would be deeper than {MENU_MAX_DEPTH} levels")]
+    MaxDepth,
+    /// The page that the item links is in the trash
+    /// (`menu.restore_page_trashed`): a live item may link only a live page
+    /// (ADR 0018 §3.2), which also keeps the page's own delete rule true
+    /// (§2.5).
+    #[error("the page that the menu item links is in the trash")]
+    PageTrashed,
+    /// The stored menu cannot be read as a tree: the parent's ancestors do
+    /// not lead to the top level, or the rows hang on a cycle. A defect that
+    /// the menu's writes keep out, and no fault of the request.
+    #[error("the stored menu cannot take the item back: {0}")]
+    Defect(TreeMoveError),
+}
+
+/// Checks that a menu item in the trash may come back where it was (ADR 0011
+/// §3, ADR 0018 §3.2, §3.3), in this order: its parent, if it has one, is
+/// live; under it the item, with every live item under the item, stays
+/// within [`MENU_MAX_DEPTH`] levels; and the page that it links, if it links
+/// one, is live. A hidden page is allowed, as for a save.
+///
+/// - `menu`: the live menu items, as the model read them under the menu's
+///   table lock; the trashed item is not among them (a node with its id is
+///   left out).
+/// - `item`: the trashed item's place as stored: its id and the parent that
+///   it kept. Its position does not count: a restore puts it last.
+/// - `page`: what the model read of the page that the item links, `None`
+///   when it links none.
+///
+/// The parent's depth and the item's height are counted with the generic
+/// tree rules (`super::tree::check_new_parent`), as for a move. A trashed
+/// item has no live items under it while the menu's writes hold their rules
+/// (a delete is refused while it has live children, and a create, a move or
+/// a restore never puts one under an item in the trash), so it comes back
+/// alone, but the count holds either way.
+///
+/// # Errors
+///
+/// The [`MenuRestoreError`] of the first rule broken, in the order above, or
+/// [`MenuRestoreError::Defect`] when the stored menu is no tree.
+pub fn check_restore(
+    menu: &[Node<i64>],
+    item: Node<i64>,
+    page: Option<LinkedPage>,
+) -> Result<(), MenuRestoreError> {
+    let nodes: Vec<Node<i64>> = menu
+        .iter()
+        .filter(|node| node.id != item.id)
+        .copied()
+        .chain([item])
+        .collect();
+    match check_new_parent(&nodes, item.id, item.parent, Some(MENU_MAX_DEPTH)) {
+        Ok(()) => {}
+        Err(TreeMoveError::UnknownParent) => return Err(MenuRestoreError::ParentTrashed),
+        Err(TreeMoveError::MaxDepth) => return Err(MenuRestoreError::MaxDepth),
+        Err(defect) => return Err(MenuRestoreError::Defect(defect)),
+    }
+    match page {
+        Some(LinkedPage { live: false, .. }) => Err(MenuRestoreError::PageTrashed),
+        Some(LinkedPage { live: true, .. }) | None => Ok(()),
+    }
+}
+
 /// The parent member of a move's body, `POST /api/admin/menu-items/{id}/move`,
 /// spelt as ADR 0018 §3.3 spells it (`dtos::admin::menu_items::MenuItemMoveRequest`):
 /// the `field` of a refused parent.
@@ -708,8 +789,10 @@ impl RevisionSnapshot for MenuItemRevision {
 ///   name, the link, the linked page's title and the menücsoport's name,
 ///   the texts that the list shows (ADR 0020 §3, SHR-04); `parent_id`, the
 ///   items of one menücsoport, which sorted by `position` are its order on
-///   the site; and `top_level`, the items without a parent, the menücsoportok
-///   that an item may go under, which stays for API and script clients.
+///   the site; `top_level`, the items without a parent, the menücsoportok
+///   that an item may go under, which stays for API and script clients;
+///   and `trashed`, the items in the trash instead of the live ones (ADR
+///   0011 §8), with the same sorts and filters.
 ///
 /// The field names are those of the menu item DTO
 /// (`dtos::admin::menu_items::MenuItemResponse`), because ra-core sorts on a
@@ -732,6 +815,7 @@ pub const LIST: ListSpec = ListSpec {
         FilterKey::search(&["name", "link", "pages.title", "parents.name"]),
         FilterKey::ids("parent_id", "parent_id"),
         FilterKey::is_null("top_level", "parent_id"),
+        FilterKey::trash(),
     ],
 };
 
@@ -1397,13 +1481,127 @@ mod tests {
         let top = parse(&LIST, Some("top_level=true")).expect("the top level");
         assert_eq!(top.filters[0].key.kind.columns(), ["parent_id"]);
         assert_eq!(top.filters[0].value, FilterValue::IsNull);
-        for param in ["kind", "page_id", "deleted", "trashed"] {
+        assert!(!searched.in_trash() && !group.in_trash() && !top.in_trash());
+        // The trash filter (ADR 0011 §8) takes the search, the other filters
+        // and the sorts of the live list.
+        let trashed =
+            parse(&LIST, Some("trashed=true&q=tabl&id=7&sort=name")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.sort.column, "name");
+        for value in ["false", "", "1"] {
+            assert!(
+                parse(&LIST, Some(&format!("trashed={value}"))).is_err(),
+                "trashed={value}"
+            );
+        }
+        for param in ["kind", "page_id", "deleted", "deleted_at"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=true"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),
                 "{param}"
             );
         }
+    }
+
+    /// A node of the menus of the restore's tests.
+    fn at(id: i64, parent: Option<i64>, position: i32) -> Node<i64> {
+        Node {
+            id,
+            parent,
+            position,
+        }
+    }
+
+    /// Rólunk (1) with Történet (11) under it, Hírek (2) and an empty
+    /// Kapcsolat (3) on the top level.
+    fn restore_menu() -> Vec<Node<i64>> {
+        vec![
+            at(1, None, 0),
+            at(2, None, 1),
+            at(3, None, 2),
+            at(11, Some(1), 0),
+        ]
+    }
+
+    #[test]
+    fn a_trashed_item_comes_back_under_a_live_top_level_parent_or_on_the_top_level() {
+        let menu = restore_menu();
+        let hidden_page = Some(LinkedPage {
+            live: true,
+            published: false,
+        });
+        // On the top level, and under a menücsoport, with or without other
+        // items; a hidden page is allowed, as for a save.
+        for parent in [None, Some(1), Some(3)] {
+            for page in [None, hidden_page] {
+                assert_eq!(
+                    check_restore(&menu, at(20, parent, 9), page),
+                    Ok(()),
+                    "{parent:?} {page:?}"
+                );
+            }
+        }
+        // Its stored position does not count: it goes last.
+        assert_eq!(check_restore(&menu, at(20, Some(1), 0), None), Ok(()));
+    }
+
+    #[test]
+    fn a_restore_is_refused_for_its_parent_its_depth_and_its_page_in_that_order() {
+        let menu = restore_menu();
+        let trashed_page = Some(LinkedPage {
+            live: false,
+            published: true,
+        });
+        // A parent that no live item is: it is in the trash.
+        assert_eq!(
+            check_restore(&menu, at(20, Some(4), 0), trashed_page),
+            Err(MenuRestoreError::ParentTrashed)
+        );
+        // Under Történet, which a move took under Rólunk meanwhile: a third
+        // level.
+        assert_eq!(
+            check_restore(&menu, at(20, Some(11), 0), trashed_page),
+            Err(MenuRestoreError::MaxDepth)
+        );
+        // With a live item under it, it is a menücsoport, which no
+        // menücsoport takes, while the top level does.
+        let mut grouped = menu.clone();
+        grouped.push(at(21, Some(20), 0));
+        assert_eq!(
+            check_restore(&grouped, at(20, Some(3), 0), None),
+            Err(MenuRestoreError::MaxDepth)
+        );
+        assert_eq!(check_restore(&grouped, at(20, None, 0), None), Ok(()));
+        // The page last.
+        assert_eq!(
+            check_restore(&menu, at(20, Some(1), 0), trashed_page),
+            Err(MenuRestoreError::PageTrashed)
+        );
+        assert_eq!(
+            check_restore(&menu, at(20, None, 0), trashed_page),
+            Err(MenuRestoreError::PageTrashed)
+        );
+        // A node with the item's id among the live ones is left out: the
+        // trashed item counts as the model read it.
+        let mut stale = menu.clone();
+        stale.push(at(20, Some(11), 0));
+        assert_eq!(check_restore(&stale, at(20, Some(1), 0), None), Ok(()));
+    }
+
+    #[test]
+    fn a_menu_that_is_no_tree_is_a_defect_of_the_rows_not_a_refusal() {
+        // Two items under each other: the parent's ancestors never reach the
+        // top level.
+        let menu = vec![at(1, Some(2), 0), at(2, Some(1), 0)];
+        assert_eq!(
+            check_restore(&menu, at(20, Some(1), 0), None),
+            Err(MenuRestoreError::Defect(TreeMoveError::BrokenAncestry))
+        );
+        assert!(
+            MenuRestoreError::Defect(TreeMoveError::BrokenAncestry)
+                .to_string()
+                .starts_with("the stored menu")
+        );
     }
 
     proptest! {
@@ -1503,6 +1701,60 @@ mod tests {
                 parent.live && item != Some(parent.id) && parent.depth < MENU_MAX_DEPTH
             });
             prop_assert_eq!(check_parent(item, parent).is_ok(), taken);
+        }
+
+        #[test]
+        fn a_trashed_item_comes_back_exactly_where_the_menu_takes_it(
+            groups in proptest::collection::vec(0..4_usize, 0..6),
+            parent_pick in 0..32_usize,
+            with_child in any::<bool>(),
+            page in proptest::option::of((any::<bool>(), any::<bool>())),
+        ) {
+            // A two-level menu: menücsoport `g` has the id `g + 1` and its
+            // items ids from `100 * (g + 1)`. The trashed item is 1000, which
+            // may have kept a live item, 1001, and its parent is a
+            // menücsoport, one of their items, a trashed item (999) or the top
+            // level.
+            let mut menu = Vec::new();
+            let mut tops = Vec::new();
+            let mut children = Vec::new();
+            for (group, count) in (0_i32..).zip(&groups) {
+                let id = i64::from(group) + 1;
+                menu.push(at(id, None, group));
+                tops.push(id);
+                for child in 0..*count {
+                    let place = i32::try_from(child).expect("a few items");
+                    let child_id = 100 * id + i64::from(place);
+                    menu.push(at(child_id, Some(id), place));
+                    children.push(child_id);
+                }
+            }
+            if with_child {
+                menu.push(at(1001, Some(1000), 0));
+            }
+            let mut choices: Vec<Option<i64>> = vec![None, Some(999)];
+            choices.extend(tops.iter().copied().map(Some));
+            choices.extend(children.iter().copied().map(Some));
+            let parent = choices[parent_pick % choices.len()];
+            let page = page.map(|(live, published)| LinkedPage { live, published });
+            let parent_depth = match parent {
+                None => Some(0_usize),
+                Some(id) if tops.contains(&id) => Some(1),
+                Some(id) if children.contains(&id) => Some(2),
+                Some(_) => None,
+            };
+            let height = if with_child { 2 } else { 1 };
+            let expected = match parent_depth {
+                None => Err(MenuRestoreError::ParentTrashed),
+                Some(depth) if depth + height > usize::from(MENU_MAX_DEPTH) => {
+                    Err(MenuRestoreError::MaxDepth)
+                }
+                Some(_) if page.is_some_and(|page| !page.live) => {
+                    Err(MenuRestoreError::PageTrashed)
+                }
+                Some(_) => Ok(()),
+            };
+            prop_assert_eq!(check_restore(&menu, at(1000, parent, 5), page), expected);
         }
 
         #[test]

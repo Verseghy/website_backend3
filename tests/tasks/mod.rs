@@ -9,6 +9,8 @@ mod import_accounts;
 #[cfg(feature = "import-mysql")]
 mod import_authors;
 #[cfg(feature = "import-mysql")]
+mod import_canteen;
+#[cfg(feature = "import-mysql")]
 mod import_colleagues;
 #[cfg(feature = "import-mysql")]
 mod import_defects;
@@ -36,6 +38,7 @@ mod import_source_counts;
 mod import_writer;
 #[cfg(feature = "import-mysql")]
 mod legacy_rows;
+mod orphan_sweep;
 mod purge_login_throttle;
 mod rebuild_search_text;
 pub mod rich_text_manifest;

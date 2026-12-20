@@ -20,7 +20,7 @@
 //! directly, with the result a failing step would return.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -44,6 +44,8 @@ use backend3::{
             source_tables::SOURCE_TABLES,
             target::IMPORT_TARGET_TABLES,
         },
+        orphan_sweep::owner_tables,
+        owned_files::FILE_OWNERS,
     },
     models::activity_log::{self, EntityRef, Entry},
     tasks::import_mysql::{
@@ -297,6 +299,21 @@ fn empty_tables() -> Value {
             "files": { "checked": 0, "missing": [] }, "digests": digests,
         },
         {
+            "table": "dishes", "source_table": "canteen_menus", "source_rows": 0, "rows": 0,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
+            "files": null, "digests": null,
+        },
+        {
+            "table": "canteen_days", "source_table": "canteen_data", "source_rows": 0,
+            "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
+            "exempted": [], "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
+            "files": null, "digests": null,
+        },
+        join("canteen_day_dishes", "canteen_pivot_menus_data"),
+        {
             "table": "events", "source_table": "events_data", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
@@ -382,13 +399,14 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": ["D8", "D1", "D5"], "uncovered": 0, "refused": 0,
+                    "complete": true, "checked": ["D8", "D1", "D5", "D7"], "uncovered": 0,
+                    "refused": 0,
                     "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("\nChecked: D8, D1, D5. Instances: 0 ("),
+                markdown.contains("\nChecked: D8, D1, D5, D7. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -401,6 +419,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 sheet.ends_with(&format!(
                     "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
                      ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
+                     ## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{none}\n\n\
                      ## D8: Többször szereplő címkenevek\n\n{none}\n",
                     complete = signoff::COMPLETE,
                     none = signoff::NO_INSTANCE
@@ -935,11 +954,19 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 /// data-migration.md §11.1: a dry run leaves every table the import writes
 /// empty, so a later run is not refused. An `apply` run over a source without
 /// a row to import commits its activity entries alone, one per table, and
-/// they are enough to refuse every later run (§4.2).
+/// they are enough to refuse every later run (§4.2). Those entries, of
+/// tables without rows, are what the orphan sweep's guard reads: once the
+/// run commits, every owner table of the file-owner registry has its entry
+/// (`activity_log::imported_tables`; research: DECISIONS R65 (D298)). So a
+/// column registered in `FILE_OWNERS` for a table that has no import step
+/// yet fails here, since the sweep would never take up its folder; the pure
+/// test `every_owner_table_is_a_table_that_the_import_may_write` in
+/// `domain::orphan_sweep` sees only the import's list of target tables.
 #[tokio::test]
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 8)] {
+        let owners = owner_tables(FILE_OWNERS);
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 11)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());
@@ -950,6 +977,20 @@ async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
                 let expected = if table == "activity_log" { entries } else { 0 };
                 assert_eq!(rows, expected, "{mode}: {table}");
             }
+            let imported = activity_log::imported_tables(&ctx.db, &owners)
+                .await
+                .expect("read the import entries");
+            let expected: BTreeSet<String> = if mode == "apply" {
+                owners.iter().map(|&table| table.to_owned()).collect()
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(
+                imported, expected,
+                "{mode}: a dry run commits no `import` entry, and an apply one for every owner \
+                 table of FILE_OWNERS, so a table without an import step cannot own files yet: \
+                 orphan_sweep would never sweep its folder (research: DECISIONS R65 (D298))"
+            );
         }
         let message = refusal(&ctx, Paths::new().arguments()).await;
         assert!(

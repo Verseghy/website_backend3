@@ -457,7 +457,7 @@ async fn a_day_save_that_waited_for_a_delete_finds_no_live_dish() {
 #[tokio::test]
 async fn a_purge_waits_for_a_link_to_the_dish_and_is_then_refused() {
     // A link to a dish in the trash is only ever a day's in the trash (a
-    // day's restore will refuse a dish in the trash, ADR 0011 §3). The
+    // day's restore refuses a dish in the trash, ADR 0011 §3). The
     // foreign key check of its write holds the dish's row, which the purge's
     // lock waits for; the purge then sees the link.
     with_app(|_router, ctx| async move {

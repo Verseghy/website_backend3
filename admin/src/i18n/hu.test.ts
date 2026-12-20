@@ -114,12 +114,22 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.external_link_invalid": [],
   "menu.cycle": [],
   "menu.max_depth": [],
+  // The menu item trash (src/dtos/admin/menu_items.rs;
+  // tests/requests/admin_menu_items_trash.rs).
+  "menu.has_children": ["count", "items"],
+  "menu.has_any_children": ["count", "items"],
+  "menu.restore_parent_trashed": ["parent"],
+  "menu.restore_max_depth": ["parent"],
+  "menu.restore_page_trashed": ["page"],
   "event.ends_before_start": [],
   "canteen.dish_count": [],
   "canteen.dish_repeated": [],
   "canteen.date_taken": [],
   "dish.has_live_days": ["count", "days"],
   "dish.has_days": ["count", "days"],
+  "canteen.restore_date_taken": ["date"],
+  "canteen.restore_dish_trashed": ["dishes"],
+  "canteen.restore_dish_count": ["count"],
   "site_settings.too_many_phones": ["max"],
   "site_settings.phone_invalid": [],
   "site_settings.om_identifier_invalid": [],
@@ -325,6 +335,11 @@ describe("hu.ts", () => {
       invalid_filter: [],
       "search.term_too_long": [],
       "search.invalid_term": [],
+      // The dish picker's inline create also sends the existing dish's `id`,
+      // which the picker reads to offer that dish; the message names it by
+      // its `name` (src/dtos/admin/dishes.rs,
+      // tests/requests/admin_dish_picker.rs).
+      "dish.name_taken": ["id", "name"],
       ...WRITE_REFUSAL_PARAMS,
     }
     const unknown = Object.entries(hu.errors).flatMap(([code, message]) =>

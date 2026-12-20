@@ -18,9 +18,10 @@
 //! - The revision snapshot of a post ([`PostRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
-//! A save does not write the content yet: it comes with its own slice. Who may
-//! publish or feature a post and edit a published one is a record rule of
-//! `super::authz` (`check_post_save`).
+//! The body is not checked here: an edit stores it only through the content
+//! write service (`crate::models::content`), with its search text, policy and
+//! integrity tag. Who may publish or feature a post and edit a published one
+//! is a record rule of `super::authz` (`check_post_save`).
 
 use std::collections::BTreeSet;
 

@@ -9,10 +9,10 @@
 //! summer time and in winter time, the day of the week of that date, its
 //! dishes by course, the ids of its dishes in slot order, which the
 //! single-day form loads, and its version. The list has no search. The record
-//! route answers a live day, and `404` for anything else. The create and the
-//! edit of the single-day form are `admin_canteen_days_write.rs`'s; the trash
-//! comes with its own slice, so `DELETE` and `PATCH` are `405`. Every account,
-//! day and dish is invented.
+//! route answers a live day, and `404` for anything else; the two paths
+//! answer `405` to every other method. The create and the edit of the
+//! single-day form are `admin_canteen_days_write.rs`'s, and the trash
+//! `admin_canteen_days_trash.rs`'s. Every account, day and dish is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -150,10 +150,18 @@ async fn edit_canteens_may_read_canteen_days_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
+            // The permanent delete needs the `admin` role (ADR 0007 §2,
+            // ADR 0011 §6).
+            let offered = if !reads {
                 Value::Null
+            } else if roles.contains(&Role::Admin) {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ])
+            } else {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ])
             };
             let access = &me.json::<Value>()["access"];
             assert_eq!(access["canteen_days"], offered, "{email}");
@@ -340,7 +348,8 @@ async fn the_list_pages_sorts_and_filters_as_the_contract_says() {
             ("q=leves", "unknown_filter", "q"),
             ("date=2026-10-01", "unknown_filter", "date"),
             ("week=2026-W40", "unknown_filter", "week"),
-            ("trashed=true", "unknown_filter", "trashed"),
+            // Only `trashed=true` is the trash filter.
+            ("trashed=false", "invalid_filter", "trashed"),
             ("id=abc", "invalid_filter", "id"),
         ] {
             assert_envelope(
@@ -403,10 +412,10 @@ async fn the_record_route_answers_a_live_day_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn canteen_days_have_no_delete_route_yet() {
-    // The trash comes with its own slice; until then axum answers 405 to a
-    // `DELETE` and a `PATCH` of a day, and to a `PUT` or a `DELETE` of the
-    // list.
+async fn every_other_method_of_the_two_paths_is_405() {
+    // The list and the record take only the methods of their reads, writes
+    // and trash; axum answers 405 to every other. The trash routes are
+    // `admin_canteen_days_trash.rs`'s.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -418,10 +427,10 @@ async fn canteen_days_have_no_delete_route_yet() {
         .await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
+            (Method::PATCH, format!("{LIST}/1")),
             (Method::PUT, LIST.to_owned()),
             (Method::DELETE, LIST.to_owned()),
-            (Method::DELETE, format!("{LIST}/1")),
-            (Method::PATCH, format!("{LIST}/1")),
+            (Method::POST, format!("{LIST}/1")),
         ] {
             let response = server
                 .method(method.clone(), &path)

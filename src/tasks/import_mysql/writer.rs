@@ -26,8 +26,10 @@
 //!    computed (`domain::import_mysql::digests`);
 //! 8. V11, for a table whose step hands over a [`TimesPlan`]
 //!    ([`TableWriter::write_with_times`]): every compared time of the rows
-//!    read back gives back the legacy value: an event's start and end their
-//!    Budapest wall time to the second (`domain::import_mysql::times`).
+//!    read back gives back the legacy value: an event's start and end, a
+//!    canteen day's date and its audit values before the run's cut-off their
+//!    Budapest wall time to the second, the other times their UTC instant
+//!    (`domain::import_mysql::times`).
 //!
 //! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
 //! It has no id and no history of its own (its rows are in their parent's

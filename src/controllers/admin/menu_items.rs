@@ -4,8 +4,13 @@
 //! `GET /api/admin/menu-items/tree`, one item,
 //! `GET /api/admin/menu-items/{id}`, and the two writes of an item,
 //! `POST /api/admin/menu-items` (create) and
-//! `PUT /api/admin/menu-items/{id}` (edit), and its move among its
-//! siblings, `POST /api/admin/menu-items/{id}/move`. An item's history, its
+//! `PUT /api/admin/menu-items/{id}` (edit), its move,
+//! `POST /api/admin/menu-items/{id}/move`, and its trash (ADR 0011 §3, §6):
+//! `DELETE /api/admin/menu-items/{id}`, `POST .../{id}/restore` and
+//! `POST .../{id}/purge`, with the bulk delete and its undo,
+//! `POST /api/admin/menu-items/delete` and `.../restore`
+//! (`super::trash::delete_ids`, ADR 0056), and the global trash
+//! ([`MenuItemTrash`]). An item's history, its
 //! revisions and activity entries, is served by the generic handlers of
 //! `super::history` under `/api/admin/menu-items/{id}/revisions` and
 //! `.../activity` ([`HISTORY`], recipe 14 of the project skill), for the
@@ -17,7 +22,8 @@
 //! newest item comes first; `q` searches the names, the links, the linked
 //! pages' titles and the menücsoportok's names, `parent_id` lists the items
 //! of one menücsoport and `top_level` the items without a parent. An item in
-//! the trash is neither listed nor read.
+//! the trash is listed only with `trashed=true`, and never read by the
+//! record route.
 //!
 //! The tree route answers every live item at once, for the tree of the
 //! „Információk menü” screen (ADR 0018 §3.4): one query, the top level first,
@@ -68,11 +74,26 @@
 //! transaction: the tree screen replaces what it showed with it (ADR 0018
 //! §3.4, "Server is authoritative").
 //!
+//! The trash (parity MENU-01; ADR 0011 §3, §6, ADR 0018 §3.3) follows the
+//! shared convention (recipe 13 of the project skill): a delete and a
+//! restore answer the item, `200`, and a purge `204`; an item on the other
+//! side of the trash is `404 not_found`. A delete is refused while live
+//! items are under the item (`409 menu.has_children`) and closes the gap
+//! that it leaves in its list; a restore brings the item back last among the
+//! live items of the parent that it kept, and is refused while that parent
+//! is in the trash (`409 menu.restore_parent_trashed`), while that parent
+//! has moved under another item (`409 menu.restore_max_depth`), or while
+//! the page that it links is in the trash (`409 menu.restore_page_trashed`);
+//! a purge is refused while any item, one in the trash included, is under
+//! it (`409 menu.has_any_children`). Each step runs in a transaction of its
+//! own under the menu's table lock (`models::menu_items`, "The trash").
+//!
 //! Who may call them: an account with `edit menu`, every route ([`READ`],
 //! [`WRITE`], [`HISTORY`]; ADR 0018 §3.3: "Every menu operation requires
-//! `edit menu`"). The admin route table checks that before any handler
-//! runs, so a refused account's body is never read. The form's page picker
-//! reads the pages list, which `edit menu` may read for that reason
+//! `edit menu`"), but the purge, which asks for the `admin` role
+//! ([`PURGE`], ADR 0011 §6). The admin route table checks that before any
+//! handler runs, so a refused account's body is never read. The form's page
+//! picker reads the pages list, which `edit menu` may read for that reason
 //! (`super::pages::READ`).
 //!
 //! The record routes read their id as text and answer `404 not_found` for
@@ -90,10 +111,14 @@ use axum::{
 };
 use chrono::Utc;
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -109,12 +134,16 @@ use crate::{
         list::{ListResponse, list_query_error_envelope},
         menu_items::{
             MenuItemCreateRequest, MenuItemEditRequest, MenuItemKind, MenuItemMoveRequest,
-            MenuItemResponse, menu_item_input_envelope, menu_move_envelope, menu_parent_envelope,
+            MenuItemResponse, has_children_envelope, menu_item_input_envelope, menu_move_envelope,
+            menu_parent_envelope, restore_refused_envelope,
         },
         write::UpdateRequest,
     },
     models::{
-        menu_items::{self, MenuItemRow, refused_move, refused_parent},
+        global_trash::trashed_rows,
+        menu_items::{
+            self, MenuItemRow, children_in_the_way, refused_move, refused_parent, refused_restore,
+        },
         stale_save,
     },
 };
@@ -131,6 +160,10 @@ pub const WRITE: Requirement = Requirement::Permission(Permission::EditMenu);
 /// requirement of the list that the access map offers (ADR 0007 §4,
 /// „Előzmények”). Its routes are the generic ones of `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditMenu);
+
+/// What the permanent delete of a menu item asks of the account: the `admin`
+/// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The wire form of a menu item: the allow-listed columns only (ADR 0005),
 /// with what the list shows of its page and its parent.
@@ -162,6 +195,7 @@ fn response(row: MenuItemRow) -> Result<MenuItemResponse> {
         position: row.position,
         version: updated_at,
         updated_at,
+        deleted: None,
     })
 }
 
@@ -174,15 +208,17 @@ fn menu_item_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<
 }
 
 /// `GET /api/admin/menu-items`: one page of the live menu items and their
-/// total.
+/// total, or, with `trashed=true`, of the items in the trash, each with
+/// `deleted`, when and by whom it was deleted (ADR 0011 §8).
 ///
 /// - `ctx`: the application context; the handler takes the database from it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id`, `parent_id` and `top_level` filters and the search
-///   `q` (`crate::domain::menu::LIST`).
+///   `order`, the `id`, `parent_id`, `top_level` and `trashed` filters and
+///   the search `q` (`crate::domain::menu::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything. The trash asks nothing more than the
+/// list: [`READ`], `edit menu`, is also what a restore asks.
 ///
 /// # Errors
 ///
@@ -193,6 +229,23 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        let page = menu_items::Model::list_trashed_page(&ctx.db, &query).await?;
+        let trashed = |(row, deletion)| -> Result<MenuItemResponse> {
+            Ok(MenuItemResponse {
+                deleted: Some(deletion_response(deletion)),
+                ..response(row)?
+            })
+        };
+        return Ok(format::json(ListResponse {
+            data: page
+                .rows
+                .into_iter()
+                .map(trashed)
+                .collect::<Result<Vec<_>>>()?,
+            total: page.total,
+        })?);
+    }
     let page = menu_items::Model::list_live_page(&ctx.db, &query).await?;
     Ok(format::json(ListResponse {
         data: page
@@ -340,8 +393,10 @@ pub async fn create(
     };
     let actor = Actor::User(session.user.id);
     // A failed write drops `txn`, which rolls the row, the revision and the
-    // entry back together (ADR 0011 §7).
-    let txn = ctx.db.begin().await?;
+    // entry back together (ADR 0011 §7). `READ COMMITTED`, whatever the
+    // server's default: the page's `FOR SHARE` may wait for a step of the
+    // page's trash (`menu_items::begin_write`).
+    let txn = menu_items::begin_write(&ctx.db).await?;
     let saved = async {
         let item = menu_items::Model::create(
             &txn,
@@ -432,7 +487,8 @@ pub async fn update(
         Err(refusal) => return Ok(envelope_response(refusal)),
     };
     let actor = Actor::User(session.user.id);
-    let txn = ctx.db.begin().await?;
+    // `READ COMMITTED`, as a create (`menu_items::begin_write`).
+    let txn = menu_items::begin_write(&ctx.db).await?;
     // The row stays locked from the version check to the commit, so no other
     // save comes in between (ADR 0064). The edit's `UPDATE` matches only a
     // live row, so an item trashed between the read and the write is a `404`
@@ -549,5 +605,317 @@ pub async fn move_item(
             Ok(envelope_response(refusal))
         }
         None => Err(error.into()),
+    }
+}
+
+/// `DELETE /api/admin/menu-items/{id}`: moves a live menu item to the trash,
+/// with a `delete` entry and no revision, closes its gap in its list, and
+/// answers `200` with the item as the list of the trash shows it, without
+/// `deleted`.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   item's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no live item, or that
+/// cannot name one, and `409 menu.has_children` while live items are under
+/// it (ADR 0018 §3.3), which names them. A refused delete writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = menu_item_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match delete_menu_item(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(item) => Ok(format::json(response(item)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/menu-items/{id}/restore`: brings a menu item back from
+/// the trash under the parent that it kept, last among the live items there,
+/// with a `restore` entry and no revision, and answers `200` with the item.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   item's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals (ADR 0011 §3): `404 not_found` for an id that names no item
+/// in the trash, or that cannot name one; `409 menu.restore_parent_trashed`
+/// while its parent is in the trash and `409 menu.restore_max_depth` while
+/// its parent has moved under another item, each naming the parent; and
+/// `409 menu.restore_page_trashed` while the page that it links is in the
+/// trash, naming the page. A refused restore writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the restore back.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = menu_item_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match restore_menu_item(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(item) => Ok(format::json(response(item)?)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/menu-items/{id}/purge`, „Végleges törlés”: deletes a menu
+/// item in the trash for good, with its revisions, writes a `purge` entry,
+/// and answers `204 No Content` (ADR 0011 §6). A menu item owns no file, so
+/// no job follows.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no item in the trash,
+/// a live item's included, or that cannot name one, and
+/// `409 menu.has_any_children` while any item, live or in the trash, is
+/// under it, which names them. A refused purge writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = menu_item_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_menu_item(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// The envelope of a delete or a purge that the model refused: `404
+/// not_found` for an item on the other side of the trash or missing, and a
+/// `409` for items under it.
+///
+/// - `error`: the model's error.
+/// - `has_children`: the step's code for items under the item.
+///
+/// # Errors
+///
+/// `error` itself, as an internal error, when it is no refusal.
+fn step_refusal(error: ModelError, has_children: ErrorCode) -> Result<ErrorEnvelope> {
+    if matches!(error, ModelError::EntityNotFound) {
+        return Ok(ErrorEnvelope::new(ErrorCode::NotFound));
+    }
+    match children_in_the_way(&error) {
+        Some(children) => Ok(has_children_envelope(has_children, &children.items)),
+        None => Err(error.into()),
+    }
+}
+
+/// The envelope of a restore that the model refused: `404 not_found` for an
+/// item that is live or missing, and a `409` for a place that the menu cannot
+/// take the item back to.
+///
+/// - `error`: the model's error.
+///
+/// # Errors
+///
+/// `error` itself, as an internal error, when it is no refusal, one for a
+/// defect of the stored menu included.
+fn restore_refusal(error: ModelError) -> Result<ErrorEnvelope> {
+    if matches!(error, ModelError::EntityNotFound) {
+        return Ok(ErrorEnvelope::new(ErrorCode::NotFound));
+    }
+    let refusal = refused_restore(&error)
+        .and_then(|refused| restore_refused_envelope(refused.reason, &refused.name));
+    match refusal {
+        Some(refusal) => Ok(refusal),
+        None => Err(error.into()),
+    }
+}
+
+/// The active model of a step of the trash: the item's id, the only column
+/// that the steps read.
+///
+/// - `id`: the item's id, unchecked.
+fn step_target(id: i64) -> menu_items::ActiveModel {
+    menu_items::ActiveModel {
+        id: ActiveValue::Set(id),
+        ..Default::default()
+    }
+}
+
+/// Moves one menu item to the trash in a transaction of its own, for
+/// [`delete`] and for the bulk delete ([`MenuItemTrash`]): the deleted item,
+/// as the list of the trash shows it, or the refusal that [`delete`]
+/// documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the item's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_menu_item(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<MenuItemRow>> {
+    // `READ COMMITTED` and the menu's table lock (`menu_items::begin_write`).
+    let txn = menu_items::begin_write(db).await?;
+    let deleted = async {
+        let item = step_target(id)
+            .move_to_trash(&txn, actor, request_id)
+            .await?;
+        menu_items::Model::find_trashed_row_by_id(&txn, item.id).await
+    }
+    .await;
+    match deleted {
+        Ok(item) => {
+            txn.commit().await?;
+            Ok(Ok(item))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::MenuHasChildren)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Restores one menu item in a transaction of its own, for [`restore`], the
+/// bulk restore and the global trash ([`MenuItemTrash`]): the restored item,
+/// or the refusal that [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the item's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn restore_menu_item(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<MenuItemRow>> {
+    let txn = menu_items::begin_write(db).await?;
+    let restored = async {
+        let item = step_target(id).restore(&txn, actor, request_id).await?;
+        menu_items::Model::find_live_row_by_id(&txn, item.id).await
+    }
+    .await;
+    match restored {
+        Ok(item) => {
+            txn.commit().await?;
+            Ok(Ok(item))
+        }
+        Err(error) => {
+            let refusal = restore_refusal(error)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Deletes one menu item for good in a transaction of its own, for
+/// [`purge`] and for the global trash ([`MenuItemTrash`]), or says why not,
+/// as [`purge`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the item's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_menu_item(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = menu_items::begin_write(db).await?;
+    match step_target(id).purge(&txn, actor, request_id).await {
+        Ok(_) => {
+            txn.commit().await?;
+            Ok(Ok(()))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::MenuHasAnyChildren)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// The menu items as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MenuItemTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for MenuItemTrash {
+    fn resource(&self) -> &'static str {
+        "menu_items"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<menu_items::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_menu_item(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_menu_item(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_menu_item(&caller.ctx.db, caller.actor(), request_id, id).await
     }
 }

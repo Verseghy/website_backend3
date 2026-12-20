@@ -111,7 +111,17 @@
 //! `menu.max_depth`, an item, or one of the items under a moved one, below
 //! the menu's two levels. A missing or trashed page or parent is the shared
 //! `field_unavailable_record`. The move of a menu item (MENU-03, ADR 0018
-//! §3.3) answers these on `parentId`, the member of its body.
+//! §3.3) answers these on `parentId`, the member of its body. The menu
+//! item trash (MENU-01; ADR 0011 §3, §6, ADR 0018 §3.3) adds
+//! `menu.has_children`, the `409` of a delete while live items are under the
+//! item, and `menu.has_any_children`, that of a purge while any item, one in
+//! the trash included, is, both naming the items, as a page's two codes name
+//! the menu items that link it; and the `409`s of a restore, which have no
+//! field: `menu.restore_parent_trashed`, while the item's parent is in the
+//! trash, `menu.restore_max_depth`, while its parent has moved under another
+//! item meanwhile (ADR 0090), each naming the parent, and
+//! `menu.restore_page_trashed`, while the page that it links is in the
+//! trash, naming the page.
 //!
 //! The event writes (parity EVT-02, EVT-03; ADR 0010 point 6) add
 //! `event.ends_before_start`, the `422` of an end before the start, on the
@@ -124,6 +134,22 @@
 //! the dish, and `dish.has_days`, that of a purge while any day does, one in
 //! the trash included, both naming the days by their dates, as the pages'
 //! two codes name the menu items.
+//!
+//! The canteen days' trash (parity CAN-01, CAN-04; ADR 0011 §3, ADR 0018
+//! §4.1) adds the `409`s of a restore, each without a field, as a restore
+//! sends none: `canteen.restore_date_taken`, a date that another live day
+//! has, which names the date, as `page.restore_slug_taken` names the slug;
+//! `canteen.restore_dish_trashed`, dishes of the day in the trash, which
+//! names them, as `post.restore_author_trashed` names the author; and
+//! `canteen.restore_dish_count`, a day without 2 or 3 dishes, which only a
+//! legacy day can be (data-migration.md §8, D7) and which the rule of ADR
+//! 0018 §4.1 refuses on every write path.
+//!
+//! The dish picker's inline create, „Új étel” (parity CAN-03, DSH-03; ADR
+//! 0018 §4.3), adds `dish.name_taken`, the `409` of a name that a live dish
+//! of the course has after case and accent folding, with the id of that
+//! dish, which the picker offers instead. The „Ételek” create keeps
+//! duplicates, so only the picker answers it.
 //!
 //! The Diáktoll issue writes (parity NEW-04; ADR 0019 §5) add the first
 //! fields that name a file of the media library by its path
@@ -539,6 +565,32 @@ pub enum ErrorCode {
     /// menü”. `field`: `parent_id` of a create, `parentId` of a move.
     #[serde(rename = "menu.max_depth")]
     MenuMaxDepth,
+    /// `409`: a menu item cannot be moved to the trash while menu items that
+    /// are not in the trash are under it (ADR 0018 §3.3). `params`: `items`,
+    /// the names of the first few items, and `count`, how many there are.
+    #[serde(rename = "menu.has_children")]
+    MenuHasChildren,
+    /// `409`: a menu item cannot be deleted for good while any menu item is
+    /// under it, one in the trash included (ADR 0011 §6). `params`: as for
+    /// `menu.has_children`.
+    #[serde(rename = "menu.has_any_children")]
+    MenuHasAnyChildren,
+    /// `409`: a menu item in the trash cannot be restored while the menu item
+    /// that it was under is in the trash too (ADR 0011 §3). `params`:
+    /// `parent`, that item's name.
+    #[serde(rename = "menu.restore_parent_trashed")]
+    MenuRestoreParentTrashed,
+    /// `409`: a menu item in the trash cannot be restored under the item that
+    /// it was under, because that item has moved under another one meanwhile
+    /// and the menu has two levels, or because items under the trashed one
+    /// are not in the trash (ADR 0090). `params`: `parent`, that item's name.
+    #[serde(rename = "menu.restore_max_depth")]
+    MenuRestoreMaxDepth,
+    /// `409`: a menu item in the trash cannot be restored while the page that
+    /// it links is in the trash (ADR 0011 §3, ADR 0018 §3.5). `params`:
+    /// `page`, the page's title.
+    #[serde(rename = "menu.restore_page_trashed")]
+    MenuRestorePageTrashed,
     /// `422`: an event's end is before its start, compared as instants.
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
@@ -567,6 +619,29 @@ pub enum ErrorCode {
     /// `dish.has_live_days`.
     #[serde(rename = "dish.has_days")]
     DishHasDays,
+    /// `409`: a canteen day cannot be restored while another live day has
+    /// its date (ADR 0011 §3, ADR 0018 §4.1, the index
+    /// `canteen_days_live_date`). `params`: `date`, the day as ADR 0021 §5
+    /// writes it.
+    #[serde(rename = "canteen.restore_date_taken")]
+    CanteenRestoreDateTaken,
+    /// `409`: a canteen day cannot be restored while one of its dishes is in
+    /// the trash (ADR 0011 §3). `params`: `dishes`, the names of those in
+    /// the trash, in quotation marks.
+    #[serde(rename = "canteen.restore_dish_trashed")]
+    CanteenRestoreDishTrashed,
+    /// `409`: a canteen day cannot be restored with fewer than two or more
+    /// than three dishes, which only a legacy day that the import kept may
+    /// hold (ADR 0018 §4.1; data-migration.md §8, D7). `params`: `count`,
+    /// how many it holds.
+    #[serde(rename = "canteen.restore_dish_count")]
+    CanteenRestoreDishCount,
+    /// `409`: the dish picker's inline create of a dish whose name a live
+    /// dish of the course has, compared without regard to case and accents
+    /// (ADR 0018 §4.3). `field`: `name`; `params`: `name`, that dish's name,
+    /// and `id`, its id, which the picker offers instead.
+    #[serde(rename = "dish.name_taken")]
+    DishNameTaken,
     /// `422`: a save of the site settings holds more phone numbers than the
     /// record takes. `field`: `phones`; `params`: `max`, the limit.
     #[serde(rename = "site_settings.too_many_phones")]
@@ -867,9 +942,18 @@ impl ErrorCode {
             | Self::PageHasLiveMenuItems
             | Self::PageHasMenuItems
             | Self::PageRestoreSlugTaken
+            | Self::MenuHasChildren
+            | Self::MenuHasAnyChildren
+            | Self::MenuRestoreParentTrashed
+            | Self::MenuRestoreMaxDepth
+            | Self::MenuRestorePageTrashed
             | Self::CanteenDateTaken
             | Self::DishHasLiveDays
             | Self::DishHasDays
+            | Self::CanteenRestoreDateTaken
+            | Self::CanteenRestoreDishTrashed
+            | Self::CanteenRestoreDishCount
+            | Self::DishNameTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -1047,6 +1131,21 @@ impl ErrorCode {
                 "A menu item cannot be placed under itself or under one of its own items"
             }
             Self::MenuMaxDepth => "The menu has at most two levels",
+            Self::MenuHasChildren => {
+                "The menu item cannot be moved to the trash while menu items are under it"
+            }
+            Self::MenuHasAnyChildren => {
+                "The menu item cannot be deleted for good while menu items, also in the trash, are under it"
+            }
+            Self::MenuRestoreParentTrashed => {
+                "The menu item cannot be restored while the item that it was under is in the trash"
+            }
+            Self::MenuRestoreMaxDepth => {
+                "The menu item cannot be restored under its item: the menu has at most two levels"
+            }
+            Self::MenuRestorePageTrashed => {
+                "The menu item cannot be restored while the page that it links is in the trash"
+            }
             Self::EventEndsBeforeStart => "The event's end is before its start",
             Self::CanteenDishCount => "A canteen day has at least two and at most three dishes",
             Self::CanteenDishRepeated => "A dish is on a canteen day once",
@@ -1056,6 +1155,21 @@ impl ErrorCode {
             }
             Self::DishHasDays => {
                 "The dish cannot be deleted for good while canteen days, also in the trash, use it"
+            }
+            Self::CanteenRestoreDateTaken => {
+                "The canteen day cannot be restored while another canteen day has its date"
+            }
+            Self::CanteenRestoreDishTrashed => {
+                "The canteen day cannot be restored while one of its dishes is in the trash; \
+                 restore the dish first"
+            }
+            Self::CanteenRestoreDishCount => {
+                "The canteen day cannot be restored: a canteen day has at least two and at most \
+                 three dishes"
+            }
+            Self::DishNameTaken => {
+                "A dish of this course has this name already, compared without regard to case and \
+                 accents"
             }
             Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
             Self::SiteSettingsPhoneInvalid => {
@@ -1359,6 +1473,23 @@ mod tests {
             ),
             (ErrorCode::MenuCycle, 422, "menu.cycle"),
             (ErrorCode::MenuMaxDepth, 422, "menu.max_depth"),
+            (ErrorCode::MenuHasChildren, 409, "menu.has_children"),
+            (ErrorCode::MenuHasAnyChildren, 409, "menu.has_any_children"),
+            (
+                ErrorCode::MenuRestoreParentTrashed,
+                409,
+                "menu.restore_parent_trashed",
+            ),
+            (
+                ErrorCode::MenuRestoreMaxDepth,
+                409,
+                "menu.restore_max_depth",
+            ),
+            (
+                ErrorCode::MenuRestorePageTrashed,
+                409,
+                "menu.restore_page_trashed",
+            ),
             (
                 ErrorCode::EventEndsBeforeStart,
                 422,
@@ -1369,6 +1500,22 @@ mod tests {
             (ErrorCode::CanteenDateTaken, 409, "canteen.date_taken"),
             (ErrorCode::DishHasLiveDays, 409, "dish.has_live_days"),
             (ErrorCode::DishHasDays, 409, "dish.has_days"),
+            (
+                ErrorCode::CanteenRestoreDateTaken,
+                409,
+                "canteen.restore_date_taken",
+            ),
+            (
+                ErrorCode::CanteenRestoreDishTrashed,
+                409,
+                "canteen.restore_dish_trashed",
+            ),
+            (
+                ErrorCode::CanteenRestoreDishCount,
+                409,
+                "canteen.restore_dish_count",
+            ),
+            (ErrorCode::DishNameTaken, 409, "dish.name_taken"),
             (
                 ErrorCode::SiteSettingsTooManyPhones,
                 422,
@@ -1489,7 +1636,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "canteen.restore_dish_count" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

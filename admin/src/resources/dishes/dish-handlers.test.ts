@@ -1,24 +1,33 @@
 // @vitest-environment node
 /**
- * The dishes' handlers (parity DSH-01, DSH-02, DSH-04): what they read of an
- * answer, what a save sends, and the routes they call, those of the trash
- * included. The rules are the server's (`tests/requests/admin_dishes_write.rs`
- * and `tests/requests/admin_dishes_trash.rs`).
+ * The dishes' handlers (parity DSH-01, DSH-02, DSH-04, and CAN-03 and DSH-03
+ * for the dish picker): what they read of an answer, what a save sends, and
+ * the routes they call, those of the trash and the dish picker included. The
+ * rules are the server's (`tests/requests/admin_dishes_write.rs`,
+ * `tests/requests/admin_dishes_trash.rs` and
+ * `tests/requests/admin_dish_picker.rs`).
  */
+import { HttpError } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
 
+import { refusalError } from "@/api/error-envelope"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { DishResponse } from "@/bindings/DishResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 
 import {
   DISHES_PATH,
   DISHES_RESOURCE,
   DISH_COURSES,
+  DISH_PICKER_PATH,
   createDishHandlers,
+  dishPickerTarget,
   dishRequest,
   isDishCourse,
   parseDish,
+  parseDishPicker,
+  takenDish,
 } from "./dish-handlers"
 
 /** A version of a dish, as backend3 sends it (ADR 0064). */
@@ -31,6 +40,9 @@ const DISH: DishResponse = {
   course: "main_dish",
   version: V,
 }
+
+/** One dish of the picker's answer, which the refusals below change. */
+const DISH_OPTION = { id: 3, name: "Gulyásleves", days: 1, last_used: null }
 
 /** How the list of the trash sends when and by whom a dish was deleted. */
 const DELETED = {
@@ -311,5 +323,212 @@ describe("the dishes' trash", () => {
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `/api/admin${DISHES_PATH}?page=1&perPage=25&sort=name&order=ASC&trashed=true`
     )
+  })
+})
+
+/** An answer of the dish picker for a main dish's slot. */
+const PICKER = {
+  groups: [
+    {
+      course: "main_dish",
+      dishes: [{ id: 8, name: "Rántott sajt", days: 12, last_used: null }],
+    },
+    {
+      course: "dessert",
+      dishes: [
+        { id: 9, name: "Palacsinta", days: 5, last_used: "2026-11-30" },
+        { id: 10, name: "Palacsinta", days: 0, last_used: null },
+      ],
+    },
+  ],
+}
+
+describe("dishPickerTarget", () => {
+  it("sends the term as typed and the slot's course as a form query", () => {
+    expect(DISH_PICKER_PATH).toBe("/dishes/picker")
+    expect(dishPickerTarget("", "soup")).toBe("/dishes/picker?q=&course=soup")
+    expect(dishPickerTarget(" rántott & sajt ", "main_dish")).toBe(
+      "/dishes/picker?q=+r%C3%A1ntott+%26+sajt+&course=main_dish"
+    )
+  })
+})
+
+describe("parseDishPicker", () => {
+  it("reads the groups with exactly the binding's fields, an empty answer included", () => {
+    expect(parseDishPicker(PICKER)).toEqual(PICKER)
+    expect(parseDishPicker({ groups: [] })).toEqual({ groups: [] })
+  })
+
+  it.each([
+    ["no groups", {}],
+    ["groups that are no array", { groups: {} }],
+    ["an unknown course", { groups: [{ course: "starter", dishes: [] }] }],
+    ["a course twice", { groups: [PICKER.groups[0], PICKER.groups[0]] }],
+    ["dishes that are no array", { groups: [{ course: "soup", dishes: {} }] }],
+    [
+      "an id that is no record id",
+      { groups: [{ course: "soup", dishes: [{ ...DISH_OPTION, id: 0 }] }] },
+    ],
+    [
+      "a name that is no text",
+      { groups: [{ course: "soup", dishes: [{ ...DISH_OPTION, name: 7 }] }] },
+    ],
+    [
+      "a count that is no count",
+      { groups: [{ course: "soup", dishes: [{ ...DISH_OPTION, days: -1 }] }] },
+    ],
+    [
+      "a last day that is no calendar day",
+      {
+        groups: [
+          {
+            course: "soup",
+            dishes: [{ ...DISH_OPTION, last_used: "2026-02-30" }],
+          },
+        ],
+      },
+    ],
+    [
+      "a last day with a time",
+      {
+        groups: [
+          {
+            course: "soup",
+            dishes: [{ ...DISH_OPTION, last_used: "2026-11-30T00:00:00Z" }],
+          },
+        ],
+      },
+    ],
+  ])("refuses an answer with %s", (_what, body) => {
+    expect(parseDishPicker(body)).toBeUndefined()
+  })
+})
+
+describe("takenDish", () => {
+  it("reads the dish that refused an inline create, in the course of the create", () => {
+    const taken = refusalError(409, {
+      error: "dish.name_taken",
+      description: "taken",
+      field: "name",
+      params: { id: 8, name: "Rántott sajt" },
+    })
+    expect(takenDish(taken, "main_dish")).toEqual({
+      id: 8,
+      name: "Rántott sajt",
+      course: "main_dish",
+    })
+    // The envelope names no course: the dish has the one that the create asked for.
+    expect(takenDish(taken, "soup")).toEqual({
+      id: 8,
+      name: "Rántott sajt",
+      course: "soup",
+    })
+  })
+
+  it.each([
+    ["another code", 409, "dish.has_days", { id: 8, name: "Rántott sajt" }],
+    ["another status", 422, "dish.name_taken", { id: 8, name: "Rántott sajt" }],
+    ["params without an id", 409, "dish.name_taken", { name: "Rántott sajt" }],
+    [
+      "an id that is no record id",
+      409,
+      "dish.name_taken",
+      { id: 0, name: "x" },
+    ],
+    ["a name that is no text", 409, "dish.name_taken", { id: 8, name: 8 }],
+  ])("reads nothing from %s", (_what, status, error, params) => {
+    expect(
+      takenDish(
+        refusalError(status, { error, description: "", field: null, params }),
+        "main_dish"
+      )
+    ).toBeUndefined()
+  })
+
+  it("reads nothing from an error that is no refusal", () => {
+    expect(takenDish(new Error("Failed to fetch"), "soup")).toBeUndefined()
+    expect(takenDish(new HttpError("x", 409, null), "soup")).toBeUndefined()
+  })
+})
+
+describe("the dish picker's handlers", () => {
+  it("read /api/admin/dishes/picker with the term and the course, and create a dish there", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
+      init?.method === "POST"
+        ? Response.json(DISH, { status: 201 })
+        : Response.json(PICKER)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [DISHES_RESOURCE]: createDishHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    const signal = new AbortController().signal
+    await expect(
+      provider.getDishPicker(DISHES_RESOURCE, {
+        term: "sajt",
+        course: "main_dish",
+        signal,
+      })
+    ).resolves.toEqual({ data: PICKER })
+    const [read, readInit] = fetch.mock.calls[0] ?? []
+    expect(String(read)).toBe(
+      "/api/admin/dishes/picker?q=sajt&course=main_dish"
+    )
+    expect(readInit?.method ?? "GET").toBe("GET")
+
+    await expect(
+      provider.createDishInPicker(DISHES_RESOURCE, {
+        name: "Rántott sajt",
+        course: "main_dish",
+      })
+    ).resolves.toEqual({ data: DISH })
+    const [created, createInit] = fetch.mock.calls[1] ?? []
+    expect([String(created), createInit?.method]).toEqual([
+      "/api/admin/dishes/picker",
+      "POST",
+    ])
+    // A create states no version (ADR 0064).
+    expect(JSON.parse(String(createInit?.body))).toEqual({
+      name: "Rántott sajt",
+      course: "main_dish",
+    })
+  })
+
+  it("reject an answer that they cannot read, and pass a refusal on with its envelope", async () => {
+    const envelope = {
+      error: "dish.name_taken",
+      description: "taken",
+      field: "name",
+      params: { id: 8, name: "Rántott sajt" },
+    }
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
+      init?.method === "POST"
+        ? Response.json(envelope, { status: 409 })
+        : Response.json({ groups: {} })
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [DISHES_RESOURCE]: createDishHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    const unreadable = await provider
+      .getDishPicker(DISHES_RESOURCE, { term: "", course: "soup" })
+      .catch((error: unknown) => error)
+    expect(unreadable).toBeInstanceOf(UnreadableAnswerError)
+    const refused = await provider
+      .createDishInPicker(DISHES_RESOURCE, {
+        name: "rántott SAJT",
+        course: "main_dish",
+      })
+      .catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(HttpError)
+    expect(takenDish(refused, "main_dish")).toEqual({
+      id: 8,
+      name: "Rántott sajt",
+      course: "main_dish",
+    })
   })
 })

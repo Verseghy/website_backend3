@@ -15,13 +15,12 @@
  * (`seed-canteen-days.ts`), and writes dishes of its own through the API,
  * which it deletes for good after each test (`written-dishes.ts`). The refusal
  * is shown with a seeded dish, „Gyümölcsjoghurt”, which a seeded live day
- * uses: a dish on a day that the test saved itself could never be deleted
- * for good, as the canteen days have no trash yet, and the refused delete
- * changes nothing. The refusal of a permanent delete needs a day in the
- * trash, which no screen makes yet; the server's tests cover it
- * (`tests/requests/admin_dishes_trash.rs`). The E2E database has no second
- * account (ADR 0040), so the editor's test takes the admin's rights out of
- * the answer of `/auth/me`, from which the admin UI decides what to offer.
+ * uses, so the test writes no day, and the refused delete changes nothing.
+ * The refusal of a permanent delete, which needs a day in the trash, is the
+ * canteen day trash's test (`canteen-day-trash.spec.ts`). The E2E database
+ * has no second account (ADR 0040), so the editor's test takes the admin's
+ * rights out of the answer of `/auth/me`, from which the admin UI decides
+ * what to offer.
  * Every written name ends in random characters, so the tests that run beside
  * it find only their own dishes.
  */

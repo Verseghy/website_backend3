@@ -76,6 +76,11 @@ ADR 0005 (bindings) before changing anything here.
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads
   when it opens (`src/data-provider/label-usage-methods.ts`),
+  `getDishPicker` and `createDishInPicker`, what the dish picker of a canteen
+  day's slots offers for a term in a course, and its inline create, „Új
+  étel”, which a live dish of the course with the name after case and accent
+  folding refuses with `409 dish.name_taken`, whose params name that dish
+  (`src/data-provider/dish-picker-methods.ts`, ADR 0018 §4.3),
   `getPageMenuItems`, the live menu items that link a page and those under
   them, which the page form reads when „Közzétéve” of a published page is
   switched off, so that its warning names every item that leaves the menu
@@ -133,6 +138,13 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
   with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
   to its pane itself, and ra-core's own routes for them would hide the tree.
+  A tree has no list to filter, so a resource with a trash also passes
+  `trash` (`TreeTrash`): „Lomtár” in the header, for an account that may
+  restore, opens `<list>/trash`, where the resource's own list of the trash
+  (`MenuTrashList.tsx`, a `ListBase` with `trashed: true` around a
+  `TrashDataTable`) stands in the tree's place, with a link back; the global
+  trash would not do, since it needs `view logs`. A trash step reads the
+  tree again (`getTree` in `trash-cache.ts`).
   A flat list whose order the editors set by hand (the partner banners,
   ADR 0082) shows each record's place in a column of
   `ListOrderButtons` (`src/resources/ListOrderButtons.tsx`), with „Fel” and
@@ -268,9 +280,14 @@ ADR 0005 (bindings) before changing anything here.
   autocomplete inputs, which hide an id whose record is in the trash. A
   value that holds several such fields, each refused at its own path, renders
   one `RecordPickerControl` of the same module per item under one input of
-  the whole value, as the canteen day's three slots do
-  (`src/resources/canteen-days/DishSlotsInput.tsx`): react-hook-form clears a
-  refusal only when it checks an input that the refusal's path is under. An
+  the whole value: react-hook-form clears a refusal only when it checks an
+  input that the refusal's path is under. The canteen day's three slots
+  (`src/resources/canteen-days/DishSlotsInput.tsx`) do the same with the
+  dish picker's `DishPickerControl` (`src/resources/dishes/DishPicker.tsx`,
+  ADR 0018 §4.3), which groups the dishes by course with the slot's first,
+  shows how many live days use each, and the last of them beside a repeated
+  name, and creates a dish of the slot's course inline when nothing matches;
+  it reads the server's order and never sorts or filters itself. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long
@@ -743,6 +760,28 @@ ADR 0005 (bindings) before changing anything here.
   licences of ADR 0022 §4's allow-list (deny.toml's `allow`); any other
   licence, including 0BSD and BlueOak-1.0.0, is an `exceptions` entry that
   names the package, one entry per package (ADR 0027).
+  The `license-checker-rseidelsohn` block of `overrides` pins tar 8.1.8,
+  glob 14.0.9 and minimatch 11.0.12 beneath that development-only checker
+  (`npm run licenses`): its `@npmcli/arborist` chain asks for tar 7, glob 13
+  and minimatch 10, against which `npm audit` reports advisories fixed only
+  from tar 8.0.2, glob 14.0.6 and minimatch 11.0.8 on, and no release of the
+  checker or of arborist accepts those versions yet. The pins are published
+  releases, never a patched copy (the rule above), and they stay scoped to
+  the checker: tar 8 replaces tar 7's Node.js streams with web streams, and
+  pacote, which arborist installs packages with, pipes each package into the
+  Node.js stream that tar 7's `x()` returns. tar 8 is safe there only
+  because the checker reads the installed tree and never installs, so the
+  block never widens into a global tar override. Neither Dependabot's
+  version updates nor its security updates edit `overrides`, so these pins
+  move by hand when an advisory reaches the pinned version: change them in
+  `package.json` first, then run `npm install --package-lock-only
+  --ignore-scripts` and `npm ci`, and check that `npm ls tar glob minimatch`
+  shows each one `overridden` and nothing invalid.
+  `scripts/license-policy.test.mjs` fails when one of the three is pinned
+  anywhere else in `overrides`, when a pin is not an exact version, and when
+  the checker's tree in the lockfile loads another version than the pin.
+  Remove the block, and those tests, once a release of the checker brings an
+  arborist chain that accepts those fixed versions.
 - **Licence notices (ADR 0038).** Every build writes the licence notices of
   the bundled packages to `dist/licenses.txt`, which backend3 serves at
   `/admin/licenses.txt`: Vite's `build.license` lists the packages of the
@@ -817,7 +856,23 @@ a `dist/` built as CI builds it
 the seed account (`LOCO_ENV=e2e cargo loco db seed`; the root `AGENTS.md`,
 "The seed account"). The admin specs fail on any CSP violation or console
 error (`e2e/fixtures.ts`). A test of a page with a session calls
-`signIn(page)` from `e2e/fixtures.ts` first. A test that expects an HTTP
+`signIn(page)` from `e2e/fixtures.ts` first. Every spec imports `test` from
+`./fixtures.ts`, never from `@playwright/test`: its `context` fixture also
+removes the request handlers of the test's context and of every page that
+the context had, closed ones included, before the context closes
+(`unrouteAll({ behavior: "ignoreErrors" })`), so a spec that routes a
+request (`page.route`, `context.route`) gets that cleanup from the shared
+fixture and adds no hook of its own. Closing the context frees the bodies
+that `route.fetch()` fetched, so a handler that is between `route.fetch()`
+and `response.json()` when a test ends would otherwise throw "Response has
+been disposed" and fail a test that passed. The fixture's comment says why
+it does not wait for such a handler, and `e2e/route-cleanup.spec.ts` makes
+that race happen every time, so a broken cleanup fails the run. A context
+that a test makes itself (`browser.newContext()`) is not the fixture's: a
+test that routes one removes its handlers before it closes it. ESLint's
+`no-restricted-imports` fails an import of `test`, or of the default export,
+which is the same `test`, from `@playwright/test` or `playwright/test` under
+`e2e/` (`eslint.config.js`). A test that expects an HTTP
 error answer, such as the `401` of `/auth/me` before the sign-in, lists it in
 `expectedHttpErrors` (status and path): Chromium logs every such answer as a
 console error, and the guard ignores only the listed ones. A list of two or
@@ -846,7 +901,8 @@ one test at a time. Its forced password change sets the account's
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not
 use that guard: the scripts a sandboxed file tries to run are reported as
-exactly those errors, which is what it tests.
+exactly those errors, which is what it tests. It imports `unguardedTest` of
+`e2e/fixtures.ts`, the same cleanup of request handlers without the guard.
 
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and
