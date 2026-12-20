@@ -633,18 +633,23 @@ const fn canteen_day(
 ///
 /// The E2E suite lists them (`admin/e2e/canteen-days.spec.ts`;
 /// `admin/e2e/seed-canteen-days.ts` holds the same values, and
-/// `tests/seed/mod.rs` checks that the two agree). Their dates are in
-/// neither the date order nor its reverse, so only the server's sort by date
-/// orders them. Some are in summer time and some in winter time, so a list
-/// that took the day of the stored instant in another zone than Budapest's
-/// would show some a day early. One is a Saturday, a school day that the
-/// single-day form keeps (ADR 0018 §4.5), and one has two main dishes, whose
-/// slots put a soup between them, so the list's grouping by course has to
-/// keep their slot order (ADR 0018 §4.1). The later of the two is a dish
-/// that an earlier day of the list created, so its id is the lower one: a
-/// list that ordered them by id would show them the other way round. One day
-/// has only two dishes. Two dishes are on two days each, as the canteen
-/// reuses its dishes.
+/// `tests/seed/mod.rs` checks that the two agree). The week view's test,
+/// `admin/e2e/canteen-weeks.spec.ts`, reads three weeks of them: 2026-W53
+/// holds no day of the list, 2027-W01 only its Monday, 2027-01-04, and
+/// 2026-W43 the Saturday 2026-10-24 with exactly its soup and main dish, so
+/// a day added in one of those weeks changes what that test expects.
+///
+/// Their dates are in neither the date order nor its reverse, so only the
+/// server's sort by date orders them. Some are in summer time and some in
+/// winter time, so a list that took the day of the stored instant in another
+/// zone than Budapest's would show some a day early. One is a Saturday, a
+/// school day that the single-day form keeps (ADR 0018 §4.5), and one has two
+/// main dishes, whose slots put a soup between them, so the list's grouping
+/// by course has to keep their slot order (ADR 0018 §4.1). The later of the
+/// two is a dish that an earlier day of the list created, so its id is the
+/// lower one: a list that ordered them by id would show them the other way
+/// round. One day has only two dishes. Two dishes are on two days each, as
+/// the canteen reuses its dishes.
 ///
 /// Every dish is invented for the seed, a plausible school menu.
 pub const SEED_CANTEEN_DAYS: &[SeedCanteenDay] = &[

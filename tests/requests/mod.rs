@@ -15,6 +15,7 @@ mod admin_banners_move;
 mod admin_canteen_days;
 mod admin_canteen_days_trash;
 mod admin_canteen_days_write;
+mod admin_canteen_weeks;
 mod admin_colleagues;
 mod admin_colleagues_image;
 mod admin_colleagues_trash;

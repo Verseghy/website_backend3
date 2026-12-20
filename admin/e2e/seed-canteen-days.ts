@@ -1,7 +1,11 @@
 /**
  * The canteen days that `LOCO_ENV=e2e cargo loco db seed` creates in the E2E
  * database: `SEED_CANTEEN_DAYS` of `src/domain/seed.rs`, which the canteen
- * day list's tests (`canteen-days.spec.ts`) list and sort. Each line is a
+ * day list's tests (`canteen-days.spec.ts`) list and sort. The week view's
+ * tests (`canteen-weeks.spec.ts`) read three weeks of them: 2026-W53 holds no
+ * seeded day, 2027-W01 only 2027-01-04, and 2026-W43 the Saturday 2026-10-24
+ * with exactly its soup and main dish; a day added in one of those weeks
+ * changes what they expect. Each line is a
  * day's date and day of the week as the admin API sends them (ADR 0010), and
  * its dishes in the order of the day's slots, each a name and the course as
  * the API spells it (`DishCourse`); the list shows them by course.

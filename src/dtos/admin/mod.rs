@@ -11,6 +11,7 @@ pub mod authors;
 pub mod authz;
 pub mod banners;
 pub mod canteen_days;
+pub mod canteen_weeks;
 pub mod colleagues;
 pub mod content;
 pub mod credentials;

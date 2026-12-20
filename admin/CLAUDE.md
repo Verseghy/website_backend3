@@ -60,8 +60,12 @@ ADR 0005 (bindings) before changing anything here.
   answer what became of each: `trashMany` and `restoreMany` of a resource,
   from the same call, and `restoreMany` and `purgeMany` of the global trash,
   the activity log's `getActors`, the accounts its filter offers,
-  `getDefaults`, what only the server can fill into a form
-  (`src/data-provider/defaults-methods.ts`), `issueResetLink` and
+  `getDefaults`, what only the server can fill into a form or a screen, by
+  resource: the post form's today and the week that „Heti étlap” opens on
+  (`src/data-provider/defaults-methods.ts`), `getCanteenWeek`, one ISO week
+  of canteen days with the weeks before and after it, each day as the
+  single-day form reads it (`src/data-provider/canteen-week-methods.ts`),
+  `issueResetLink` and
   `issueTemporaryPassword`, whose answers hold a credential and are never
   cached (`src/data-provider/credential-methods.ts`), `activate`,
   `deactivate` and `deactivateMany` of the accounts
@@ -327,8 +331,12 @@ ADR 0005 (bindings) before changing anything here.
   steps; `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
 - **Dates.** Today is the server's Budapest day (ADR 0018 §1.3, ADR 0010
-  point 7), which `getDefaults` reads when the post form opens, never the
-  browser's clock: a PC may have a wrong one, or another zone.
+  point 7), which `getDefaults` reads when the post form opens, and so is
+  the week after it, which the week view „Heti étlap” opens on, never the
+  browser's clock: a PC may have a wrong one, or another zone. The ISO week
+  arithmetic is the server's too (`domain::canteen::week`): a week comes with
+  its days, its ISO year and number and the weeks before and after it, and
+  the screen counts no day itself.
   A date input is `DateInput` of `src/resources/DateInput.tsx`,
   never the kit's `DateInput` or `DateTimeInput`: those are the browser's own
   inputs, which show a day in the browser's language, not as

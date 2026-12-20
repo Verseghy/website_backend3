@@ -122,9 +122,9 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, colleagues,
-    credentials, diaktoll, dishes, error_response, events, history, labels, media_library,
-    menu_items, notices, origin, pages, post_links, posts,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, canteen_weeks,
+    colleagues, credentials, diaktoll, dishes, error_response, events, history, labels,
+    media_library, menu_items, notices, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -839,6 +839,24 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::banners::Entity>,
         )
         .serving("banners", &[AccessAction::History]),
+        // The canteen's week view, „Heti étlap” (ADR 0018 §4.2, §4.4): one
+        // ISO week of days and the week that the page opens on, both `edit
+        // canteens` (ADR 0018 §4.8), under the screen's own resource
+        // `canteen_weeks`, which has no table, and the hyphenated
+        // `/canteen-weeks` here. The defaults' one segment is no week, which
+        // has two. The week save adds its `PUT` with its slice.
+        AdminRoute::get(
+            "/canteen-weeks/defaults",
+            canteen_weeks::READ,
+            canteen_weeks::defaults,
+        )
+        .serving("canteen_weeks", &[AccessAction::List]),
+        AdminRoute::get(
+            "/canteen-weeks/{iso_year}/{iso_week}",
+            canteen_weeks::READ,
+            canteen_weeks::show,
+        )
+        .serving("canteen_weeks", &[AccessAction::List]),
         // The canteen days (CAN-01, CAN-02): the list, the record, the
         // single-day form's create and edit and the history, every route
         // `edit canteens` (ADR 0007 §4, ADR 0018 §4.8), under the table's
@@ -2265,6 +2283,49 @@ mod tests {
                     "/api/admin/canteen-days/{id}/activity".to_owned(),
                     canteens,
                     served(&[AccessAction::History]),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_canteen_week_view_is_read_with_edit_canteens_under_its_screen_name() {
+        // ADR 0018 §4.8: `edit canteens` covers the week editor, its reads
+        // included. The routes keep the hyphen; the access map names the
+        // screen, `canteen_weeks`, whose `list` opens it from the sidebar.
+        use crate::domain::authz::Permission;
+        let canteens = Requirement::Permission(Permission::EditCanteens);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/canteen-weeks"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let served = vec![ServedAccess {
+            resource: "canteen_weeks",
+            actions: &[AccessAction::List],
+        }];
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/canteen-weeks/defaults".to_owned(),
+                    canteens,
+                    served.clone(),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-weeks/{iso_year}/{iso_week}".to_owned(),
+                    canteens,
+                    served,
                 ),
             ]
         );

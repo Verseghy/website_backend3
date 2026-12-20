@@ -1,10 +1,11 @@
 //! The canteen's days, „menzanapok” (parity CAN-01, CAN-02, CAN-04; ADR
 //! 0018 §4), on top of the generated `canteen_days` entity: the live-row
 //! finders that every read of canteen days goes through (ADR 0011 §3), the
-//! rows of the „Menzanapok” list, each day with its dishes, the create and
-//! the edit of the single-day form, which write a day and its dishes under
-//! the safety net (ADR 0011 §7, ADR 0018 §4.5), and the three steps of the
-//! trash.
+//! rows of the „Menzanapok” list, each day with its dishes, the days of one
+//! week of the week view, „Heti étlap” ([`Model::live_rows_between`], ADR
+//! 0018 §4.2), the create and the edit of the single-day form, which write a
+//! day and its dishes under the safety net (ADR 0011 §7, ADR 0018 §4.5), and
+//! the three steps of the trash.
 //!
 //! A day in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every other live finder here starts
@@ -179,6 +180,17 @@ const DISH_COURSES_SQL: &str = "ARRAY(SELECT dishes.course FROM canteen_day_dish
      JOIN dishes ON dishes.id = canteen_day_dishes.dish_id \
      WHERE canteen_day_dishes.canteen_day_id = canteen_days.id \
      ORDER BY canteen_day_dishes.position)";
+
+/// The days whose Budapest calendar day is from `$1` to `$2`, both bound as
+/// dates: the week view's read ([`Model::live_rows_between`]). The
+/// expression is the one-live-day index's, [`LIVE_DATE_INDEX`], zone and
+/// all, so that PostgreSQL can read a week's live days from that index; a
+/// bound zone would be a different expression to the planner. Comparing the
+/// calendar days, and not the stored instants with two converted midnights,
+/// also takes a week whose first or last day has no Budapest midnight
+/// (ADR 0010 point 2), which no stored day can have.
+const DAYS_BETWEEN_SQL: &str =
+    "((canteen_days.date AT TIME ZONE 'Europe/Budapest')::date) BETWEEN $1 AND $2";
 
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {
@@ -555,6 +567,41 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The live canteen days whose Budapest calendar day is from `first` to
+    /// `last`, both included, with their dishes, by date: the days of one
+    /// week of the week view (ADR 0018 §4.2, §4.4).
+    ///
+    /// - `db`: the connection or transaction to read with; one statement
+    ///   reads every day with its dishes, so the week is read as the saves
+    ///   left it.
+    /// - `first`: the first calendar day, the week's Monday.
+    /// - `last`: the last calendar day, the week's Sunday.
+    ///
+    /// A day in the trash is left out, as from every read of live days: the
+    /// select starts from [`Model::find_live`], as the list and the record
+    /// route do. So the week shows a trashed day as no day, an empty weekday
+    /// or no weekend day, and a live day that has taken its date since (a
+    /// delete frees the date) is the one the week shows.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_rows_between<C>(
+        db: &C,
+        first: NaiveDate,
+        last: NaiveDate,
+    ) -> ModelResult<Vec<CanteenDayRow>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live_rows()
+            .filter(Expr::cust_with_values(DAYS_BETWEEN_SQL, [first, last]))
+            .order_by_asc(Column::Date)
+            .into_model::<CanteenDayRow>()
+            .all(db)
+            .await?)
     }
 
     /// The live canteen day with `id`, as its row is stored.

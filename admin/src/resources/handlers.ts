@@ -31,6 +31,10 @@ import {
   createCanteenDayHandlers,
 } from "./canteen-days/canteen-day-handlers"
 import {
+  CANTEEN_WEEKS_RESOURCE,
+  createCanteenWeekHandlers,
+} from "./canteen-weeks/canteen-week-handlers"
+import {
   COLLEAGUES_RESOURCE,
   createColleagueHandlers,
 } from "./colleagues/colleague-handlers"
@@ -85,6 +89,7 @@ export function createResourceHandlers(): Readonly<
     [EVENTS_RESOURCE]: createEventHandlers(),
     [NOTICES_RESOURCE]: createNoticeHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
+    [CANTEEN_WEEKS_RESOURCE]: createCanteenWeekHandlers(),
     [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
     [DIAKTOLL_ISSUES_RESOURCE]: createDiaktollIssueHandlers(),
     [BANNERS_RESOURCE]: createBannerHandlers(),

@@ -258,6 +258,10 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             let path = route.path().replace("{id}", "1").replace("{no}", "1");
             let path = path.replace("/labels/usage", "/labels/usage?id=1");
             let path = path.replace("/dishes/picker", "/dishes/picker?course=soup");
+            // The canteen week view reads the week of canteen day 1, 2026-W36.
+            let path = path
+                .replace("{iso_year}", "2026")
+                .replace("{iso_week}", "36");
             let response = server
                 .get(&path)
                 .add_header(ORIGIN, ADMIN_ORIGIN)

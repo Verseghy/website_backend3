@@ -171,7 +171,10 @@ pub const PURGE: Requirement = Requirement::AdminRole;
 /// a Budapest midnight or whose year is outside 0001 to 9999 (which no write
 /// path stores), and for a dish whose stored course is none of the three: a
 /// defect in the stored data, reported and never guessed at.
-fn canteen_day_response(day: &CanteenDayRow) -> Result<CanteenDayResponse> {
+///
+/// The week view (`super::canteen_weeks`) sends each of its days in this
+/// form too, so the week save states the version that this answer gives.
+pub(super) fn canteen_day_response(day: &CanteenDayRow) -> Result<CanteenDayResponse> {
     let id = day.id;
     let date = CalendarDate::from_midnight(day.date.to_utc()).map_err(|error| {
         Error::string(&format!(
