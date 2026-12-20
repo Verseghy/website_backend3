@@ -67,9 +67,11 @@
  * hidden, `PAGE_MENU_ITEMS_METHODS` (`./page-menu-items-methods.ts`), an
  * account's sign-in lock and its end, `SIGN_IN_LOCK_METHODS`
  * (`./sign-in-lock-methods.ts`), a resource's whole tree, `TREE_METHODS`
- * (`./tree-methods.ts`, `./tree-handlers.ts`), and the move of a record in
- * a list whose order the editors set by hand, `LIST_ORDER_METHODS`
- * (`./list-order-methods.ts`, `./list-order-handlers.ts`).
+ * (`./tree-methods.ts`, `./tree-handlers.ts`), the move of a record in a
+ * list whose order the editors set by hand, `LIST_ORDER_METHODS`
+ * (`./list-order-methods.ts`, `./list-order-handlers.ts`), and one ISO week
+ * of the canteen's days, `CANTEEN_WEEK_METHODS`
+ * (`./canteen-week-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -92,6 +94,10 @@ import {
   CREDENTIAL_METHODS,
   type CredentialMethods,
 } from "./credential-methods"
+import {
+  CANTEEN_WEEK_METHODS,
+  type CanteenWeekMethods,
+} from "./canteen-week-methods"
 import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
 import {
@@ -162,6 +168,7 @@ export const ALL_METHODS = [
   ...SIGN_IN_LOCK_METHODS,
   ...TREE_METHODS,
   ...LIST_ORDER_METHODS,
+  ...CANTEEN_WEEK_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -184,7 +191,8 @@ export type AdminDataProvider = DataProvider &
   PageMenuItemsMethods &
   SignInLockMethods &
   TreeMethods &
-  ListOrderMethods
+  ListOrderMethods &
+  CanteenWeekMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

@@ -49,6 +49,7 @@
  * the list and the create and edit forms of the partner banners
  * („Partnerbannerek”), with „Fel” and „Le” in the list, the list and the
  * single-day create and edit form of the canteen days („Menzanapok”), the
+ * canteen's week view („Heti étlap”), one ISO week of days at a time, the
  * lists of the roles („Szerepkörök”) and the permissions („Jogosultságok”),
  * the media library („Médiatár”), the global trash („Lomtár”), the activity
  * log („Tevékenységnapló”), and the site settings („Oldalbeállítások”), one
@@ -97,6 +98,8 @@ import {
   canteenDayRepresentation,
 } from "@/resources/canteen-days/CanteenDayForm"
 import { CanteenDayList } from "@/resources/canteen-days/CanteenDayList"
+import { CANTEEN_WEEKS_RESOURCE } from "@/resources/canteen-weeks/canteen-week-handlers"
+import { CanteenWeekPage } from "@/resources/canteen-weeks/CanteenWeekPage"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import {
   ColleagueCreate,
@@ -348,6 +351,11 @@ export function AdminApp({
         edit={DishEdit}
         recordRepresentation="name"
       />
+      {/* The sidebar lists the resources in the order of these children
+          (ra-core registers each definition as it mounts), so the week view
+          stands between the dishes and the canteen days, as the access table
+          and hu.ts order them. */}
+      <Resource name={CANTEEN_WEEKS_RESOURCE} list={CanteenWeekPage} />
       <Resource
         name={CANTEEN_DAYS_RESOURCE}
         list={CanteenDayList}
