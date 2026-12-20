@@ -226,9 +226,11 @@ first), `dishes`, `canteen_days` and `canteen_day_dishes` from `canteen_menus`,
 (`src/tasks/import_mysql/canteen.rs`: a day's date becomes its Budapest
 midnight, its audit values are Budapest wall time before the run's
 `canteen_audit_local_before` and UTC from it on, a day's dishes take the
-positions 0 to 2 by course, then dish id, and D7's days, with fewer than
-two dishes, are listed on the sign-off sheet and imported unchanged as
-exempted rows), `events` from `events_data` (`src/tasks/import_mysql/events.rs`:
+positions 0 to 2 by course, then dish id, D6's duplicate dates keep the
+day that their `[[canteen_duplicate]]` entry names and drop the others
+with their links, their menus side by side on the sign-off sheet only, and
+D7's days, with fewer than two dishes, are listed on the sign-off sheet
+with their dates and imported unchanged as exempted rows), `events` from `events_data` (`src/tasks/import_mysql/events.rs`:
 the start and the end, Budapest wall times in the legacy table, become
 their instants by ADR 0010 point 6, the repeated autumn hour taking summer
 time and a time that the spring change skips refusing its row on its
@@ -263,8 +265,9 @@ it out, lists it and fails at its end. A legacy value that cannot be read (§5.3
 UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range),
 and a post's gallery of a shape that §6.1 does not know, stop both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
-(in Hungarian; ids, live-site paths and proposed resolutions only, and
-for D1 and D5 the post's current date;
+(in Hungarian; ids, live-site paths and proposed resolutions only, for
+D1 and D5 the post's current date, for D7 the day's date, and D6's menus
+side by side, the dish names that the live site shows;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 

@@ -23,7 +23,10 @@
 //!   of an entity table compare the target with what the source session
 //!   read of its legacy table ([`SourceRows`]), minus the deltas that §10
 //!   documents for the table ([`DOCUMENTED_DROPS`]), never with what the
-//!   table's step handed over, so a row that a step loses fails them.
+//!   table's step handed over, so a row that a step loses fails them. V1 of
+//!   a join table takes off only the link drops that §10 documents for it
+//!   ([`DOCUMENTED_LINK_DROPS`]), so an undocumented one fails it too, by
+//!   its defect's name.
 //! - **The table's part of the run report** ([`TableReport`], §11.3), with
 //!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
 //!   table whose step compares column digests ([`super::digests`]), and
@@ -410,16 +413,76 @@ pub struct TableChecks {
 }
 
 /// The kind of a target table, which decides what its report holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableKind {
     /// An entity table: its rows keep their ids.
     Entity,
     /// A join table. It has no id (data-migration.md §5.1), so no sequence
-    /// and no V2 and V3.
-    Join {
-        /// How many legacy rows a rule of data-migration.md §6 leaves out.
-        dropped: usize,
-    },
+    /// and no V2 and V3, and its dropped rows are counted, not named.
+    Join(JoinDrops),
+}
+
+/// The legacy rows that a join table's step does not write, counted, because
+/// a join row has no id (data-migration.md §10).
+///
+/// A rule of §6 leaves rows out on its own ([`Self::left_out`]), and a
+/// resolution drops the links of the rows it drops from an entity table
+/// ([`Self::by_defect`]). V1 takes the first off the legacy rows, and of
+/// the second only the drops that §10 documents for the table
+/// ([`DOCUMENTED_LINK_DROPS`]): an undocumented one is still expected, so it
+/// fails V1, whose message names its defect ([`verify_links`]). That is the
+/// rule of an entity table's drops ([`DOCUMENTED_DROPS`]), which the
+/// maintainer extended to the join tables on 2026-12-19 ("Name the defect
+/// and check it against a list", research: DECISIONS R68 (D319)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JoinDrops {
+    /// How many legacy rows a rule of data-migration.md §6 leaves out, such
+    /// as the role assignment of a deleted account (§6.14).
+    pub left_out: usize,
+    /// How many legacy rows each defect's resolution drops, by defect: the
+    /// pairs that D8 collapses in `post_labels` (§6.3), the links of the
+    /// days that D6 drops in `canteen_day_dishes` (§6.8). A defect is here
+    /// only with at least one row.
+    pub by_defect: BTreeMap<DefectId, usize>,
+}
+
+impl JoinDrops {
+    /// Every legacy row that the step did not write by a rule or a
+    /// resolution: the rows left out and every defect's drops, documented
+    /// or not.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.left_out + self.by_defect.values().sum::<usize>()
+    }
+
+    /// The rows that V1 of `table` takes off the legacy rows: the rows left
+    /// out, and the drops of the defects that data-migration.md §10
+    /// documents for `table` ([`documents_link_drop`]).
+    ///
+    /// - `table`: the target join table.
+    #[must_use]
+    pub fn expected(&self, table: &str) -> usize {
+        self.left_out
+            + self
+                .by_defect
+                .iter()
+                .filter(|(defect, _)| documents_link_drop(table, **defect))
+                .map(|(_, rows)| rows)
+                .sum::<usize>()
+    }
+
+    /// The drops of the defects that data-migration.md §10 does not document
+    /// for `table`, by defect: rows that V1 still expects.
+    ///
+    /// - `table`: the target join table.
+    #[must_use]
+    pub fn undocumented(&self, table: &str) -> BTreeMap<DefectId, usize> {
+        self.by_defect
+            .iter()
+            .filter(|(defect, _)| !documents_link_drop(table, **defect))
+            .map(|(defect, rows)| (*defect, *rows))
+            .collect()
+    }
 }
 
 /// What the import did with one target table, for the run report.
@@ -437,7 +500,7 @@ pub struct TableReport {
     /// was written.
     pub rows: usize,
     /// The ids of the legacy rows that a resolution drops (D6, D8); empty for
-    /// a join table, which counts them ([`TableKind::Join`]).
+    /// a join table, which counts them ([`TableKind::Join`], [`JoinDrops`]).
     pub dropped: BTreeSet<i64>,
     /// The dropped rows that a resolution merges into another row (D8), each
     /// with the id of the row that is kept instead.
@@ -500,25 +563,29 @@ impl TableReport {
     /// - `table`: the target table.
     /// - `source`: the legacy table.
     /// - `source_rows`: how many rows the legacy table has.
-    /// - `dropped`: how many of them a rule leaves out.
+    /// - `dropped`: how many of them a rule leaves out and each defect's
+    ///   resolution drops.
     #[must_use]
-    pub const fn join(
+    pub fn join(
         table: &'static str,
         source: SourceTable,
         source_rows: usize,
-        dropped: usize,
+        dropped: JoinDrops,
     ) -> Self {
         let mut report = Self::new(table, source, source_rows);
-        report.kind = TableKind::Join { dropped };
+        report.kind = TableKind::Join(dropped);
         report
     }
 
-    /// How many legacy rows were dropped.
+    /// How many legacy rows were dropped: an entity table's dropped ids, or
+    /// every row that a join table's step left out or dropped
+    /// ([`JoinDrops::total`]); in either, also a drop that V1 still expects
+    /// because data-migration.md §10 does not document it for the table.
     #[must_use]
     pub fn dropped_rows(&self) -> usize {
-        match self.kind {
+        match &self.kind {
             TableKind::Entity => self.dropped.len(),
-            TableKind::Join { dropped } => dropped,
+            TableKind::Join(dropped) => dropped.total(),
         }
     }
 }
@@ -580,9 +647,9 @@ impl SourceRows {
 /// both checks.
 ///
 /// §10's other deltas are not drops of an entity table's rows: those of the
-/// join tables (`user_roles`' orphan row, the pairs that D8 collapses in
-/// `post_labels`, the links of D6's days in `canteen_day_dishes`) are counts
-/// that their step hands over with the table (`verify_links`), and the
+/// join tables are counts that their step hands over with the table
+/// ([`JoinDrops`]): `user_roles`' orphan row, which a rule of §6 leaves out,
+/// and the links that a resolution drops ([`DOCUMENTED_LINK_DROPS`]). The
 /// generic author that D2 may add to `authors` is a row that its step will
 /// bring with it.
 pub const DOCUMENTED_DROPS: [(&str, DefectId); 2] = [
@@ -601,6 +668,37 @@ pub const DOCUMENTED_DROPS: [(&str, DefectId); 2] = [
 #[must_use]
 pub fn documents_drop(table: &str, defect: DefectId) -> bool {
     DOCUMENTED_DROPS.contains(&(table, defect))
+}
+
+/// The deltas of data-migration.md §10's reference counts by which a
+/// resolution drops legacy rows of a join table: each target join table with
+/// the defect whose resolution drops its links. V1 takes a join table's
+/// dropped links off its legacy rows only when this list names its table and
+/// defect ([`JoinDrops::expected`]); any other drop is still expected, so it
+/// fails V1, and the message names its defect ([`verify_links`]).
+///
+/// A step names the defect of every link drop (`JoinTable::drop_rows`), as
+/// it names the defect of every row drop of an entity table
+/// ([`DOCUMENTED_DROPS`]), as the maintainer answered on 2026-12-19 ("Name
+/// the defect and check it against a list", research: DECISIONS R68
+/// (D319)).
+pub const DOCUMENTED_LINK_DROPS: [(&str, DefectId); 2] = [
+    // D8 re-points the posts of a merged label, and the pairs that become
+    // identical collapse into one (§6.3).
+    ("post_labels", DefectId::D8),
+    // D6 drops the links of the duplicate days that it drops (§6.8).
+    ("canteen_day_dishes", DefectId::D6),
+];
+
+/// Whether data-migration.md §10 documents a delta by which `defect`'s
+/// resolution drops legacy rows of the target join table `table`
+/// ([`DOCUMENTED_LINK_DROPS`]).
+///
+/// - `table`: the target join table.
+/// - `defect`: the defect whose resolution drops the rows.
+#[must_use]
+pub fn documents_link_drop(table: &str, defect: DefectId) -> bool {
+    DOCUMENTED_LINK_DROPS.contains(&(table, defect))
 }
 
 /// What [`verify_table`] compares: what the table must hold, and what was
@@ -737,10 +835,15 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
 }
 
 /// Runs V1 of data-migration.md §10 on one join table: it has the rows of its
-/// legacy table, without those that a rule drops and those that a dry run
-/// left out ([`verify_table`]).
+/// legacy table, without those that a rule of §6 leaves out, those that a
+/// resolution drops by a delta that §10 documents for the table
+/// ([`DOCUMENTED_LINK_DROPS`]) and those that a dry run left out
+/// ([`verify_table`]). A drop by a defect that §10 does not document for the
+/// table is still expected, so the check fails, and its message names the
+/// defect and the number of rows it dropped.
 ///
-/// - `report`: the table's report, with its counts and refused rows.
+/// - `report`: the table's report, with its counts and refused rows. An
+///   entity table's report has no join drops, so none is taken off.
 /// - `target_rows`: how many rows were read back from the table.
 ///
 /// # Errors
@@ -750,7 +853,12 @@ pub fn verify_links(
     report: &TableReport,
     target_rows: usize,
 ) -> Result<TableChecks, VerificationFailure> {
-    let (dropped, refused) = (report.dropped_rows(), report.refused.len());
+    let no_drops = JoinDrops::default();
+    let drops = match &report.kind {
+        TableKind::Join(drops) => drops,
+        TableKind::Entity => &no_drops,
+    };
+    let (dropped, refused) = (drops.expected(report.table), report.refused.len());
     let checks = |v1| TableChecks {
         v1,
         ..TableChecks::default()
@@ -762,10 +870,38 @@ pub fn verify_links(
         checks: checks(CheckOutcome::Failed),
         failures: vec![format!(
             "V1 failed for `{}`: it has {target_rows} rows, but its legacy table has {}, of which \
-             {dropped} are dropped and {refused} refused",
-            report.table, report.source_rows
+             {dropped} are dropped and {refused} refused{}",
+            report.table,
+            report.source_rows,
+            undocumented_link_drops(&drops.undocumented(report.table))
         )],
     })
+}
+
+/// The end of a join table's V1 failure for the link drops that
+/// data-migration.md §10 documents for no delta of the table, which are still
+/// expected: empty when there are none, otherwise `; still expected, because
+/// data-migration.md §10 documents no such delta for the table: 3 rows
+/// dropped by D6`, one clause per defect.
+fn undocumented_link_drops(undocumented: &BTreeMap<DefectId, usize>) -> String {
+    if undocumented.is_empty() {
+        return String::new();
+    }
+    let clauses: Vec<String> = undocumented
+        .iter()
+        .map(|(defect, rows)| {
+            format!(
+                "{rows} {} dropped by {}",
+                if *rows == 1 { "row" } else { "rows" },
+                defect.as_str()
+            )
+        })
+        .collect();
+    format!(
+        "; still expected, because data-migration.md §10 documents no such delta for the table: \
+         {}",
+        clauses.join("; ")
+    )
 }
 
 /// The end of V1's failure for the drops that data-migration.md §10 documents
@@ -835,10 +971,19 @@ mod tests {
         v3: CheckOutcome::Passed,
     };
 
+    /// The drops of a join table: `left_out` rows that a rule of §6 leaves
+    /// out, and `rows` dropped by each defect of `by_defect`.
+    fn join_drops(left_out: usize, by_defect: &[(DefectId, usize)]) -> JoinDrops {
+        JoinDrops {
+            left_out,
+            by_defect: by_defect.iter().copied().collect(),
+        }
+    }
+
     #[test]
     fn v1_of_a_join_table_counts_the_dropped_and_the_refused_rows() {
         let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
-        let mut report = TableReport::join("user_roles", source, 44, 1);
+        let mut report = TableReport::join("user_roles", source, 44, join_drops(1, &[]));
         assert_eq!(report.dropped_rows(), 1);
         report.refused = vec![RowRefusal {
             table: "user_roles",
@@ -864,6 +1009,130 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn only_d8_drops_post_labels_and_only_d6_drops_canteen_day_dishes() {
+        assert_eq!(
+            DOCUMENTED_LINK_DROPS,
+            [
+                ("post_labels", DefectId::D8),
+                ("canteen_day_dishes", DefectId::D6)
+            ]
+        );
+        for defect in DefectId::ALL {
+            assert_eq!(
+                documents_link_drop("post_labels", defect),
+                defect == DefectId::D8
+            );
+            assert_eq!(
+                documents_link_drop("canteen_day_dishes", defect),
+                defect == DefectId::D6
+            );
+            // A join table's drops are never an entity table's delta, nor
+            // the reverse.
+            assert!(!documents_link_drop("user_roles", defect));
+            assert!(!documents_link_drop("canteen_days", defect));
+            assert!(!documents_drop("canteen_day_dishes", defect));
+        }
+    }
+
+    #[test]
+    fn v1_of_a_join_table_takes_off_only_the_documented_link_drops() {
+        let checks = |v1| TableChecks {
+            v1,
+            ..TableChecks::default()
+        };
+        // The pairs that D8 collapses in `post_labels`, and the links of the
+        // days that D6 drops in `canteen_day_dishes`: 3 of 12 rows.
+        let pivot = SourceTable::from_name("posts_pivot_labels_data").expect("allow-listed");
+        let links = SourceTable::from_name("canteen_pivot_menus_data").expect("allow-listed");
+        for (table, source, defect) in [
+            ("post_labels", pivot, DefectId::D8),
+            ("canteen_day_dishes", links, DefectId::D6),
+        ] {
+            let report = TableReport::join(table, source, 12, join_drops(0, &[(defect, 3)]));
+            assert_eq!(report.dropped_rows(), 3, "{table}");
+            assert_eq!(
+                verify_links(&report, 9),
+                Ok(checks(CheckOutcome::Passed)),
+                "{table}"
+            );
+        }
+
+        // D6's links in `post_labels`, D8's pairs in `canteen_day_dishes`
+        // and either in `user_roles`: still expected, so V1 fails and names
+        // the defect, while the report still counts the drop.
+        for (table, source, defect) in [
+            ("post_labels", pivot, DefectId::D6),
+            ("canteen_day_dishes", links, DefectId::D8),
+            (
+                "user_roles",
+                SourceTable::from_name("model_has_roles").expect("allow-listed"),
+                DefectId::D8,
+            ),
+        ] {
+            let report = TableReport::join(table, source, 12, join_drops(1, &[(defect, 3)]));
+            assert_eq!(report.dropped_rows(), 4, "{table}");
+            let failure = verify_links(&report, 8).expect_err("an undocumented drop");
+            assert_eq!(failure.checks, checks(CheckOutcome::Failed), "{table}");
+            assert_eq!(
+                failure.to_string(),
+                format!(
+                    "refusing to import: V1 failed for `{table}`: it has 8 rows, but its legacy \
+                     table has 12, of which 1 are dropped and 0 refused; still expected, \
+                     because data-migration.md §10 documents no such delta for the table: 3 \
+                     rows dropped by {defect} (data-migration.md §10)"
+                )
+            );
+            // The rows are still expected: a table that holds them passes.
+            assert_eq!(
+                verify_links(&report, 11),
+                Ok(checks(CheckOutcome::Passed)),
+                "{table}"
+            );
+        }
+
+        // One clause per defect, a single row in the singular.
+        let report = TableReport::join(
+            "user_roles",
+            SourceTable::from_name("model_has_roles").expect("allow-listed"),
+            5,
+            join_drops(0, &[(DefectId::D8, 1), (DefectId::D6, 2)]),
+        );
+        assert!(
+            verify_links(&report, 2)
+                .expect_err("undocumented")
+                .to_string()
+                .ends_with(
+                    "of which 0 are dropped and 0 refused; still expected, because \
+                     data-migration.md §10 documents no such delta for the table: 2 rows dropped \
+                     by D6; 1 row dropped by D8 (data-migration.md §10)"
+                )
+        );
+        // An entity table's report has no join drops to take off.
+        let mut entity = TableReport::new("labels", labels(), 3);
+        entity.dropped = ids(&[2]);
+        assert_eq!(verify_links(&entity, 3), Ok(checks(CheckOutcome::Passed)));
+    }
+
+    #[test]
+    fn join_drops_add_up_and_split_by_whether_section_10_documents_them() {
+        let drops = join_drops(2, &[(DefectId::D6, 5), (DefectId::D8, 7)]);
+        assert_eq!(drops.total(), 14);
+        assert_eq!(drops.expected("canteen_day_dishes"), 7);
+        assert_eq!(drops.expected("post_labels"), 9);
+        assert_eq!(drops.expected("user_roles"), 2);
+        assert_eq!(
+            drops.undocumented("canteen_day_dishes"),
+            BTreeMap::from([(DefectId::D8, 7)])
+        );
+        assert_eq!(
+            drops.undocumented("user_roles"),
+            BTreeMap::from([(DefectId::D6, 5), (DefectId::D8, 7)])
+        );
+        assert_eq!(JoinDrops::default().total(), 0);
+        assert_eq!(undocumented_link_drops(&BTreeMap::new()), "");
     }
 
     #[test]
@@ -1446,7 +1715,8 @@ mod tests {
         ) {
             let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
             let source_rows = kept + dropped + refused;
-            let mut report = TableReport::join("user_roles", source, source_rows, dropped);
+            let mut report =
+                TableReport::join("user_roles", source, source_rows, join_drops(dropped, &[]));
             report.refused = (0..refused)
                 .map(|at| RowRefusal {
                     table: "user_roles",
@@ -1473,6 +1743,79 @@ mod tests {
             };
             // A join table has no id, so V2 and V3 never run.
             prop_assert_eq!(checks, TableChecks { v1: outcome, ..TableChecks::default() });
+        }
+
+        /// No join table but the two of §10's reference counts has a link
+        /// drop, and each of them only its defect's.
+        #[test]
+        fn no_other_join_table_documents_a_link_drop(
+            table in prop_oneof![
+                Just("post_labels".to_owned()),
+                Just("canteen_day_dishes".to_owned()),
+                "[a-z_]{0,20}",
+            ],
+            defect in proptest::sample::select(DefectId::ALL.to_vec()),
+        ) {
+            let listed = (table == "post_labels" && defect == DefectId::D8)
+                || (table == "canteen_day_dishes" && defect == DefectId::D6);
+            prop_assert_eq!(documents_link_drop(&table, defect), listed);
+        }
+
+        /// V1 of a join table with link drops passes exactly when the target
+        /// holds every legacy row that no rule left out, no documented drop
+        /// dropped and no dry run refused: an undocumented drop is still
+        /// expected, and its failure names every undocumented defect.
+        #[test]
+        fn v1_of_a_join_table_takes_off_exactly_the_documented_drops(
+            table in prop_oneof![
+                Just("post_labels"),
+                Just("canteen_day_dishes"),
+                Just("user_roles"),
+            ],
+            left_out in 0usize..4,
+            by_defect in proptest::collection::btree_map(
+                proptest::sample::select(DefectId::ALL.to_vec()),
+                1usize..6,
+                0..3,
+            ),
+            kept in 0usize..30,
+            other in proptest::option::of(0usize..50),
+        ) {
+            let drops = JoinDrops { left_out, by_defect: by_defect.clone() };
+            let source_rows = kept + drops.total();
+            let report = TableReport::join(table, labels(), source_rows, drops);
+            prop_assert_eq!(report.dropped_rows(), source_rows - kept);
+            let undocumented: usize = by_defect
+                .iter()
+                .filter(|(defect, _)| !documents_link_drop(table, **defect))
+                .map(|(_, rows)| rows)
+                .sum();
+            // The rows that V1 still expects: those written, and those that
+            // an undocumented drop names.
+            let expected = kept + undocumented;
+            let target_rows = other.unwrap_or(kept);
+            match verify_links(&report, target_rows) {
+                Ok(checks) => {
+                    prop_assert_eq!(target_rows, expected);
+                    prop_assert_eq!(checks.v1, CheckOutcome::Passed);
+                }
+                Err(failure) => {
+                    prop_assert_ne!(target_rows, expected);
+                    prop_assert_eq!(failure.checks.v1, CheckOutcome::Failed);
+                    let message = failure.to_string();
+                    for (defect, rows) in &by_defect {
+                        let named = format!(
+                            "{rows} {} dropped by {defect}",
+                            if *rows == 1 { "row" } else { "rows" }
+                        );
+                        prop_assert_eq!(
+                            message.contains(&named),
+                            !documents_link_drop(table, *defect),
+                            "{} in {}", named, message
+                        );
+                    }
+                }
+            }
         }
     }
 }

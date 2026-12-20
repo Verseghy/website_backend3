@@ -36,7 +36,18 @@
 //!   `canteen_day_dishes_position_slot` (the target has three slots), each
 //!   naming the link (data-migration.md §4.2). The links of a day that a D6
 //!   resolution drops are not imported (§6.8): they are counted, and the
-//!   join table's V1 takes them off (`writer::JoinTable::drop_rows`).
+//!   join table's V1 takes them off as the delta that §10 documents for
+//!   `canteen_day_dishes` (`writer::JoinTable::drop_rows` by D6,
+//!   [`super::tables::DOCUMENTED_LINK_DROPS`]).
+//! - **D6** ([`DuplicateDates`], §6.7, §8.1): two or more days on one date,
+//!   which the target's unique index `canteen_days_live_date` refuses. Each
+//!   date needs a signed `[[canteen_duplicate]]` entry, whose `expect_ids`
+//!   are every day on it and whose `keep` is the day that is imported; the
+//!   proposed default keeps the day with the most dishes and, on a tie, the
+//!   later id. The other days are dropped with their links ([`DayDrops`]),
+//!   and the editors compare the days' menus side by side on the sign-off
+//!   sheet ([`duplicate_menus`]), the one place the dish names go (ADR 0047
+//!   §3). D6 counts every legacy link of a day, the same numbers as D7.
 //! - **D7** ([`FewDishes`], §8.1): a day with fewer than the two dishes that
 //!   a save asks for (ADR 0018 §4.1) is imported unchanged. The step lists
 //!   it twice: the detector puts it on the sign-off sheet and in the report's
@@ -45,7 +56,8 @@
 //!   §4.3), whose next save asks for two or three dishes. A day with more
 //!   than three dishes cannot be imported unchanged, because the target has
 //!   three slots, so D7 does not list it: its fourth link is refused, as
-//!   above.
+//!   above. D7 runs after D6 and judges only the days that D6 keeps: a day
+//!   that D6 drops is not imported, so it is no D7 instance.
 //!
 //! **V11** (§10, [`super::times`]): the stored `canteen_days.date` converts
 //! back to the legacy day's Budapest midnight, each audit value back to its
@@ -65,8 +77,10 @@ use std::{
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
 use super::{
-    defects::{DefectId, DefectRule, Instance, NoEntry, Proposal, Subject, Value},
+    defects::{Decisions, DefectId, DefectRule, Instance, NoEntry, Proposal, Subject, Value},
     options::CanteenAuditLocalBefore,
+    resolutions::CanteenDuplicate,
+    signoff::{DayMenu, DuplicateMenus},
     tables::{ExemptedRow, Exemption, TargetRule},
     times::SourceTime,
     values::RowKey,
@@ -356,8 +370,8 @@ impl DayLinks {
             .collect()
     }
 
-    /// How many links each day has, by day id: the dish counts that D7
-    /// judges ([`FewDishes`]).
+    /// How many links each day has, by day id: the dish counts that D6
+    /// compares ([`DuplicateDates`]) and D7 judges ([`FewDishes`]).
     #[must_use]
     pub fn dish_counts(&self) -> BTreeMap<i64, usize> {
         let mut counts = BTreeMap::new();
@@ -419,19 +433,20 @@ pub fn day_links(
     }
 }
 
-/// A legacy day as D7 reads it: its id, its date and the number of its
-/// dishes.
+/// A legacy day as D6 and D7 read it: its id, its date and the number of
+/// its dishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CountedDay {
     /// The day's id.
     pub id: NonZeroU32,
-    /// The day's calendar day, which the report shows as the found value.
+    /// The day's calendar day: D6 groups the days by it, and D7's report
+    /// shows it as the found value.
     pub date: NaiveDate,
     /// How many dishes the legacy links give the day.
     pub dishes: usize,
 }
 
-/// The days as D7 reads them, in the order of `days`.
+/// The days as D6 and D7 read them, in the order of `days`.
 ///
 /// - `days`: every legacy day.
 /// - `counts`: the number of each day's links ([`DayLinks::dish_counts`]);
@@ -488,6 +503,182 @@ impl DefectRule for FewDishes {
     }
 }
 
+/// What D6 decides for one date (data-migration.md §6.7, §8.1): the days on
+/// it and the one that is kept with its dishes. The others are dropped with
+/// their links ([`DayDrops`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayKept {
+    /// Every day on the date, the kept one included.
+    pub days: BTreeSet<NonZeroU32>,
+    /// The day that is kept.
+    pub keep: NonZeroU32,
+}
+
+impl DayKept {
+    /// The decision to keep `keep` of `days`, as the report and the sign-off
+    /// sheet show it: the id of the kept day.
+    fn proposal(days: BTreeSet<NonZeroU32>, keep: NonZeroU32) -> Proposal<Self> {
+        Proposal {
+            resolution: Self { days, keep },
+            shown: Value::Id(keep),
+        }
+    }
+}
+
+/// D6 (data-migration.md §8.1): live canteen days that share a date, which
+/// the target's unique index `canteen_days_live_date` refuses. Every
+/// instance needs a signed entry (`EntryPolicy::Required`), whose
+/// precondition is the ids of every day on the date, so a day that was
+/// added to the date or removed from it since the sign-off stops `apply`.
+///
+/// An instance is about the date ([`Subject::CanteenDate`]), touches the
+/// rows of every day on it and has no path, because the live site shows a
+/// canteen week, never one day; the editors compare the days' menus, which
+/// the sign-off sheet shows below the D6 table (`signoff::DuplicateMenus`,
+/// [`duplicate_menus`]). The proposed default keeps the day with the most
+/// dishes and, on a tie, the later id (§8.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DuplicateDates;
+
+impl DefectRule for DuplicateDates {
+    type Row = CountedDay;
+    type Entry = CanteenDuplicate;
+    type Resolution = DayKept;
+    const DEFECT: DefectId = DefectId::D6;
+
+    /// Every date with two or more days, found as the ids of its days.
+    ///
+    /// - `rows`: every legacy day, each with the number of all its legacy
+    ///   links ([`counted_days`] over the links of every day).
+    fn detect(&self, rows: &[CountedDay]) -> Vec<Instance<DayKept>> {
+        let mut dates: BTreeMap<NaiveDate, Vec<&CountedDay>> = BTreeMap::new();
+        for day in rows {
+            dates.entry(day.date).or_default().push(day);
+        }
+        dates
+            .into_iter()
+            .filter(|(_, days)| days.len() > 1)
+            .filter_map(|(date, days)| {
+                let keep = days.iter().max_by_key(|day| (day.dishes, day.id))?.id;
+                let ids: BTreeSet<NonZeroU32> = days.iter().map(|day| day.id).collect();
+                let listed: Vec<NonZeroU32> = ids.iter().copied().collect();
+                Some(
+                    Instance::new(Subject::CanteenDate(date), Value::Ids(listed.clone()))
+                        .with_rows(listed)
+                        .with_proposed(DayKept::proposal(ids, keep)),
+                )
+            })
+            .collect()
+    }
+
+    /// The days that the entry's date now has: one alone once the others
+    /// were deleted or moved, `None` when it has none.
+    fn found(&self, rows: &[CountedDay], subject: &Subject) -> Option<Value> {
+        let Subject::CanteenDate(date) = subject else {
+            return None;
+        };
+        let ids: BTreeSet<NonZeroU32> = rows
+            .iter()
+            .filter(|day| day.date == *date)
+            .map(|day| day.id)
+            .collect();
+        (!ids.is_empty()).then(|| Value::Ids(ids.into_iter().collect()))
+    }
+
+    fn resolution(&self, entry: &CanteenDuplicate) -> Proposal<DayKept> {
+        DayKept::proposal(entry.expect_ids.iter().copied().collect(), entry.keep)
+    }
+}
+
+/// The days that a run's D6 decisions drop, and the days of every date they
+/// resolve: the canteen step drops the first from `canteen_days`
+/// (`EntityTable::drop_row`) with their links (`JoinTable::drop_rows`), and
+/// records the second in the table's activity entry (data-migration.md
+/// §5.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DayDrops {
+    dropped: BTreeSet<i64>,
+    resolved: BTreeSet<i64>,
+}
+
+impl DayDrops {
+    /// The ids of the days that are not imported: every day on a resolved
+    /// date but the kept one.
+    #[must_use]
+    pub const fn dropped(&self) -> &BTreeSet<i64> {
+        &self.dropped
+    }
+
+    /// The ids of every day on a resolved date, dropped and kept ones
+    /// alike, for the activity entry of `canteen_days`, as D8 records its
+    /// merged labels.
+    #[must_use]
+    pub const fn resolved(&self) -> &BTreeSet<i64> {
+        &self.resolved
+    }
+}
+
+impl From<&Decisions<DayKept>> for DayDrops {
+    /// The drops that a run of [`DuplicateDates`] decided: an entry's or,
+    /// in a dry run, the proposed default's.
+    fn from(decisions: &Decisions<DayKept>) -> Self {
+        let mut drops = Self::default();
+        for kept in decisions
+            .iter()
+            .filter_map(|(_, decision)| decision.resolution())
+        {
+            for day in &kept.days {
+                let id = i64::from(day.get());
+                drops.resolved.insert(id);
+                if *day != kept.keep {
+                    drops.dropped.insert(id);
+                }
+            }
+        }
+        drops
+    }
+}
+
+/// The menus of the days that share a date, for D6's menus side by side on
+/// the sign-off sheet, and nothing else (ADR 0047 §3): every date with more
+/// than one day, each day with the names of its dishes in the order of its
+/// slots.
+///
+/// - `days`: every legacy day.
+/// - `dishes`: every legacy dish, whose names the menus show as stored; a
+///   link to a dish that is not here shows as missing.
+/// - `links`: the links of every day, positioned ([`day_links`] with no day
+///   dropped), so that the menus are those that the source holds whatever
+///   D6 decides.
+#[must_use]
+pub fn duplicate_menus(
+    days: &[LegacyDay],
+    dishes: &[LegacyDish],
+    links: &DayLinks,
+) -> DuplicateMenus {
+    let names: BTreeMap<i64, &str> = dishes
+        .iter()
+        .map(|dish| (i64::from(dish.id.get()), dish.name.as_str()))
+        .collect();
+    let mut dates: BTreeMap<NaiveDate, Vec<DayMenu>> = BTreeMap::new();
+    for day in days {
+        dates.entry(day.date).or_default().push(DayMenu {
+            day: day.id,
+            dishes: links
+                .dish_ids(i64::from(day.id.get()))
+                .into_iter()
+                .map(|dish| names.get(&dish).map(|name| (*name).to_owned()))
+                .collect(),
+        });
+    }
+    DuplicateMenus::new(
+        dates
+            .into_iter()
+            .filter(|(_, menus)| menus.len() > 1)
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{Datelike, TimeDelta};
@@ -501,7 +692,7 @@ mod tests {
         import_mysql::{
             defects::{Decision, DefectDetector, DefectOutcome, DefectsPart},
             options::Mode,
-            resolutions::ResolutionFile,
+            resolutions::{ResolutionFile, parse},
         },
         input::FieldRule,
     };
@@ -952,6 +1143,260 @@ mod tests {
         }
     }
 
+    /// A day as D6 reads it.
+    fn counted(number: u32, date: &str, dishes: usize) -> CountedDay {
+        CountedDay {
+            id: id(number),
+            date: day(date),
+            dishes,
+        }
+    }
+
+    fn ids(numbers: &[u32]) -> Vec<NonZeroU32> {
+        numbers.iter().copied().map(id).collect()
+    }
+
+    /// The decision to keep `keep` of `days`, as D6 proposes it.
+    fn kept(days: &[u32], keep: u32) -> Proposal<DayKept> {
+        DayKept::proposal(days.iter().copied().map(id).collect(), id(keep))
+    }
+
+    #[test]
+    fn d6_finds_every_date_with_more_than_one_day_and_proposes_the_fuller_or_later_day() {
+        // data-migration.md §8.1: the row with more dishes; on a tie, the
+        // later id. A date with one day is no instance.
+        let rows = [
+            counted(310, "2021-11-24", 2),
+            counted(307, "2021-11-24", 2),
+            counted(398, "2022-04-01", 3),
+            counted(393, "2022-04-01", 2),
+            counted(544, "2023-01-24", 2),
+            counted(549, "2023-01-24", 1),
+            counted(550, "2023-01-24", 0),
+            counted(600, "2023-02-01", 3),
+        ];
+        let instance = |date: &str, days: &[u32], keep: u32| {
+            Instance::new(Subject::CanteenDate(day(date)), Value::Ids(ids(days)))
+                .with_rows(ids(days))
+                .with_proposed(kept(days, keep))
+        };
+        assert_eq!(
+            DuplicateDates.detect(&rows),
+            [
+                instance("2021-11-24", &[307, 310], 310),
+                instance("2022-04-01", &[393, 398], 398),
+                instance("2023-01-24", &[544, 549, 550], 544),
+            ]
+        );
+        // The live site shows a canteen week, so no instance has a path, and
+        // the report and the sheet show the kept day's id.
+        assert_eq!(kept(&[393, 398], 398).shown, Value::Id(id(398)));
+        assert!(
+            DuplicateDates
+                .detect(&rows)
+                .iter()
+                .all(|instance| instance.paths.is_empty())
+        );
+
+        // What an entry's date has now: one day, none, or not a date.
+        let found = |subject: &Subject| DuplicateDates.found(&rows, subject);
+        assert_eq!(
+            found(&Subject::CanteenDate(day("2023-02-01"))),
+            Some(Value::Ids(ids(&[600])))
+        );
+        assert_eq!(
+            found(&Subject::CanteenDate(day("2022-04-01"))),
+            Some(Value::Ids(ids(&[393, 398])))
+        );
+        assert_eq!(found(&Subject::CanteenDate(day("2030-01-01"))), None);
+        assert_eq!(found(&Subject::CanteenDay(id(600))), None);
+
+        // An entry keeps the day it names, of the days it lists.
+        let entry = CanteenDuplicate {
+            date: day("2022-04-01"),
+            expect_ids: ids(&[398, 393]),
+            keep: id(393),
+        };
+        assert_eq!(DuplicateDates.resolution(&entry), kept(&[393, 398], 393));
+        assert_eq!(DuplicateDates.detect(&[]), Vec::new());
+    }
+
+    #[test]
+    fn d6_needs_an_entry_for_every_date_and_its_drops_follow_the_decisions() {
+        // public-api.md §17.2: an identical pair and a differing pair with
+        // entries, the identical one keeping the day that the default would
+        // drop; a third pair without one.
+        let rows = [
+            counted(307, "2021-11-24", 2),
+            counted(310, "2021-11-24", 2),
+            counted(393, "2022-04-01", 2),
+            counted(398, "2022-04-01", 3),
+            counted(544, "2023-01-24", 1),
+            counted(549, "2023-01-24", 0),
+            counted(600, "2023-02-01", 2),
+        ];
+        let signed = parse(
+            "version = 1\n[[canteen_duplicate]]\ndate = 2021-11-24\nexpect_ids = [310, 307]\nkeep \
+             = 307\n[[canteen_duplicate]]\ndate = 2022-04-01\nexpect_ids = [393, 398]\nkeep = \
+             398\n",
+        )
+        .expect("a valid synthetic file");
+
+        // `apply` stops at the date without an entry, before anything is
+        // decided for the step.
+        let mut part = DefectsPart::default();
+        let refused = DefectDetector::new(Mode::Apply, &signed)
+            .run(&DuplicateDates, &rows, &mut part)
+            .expect_err("2023-01-24 has no entry");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("refusing to import: D6 canteen date 2023-01-24 is not covered"),
+            "{refused}"
+        );
+
+        // A dry run keeps the default there and fails at its end.
+        let mut part = DefectsPart::default();
+        let decisions = DefectDetector::new(Mode::DryRun, &signed)
+            .run(&DuplicateDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        assert_eq!(
+            decisions.get(&Subject::CanteenDate(day("2021-11-24"))),
+            Some(&Decision::Entry(kept(&[307, 310], 307).resolution))
+        );
+        assert_eq!(
+            decisions.get(&Subject::CanteenDate(day("2023-01-24"))),
+            Some(&Decision::Default(kept(&[544, 549], 544).resolution))
+        );
+        assert_eq!(part.uncovered(), 1);
+        assert!(part.conclude().is_err());
+        let drops = DayDrops::from(&decisions);
+        assert_eq!(drops.dropped(), &BTreeSet::from([310, 393, 549]));
+        assert_eq!(
+            drops.resolved(),
+            &BTreeSet::from([307, 310, 393, 398, 544, 549])
+        );
+
+        // With an entry for the third pair, `apply` decides every date, also
+        // when it keeps the day with fewer dishes.
+        let all = parse(
+            "version = 1\n[[canteen_duplicate]]\ndate = 2021-11-24\nexpect_ids = [310, 307]\nkeep \
+             = 307\n[[canteen_duplicate]]\ndate = 2022-04-01\nexpect_ids = [393, 398]\nkeep = \
+             398\n[[canteen_duplicate]]\ndate = 2023-01-24\nexpect_ids = [544, 549]\nkeep = 549\n",
+        )
+        .expect("a valid synthetic file");
+        let mut part = DefectsPart::default();
+        let decisions = DefectDetector::new(Mode::Apply, &all)
+            .run(&DuplicateDates, &rows, &mut part)
+            .expect("every date is covered");
+        assert_eq!(part.uncovered(), 0);
+        assert_eq!(
+            DayDrops::from(&decisions).dropped(),
+            &BTreeSet::from([310, 393, 544])
+        );
+
+        // An entry whose `expect_ids` no longer name every day on the date
+        // stops `apply`: a day was added since the sign-off.
+        let added = [rows.as_slice(), &[counted(551, "2023-01-24", 2)]].concat();
+        let mut part = DefectsPart::default();
+        let refused = DefectDetector::new(Mode::Apply, &all)
+            .run(&DuplicateDates, &added, &mut part)
+            .expect_err("the precondition no longer holds");
+        assert!(refused.to_string().contains("2023-01-24"), "{refused}");
+
+        // No instance, no drop.
+        assert_eq!(
+            DayDrops::from(
+                &DefectDetector::new(Mode::Apply, &ResolutionFile::default())
+                    .run(&DuplicateDates, &rows[6..], &mut DefectsPart::default())
+                    .expect("no instance")
+            ),
+            DayDrops::default()
+        );
+    }
+
+    #[test]
+    fn duplicate_menus_show_every_day_of_a_shared_date_by_slot() {
+        let dishes = [
+            LegacyDish {
+                id: id(1),
+                ..dish("Húsleves", 0)
+            },
+            LegacyDish {
+                id: id(2),
+                ..dish("Rántott hús", 1)
+            },
+            LegacyDish {
+                id: id(3),
+                ..dish("Palacsinta", 2)
+            },
+        ];
+        let on = |number: u32, date: &str| LegacyDay {
+            id: id(number),
+            ..legacy_day(date, "2022-03-30 08:00:00", "2022-03-30 08:00:00")
+        };
+        let days = [
+            on(398, "2022-04-01"),
+            on(393, "2022-04-01"),
+            on(400, "2022-04-02"),
+            on(544, "2023-01-24"),
+            on(549, "2023-01-24"),
+        ];
+        // Day 398 names a dish that does not exist (9), which comes last.
+        let links = day_links(
+            &[
+                link(398, 3),
+                link(398, 9),
+                link(398, 1),
+                link(393, 2),
+                link(393, 1),
+                link(400, 1),
+                link(544, 2),
+            ],
+            &BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+            &BTreeSet::new(),
+        );
+        let menus = duplicate_menus(&days, &dishes, &links);
+        let names = |names: &[Option<&str>]| -> Vec<Option<String>> {
+            names.iter().map(|name| name.map(str::to_owned)).collect()
+        };
+        assert_eq!(
+            menus.get(day("2022-04-01")),
+            Some(
+                [
+                    DayMenu {
+                        day: id(393),
+                        dishes: names(&[Some("Húsleves"), Some("Rántott hús")]),
+                    },
+                    DayMenu {
+                        day: id(398),
+                        dishes: names(&[Some("Húsleves"), Some("Palacsinta"), None]),
+                    },
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            menus.get(day("2023-01-24")),
+            Some(
+                [
+                    DayMenu {
+                        day: id(544),
+                        dishes: names(&[Some("Rántott hús")]),
+                    },
+                    DayMenu {
+                        day: id(549),
+                        dishes: Vec::new(),
+                    },
+                ]
+                .as_slice()
+            )
+        );
+        // A date with one day has no menus side by side.
+        assert_eq!(menus.get(day("2022-04-02")), None);
+        assert!(duplicate_menus(&days[2..3], &dishes, &links).is_empty());
+    }
+
     /// A day from 2019 to 2030 and its legacy audit values: half of them any
     /// time, half of them on a day on which Budapest's clocks change, from
     /// 01:00 to 03:59, around the change.
@@ -1223,6 +1668,148 @@ mod tests {
                 prop_assert_eq!(listed.contains(&Subject::CanteenDay(day.id)), few);
                 prop_assert_eq!(!exempted.is_empty(), few);
                 prop_assert!(few || *count <= MAX_DISHES || exempted.is_empty());
+            }
+        }
+
+        /// D6 lists every date with more than one day, once, with every day
+        /// on it, and proposes the day with the most dishes, the highest id
+        /// among those; dropping the others leaves one day per date, and a
+        /// date with one day keeps it.
+        #[test]
+        fn d6_leaves_one_day_per_date(
+            days in proptest::collection::btree_map(
+                1_u32..200,
+                (0_i64..6, 0..4_usize),
+                0..20,
+            ),
+        ) {
+            let rows: Vec<CountedDay> = days
+                .iter()
+                .map(|(number, (offset, dishes))| CountedDay {
+                    id: id(*number),
+                    date: day("2021-11-24") + TimeDelta::days(*offset),
+                    dishes: *dishes,
+                })
+                .collect();
+            let instances = DuplicateDates.detect(&rows);
+            let mut on_date: BTreeMap<NaiveDate, Vec<&CountedDay>> = BTreeMap::new();
+            for row in &rows {
+                on_date.entry(row.date).or_default().push(row);
+            }
+            let shared: Vec<NaiveDate> = on_date
+                .iter()
+                .filter(|(_, rows)| rows.len() > 1)
+                .map(|(date, _)| *date)
+                .collect();
+            prop_assert_eq!(
+                instances.iter().map(|instance| instance.subject.clone()).collect::<Vec<_>>(),
+                shared.iter().map(|date| Subject::CanteenDate(*date)).collect::<Vec<_>>()
+            );
+            for instance in &instances {
+                let Subject::CanteenDate(date) = instance.subject else {
+                    unreachable!("D6 is about dates");
+                };
+                let mut listed: Vec<NonZeroU32> = on_date[&date].iter().map(|row| row.id).collect();
+                listed.sort_unstable();
+                prop_assert_eq!(&instance.rows, &listed);
+                prop_assert_eq!(&instance.found, &Value::Ids(listed.clone()));
+                prop_assert_eq!(
+                    DuplicateDates.found(&rows, &instance.subject),
+                    Some(instance.found.clone())
+                );
+                let proposed = instance.proposed.as_ref().expect("D6 has a default");
+                let keep = proposed.resolution.keep;
+                let most = on_date[&date].iter().map(|row| row.dishes).max().expect("days");
+                let fullest: Vec<NonZeroU32> = on_date[&date]
+                    .iter()
+                    .filter(|row| row.dishes == most)
+                    .map(|row| row.id)
+                    .collect();
+                prop_assert_eq!(Some(keep), fullest.into_iter().max());
+                prop_assert_eq!(&proposed.shown, &Value::Id(keep));
+                prop_assert_eq!(
+                    proposed.resolution.days.iter().copied().collect::<Vec<_>>(),
+                    listed
+                );
+            }
+
+            // The dry run's defaults leave one day on every date.
+            let mut part = DefectsPart::default();
+            let decisions = DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
+                .run(&DuplicateDates, &rows, &mut part)
+                .expect("a dry run goes on");
+            let drops = DayDrops::from(&decisions);
+            let left: BTreeMap<NaiveDate, usize> = rows
+                .iter()
+                .filter(|row| !drops.dropped().contains(&i64::from(row.id.get())))
+                .fold(BTreeMap::new(), |mut left, row| {
+                    *left.entry(row.date).or_default() += 1;
+                    left
+                });
+            prop_assert!(left.values().all(|count| *count == 1));
+            prop_assert_eq!(left.len(), on_date.len());
+            let resolved: BTreeSet<i64> = shared
+                .iter()
+                .flat_map(|date| on_date[date].iter().map(|row| i64::from(row.id.get())))
+                .collect();
+            prop_assert_eq!(drops.resolved(), &resolved);
+            prop_assert!(drops.dropped().is_subset(drops.resolved()));
+            prop_assert_eq!(drops.resolved().len() - drops.dropped().len(), shared.len());
+        }
+
+        /// The menus side by side hold exactly the dates with more than one
+        /// day, each day with its positioned dishes' names, a missing dish
+        /// as `None`.
+        #[test]
+        fn duplicate_menus_hold_each_shared_date_s_days(
+            days in proptest::collection::btree_map(1_i64..30, 0_i64..5, 0..15),
+            pairs in proptest::collection::btree_set((1..30_i64, 1..12_i64), 0..40),
+            names in proptest::collection::btree_map(1..12_i64, "[a-zőű ]{0,8}", 0..10),
+        ) {
+            let legacy_days: Vec<LegacyDay> = days
+                .iter()
+                .map(|(number, offset)| LegacyDay {
+                    id: id(u32::try_from(*number).expect("small")),
+                    date: day("2021-11-24") + TimeDelta::days(*offset),
+                    ..legacy_day("2021-11-24", "2021-11-20 08:00:00", "2021-11-20 08:00:00")
+                })
+                .collect();
+            let dishes: Vec<LegacyDish> = names
+                .iter()
+                .map(|(number, name)| LegacyDish {
+                    id: id(u32::try_from(*number).expect("small")),
+                    ..dish(name, 1)
+                })
+                .collect();
+            let links: Vec<LegacyDayDish> =
+                pairs.iter().map(|(day_id, dish_id)| link(*day_id, *dish_id)).collect();
+            let courses: BTreeMap<i64, u16> = names.keys().map(|dish| (*dish, 1)).collect();
+            let positioned = day_links(&links, &courses, &BTreeSet::new());
+            let menus = duplicate_menus(&legacy_days, &dishes, &positioned);
+            let mut on_date: BTreeMap<NaiveDate, Vec<&LegacyDay>> = BTreeMap::new();
+            for legacy in &legacy_days {
+                on_date.entry(legacy.date).or_default().push(legacy);
+            }
+            for (date, on) in &on_date {
+                let Some(shown) = menus.get(*date) else {
+                    prop_assert_eq!(on.len(), 1);
+                    continue;
+                };
+                prop_assert!(on.len() > 1);
+                prop_assert_eq!(shown.len(), on.len());
+                for menu in shown {
+                    let day_id = i64::from(menu.day.get());
+                    let expected: Vec<Option<String>> = positioned
+                        .dish_ids(day_id)
+                        .into_iter()
+                        .map(|dish| names.get(&dish).cloned())
+                        .collect();
+                    prop_assert_eq!(&menu.dishes, &expected);
+                }
+                let ids: Vec<NonZeroU32> = shown.iter().map(|menu| menu.day).collect();
+                let mut sorted = ids.clone();
+                sorted.sort_unstable();
+                prop_assert_eq!(ids, sorted);
             }
         }
     }

@@ -38,23 +38,34 @@
 //! this module, and the tests check every line of every sheet a run can
 //! write against that list.
 //! A detector slice that needs another column adds it here, with its test.
-//! D1 and D5 add one ([`shows_current`]): beside the proposed date, the
-//! post's date in the current database, which is what the entry's
-//! `expect_date` records and what the editors compare with the live site.
-//! A draft has no page there (the live site shows it only through its
+//! D1, D5 and D7 add one ([`shows_current`]): beside the proposed
+//! resolution, the date in the current database, a post's for D1 and D5,
+//! which is what the entry's `expect_date` records and what the editors
+//! compare with the live site, and a canteen day's for D7, by which the
+//! editors find the day, since the live site shows a canteen week, never one
+//! day. A draft has no page there (the live site shows it only through its
 //! preview link, whose token never goes on the sheet), so its paths cell is
-//! [`NOTHING`]. The one column with content that data-migration.md §8.1 and
-//! §8.2 plan is D6's two menus side by side: the dish names of the two rows
-//! on a date, which the public site already shows and which hold no
-//! person's name (ADR 0047 §3). The D6 detector adds it, and the line check
-//! learns the column's exact shape.
+//! [`NOTHING`].
+//!
+//! The one place with content is D6's menus side by side
+//! ([`DuplicateMenus`], data-migration.md §8.1, §8.2): below the D6 table,
+//! each date's days in columns headed by their ids, with the names of their
+//! dishes in the order of the slots that the import gives them, so the
+//! editors see which day to keep. The dish names are what the public site
+//! already shows and hold no person's name, and they go on this sheet only,
+//! never into the Defects part, `report.md` or `summary.json` (ADR 0047 §3):
+//! the canteen step hands them over beside the part, in
+//! `report::ReportParts::duplicate_menus`. A name is written through
+//! [`escape_cell`] like every other cell, so it cannot add a line or a cell
+//! of its own, and the line check accepts exactly the menu lines of the
+//! dates that the D6 table lists.
 
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _, num::NonZeroU32};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 use super::{
-    defects::{DefectId, DefectOutcome, DefectRecord, DefectsPart, Value, Word, id_list},
+    defects::{DefectId, DefectOutcome, DefectRecord, DefectsPart, Subject, Value, Word, id_list},
     options::format_instant,
     report::escape_cell,
 };
@@ -68,8 +79,9 @@ pub const TITLE: &str = "# Adathibák jóváhagyó lapja";
 pub const TABLE_HEAD: &str =
     "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |\n|---|---|---|\n";
 
-/// The heading row of the tables of D1 and D5, with the post's date in the
-/// current database before the proposed one, and its separator.
+/// The heading row of the tables of D1, D5 and D7, with the date in the
+/// current database (a post's, a canteen day's) before the proposed
+/// resolution, and its separator.
 pub const DATE_TABLE_HEAD: &str = "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi \
                                    adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n";
 
@@ -100,6 +112,29 @@ pub const FIXED_IN_SOURCE: &str = "a jelenlegi adatbázisban már javítva, a j�
 /// What a defect's section says when its detector found no instance.
 pub const NO_INSTANCE: &str = "Az import nem talált ilyen esetet.";
 
+/// What follows a D6 date in the heading of its menus side by side:
+/// `### 2022-04-01: a menzanapok ételei egymás mellett` ("the canteen days'
+/// dishes side by side"). The date comes first, because the right Hungarian
+/// suffix after it depends on how it is read aloud. The phrase says „étel”
+/// and „menzanap”, never „menü”, which the legacy admin used for a single
+/// dish (ADR 0021 §6).
+pub const MENUS_HEADING: &str = "a menzanapok ételei egymás mellett";
+
+/// What a column of the D6 menus shows in a slot that its day has no dish
+/// for, as other cells do: the day has fewer dishes than another day on its
+/// date.
+pub const NO_DISH: &str = NOTHING;
+
+/// What a column of the D6 menus shows for a link to a dish that the legacy
+/// `canteen_menus` does not have: the foreign key refuses the link, but the
+/// editors still see that the day names one.
+pub const MISSING_DISH: &str = "nem létező étel";
+
+/// What a column of the D6 menus shows for a dish whose name is empty or
+/// only white space, which refuses the dish's row: an empty cell would read
+/// as no dish at all.
+pub const BLANK_DISH: &str = "üres nevű étel";
+
 /// The line for a run that reached its end after one or more detectors.
 pub const COMPLETE: &str =
     "Az import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója felismer.";
@@ -126,40 +161,108 @@ const INTRO_START: &str = "Ez a lap azokat az adathibákat sorolja fel, amelyeke
 
 /// The introduction after the snapshot instant: what the sheet lists and
 /// does not hold, and what the editors and the maintainer do with it. It
-/// names the three things that not every table shows alike: the date column
-/// of D1 and D5 ([`shows_current`]), the [`NOTHING`] in a draft's paths
-/// cell, which the live site shows only through its preview link, and the
+/// names the things that not every table shows alike: the date column of
+/// D1, D5 and D7 ([`shows_current`]), the [`NOTHING`] in a draft's paths
+/// cell, which the live site shows only through its preview link, the
 /// [`EDITORS_DECIDE`] of a published D5 post without an entry, whose date
-/// only the editors can give (research: DECISIONS R53 (D233)).
+/// only the editors can give (research: DECISIONS R53 (D233)), D6's
+/// proposed resolution, the id of the day that is kept, and D6's menus side
+/// by side ([`DuplicateMenus`]), the one content on the sheet.
 const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél szerepelnek az érintett \
                          sorok azonosítói, az élő honlapon megnyitandó oldalak és az import által \
                          javasolt megoldás (data-migration.md §8.1, §8.2). A D1 és a D5 \
-                         táblázatában a bejegyzés jelenlegi adatbázisban tárolt dátuma is \
-                         szerepel. Egy piszkozat az élő honlapon csak az előnézeti linkjével \
-                         nyitható meg, és ez a link nem kerül a lapra, ezért piszkozatnál a \
-                         megnyitandó oldal helyén „-” áll. Közzétett bejegyzés nem maradhat \
-                         dátum nélkül, ezért ha a D5 táblázatában közzétett bejegyzés szerepel \
-                         (ennek van megnyitandó oldala), annak dátumát a szerkesztők adják meg. \
-                         A lapon nincsenek személynevek, és nincs rajta tartalom. A szerkesztők \
+                         táblázatában a bejegyzés, a D7 táblázatában a menzanap jelenlegi \
+                         adatbázisban tárolt dátuma is szerepel. Egy piszkozat az élő honlapon \
+                         csak az előnézeti linkjével nyitható meg, és ez a link nem kerül a \
+                         lapra, ezért piszkozatnál a megnyitandó oldal helyén „-” áll. Közzétett \
+                         bejegyzés nem maradhat dátum nélkül, ezért ha a D5 táblázatában \
+                         közzétett bejegyzés szerepel (ennek van megnyitandó oldala), annak \
+                         dátumát a szerkesztők adják meg. A D6 táblázatában a javasolt megoldás \
+                         a megtartott menzanap azonosítója; az azonos dátumú többi menzanap nem \
+                         kerül át. A D6 táblázata alatt minden dátum menzanapjainak ételei \
+                         egymás mellett állnak: oszloponként egy menzanap az azonosítójával, \
+                         soronként az ételek nevei. A lapon nincsenek személynevek, és a D6 \
+                         menzanapjainak ételnevein kívül nincs rajta tartalom. A szerkesztők \
                          minden esetet jóváhagynak, vagy megírják, min kell változtatni. Azt, \
                          hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a nem \
                          nyilvános üzemeltetési leírásban rögzíti.";
+
+/// One canteen day's menu, as D6's menus side by side show it: its id and
+/// the names of its dishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayMenu {
+    /// The legacy day's id, which heads its column.
+    pub day: NonZeroU32,
+    /// The names of its dishes, in the order of the slots that the import
+    /// gives them (course, then dish id); `None` for a link to a dish that
+    /// the legacy `canteen_menus` does not have ([`MISSING_DISH`]).
+    pub dishes: Vec<Option<String>>,
+}
+
+/// The menus of the canteen days that share a date (D6), by date, each
+/// date's days by id: what the sign-off sheet shows below the D6 table, and
+/// nothing else does (ADR 0047 §3; the module documentation).
+///
+/// The canteen step builds it from the legacy rows before D6's detector
+/// runs, for every date with more than one day, so that a run that stops at
+/// D6 still shows them; the sheet shows the dates that its D6 table lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DuplicateMenus(BTreeMap<NaiveDate, Vec<DayMenu>>);
+
+impl DuplicateMenus {
+    /// The menus of `menus`, each date's days sorted by id; a date with no
+    /// day is left out.
+    ///
+    /// - `menus`: the days of each date, in any order.
+    #[must_use]
+    pub fn new(menus: BTreeMap<NaiveDate, Vec<DayMenu>>) -> Self {
+        Self(
+            menus
+                .into_iter()
+                .filter(|(_, days)| !days.is_empty())
+                .map(|(date, mut days)| {
+                    days.sort_by_key(|menu| menu.day);
+                    (date, days)
+                })
+                .collect(),
+        )
+    }
+
+    /// The menus of the days on `date`, by id, or `None` when no menu of
+    /// the date was handed over.
+    ///
+    /// - `date`: a D6 date.
+    #[must_use]
+    pub fn get(&self, date: NaiveDate) -> Option<&[DayMenu]> {
+        self.0.get(&date).map(Vec::as_slice)
+    }
+
+    /// Whether no date has menus.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// Writes the sign-off sheet of a run.
 ///
 /// - `snapshot_at`: the run's `snapshot_at`, the moment of the source the
 ///   instances were found in.
 /// - `defects`: the run's Defects part.
+/// - `menus`: the menus of the canteen days that share a date, which the
+///   canteen step handed over beside the part; the sheet shows those of the
+///   dates that its D6 table lists, and no other.
 ///
 /// The defects come in the order of data-migration.md §8.1, each with one
 /// table row per instance and per row fixed in the source as signed, in
-/// subject order (D1's and D5's with the post's date in the current
+/// subject order (D1's, D5's and D7's with the date in the current
 /// database, [`shows_current`]); a stale entry (its row is gone, no longer
 /// has the defect, or holds another fix than the one signed) is the
 /// maintainer's to fix, and an N7 entry that is no longer needed the
-/// maintainer's to remove, so only the report lists them.
+/// maintainer's to remove, so only the report lists them. The D6 table is
+/// followed by the menus of each of its dates ([`menus_block`]).
 #[must_use]
-pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart) -> String {
+pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart, menus: &DuplicateMenus) -> String {
     let mut sheet = format!(
         "{TITLE}\n\n{INTRO_START}{}{INTRO_END}\n\n",
         format_instant(snapshot_at)
@@ -187,7 +290,7 @@ pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart) -> String {
             continue;
         }
         sheet.push_str(table_head(defect));
-        for record in instances {
+        for record in &instances {
             let _ = write!(
                 sheet,
                 "| {} | {} | ",
@@ -199,25 +302,85 @@ pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart) -> String {
             }
             let _ = writeln!(sheet, "{} |", escape_cell(&proposed_cell(record)));
         }
+        if defect == DefectId::D6 {
+            for record in instances {
+                if let Subject::CanteenDate(date) = record.subject
+                    && let Some(days) = menus.get(date)
+                {
+                    sheet.push_str(&menus_block(date, days));
+                }
+            }
+        }
     }
     sheet
 }
 
+/// The menus of the canteen days on one D6 date, side by side: a heading
+/// with the date ([`MENUS_HEADING`]), a table whose columns are the days,
+/// headed by their ids, and one row per slot with each day's dish there, or
+/// [`NO_DISH`]; at least one row, also when no day has a dish. Every name
+/// goes through [`escape_cell`], so it stays in its cell.
+///
+/// - `date`: the date the days share.
+/// - `days`: their menus, in column order.
+#[must_use]
+pub fn menus_block(date: NaiveDate, days: &[DayMenu]) -> String {
+    let mut block = format!("\n### {}: {MENUS_HEADING}\n\n", Value::Date(date));
+    let ids: Vec<String> = days.iter().map(|menu| menu.day.to_string()).collect();
+    block.push_str(&menu_row(&ids));
+    block.push_str(&menu_row(&vec!["---".to_owned(); days.len()]));
+    let slots = days
+        .iter()
+        .map(|menu| menu.dishes.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    for slot in 0..slots {
+        let cells: Vec<String> = days
+            .iter()
+            .map(|menu| match menu.dishes.get(slot) {
+                None => NO_DISH.to_owned(),
+                Some(None) => MISSING_DISH.to_owned(),
+                Some(Some(name)) => dish_cell(name),
+            })
+            .collect();
+        block.push_str(&menu_row(&cells));
+    }
+    block
+}
+
+/// A row of the D6 menus, `| a | b |`, its cells written as they are.
+fn menu_row(cells: &[String]) -> String {
+    format!("| {} |\n", cells.join(" | "))
+}
+
+/// A dish name as a cell of the D6 menus: escaped ([`escape_cell`]), or
+/// [`BLANK_DISH`] when nothing but white space is left of it.
+fn dish_cell(name: &str) -> String {
+    let cell = escape_cell(name);
+    if cell.trim().is_empty() {
+        BLANK_DISH.to_owned()
+    } else {
+        cell
+    }
+}
+
 /// Whether the table of `defect` shows the source value beside the
 /// proposed one: D1 and D5 show the post's date in the current database,
-/// which is the precondition the editors sign. The match names every
-/// defect, so a new detector says whether its table needs the column.
+/// which is the precondition the editors sign, and D7 the canteen day's
+/// date, by which the editors find a day that the live site shows only
+/// within its week. The match names every defect, so a new detector says
+/// whether its table needs the column.
 ///
 /// - `defect`: the defect whose table is written.
 #[must_use]
 pub const fn shows_current(defect: DefectId) -> bool {
     match defect {
-        DefectId::D1 | DefectId::D5 => true,
+        DefectId::D1 | DefectId::D5 | DefectId::D7 => true,
         DefectId::D2
         | DefectId::D3
         | DefectId::D4
         | DefectId::D6
-        | DefectId::D7
         | DefectId::D8
         | DefectId::D9
         | DefectId::D10
@@ -366,6 +529,7 @@ mod tests {
 
     use super::*;
     use crate::domain::import_mysql::{
+        canteen::{CountedDay, DuplicateDates, FewDishes},
         defects::{
             DefectDetector, DefectId, DefectRule, IndexImage, Instance, PageSlug, Proposal,
             PublicPath, Subject,
@@ -474,22 +638,27 @@ mod tests {
             .run(&MissingAuthor, &rows(), &mut part)
             .expect("a dry run goes on");
         let _ = part.conclude();
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert_eq!(
             sheet,
             "# Adathibák jóváhagyó lapja\n\nEz a lap azokat az adathibákat sorolja fel, amelyeket \
              az import a honlap jelenlegi adatbázisának 2026-10-23T17:01:02Z időpontú \
              pillanatképében talált. Minden esetnél szerepelnek az érintett sorok azonosítói, az \
              élő honlapon megnyitandó oldalak és az import által javasolt megoldás \
-             (data-migration.md §8.1, §8.2). A D1 és a D5 táblázatában a bejegyzés jelenlegi \
-             adatbázisban tárolt dátuma is szerepel. Egy piszkozat az élő honlapon csak az \
-             előnézeti linkjével nyitható meg, és ez a link nem kerül a lapra, ezért \
-             piszkozatnál a megnyitandó oldal helyén „-” áll. Közzétett bejegyzés nem maradhat \
-             dátum nélkül, ezért ha a D5 táblázatában közzétett bejegyzés szerepel (ennek van \
-             megnyitandó oldala), annak dátumát a szerkesztők adják meg. A lapon nincsenek \
-             személynevek, és nincs rajta tartalom. A szerkesztők minden esetet jóváhagynak, \
-             vagy megírják, min kell változtatni. Azt, hogy ki és mikor hagyta jóvá a lapot, a \
-             honlap üzemeltetője csak a nem nyilvános üzemeltetési leírásban rögzíti.\n\nAz \
+             (data-migration.md §8.1, §8.2). A D1 és a D5 táblázatában a bejegyzés, a D7 \
+             táblázatában a menzanap jelenlegi adatbázisban tárolt dátuma is szerepel. Egy \
+             piszkozat az élő honlapon csak az előnézeti linkjével nyitható meg, és ez a link \
+             nem kerül a lapra, ezért piszkozatnál a megnyitandó oldal helyén „-” áll. Közzétett \
+             bejegyzés nem maradhat dátum nélkül, ezért ha a D5 táblázatában közzétett bejegyzés \
+             szerepel (ennek van megnyitandó oldala), annak dátumát a szerkesztők adják meg. A \
+             D6 táblázatában a javasolt megoldás a megtartott menzanap azonosítója; az azonos \
+             dátumú többi menzanap nem kerül át. A D6 táblázata alatt minden dátum \
+             menzanapjainak ételei egymás mellett állnak: oszloponként egy menzanap az \
+             azonosítójával, soronként az ételek nevei. A lapon nincsenek személynevek, és a D6 \
+             menzanapjainak ételnevein kívül nincs rajta tartalom. A szerkesztők minden esetet \
+             jóváhagynak, vagy megírják, min kell változtatni. Azt, hogy ki és mikor hagyta jóvá \
+             a lapot, a honlap üzemeltetője csak a nem nyilvános üzemeltetési leírásban \
+             rögzíti.\n\nAz \
              import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója \
              felismer.\n\n## D2: Közzétett bejegyzések \
              szerző nélkül\n\n| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás \
@@ -507,15 +676,21 @@ mod tests {
     fn the_sheet_says_how_far_the_run_got() {
         let empty = ResolutionFile::default();
         let mut part = DefectsPart::default();
-        assert!(render(snapshot(), &part).ends_with(&format!("\n\n{STOPPED_FIRST}\n")));
+        assert!(
+            render(snapshot(), &part, &DuplicateMenus::default())
+                .ends_with(&format!("\n\n{STOPPED_FIRST}\n"))
+        );
         part.conclude().expect("no problem");
-        assert!(render(snapshot(), &part).ends_with(&format!("\n\n{NO_DETECTOR}\n")));
+        assert!(
+            render(snapshot(), &part, &DuplicateMenus::default())
+                .ends_with(&format!("\n\n{NO_DETECTOR}\n"))
+        );
 
         let mut part = DefectsPart::default();
         DefectDetector::new(Mode::Apply, &empty)
             .run(&MissingAuthor, &[], &mut part)
             .expect("no instance");
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert!(
             sheet.ends_with(&format!(
                 "\n\n{INCOMPLETE}\n\n## D2: Közzétett bejegyzések szerző nélkül\n\n{NO_INSTANCE}\n"
@@ -523,7 +698,10 @@ mod tests {
             "{sheet}"
         );
         part.conclude().expect("no problem");
-        assert!(render(snapshot(), &part).contains(&format!("\n\n{COMPLETE}\n\n## D2: ")));
+        assert!(
+            render(snapshot(), &part, &DuplicateMenus::default())
+                .contains(&format!("\n\n{COMPLETE}\n\n## D2: "))
+        );
     }
 
     #[test]
@@ -557,7 +735,7 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
             .run(&NoDefault, &rows(), &mut part)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert!(
             sheet.contains(&format!("| 61 | /posts/61 | {EDITORS_DECIDE} |\n")),
             "{sheet}"
@@ -607,7 +785,7 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &signed)
             .run(&MissingIndexImage, &rows, &mut part)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert!(
             sheet.ends_with(&format!(
                 "## D3: Közzétett bejegyzések indexkép nélkül\n\n{TABLE_HEAD}| 70 | /posts/70 | \
@@ -655,7 +833,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [DefectOutcome::EntryUnused, DefectOutcome::Covered]
         );
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert!(
             sheet.ends_with(&format!(
                 "## N7: Nem tervezett törlések a törzsszöveg \
@@ -704,7 +882,7 @@ mod tests {
             .run(&SentinelDates, &rows, &mut part)
             .expect("a dry run goes on");
         let _ = part.conclude();
-        let sheet = render(snapshot(), &part);
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
         assert!(
             sheet.ends_with(&format!(
                 "\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az \
@@ -727,7 +905,7 @@ mod tests {
                 "{line}"
             );
         }
-        assert_eq!(first_refused(&sheet), None);
+        assert_eq!(first_refused(&sheet, &DuplicateMenus::default()), None);
     }
 
     #[test]
@@ -811,7 +989,7 @@ mod tests {
                 TABLE_HEAD,
                 DATE_TABLE_HEAD,
                 TABLE_HEAD,
-                TABLE_HEAD,
+                DATE_TABLE_HEAD,
                 TABLE_HEAD,
                 TABLE_HEAD,
                 TABLE_HEAD,
@@ -821,7 +999,7 @@ mod tests {
         for defect in DefectId::ALL {
             assert_eq!(
                 shows_current(defect),
-                matches!(defect, DefectId::D1 | DefectId::D5)
+                matches!(defect, DefectId::D1 | DefectId::D5 | DefectId::D7)
             );
         }
     }
@@ -872,6 +1050,247 @@ mod tests {
             "Az import leállt, mielőtt akár egyetlen adathibát is ellenőrzött volna, ezért a \
              lapon nincs eset; a leállás okát a futás jelentése írja le."
         );
+    }
+
+    fn date(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
+    }
+
+    /// A day as D6 and D7 read it.
+    fn counted(number: u32, day: &str, dishes: usize) -> CountedDay {
+        CountedDay {
+            id: id(number),
+            date: date(day),
+            dishes,
+        }
+    }
+
+    /// The menu of day `number`.
+    fn menu(number: u32, dishes: &[Option<&str>]) -> DayMenu {
+        DayMenu {
+            day: id(number),
+            dishes: dishes.iter().map(|name| name.map(str::to_owned)).collect(),
+        }
+    }
+
+    /// public-api.md §17.2's three pairs: identical menus resolved by an
+    /// entry, differing menus resolved by an entry, and a pair without one,
+    /// which takes the default in a dry run.
+    fn duplicate_days() -> (Vec<CountedDay>, DuplicateMenus) {
+        let rows = vec![
+            counted(307, "2021-11-24", 2),
+            counted(310, "2021-11-24", 2),
+            counted(393, "2022-04-01", 2),
+            counted(398, "2022-04-01", 3),
+            counted(544, "2023-01-24", 1),
+            counted(549, "2023-01-24", 0),
+            counted(600, "2023-02-01", 2),
+        ];
+        let menus = DuplicateMenus::new(BTreeMap::from([
+            (
+                date("2021-11-24"),
+                vec![
+                    menu(310, &[Some("Gulyásleves"), Some("Rántott hús")]),
+                    menu(307, &[Some("Gulyásleves"), Some("Rántott hús")]),
+                ],
+            ),
+            (
+                date("2022-04-01"),
+                vec![
+                    menu(393, &[Some("Húsleves"), Some("Pörkölt | nokedli")]),
+                    menu(398, &[Some("Húsleves"), Some("Rakott *krumpli*"), None]),
+                ],
+            ),
+            (
+                date("2023-01-24"),
+                vec![menu(544, &[Some(" \n")]), menu(549, &[])],
+            ),
+        ]));
+        (rows, menus)
+    }
+
+    #[test]
+    fn the_d6_table_lists_each_date_with_its_menus_side_by_side() {
+        let (rows, menus) = duplicate_days();
+        let signed = parse(
+            "version = 1\n[[canteen_duplicate]]\ndate = 2021-11-24\nexpect_ids = [307, 310]\nkeep \
+             = 307\n[[canteen_duplicate]]\ndate = 2022-04-01\nexpect_ids = [398, 393]\nkeep = \
+             398\n",
+        )
+        .expect("a valid synthetic file");
+        let mut part = DefectsPart::default();
+        DefectDetector::new(Mode::DryRun, &signed)
+            .run(&DuplicateDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        assert!(part.conclude().is_err(), "2023-01-24 has no entry");
+        let sheet = render(snapshot(), &part, &menus);
+        assert!(
+            sheet.ends_with(
+                "\n\n## D6: Többször szereplő menzanapok\n\n| Azonosítók | Megnyitás az élő \
+                 honlapon | Javasolt megoldás |\n|---|---|---|\n| 307, 310 | - | 307 |\n| 393, 398 \
+                 | - | 398 |\n| 544, 549 | - | 544 |\n\n### 2021-11-24: a menzanapok ételei \
+                 egymás mellett\n\n| 307 | 310 |\n| --- | --- |\n| Gulyásleves | Gulyásleves |\n| \
+                 Rántott hús | Rántott hús |\n\n### 2022-04-01: a menzanapok ételei egymás \
+                 mellett\n\n| 393 | 398 |\n| --- | --- |\n| Húsleves | Húsleves |\n| Pörkölt \\| \
+                 nokedli | Rakott \\*krumpli\\* |\n| - | nem létező étel |\n\n### 2023-01-24: a \
+                 menzanapok ételei egymás mellett\n\n| 544 | 549 |\n| --- | --- |\n| üres nevű \
+                 étel | - |\n"
+            ),
+            "{sheet}"
+        );
+        assert_eq!(first_refused(&sheet, &menus), None);
+        // The menus are content: without the D6 dates of the sheet, the line
+        // check refuses them, and the Defects part never holds them.
+        assert_eq!(
+            first_refused(&sheet, &DuplicateMenus::default()),
+            Some("### 2021-11-24: a menzanapok ételei egymás mellett")
+        );
+        assert!(!format!("{part:?}").contains("Gulyásleves"));
+        // A date's menus show only below its D6 row: the menus of a date
+        // that D6 does not list stay off the sheet.
+        let mut alone = DefectsPart::default();
+        DefectDetector::new(Mode::DryRun, &signed)
+            .run(&DuplicateDates, &rows[..2], &mut alone)
+            .expect("a dry run goes on");
+        let sheet = render(snapshot(), &alone, &menus);
+        assert!(sheet.contains("### 2021-11-24: "), "{sheet}");
+        assert!(!sheet.contains("### 2022-04-01: "), "{sheet}");
+        assert!(!sheet.contains("Húsleves"), "{sheet}");
+        assert_eq!(first_refused(&sheet, &menus), None);
+    }
+
+    /// The words of `text`, lowercased, that start with „menü” and are
+    /// not one of ADR 0021 §6's „menüpont” and „menücsoport” (the legacy
+    /// admin called a dish „menü”, so the sheet never says it).
+    fn menu_words(text: &str) -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|word| {
+                word.starts_with("menü")
+                    && !word.starts_with("menüpont")
+                    && !word.starts_with("menücsoport")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sheet_never_calls_a_dish_menu() {
+        assert_eq!(
+            menu_words("A menü, a menük és Menüje; a menüpontok és a menücsoport."),
+            ["menü", "menük", "menüje"],
+            "the check finds every form of the word but the two of ADR 0021 §6"
+        );
+        let mut phrases = vec![
+            TITLE,
+            TABLE_HEAD,
+            DATE_TABLE_HEAD,
+            NO_VALUE,
+            NO_DATE,
+            IMPORTED_UNCHANGED,
+            EDITORS_DECIDE,
+            FIXED_IN_SOURCE,
+            NO_INSTANCE,
+            MENUS_HEADING,
+            NO_DISH,
+            MISSING_DISH,
+            BLANK_DISH,
+            COMPLETE,
+            INCOMPLETE,
+            NO_DETECTOR,
+            STOPPED_FIRST,
+            INTRO_START,
+            INTRO_END,
+        ];
+        phrases.extend(DefectId::ALL.map(DefectId::title));
+        phrases.extend(DefectId::ALL.map(table_head));
+        phrases.extend(DefectId::ALL.map(null_text));
+        phrases.extend(Word::ALL.map(word_text));
+        for phrase in phrases {
+            assert_eq!(menu_words(phrase), Vec::<String>::new(), "{phrase}");
+        }
+        // The D6 section as the sheet writes it, its headings included.
+        let (rows, menus) = duplicate_days();
+        let mut part = DefectsPart::default();
+        DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
+            .run(&DuplicateDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        let sheet = render(snapshot(), &part, &menus);
+        assert!(sheet.contains("### 2021-11-24: "), "{sheet}");
+        assert_eq!(menu_words(&sheet), Vec::<String>::new(), "{sheet}");
+    }
+
+    #[test]
+    fn a_menus_block_holds_at_least_one_row_and_its_ids_head_the_columns() {
+        let block = menus_block(date("2019-09-02"), &[menu(10, &[]), menu(11, &[])]);
+        assert_eq!(
+            block,
+            "\n### 2019-09-02: a menzanapok ételei egymás mellett\n\n| 10 | 11 |\n| --- | --- \
+             |\n| - | - |\n"
+        );
+        // Three days, the longest menu sets the rows; every name escaped.
+        let block = menus_block(
+            date("2019-09-03"),
+            &[
+                menu(1, &[Some("a\\b"), Some("`x`")]),
+                menu(2, &[Some("[link](https://example.org)")]),
+                menu(3, &[None, Some("<b>&amp;</b>"), Some("~~$1~~ _y_")]),
+            ],
+        );
+        assert_eq!(
+            block,
+            "\n### 2019-09-03: a menzanapok ételei egymás mellett\n\n| 1 | 2 | 3 |\n| --- | --- \
+             | --- |\n| a\\\\b | \\[link\\](https://example.org) | nem létező étel |\n| \\`x\\` \
+             | - | \\<b>\\&amp;\\</b> |\n| - | - | \\~\\~\\$1\\~\\~ \\_y\\_ |\n"
+        );
+        assert_eq!(
+            [NO_DISH, MISSING_DISH, BLANK_DISH, MENUS_HEADING],
+            [
+                "-",
+                "nem létező étel",
+                "üres nevű étel",
+                "a menzanapok ételei egymás mellett"
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_menus_sort_each_date_s_days_and_leave_out_empty_dates() {
+        let menus = DuplicateMenus::new(BTreeMap::from([
+            (date("2021-11-24"), vec![menu(310, &[]), menu(307, &[])]),
+            (date("2021-11-25"), Vec::new()),
+        ]));
+        assert_eq!(
+            menus.get(date("2021-11-24")),
+            Some([menu(307, &[]), menu(310, &[])].as_slice())
+        );
+        assert_eq!(menus.get(date("2021-11-25")), None);
+        assert!(!menus.is_empty());
+        assert!(DuplicateMenus::default().is_empty());
+        assert!(DuplicateMenus::new(BTreeMap::from([(date("2021-11-25"), Vec::new())])).is_empty());
+    }
+
+    #[test]
+    fn the_d7_table_shows_each_day_s_date() {
+        let rows = [
+            counted(15, "2019-09-02", 1),
+            counted(16, "2019-09-03", 0),
+            counted(17, "2019-09-04", 2),
+        ];
+        let mut part = DefectsPart::default();
+        DefectDetector::new(Mode::Apply, &ResolutionFile::default())
+            .run(&FewDishes, &rows, &mut part)
+            .expect("D7 has no entries");
+        part.conclude().expect("no problem");
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        assert!(
+            sheet.ends_with(&format!(
+                "\n\n## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{DATE_TABLE_HEAD}| 15 | - \
+                 | 2019-09-02 | {IMPORTED_UNCHANGED} |\n| 16 | - | 2019-09-03 | \
+                 {IMPORTED_UNCHANGED} |\n"
+            )),
+            "{sheet}"
+        );
+        assert_eq!(first_refused(&sheet, &DuplicateMenus::default()), None);
     }
 
     /// Whether `cell` is a list of legacy ids, `12` or `12, 13`.
@@ -968,17 +1387,96 @@ mod tests {
                 || is_shown_value(defect, proposed))
     }
 
+    /// The heading of the D6 menus of `date`, as the sheet writes it.
+    fn menus_heading(date: NaiveDate) -> String {
+        format!("### {}: {MENUS_HEADING}", date.format("%Y-%m-%d"))
+    }
+
+    /// The table lines that the D6 menus of `days` may hold, written out
+    /// here apart from [`menus_block`]: the days' ids, the separator, then
+    /// one line per slot, each day's dish there as the sheet shows it.
+    fn menu_lines(days: &[DayMenu]) -> Vec<String> {
+        let row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
+        let slots = days
+            .iter()
+            .map(|menu| menu.dishes.len())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut lines = vec![
+            row(days.iter().map(|menu| menu.day.get().to_string()).collect()),
+            row(days.iter().map(|_| "---".to_owned()).collect()),
+        ];
+        lines.extend((0..slots).map(|slot| {
+            row(days
+                .iter()
+                .map(|menu| match menu.dishes.get(slot) {
+                    None => "-".to_owned(),
+                    Some(None) => "nem létező étel".to_owned(),
+                    Some(Some(name)) if escape_cell(name).trim().is_empty() => {
+                        "üres nevű étel".to_owned()
+                    }
+                    Some(Some(name)) => escape_cell(name),
+                })
+                .collect())
+        }));
+        lines
+    }
+
     /// The first line of `sheet` that [`allowed`] refuses in the section it
-    /// stands in, or `None` when every line is allowed.
-    fn first_refused(sheet: &str) -> Option<&str> {
+    /// stands in, or `None` when every line is allowed. Below the D6 table,
+    /// the heading of a date's menus is allowed for a date of `menus`, and
+    /// after it only the lines of that date's menus ([`menu_lines`]) and
+    /// empty lines, until the next heading.
+    fn first_refused<'a>(sheet: &'a str, menus: &DuplicateMenus) -> Option<&'a str> {
         let mut section = None;
+        let mut menu: Option<Vec<String>> = None;
         for line in sheet.lines() {
-            if !allowed(section, line) {
+            if let Some(defect) = heading(line) {
+                section = Some(defect);
+                menu = None;
+                continue;
+            }
+            let date_menus = (section == Some(DefectId::D6))
+                .then(|| {
+                    menus
+                        .0
+                        .iter()
+                        .find(|(date, _)| line == menus_heading(**date))
+                })
+                .flatten();
+            if let Some((_, days)) = date_menus {
+                menu = Some(menu_lines(days));
+                continue;
+            }
+            let allowed = match &menu {
+                Some(lines) => line.is_empty() || lines.iter().any(|allowed| allowed == line),
+                None => allowed(section, line),
+            };
+            if !allowed {
                 return Some(line);
             }
-            section = heading(line).or(section);
         }
         None
+    }
+
+    /// The table rows of `sheet` outside the D6 menus: one per instance.
+    fn table_rows(sheet: &str) -> usize {
+        let mut in_menus = false;
+        sheet
+            .lines()
+            .filter(|line| {
+                if line.starts_with("## ") {
+                    in_menus = false;
+                } else if line.starts_with("### ") {
+                    in_menus = true;
+                }
+                !in_menus
+                    && line.starts_with("| ")
+                    && !TABLE_HEAD.starts_with(line)
+                    && !DATE_TABLE_HEAD.starts_with(line)
+            })
+            .count()
     }
 
     #[test]
@@ -1045,35 +1543,159 @@ mod tests {
         assert!(!allowed(None, NO_INSTANCE));
     }
 
+    /// Any dish name, with the characters that Markdown, a table or a line
+    /// would read: pipes, backslashes, emphasis, brackets, line breaks,
+    /// headings and white space.
+    fn any_dish_name() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9 áéőű|\\\\*_`~<>&$#\\[\\]\n\r\t-]{0,16}"
+    }
+
+    /// Any menus of the dates that the shared strategy's D6 instances use
+    /// (2015-01-01 and the 19 days after it) and of some it does not: each
+    /// date with one to three days, each day with up to four dishes, some
+    /// of them missing from the legacy dishes.
+    fn any_menus() -> impl Strategy<Value = DuplicateMenus> {
+        proptest::collection::btree_map(
+            0_i64..25,
+            proptest::collection::btree_map(
+                1_u32..2_000,
+                proptest::collection::vec(proptest::option::of(any_dish_name()), 0..5),
+                1..4,
+            ),
+            0..6,
+        )
+        .prop_map(|dates| {
+            let first = NaiveDate::from_ymd_opt(2015, 1, 1).expect("a date");
+            DuplicateMenus::new(
+                dates
+                    .into_iter()
+                    .map(|(days, menus)| {
+                        (
+                            first + chrono::TimeDelta::days(days),
+                            menus
+                                .into_iter()
+                                .map(|(day, dishes)| DayMenu {
+                                    day: id(day),
+                                    dishes,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+    }
+
     proptest! {
         #[test]
-        fn a_sheet_holds_only_the_allowed_fields(part in any_part(), seconds in 0_i64..4_000_000_000) {
+        fn a_sheet_holds_only_the_allowed_fields(
+            part in any_part(),
+            menus in any_menus(),
+            seconds in 0_i64..4_000_000_000,
+        ) {
             let snapshot_at = DateTime::from_timestamp(seconds, 0).expect("in range");
-            let sheet = render(snapshot_at, &part);
+            let sheet = render(snapshot_at, &part, &menus);
             prop_assert!(sheet.ends_with('\n'));
             prop_assert!(!sheet.contains('\r'));
-            let refused = first_refused(&sheet);
+            let refused = first_refused(&sheet, &menus);
             prop_assert!(refused.is_none(), "{:?} in\n{}", refused, sheet);
             // One table row per instance and per row fixed in the source,
             // none for a stale entry or an N7 entry no longer needed.
-            let instances = part
+            let on: Vec<&DefectRecord> = part
                 .records()
                 .iter()
                 .filter(|record| on_sheet(record))
-                .count();
-            let rows = sheet
-                .lines()
-                .filter(|line| {
-                    line.starts_with("| ")
-                        && !TABLE_HEAD.starts_with(line)
-                        && !DATE_TABLE_HEAD.starts_with(line)
-                })
-                .count();
-            prop_assert_eq!(rows, instances);
+                .collect();
+            prop_assert_eq!(table_rows(&sheet), on.len());
             prop_assert_eq!(
                 sheet.lines().filter(|line| line.starts_with("## ")).count(),
                 part.checked().len()
             );
+            // The menus of exactly the D6 dates on the sheet that have them,
+            // each once, with all of their lines.
+            let mut shown: Vec<NaiveDate> = on
+                .iter()
+                .filter(|record| record.defect == DefectId::D6)
+                .filter_map(|record| match record.subject {
+                    Subject::CanteenDate(date) => menus.get(date).map(|_| date),
+                    _ => None,
+                })
+                .collect();
+            shown.dedup();
+            prop_assert_eq!(
+                sheet.lines().filter(|line| line.starts_with("### ")).count(),
+                shown.len()
+            );
+            for date in shown {
+                let days = menus.get(date).expect("shown");
+                let block = format!(
+                    "\n{}\n\n{}\n",
+                    menus_heading(date),
+                    menu_lines(days).join("\n")
+                );
+                prop_assert!(sheet.contains(&block), "{} in\n{}", block, sheet);
+            }
         }
+
+        /// A dish name stays in its own cell of the D6 menus, whatever it
+        /// holds: every menu row has one cell per day, and a cell gives
+        /// back the name, its line breaks as spaces, once unescaped.
+        #[test]
+        fn a_dish_name_stays_in_its_cell(
+            days in proptest::collection::btree_map(
+                1_u32..2_000,
+                proptest::collection::vec(proptest::option::of(any_dish_name()), 0..5),
+                1..4,
+            ),
+        ) {
+            let days: Vec<DayMenu> = days
+                .into_iter()
+                .map(|(day, dishes)| DayMenu { day: id(day), dishes })
+                .collect();
+            let date = NaiveDate::from_ymd_opt(2022, 4, 1).expect("a date");
+            let block = menus_block(date, &days);
+            let lines: Vec<&str> = block.lines().collect();
+            prop_assert_eq!(
+                lines[..3].to_vec(),
+                ["", "### 2022-04-01: a menzanapok ételei egymás mellett", ""]
+            );
+            let slots = days.iter().map(|menu| menu.dishes.len()).max().unwrap_or(0).max(1);
+            prop_assert_eq!(lines.len(), 5 + slots);
+            for (slot, line) in lines[5..].iter().enumerate() {
+                let cells: Vec<&str> = line
+                    .strip_prefix("| ")
+                    .and_then(|rest| rest.strip_suffix(" |"))
+                    .expect("a table row")
+                    .split(" | ")
+                    .collect();
+                prop_assert_eq!(cells.len(), days.len(), "{}", line);
+                for (cell, menu) in cells.iter().zip(&days) {
+                    let expected = match menu.dishes.get(slot) {
+                        None => NO_DISH.to_owned(),
+                        Some(None) => MISSING_DISH.to_owned(),
+                        Some(Some(name)) if name.replace(['\r', '\n'], " ").trim().is_empty() => {
+                            BLANK_DISH.to_owned()
+                        }
+                        Some(Some(name)) => name.replace(['\r', '\n'], " "),
+                    };
+                    prop_assert_eq!(unescape(cell), expected);
+                }
+            }
+        }
+    }
+
+    /// `cell` without the backslashes that [`escape_cell`] puts before a
+    /// character.
+    fn unescape(cell: &str) -> String {
+        let mut text = String::with_capacity(cell.len());
+        let mut characters = cell.chars();
+        while let Some(character) = characters.next() {
+            if character == '\\' {
+                text.extend(characters.next());
+            } else {
+                text.push(character);
+            }
+        }
+        text
     }
 }

@@ -77,7 +77,7 @@ use super::{
     files::{MissingFile, TableFiles},
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
-    signoff,
+    signoff::{self, DuplicateMenus},
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
     tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
@@ -217,6 +217,12 @@ pub struct ReportParts {
     /// What the accounts step imported, as counts, or `None` when the run
     /// stopped before it had written the accounts.
     pub accounts: Option<AccountsPart>,
+    /// The menus of the canteen days that share a date, which the canteen
+    /// step hands over before D6 runs: the sign-off sheet shows those of its
+    /// D6 dates beside each other, and neither `report.md` nor
+    /// `summary.json` shows them, because dish names are content (ADR 0047
+    /// §3, [`signoff::DuplicateMenus`]).
+    pub duplicate_menus: DuplicateMenus,
 }
 
 impl ReportParts {
@@ -988,7 +994,7 @@ impl RunSummary {
             // A join table has no id, so nothing that is about ids.
             let of_entity = |text: &str| match report.kind {
                 TableKind::Entity => text.to_owned(),
-                TableKind::Join { .. } => "-".to_owned(),
+                TableKind::Join(_) => "-".to_owned(),
             };
             let next_id = report
                 .next_id
@@ -1153,11 +1159,15 @@ impl RunSummary {
     }
 
     /// The contents of `signoff.md`, the editors' sign-off sheet
-    /// ([`signoff::render`]): the run's `snapshot_at` and every instance of
-    /// its Defects part, with nothing else.
+    /// ([`signoff::render`]): the run's `snapshot_at`, every instance of its
+    /// Defects part and the menus of its D6 dates, with nothing else.
     #[must_use]
     pub fn to_signoff(&self) -> String {
-        signoff::render(self.options.snapshot_at, &self.parts.defects)
+        signoff::render(
+            self.options.snapshot_at,
+            &self.parts.defects,
+            &self.parts.duplicate_menus,
+        )
     }
 }
 
@@ -1305,7 +1315,7 @@ mod tests {
         resolutions::{FileDigest, N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
         source_tables::SourceTable,
-        tables::{CheckOutcome, Exemption, TargetRule},
+        tables::{CheckOutcome, Exemption, JoinDrops, TargetRule},
         values::RowKey,
     };
     use crate::domain::owned_files::FILE_OWNERS;
@@ -1654,7 +1664,11 @@ mod tests {
     /// The report of `user_roles`, a join table: one row refused, 2 dropped.
     fn user_roles_report() -> TableReport {
         let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
-        let mut report = TableReport::join("user_roles", source, 44, 2);
+        let dropped = JoinDrops {
+            left_out: 2,
+            ..JoinDrops::default()
+        };
+        let mut report = TableReport::join("user_roles", source, 44, dropped);
         report.rows = 41;
         report.refused = vec![RowRefusal {
             table: "user_roles",
@@ -2098,7 +2112,10 @@ mod tests {
                 |(merged, constraints, exempted, next_id, unreadable, join, digests)| {
                     let mut report = labels_report();
                     if join {
-                        report.kind = TableKind::Join { dropped: 3 };
+                        report.kind = TableKind::Join(JoinDrops {
+                            left_out: 3,
+                            ..JoinDrops::default()
+                        });
                     }
                     // A merged row is a dropped one, as the table writer counts it.
                     report.dropped = merged.keys().copied().collect();
@@ -2541,6 +2558,7 @@ mod tests {
                             defects,
                             tables,
                             accounts,
+                            duplicate_menus: DuplicateMenus::default(),
                         },
                     }
                 },
