@@ -23,7 +23,7 @@ use backend3::{
     },
     models::{
         activity_log,
-        history::snapshot_fields,
+        history::{RevisionField, SnapshotField, snapshot_fields},
         notices::{ActiveModel, EditNoticeError, Entity, Model},
         revisions,
     },
@@ -65,6 +65,26 @@ pub fn input(
 ) -> NoticeInput {
     NoticeInput::check(message, link, Some(priority), visible_until.map(wall))
         .unwrap_or_else(|error| panic!("{message} {link:?}: {error}"))
+}
+
+/// The fields of a notice's revision as the history reads them, each a
+/// plain field: a notice has no rich text, so a rich-text field fails the
+/// test.
+///
+/// - `db`: the connection to read with.
+/// - `id`: the notice's id.
+/// - `revision_no`: the revision's number.
+async fn plain_fields(db: &DatabaseConnection, id: i64, revision_no: i32) -> Vec<SnapshotField> {
+    snapshot_fields::<NoticeRevision>(db, id, revision_no)
+        .await
+        .unwrap_or_else(|error| panic!("revision {revision_no}: {error}"))
+        .fields
+        .into_iter()
+        .map(|field| match field {
+            RevisionField::Plain(field) => field,
+            RevisionField::RichText(rich) => panic!("a notice has no rich text: {rich:?}"),
+        })
+        .collect()
 }
 
 /// The number of rows of `table`.
@@ -459,9 +479,7 @@ async fn the_history_sends_a_revision_s_fields_as_the_record_route_sends_them() 
             ),
         )
         .await;
-        let fields = snapshot_fields::<NoticeRevision>(db, notice.id, 1)
-            .await
-            .expect("revision 1");
+        let fields = plain_fields(db, notice.id, 1).await;
         assert_eq!(
             fields
                 .iter()
@@ -483,9 +501,7 @@ async fn the_history_sends_a_revision_s_fields_as_the_record_route_sends_them() 
             &input("Téli szünet", None, NoticePriority::Low, None),
         )
         .await;
-        let fields = snapshot_fields::<NoticeRevision>(db, notice.id, 2)
-            .await
-            .expect("revision 2");
+        let fields = plain_fields(db, notice.id, 2).await;
         assert_eq!(
             fields
                 .iter()

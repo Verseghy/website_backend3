@@ -498,8 +498,8 @@ export const hu = {
         label_ids: "Címkék azonosítói",
         author_id: "Szerző azonosítója",
         images: "Galéria",
-        // Only in the history's list of changed fields: the history never
-        // shows the body itself (ADR 0011 §4).
+        // Only in the history, which shows the server's sanitised display copy
+        // of the body, never the stored bytes (ADR 0011 §4).
         content: "Tartalom",
       },
       // The help texts under the inputs (SHR-08): where the public site shows
@@ -1431,7 +1431,9 @@ export const hu = {
       pick_before: "Előtte: %{number}. változat",
       pick_after: "Utána: %{number}. változat",
       changed: "módosult",
-      // Only what the table shows: it has no rich text yet.
+      // Only what the table shows, which holds a rich-text field as the text
+      // of its display copy until the rendered view of editor.md §12.3 comes
+      // (the history's rich-text view may then widen this string).
       same: "Az itt látható mezők a két változatban megegyeznek.",
       empty: "üres",
     },

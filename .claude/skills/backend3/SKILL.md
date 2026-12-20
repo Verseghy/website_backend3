@@ -2514,13 +2514,18 @@ one revision. The handlers are generic over the entity
    record 1 only, also before its first save, when it has no revision yet.
 2. **A rich-text field** may not leave the server as stored: the panel shows
    only the server's sanitised display copy (ADR 0011 §4;
-   `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
-   `domain::history::ordered_fields` leaves out the fields that the snapshot
-   type names in `RICH_TEXT_FIELDS`; all three routes are mounted and the
-   plain fields compare. This holds as well for a slice that adds rich text
-   to a type whose history is already served. `check_snapshot_type` refuses a
-   type that lists a column of `RICH_TEXT_COLUMNS` (`content`) without naming
-   it; a rich-text column of another name joins that list.
+   `docs/design/editor.md` §12.3, §12.4). `domain::history::ordered_fields`
+   hands the fields that the snapshot type names in `RICH_TEXT_FIELDS` over
+   apart from the plain ones, and the revision route sends each as its
+   display copy, `S(content)` or, for an `import_original` revision,
+   `S(normalise(raw))`, made under the content write service's permits
+   (`models::content_serve::ContentServing::display_copy`, `503
+   server_busy` when none is free in time); a copy that the sanitiser
+   refuses goes out as `""`, and `null` stays `null`. So a slice that adds
+   rich text to a snapshot type, also one whose history is already served,
+   names the field there and writes nothing more. `check_snapshot_type`
+   refuses a type that lists a column of `RICH_TEXT_COLUMNS` (`content`)
+   without naming it; a rich-text column of another name joins that list.
 3. **The admin**: add `...createHistoryHandlers(<PATH>)` of
    `admin/src/data-provider/history-handlers.ts` to the resource's handlers.
    `ResourceEdit` already shows the panel to whoever is offered `history`.
@@ -2558,15 +2563,17 @@ one revision. The handlers are generic over the entity
    DECISIONS R62 (D279)), which the admin's `HistoryPanel.tsx` shows in
    ADR 0021 §5's form by the field's name (a new name joins its
    `WALL_TIME_FIELDS` too); `check_snapshot_type` refuses a name in that
-   list that `FIELDS` lacks. A field that the answer leaves out, which is
-   rich text (step 2), keeps what its input holds. An id that names no row
-   any more is dropped, and the notice above the form names its field; that
-   needs the type's `REFERENCES` (recipe 2 step 6). A row in the trash keeps
-   its id. A field that says who sees the record rather than what it holds
-   may stay out of the revert: the form lists it in `keepOnRevert` of
-   `ResourceForm`, with its input's `label` when that differs from
-   `resources.<resource>.fields.<field>`, and the notice names it while the
-   form holds another value than the revision.
+   list that `FIELDS` lacks. A rich-text field (step 2) loads its display
+   copy, which the body's editor canonicalises before the save (editor.md
+   §12.4); a form whose save does not send the field yet (the post form
+   until its body editor comes) leaves the stored body as it is. An id
+   that names no row any more is dropped, and the notice above the form
+   names its field; that needs the type's `REFERENCES` (recipe 2
+   step 6). A row in the trash keeps its id. A field that says who sees the
+   record rather than what it holds may stay out of the revert: the form
+   lists it in `keepOnRevert` of `ResourceForm`, with its input's `label`
+   when that differs from `resources.<resource>.fields.<field>`, and the
+   notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
    research: DECISIONS R49 (D209)), the page form, for `published`
    (ADR 0073; research: DECISIONS R51 (D223)), the partner banner form, for

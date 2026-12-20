@@ -242,8 +242,9 @@ pub struct RevisionResponse {
     pub actor: ActorResponse,
 }
 
-/// The fields that a record had at one of its revisions, without its rich
-/// text.
+/// The fields that a record had at one of its revisions. A rich-text field
+/// holds the server's sanitised display copy of the stored body, never the
+/// stored bytes (ADR 0011 §4, editor.md §12.3).
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct RevisionFieldsResponse {
@@ -259,7 +260,9 @@ pub struct RevisionFieldsResponse {
 pub struct RevisionFieldResponse {
     /// The field's name, as the record's own type spells it.
     pub name: String,
-    /// Its value: any JSON value.
+    /// Its value: any JSON value. For a rich-text field, such as a post's
+    /// `content`, the display copy as text: `""` for a body that the
+    /// sanitiser refused, `null` for none.
     #[ts(type = "unknown")]
     pub value: Value,
     /// The ids in `value` whose rows were permanently deleted since, which a

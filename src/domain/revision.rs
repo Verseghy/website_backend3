@@ -27,8 +27,10 @@
 //!
 //! **Rich text is named.** A snapshot holds rich text as stored, which the
 //! history may not send (ADR 0011 §4, "Display"), so a type also names its
-//! rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) and
-//! `super::history::ordered_fields` leaves them out. [`check_snapshot_type`]
+//! rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]),
+//! `super::history::ordered_fields` hands them over apart, and the history
+//! sends the server's display copy of each in its place
+//! (`models::content_serve`, editor.md §12.3). [`check_snapshot_type`]
 //! refuses a type that lists one of [`RICH_TEXT_COLUMNS`] and does not name
 //! it.
 //!
@@ -340,7 +342,8 @@ pub trait RevisionSnapshot: Serialize + DeserializeOwned {
 
     /// Those of [`RevisionSnapshot::FIELDS`] that hold rich text, every
     /// listed one of [`RICH_TEXT_COLUMNS`] among them. The history does not
-    /// send them as stored (ADR 0011 §4, "Display"; `super::history`).
+    /// send them as stored, only their display copy (ADR 0011 §4, "Display";
+    /// `super::history::ordered_fields`, editor.md §12.3).
     const RICH_TEXT_FIELDS: &'static [&'static str] = &[];
 
     /// Those of [`RevisionSnapshot::FIELDS`] that hold ids of other rows,

@@ -28,7 +28,9 @@
 //!   ([`PasswordHashing`]), the rich-text sanitiser, the permits under
 //!   which it cleans admin writes, the drift canary's metric and the key
 //!   ring of the integrity tag of every stored body
-//!   ([`ContentSanitising`], [`CanaryMetrics`]), the places under
+//!   ([`ContentSanitising`], [`CanaryMetrics`]), the read path of a stored
+//!   body over the same sanitiser and permits, with its metrics
+//!   ([`ContentServing`], [`ReadMetrics`]), the places under
 //!   which the sign-ins use the database pool ([`SignInConnections`]), and
 //!   the admin origin (`settings.admin_auth.origin`), which the admin route
 //!   table's guard reads for the `Origin` check of cookie-authenticated
@@ -185,6 +187,7 @@ use crate::{
     models::{
         authors, banners, canteen_day_dishes, canteen_days, colleagues,
         content::{CanaryMetrics, ContentSanitising},
+        content_serve::{ContentServing, ReadMetrics},
         diaktoll_issues, dishes, events, labels, login_throttle_accounts, login_throttle_addresses,
         menu_items, notices, pages,
         password_hashing::PasswordHashing,
@@ -608,7 +611,8 @@ impl Hooks for App {
     /// the hashing permits ([`PasswordHashing`]), the sanitiser of rich-text
     /// bodies with the permits under which it cleans admin writes, the
     /// drift canary's metric and the key ring of the integrity tag
-    /// ([`ContentSanitising`], [`CanaryMetrics`]) and
+    /// ([`ContentSanitising`], [`CanaryMetrics`]), the read path of a
+    /// stored body with its metrics ([`ContentServing`], [`ReadMetrics`]) and
     /// the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
@@ -634,6 +638,9 @@ impl Hooks for App {
         // The drift canary's family, which the content sanitiser below counts
         // (ADR 0013 §5).
         let canary = CanaryMetrics::register(&mut registry);
+        // The read path's families, which `serve_content` and the history's
+        // display copies count (editor.md §7.7, §8.2).
+        let read_metrics = ReadMetrics::register(&mut registry);
         // Later families register here, on the same registry, before it is
         // frozen.
         ctx.shared_store
@@ -685,13 +692,19 @@ impl Hooks for App {
         // neither build can fail on them.
         let sanitizer = Sanitizer::new(settings.rich_text.policy()).map_err(Error::wrap)?;
         let integrity = settings.content_integrity.ring().map_err(Error::wrap)?;
-        ctx.shared_store.insert(ContentSanitising::new(
+        let sanitising = ContentSanitising::new(
             sanitizer,
             settings.rich_text.permits.count(),
             settings.rich_text.wait_secs.duration(),
             canary,
             integrity,
-        ));
+        );
+        // The read path over the same sanitiser, permits and ring, with its
+        // families and an empty once-log: every stored body that a handler
+        // answers goes through it (editor.md §8.2).
+        ctx.shared_store
+            .insert(ContentServing::new(sanitising.clone(), read_metrics));
+        ctx.shared_store.insert(sanitising);
         // The sign-ins' share of the pool that Loco opened from this section.
         // They wait for a place as long as the pool itself would wait for a
         // connection.

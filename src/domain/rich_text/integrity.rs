@@ -464,10 +464,11 @@ const fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// `bytes` in lowercase hex.
+/// `bytes` in lowercase hex. The read path writes its cache key with it too
+/// (`super::serve::cache_key`).
 ///
 /// - `bytes`: what to write.
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         text.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));

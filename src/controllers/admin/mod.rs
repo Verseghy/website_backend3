@@ -55,6 +55,7 @@ use crate::{
     },
     models::{
         content::ContentSanitising,
+        content_serve::ContentServing,
         password_hashing::PasswordHashing,
         revisions::{refused_field, unknown_revert_of},
         sign_in_connections::SignInConnections,
@@ -230,6 +231,25 @@ pub fn content_sanitising(ctx: &AppContext) -> Result<ContentSanitising> {
     ctx.shared_store.get::<ContentSanitising>().ok_or_else(|| {
         Error::string(
             "the content sanitiser is missing from the shared store; App::after_context \
+             registers it, so this context was not built by App::boot",
+        )
+    })
+}
+
+/// The read path of this process, which every handler that answers a stored
+/// rich-text body serves it through (`crate::models::content_serve`,
+/// editor.md §8.2), with `ctx.cache` beside it.
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has it (`App::after_context`), one built by hand does not.
+pub fn content_serving(ctx: &AppContext) -> Result<ContentServing> {
+    ctx.shared_store.get::<ContentServing>().ok_or_else(|| {
+        Error::string(
+            "the content read path is missing from the shared store; App::after_context \
              registers it, so this context was not built by App::boot",
         )
     })

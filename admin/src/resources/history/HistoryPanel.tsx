@@ -17,9 +17,9 @@
  *   revision but the newest, only fills the form (`./LoadedRevision.tsx`); it
  *   shows to an account that may edit the record (ADR 0007).
  * - Every value is a React text node: a snapshot's text is never parsed as
- *   HTML (ADR 0011 §4). The server leaves the rich-text fields out of a
- *   revision until the sanitised view of `docs/design/editor.md` §12.3
- *   exists, so the comparison speaks only of the fields it shows.
+ *   HTML (ADR 0011 §4). A rich-text field comes as the server's sanitised
+ *   display copy (`docs/design/editor.md` §12.4), shown as its HTML text
+ *   until the rendered view of §12.3 exists.
  * - A changed row says so in words, not in colour alone.
  */
 import { ChevronDown, ChevronRight } from "lucide-react"

@@ -295,7 +295,8 @@ impl PostInput {
 /// A purge finds the files of a post's earlier images only in its revisions
 /// (ADR 0011 §6, `super::owned_files::FILE_OWNERS`). The body is rich text,
 /// named in [`RevisionSnapshot::RICH_TEXT_FIELDS`], so the history does not
-/// send it as stored (ADR 0011 §4, "Display"). The preview token is never in
+/// send it as stored but as its display copy (ADR 0011 §4, "Display";
+/// editor.md §12.3). The preview token is never in
 /// it: whoever holds it reads the draft without signing in (ADR 0018 §1.5).
 ///
 /// Version 1 had no body; [`add_empty_content`] reads it.
@@ -744,7 +745,8 @@ mod tests {
         check_snapshot_type::<PostRevision>().expect("a valid snapshot type");
         assert_eq!(PostRevision::ENTITY_TYPE, "posts");
         assert_eq!(PostRevision::SCHEMA_VERSION, 2);
-        // The body is rich text, which the history leaves out.
+        // The body is rich text, which the history sends only as its display
+        // copy (editor.md §12.4), never as stored.
         assert_eq!(PostRevision::RICH_TEXT_FIELDS, ["content"]);
         // No value is `null`, never a missing member; the date is the day.
         assert_eq!(

@@ -121,6 +121,9 @@ const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
   actor: { kind: "user", name: ME.name, active: true },
 }))
 
+/** The display copy of revision 1's body. */
+const BODY_COPY = '<p>Régi <b>hír</b> <img src="/storage/uploads/x.jpg"></p>'
+
 /** The fields of revision 1, every one that the server sends. */
 const REVISION_FIELDS: RevisionFieldsResponse = {
   revision_no: 1,
@@ -136,6 +139,9 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
     images: ["/storage/posts_images/2a3b.jpg"],
     featured: true,
     published: false,
+    // The body as the server's sanitised display copy (editor.md §12.4):
+    // markup that the panel must show as text, never parse.
+    content: BODY_COPY,
   }).map(([name, value]) => ({ name, value, purged_ids: [] })),
 }
 
@@ -813,6 +819,12 @@ describe("editing a draft", () => {
       await screen.findAllByRole("cell", { name: "2026. 01. 05." })
     ).toHaveLength(2)
     expect(screen.getAllByRole("cell", { name: "2026-01-05" })).toHaveLength(2)
+    // The body's display copy, as a text node: no element of it is made.
+    expect(screen.getAllByRole("cell", { name: BODY_COPY })).toHaveLength(2)
+    const compared = screen.getByRole("table", {
+      name: hu.history.compare.title,
+    })
+    expect(compared.querySelector("b, img")).toBeNull()
     await click(LOAD_FIRST)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("2026-01-05")
@@ -828,6 +840,9 @@ describe("editing a draft", () => {
     expect(kept).toHaveTextContent(/^Ez a mező a betöltött változatban /)
     expect(switches().featured).not.toBeChecked()
     await click(save_and_edit)
+    // The form loads the body's copy with the other fields, but has no body
+    // editor yet, so the save sends no `content` and the stored body stays
+    // (editor.md §12.4, "As built").
     await waitFor(() => {
       expect(saves).toEqual([
         [
