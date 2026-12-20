@@ -66,13 +66,14 @@
 //! - the delete moves a live day to the trash and answers `200` with it,
 //!   with its dishes; nothing refuses it, as no other record depends on a
 //!   day, and its date is free for a new day from then on;
-//! - the restore brings a trashed day back with its dishes and answers
-//!   `200` with it, unless another live day has its date, `409
-//!   canteen.restore_date_taken`, which names the date, or the day does not
-//!   hold 2 or 3 dishes, `409 canteen.restore_dish_count`, or one of its
-//!   dishes is in the trash, `409 canteen.restore_dish_trashed`, which names
-//!   them (`crate::models::canteen_days` says which lock makes the last
-//!   hold against a dish's delete);
+//! - the restore brings a trashed day back with its dishes, as it was
+//!   deleted, and answers `200` with it, unless another live day has its
+//!   date, `409 canteen.restore_date_taken`, which names the date, or one of
+//!   its dishes is in the trash, `409 canteen.restore_dish_trashed`, which
+//!   names them (`crate::models::canteen_days` says which lock makes the
+//!   last hold against a dish's delete); the number of its dishes refuses
+//!   no restore, so a legacy day without 2 or 3 comes back too and meets
+//!   the rule at its next save (research: DECISIONS R66 (D305));
 //! - the purge, „Végleges törlés”, deletes a trashed day, its links to its
 //!   dishes and its revisions, and answers `204`: there is no day left to
 //!   send. The dishes stay.
@@ -513,11 +514,11 @@ pub async fn delete(
 ///
 /// The refusals (ADR 0011 §3, ADR 0018 §4.1): `404 not_found` for an id
 /// that names no day in the trash, a live day's included, or that cannot
-/// name one; `409 canteen.restore_dish_count` for a day without 2 or 3
-/// dishes, which only a legacy day can be; `409
-/// canteen.restore_dish_trashed` while one of its dishes is in the trash,
-/// which names them; and `409 canteen.restore_date_taken` while another live
-/// day has its date, which names the date. A refused restore writes nothing.
+/// name one; `409 canteen.restore_dish_trashed` while one of its dishes is
+/// in the trash, which names them; and `409 canteen.restore_date_taken`
+/// while another live day has its date, which names the date. A refused
+/// restore writes nothing. A legacy day without 2 or 3 dishes comes back as
+/// it was (research: DECISIONS R66 (D305)).
 ///
 /// # Errors
 ///
@@ -803,11 +804,6 @@ mod tests {
         assert_eq!(
             step_refusal(&ModelError::wrap(trashed.clone())),
             Some(restore_refusal_envelope(&trashed))
-        );
-        let count = RestoreRefusal::DishCount { count: 1 };
-        assert_eq!(
-            step_refusal(&ModelError::wrap(count.clone())),
-            Some(restore_refusal_envelope(&count))
         );
         assert_eq!(
             step_refusal(&ModelError::Message("broken".to_owned())),

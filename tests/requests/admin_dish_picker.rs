@@ -8,7 +8,9 @@
 //! answers: the live dishes whose name contains the term, at most 20,
 //! grouped by course with the slot's first, each with its usage count, the
 //! live canteen days that use it, and, for a name repeated in its course,
-//! the last of those days as a calendar day; a refused query is a `422` that
+//! the last of those days as a calendar day, and whether its name is the
+//! term after case and accent folding, by which the admin offers „Új étel”
+//! (research: DECISIONS R66 (D306)); a refused query is a `422` that
 //! names its parameter. What the inline create answers: the new dish, `201`,
 //! with its revision and entry; the „Ételek” create's `422`s; and `409
 //! dish.name_taken` on `name` with the id and the name of the live dish of
@@ -220,18 +222,18 @@ async fn the_picker_groups_the_live_dishes_with_their_usage_and_a_repeated_names
             response.json::<Value>(),
             json!({"groups": [
                 {"course": "main_dish", "dishes": [
-                    {"id": 3, "name": "Rántott sajt", "days": 2, "last_used": "2026-06-15"},
-                    {"id": 4, "name": "RÁNTOTT SAJT", "days": 1, "last_used": "2026-11-30"},
-                    {"id": 6, "name": "Pörkölt", "days": 0, "last_used": null},
-                    {"id": 5, "name": "rantott sajt", "days": 0, "last_used": null},
+                    {"id": 3, "name": "Rántott sajt", "days": 2, "last_used": "2026-06-15", "exact": false},
+                    {"id": 4, "name": "RÁNTOTT SAJT", "days": 1, "last_used": "2026-11-30", "exact": false},
+                    {"id": 6, "name": "Pörkölt", "days": 0, "last_used": null, "exact": false},
+                    {"id": 5, "name": "rantott sajt", "days": 0, "last_used": null, "exact": false},
                 ]},
                 {"course": "soup", "dishes": [
-                    {"id": 1, "name": "Gulyásleves", "days": 3, "last_used": null},
-                    {"id": 2, "name": "Bableves", "days": 0, "last_used": null},
+                    {"id": 1, "name": "Gulyásleves", "days": 3, "last_used": null, "exact": false},
+                    {"id": 2, "name": "Bableves", "days": 0, "last_used": null, "exact": false},
                 ]},
                 {"course": "dessert", "dishes": [
-                    {"id": 7, "name": "Palacsinta", "days": 1, "last_used": null},
-                    {"id": 8, "name": "Rántott sajt", "days": 1, "last_used": null},
+                    {"id": 7, "name": "Palacsinta", "days": 1, "last_used": null, "exact": false},
+                    {"id": 8, "name": "Rántott sajt", "days": 1, "last_used": null, "exact": false},
                 ]},
             ]})
         );
@@ -265,6 +267,113 @@ async fn the_picker_groups_the_live_dishes_with_their_usage_and_a_repeated_names
         assert_eq!(
             response.json::<Value>()["groups"][0]["course"],
             json!("main_dish")
+        );
+    })
+    .await;
+}
+
+/// The `(id, exact)` of every dish of the picker's answer to `query`, by
+/// group, as `user`.
+async fn exact_marks(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    query: &str,
+) -> Vec<(String, Vec<(i64, bool)>)> {
+    let response = pick(server, ctx, Some(user), query).await;
+    assert_eq!(response.status_code(), StatusCode::OK, "{query}");
+    let answer = response.json::<Value>();
+    answer["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|group| {
+            let dishes = group["dishes"]
+                .as_array()
+                .expect("dishes")
+                .iter()
+                .map(|dish| {
+                    (
+                        dish["id"].as_i64().expect("an id"),
+                        dish["exact"].as_bool().expect("a mark"),
+                    )
+                })
+                .collect();
+            (
+                group["course"].as_str().expect("a course").to_owned(),
+                dishes,
+            )
+        })
+        .collect()
+}
+
+/// One group of [`exact_marks`]: `course` with the `(id, exact)` of its
+/// dishes.
+fn marked(course: &str, dishes: &[(i64, bool)]) -> (String, Vec<(i64, bool)>) {
+    (course.to_owned(), dishes.to_vec())
+}
+
+#[tokio::test]
+async fn the_picker_marks_each_dish_whose_name_is_the_term_after_folding() {
+    // Research: DECISIONS R66 (D306): the admin offers „Új étel” unless a
+    // dish of the slot's course is marked, so the mark is the inline
+    // create's comparison (ADR 0020 §3's fold), never a contains.
+    with_server(|server, ctx| async move {
+        insert_menu(&ctx).await;
+        let user = editor(&ctx).await;
+        let marks = |query: &'static str| exact_marks(&server, &ctx, &user, query);
+        // Case and accents aside, the three main dishes of the name and the
+        // dessert of the name are marked, and the trashed one is not listed.
+        assert_eq!(
+            marks("q=r%C3%A1ntott%20SAJT&course=main_dish").await,
+            [
+                marked("main_dish", &[(3, true), (4, true), (5, true)]),
+                marked("dessert", &[(8, true)]),
+            ]
+        );
+        // A term that the names only contain marks nothing, in any course.
+        assert_eq!(
+            marks("q=sajt&course=dessert").await,
+            [
+                marked("dessert", &[(8, false)]),
+                marked("main_dish", &[(3, false), (4, false), (5, false)]),
+            ]
+        );
+        assert_eq!(
+            marks("q=leves&course=soup").await,
+            [marked("soup", &[(1, false), (2, false)])]
+        );
+        // Nor does a term that the names only start with, the register's
+        // own case of „Alma” beside „Almás pite” (research: DECISIONS R66
+        // (D306)): a mark of a prefix would hide „Új étel” there.
+        assert_eq!(
+            marks("q=r%C3%A1ntott&course=main_dish").await,
+            [
+                marked("main_dish", &[(3, false), (4, false), (5, false)]),
+                marked("dessert", &[(8, false)]),
+            ]
+        );
+        assert_eq!(
+            marks("q=BAB&course=soup").await,
+            [marked("soup", &[(2, false)])]
+        );
+        // The name of a dish of another course is marked in that course
+        // only: a soup slot finds no soup of the name.
+        assert_eq!(
+            marks("q=PALACSINTA&course=soup").await,
+            [marked("dessert", &[(7, true)])]
+        );
+        // No term marks nothing.
+        let empty = marks("q=&course=soup").await;
+        assert!(
+            empty
+                .iter()
+                .all(|(_, dishes)| dishes.iter().all(|(_, exact)| !exact)),
+            "{empty:?}"
+        );
+        assert_eq!(
+            empty.iter().map(|(_, dishes)| dishes.len()).sum::<usize>(),
+            8
         );
     })
     .await;
@@ -381,7 +490,7 @@ async fn an_inline_create_answers_201_with_the_trimmed_dish_and_writes_its_safet
         assert_eq!(
             offered,
             json!({"groups": [{"course": "main_dish", "dishes": [
-                {"id": id, "name": "Lencsefőzelék", "days": 0, "last_used": null},
+                {"id": id, "name": "Lencsefőzelék", "days": 0, "last_used": null, "exact": false},
             ]}]})
         );
     })

@@ -215,6 +215,41 @@ describe("the „Lomtár” screen", () => {
     expect(api.steps).toEqual(["POST /trash/purge labels/3"])
   })
 
+  it("names a canteen day by its day as ADR 0021 §5 writes it, in its row, its question and its notice (D304)", async () => {
+    // The server labels a canteen day with `YYYY-MM-DD` (research:
+    // DECISIONS R65 (D291)); the screen shows the day as the canteen day
+    // screens do (research: DECISIONS R66 (D304)).
+    const { api } = mount({
+      ...ADMIN,
+      canteen_days: ["list", "restore", "purge"],
+    })
+    api.otherTrash.push({
+      resource: "canteen_days",
+      id: 7,
+      label: "2026-09-01",
+      deleted: DELETION,
+    })
+    const row = await rowOf("2026. 09. 01.")
+    expect(row.getByRole("cell", { name: "Menzanap" })).toBeInTheDocument()
+    expect(screen.queryByText("2026-09-01")).toBeNull()
+    await userEvent.click(await row.findByRole("button", { name: PURGE }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByRole("heading", {
+        name: "Végleg törlöd ezt: „2026. 09. 01.”?",
+      })
+    ).toBeInTheDocument()
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.cancel })
+    )
+    await userEvent.click(await row.findByRole("button", { name: RESTORE }))
+    expect(
+      await screen.findByText("Visszaállítva: „2026. 09. 01.”.")
+    ).toBeInTheDocument()
+    await notListed("2026. 09. 01.")
+    expect(api.steps).toEqual(["POST /trash/restore canteen_days/7"])
+  })
+
   it("anonymises one account, after a question that says what stays of it", async () => {
     const { api } = mount()
     const row = await rowOf("#5")
@@ -326,6 +361,49 @@ describe("the selected rows", () => {
     ])
     await notListed("Régi tábor")
     await toolbar(2)
+  })
+
+  it("that the server refuses name a canteen day by its day as ADR 0021 §5 writes it (D304)", async () => {
+    // The notice of the refused records names each one as the row does
+    // (research: DECISIONS R66 (D304)), not by the stored `YYYY-MM-DD`.
+    const { api } = mount({
+      ...ADMIN,
+      canteen_days: ["list", "restore", "purge"],
+    })
+    api.otherTrash.push({
+      resource: "canteen_days",
+      id: 7,
+      label: "2026-09-01",
+      deleted: DELETION,
+    })
+    // The server names the taken day as ADR 0021 §5 writes one.
+    api.refusedRecords.set(
+      "canteen_days/7",
+      await refusal(409, "canteen.restore_date_taken", null, {
+        date: "2026. 09. 01.",
+      })().json()
+    )
+    await select("2026. 09. 01.", "Régi tábor")
+    await userEvent.click(
+      await (await toolbar(2)).findByRole("button", { name: RESTORE })
+    )
+    expect(
+      await screen.findByText("Visszaállítva: „Régi tábor”.")
+    ).toBeInTheDocument()
+    const heading = await screen.findByText(hu.trash.restore.refused)
+    const notice = within(heading.parentElement as HTMLElement)
+    const reason = hu.errors["canteen.restore_date_taken"].replace(
+      "%{date}",
+      "2026. 09. 01."
+    )
+    expect(
+      notice.getAllByRole("listitem").map(({ textContent }) => textContent)
+    ).toEqual([`Menzanap: 2026. 09. 01. – ${reason}`])
+    expect(screen.queryByText(/2026-09-01/)).toBeNull()
+    await notListed("Régi tábor")
+    await toolbar(1)
+    // Both selected records, in one request.
+    expect(api.steps).toEqual(["POST /trash/restore labels/4 canteen_days/7"])
   })
 
   it("that the account may no longer restore lose the button", async () => {

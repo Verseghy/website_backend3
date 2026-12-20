@@ -26,11 +26,12 @@
  * once (ADR 0056); in the trash a row has „Visszaállítás” and, for an
  * admin, „Végleges törlés”, which deletes the day, its links to its dishes
  * and its earlier versions (`src/resources/trash/`). The server refuses the
- * restore of a day while another live day has its date, while one of its
- * dishes is in the trash, or for a legacy day without two or three dishes
- * (CAN-04, ADR 0011 §3, ADR 0018 §4.1); the notice names the date or the
- * dishes, so that the editor knows what to move first. The week editor
- * comes with its own slice.
+ * restore of a day while another live day has its date or while one of its
+ * dishes is in the trash (CAN-04, ADR 0011 §3, ADR 0018 §4.1); the notice
+ * names the date or the dishes, so that the editor knows what to move
+ * first. A legacy day without two or three dishes comes back as it was, and
+ * its next save meets the rule (research: DECISIONS R66 (D305)). The week
+ * editor comes with its own slice.
  */
 import type { SortPayload } from "ra-core"
 

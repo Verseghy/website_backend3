@@ -35,8 +35,10 @@ const REQUIRED = required()
 
 /**
  * How a canteen day is named on its edit page and in the activity log's
- * type filter: by its day, as ADR 0021 §5 writes it. The activity log names
- * each entry by the server's label, the day as `YYYY-MM-DD`.
+ * type filter: by its day, as ADR 0021 §5 writes it. The server labels the
+ * day's activity entries and its row in the global trash with the day as
+ * `YYYY-MM-DD`, which those screens show in this form too (`recordLabel` of
+ * `src/resources/record-label.ts`; research: DECISIONS R66 (D304)).
  *
  * @param record - the day, as the record route answered it.
  * @returns the day, such as `2026. 09. 01.`, or nothing for a record that
