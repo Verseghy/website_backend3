@@ -10,7 +10,10 @@
 //! hold fall back too, as a missing tag does; (g) `<img src="x">` in a
 //! fallback body comes out without the `img`. A NULL body stays NULL. During
 //! a key rotation, a body tagged by the previous key is served verbatim
-//! without a turn, until the key leaves the ring (editor.md §8.3).
+//! without a turn, until the key leaves the ring (editor.md §8.3). A body
+//! that the previous policy tagged (content-v2, which kept a refused iframe
+//! as an empty one) is sanitised again on read and comes out without it
+//! (editor.md §3; research: DECISIONS R69 (D326)).
 //!
 //! The cache (ADR 0016 §2): every answer is the same with the `Null` cache
 //! and with the in-memory one; a copy is kept under its key and read back
@@ -23,9 +26,9 @@
 //! on counting what it no longer logs.
 //!
 //! The display copy: `S(content)` for an ordinary revision, so a `<script>`
-//! and the address of an iframe of a foreign host are gone, and
-//! `S(normalise(raw))` for an `import_original` revision; neither is counted
-//! as a fallback. Every body is invented.
+//! and an iframe of a foreign host are gone, and `S(normalise(raw))` for an
+//! `import_original` revision; neither is counted as a fallback. Every body
+//! is invented.
 
 use std::{
     num::NonZeroUsize,
@@ -44,7 +47,10 @@ use backend3::{
         revision::Reason,
         rich_text::{
             POLICY_VERSION, SanitizePolicy, Sanitizer,
-            integrity::{ContentEntity, ContentIntegrity, MIN_KEY_LEN, MacKey, StoredBody},
+            integrity::{
+                ContentEntity, ContentIntegrity, MIN_KEY_LEN, MacKey, StoredBody, Unverified,
+                Verdict, verify,
+            },
             serve::{
                 CACHE_TTL, CachedCopy, CopyKind, MAX_CACHED_BYTES, ONCE_LOG_CAPACITY, ReadRefusal,
                 cache_key,
@@ -79,11 +85,21 @@ const HANG: Duration = Duration::from_secs(120);
 const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
      <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
 
-/// What the sanitiser makes of [`DIRTY`]: the script and the image are gone,
-/// and the embed is an empty iframe without the foreign address, which loads
-/// nothing (`embed_src_rejected`, editor.md §7.3), with the attributes that
-/// every embed carries.
-const CLEAN: &str = concat!(
+/// What the sanitiser makes of [`DIRTY`]: the script, the image and the embed
+/// are gone, the embed whole, because the policy refuses its address
+/// (`embed_src_rejected`, editor.md §7.3, §7.5; research: DECISIONS R69
+/// (D326)).
+const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
+
+/// The policy before content-v3, which kept an iframe whose address it
+/// refused as an empty one (research: DECISIONS R69 (D326)).
+const PREVIOUS_POLICY: &str = "content-v2";
+
+/// What the content write service stored for [`DIRTY`] under
+/// [`PREVIOUS_POLICY`]: the embed as an empty iframe without the foreign
+/// address, which loads nothing, with the attributes that every embed
+/// carries.
+const STORED_UNDER_PREVIOUS: &str = concat!(
     "<p>Hír</p><p></p><p><iframe allow=\"accelerometer; autoplay; clipboard-write; ",
     "encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" ",
     "referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
@@ -97,6 +113,33 @@ fn key(byte: u8) -> MacKey {
 /// A ring of one key made of `byte`.
 fn ring(byte: u8) -> ContentIntegrity {
     ContentIntegrity::new(vec![key(byte)]).expect("one key")
+}
+
+/// The tag that the write service of `policy` gave `content` in post 7 under
+/// the key made of `byte`: editor.md §8.1's formula written out, because
+/// the crate tags under the current policy only, and a row of an older
+/// release carries an older one.
+///
+/// - `policy`: the `content_policy` that the tag binds.
+/// - `byte`: the byte the key is made of ([`key`]).
+/// - `content`: the stored body.
+fn tag_under(policy: &str, byte: u8, content: &str) -> String {
+    use std::fmt::Write as _;
+
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+    let mut mac =
+        Hmac::<sha2::Sha256>::new_from_slice(&[byte; MIN_KEY_LEN]).expect("any key length");
+    for part in [policy, ContentEntity::Posts.as_str(), "7"] {
+        mac.update(part.as_bytes());
+        mac.update(&[0]);
+    }
+    mac.update(content.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let hex = digest.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").expect("writing to a string");
+        hex
+    });
+    format!("k{}:{hex}", key(byte).id())
 }
 
 /// An insert that [`Recording`] saw: its key, and its expiry, `None` for an
@@ -360,6 +403,49 @@ async fn a_body_that_does_not_verify_is_sanitised_again_and_counted() {
     };
     assert_eq!(reader.serve(&cache, &page).await.as_deref(), Some(CLEAN));
     assert_eq!(reader.resanitized("pages"), 1);
+}
+
+#[tokio::test]
+async fn a_body_stored_under_the_previous_policy_is_served_without_its_empty_iframe() {
+    // editor.md §3, §8.3: after the bump to content-v3 (research: DECISIONS
+    // R69 (D326)), a body that the write service stored under content-v2
+    // takes the read fallback until `content_normalize` rewrites it.
+    assert_ne!(PREVIOUS_POLICY, POLICY_VERSION);
+    let reader = Reader::new(2, Duration::from_secs(5));
+    let cache = null_cache();
+    // The helper writes the tag that the crate writes: under the current
+    // policy it is the ring's own.
+    assert_eq!(
+        tag_under(POLICY_VERSION, 1, STORED_UNDER_PREVIOUS),
+        ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_PREVIOUS)
+    );
+    // The row as the previous release wrote it: its tag verifies, under the
+    // policy that it names, which is not the current one.
+    let tag = tag_under(PREVIOUS_POLICY, 1, STORED_UNDER_PREVIOUS);
+    let row = StoredBody {
+        policy: Some(PREVIOUS_POLICY),
+        ..post(Some(STORED_UNDER_PREVIOUS), Some(&tag))
+    };
+    assert_eq!(
+        verify(&row, &ring(1)),
+        Verdict::Unverified(Unverified::OlderPolicy)
+    );
+    // So it is sanitised again on read and counted, and the empty iframe
+    // that content-v2 kept is gone: the copy is what content-v3 makes of the
+    // body that was submitted.
+    assert_eq!(reader.serve(&cache, &row).await.as_deref(), Some(CLEAN));
+    assert_eq!(reader.resanitized("posts"), 1);
+    // The same bytes tagged under the current policy go out verbatim: the
+    // policy alone sent the row to the fallback.
+    let current = ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_PREVIOUS);
+    assert_eq!(
+        reader
+            .serve(&cache, &post(Some(STORED_UNDER_PREVIOUS), Some(&current)))
+            .await
+            .as_deref(),
+        Some(STORED_UNDER_PREVIOUS)
+    );
+    assert_eq!(reader.resanitized("posts"), 1);
 }
 
 #[tokio::test]
@@ -632,8 +718,10 @@ async fn a_revision_shows_its_display_copy_and_a_legacy_one_is_normalised_first(
             .expect("a turn")
     };
     // An ordinary revision: S(content), without the script and the foreign
-    // address.
-    assert!(!CLEAN.contains("evil.example") && !CLEAN.contains("script"));
+    // iframe, which goes whole (research: DECISIONS R69 (D326)).
+    assert!(
+        !CLEAN.contains("evil.example") && !CLEAN.contains("script") && !CLEAN.contains("<iframe")
+    );
     for reason in [
         Reason::Create,
         Reason::Update,

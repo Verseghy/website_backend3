@@ -286,6 +286,8 @@ pub enum RemovalRuleName {
     IframeContentRemoved,
     /// An image without `src` was removed.
     ImageWithoutSrcRemoved,
+    /// An embed without `src` was removed with its content.
+    IframeWithoutSrcRemoved,
     /// A `sub` or `sup` inside another one was unwrapped.
     NestedSubSupUnwrapped,
     /// The `font-size` of a `span` inside another sized `span` was removed.
@@ -312,6 +314,7 @@ impl From<RemovalRule> for RemovalRuleName {
             RemovalRule::LinkHrefRejected => Self::LinkHrefRejected,
             RemovalRule::IframeContentRemoved => Self::IframeContentRemoved,
             RemovalRule::ImageWithoutSrcRemoved => Self::ImageWithoutSrcRemoved,
+            RemovalRule::IframeWithoutSrcRemoved => Self::IframeWithoutSrcRemoved,
             RemovalRule::NestedSubSupUnwrapped => Self::NestedSubSupUnwrapped,
             RemovalRule::NestedFontSizeRemoved => Self::NestedFontSizeRemoved,
             RemovalRule::NestedLinkUnwrapped => Self::NestedLinkUnwrapped,

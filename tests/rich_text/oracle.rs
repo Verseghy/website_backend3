@@ -24,10 +24,11 @@
 //!   carries the cell `box-sizing` exactly when it has a `width` or a
 //!   `height`;
 //! - the structural rules of editor.md §7.5: no `table` with a `p` ancestor,
-//!   no `iframe` with child nodes, no `img` without `src`, no `sub` or `sup`
-//!   inside another, no `a` inside another `a` unless a table cell lies
-//!   between them, no `span` with a `font-size` inside a `span` with one,
-//!   and the product of the `em` factors along every path between 0.5 and 3;
+//!   no `iframe` with child nodes, no `img` or `iframe` without `src`, no
+//!   `sub` or `sup` inside another, no `a` inside another `a` unless a table
+//!   cell lies between them, no `span` with a `font-size` inside a `span`
+//!   with one, and the product of the `em` factors along every path
+//!   between 0.5 and 3;
 //! - style rules that hold whatever `policy.json` says, written here so that
 //!   a policy change cannot loosen them unnoticed: every `img` carries its
 //!   four locked declarations, every `span` colour is an opaque `#rrggbb`,
@@ -467,8 +468,15 @@ fn check_structure(element: ElementRef<'_>, found: &mut Vec<String>) {
     let declares = |property: &str| style.iter().any(|(name, _)| *name == property);
     match name {
         "table" if ancestor_named(&["p"]) => found.push("a <table> has a <p> ancestor".to_owned()),
-        "iframe" if element.children().next().is_some() => {
-            found.push("an <iframe> has child nodes".to_owned());
+        "iframe" => {
+            if element.children().next().is_some() {
+                found.push("an <iframe> has child nodes".to_owned());
+            }
+            // research: DECISIONS R69 (D326): an embed without an address
+            // is removed, as an image without one is.
+            if element.value().attr("src").is_none() {
+                found.push("an <iframe> has no src".to_owned());
+            }
         }
         "img" => {
             if element.value().attr("src").is_none() {
@@ -1038,7 +1046,7 @@ fn every_regression_output_passes_the_oracle() {
 #[test]
 fn the_oracle_reads_the_whole_policy() {
     let policy = &*POLICY;
-    assert_eq!(policy.version, "content-v2");
+    assert_eq!(policy.version, "content-v3");
     assert_eq!(policy.tags.len(), policy.elements.len());
     assert!(
         policy
@@ -1247,6 +1255,7 @@ fn broken_markup() -> Vec<(String, &'static str)> {
         (format!("{table}<tr><td style=\"border-top: 1px none #000000\">a</td></tr></tbody></table>"), "not a canonical value"),
         ("<table><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table>".into(), "lacks its forced attribute `style`"),
         (format!("<p><iframe src=\"https://padlet.com/embed/x\" {iframe_attrs}>text</iframe></p>"), "an <iframe> has child nodes"),
+        (format!("<p><iframe {iframe_attrs}></iframe></p>"), "an <iframe> has no src"),
         ("<p><sub><sup>a</sup></sub></p>".into(), "inside another <sub> or <sup>"),
         ("<p><span style=\"font-size: 3em\"><span style=\"font-size: 2em\">a</span></span></p>".into(), "multiply to 6"),
         ("<p><span style=\"font-size: 0.5em\"><span style=\"font-size: 0.5em\">a</span></span></p>".into(), "multiply to 0.25"),

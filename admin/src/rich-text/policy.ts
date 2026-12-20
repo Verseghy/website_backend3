@@ -26,10 +26,12 @@ import policyJson from "./policy.json"
  * The dialect this admin implements (editor.md §3, `POLICY_VERSION`).
  * `content-v2` adds ADR 0043's YouTube rules (an 11-character video id,
  * `videoseries` only with `list`, the locked `min-height: 200px`) and keeps
- * the empty first paragraph of editor.md §3.7 (item D148); `policy.rs` says
- * the same.
+ * the empty first paragraph of editor.md §3.7 (item D148). `content-v3`
+ * removes an iframe without `src`, the one whose address the policy refused
+ * included, as an image without `src` (editor.md §7.5; research: DECISIONS
+ * R69 (D326)). `policy.rs` says the same.
  */
-export const POLICY_VERSION = "content-v2"
+export const POLICY_VERSION = "content-v3"
 
 /** How an attribute's value is checked (editor.md §3.2, §3.9). */
 export type AttributeValueRule =
