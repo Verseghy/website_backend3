@@ -55,6 +55,26 @@ describe("revisionValues", () => {
     expect(droppedFrom).toEqual([])
   })
 
+  it("takes a rich-text field's display copy as the very text the server sent", () => {
+    // The server sends a body as its sanitised display copy (editor.md
+    // §12.4), `""` for one that the sanitiser refused and `null` for none.
+    const copy = '<p>Hír <a href="https://example.org/">itt</a></p>'
+    for (const value of [copy, "", null]) {
+      const { values, droppedFrom } = revisionValues([
+        { name: "title", value: "Hírek", purged_ids: [] },
+        { name: "content", value, purged_ids: [] },
+      ])
+      expect(values.get("content")).toBe(value)
+      expect(droppedFrom).toEqual([])
+    }
+    // A form that keeps the body leaves it out like any other kept field.
+    const kept = revisionValues(
+      [{ name: "content", value: copy, purged_ids: [] }],
+      ["content"]
+    )
+    expect(kept.values.has("content")).toBe(false)
+  })
+
   it("leaves out the fields that the form keeps, a purged id's too", () => {
     const { values, droppedFrom } = revisionValues(
       [

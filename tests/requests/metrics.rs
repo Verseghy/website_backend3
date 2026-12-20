@@ -178,7 +178,10 @@ fn shape(exposition: &str) -> String {
 /// a later slice adds. The `backend3_` prefix of the sign-in families is the
 /// answer of 2026-12-08 (research: DECISIONS R43 (D195)), and a new family
 /// that only backend3 has takes it too (`AGENTS.md`, "Metrics"), as the
-/// drift canary's `backend3_rich_text_normalized_total{rule}` does. The three
+/// drift canary's `backend3_rich_text_normalized_total{rule}` does, and the read
+/// path's `backend3_rich_text_read_resanitized_total{entity}` and
+/// `backend3_rich_text_sanitize_failed_total{reason}`, which editor.md §7.7
+/// named without it before they were built. The three
 /// `media_` upload families came between the two answers, with the media
 /// library's upload: the first does not cover them, and the second did not
 /// rename them, so they keep the names that slice gave them.
@@ -224,6 +227,14 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              sanitiser changed (the drift canary), once for each removal rule that changed it, \
              or as unrecorded for a change that no rule recorded.\n\
              # TYPE backend3_rich_text_normalized counter\n\
+             # HELP backend3_rich_text_read_resanitized Reads of a stored rich-text body whose \
+             integrity tag does not verify under the current policy, which are served \
+             sanitised again; content_normalize re-tags them.\n\
+             # TYPE backend3_rich_text_read_resanitized counter\n\
+             # HELP backend3_rich_text_sanitize_failed Copies of a stored rich-text body that a \
+             read could not make, because the sanitiser or the normaliser refused the body; \
+             each is served as the empty body.\n\
+             # TYPE backend3_rich_text_sanitize_failed counter\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -246,6 +257,8 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              backend3_login_locks_total{target}\n\
              backend3_login_throttled_total{}\n\
              backend3_rich_text_normalized_total{rule}\n\
+             backend3_rich_text_read_resanitized_total{entity}\n\
+             backend3_rich_text_sanitize_failed_total{reason}\n\
              db_client_connections{state}\n\
              http_server_request_duration_seconds_bucket{le,method,route,status}\n\
              http_server_request_duration_seconds_count{method,route,status}\n\
@@ -330,6 +343,32 @@ async fn the_exposition_has_the_whole_minimum_set_of_adr_0023() {
                     "{item}: no {series} in\n{exposition}"
                 );
             }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_read_paths_series_exist_from_the_first_scrape() {
+    // editor.md §8.3: the hub's monitoring alerts on any increase of the
+    // fallback count, so every series is there, at 0, before the first
+    // fallback; the same for every reason of a refused copy (D97).
+    with_server(|_request, ctx| async move {
+        create_queue_table(&ctx).await;
+        let exposition = scrape_now(&ctx).await;
+        for series in [
+            r#"backend3_rich_text_read_resanitized_total{entity="posts"}"#,
+            r#"backend3_rich_text_read_resanitized_total{entity="pages"}"#,
+            r#"backend3_rich_text_sanitize_failed_total{reason="content_too_large"}"#,
+            r#"backend3_rich_text_sanitize_failed_total{reason="content_too_deep"}"#,
+            r#"backend3_rich_text_sanitize_failed_total{reason="content_not_normalisable"}"#,
+            r#"backend3_rich_text_sanitize_failed_total{reason="invariant_violated"}"#,
+        ] {
+            assert_eq!(
+                sample(&exposition, series),
+                Some(0.0),
+                "{series}\n{exposition}"
+            );
         }
     })
     .await;

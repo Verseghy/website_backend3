@@ -11,7 +11,8 @@ import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 export interface RevisionValues {
   /**
    * The value of each field that the server sent, without the fields that the
-   * form keeps. Rich text is not sent: such an input keeps what it holds.
+   * form keeps. A rich-text field comes as the server's sanitised display
+   * copy (`docs/design/editor.md` §12.4), as any other value.
    */
   readonly values: ReadonlyMap<string, unknown>
   /** The fields that lost an item which no longer exists. */

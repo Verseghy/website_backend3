@@ -5,9 +5,9 @@
 //!
 //! - [`revisions`], `GET /api/admin/<resource>/{id}/revisions`: the record's
 //!   revisions, newest first, a page at a time;
-//! - [`revision`], `GET /api/admin/<resource>/{id}/revisions/{no}`: the plain
+//! - [`revision`], `GET /api/admin/<resource>/{id}/revisions/{no}`: the
 //!   fields that the record had at one of them, upcast to their current
-//!   shape;
+//!   shape, with the display copy of its rich text;
 //! - [`activity`], `GET /api/admin/<resource>/{id}/activity`: the record's
 //!   activity entries, newest first, a page at a time.
 //!
@@ -32,16 +32,21 @@
 //! **Rich text.** Stored HTML may not leave the server, least of all that of
 //! an `import_original` revision, which no sanitiser has seen: the panel
 //! shows only the server's sanitised display copy (ADR 0011 §4;
-//! `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
-//! [`revision`] leaves out the fields that the snapshot type names as rich
-//! text ([`rules::ordered_fields`]).
+//! `docs/design/editor.md` §12.3, §12.4). So [`revision`] sends, for each
+//! field that the snapshot type names as rich text ([`rules::ordered_fields`]),
+//! the copy that the read path makes (`models::content_serve`):
+//! `S(content)`, or `S(normalise(raw))` for an `import_original` revision,
+//! made under the sanitiser's permits and cached as a row's copy is. A
+//! copy that gets no turn in time answers `503 server_busy`, and a body that
+//! the sanitiser refuses goes out empty (D97).
 //!
 //! The handlers have no `#[debug_handler]`, which takes no generic function.
 
 use axum::extract::{RawQuery, rejection::PathRejection};
 use loco_rs::prelude::*;
+use serde_json::Value;
 
-use super::{envelope_response, error_response};
+use super::{content_serving, envelope_response, error_response, server_busy_response};
 use crate::{
     controllers::error::HandlerResult,
     domain::{history as rules, list_query, revision::RevisionSnapshot, v1_params},
@@ -54,7 +59,8 @@ use crate::{
         trash::DeletionResponse,
     },
     models::{
-        history::{self, HistoryEntry, HistoryOwner, HistoryRevision},
+        content_serve::RevisionBody,
+        history::{self, HistoryEntry, HistoryOwner, HistoryRevision, RevisionField},
         trash::Deletion,
     },
 };
@@ -137,21 +143,28 @@ pub async fn revisions<E: HistoryOwner>(
 }
 
 /// `GET /api/admin/<resource>/{id}/revisions/{no}`: the fields that a live
-/// record had at one of its revisions, without its rich text.
+/// record had at one of its revisions, with the display copy of its rich
+/// text in place of the stored HTML.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database, and
+///   for a snapshot with rich text the cache and the read path, from it.
 /// - `path`: the path's id and revision number, as text, or why axum could
 ///   not read them.
 ///
 /// Answers `404 not_found` for an id or a number that can name nothing, for a
 /// record that does not show its history (missing or in the trash), and for
-/// a revision that the record does not have.
+/// a revision that the record does not have. A rich-text field goes out as
+/// its display copy (`models::content_serve::ContentServing::display_copy`):
+/// `S(content)`, or `S(normalise(raw))` for an `import_original` revision,
+/// `""` for a body that the sanitiser refuses and `null` for none; a copy
+/// that gets no turn at the sanitiser within `settings.rich_text.wait_secs`
+/// answers `503 server_busy` with `Retry-After`.
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database fails or the stored snapshot
-/// cannot be upcast.
+/// An internal error (`500`) when the database fails, the stored snapshot
+/// cannot be upcast or holds a rich-text field that is not text, or the
+/// sanitiser's run panicked.
 pub async fn revision<E: HistoryOwner>(
     State(ctx): State<AppContext>,
     path: std::result::Result<Path<(String, String)>, PathRejection>,
@@ -165,21 +178,51 @@ pub async fn revision<E: HistoryOwner>(
     if !E::shows_history(&ctx.db, id).await? {
         return Ok(error_response(ErrorCode::NotFound));
     }
-    match history::snapshot_fields::<E::Snapshot>(&ctx.db, id, revision_no).await {
-        Ok(fields) => Ok(format::json(RevisionFieldsResponse {
-            revision_no,
-            fields: fields
-                .into_iter()
-                .map(|field| RevisionFieldResponse {
-                    name: field.name.to_owned(),
-                    value: field.value,
-                    purged_ids: field.purged_ids,
-                })
-                .collect(),
-        })?),
-        Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
-        Err(error) => Err(error.into()),
+    let read = match history::snapshot_fields::<E::Snapshot>(&ctx.db, id, revision_no).await {
+        Ok(read) => read,
+        Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => return Err(error.into()),
+    };
+    // Only a snapshot with rich text needs the read path; the others never
+    // ask for it.
+    let mut serving = None;
+    let mut fields = Vec::with_capacity(read.fields.len());
+    for field in read.fields {
+        let field = match field {
+            RevisionField::Plain(field) => RevisionFieldResponse {
+                name: field.name.to_owned(),
+                value: field.value,
+                purged_ids: field.purged_ids,
+            },
+            RevisionField::RichText(rich) => {
+                let serving = match &serving {
+                    Some(serving) => serving,
+                    None => serving.insert(content_serving(&ctx)?),
+                };
+                let body = RevisionBody {
+                    entity_type: E::Snapshot::ENTITY_TYPE,
+                    record_id: id,
+                    revision_no,
+                    reason: read.reason,
+                    field: rich.name,
+                    content: rich.stored.as_deref(),
+                };
+                match serving.display_copy(&ctx.cache, body).await? {
+                    Ok(copy) => RevisionFieldResponse {
+                        name: rich.name.to_owned(),
+                        value: copy.map_or(Value::Null, Value::String),
+                        purged_ids: Vec::new(),
+                    },
+                    Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+                }
+            }
+        };
+        fields.push(field);
     }
+    Ok(format::json(RevisionFieldsResponse {
+        revision_no,
+        fields,
+    })?)
 }
 
 /// `GET /api/admin/<resource>/{id}/activity`: one page of the activity

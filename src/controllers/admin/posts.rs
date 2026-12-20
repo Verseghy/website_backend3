@@ -1,6 +1,7 @@
 //! The posts, „bejegyzések”, of the admin API (parity POS-L01 to POS-L03,
 //! POS-F01): the list, `GET /api/admin/posts`, one post, `GET
-//! /api/admin/posts/{id}`, the day that the post form fills in, `GET
+//! /api/admin/posts/{id}`, its body, `GET /api/admin/posts/{id}/content`,
+//! the day that the post form fills in, `GET
 //! /api/admin/posts/defaults`, and the writes, `POST /api/admin/posts`
 //! (create), `PUT /api/admin/posts/{id}` (edit), `POST
 //! /api/admin/posts/{id}/index_image` (a new index image) and `POST
@@ -19,9 +20,15 @@
 //! with when and by whom it was deleted.
 //!
 //! The reads of posts and the writes answer the same [`PostResponse`], without
-//! the post's body, which the content tab of the post form will read on its
-//! own. The index image and the gallery go out as the root-relative addresses
-//! that the admin loads them from (ADR 0015 §3).
+//! the post's body, which the content tab of the post form reads on its own
+//! from `GET /api/admin/posts/{id}/content` ([`show_content`]): the stored
+//! bytes when their integrity tag verifies, and the sanitiser's copy of them
+//! otherwise, so a body that backend3 did not write never reaches the editor
+//! raw (editor.md §8.2, `crate::models::content_serve`). A body that must be
+//! sanitised again takes a turn at the sanitiser, as a write does, and one
+//! that gets none in time is `503 server_busy`. The index image and the
+//! gallery go out as the root-relative addresses that the admin loads them
+//! from (ADR 0015 §3).
 //!
 //! The writes follow the shared write contract (recipe 12), as the authors'
 //! do, in this order: the body is a [`PostRequest`], or for an edit a
@@ -111,7 +118,8 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::{DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    content_refusal_response, content_sanitising, envelope_response, error_response,
+    content_refusal_response, content_sanitising, content_serving, envelope_response,
+    error_response,
     history::deletion_response,
     json_rejection_response,
     media::{
@@ -139,7 +147,7 @@ use crate::{
     },
     dtos::{
         admin::{
-            content::ContentNormalized,
+            content::{ContentNormalized, ContentResponse},
             error::{ErrorCode, ErrorEnvelope},
             list::{ListResponse, list_query_error_envelope},
             posts::{
@@ -314,6 +322,53 @@ pub async fn show(
         Ok(post) => Ok(format::json(post_response(post).map_err(Error::wrap)?)?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// `GET /api/admin/posts/{id}/content`: the body of one live post as the
+/// editor loads it (editor.md §8.2, P7 (h)): the stored bytes when their
+/// integrity tag verifies under the current policy, the sanitiser's copy
+/// otherwise, empty when the sanitiser refuses the body, and `null` for a
+/// post that has never had one ([`ContentResponse`],
+/// `crate::models::content_serve`).
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   cache and the read path from it.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live post, or that cannot name one, answers
+/// `404 not_found`, as [`show`] does. A body that must be sanitised again
+/// and gets no turn at the sanitiser within `settings.rich_text.wait_secs`
+/// answers `503 server_busy` with `Retry-After`: never the stored bytes,
+/// and never an empty body, which the editor would save over the real one.
+/// It writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, the read path is
+/// missing from the context or the sanitiser's run panicked.
+#[debug_handler]
+pub async fn show_content(
+    State(ctx): State<AppContext>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let serving = content_serving(&ctx)?;
+    let Some(id) = post_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    // The read holds no connection while the body is sanitised: the row is
+    // read first, and the pool's connection goes back before the wait.
+    let row = match posts::Model::find_live_body_row(&ctx.db, id).await {
+        Ok(row) => row,
+        Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => return Err(error.into()),
+    };
+    match serving
+        .serve_content(&ctx.cache, &row.stored_body())
+        .await?
+    {
+        Ok(content) => Ok(format::json(ContentResponse { content })?),
+        Err(busy) => Ok(server_busy_response(busy.retry_after_secs)),
     }
 }
 

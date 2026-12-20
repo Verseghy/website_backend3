@@ -11,7 +11,8 @@
 //!
 //! - **A list reads no snapshot.** A post's or a page's holds its whole body,
 //!   so a page of them could be megabytes. [`snapshot_fields`] reads one
-//!   revision's, when the panel compares it.
+//!   revision's, when the panel compares it, and hands its rich text over
+//!   apart ([`StoredRichText`]), for the caller to send its display copy.
 //! - **The actor is joined**, so a page is one query. `revisions.created_by`
 //!   and `activity_log.actor_id` refer to an account that is never deleted
 //!   (ADR 0011 §6), so the name is there whatever the account's state.
@@ -55,8 +56,8 @@ use super::{
 use crate::domain::{
     activity::{Action, Actor, media_paths},
     history::{
-        ParentChange, RecordState, ShownActor, changed_fields, ordered_fields, parent_change,
-        reference_ids, revision_actor, wall_time_value,
+        OrderedField, ParentChange, RecordState, ShownActor, changed_fields, ordered_fields,
+        parent_change, reference_ids, revision_actor, wall_time_value,
     },
     list_query::{Collation, Direction, ListQuery, OrderTerm},
     menu::{MenuItemRevision, MovedParents, moved_parents},
@@ -121,6 +122,39 @@ pub struct SnapshotField {
     /// The ids in `value` that name no row any more, ascending and each once;
     /// empty for a field that is not one of the type's `REFERENCES`.
     pub purged_ids: Vec<i64>,
+}
+
+/// A rich-text field that a record had at one of its revisions, with its
+/// stored HTML. It has no `Serialize` and no wire form on purpose: the
+/// stored bytes never leave the server, and the history sends the display
+/// copy that `super::content_serve::ContentServing::display_copy` makes of
+/// them (ADR 0011 §4; editor.md §12.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRichText {
+    /// The field's name, one of the snapshot type's `RICH_TEXT_FIELDS`.
+    pub name: &'static str,
+    /// The stored HTML; `None` for `null`. An `import_original` revision's
+    /// is the legacy body, which no sanitiser has seen.
+    pub stored: Option<String>,
+}
+
+/// A field of a revision, as [`snapshot_fields`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RevisionField {
+    /// A field that is sent as it is read.
+    Plain(SnapshotField),
+    /// A rich-text field, sent only as its display copy.
+    RichText(StoredRichText),
+}
+
+/// The fields that a record had at one of its revisions, and why that
+/// revision was written, which decides the display copy of its rich text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RevisionFields {
+    /// Why the revision was written.
+    pub reason: Reason,
+    /// The fields in the order that the snapshot type declares them.
+    pub fields: Vec<RevisionField>,
 }
 
 /// A revision as the history lists it, without its snapshot.
@@ -392,10 +426,17 @@ pub async fn revisions_page(
     })
 }
 
-/// The fields that a record had at one of its revisions, without its rich
-/// text, in the order `S` declares them and in its current shape
-/// ([`ordered_fields`], [`comparable_snapshot`]): what the panel compares, and
-/// what a revert loads into the edit form (ADR 0011 §4, "Revert").
+/// The fields that a record had at one of its revisions, in the order `S`
+/// declares them and in its current shape ([`ordered_fields`],
+/// [`comparable_snapshot`]), with the revision's reason: what the panel
+/// compares, and what a revert loads into the edit form (ADR 0011 §4,
+/// "Revert").
+///
+/// A rich-text field ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) comes as a
+/// [`StoredRichText`], whose stored HTML may not leave the server: the
+/// history sends its display copy in its place, which the reason decides
+/// (`super::content_serve::ContentServing::display_copy`; editor.md §12.3,
+/// §12.4).
 ///
 /// A field that holds ids of other rows says which of them were permanently
 /// deleted since. A row in the trash can come back, so its id stays.
@@ -418,24 +459,35 @@ pub async fn revisions_page(
 /// # Errors
 ///
 /// - [`ModelError::EntityNotFound`] when the record has no such revision;
-/// - [`ModelError::Any`] when the stored snapshot cannot be upcast, or holds
+/// - [`ModelError::Any`] when the stored snapshot cannot be upcast, holds
 ///   a wall-time field that is no instant of whole seconds
-///   ([`crate::domain::history::WallTimeValueError`]);
+///   ([`crate::domain::history::WallTimeValueError`]) or a rich-text field
+///   that is neither text nor `null`
+///   ([`crate::domain::history::RichTextValueError`]), or the stored reason
+///   is not one of ADR 0011 §4;
 /// - [`ModelError::DbErr`] when a query fails.
 pub async fn snapshot_fields<S: RevisionSnapshot>(
     db: &impl ConnectionTrait,
     entity_id: i64,
     revision_no: i32,
-) -> ModelResult<Vec<SnapshotField>> {
+) -> ModelResult<RevisionFields> {
     let revision = of_record(S::ENTITY_TYPE, entity_id)
         .filter(revisions::Column::RevisionNo.eq(revision_no))
         .one(db)
         .await?
         .ok_or(ModelError::EntityNotFound)?;
+    let reason = Reason::from_str(&revision.reason).map_err(ModelError::wrap)?;
     let snapshot = comparable_snapshot::<S>(revision.schema_version, revision.snapshot)
         .map_err(ModelError::wrap)?;
     let mut fields = Vec::new();
-    for (name, value) in ordered_fields::<S>(snapshot) {
+    for field in ordered_fields::<S>(snapshot).map_err(ModelError::wrap)? {
+        let (name, value) = match field {
+            OrderedField::Plain { name, value } => (name, value),
+            OrderedField::RichText { name, stored } => {
+                fields.push(RevisionField::RichText(StoredRichText { name, stored }));
+                continue;
+            }
+        };
         let value = match FILE_OWNERS
             .iter()
             .find(|owner| owner.entity == S::ENTITY_TYPE && owner.column == name)
@@ -450,13 +502,13 @@ pub async fn snapshot_fields<S: RevisionSnapshot>(
             Some(reference) => missing_ids(db, reference.table, reference_ids(&value)).await?,
             None => Vec::new(),
         };
-        fields.push(SnapshotField {
+        fields.push(RevisionField::Plain(SnapshotField {
             name,
             value,
             purged_ids,
-        });
+        }));
     }
-    Ok(fields)
+    Ok(RevisionFields { reason, fields })
 }
 
 /// Those of `ids` that name no row of `table`, ascending and each once.

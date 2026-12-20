@@ -1492,6 +1492,8 @@ async fn a_posts_history_is_read_with_edit_posts_only_and_names_purged_rows() {
                 field("images", json!([]), json!([])),
                 field("featured", json!(false), json!([])),
                 field("published", json!(false), json!([])),
+                // A post that never had a body: its display copy is none.
+                field("content", Value::Null, json!([])),
             ])
         );
     })

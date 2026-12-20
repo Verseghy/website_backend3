@@ -25,7 +25,7 @@ use backend3::{
     models::{
         activity_log,
         events::{ActiveModel, EditEventError, Entity, Model},
-        history::snapshot_fields,
+        history::{RevisionField, snapshot_fields},
         revisions,
     },
 };
@@ -613,9 +613,18 @@ async fn the_history_sends_a_revision_s_instants_as_wall_times() {
             ),
         )
         .await;
-        let fields = snapshot_fields::<EventRevision>(db, event.id, 1)
+        let read = snapshot_fields::<EventRevision>(db, event.id, 1)
             .await
             .expect("revision 1");
+        // An event has no rich text.
+        let fields: Vec<_> = read
+            .fields
+            .into_iter()
+            .map(|field| match field {
+                RevisionField::Plain(field) => field,
+                RevisionField::RichText(rich) => panic!("{rich:?}"),
+            })
+            .collect();
         assert_eq!(
             fields
                 .iter()
