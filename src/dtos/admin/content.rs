@@ -20,7 +20,9 @@
 //!
 //! The editor loads a record's body from a route of its own, which answers a
 //! [`ContentResponse`]: the stored bytes when the server wrote them, and its
-//! sanitiser's copy otherwise (editor.md §8.2).
+//! sanitiser's copy otherwise (editor.md §8.2), with the
+//! [`ContentRefusal`] of a body that the sanitiser refused, which it serves
+//! empty (D97; ADR 0108 Q6, research: DECISIONS R69 (D325)).
 
 use std::collections::BTreeMap;
 
@@ -28,7 +30,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use super::error::{ErrorCode, ErrorEnvelope, ErrorParam};
-use crate::domain::rich_text::{RemovalReport, RemovalRule, validate};
+use crate::domain::rich_text::{RemovalReport, RemovalRule, serve::ReadRefusal, validate};
 
 /// The largest integer that a JSON reader holds exactly, 2^53 - 1
 /// (ADR 0005 §3): a `detail` number never goes above it.
@@ -361,12 +363,56 @@ impl ContentNormalized {
 ///
 /// - `content`: the body; `null` for a record that has never had one,
 ///   which the editor opens empty.
-// The doc comment above is exported into the TypeScript binding.
+/// - `refusal`: only when the sanitiser refused the stored body, and then
+///   `content` is `""`: why it did. The stored body stays as it is until a
+///   save of a new body replaces it, so the editor warns before such a save.
+// The doc comment above is exported into the TypeScript binding. `refusal`
+// is the maintainer's answer to ADR 0108 Q6 ("Tell the editor and warn
+// before saving", research: DECISIONS R69 (D325)): one optional member,
+// left out when there is none (ADR 0005 §3), so the answer of every body
+// that the sanitiser did not refuse keeps its one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct ContentResponse {
     /// The body; `null` for a record that has never had one.
     pub content: Option<String>,
+    /// Why the sanitiser refused the stored body; left out when it did not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refusal: Option<ContentRefusal>,
+}
+
+/// Why the sanitiser refused a stored rich-text body on a read, which then
+/// serves it as `""` (D97): the error codes of editor.md §7.6, and
+/// `invariant_violated` for a bug of the sanitiser (editor.md §7.5). The
+/// admin shows the Hungarian `editor.refused.<code>`.
+// The doc comment above is exported into the TypeScript binding. The wire
+// side of `domain::rich_text::serve::ReadRefusal`, which, being a domain
+// type, derives no ts-rs (ADR 0008 rule 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum ContentRefusal {
+    /// The body, a pass's output, or the attributes of one tag are over
+    /// their limits.
+    ContentTooLarge,
+    /// The body nests deeper than the policy allows.
+    ContentTooDeep,
+    /// The sanitiser's passes did not settle.
+    ContentNotNormalisable,
+    /// The sanitiser broke one of its own invariants.
+    InvariantViolated,
+}
+
+impl From<ReadRefusal> for ContentRefusal {
+    fn from(refusal: ReadRefusal) -> Self {
+        match refusal {
+            ReadRefusal::ContentTooLarge => Self::ContentTooLarge,
+            ReadRefusal::ContentTooDeep => Self::ContentTooDeep,
+            ReadRefusal::ContentNotNormalisable => Self::ContentNotNormalisable,
+            ReadRefusal::InvariantViolated => Self::InvariantViolated,
+        }
+    }
 }
 
 /// A count for the wire. A body within the input limit (at most 16 MiB)
@@ -689,14 +735,41 @@ mod tests {
     fn a_body_and_its_absence_serialize_as_the_editor_reads_them() {
         let body = ContentResponse {
             content: Some("<p>Szia</p>".to_owned()),
+            refusal: None,
         };
         assert_eq!(
             serde_json::to_value(body).expect("serializes"),
             json!({"content": "<p>Szia</p>"})
         );
         assert_eq!(
-            serde_json::to_value(ContentResponse { content: None }).expect("serializes"),
+            serde_json::to_value(ContentResponse {
+                content: None,
+                refusal: None
+            })
+            .expect("serializes"),
             json!({"content": null})
+        );
+    }
+
+    #[test]
+    fn a_refused_body_names_its_reason_beside_the_empty_body() {
+        // Every reason of a read, by the name of its metric label, which is
+        // the admin error code of editor.md §7.6 (or the bug's name).
+        for reason in ReadRefusal::ALL {
+            let body = ContentResponse {
+                content: Some(String::new()),
+                refusal: Some(reason.into()),
+            };
+            assert_eq!(
+                serde_json::to_value(body).expect("serializes"),
+                json!({"content": "", "refusal": reason.as_str()}),
+                "{reason:?}"
+            );
+        }
+        let declaration = ContentResponse::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains("refusal?: ContentRefusal"),
+            "{declaration}"
         );
     }
 

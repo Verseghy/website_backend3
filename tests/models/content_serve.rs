@@ -53,7 +53,7 @@ use backend3::{
     },
     models::{
         content::{Busy, CanaryMetrics, ContentSanitising},
-        content_serve::{ContentServing, ReadMetrics, RevisionBody},
+        content_serve::{ContentServing, ReadMetrics, RevisionBody, ServedBody},
         posts::Model,
     },
 };
@@ -234,8 +234,14 @@ impl Reader {
         ))
     }
 
-    /// What a read answers for `row`, which must get a turn.
+    /// What a read answers for `row`, which must get a turn: its body.
     async fn serve(&self, cache: &Cache, row: &StoredBody<'_>) -> Option<String> {
+        self.served(cache, row).await.content
+    }
+
+    /// What a read answers for `row`, which must get a turn: its body and
+    /// the refusal beside it.
+    async fn served(&self, cache: &Cache, row: &StoredBody<'_>) -> ServedBody {
         self.serving
             .serve_content(cache, row)
             .await
@@ -305,11 +311,20 @@ async fn a_body_with_its_own_tag_is_served_verbatim_without_a_turn() {
     let (released, ()) = tokio::join!(reader.sanitising.run(work), async {
         has_started.await.expect("the run started");
         assert_eq!(
-            reader.serve(&cache, &post(Some(DIRTY), Some(&tag))).await,
-            Some(DIRTY.to_owned())
+            reader.served(&cache, &post(Some(DIRTY), Some(&tag))).await,
+            ServedBody {
+                content: Some(DIRTY.to_owned()),
+                refusal: None,
+            }
         );
-        // A NULL body stays NULL, with or without a tag.
-        assert_eq!(reader.serve(&cache, &post(None, None)).await, None);
+        // A NULL body stays NULL, with or without a tag, and is no refusal.
+        assert_eq!(
+            reader.served(&cache, &post(None, None)).await,
+            ServedBody {
+                content: None,
+                refusal: None,
+            }
+        );
         release.send(()).expect("the run still holds the permit");
     });
     assert_eq!(released.expect("no panic"), Ok(true));
@@ -387,7 +402,8 @@ async fn a_body_changed_by_direct_sql_is_served_as_the_sanitisers_copy() {
             .await
             .expect("no panic")
             .expect("a turn");
-        assert_eq!(served.as_deref(), Some(CLEAN));
+        assert_eq!(served.content.as_deref(), Some(CLEAN));
+        assert_eq!(served.refusal, None);
         // A post in the trash is no live post.
         db.execute_unprepared(&format!(
             "UPDATE posts SET deleted_at = CURRENT_TIMESTAMP WHERE id = {}",
@@ -481,15 +497,18 @@ async fn a_copy_is_kept_and_read_back_while_a_long_one_is_not() {
             .as_deref(),
         Some("<p>A gyorsítótárból</p>")
     );
-    // A refusal is kept too, and served empty.
+    // A refusal is kept too, and served empty with its reason, from the
+    // cache as when it was made.
     let deep = "<div>".repeat(300);
-    assert_eq!(
-        reader
-            .serve(&cache, &post(Some(&deep), None))
-            .await
-            .as_deref(),
-        Some("")
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            reader.served(&cache, &post(Some(&deep), None)).await,
+            ServedBody {
+                content: Some(String::new()),
+                refusal: Some(ReadRefusal::ContentTooDeep),
+            }
+        );
+    }
     assert_eq!(
         cache
             .get::<CachedCopy>(&cache_key(CopyKind::Sanitised, &deep))
@@ -545,12 +564,14 @@ async fn a_refused_body_is_served_empty_and_counted() {
         (deep.as_str(), ReadRefusal::ContentTooDeep),
         (too_many.as_str(), ReadRefusal::ContentTooLarge),
     ] {
+        // The empty body, with the reason beside it, which the editor's
+        // read answers (research: DECISIONS R69 (D325)).
         assert_eq!(
-            reader
-                .serve(&cache, &post(Some(body), None))
-                .await
-                .as_deref(),
-            Some(""),
+            reader.served(&cache, &post(Some(body), None)).await,
+            ServedBody {
+                content: Some(String::new()),
+                refusal: Some(reason),
+            },
             "{reason:?}"
         );
         assert_eq!(reader.failed(reason), 1, "{reason:?}");

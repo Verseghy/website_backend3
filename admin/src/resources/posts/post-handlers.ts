@@ -7,20 +7,27 @@
  * fills in, the history of `src/data-provider/history-handlers.ts`, and the
  * post's address outside the admin with a draft's new preview link (POS-H06,
  * POS-H07), which no list or record answer holds: whoever has a draft's
- * preview link reads the draft without signing in. The trash is
+ * preview link reads the draft without signing in, and the post's body as
+ * the body editor loads it (POS-C02, editor.md §8.2), which no record answer
+ * holds either. The trash is
  * `src/data-provider/trash-handlers.ts`'s (POS-H01, POS-H10).
  *
  * The server answers a post as the `PostResponse` binding, without its body.
  * A create sends the `PostRequest` binding and the index image in one request,
  * because no post may be without its image (POS-H13), and then uploads the
  * images of the gallery. An update uploads the newly chosen images and then
- * sends the `PostEditRequest`. Every route asks for `edit
+ * sends the `PostEditRequest`, with the body only when the body editor
+ * changed it, so a save of the other fields leaves the stored body byte for
+ * byte. A create sends no body: the server's create takes none, so a new
+ * post gets its body at its first edit. Every route asks for `edit
  * posts` (ADR 0007 §4), and a save that publishes or features a post, or
  * changes a published one, for `publish posts` too (ADR 0018 §1.2), as the
  * delete and the restore of a published one do. A restore is refused while
  * the post's author is in the trash (`post.restore_author_trashed`, ADR 0011
  * §3). The permanent delete needs the `admin` role.
  */
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
+import type { ContentResponse } from "@/bindings/ContentResponse"
 import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
 import type { PostEditRequest } from "@/bindings/PostEditRequest"
 import type { PostLinkResponse } from "@/bindings/PostLinkResponse"
@@ -218,18 +225,58 @@ export function postRequest(
  *   so `index_image` and `images` have their addresses by now.
  * @returns the members of {@link postRequest}; the address of the index image
  *   to keep or to bring back, `null` for a form without one, which the server
- *   refuses at that field; and the gallery as the form holds it, because a
- *   default in its place would empty it.
+ *   refuses at that field; the gallery as the form holds it, because a
+ *   default in its place would empty it; and `content`, the body as the body
+ *   editor stores it, only when the form holds a string there. The editor
+ *   sets one only when the body changed, or when a revision was loaded
+ *   (editor.md §12.4); without the member the server keeps the stored body
+ *   byte for byte (`PostEditRequest`).
  */
 export function postEditRequest(
   data: Readonly<Record<string, unknown>>
 ): PostEditRequest {
-  const { index_image, images } = data
-  return {
+  const { index_image, images, content } = data
+  const request: PostEditRequest = {
     ...postRequest(data),
     index_image: typeof index_image === "string" ? index_image : null,
     images: images as PostEditRequest["images"],
   }
+  return typeof content === "string" ? { ...request, content } : request
+}
+
+/** The reasons of a refused body that the server sends (`ContentRefusal`). */
+const CONTENT_REFUSALS: ReadonlySet<string> = new Set([
+  "content_too_large",
+  "content_too_deep",
+  "content_not_normalisable",
+  "invariant_violated",
+] satisfies ContentRefusal[])
+
+/**
+ * Reads a record's body as the body editor loads it.
+ *
+ * @param value - the body of the content route.
+ * @returns the binding's members when `content` is a string or `null` and
+ *   `refusal`, if it is there, is one of the four reasons beside an empty
+ *   body, as the server sends it; otherwise `undefined`, also for an object
+ *   with another member.
+ */
+export function parseContent(value: unknown): ContentResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { content, refusal, ...rest } = value
+  if (Object.keys(rest).length > 0 || !isTextOrNull(content)) {
+    return undefined
+  }
+  if (refusal === undefined) {
+    return { content }
+  }
+  return typeof refusal === "string" &&
+    CONTENT_REFUSALS.has(refusal) &&
+    content === ""
+    ? { content, refusal: refusal as ContentRefusal }
+    : undefined
 }
 
 /**
@@ -257,7 +304,8 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
  *   `restore`, `purge`, `trashMany`, `restoreMany`, `getDefaults`, the history
- *   methods, `getPostLink` and `regeneratePreviewToken` for `posts`.
+ *   methods, `getPostLink`, `regeneratePreviewToken` and `getContent` for
+ *   `posts`.
  */
 export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }
@@ -302,6 +350,18 @@ export function createPostHandlers(): ResourceHandlers {
       // The route reads no body; the empty one makes it a POST.
       const { status, body } = await requestJson(context, target, undefined, {})
       const data = parsePostLink(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
+    async getContent({ id, signal }, context) {
+      const target = `${recordPath(POSTS_PATH, id)}/content`
+      const { status, body } = await requestJson(context, target, signal)
+      const data = parseContent(body)
       if (data === undefined) {
         throw new UnreadableAnswerError(
           `${context.apiBaseUrl}${target}`,

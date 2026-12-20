@@ -1,0 +1,385 @@
+/**
+ * `SiteRichTextInput`, the body editor of a post (editor.md §4.5, parity
+ * POS-C02), forked from shadcn-admin-kit's `rich-text-input.tsx` (v2.0.0,
+ * MIT; see `LICENSE` here and `LOCAL_CHANGES.md`).
+ *
+ * The kit's input holds the engine's `getHTML()` and loads every value that
+ * differs from it. This one:
+ *
+ * - edits the body with the site schema (`siteExtensions`) and the
+ *   Hungarian toolbar (`SiteToolbar.tsx`);
+ * - holds `undefined` while the body is the stored one and the stored HTML
+ *   of the document once it differs (`use-site-editor.ts`), so a save sends
+ *   `content` only for a changed body, and a body loaded and saved
+ *   unchanged stays byte for byte as stored;
+ * - is given the stored body by its page (`stored`), which reads it through
+ *   `serve_content` (`GET /posts/{id}/content`), and the reason when the
+ *   server refused it (`refusal`, D97);
+ * - has four validators of its own, read through refs because
+ *   react-hook-form validates inside `onChange`, before the state is
+ *   rendered, and each refuses only a save that sends a body:
+ *   - `noLegacyLoss`, while the loaded body has parts that the editor cannot
+ *     keep, named in a banner above the editor (editor.md §4.5, the
+ *     load-time loss guard);
+ *   - the refused body's question, over a stored body that the server
+ *     refused to serve, until the editor ticks that the save replaces it
+ *     (ADR 0108 Q6; research: DECISIONS R69 (D325)); each new reading of
+ *     the body asks again;
+ *   - the empty copy's question, after „Visszaállítás erre a változatra”
+ *     loaded a version whose body the server sent as `""` over a stored body
+ *     that holds something: the history serves a copy that the sanitiser
+ *     refused as `""` too, so the editor cannot tell it from an empty body
+ *     (editor.md §12.4, "As built"), and the save would empty the post;
+ *   - and the read's, while the stored body is still being read: only a
+ *     loaded version can put a body into the form then, and the editor
+ *     compares it with the stored body only once that is known.
+ *
+ * `requireImageAlt` and `noPendingUploads` (§4.5) come with the alt blocker
+ * and the uploads, later units; the editing surface's styling and its
+ * 960 px width too.
+ *
+ * {@link UnreadRichTextGuard} stands in for the input while its page has
+ * not read the stored body yet, so that a version loaded meanwhile is not
+ * saved past the editor either.
+ */
+import { EditorContent } from "@tiptap/react"
+import { AlertTriangle } from "lucide-react"
+import { FieldTitle, useInput, useNotify, type Validator } from "ra-core"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { useFormContext } from "react-hook-form"
+
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
+import { FormError, FormField, FormLabel } from "@/components/admin/form"
+import { InputHelperText } from "@/components/admin/input-helper-text"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Checkbox } from "@/components/ui/checkbox"
+import { useT, type MessageKey } from "@/i18n/keys"
+import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
+import { factLabel, type LostFact } from "@/rich-text/loss-guard"
+
+import type { MeasureImage } from "./MediaButtons"
+import { SiteToolbar } from "./SiteToolbar"
+import { useSiteEditor } from "./use-site-editor"
+
+/** The props of {@link SiteRichTextInput}. */
+export interface SiteRichTextInputProps {
+  /** The form field, `content`. */
+  readonly source: string
+  /** The `hu.ts` key of its label. */
+  readonly label: MessageKey
+  /** The `hu.ts` key of its help text. */
+  readonly helperText?: MessageKey
+  /**
+   * The stored body as `serve_content` serves it: `""` when the server
+   * refused it, `null` for a record without one, `undefined` while it is
+   * read. A new reading passes through `undefined`, which is what makes the
+   * refused body's question ask again.
+   */
+  readonly stored: string | null | undefined
+  /** Why the server refused the stored body, which it then served as `""`. */
+  readonly refusal?: ContentRefusal
+  /** Whether the body may not be changed. */
+  readonly readOnly?: boolean
+  /** Reads an image's natural size (tests pass their own). */
+  readonly measureImage?: MeasureImage
+}
+
+/**
+ * Keeps the form's value as it is: ra-core's default `format` shows
+ * `undefined` as `""` and its default `parse` stores `""` as `null`, while
+ * this input's `undefined` means "unchanged" and `""` is an empty body.
+ */
+const AS_IS = (value: unknown) => value
+
+/** The refused body's reasons and their `hu.ts` keys. */
+const REFUSAL_REASONS: Readonly<Record<ContentRefusal, MessageKey>> = {
+  content_too_large: "editor.refused.content_too_large",
+  content_too_deep: "editor.refused.content_too_deep",
+  content_not_normalisable: "editor.refused.content_not_normalisable",
+  invariant_violated: "editor.refused.invariant_violated",
+}
+
+/**
+ * Where the empty copy's question stands: no empty copy in the form, asked,
+ * or answered with the tick.
+ */
+type EmptyCopyQuestion = "none" | "asked" | "answered"
+
+/**
+ * Refuses a body in the form while the stored body is not known: the
+ * message of the input's read validator and of {@link UnreadRichTextGuard}.
+ *
+ * @param value - the form's value.
+ * @returns the message's key for a loaded body (a string, or the `null` of
+ *   a version without one); nothing for `undefined`, which sends no body.
+ */
+function refuseWhileUnread(value: unknown): MessageKey | undefined {
+  return value === undefined ? undefined : "editor.unread.blocked"
+}
+
+/**
+ * The body editor.
+ *
+ * @param props - see {@link SiteRichTextInputProps}.
+ * @returns the label, the warnings, the toolbar and the editing surface.
+ */
+export function SiteRichTextInput({
+  source,
+  label,
+  helperText,
+  stored,
+  refusal,
+  readOnly = false,
+  measureImage,
+}: SiteRichTextInputProps) {
+  const t = useT()
+  const notify = useNotify()
+  // One callback for the editor's life: its extensions keep the first one.
+  const onNotice = useCallback<NotifyEditor>(
+    (notice) => notify(notice, { type: "warning" }),
+    [notify]
+  )
+  const { trigger } = useFormContext()
+  const labelId = useId()
+  const ackId = useId()
+  const emptyAckId = useId()
+
+  // The refusal whose question the editor answered: a new refusal is a new
+  // question, and so is each new reading of the body (set while rendering,
+  // as React's "storing information from previous renders" does, so the
+  // tick never outlives the reading it answered).
+  const [answered, setAnswered] = useState<ContentRefusal | undefined>()
+  if (stored === undefined && answered !== undefined) {
+    setAnswered(undefined)
+  }
+  const acknowledged = refusal !== undefined && answered === refusal
+
+  // What the validators read (see the module comment), set below.
+  const lossRef = useRef<readonly LostFact[]>([])
+  const refusalRef = useRef(refusal)
+  const acknowledgedRef = useRef(acknowledged)
+  const emptyCopyAskedRef = useRef(false)
+  const storedRef = useRef(stored)
+
+  const noLegacyLoss: Validator = (value: unknown) =>
+    typeof value === "string" && lossRef.current.length > 0
+      ? "editor.loss.blocked"
+      : undefined
+  const refusedBodyAsked: Validator = (value: unknown) =>
+    typeof value === "string" &&
+    refusalRef.current !== undefined &&
+    !acknowledgedRef.current
+      ? "editor.refused.confirm_required"
+      : undefined
+  const emptyCopyAsked: Validator = (value: unknown) =>
+    typeof value === "string" && emptyCopyAskedRef.current
+      ? "editor.empty_copy.confirm_required"
+      : undefined
+  const storedBodyRead: Validator = (value: unknown) =>
+    storedRef.current === undefined ? refuseWhileUnread(value) : undefined
+
+  const {
+    id,
+    field: { name, value, onChange, onBlur, ref },
+  } = useInput({
+    source,
+    format: AS_IS,
+    parse: AS_IS,
+    validate: [storedBodyRead, noLegacyLoss, refusedBodyAsked, emptyCopyAsked],
+  })
+
+  // A loaded version's `""`, which the history also sends for a copy that
+  // the sanitiser refused, is an empty copy until the form holds no body
+  // again (the load undone, or the editor found no change); a new reading of
+  // the body asks again. The `null` of a version without a body is no such
+  // copy: that version had none.
+  const [emptyCopy, setEmptyCopy] = useState<EmptyCopyQuestion>("none")
+  if (value === "" && emptyCopy === "none") {
+    setEmptyCopy("asked")
+  } else if (value === undefined && emptyCopy !== "none") {
+    setEmptyCopy("none")
+  } else if (stored === undefined && emptyCopy === "answered") {
+    setEmptyCopy("asked")
+  }
+  // A version without a body (the first one: a create stores none) loads
+  // `null`, which the editor shows as the empty body; it sends the stored
+  // HTML of that, or `undefined` when that is no change, so the save sends
+  // only a string.
+  const held =
+    typeof value === "string" ? value : value === null ? "" : undefined
+
+  const { editor, loss, flush } = useSiteEditor({
+    stored,
+    lossRef,
+    value: held,
+    onChange,
+    editable: !readOnly,
+    refused: refusal !== undefined,
+    attributes: {
+      role: "textbox",
+      "aria-multiline": "true",
+      "aria-labelledby": labelId,
+      "aria-describedby": `${id}-description ${id}-message`,
+    },
+    notify: onNotice,
+    placeholder: t("editor.placeholder"),
+  })
+
+  // Asked only while the document is empty (once something is typed, the
+  // save no longer empties the body), and only over a stored body that
+  // holds something and that the server served: over a refused one the
+  // refused body's question asks, and over an empty one nothing is lost.
+  const emptyOverBody =
+    emptyCopy !== "none" &&
+    editor?.isEmpty === true &&
+    refusal === undefined &&
+    typeof stored === "string" &&
+    stored !== ""
+
+  useEffect(() => {
+    refusalRef.current = refusal
+    acknowledgedRef.current = acknowledged
+    emptyCopyAskedRef.current = emptyOverBody && emptyCopy === "asked"
+    storedRef.current = stored
+  }, [refusal, acknowledged, emptyOverBody, emptyCopy, stored])
+
+  // react-hook-form focuses the first refused input through its `ref`.
+  useEffect(() => {
+    ref({ focus: () => editor?.commands.focus() })
+  }, [ref, editor])
+
+  return (
+    <FormField id={id} name={name}>
+      <FormLabel id={labelId} htmlFor={undefined}>
+        <FieldTitle label={label} source={source} />
+      </FormLabel>
+      {loss.length === 0 ? null : (
+        <Alert variant="destructive" role="alert">
+          <AlertTriangle aria-hidden />
+          <AlertTitle>{t("editor.loss.title")}</AlertTitle>
+          <AlertDescription>
+            {t("editor.loss.body", {
+              facts: loss.map((fact) => factLabel(fact)).join(", "),
+            })}
+          </AlertDescription>
+        </Alert>
+      )}
+      {refusal === undefined ? null : (
+        <Alert variant="destructive" role="alert">
+          <AlertTriangle aria-hidden />
+          <AlertTitle>{t("editor.refused.title")}</AlertTitle>
+          <AlertDescription className="grid gap-2">
+            <p>
+              {t("editor.refused.body", {
+                reason: t(REFUSAL_REASONS[refusal]),
+              })}
+            </p>
+            <label className="flex items-center gap-2 text-foreground">
+              <Checkbox
+                checked={acknowledged}
+                disabled={readOnly}
+                aria-labelledby={ackId}
+                onCheckedChange={(checked) => {
+                  // Before the check below, which runs before the render.
+                  acknowledgedRef.current = checked
+                  setAnswered(checked ? refusal : undefined)
+                  void trigger(name)
+                }}
+              />
+              <span id={ackId}>{t("editor.refused.confirm")}</span>
+            </label>
+          </AlertDescription>
+        </Alert>
+      )}
+      {!emptyOverBody ? null : (
+        <Alert variant="destructive" role="alert">
+          <AlertTriangle aria-hidden />
+          <AlertTitle>{t("editor.empty_copy.title")}</AlertTitle>
+          <AlertDescription className="grid gap-2">
+            <p>{t("editor.empty_copy.body")}</p>
+            <label className="flex items-center gap-2 text-foreground">
+              <Checkbox
+                checked={emptyCopy === "answered"}
+                disabled={readOnly}
+                aria-labelledby={emptyAckId}
+                onCheckedChange={(checked) => {
+                  // Before the check below, which runs before the render.
+                  emptyCopyAskedRef.current = !checked
+                  setEmptyCopy(checked ? "answered" : "asked")
+                  void trigger(name)
+                }}
+              />
+              <span id={emptyAckId}>{t("editor.empty_copy.confirm")}</span>
+            </label>
+          </AlertDescription>
+        </Alert>
+      )}
+      <div
+        className="rounded-md border border-input"
+        onBlur={(event) => {
+          // Leaving the toolbar for the editing surface is no blur of the
+          // input.
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            flush()
+            onBlur()
+          }
+        }}
+      >
+        {editor === null ? null : (
+          <SiteToolbar
+            editor={editor}
+            disabled={readOnly}
+            measureImage={measureImage}
+            onNotice={onNotice}
+          />
+        )}
+        {/* The hint of an empty editor is the stock Placeholder's
+            `data-placeholder` on its first block, which the site
+            schema's CSS does not style (editor.md §4.3 row 14). */}
+        <EditorContent
+          editor={editor}
+          className="min-h-48 p-3 [&_.ProseMirror]:min-h-44 [&_.ProseMirror]:outline-none [&_.is-editor-empty:first-child]:before:pointer-events-none [&_.is-editor-empty:first-child]:before:float-left [&_.is-editor-empty:first-child]:before:h-0 [&_.is-editor-empty:first-child]:before:text-muted-foreground [&_.is-editor-empty:first-child]:before:content-[attr(data-placeholder)]"
+        />
+      </div>
+      <InputHelperText helperText={helperText} />
+      <FormError />
+    </FormField>
+  )
+}
+
+/** The props of {@link UnreadRichTextGuard}. */
+export interface UnreadRichTextGuardProps {
+  /** The form field of the body editor that is not shown yet, `content`. */
+  readonly source: string
+}
+
+/**
+ * Holds the body's form field while its page shows no editor, because the
+ * stored body is still being read or could not be read: a version loaded
+ * meanwhile („Visszaállítás erre a változatra”, editor.md §12.4) puts its
+ * body into the form, which a save would send past the editor's
+ * canonicalisation and guards. Such a save is refused at the field until
+ * the body is read (the editor then loads the version's copy) or the load
+ * is undone; a save that sends no body goes through.
+ *
+ * @param props - see {@link UnreadRichTextGuardProps}.
+ * @returns the field's refusal, once a save was refused; nothing otherwise.
+ */
+export function UnreadRichTextGuard({ source }: UnreadRichTextGuardProps) {
+  // No `ref` is given to the field: there is nothing to focus, so the
+  // refusal is shown where the editor will be.
+  const {
+    id,
+    field: { name },
+  } = useInput({
+    source,
+    format: AS_IS,
+    parse: AS_IS,
+    validate: (value: unknown) => refuseWhileUnread(value),
+  })
+  return (
+    <FormField id={id} name={name}>
+      <FormError />
+    </FormField>
+  )
+}

@@ -57,6 +57,18 @@ if (hasWindow) {
   window.scrollTo = () => {}
   // jsdom has no `scrollIntoView`, which the history panel calls.
   Element.prototype.scrollIntoView = () => {}
+  // jsdom lays nothing out, and its ranges have no boxes at all. A
+  // ProseMirror view measures the cursor through a range when a command
+  // scrolls it into view (TipTap's `focus()` and `scrollIntoView()`, which
+  // the body editor's toolbar runs), so ranges get the empty boxes that
+  // jsdom gives elements.
+  Range.prototype.getClientRects = function getClientRects(): DOMRectList {
+    return document.createElement("span").getClientRects()
+  }
+  Range.prototype.getBoundingClientRect =
+    function getBoundingClientRect(): DOMRect {
+      return document.createElement("span").getBoundingClientRect()
+    }
 }
 
 // jsdom has no object URLs, which the image input shows a chosen file with.

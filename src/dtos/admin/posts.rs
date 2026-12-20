@@ -317,8 +317,9 @@ impl<'de> Deserialize<'de> for PostRequest {
 /// finding in `problems` (`ContentErrorEnvelope`), and the answer to a body
 /// that the sanitiser changed carries `normalized`, with the stored body.
 // The doc comment above is exported into the TypeScript binding. The body is
-// optional because the post form's content tab, which sends it, comes with
-// the editor; until then the form leaves it out and every save keeps it.
+// optional because the body editor sends it only when it changed, so a save
+// of the other fields keeps the stored bytes (editor.md §4.5, "As built";
+// research: DECISIONS R65 (D292)).
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostEditRequest {

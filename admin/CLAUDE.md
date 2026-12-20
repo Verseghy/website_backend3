@@ -75,7 +75,11 @@ ADR 0005 (bindings) before changing anything here.
   `regeneratePreviewToken`, a post's address on the public website and a
   draft's new preview link, which the post form keeps only while it is open,
   because whoever has a draft's link reads the draft
-  (`src/data-provider/post-link-methods.ts`), `clone`, the copy of a page,
+  (`src/data-provider/post-link-methods.ts`), `getContent`, a post's body
+  as the body editor loads it (`serve_content`, with the reason of a body
+  that the server refused), which the post form reads for each version of
+  the record and never caches beyond it
+  (`src/data-provider/content-methods.ts`), `clone`, the copy of a page,
   which answers the new record (`src/data-provider/clone-methods.ts`),
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads

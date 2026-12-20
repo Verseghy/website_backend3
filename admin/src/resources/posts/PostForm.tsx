@@ -6,7 +6,8 @@
  * the labels, the author and the colour, „Képek” the index image and the
  * gallery, and the last one the switches „Közzétéve” and „Kiemelt” and the
  * post's address on the public website, a draft's preview link
- * (`./PostLink.tsx`, POS-H06, POS-H07). The content comes with its own slice.
+ * (`./PostLink.tsx`, POS-H06, POS-H07). „Tartalom” has the body editor
+ * (`SiteRichTextInput`, parity POS-C02) on the edit page.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
@@ -38,6 +39,15 @@
  *   draft's version without an author leaves a published post published, so
  *   its save is refused at the author until the editor picks one or turns
  *   „Közzétéve” off (ADR 0018 §1.3).
+ * - The body is read through `serve_content` when the edit page opens and
+ *   after each save, and a save sends it only when the editor changed it
+ *   (editor.md §4.5). A body that the server refused to serve opens empty
+ *   with a warning, and a save of a new body over it asks first (ADR 0108
+ *   Q6; research: DECISIONS R69 (D325)). „Visszaállítás erre a változatra”
+ *   loads the version's body too, in the editor's form (editor.md §12.4):
+ *   a save of it waits until the stored body is read, and a version whose
+ *   body came as `""` over a body that holds something asks before the save
+ *   empties it.
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
  *   editor takes it off, so a restore brings it back (ADR 0011 §3; research:
@@ -56,7 +66,7 @@ import {
   useDataProvider,
   useRecordContext,
 } from "ra-core"
-import { useEffect, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useWatch } from "react-hook-form"
 
 import { parseErrorEnvelope } from "@/api/error-envelope"
@@ -64,6 +74,11 @@ import { invalidateAccessChecks } from "@/auth/access-checks"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { PostResponse } from "@/bindings/PostResponse"
 import { BooleanInput, TextInput } from "@/components/admin"
+import {
+  SiteRichTextInput,
+  UnreadRichTextGuard,
+} from "@/components/site-rich-text/SiteRichTextInput"
+import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
@@ -312,17 +327,138 @@ function PostPublishing() {
   )
 }
 
+/** The query key of a post's stored body at one version of the post. */
+function contentQueryKey(
+  id: PostResponse["id"],
+  version: string
+): readonly unknown[] {
+  return [POSTS_RESOURCE, "content", id, version]
+}
+
 /**
- * What the „Tartalom” tab shows until its slice fills it.
+ * The body of one post, read through `serve_content` (`getContent`).
  *
- * @returns the notice.
+ * @param props - `id`: the post; `version`: the version of the post that the
+ *   form's values are based on, so a save, or a newer reading of a form that
+ *   nobody typed into, reads the body again; `readOnly`: whether the writer
+ *   lock covers the post.
+ * @returns the editor once the body is known; until then the notice of its
+ *   read, or why it could not be read with „Újra”, beside the guard that
+ *   holds back the save of a version's body loaded meanwhile.
  */
-function ComingTab() {
+function PostBody({
+  id,
+  version,
+  readOnly,
+}: {
+  readonly id: PostResponse["id"]
+  readonly version: string
+  readonly readOnly: boolean
+}) {
   const t = useT()
+  const dataProvider = useDataProvider<AdminDataProvider>()
+  const { data, isError, refetch } = useQuery({
+    queryKey: contentQueryKey(id, version),
+    queryFn: async ({ signal }) => {
+      const { data } = await dataProvider.getContent(POSTS_RESOURCE, {
+        id,
+        signal,
+      })
+      // A refusal that signed the user out arrives as `{ data: {} }`
+      // (ra-core's useDataProvider): no body to edit.
+      if (!("content" in data)) {
+        throw new Error("The post's body was not answered.")
+      }
+      return data
+    },
+    // Read when the version changes, never on its own: a body read again
+    // under the editor would need to be compared with what was typed.
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    networkMode: "always",
+  })
+  // The editor opens only once the body is known: what was typed into an
+  // empty editor before would replace the stored body. Later readings (after
+  // a save) keep it open with what it shows.
+  // Set while rendering, as React's "storing information from previous
+  // renders" does, so the editor never misses the first answer for a render.
+  const [opened, setOpened] = useState(false)
+  if (!opened && data !== undefined) {
+    setOpened(true)
+  }
+  const unreadable = isError ? (
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+      <span className="text-destructive">
+        {t("resources.posts.content.unreadable")}
+      </span>
+      <Button type="button" variant="outline" onClick={() => void refetch()}>
+        {t("resources.posts.content.retry")}
+      </Button>
+    </div>
+  ) : null
+  if (!opened && data === undefined) {
+    // A version loaded meanwhile would put its body into the form, which
+    // the guard holds back until the editor can load it (editor.md §12.4).
+    return (
+      <>
+        {unreadable ?? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("resources.posts.content.loading")}
+          </p>
+        )}
+        <UnreadRichTextGuard source="content" />
+      </>
+    )
+  }
   return (
-    <p className="text-sm text-muted-foreground">
-      {t("resources.posts.tabs.coming")}
-    </p>
+    <>
+      {unreadable}
+      <SiteRichTextInput
+        source="content"
+        label="resources.posts.fields.content"
+        helperText="resources.posts.help.content"
+        stored={data === undefined ? undefined : data.content}
+        refusal={data?.refusal}
+        // Also while another version's body is read, so that nothing is
+        // typed over a body that the editor has not shown.
+        readOnly={readOnly || data === undefined}
+      />
+    </>
+  )
+}
+
+/**
+ * The „Tartalom” tab: the body editor on the edit page (parity POS-C02,
+ * editor.md §4.5). The create page has none, because the server's create
+ * takes no body: the tab says that the body is written after the first save.
+ *
+ * @returns the tab's content.
+ */
+function PostContent() {
+  const t = useT()
+  const post = useRecordContext<PostResponse>()
+  const locked = useIsLocked()
+  // The form's version moves with the values that a save or a new reading
+  // puts into the form, in the same render as the body's value, so the
+  // editor never sees the old version's body with the new values.
+  const version: unknown = useWatch({ name: "version" })
+  if (post?.id === undefined) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t("resources.posts.content.after_create")}
+      </p>
+    )
+  }
+  // Keyed by the post: another post shown in the same page gets an editor
+  // of its own, with nothing of the last one's (its ticks, what it sent).
+  return (
+    <PostBody
+      key={post.id}
+      id={post.id}
+      version={typeof version === "string" ? version : post.version}
+      readOnly={locked}
+    />
   )
 }
 
@@ -336,7 +472,7 @@ const POST_TABS: FormTabsProps["tabs"] = [
   {
     name: "content",
     label: "resources.posts.tabs.content",
-    content: <ComingTab />,
+    content: <PostContent />,
   },
   {
     name: "images",

@@ -6,6 +6,7 @@ import { createDataProvider } from "@/data-provider/data-provider"
 
 import {
   createPostHandlers,
+  parseContent,
   parsePost,
   parsePostDefaults,
   parsePostLink,
@@ -145,6 +146,60 @@ describe("postEditRequest", () => {
   it("sends no gallery for a form without one: the server refuses that, and keeps it", () => {
     const request = postEditRequest({ ...POST, images: undefined })
     expect(JSON.parse(JSON.stringify(request))).not.toHaveProperty("images")
+  })
+
+  it.each(["<h2>Új</h2>", ""])(
+    "sends the body %j that the body editor holds",
+    (content) => {
+      expect(postEditRequest({ ...POST, content })).toEqual({
+        ...postRequest(POST),
+        index_image: POST.index_image,
+        images: POST.images,
+        content,
+      })
+    }
+  )
+
+  it.each([undefined, null, 7])(
+    "sends no body for %j, so the server keeps the stored one byte for byte",
+    (content) => {
+      expect(postEditRequest({ ...POST, content })).not.toHaveProperty(
+        "content"
+      )
+    }
+  )
+})
+
+describe("parseContent", () => {
+  it.each([
+    { content: "<p>Szia</p>" },
+    { content: "" },
+    { content: null },
+    ...(
+      [
+        "content_too_large",
+        "content_too_deep",
+        "content_not_normalisable",
+        "invariant_violated",
+      ] as const
+    ).map((refusal) => ({ content: "", refusal })),
+  ])("reads %j", (answer) => {
+    expect(parseContent(answer)).toEqual(answer)
+  })
+
+  it.each([
+    null,
+    "<p>Szia</p>",
+    {},
+    { content: 7 },
+    { content: "<p>Szia</p>", extra: true },
+    // A refusal stands only beside the empty body that it explains.
+    { content: "<p>Szia</p>", refusal: "content_too_deep" },
+    { content: null, refusal: "content_too_deep" },
+    { content: "", refusal: "content_unknown" },
+    { content: "", refusal: null },
+  ])("refuses %j", (value) => {
+    expect(parseContent(value)).toBeUndefined()
   })
 })
 
@@ -385,4 +440,69 @@ describe("the trash methods", () => {
       ])
     }
   )
+})
+
+describe("the body method", () => {
+  /**
+   * The real provider with the posts' handlers over one canned answer.
+   *
+   * @param body - the answer's body.
+   * @param status - its status.
+   * @returns the provider and the `fetch` stub.
+   */
+  function provider(body: unknown, status = 200) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify(body), { status }))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { posts: createPostHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  it("reads the post's body as the editor loads it, with the caller's signal", async () => {
+    const { signal } = new AbortController()
+    const answer = { content: "", refusal: "content_too_deep" }
+    const { provider: data, fetch } = provider(answer)
+    await expect(
+      data.getContent("posts", { id: "7", signal })
+    ).resolves.toEqual({ data: answer })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/posts/7/content",
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("refuses an answer that is no body", async () => {
+    const { provider: data } = provider({ content: "<p>x</p>", refusal: "x" })
+    await expect(data.getContent("posts", { id: 7 })).rejects.toThrow()
+  })
+
+  it("rejects with the server's refusal, such as a sanitiser without a place", async () => {
+    const { provider: data } = provider(
+      {
+        error: "server_busy",
+        description: "English text",
+        field: null,
+        params: {},
+      },
+      503
+    )
+    await expect(data.getContent("posts", { id: 7 })).rejects.toMatchObject({
+      status: 503,
+    })
+  })
+
+  it("sends nothing for an id that names no post", async () => {
+    const { provider: data, fetch } = provider({ content: null })
+    await expect(data.getContent("posts", { id: "abc" })).rejects.toMatchObject(
+      { status: 404 }
+    )
+    expect(fetch).not.toHaveBeenCalled()
+  })
 })
