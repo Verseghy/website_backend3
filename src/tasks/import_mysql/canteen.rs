@@ -14,19 +14,26 @@
 //! legacy value, the dishes' audit instants, each day's midnight and each
 //! day's audit values by the same cut-off.
 //!
-//! D7 (§8.1): the days with fewer than two dishes are imported unchanged.
-//! The run's detector lists each on the sign-off sheet and in the report's
-//! Defects part, and the day is an exempted row of its table
-//! (`Exemption::DishCount`, §4.3).
+//! D6 (§6.7, §8.1), two or more days on one date, runs first, before
+//! anything is written: the run's detector pairs every such date with its
+//! `[[canteen_duplicate]]` entry (`DuplicateDates`), so `apply` stops at a
+//! date that no entry covers or whose `expect_ids` no longer name every day
+//! on it, while a dry run keeps the proposed default (the day with the most
+//! dishes; on a tie, the later id) and fails at its end. Each other day of
+//! a resolved date leaves `canteen_days` through `EntityTable::drop_row` by
+//! D6, which V1 and V2 take off as a documented delta (`DOCUMENTED_DROPS`),
+//! its links leave `canteen_day_dishes` through `JoinTable::drop_rows` by
+//! D6, whose count V1 takes off as the delta that §10 documents for that
+//! table (`DOCUMENTED_LINK_DROPS`), and the table's activity entry records
+//! every day of the resolved dates under `D6` (§5.4). The days' menus,
+//! the one content of the sign-off sheet, are handed over beside the
+//! Defects part, before the detector runs (`ReportParts::duplicate_menus`,
+//! ADR 0047 §3).
 //!
-//! D6 (§8.1), the duplicate days, comes with its own detector: until then
-//! no day is dropped, and the second live day of a date is refused by the
-//! unique index `canteen_days_live_date` (`apply` stops at it, a dry run
-//! lists it; §4.2). The route for its resolutions is here already: a day
-//! that a resolution drops leaves the table through
-//! `EntityTable::drop_row`, which V1 and V2 take off as a documented delta
-//! (`DOCUMENTED_DROPS`), and its links through `JoinTable::drop_rows`,
-//! whose count V1 of `canteen_day_dishes` takes off (§6.8, §10).
+//! D7 (§8.1): the days that D6 keeps with fewer than two dishes are
+//! imported unchanged. The run's detector lists each on the sign-off sheet,
+//! with its date, and in the report's Defects part, and the day is an
+//! exempted row of its table (`Exemption::DishCount`, §4.3).
 //!
 //! A row that a rule of the target refuses (a blank dish name, an unknown
 //! course, a day without a stored midnight, a wall time that the spring
@@ -51,8 +58,9 @@ use super::{
 use crate::{
     domain::import_mysql::{
         canteen::{
-            DAY_TIME_COLUMNS, DISH_TIME_COLUMNS, DayLinks, FewDishes, LEGACY_DAYS, LEGACY_DISHES,
-            LEGACY_LINKS, LegacyDay, LegacyDayDish, LegacyDish, counted_days, day_links,
+            CountedDay, DAY_TIME_COLUMNS, DISH_TIME_COLUMNS, DayDrops, DayLinks, DuplicateDates,
+            FewDishes, LEGACY_DAYS, LEGACY_DISHES, LEGACY_LINKS, LegacyDay, LegacyDayDish,
+            LegacyDish, counted_days, day_links, duplicate_menus,
         },
         defects::{DefectDetector, DefectId},
         options::CanteenAuditLocalBefore,
@@ -158,16 +166,19 @@ pub fn decode(read: &SourceRead) -> Result<SourceCanteen> {
 /// and checks the two entity tables' times (V11).
 ///
 /// - `writer`: the run's table writer.
-/// - `detector`: the run's defect detector, which lists D7.
+/// - `detector`: the run's defect detector, which decides D6 and lists D7.
 /// - `source`: the decoded source rows ([`decode`]).
 /// - `cutoff`: the run's `canteen_audit_local_before`, which decides how
 ///   each audit value of `canteen_data` is read (data-migration.md §5.2).
-/// - `parts`: the run's report, which gains the D7 records and the table
+/// - `parts`: the run's report, which gains the menus of the duplicate
+///   dates for the sign-off sheet, the D6 and D7 records and the table
 ///   reports of the three tables, also when a step fails.
 ///
 /// # Errors
 ///
-/// Every error of [`TableWriter::write_with_times`] and
+/// In `apply`, the first D6 problem (a date that no entry covers, or an
+/// entry that does not match the source), before anything is written; and
+/// every error of [`TableWriter::write_with_times`] and
 /// [`TableWriter::write_links`]: in `apply`, the first row that a rule of
 /// the target refuses; in both modes, a failed V1 to V3 or V11. D7 has no
 /// entries, so it never fails the run.
@@ -184,27 +195,34 @@ pub async fn import(
         .iter()
         .map(|dish| (i64::from(dish.id.get()), dish.course))
         .collect();
-    // D6 drops no day until its detector comes (module documentation).
-    let dropped_days: BTreeSet<i64> = BTreeSet::new();
-    let links = day_links(&source.links, &courses, &dropped_days);
+
+    // D6 compares every day with every legacy link it has, and the editors
+    // see the menus that the source holds, whatever D6 decides. The menus
+    // are handed over before the detector runs, so that a run that stops at
+    // D6 still shows them on its sign-off sheet.
+    let every_link = day_links(&source.links, &courses, &BTreeSet::new());
+    parts.duplicate_menus = duplicate_menus(&source.days.rows, &source.dishes.rows, &every_link);
+    let counted = counted_days(&source.days.rows, &every_link.dish_counts());
+    let decisions = detector
+        .run(&DuplicateDates, &counted, &mut parts.defects)
+        .map_err(Error::msg)?;
+    let drops = DayDrops::from(&decisions);
+    let links = day_links(&source.links, &courses, drops.dropped());
 
     // D7 has no entries: its days are listed and imported unchanged, so the
     // decisions hold nothing for the step to apply. A day that D6 drops is
-    // not imported at all, so D7 does not judge it.
-    let kept_days: Vec<LegacyDay> = source
-        .days
-        .rows
-        .iter()
-        .filter(|day| !dropped_days.contains(&i64::from(day.id.get())))
-        .cloned()
+    // not imported at all, so D7 does not judge it; a kept day has the same
+    // links as before the drop.
+    let kept_days: Vec<CountedDay> = counted
+        .into_iter()
+        .filter(|day| !drops.dropped().contains(&i64::from(day.id.get())))
         .collect();
-    let counted = counted_days(&kept_days, &links.dish_counts());
     detector
-        .run(&FewDishes, &counted, &mut parts.defects)
+        .run(&FewDishes, &kept_days, &mut parts.defects)
         .map_err(Error::msg)?;
 
     import_dishes(writer, &source.dishes, parts).await?;
-    import_days(writer, &source.days, &links, &dropped_days, cutoff, parts).await?;
+    import_days(writer, &source.days, &links, &drops, cutoff, parts).await?;
     import_links(writer, source.links.len(), &links, parts).await
 }
 
@@ -267,8 +285,9 @@ async fn import_dishes(
 /// - `writer`: the run's table writer.
 /// - `source`: the decoded days, with what the session read of the table.
 /// - `links`: the positioned links, from which each day's dish ids come.
-/// - `dropped_days`: the ids of the days that a D6 resolution drops, which
-///   are not written and which V1 and V2 take off as a documented delta.
+/// - `drops`: the days that D6 drops, which are not written and which V1
+///   and V2 take off as a documented delta, and the days of every date it
+///   resolves, which the table's activity entry records.
 /// - `cutoff`: the run's `canteen_audit_local_before`.
 /// - `parts`: the run's report, which gains the table report of
 ///   `canteen_days`.
@@ -280,15 +299,20 @@ async fn import_days(
     writer: &TableWriter<'_>,
     source: &Decoded<Vec<LegacyDay>>,
     links: &DayLinks,
-    dropped_days: &BTreeSet<i64>,
+    drops: &DayDrops,
     cutoff: CanteenAuditLocalBefore,
     parts: &mut ReportParts,
 ) -> Result<()> {
     let mut table = EntityTable::new(source.read.clone());
+    if !drops.resolved().is_empty() {
+        table
+            .resolved
+            .insert(DefectId::D6, drops.resolved().clone());
+    }
     let mut expected = ExpectedTimes::new(&DAY_TIME_COLUMNS);
     for day in &source.rows {
         let id = i64::from(day.id.get());
-        if dropped_days.contains(&id) {
+        if drops.dropped().contains(&id) {
             table.drop_row(day.id, DefectId::D6);
             continue;
         }
@@ -332,8 +356,9 @@ async fn import_days(
 /// - `writer`: the run's table writer.
 /// - `source_rows`: how many rows the session read of
 ///   `canteen_pivot_menus_data`, one link each.
-/// - `links`: the positioned links, and how many were left out with a
-///   dropped day.
+/// - `links`: the positioned links, and how many were dropped with a day
+///   that D6 drops, which V1 takes off as the delta that data-migration.md
+///   §10 documents for the table.
 /// - `parts`: the run's report, which gains the table report of
 ///   `canteen_day_dishes`.
 ///
@@ -348,7 +373,7 @@ async fn import_links(
 ) -> Result<()> {
     let link_table = SourceTable::from_name(LEGACY_LINKS).map_err(Error::msg)?;
     let mut table = JoinTable::new(link_table, source_rows);
-    table.drop_rows(links.dropped);
+    table.drop_rows(links.dropped, DefectId::D6);
     for link in &links.links {
         table.add(JoinRow {
             key: RowKey::new(vec![

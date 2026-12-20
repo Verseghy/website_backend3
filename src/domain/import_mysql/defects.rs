@@ -85,10 +85,10 @@
 //! 0052). None of them can hold free text, so what a rule records cannot
 //! carry a name or content into either file. A rule's own resolution type
 //! stays with its step, and reaches the report only through the [`Value`]
-//! it is shown as ([`Proposal::shown`]). The one planned exception is D6's
-//! two menus side by side, dish names that the public site already shows,
-//! which the D6 detector adds to the sheet with its own column and test
-//! (ADR 0047 §3, `super::signoff`).
+//! it is shown as ([`Proposal::shown`]). The one exception is D6's menus
+//! side by side, dish names that the public site already shows, which never
+//! enter the Defects part: the canteen step hands them to the sheet beside
+//! it (`super::signoff::DuplicateMenus`, ADR 0047 §3).
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},

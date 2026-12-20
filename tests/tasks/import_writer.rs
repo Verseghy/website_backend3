@@ -18,8 +18,8 @@ use backend3::{
             source_session::{AutoIncrement, SourceFacts},
             source_tables::SourceTable,
             tables::{
-                CheckOutcome, ExemptedRow, Exemption, SourceRows, TableChecks, TableReport,
-                TargetRule,
+                CheckOutcome, ExemptedRow, Exemption, JoinDrops, SourceRows, TableChecks,
+                TableKind, TableReport, TargetRule,
             },
             values::RowKey,
         },
@@ -608,18 +608,30 @@ fn assignment(role_id: i64, user_id: i64) -> JoinRow<user_roles::ActiveModel> {
 }
 
 /// Writes `rows` into `user_roles`, from a legacy table of `source_rows` rows
-/// of which one is dropped, beside the accounts 1 to 600, in an import
-/// transaction of `mode`.
+/// of which a rule of §6 leaves one out, beside the accounts 1 to 600, in an
+/// import transaction of `mode`.
 async fn write_assignments(
     db: &DatabaseConnection,
     mode: Mode,
     source_rows: usize,
     rows: impl IntoIterator<Item = JoinRow<user_roles::ActiveModel>>,
 ) -> (Result<()>, TableReport) {
+    write_assignments_dropping(db, mode, source_rows, |table| table.leave_out(1), rows).await
+}
+
+/// Writes `rows` into `user_roles` as [`write_assignments`] does, with the
+/// drops that `drop` records in place of the one row left out.
+async fn write_assignments_dropping(
+    db: &DatabaseConnection,
+    mode: Mode,
+    source_rows: usize,
+    drop: impl FnOnce(&mut JoinTable<user_roles::ActiveModel>),
+    rows: impl IntoIterator<Item = JoinRow<user_roles::ActiveModel>>,
+) -> (Result<()>, TableReport) {
     let source = SourceFacts::checked(Vec::new(), None, snapshot_at()).expect("no timestamp");
     let legacy = SourceTable::from_name("model_has_roles").expect("allow-listed");
     let mut table = JoinTable::new(legacy, source_rows);
-    table.drop_rows(1);
+    drop(&mut table);
     for row in rows {
         table.add(row);
     }
@@ -656,7 +668,11 @@ async fn a_join_table_is_written_with_one_entry_and_no_revision() {
         let (result, report) = write_assignments(&ctx.db, Mode::Apply, 601, rows).await;
         result.expect("every row is written");
         let legacy = SourceTable::from_name("model_has_roles").expect("allow-listed");
-        let mut expected = TableReport::join("user_roles", legacy, 601, 1);
+        let left_out = JoinDrops {
+            left_out: 1,
+            ..JoinDrops::default()
+        };
+        let mut expected = TableReport::join("user_roles", legacy, 601, left_out);
         expected.rows = 600;
         expected.checks.v1 = CheckOutcome::Passed;
         assert_eq!(report, expected);
@@ -678,6 +694,52 @@ async fn a_join_table_is_written_with_one_entry_and_no_revision() {
         assert_eq!(
             (&details["source_rows"], &details["rows"]),
             (&json!(601), &json!(600))
+        );
+    })
+    .await;
+}
+
+/// A link drop is a delta only where §10 documents it for the table (D8 in
+/// `post_labels`, D6 in `canteen_day_dishes`): a role assignment that a step
+/// drops by D6 is still expected, so V1 fails in either mode and names the
+/// defect, while the report still counts the drop, as the maintainer
+/// answered on 2026-12-19 ("Name the defect and check it against a list",
+/// research: DECISIONS R68 (D319)).
+#[tokio::test]
+async fn a_link_drop_that_section_10_does_not_document_for_the_table_fails_v1() {
+    with_app(|_router, ctx| async move {
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let rows = [assignment(1, 5), assignment(1, 6)];
+            let drop = |table: &mut JoinTable<_>| {
+                table.leave_out(1);
+                table.drop_rows(2, DefectId::D6);
+                // Dropping nothing records nothing.
+                table.drop_rows(0, DefectId::D8);
+            };
+            let (result, report) = write_assignments_dropping(&ctx.db, mode, 5, drop, rows).await;
+            assert_eq!(
+                result.expect_err("D6 drops no role assignment").to_string(),
+                "refusing to import: V1 failed for `user_roles`: it has 2 rows, but its legacy \
+                 table has 5, of which 1 are dropped and 0 refused; still expected, because \
+                 data-migration.md §10 documents no such delta for the table: 2 rows dropped by \
+                 D6 (data-migration.md §10)",
+                "{mode:?}"
+            );
+            assert_eq!(report.dropped_rows(), 3, "{mode:?}");
+            assert_eq!(report.checks.v1, CheckOutcome::Failed, "{mode:?}");
+            assert_eq!(
+                report.kind,
+                TableKind::Join(JoinDrops {
+                    left_out: 1,
+                    by_defect: [(DefectId::D6, 2)].into(),
+                }),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            scalar::<i64>(&ctx.db, "SELECT count(*) FROM user_roles").await,
+            0,
+            "nothing is left"
         );
     })
     .await;

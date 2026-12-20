@@ -827,8 +827,16 @@ is its specification; each slice adds the step for its own tables.
    their parent's snapshot, section 5.4), so the writer inserts the rows,
    writes the activity entry and checks V1. `JoinTable::new` takes the number
    of legacy rows that its step decoded from the session's read, one for each
-   row read; each is `add`ed, with its legacy key for a refusal, or counted
-   by `drop_rows` when a rule of section 6 leaves it out.
+   row read; each is `add`ed, with its legacy key for a refusal, or counted:
+   by `leave_out` when a rule of section 6 leaves it out (a deleted
+   account's role assignment), by `drop_rows` with the defect whose
+   resolution drops it with the row it links (D8's collapsed pairs, the
+   links of D6's dropped days). V1 takes off a defect's link drops only
+   where section 10 documents that delta for the table, as for an entity
+   table: a new one joins `DOCUMENTED_LINK_DROPS` beside
+   `DOCUMENTED_DROPS`, and any other still fails V1, by the defect's name
+   (the maintainer's answer of 2026-12-19, "Name the defect and check it
+   against a list", research: DECISIONS R68 (D319)).
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
@@ -855,8 +863,8 @@ is its specification; each slice adds the step for its own tables.
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
    detector fills the Defects part and the sheet (`parts.defects`); a
-   defect that needs another column on the sheet (D1's and D5's current
-   date, `signoff::shows_current`; D6's menus) adds it in
+   defect that needs another column on the sheet (D1's, D5's and D7's
+   current date, `signoff::shows_current`) adds it in
    `src/domain/import_mysql/signoff.rs`, whose property test checks every
    line of a section against that section's columns, and says how its
    table words NULL (`signoff::null_text`). All text on the sheet is Hungarian
@@ -865,8 +873,10 @@ is its specification; each slice adds the step for its own tables.
    `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
    stay English. Nothing but legacy ids, calendar days, instants, SHA-256
    digests, index image paths, the words of `Word` and live-site paths may
-   go on the sheet, and the D6 detector's two menus (dish names, never a
-   person's name; ADR 0047 §3). A step that fills a Markdown section
+   go on the sheet, and D6's menus side by side (dish names, never a
+   person's name; ADR 0047 §3), which the canteen step hands over in
+   `ReportParts::duplicate_menus`, beside the Defects part and never in it,
+   and which only `signoff::render` shows. A step that fills a Markdown section
    replaces its "No import step of this build reports here yet." line. Add
    new `summary.json` fields without changing `REPORT_FORMAT`; rename or
    remove one only with a `REPORT_FORMAT` bump.

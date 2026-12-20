@@ -186,7 +186,7 @@ pub async fn import(
 
     let table = SourceTable::from_name(LEGACY_USER_ROLES).map_err(Error::msg)?;
     let mut roles = JoinTable::new(table, source.user_roles.len());
-    roles.drop_rows(checked.orphans.len());
+    roles.leave_out(checked.orphans.len());
     for row in &checked.roles {
         roles.add(JoinRow {
             key: row.key.clone(),
