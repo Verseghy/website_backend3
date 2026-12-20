@@ -268,26 +268,17 @@ fn restore_date_taken_envelope(date: NaiveDate) -> ErrorEnvelope {
 ///
 /// - `refusal`: why: another live day has the date
 ///   (`409 canteen.restore_date_taken`, with `date`, the day as ADR 0021 §5
-///   writes it), the day does not hold 2 or 3 dishes
-///   (`409 canteen.restore_dish_count`, with `count`, the number it holds),
-///   or dishes of the day are in the trash (`409
+///   writes it), or dishes of the day are in the trash (`409
 ///   canteen.restore_dish_trashed`, with `dishes`, their names in quotation
 ///   marks in the order of the day's slots,
-///   `domain::trash::Dependents::named`).
+///   `domain::trash::Dependents::named`). The number of the dishes refuses
+///   no restore (research: DECISIONS R66 (D305)).
 ///
 /// `field` is `null`: a restore sends no field.
 #[must_use]
 pub fn restore_refusal_envelope(refusal: &RestoreRefusal) -> ErrorEnvelope {
     match refusal {
         RestoreRefusal::DateTaken { date } => restore_date_taken_envelope(*date),
-        RestoreRefusal::DishCount { count } => ErrorEnvelope {
-            params: BTreeMap::from([(
-                "count".to_owned(),
-                // At most a handful: a day has at most three slots.
-                ErrorParam::Number(i64::try_from(*count).unwrap_or(i64::MAX)),
-            )]),
-            ..ErrorEnvelope::new(ErrorCode::CanteenRestoreDishCount)
-        },
         RestoreRefusal::DishesTrashed { dishes } => ErrorEnvelope {
             params: BTreeMap::from([("dishes".to_owned(), ErrorParam::Text(dishes.named()))]),
             ..ErrorEnvelope::new(ErrorCode::CanteenRestoreDishTrashed)
@@ -585,18 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_that_its_dishes_refuse_is_a_409_with_the_count_or_the_dishes() {
-        let count = restore_refusal_envelope(&RestoreRefusal::DishCount { count: 1 });
-        assert_eq!(count.error.status(), 409);
-        assert_eq!(
-            serde_json::to_value(&count).expect("serializes"),
-            json!({
-                "error": "canteen.restore_dish_count",
-                "description": ErrorCode::CanteenRestoreDishCount.default_description(),
-                "field": null,
-                "params": {"count": 1},
-            })
-        );
+    fn a_restore_that_its_dishes_refuse_is_a_409_that_names_the_trashed_dishes() {
         let trashed = restore_refusal_envelope(&RestoreRefusal::DishesTrashed {
             dishes: Dependents {
                 total: 2,

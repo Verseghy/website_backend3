@@ -40,6 +40,7 @@ import {
   createFailure,
   entryKey,
   extraEntries,
+  hasExactName,
   shownGroups,
   slotCourse,
 } from "./DishPicker"
@@ -67,13 +68,27 @@ const ANSWER: DishPickerResponse = {
   groups: [
     {
       course: "main_dish",
-      dishes: [{ id: 8, name: "Rántott sajt", days: 12, last_used: null }],
+      dishes: [
+        {
+          id: 8,
+          name: "Rántott sajt",
+          days: 12,
+          last_used: null,
+          exact: false,
+        },
+      ],
     },
     {
       course: "dessert",
       dishes: [
-        { id: 9, name: "Palacsinta", days: 5, last_used: "2026-11-30" },
-        { id: 10, name: "Palacsinta", days: 0, last_used: null },
+        {
+          id: 9,
+          name: "Palacsinta",
+          days: 5,
+          last_used: "2026-11-30",
+          exact: false,
+        },
+        { id: 10, name: "Palacsinta", days: 0, last_used: null, exact: false },
       ],
     },
   ],
@@ -266,6 +281,7 @@ describe("the dish picker's answer", () => {
             name: `Étel ${String(index)}`,
             days: 1,
             last_used: null,
+            exact: false,
           })),
         },
       ],
@@ -386,6 +402,107 @@ describe("creating a dish in the picker", () => {
       expect(onChange).toHaveBeenLastCalledWith(31)
     })
     expect(shown()).toEqual(["Túrós csusza"])
+  })
+
+  it("offers „Új étel” beside dishes that only contain the term and beside another course's dish of the name, but not when the slot's course has the name (D306)", async () => {
+    // The server marks a dish whose name is the term without regard to case
+    // and accents (`exact`); the stub answers as it would for each term.
+    const cheese = {
+      id: 8,
+      name: "Rántott sajt",
+      days: 12,
+      last_used: null,
+      exact: false,
+    }
+    const answers = new Map<string, DishPickerResponse>([
+      ["", ANSWER],
+      ["sajt", { groups: [{ course: "main_dish", dishes: [cheese] }] }],
+      [
+        "palacsinta",
+        {
+          groups: ANSWER.groups
+            .filter(({ course }) => course === "dessert")
+            .map((group) => ({
+              ...group,
+              dishes: group.dishes.map((dish) => ({ ...dish, exact: true })),
+            })),
+        },
+      ],
+      [
+        "rantott SAJT",
+        {
+          groups: [
+            { course: "main_dish", dishes: [{ ...cheese, exact: true }] },
+          ],
+        },
+      ],
+    ])
+    const { create, onChange } = mount(null, {
+      getDishPicker: ({ term }) =>
+        Promise.resolve({ data: answers.get(term) ?? NOTHING }),
+    })
+    const cheeseName = `Rántott sajt ${fill(own.usage, { days: 12 })}`
+    /** Types a term in place of the last one, and waits for its answer. */
+    const search = async (term: string, names: readonly string[]) => {
+      const box = await searchBox()
+      await userEvent.clear(box)
+      await userEvent.type(box, term)
+      await waitFor(() => {
+        expect(
+          screen.getByRole("listbox", { name: picker.offered })
+        ).toHaveAttribute("aria-busy", "false")
+        expect(optionNames()).toEqual(names)
+      })
+    }
+    await userEvent.click(opener(picker.choose))
+    await screen.findByRole("group", { name: courses.main_dish })
+    // A dish that only contains the term: „Új étel” stands after it.
+    await search("sajt", [cheeseName, fill(own.create, { name: "sajt" })])
+    expect(screen.getByRole("status")).toHaveTextContent("")
+    // The name in another course than the slot's main dish.
+    await search("palacsinta", [
+      `Palacsinta ${fill(own.usage_last, { days: 5, day: "2026. 11. 30." })}`,
+      `Palacsinta ${fill(own.usage, { days: 0 })}`,
+      fill(own.create, { name: "palacsinta" }),
+    ])
+    // The name in the slot's course, in another case and without accents:
+    // no „Új étel”. This answer lists no other dish, so Enter picks it; the
+    // server's order puts no exact name first (ADR 0018 §4.3).
+    await search("rantott SAJT", [cheeseName])
+    await userEvent.keyboard("{Enter}")
+    expect(onChange).toHaveBeenLastCalledWith(8)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it("creates „Új étel” beside a dish that only contains the term", async () => {
+    const created: DishResponse = {
+      id: 33,
+      name: "Sajt",
+      course: "main_dish",
+      version: V,
+    }
+    const { create, onChange } = mount(null, {
+      createDishInPicker: () => Promise.resolve({ data: created }),
+      dishes: [...DISHES, created],
+    })
+    await userEvent.click(opener(picker.choose))
+    await userEvent.type(await searchBox(), "Sajt")
+    // The answer's dishes come first; the arrow keys reach „Új étel” last.
+    await screen.findByRole("option", {
+      name: fill(own.create, { name: "Sajt" }),
+    })
+    const count = screen.getAllByRole("option").length
+    for (let step = 1; step < count; step += 1) {
+      await userEvent.keyboard("{ArrowDown}")
+    }
+    await userEvent.keyboard("{Enter}")
+    expect(create).toHaveBeenCalledWith("dishes", {
+      name: "Sajt",
+      course: "main_dish",
+    })
+    await waitFor(() => {
+      expect(onChange).toHaveBeenLastCalledWith(33)
+    })
   })
 
   it("creates the dish in the course that the editor switched the slot to", async () => {
@@ -563,7 +680,13 @@ describe("creating a dish in the picker", () => {
 
 describe("the picker's helpers", () => {
   it("keys each entry uniquely within its kind", () => {
-    const dish = { id: 8, name: "Rántott sajt", days: 1, last_used: null }
+    const dish = {
+      id: 8,
+      name: "Rántott sajt",
+      days: 1,
+      last_used: null,
+      exact: false,
+    }
     expect(entryKey({ kind: "dish", dish, course: "main_dish" })).toBe("dish-8")
     expect(entryKey({ kind: "create", name: "Tökleves" })).toBe("create")
     expect(
@@ -593,20 +716,102 @@ describe("the picker's helpers", () => {
     ])
   })
 
-  it("offers „Új étel” only for an answered term that matched nothing, and the taken dish instead after a refusal", () => {
-    const base = { term: "Tökleves", isAnswered: true, offered: 0 }
-    expect(extraEntries({ ...base, taken: undefined })).toEqual([
-      { kind: "create", name: "Tökleves" },
-    ])
-    expect(extraEntries({ ...base, offered: 1, taken: undefined })).toEqual([])
-    expect(extraEntries({ ...base, term: "", taken: undefined })).toEqual([])
+  it("offers „Új étel” for an answered term unless a dish of the slot's course has its name, and the taken dish instead after a refusal (D306)", () => {
+    /** A dish of the answer, marked by the server or not. */
+    const dish = (id: number, exact: boolean) => ({
+      id,
+      name: `Étel ${String(id)}`,
+      days: 0,
+      last_used: null,
+      exact,
+    })
+    /** An answer's group of `course` with the given dishes. */
+    const group = (
+      course: DishCourse,
+      ...dishes: ReturnType<typeof dish>[]
+    ) => ({
+      course,
+      entries: dishes.map((one) => ({
+        kind: "dish" as const,
+        dish: one,
+        course,
+      })),
+    })
+    const base = {
+      term: "Tökleves",
+      isAnswered: true,
+      course: "soup" as const,
+      groups: [],
+      taken: undefined,
+    }
+    const create = [{ kind: "create", name: "Tökleves" }]
+    // Nothing matched.
+    expect(extraEntries(base)).toEqual(create)
+    // Only partial matches, in the slot's course and in another.
     expect(
-      extraEntries({ ...base, isAnswered: false, taken: undefined })
-    ).toEqual([])
+      extraEntries({
+        ...base,
+        groups: [
+          group("soup", dish(1, false)),
+          group("main_dish", dish(2, false)),
+        ],
+      })
+    ).toEqual(create)
+    // The name in another course only.
+    expect(
+      extraEntries({
+        ...base,
+        groups: [
+          group("soup", dish(1, false)),
+          group("dessert", dish(3, true)),
+        ],
+      })
+    ).toEqual(create)
+    // The name in the slot's course, wherever its group stands.
+    for (const groups of [
+      [group("soup", dish(1, false), dish(4, true))],
+      [group("main_dish", dish(2, true)), group("soup", dish(4, true))],
+    ]) {
+      expect(extraEntries({ ...base, groups })).toEqual([])
+    }
+    expect(
+      extraEntries({
+        ...base,
+        course: "main_dish",
+        groups: [group("soup", dish(4, true))],
+      })
+    ).toEqual(create)
+    // No term, or no answer of the term and the course yet.
+    expect(extraEntries({ ...base, term: "" })).toEqual([])
+    expect(extraEntries({ ...base, isAnswered: false })).toEqual([])
     const taken = { id: 8, name: "Rántott sajt", course: "main_dish" } as const
     expect(extraEntries({ ...base, taken })).toEqual([
       { kind: "existing", dish: taken },
     ])
+  })
+
+  it("finds a dish of the term's name only in the course's own group", () => {
+    const entry = (course: DishCourse, exact: boolean) => ({
+      kind: "dish" as const,
+      dish: { id: 1, name: "Bableves", days: 0, last_used: null, exact },
+      course,
+    })
+    expect(hasExactName([], "soup")).toBe(false)
+    expect(
+      hasExactName([{ course: "soup", entries: [entry("soup", true)] }], "soup")
+    ).toBe(true)
+    expect(
+      hasExactName(
+        [{ course: "dessert", entries: [entry("dessert", true)] }],
+        "soup"
+      )
+    ).toBe(false)
+    expect(
+      hasExactName(
+        [{ course: "soup", entries: [entry("soup", false)] }],
+        "soup"
+      )
+    ).toBe(false)
   })
 
   it("reads a refusal's message from its envelope, and says a failure without one", () => {

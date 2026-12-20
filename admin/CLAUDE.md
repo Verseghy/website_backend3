@@ -283,8 +283,10 @@ ADR 0005 (bindings) before changing anything here.
   dish picker's `DishPickerControl` (`src/resources/dishes/DishPicker.tsx`,
   ADR 0018 §4.3), which groups the dishes by course with the slot's first,
   shows how many live days use each, and the last of them beside a repeated
-  name, and creates a dish of the slot's course inline when nothing matches;
-  it reads the server's order and never sorts or filters itself. An
+  name, and creates a dish of the slot's course inline unless a dish of
+  that course has the typed name, which the server marks (`exact`; research:
+  DECISIONS R66 (D306)); it reads the server's order and marks and never
+  sorts, filters or folds a name itself. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long

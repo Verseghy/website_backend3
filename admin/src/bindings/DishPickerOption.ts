@@ -23,4 +23,12 @@ days: number,
  * the same name (compared without regard to case and accents), so that
  * the two can be told apart; `null` otherwise, and for a dish on no day.
  */
-last_used: CalendarDate | null, };
+last_used: CalendarDate | null, 
+/**
+ * Whether the dish's name is the typed term, compared as the server
+ * compares names (without regard to case and accents); `false` for
+ * every dish while no term is typed. The picker offers „Új étel” for
+ * the term unless a dish of the slot's course has it, whose inline
+ * create the server would refuse (`dish.name_taken`).
+ */
+exact: boolean, };

@@ -4,9 +4,10 @@
  * whom each was deleted, and „Visszaállítás” and „Végleges törlés” for one
  * row and for the selected ones.
  *
- * People are listed by their id: the trash shows no names of theirs. The
- * server sorts on „Törölve” only. No row opens, as a trashed record has no
- * page.
+ * People are listed by their id: the trash shows no names of theirs. A
+ * canteen day is listed by its day, as `2026. 09. 01.` (`recordLabel`;
+ * research: DECISIONS R66 (D304)). The server sorts on „Törölve” only. No
+ * row opens, as a trashed record has no page.
  *
  * The selection is of the page on screen (`usePageSelection`), so the kit's
  * „Összes kijelölése” of the whole list and its export are not offered.
@@ -21,7 +22,7 @@ import { formatInstant } from "@/i18n/dates"
 import { ActorName } from "@/resources/ActorName"
 import { RecordIdFilter, RecordTypeFilter } from "@/resources/record-filters"
 import { ResourceList } from "@/resources/ResourceList"
-import { TruncatedTextField } from "@/resources/TruncatedTextField"
+import { TruncatedText } from "@/resources/TruncatedTextField"
 import { usePageSelection } from "@/resources/use-page-selection"
 
 import type { TrashRow } from "./global-trash-handlers"
@@ -62,7 +63,7 @@ function GlobalTrashTable() {
           row.label === null ? (
             trashRowLabel(row)
           ) : (
-            <TruncatedTextField source="label" />
+            <TruncatedText text={trashRowLabel(row)} />
           )
         }
       />

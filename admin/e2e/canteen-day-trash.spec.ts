@@ -4,8 +4,9 @@
  * day deleted from its edit page and from the list, brought back with
  * „Visszavonás” and from the trash, and deleted for good by an admin; several
  * days deleted at once and brought back with „Visszavonás”; a day in the
- * global trash, „Lomtár”, under its type and its date, brought back from
- * there; a day in the trash whose date a new day takes, whose restore is
+ * global trash, „Lomtár”, under its type and its date, written as on the
+ * canteen day screens, brought back from there, and named so in the activity
+ * log too; a day in the trash whose date a new day takes, whose restore is
  * refused with the date until that day is gone; and a day in the trash whose
  * dish is deleted too, whose restore is refused with the dish's name until
  * the dish is back, while the dish's permanent delete is refused with the
@@ -455,17 +456,35 @@ test("the global trash lists a deleted day under its type and its date, and brin
 
   // The largest page, so that what other tests delete at the same time does
   // not push the row off it. The global trash names a day by its date as
-  // the API sends it.
+  // ADR 0021 §5 writes one, as the canteen day screens do, while the API
+  // sends `YYYY-MM-DD` (research: DECISIONS R66 (D304)).
   await page.goto("/admin/trash?page=1&perPage=100&sort=deleted_at&order=DESC")
-  const row = rowWithCell(page, day.iso)
+  const row = rowWithCell(page, day.shown)
   await expect(row).toContainText("Menzanap")
   await expect(row).toContainText(SEED_ACCOUNT.name)
+  await expect(page.locator("tbody").getByText(day.iso)).toHaveCount(0)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${day.iso}”.`)).toBeVisible()
+  await expect(page.getByText(`Visszaállítva: „${day.shown}”.`)).toBeVisible()
   await expect(row).toHaveCount(0)
 
   await openDays(page, false)
   await expect(dayRow(page, day)).toBeVisible()
+
+  // The activity log names the day's entries the same way.
+  const about = encodeURIComponent(
+    JSON.stringify({ entity_type: "canteen_days", entity_id: String(id) })
+  )
+  await page.goto(`/admin/activity?filter=${about}`)
+  const entries = page.locator("tbody tr")
+  await expect(entries).toHaveCount(3)
+  for (const action of [
+    "Visszaállítás a lomtárból",
+    "Lomtárba helyezés",
+    "Létrehozás",
+  ]) {
+    await expect(entries.filter({ hasText: action })).toContainText(day.shown)
+  }
+  await expect(page.locator("tbody").getByText(day.iso)).toHaveCount(0)
 })
 
 test.describe("a day in the trash whose date a new day takes", () => {

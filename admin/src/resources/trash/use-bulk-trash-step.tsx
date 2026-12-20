@@ -40,6 +40,7 @@ import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { useT } from "@/i18n/keys"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { recordLabel } from "@/resources/record-label"
 
 import { LASTING_NOTICE, ScrollingText } from "./refusal-notice"
 import { dropUnusedCopy, readListsAgain } from "./trash-cache"
@@ -121,17 +122,19 @@ export interface BulkTrashStepOptions {
 }
 
 /**
- * The text that names a record: its label, or its id for people in the global
- * trash, which does not show their names.
+ * The text that names a record: its label, as `recordLabel` shows it (a
+ * canteen day's as `2026. 09. 01.`, research: DECISIONS R66 (D304)), or its
+ * id for people in the global trash, which does not show their names.
  *
- * @param row - the record.
+ * @param row - the record: its type, its id and its label.
  * @returns the text.
  */
 export function trashRowLabel({
+  resource,
   label,
   recordId,
-}: Pick<BulkTrashRow, "label" | "recordId">): string {
-  return label ?? `#${recordId}`
+}: Pick<BulkTrashRow, "resource" | "label" | "recordId">): string {
+  return label === null ? `#${recordId}` : recordLabel(resource, label)
 }
 
 /**

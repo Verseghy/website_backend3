@@ -6,7 +6,10 @@
  * answered with the dishes in their slots' order, and the list showing the
  * two main dishes in that order after the revert; the dish picker of each
  * slot (ADR 0018 §4.3): a repeated name told apart by its usage count and
- * last day, dishes created inline in the slot's course, one of them after
+ * last day, „Új étel” offered beside a partial match and beside a dish of
+ * another course with the name but not beside a dish of the slot's course
+ * with the name in another case and without accents (research: DECISIONS
+ * R66 (D306)), dishes created inline in the slot's course, one of them after
  * the course was switched, and an inline create refused because another
  * editor created the name meanwhile, which offers that dish; and the
  * server's rules at their inputs: one dish under the slots, and a day that
@@ -172,14 +175,24 @@ async function search(
  * @param page - the test's page.
  * @param slot - the slot's index, 0 to 2.
  * @param name - the dish's name.
+ * @param course - whether the slot's course is the dish's (`same`), so that
+ *   the picker offers only the dish, or another (`other`), so that it offers
+ *   „Új étel” for the name after it (research: DECISIONS R66 (D306)).
  */
-async function choose(page: Page, slot: 0 | 1 | 2, name: string) {
+async function choose(
+  page: Page,
+  slot: 0 | 1 | 2,
+  name: string,
+  course: "same" | "other"
+) {
   const picker = await openPicker(page, slot)
   await search(picker, name)
   // The option names the dish and the days that use it.
   await expect(picker.popup.getByRole("option")).toHaveText([
     new RegExp(`^${literal(name)} \\d+ napon`),
+    ...(course === "other" ? [`Új étel: ${name}`] : []),
   ])
+  // The dish is highlighted first.
   await picker.search.press("Enter")
   // The popup closes by itself; the next slot's popup must not meet it.
   await expect(picker.search).toBeHidden()
@@ -187,8 +200,8 @@ async function choose(page: Page, slot: 0 | 1 | 2, name: string) {
 }
 
 /**
- * Creates a dish in an open picker with „Új étel”, which the picker offers
- * for a term that matches nothing. The new dish joins {@link written}.
+ * Creates a dish in an open picker with „Új étel”, here for a term that
+ * matches nothing. The new dish joins {@link written}.
  *
  * @param page - the test's page.
  * @param picker - the open picker, as {@link openPicker} gives it.
@@ -297,9 +310,10 @@ test.describe("the single-day canteen form", () => {
 
     await openCreate(page)
     await page.getByRole("textbox", { name: /^Dátum/ }).fill(day.shown)
-    await choose(page, 0, first)
-    await choose(page, 1, soup)
-    await choose(page, 2, second)
+    // Each slot gets a dish of another course than its own.
+    await choose(page, 0, first, "other")
+    await choose(page, 1, soup, "other")
+    await choose(page, 2, second, "other")
     const created = await save(page, GO_ON, "POST")
     expect(created).toMatchObject({
       status: 201,
@@ -314,9 +328,9 @@ test.describe("the single-day canteen form", () => {
       day.shown
     )
 
-    // The two main dishes change places.
-    await choose(page, 0, second)
-    await choose(page, 2, first)
+    // The two main dishes change places; each slot took its dish's course.
+    await choose(page, 0, second, "same")
+    await choose(page, 2, first, "same")
     expect(await save(page, GO_ON, "PUT")).toMatchObject({
       status: 200,
       body: { id, dish_ids: [secondId, soupId, firstId] },
@@ -386,7 +400,23 @@ test.describe("the single-day canteen form", () => {
     await expect(
       second.popup.getByRole("radio", { name: "Főétel", exact: true })
     ).toBeChecked()
-    await search(second, repeated.toUpperCase())
+    // „Új étel” stands after dishes that only contain the term, and after a
+    // dish of another course with the name (research: DECISIONS R66 (D306)).
+    const partial = `ismétlés ${unique}`
+    await search(second, partial)
+    await expect(second.popup.getByRole("option")).toHaveText([
+      `${repeated} 1 napon, utoljára ${used.shown}`,
+      `${repeated} 0 napon`,
+      `Új étel: ${partial}`,
+    ])
+    await search(second, soup)
+    await expect(second.popup.getByRole("option")).toHaveText([
+      `${soup} 1 napon`,
+      `Új étel: ${soup}`,
+    ])
+    // Not when a dish of the slot's course has the name, compared without
+    // regard to case and accents: the editor picks one of those.
+    await search(second, `e2e MENZAISMETLES ${unique.toUpperCase()}`)
     await expect(
       second.popup.getByRole("group", { name: "Főétel", exact: true })
     ).toBeVisible()
@@ -508,7 +538,7 @@ test.describe("the single-day canteen form", () => {
         other = randomDay()
       }
       await date.fill(other.shown)
-      await choose(page, 1, soup)
+      await choose(page, 1, soup, "other")
       expect(await save(page, GO_ON, "POST")).toMatchObject({
         status: 422,
         body: { error: "canteen.dish_count", field: "dish_ids" },
@@ -517,7 +547,7 @@ test.describe("the single-day canteen form", () => {
         page.getByRole("group", { name: /^Ételek/ })
       ).toHaveAccessibleDescription(/legalább két és legfeljebb három étel/)
 
-      await choose(page, 2, main)
+      await choose(page, 2, main, "other")
       await date.fill(taken.shown)
       expect(await save(page, GO_ON, "POST")).toMatchObject({
         status: 409,

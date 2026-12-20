@@ -10,9 +10,11 @@
 //! and the revisions gone after the purge. The rest is the days' own: what
 //! the answers hold; a delete that frees the date for a new day; the `409`s
 //! of a restore, each without a field, also in the bulk undo and the global
-//! trash: `canteen.restore_date_taken`, which names the date,
-//! `canteen.restore_dish_trashed`, which names the dishes in the trash, and
-//! `canteen.restore_dish_count` for a legacy day without 2 or 3 dishes; the
+//! trash: `canteen.restore_date_taken`, which names the date, and
+//! `canteen.restore_dish_trashed`, which names the dishes in the trash; a
+//! legacy day without 2 or 3 dishes brought back as it was by the restore,
+//! the undo of a delete and of a bulk delete and the global trash, whose
+//! next save must meet the rule (research: DECISIONS R66 (D305)); the
 //! list of the trash, `trashed=true` (ADR 0011 §8), with the live list's
 //! order and paging, for `edit canteens` only; the list's bulk delete with
 //! its undo, `POST /api/admin/canteen-days/delete` and `.../restore` (ADR
@@ -41,7 +43,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-use super::admin_authors_write::assert_envelope;
+use super::admin_authors_write::{assert_envelope, send};
 use crate::support::{
     admin_probe::account_with,
     stale_save::unversioned,
@@ -106,16 +108,25 @@ async fn write(ctx: &AppContext, sql: &str) {
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
 }
 
-/// Writes a canteen day of the legacy import in the trash on `date`, a
-/// `YYYY-MM-DD` day, with the one dish `dish_id`, which no save writes
-/// (data-migration.md §8, D7), and returns its id.
-async fn legacy_day(ctx: &AppContext, date: &str, dish_id: i64) -> i64 {
+/// Writes a canteen day of the legacy import on `date`, a `YYYY-MM-DD` day,
+/// with `dish_ids` in its slots, in the trash when `trashed` holds, and
+/// returns its id: a day with fewer than 2 dishes, which no save writes and
+/// the import keeps (data-migration.md §8, D7).
+async fn legacy_day(ctx: &AppContext, date: &str, dish_ids: &[i64], trashed: bool) -> i64 {
+    let deleted_at = if trashed {
+        "TIMESTAMPTZ '2026-12-11 08:00:00+00'"
+    } else {
+        "NULL"
+    };
+    let ids: Vec<String> = dish_ids.iter().map(i64::to_string).collect();
+    let ids = ids.join(", ");
     let sql = format!(
         "WITH day AS (INSERT INTO canteen_days (date, deleted_at) \
          VALUES (TIMESTAMP '{date} 00:00' AT TIME ZONE 'Europe/Budapest', \
-         TIMESTAMPTZ '2026-12-11 08:00:00+00') RETURNING id), \
+         {deleted_at}) RETURNING id), \
          link AS (INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) \
-         SELECT id, {dish_id}, 0 FROM day) \
+         SELECT day.id, dish.id, dish.slot - 1 FROM day, \
+         unnest(ARRAY[{ids}]::bigint[]) WITH ORDINALITY AS dish (id, slot)) \
          SELECT id FROM day"
     );
     ctx.db
@@ -406,9 +417,9 @@ async fn a_deleted_date_takes_a_new_day_and_the_restore_is_refused_with_the_date
 }
 
 #[tokio::test]
-async fn a_restore_is_refused_while_a_dish_is_in_the_trash_or_the_day_has_one_dish() {
-    // ADR 0011 §3: the message names the blocking rows; ADR 0018 §4.1: 2 or
-    // 3 dishes on every write path, the restore included.
+async fn a_restore_is_refused_while_a_dish_is_in_the_trash_also_for_a_legacy_day() {
+    // ADR 0011 §3: the message names the blocking rows, whatever the number
+    // of the day's dishes (research: DECISIONS R66 (D305)).
     with_server(|server, ctx| async move {
         let app = (&server, &ctx);
         let (editor, admin) = (secretary(&ctx).await, admin(&ctx).await);
@@ -441,15 +452,15 @@ async fn a_restore_is_refused_while_a_dish_is_in_the_trash_or_the_day_has_one_di
             "a refused restore writes nothing"
         );
 
-        // A legacy day with one dish is refused for its number, even while
-        // that dish is in the trash.
-        let legacy = legacy_day(&ctx, "2018-03-05", soup).await;
+        // A legacy day with one dish is refused while that dish is in the
+        // trash, as any other day is.
+        let legacy = legacy_day(&ctx, "2018-03-05", &[soup], true).await;
         assert_envelope(
             &step(app, "restore", &editor, legacy).await,
             StatusCode::CONFLICT,
-            "canteen.restore_dish_count",
+            "canteen.restore_dish_trashed",
             &Value::Null,
-            &json!({"count": 1}),
+            &json!({"dishes": "„Gulyásleves”"}),
             "restore",
         );
         // It may still be deleted for good.
@@ -468,6 +479,89 @@ async fn a_restore_is_refused_while_a_dish_is_in_the_trash_or_the_day_has_one_di
             refused.json::<Value>()["error"],
             json!("dish.has_live_days")
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_legacy_day_without_two_or_three_dishes_comes_back_and_its_next_save_meets_the_rule() {
+    // Research: DECISIONS R66 (D305), "Restore it as it was": the restore,
+    // the global trash and the undo of a delete and of a bulk delete (ADR
+    // 0056) bring back the days that the import keeps with one dish or none
+    // (data-migration.md §8, D7), as they were; the next save of such a day
+    // must hold 2 or 3 dishes (ADR 0018 §4.1). The schema stores at most
+    // three dishes a day, so no stored day has four.
+    with_server(|server, ctx| async move {
+        let app = (&server, &ctx);
+        let (editor, admin) = (secretary(&ctx).await, admin(&ctx).await);
+        let [soup, main, _] = three_dishes(&ctx).await;
+        let one = legacy_day(&ctx, "2018-03-05", &[soup], true).await;
+        let none = legacy_day(&ctx, "2018-03-06", &[], true).await;
+
+        // From the trash, by its own route and by the global trash.
+        let response = step(app, "restore", &editor, one).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let restored = unversioned(response.json::<Value>());
+        assert_eq!(
+            (&restored["date"], &restored["dish_ids"]),
+            (&json!("2018-03-05"), &json!([soup]))
+        );
+        let body = json!({"records": [{"resource": "canteen_days", "id": none}]});
+        let global = bulk_step(&server, &ctx, "restore", &admin, &body).await;
+        assert_eq!(global.status_code(), StatusCode::OK);
+        let answer = global.json::<Value>();
+        assert_eq!(answer["results"][0]["refusal"], Value::Null, "{answer}");
+
+        // The undo of a delete, and of a bulk delete.
+        done(app, "delete", &editor, one).await;
+        done(app, "restore", &editor, one).await;
+        let ids = [one, none];
+        let (_, refusals) = bulk(&server, &ctx, "delete", &editor, &ids).await;
+        assert_eq!(codes(&refusals), [None, None]);
+        let (request_id, refusals) = bulk(&server, &ctx, "restore", &editor, &ids).await;
+        assert_eq!(codes(&refusals), [None, None]);
+        assert_eq!(
+            entries_of(&ctx, &request_id).await,
+            [(Some(one), Action::Restore), (Some(none), Action::Restore)]
+        );
+        // A legacy day that the import wrote live comes back from its undo
+        // too.
+        let live = legacy_day(&ctx, "2018-03-07", &[main], false).await;
+        done(app, "delete", &editor, live).await;
+        done(app, "restore", &editor, live).await;
+        for (id, dishes) in [
+            (one, json!([soup])),
+            (none, json!([])),
+            (live, json!([main])),
+        ] {
+            let record = call(
+                &server,
+                &ctx,
+                Method::GET,
+                &format!("{LIST}/{id}"),
+                Some(&editor),
+            )
+            .await;
+            assert_eq!(record.status_code(), StatusCode::OK, "day {id}");
+            assert_eq!(record.json::<Value>()["dish_ids"], dishes, "day {id}");
+        }
+
+        // The next save meets the rule of 2 or 3, at the dishes, as the
+        // form shows it.
+        let path = format!("{LIST}/{one}");
+        let keep = json!({"date": "2018-03-05", "dish_ids": [soup, null, null]});
+        assert_envelope(
+            &send(&server, &ctx, &Method::PUT, &path, &editor, &keep).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "canteen.dish_count",
+            &json!("dish_ids"),
+            &json!({}),
+            "a save of the one dish",
+        );
+        let two = json!({"date": "2018-03-05", "dish_ids": [soup, main, null]});
+        let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &two).await;
+        assert_eq!(saved.status_code(), StatusCode::OK);
+        assert_eq!(saved.json::<Value>()["dish_ids"], json!([soup, main]));
     })
     .await;
 }

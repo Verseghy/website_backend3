@@ -23,15 +23,18 @@
 //!   only, so a new day may take the date of one in the trash (ADR 0018
 //!   §4.1: "re-entering a deleted day is normal"). The day keeps its links
 //!   to its dishes in the trash.
-//! - **A restore keeps the rules of a live day.** It is refused while
-//!   another live day has the date, by the index, which aborts the
-//!   transaction, and, before any write, while the day does not hold 2 or 3
-//!   dishes or one of them is in the trash
-//!   (`crate::domain::canteen::check_restore`): a live day holds 2 or 3 live
-//!   dishes, on every write path (ADR 0018 §4.1), and a restore never brings
-//!   back a day that depends on a row in the trash (ADR 0011 §3). Each
-//!   refusal is a `crate::domain::canteen::RestoreRefusal`
-//!   ([`restore_refusal`]); the date's names the date of the locked row.
+//! - **A restore brings the day back as it was deleted.** It is refused
+//!   while another live day has the date, by the index, which aborts the
+//!   transaction, and, before any write, while one of its dishes is in the
+//!   trash (`crate::domain::canteen::check_restore`): a restore never brings
+//!   back a day that depends on a row in the trash (ADR 0011 §3). It does
+//!   not count the dishes: a legacy day that the import kept with fewer than
+//!   2 (data-migration.md §8, D7) comes back with them, also through the
+//!   undo of a delete and the global trash, and the rule of 2 or 3 meets it
+//!   at its next save (research: DECISIONS R66 (D305); ADR 0018 §4.1's
+//!   editorial note). Each refusal is a
+//!   `crate::domain::canteen::RestoreRefusal` ([`restore_refusal`]); the
+//!   date's names the date of the locked row.
 //! - **A restore and a dish's delete run one after the other.** The restore
 //!   locks the day's row, then its dishes `FOR SHARE` in either state
 //!   (`super::dishes::Model::lock_by_ids`), the lock that a day save takes
@@ -878,17 +881,18 @@ impl ActiveModel {
     /// the restore wait and then read the dish in the trash, and a delete
     /// that comes later waits for the restore and then reads the restored
     /// day among the live ones (the module documentation). The dishes must
-    /// pass `crate::domain::canteen::check_restore` (ADR 0011 §3, ADR 0018
-    /// §4.1) before anything is written.
+    /// pass `crate::domain::canteen::check_restore` (ADR 0011 §3: none in the
+    /// trash) before anything is written; their number is not checked
+    /// (research: DECISIONS R66 (D305)).
     ///
     /// # Errors
     ///
     /// - [`ModelError::Any`] with [`EditCanteenDayError::NoId`] when `self`
     ///   has no `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no trashed day has the id;
-    /// - [`ModelError::Any`] with a [`RestoreRefusal`] ([`restore_refusal`])
-    ///   for a day without 2 or 3 dishes, or with a dish in the trash;
-    ///   nothing was written then;
+    /// - [`ModelError::Any`] with [`RestoreRefusal::DishesTrashed`]
+    ///   ([`restore_refusal`]) for a day with a dish in the trash; nothing
+    ///   was written then;
     /// - [`ModelError::Any`] with [`RestoreRefusal::DateTaken`] when another
     ///   live day has the date, the calendar day that the locked row holds:
     ///   [`LIVE_DATE_INDEX`] refused the restore, and `txn` is aborted, so

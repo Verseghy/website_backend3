@@ -102,6 +102,7 @@ use crate::domain::{
     dishes::{DishCourse, DishInput, DishRevision, day_label},
     list_query::ListQuery,
     revision::Reason,
+    search_term::SearchTerm,
     trash::{Dependents, MAX_NAMED_DEPENDENTS},
 };
 
@@ -251,6 +252,8 @@ struct PickerDbRow {
     /// The number of live dishes of the course with the same folded name,
     /// this one included.
     same_name: i64,
+    /// Whether the folded name is the folded term.
+    exact: bool,
 }
 
 impl PickerDbRow {
@@ -274,6 +277,7 @@ impl PickerDbRow {
             days: self.days,
             last_used: self.last_used.map(|instant| instant.to_utc()),
             same_name: self.same_name,
+            exact: self.exact,
         })
     }
 }
@@ -287,6 +291,13 @@ impl PickerDbRow {
 /// theirs.
 ///
 /// - `slot`: the course of the slot that the picker fills.
+/// - `term`: the text whose fold each row's `exact` compares the name's with
+///   ([`search::same_folded`]): the picker's checked term, or the inline
+///   create's name; `None` while no term is typed, which marks no row.
+///
+/// `exact` is the mark by which the admin decides on „Új étel” (research:
+/// DECISIONS R66 (D306)): it is PostgreSQL's comparison, the one the
+/// inline create's refusal makes, so the admin never folds a name itself.
 ///
 /// The usage count is that of the live canteen days only: a day in the
 /// trash is no menu that anybody sees, and the dish trash counts the same
@@ -298,7 +309,7 @@ impl PickerDbRow {
 /// the whole group: the search matches the folded name and nothing else
 /// ([`search::contains`]), so two names with one fold both match a term or
 /// neither does.
-fn picker_select(slot: DishCourse) -> Select<Entity> {
+fn picker_select(slot: DishCourse, term: Option<&str>) -> Select<Entity> {
     let usage = Alias::new(USAGE_ALIAS);
     let used = canteen_days::Model::find_live()
         .inner_join(canteen_day_dishes::Entity)
@@ -334,6 +345,13 @@ fn picker_select(slot: DishCourse) -> Select<Entity> {
                 ],
             ),
             "same_name",
+        )
+        .expr_as(
+            term.map_or_else(
+                || Expr::val(false),
+                |term| search::same_folded(Column::Name.into_simple_expr(), term),
+            ),
+            "exact",
         )
         .order_by(Into::<Expr>::into(course_rank), Order::Asc)
         .order_by(days, Order::Desc)
@@ -722,7 +740,7 @@ impl Model {
     {
         let rows: Vec<PickerDbRow> = search::type_ahead_rows(
             db,
-            picker_select(query.course()),
+            picker_select(query.course(), query.term().map(SearchTerm::as_str)),
             [Column::Name.into_simple_expr()],
             query.term(),
         )
@@ -779,7 +797,7 @@ impl Model {
             [class.into(), key.into()],
         ))
         .await?;
-        let taken = picker_select(course)
+        let taken = picker_select(course, Some(input.name()))
             .filter(Column::Course.eq(course.code()))
             .filter(search::same_folded(
                 Column::Name.into_simple_expr(),

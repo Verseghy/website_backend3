@@ -6,8 +6,9 @@
 //! take, and the restore of the trashed day is then refused with the date of
 //! its locked row, writing nothing, until the date is free again; a restore
 //! is refused while a dish of the day is in the trash, naming those dishes
-//! in slot order, and for a
-//! day without 2 or 3 dishes, before any write; a restore that meets the
+//! in slot order, before any write, and brings a legacy day without 2 or 3
+//! dishes back as it was, from the trash and as the undo of its delete
+//! (research: DECISIONS R66 (D305)); a restore that meets the
 //! date in another save's uncommitted row waits for its outcome; a restore
 //! and a dish's delete run one after the other, each refusing what the other
 //! committed, also where the sessions start under `REPEATABLE READ`; of a
@@ -176,13 +177,31 @@ async fn sql<C: ConnectionTrait>(db: &C, sql: &str) {
 
 /// Inserts a canteen day in the trash on `on`, at its Budapest midnight,
 /// with `dish_ids` in its slots in their order, and returns its id: a day of
-/// the legacy import, which may hold any number of dishes (data-migration.md
+/// the legacy import, which may hold fewer than 2 dishes (data-migration.md
 /// §8, D7). A fixed instant keeps the tests off the database's clock.
 async fn legacy_trashed_day(db: &DatabaseConnection, on: NaiveDate, dish_ids: &[i64]) -> i64 {
+    legacy_day(db, on, dish_ids, "TIMESTAMPTZ '2026-12-11 08:00:00+00'").await
+}
+
+/// Inserts a live canteen day of the legacy import on `on`, as
+/// [`legacy_trashed_day`] does, and returns its id.
+async fn legacy_live_day(db: &DatabaseConnection, on: NaiveDate, dish_ids: &[i64]) -> i64 {
+    legacy_day(db, on, dish_ids, "NULL").await
+}
+
+/// Inserts a canteen day on `on` with `dish_ids` in its slots, whose
+/// `deleted_at` is the SQL `deleted_at`, and returns its id. No save writes
+/// such a day, so it is written in SQL, as the import writes it.
+async fn legacy_day(
+    db: &DatabaseConnection,
+    on: NaiveDate,
+    dish_ids: &[i64],
+    deleted_at: &str,
+) -> i64 {
     let insert = format!(
         "INSERT INTO canteen_days (date, deleted_at) \
          VALUES (TIMESTAMP '{on} 00:00' AT TIME ZONE 'Europe/Budapest', \
-         TIMESTAMPTZ '2026-12-11 08:00:00+00') RETURNING id"
+         {deleted_at}) RETURNING id"
     );
     let id: i64 = db
         .query_one_raw(Statement::from_string(DbBackend::Postgres, insert))
@@ -382,31 +401,65 @@ async fn a_restore_is_refused_while_a_dish_of_the_day_is_in_the_trash() {
     .await;
 }
 
+/// The ids of day `id`'s dishes as stored, in slot order.
+async fn stored_dishes(db: &DatabaseConnection, id: i64) -> Vec<i64> {
+    canteen_day_dishes::Model::dish_ids(db, id)
+        .await
+        .expect("read the links")
+}
+
 #[tokio::test]
-async fn a_legacy_day_without_two_or_three_dishes_is_refused_before_its_trashed_dishes() {
-    // ADR 0018 §4.1: the rule holds on every write path, the restore
-    // included; data-migration.md §8, D7: the import keeps such days.
+async fn a_legacy_day_without_two_or_three_dishes_comes_back_as_it_was() {
+    // Research: DECISIONS R66 (D305), "Restore it as it was": a restore does
+    // not count the dishes, so the days that the import keeps with none or
+    // one (data-migration.md §8, D7) come back from the trash and as the
+    // undo of their delete, with the dishes they had. No stored day holds
+    // four: the CHECK `canteen_day_dishes_position_slot` allows three slots,
+    // so the domain's tests cover that count.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let [soup, main, dessert] = three_dishes(db).await;
         let one = legacy_trashed_day(db, date(2018, 3, 5), &[soup]).await;
         let none = legacy_trashed_day(db, date(2018, 3, 6), &[]).await;
+        assert_eq!(restore(db, one).await.expect("one dish").id, one);
+        assert_eq!(restore(db, none).await.expect("no dish").id, none);
+        // A delete and its undo, as „Visszavonás” takes them, of a day that
+        // the import wrote live.
+        let live = legacy_live_day(db, date(2018, 3, 7), &[main]).await;
+        for id in [one, none, live] {
+            delete(db, id).await.expect("trashed");
+            restore(db, id).await.expect("undone");
+            Model::find_live_by_id(db, id).await.expect("live again");
+        }
+        assert_eq!(stored_dishes(db, one).await, [soup]);
+        assert_eq!(stored_dishes(db, none).await, Vec::<i64>::new());
+        assert_eq!(stored_dishes(db, live).await, [main]);
+        let entries: Vec<Action> = activity_log::Entity::find()
+            .filter(activity_log::Column::EntityType.eq("canteen_days"))
+            .filter(activity_log::Column::EntityId.eq(live))
+            .order_by_asc(activity_log::Column::Id)
+            .all(db)
+            .await
+            .expect("read the entries")
+            .into_iter()
+            .map(|entry| entry.action().expect("an action"))
+            .collect();
+        assert_eq!(entries, [Action::Delete, Action::Restore]);
+
+        // A dish in the trash still refuses such a day (ADR 0011 §3).
+        delete(db, one).await.expect("trashed");
         delete_dish(db, soup).await.expect("no live day uses it");
         let before = totals(db).await;
         assert_eq!(
             refusal(restore(db, one).await),
-            RestoreRefusal::DishCount { count: 1 }
-        );
-        assert_eq!(
-            refusal(restore(db, none).await),
-            RestoreRefusal::DishCount { count: 0 }
+            trashed(&["Paradicsomleves"])
         );
         assert_eq!(totals(db).await, before, "a refused restore writes nothing");
-        // Such a day may still be deleted for good.
-        purge(db, one).await.expect("purged");
-        // A legacy day that keeps the rule comes back.
-        let kept = legacy_trashed_day(db, date(2018, 3, 7), &[main, dessert]).await;
-        restore(db, kept).await.expect("two live dishes");
+        // And another live day on its date (ADR 0018 §4.1).
+        delete(db, live).await.expect("trashed");
+        new_day(db, date(2018, 3, 7), &[main, dessert]).await;
+        let outcome = restore(db, live).await;
+        assert_date_taken(&outcome, date(2018, 3, 7));
     })
     .await;
 }

@@ -441,11 +441,11 @@ describe("the „Menzanapok” list", () => {
     ).toBeNull()
   })
 
-  // A live day on its date, its dishes in the trash, its number of dishes.
+  // A live day on its date, or its dishes in the trash; the number of its
+  // dishes refuses no restore (research: DECISIONS R66 (D305)).
   it.each([
     ["canteen.restore_date_taken", { date: "2026. 09. 01." }],
     ["canteen.restore_dish_trashed", { dishes: "„Gulyásleves”, „Palacsinta”" }],
-    ["canteen.restore_dish_count", { count: 1 }],
   ] as const)(
     "names what refuses a restore, %s, in a notice that stays (CAN-04)",
     async (code, params) => {
