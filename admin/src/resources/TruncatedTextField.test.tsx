@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 import { RecordContextProvider } from "ra-core"
 import { describe, expect, it } from "vitest"
 
-import { TruncatedTextField } from "./TruncatedTextField"
+import { TruncatedText, TruncatedTextField } from "./TruncatedTextField"
 
 /**
  * Renders the field over a record whose `name` is `name`.
@@ -43,5 +43,18 @@ describe("TruncatedTextField", () => {
     expect(container).toHaveTextContent("0")
     unmount()
     expect(renderName(null).container).toBeEmptyDOMElement()
+  })
+})
+
+describe("TruncatedText", () => {
+  it("cuts a text that the screen wrote, as the field cuts a value", () => {
+    const { unmount } = render(<TruncatedText text={"ő".repeat(40)} />)
+    expect(screen.getByText("ő".repeat(40))).not.toHaveAttribute("title")
+    unmount()
+    render(<TruncatedText text={`<i>${"ő".repeat(41)}`} />)
+    expect(screen.getByText(`<i>${"ő".repeat(37)}…`)).toHaveAttribute(
+      "title",
+      `<i>${"ő".repeat(41)}`
+    )
   })
 })

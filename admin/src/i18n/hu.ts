@@ -798,8 +798,8 @@ export const hu = {
         // The same with the last of those days, as ADR 0021 §5 writes a
         // day, for a name that another dish of the course has too.
         usage_last: "%{days} napon, utoljára %{day}",
-        // The offer to create the typed name in the slot's course, when
-        // no dish matches.
+        // The offer to create the typed name in the slot's course, unless a
+        // dish of that course has the name (research: DECISIONS R66 (D306)).
         create: "Új étel: %{name}",
         // The dish that refused that create, offered instead.
         existing: "A meglévő „%{name}” választása",
@@ -2073,15 +2073,12 @@ export const hu = {
     // §3, ADR 0018 §4.1). None belongs to a field, so each is a
     // notification. `date` is the day, as ADR 0021 §5 writes one, which a
     // live day has meanwhile; `dishes` is the names of the day's dishes in
-    // the trash, in quotation marks, so it ends the text; `count` is the
-    // number of dishes of a legacy day, which a live day may not have: such
-    // a day comes back only as a new one.
+    // the trash, in quotation marks, so it ends the text. The number of the
+    // dishes refuses no restore (research: DECISIONS R66 (D305)).
     "canteen.restore_date_taken":
       "A menzanap nem állítható vissza, mert erre a napra (%{date}) már van étlap. Előbb annak a napnak adj másik dátumot, vagy töröld!",
     "canteen.restore_dish_trashed":
       "A menzanap nem állítható vissza, mert az étlapján lomtárban lévő étel szerepel. Előbb állítsd vissza az Ételek lomtárából! Ételek: %{dishes}",
-    "canteen.restore_dish_count":
-      "A menzanap nem állítható vissza, mert %{count} étel tartozik hozzá, egy naphoz pedig legalább két és legfeljebb három étel tartozhat. Vedd fel a napot újra, két vagy három étellel!",
     // The dish picker's inline create, „Új étel” (ADR 0018 §4.3), of a name
     // that a live dish of the course has: the comparison ignores case and
     // accents, so the message says so. `name` is that dish's stored name,

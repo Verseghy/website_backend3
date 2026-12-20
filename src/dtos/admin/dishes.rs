@@ -211,6 +211,12 @@ pub struct DishPickerOption {
     /// the same name (compared without regard to case and accents), so that
     /// the two can be told apart; `null` otherwise, and for a dish on no day.
     pub last_used: Option<CalendarDate>,
+    /// Whether the dish's name is the typed term, compared as the server
+    /// compares names (without regard to case and accents); `false` for
+    /// every dish while no term is typed. The picker offers „Új étel” for
+    /// the term unless a dish of the slot's course has it, whose inline
+    /// create the server would refuse (`dish.name_taken`).
+    pub exact: bool,
 }
 
 impl DishPickerResponse {
@@ -242,6 +248,7 @@ impl DishPickerResponse {
                             name: option.name,
                             days: option.days,
                             last_used,
+                            exact: option.exact,
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -524,13 +531,14 @@ mod tests {
         );
     }
 
-    /// A picker option of the domain.
+    /// A picker option of the domain, whose name is not the term.
     fn option(id: i64, name: &str, days: i64, last_used: Option<&str>) -> PickerOption {
         PickerOption {
             id,
             name: name.to_owned(),
             days,
             last_used: last_used.map(|instant| instant.parse().expect("RFC 3339")),
+            exact: false,
         }
     }
 
@@ -540,9 +548,16 @@ mod tests {
             PickerGroup {
                 course: dishes::DishCourse::MainDish,
                 options: vec![
-                    // Budapest midnights in winter and in summer time.
-                    option(4, "Rántott sajt", 12, Some("2026-12-13T23:00:00Z")),
-                    option(9, "rántott sajt", 3, Some("2026-03-29T22:00:00Z")),
+                    // Budapest midnights in winter and in summer time; the
+                    // term is the first two's name.
+                    PickerOption {
+                        exact: true,
+                        ..option(4, "Rántott sajt", 12, Some("2026-12-13T23:00:00Z"))
+                    },
+                    PickerOption {
+                        exact: true,
+                        ..option(9, "rántott sajt", 3, Some("2026-03-29T22:00:00Z"))
+                    },
                     option(2, "Pörkölt", 0, None),
                 ],
             },
@@ -556,12 +571,12 @@ mod tests {
             serde_json::to_value(response).expect("serializes"),
             json!({"groups": [
                 {"course": "main_dish", "dishes": [
-                    {"id": 4, "name": "Rántott sajt", "days": 12, "last_used": "2026-12-14"},
-                    {"id": 9, "name": "rántott sajt", "days": 3, "last_used": "2026-03-30"},
-                    {"id": 2, "name": "Pörkölt", "days": 0, "last_used": null},
+                    {"id": 4, "name": "Rántott sajt", "days": 12, "last_used": "2026-12-14", "exact": true},
+                    {"id": 9, "name": "rántott sajt", "days": 3, "last_used": "2026-03-30", "exact": true},
+                    {"id": 2, "name": "Pörkölt", "days": 0, "last_used": null, "exact": false},
                 ]},
                 {"course": "soup", "dishes": [
-                    {"id": 7, "name": "Gulyásleves", "days": 1, "last_used": null},
+                    {"id": 7, "name": "Gulyásleves", "days": 1, "last_used": null, "exact": false},
                 ]},
             ]})
         );
@@ -629,6 +644,7 @@ mod tests {
             option.contains("last_used: CalendarDate | null"),
             "{option}"
         );
+        assert!(option.contains("exact: boolean"), "{option}");
         assert!(!option.contains("bigint"), "{option}");
         let group = DishPickerGroup::decl(&ts_rs::Config::default());
         assert!(group.contains("course: DishCourse"), "{group}");

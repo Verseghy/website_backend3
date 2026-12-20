@@ -326,6 +326,65 @@ describe("the „Tevékenységnapló” screen", () => {
     ])
   })
 
+  it("names a canteen day by its day as ADR 0021 §5 writes it, also after its permanent delete (D304)", async () => {
+    // The server labels a canteen day's entries with `YYYY-MM-DD`
+    // (research: DECISIONS R65 (D291)); the screen shows the day as the
+    // canteen day screens do (research: DECISIONS R66 (D304)).
+    const day: LogEntryResponse = {
+      ...UPDATED,
+      entity_type: "canteen_days",
+      entity_id: 5,
+      label: "2026-09-01",
+      changed_fields: ["dish_ids"],
+    }
+    mount({ ...ADMIN, canteen_days: ["list", "edit", "history"] }, [
+      day,
+      {
+        ...day,
+        ...PLAIN,
+        id: 8,
+        action: "delete",
+        entity_id: 6,
+        label: "2026-09-02",
+        record_state: "trashed",
+      },
+      {
+        ...day,
+        ...PLAIN,
+        id: 7,
+        action: "purge",
+        entity_id: 7,
+        label: "2026-08-31",
+        record_state: "purged",
+      },
+      {
+        ...day,
+        ...PLAIN,
+        id: 6,
+        action: "delete",
+        entity_id: 7,
+        label: "2026-08-31",
+        record_state: "purged",
+      },
+      // Another type's label stays as the server sent it.
+      { ...UPDATED, id: 5, label: "2026-09-03" },
+    ])
+    const subjects = (await rows()).map(
+      (row) => within(row).getAllByRole("cell")[4].textContent
+    )
+    expect(subjects).toEqual([
+      "2026. 09. 01.",
+      "2026. 09. 02.",
+      "2026. 08. 31.",
+      "2026. 08. 31.",
+      "2026-09-03",
+    ])
+    // The link of a purged day's entry still filters by the day's id.
+    expect(
+      await screen.findAllByRole("link", { name: "2026. 08. 31." })
+    ).toHaveLength(1)
+  })
+
   it("shows the same texts without the links that the account may not follow", async () => {
     const { queryClient } = mount({ activity: ["list"] })
     await rows()

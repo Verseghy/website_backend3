@@ -86,7 +86,15 @@ function pickerAnswer(query: URLSearchParams): DishPickerResponse {
         dishes: DISHES.filter(
           (dish) =>
             dish.course === course && dish.name.toLowerCase().includes(term)
-        ).map(({ id, name }) => ({ id, name, days: id, last_used: null })),
+        ).map(({ id, name }) => ({
+          id,
+          name,
+          days: id,
+          last_used: null,
+          // The server compares without regard to accents too; these names
+          // differ in case at most.
+          exact: term !== "" && name.toLowerCase() === term,
+        })),
       }))
       .filter(({ dishes }) => dishes.length > 0),
   }

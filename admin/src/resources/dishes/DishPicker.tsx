@@ -20,16 +20,22 @@
  *   follows the chosen dish's course, and is switched with „Fogás” in the
  *   popup; a switch holds until a dish is chosen. It decides which dishes come
  *   first and the course that an inline create gives the new dish.
- * - **„Új étel: <név>”** is offered when nothing matches the typed term, as
- *   ADR 0018 §4.3 has it. Choosing it creates the dish in the slot's course
+ * - **„Új étel: <név>”** is offered for the typed term unless a dish of the
+ *   slot's course in the answer has that name, compared as the server
+ *   compares names, without regard to case and accents. The server marks
+ *   such a dish (`exact`), so this module never folds a name itself ("Offer
+ *   it unless the exact name exists in the course", research: DECISIONS R66
+ *   (D306); ADR 0018 §4.3's editorial note). So it is offered beside dishes
+ *   that only contain the term and beside a dish of another course with the
+ *   name too, while with such a dish of the slot's course the editor picks
+ *   that dish. Choosing it creates the dish in the slot's course
  *   (`POST /api/admin/dishes/picker`) and puts it into the slot. A live dish
- *   of the course with that name, compared without regard to case and
- *   accents, refuses the create (`409 dish.name_taken`; it can only have
- *   been created meanwhile, since the answer matched nothing); the popup
- *   then shows the refusal and offers that dish instead. Any other refusal is
- *   shown in the popup in Hungarian, and nothing goes into the slot. While
- *   the create runs, „Fogás” cannot be switched, and the dish that a refusal
- *   offers keeps the course that the create asked for.
+ *   of the course with that name refuses the create (`409 dish.name_taken`:
+ *   one created meanwhile, or one that the answer's 20 dishes left out); the
+ *   popup then shows the refusal and offers that dish instead. Any other
+ *   refusal is shown in the popup in Hungarian, and nothing goes into the
+ *   slot. While the create runs, „Fogás” cannot be switched, and the dish
+ *   that a refusal offers keeps the course that the create asked for.
  * - **A dish in the trash** that the slot holds is shown by name, marked as
  *   the record pickers mark one (`app.form.picker.unavailable`): the server
  *   refuses it at its slot, so the editor sees which one to replace.
@@ -210,32 +216,62 @@ export function shownGroups(
 export interface ExtraEntriesState {
   /** The trimmed term that the answer is for. */
   readonly term: string
-  /** Whether the answer is the term's own and was read without a failure. */
+  /**
+   * Whether the answer is the term's and the course's own and was read
+   * without a failure.
+   */
   readonly isAnswered: boolean
-  /** How many dishes the answer holds. */
-  readonly offered: number
+  /** The slot's course, whose dishes decide on „Új étel”. */
+  readonly course: DishCourse
+  /** The answer's groups, as {@link shownGroups} gives them. */
+  readonly groups: readonly ShownGroup[]
   /** The dish that refused the last inline create, if any. */
   readonly taken: TakenDish | undefined
 }
 
 /**
+ * Whether the answer lists a dish of a course whose name is the term.
+ *
+ * @param groups - the answer's groups.
+ * @param course - the course.
+ * @returns `true` when a dish of the course's group carries the server's
+ *   mark (`exact`: its name is the term without regard to case and accents).
+ */
+export function hasExactName(
+  groups: readonly ShownGroup[],
+  course: DishCourse
+): boolean {
+  return groups.some(
+    (group) =>
+      group.course === course && group.entries.some(({ dish }) => dish.exact)
+  )
+}
+
+/**
  * The entries that follow the groups.
+ *
+ * „Új étel” is offered unless the slot's course has a dish of the name
+ * ("Offer it unless the exact name exists in the course", research:
+ * DECISIONS R66 (D306)): beside dishes that only contain the term, and
+ * beside a dish of another course with the name, too.
  *
  * @param state - what the popup knows; see {@link ExtraEntriesState}.
  * @returns the dish that refused the last inline create, when one did;
- *   otherwise „Új étel” when an answer for a term matched nothing; nothing
+ *   otherwise „Új étel” when an answer for a term lists no dish of the
+ *   slot's course with the term's name ({@link hasExactName}); nothing
  *   otherwise.
  */
 export function extraEntries({
   term,
   isAnswered,
-  offered,
+  course,
+  groups,
   taken,
 }: ExtraEntriesState): (CreateEntry | ExistingEntry)[] {
   if (taken !== undefined) {
     return [{ kind: "existing", dish: taken }]
   }
-  if (isAnswered && offered === 0 && term !== "") {
+  if (isAnswered && term !== "" && !hasExactName(groups, course)) {
     return [{ kind: "create", name: term }]
   }
   return []
@@ -375,7 +411,8 @@ function DishSearch({
   const extras = extraEntries({
     term,
     isAnswered,
-    offered: offered.length,
+    course,
+    groups,
     taken,
   })
   const entries: readonly PickerEntry[] = [...offered, ...extras]

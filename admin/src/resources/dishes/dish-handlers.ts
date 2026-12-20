@@ -157,14 +157,14 @@ export function dishPickerTarget(term: string, course: DishCourse): string {
  *
  * @param value - one member of a group's `dishes`.
  * @returns the dish when `id` is a record id, `name` a string, `days` a
- *   count and `last_used` a calendar day `YYYY-MM-DD` or `null`; otherwise
- *   `undefined`.
+ *   count, `last_used` a calendar day `YYYY-MM-DD` or `null` and `exact` a
+ *   boolean; otherwise `undefined`.
  */
 function parsePickerOption(value: unknown): DishPickerOption | undefined {
   if (!isRecord(value)) {
     return undefined
   }
-  const { id, name, days, last_used } = value
+  const { id, name, days, last_used, exact } = value
   if (
     !isRecordId(id) ||
     typeof name !== "string" ||
@@ -172,11 +172,12 @@ function parsePickerOption(value: unknown): DishPickerOption | undefined {
     !(
       last_used === null ||
       (typeof last_used === "string" && parseDay(last_used) === last_used)
-    )
+    ) ||
+    typeof exact !== "boolean"
   ) {
     return undefined
   }
-  return { id, name, days, last_used }
+  return { id, name, days, last_used, exact }
 }
 
 /**

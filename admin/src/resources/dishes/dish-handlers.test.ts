@@ -42,7 +42,13 @@ const DISH: DishResponse = {
 }
 
 /** One dish of the picker's answer, which the refusals below change. */
-const DISH_OPTION = { id: 3, name: "Gulyásleves", days: 1, last_used: null }
+const DISH_OPTION = {
+  id: 3,
+  name: "Gulyásleves",
+  days: 1,
+  last_used: null,
+  exact: false,
+}
 
 /** How the list of the trash sends when and by whom a dish was deleted. */
 const DELETED = {
@@ -331,13 +337,21 @@ const PICKER = {
   groups: [
     {
       course: "main_dish",
-      dishes: [{ id: 8, name: "Rántott sajt", days: 12, last_used: null }],
+      dishes: [
+        { id: 8, name: "Rántott sajt", days: 12, last_used: null, exact: true },
+      ],
     },
     {
       course: "dessert",
       dishes: [
-        { id: 9, name: "Palacsinta", days: 5, last_used: "2026-11-30" },
-        { id: 10, name: "Palacsinta", days: 0, last_used: null },
+        {
+          id: 9,
+          name: "Palacsinta",
+          days: 5,
+          last_used: "2026-11-30",
+          exact: false,
+        },
+        { id: 10, name: "Palacsinta", days: 0, last_used: null, exact: false },
       ],
     },
   ],
@@ -395,6 +409,21 @@ describe("parseDishPicker", () => {
           {
             course: "soup",
             dishes: [{ ...DISH_OPTION, last_used: "2026-11-30T00:00:00Z" }],
+          },
+        ],
+      },
+    ],
+    [
+      "a mark of the term's name that is no boolean",
+      { groups: [{ course: "soup", dishes: [{ ...DISH_OPTION, exact: 1 }] }] },
+    ],
+    [
+      "no mark of the term's name",
+      {
+        groups: [
+          {
+            course: "soup",
+            dishes: [{ ...DISH_OPTION, exact: undefined }],
           },
         ],
       },

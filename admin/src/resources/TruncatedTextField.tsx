@@ -5,7 +5,8 @@
  * A list column takes it as its `field`:
  * `<DataTable.Col source="name" field={TruncatedTextField} />`. The whole
  * value of a cut cell is its tooltip, so it can be read without opening the
- * record.
+ * record. A cell whose text the screen writes from the record, such as a
+ * label that `recordLabel` formats, renders `TruncatedText` with that text.
  */
 import { useFieldValue } from "ra-core"
 
@@ -15,6 +16,23 @@ import { truncateText } from "./truncate-text"
 export interface TruncatedTextFieldProps {
   /** The record's field, as `DataTable.Col` passes it. */
   readonly source: string
+}
+
+/** Props of {@link TruncatedText}. */
+export interface TruncatedTextProps {
+  /** The text, as the cell shows it when it is short enough. */
+  readonly text: string
+}
+
+/**
+ * Renders a text as escaped text, cut to 40 characters.
+ *
+ * @param props - see {@link TruncatedTextProps}.
+ * @returns the text, with the whole of it as the tooltip when it was cut.
+ */
+export function TruncatedText({ text }: TruncatedTextProps) {
+  const shown = truncateText(text)
+  return <span title={shown === text ? undefined : text}>{shown}</span>
 }
 
 /**
@@ -29,7 +47,5 @@ export function TruncatedTextField({ source }: TruncatedTextFieldProps) {
   if (value === null || value === undefined) {
     return null
   }
-  const text = String(value)
-  const shown = truncateText(text)
-  return <span title={shown === text ? undefined : text}>{shown}</span>
+  return <TruncatedText text={String(value)} />
 }

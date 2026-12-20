@@ -139,11 +139,13 @@
 //! §4.1) adds the `409`s of a restore, each without a field, as a restore
 //! sends none: `canteen.restore_date_taken`, a date that another live day
 //! has, which names the date, as `page.restore_slug_taken` names the slug;
-//! `canteen.restore_dish_trashed`, dishes of the day in the trash, which
-//! names them, as `post.restore_author_trashed` names the author; and
-//! `canteen.restore_dish_count`, a day without 2 or 3 dishes, which only a
-//! legacy day can be (data-migration.md §8, D7) and which the rule of ADR
-//! 0018 §4.1 refuses on every write path.
+//! and `canteen.restore_dish_trashed`, dishes of the day in the trash, which
+//! names them, as `post.restore_author_trashed` names the author. A restore
+//! brings a day back as it was deleted, so the number of its dishes refuses
+//! none: the code that did, `canteen.restore_dish_count`, is retired, as
+//! `menu.parent_change_unsupported` was (ADR 0090 §3), and a legacy day
+//! without 2 or 3 dishes (data-migration.md §8, D7) meets the rule at its
+//! next save, `canteen.dish_count` (research: DECISIONS R66 (D305)).
 //!
 //! The dish picker's inline create, „Új étel” (parity CAN-03, DSH-03; ADR
 //! 0018 §4.3), adds `dish.name_taken`, the `409` of a name that a live dish
@@ -630,12 +632,6 @@ pub enum ErrorCode {
     /// the trash, in quotation marks.
     #[serde(rename = "canteen.restore_dish_trashed")]
     CanteenRestoreDishTrashed,
-    /// `409`: a canteen day cannot be restored with fewer than two or more
-    /// than three dishes, which only a legacy day that the import kept may
-    /// hold (ADR 0018 §4.1; data-migration.md §8, D7). `params`: `count`,
-    /// how many it holds.
-    #[serde(rename = "canteen.restore_dish_count")]
-    CanteenRestoreDishCount,
     /// `409`: the dish picker's inline create of a dish whose name a live
     /// dish of the course has, compared without regard to case and accents
     /// (ADR 0018 §4.3). `field`: `name`; `params`: `name`, that dish's name,
@@ -952,7 +948,6 @@ impl ErrorCode {
             | Self::DishHasDays
             | Self::CanteenRestoreDateTaken
             | Self::CanteenRestoreDishTrashed
-            | Self::CanteenRestoreDishCount
             | Self::DishNameTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
@@ -1162,10 +1157,6 @@ impl ErrorCode {
             Self::CanteenRestoreDishTrashed => {
                 "The canteen day cannot be restored while one of its dishes is in the trash; \
                  restore the dish first"
-            }
-            Self::CanteenRestoreDishCount => {
-                "The canteen day cannot be restored: a canteen day has at least two and at most \
-                 three dishes"
             }
             Self::DishNameTaken => {
                 "A dish of this course has this name already, compared without regard to case and \
@@ -1510,11 +1501,6 @@ mod tests {
                 409,
                 "canteen.restore_dish_trashed",
             ),
-            (
-                ErrorCode::CanteenRestoreDishCount,
-                409,
-                "canteen.restore_dish_count",
-            ),
             (ErrorCode::DishNameTaken, 409, "dish.name_taken"),
             (
                 ErrorCode::SiteSettingsTooManyPhones,
@@ -1636,7 +1622,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "canteen.restore_dish_count" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

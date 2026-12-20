@@ -41,6 +41,15 @@
 //!   `unaccent` may not stand in an index expression. So the creates of one
 //!   course wait for each other under a transaction-level advisory lock
 //!   ([`inline_create_lock_key`]), and each compares after the lock.
+//! - **When „Új étel” is offered.** The answer marks each dish whose name is
+//!   the term after the same fold ([`PickerOption::exact`]), and the admin
+//!   offers „Új étel” unless such a dish is listed in the slot's course: also
+//!   beside dishes that only contain the term and beside a dish of another
+//!   course with that name (research: DECISIONS R66 (D306), "Offer it unless
+//!   the exact name exists in the course"; ADR 0018 §4.3's editorial note).
+//!   The admin never folds a name itself, so the offer and the refusal use
+//!   one fold. A dish of the course with that name that the answer's limit
+//!   leaves out is still found by the create, whose refusal offers it.
 //!
 //! The terms are ADR 0021 §6's: a dish is an „étel”, its course a „fogás”.
 
@@ -231,6 +240,10 @@ pub struct PickerRow {
     /// How many live dishes of its course have its name after case and
     /// accent folding, itself included: 1 for a name of its own.
     pub same_name: i64,
+    /// Whether its name is the term after case and accent folding, as
+    /// PostgreSQL compares them (`models::search::same_folded`); `false`
+    /// while no term is typed.
+    pub exact: bool,
 }
 
 /// One dish of the picker's answer.
@@ -246,6 +259,11 @@ pub struct PickerOption {
     /// has the same name after folding (and a live day holds this one), so
     /// that the duplicates can be told apart; `None` otherwise.
     pub last_used: Option<DateTime<Utc>>,
+    /// Whether its name is the term after case and accent folding
+    /// ([`PickerRow::exact`]): the picker then offers no „Új étel” for the
+    /// term in this dish's course, whose inline create the server would
+    /// refuse (research: DECISIONS R66 (D306)).
+    pub exact: bool,
 }
 
 /// The dishes of one course in the picker's answer.
@@ -265,7 +283,8 @@ pub struct PickerGroup {
 /// The groups come in [`course_order`] of `slot`, a course without a dish has
 /// none, and each group keeps the order of `rows`. A dish keeps its last day
 /// only when its name is repeated in its course
-/// ([`PickerRow::same_name`] above 1).
+/// ([`PickerRow::same_name`] above 1), and keeps whether its name is the
+/// term ([`PickerRow::exact`]).
 #[must_use]
 pub fn picker_groups(slot: DishCourse, rows: Vec<PickerRow>) -> Vec<PickerGroup> {
     let mut groups: Vec<PickerGroup> = course_order(slot)
@@ -281,6 +300,7 @@ pub fn picker_groups(slot: DishCourse, rows: Vec<PickerRow>) -> Vec<PickerGroup>
             name: row.name,
             days: row.days,
             last_used: row.last_used.filter(|_| row.same_name > 1),
+            exact: row.exact,
         };
         if let Some(group) = groups.iter_mut().find(|group| group.course == row.course) {
             group.options.push(option);
@@ -315,7 +335,7 @@ mod tests {
 
     /// A row of dish `id` of `course`, used on `days` days, the last one
     /// `last_used` seconds after the epoch, with `same_name` dishes of its
-    /// name.
+    /// name, whose name is not the term.
     fn row(
         id: i64,
         course: DishCourse,
@@ -331,6 +351,7 @@ mod tests {
             last_used: last_used
                 .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("in range")),
             same_name,
+            exact: false,
         }
     }
 
@@ -513,6 +534,30 @@ mod tests {
         assert_eq!(options[0].name, "Étel 1");
     }
 
+    #[test]
+    fn each_dish_keeps_whether_its_name_is_the_term() {
+        // Research: DECISIONS R66 (D306): the admin reads the mark of the
+        // slot's course to decide on „Új étel”, so it stays with its dish,
+        // in any course.
+        let exact = |row: PickerRow| PickerRow { exact: true, ..row };
+        let rows = vec![
+            exact(row(1, DishCourse::MainDish, 2, None, 1)),
+            row(2, DishCourse::MainDish, 1, None, 1),
+            exact(row(3, DishCourse::Soup, 0, None, 1)),
+        ];
+        let marks: Vec<Vec<(i64, bool)>> = picker_groups(DishCourse::Soup, rows)
+            .iter()
+            .map(|group| {
+                group
+                    .options
+                    .iter()
+                    .map(|option| (option.id, option.exact))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(marks, [vec![(3, true)], vec![(1, true), (2, false)]]);
+    }
+
     proptest! {
         #[test]
         fn any_term_and_course_read_back(term in "[^\u{0}]{0,200}", slot in course(), term_first: bool) {
@@ -547,15 +592,22 @@ mod tests {
         fn grouping_keeps_every_dish_once_in_its_courses_group_in_order(
             slot in course(),
             dishes in proptest::collection::vec(
-                (course(), 0_i64..100, proptest::option::of(0_i64..2_000_000_000), 1_i64..4),
+                (
+                    course(),
+                    0_i64..100,
+                    proptest::option::of(0_i64..2_000_000_000),
+                    1_i64..4,
+                    any::<bool>(),
+                ),
                 0..30,
             ),
         ) {
             let rows: Vec<PickerRow> = dishes
                 .iter()
                 .enumerate()
-                .map(|(index, (course, days, last, same))| {
-                    row(i64::try_from(index).expect("small"), *course, *days, *last, *same)
+                .map(|(index, (course, days, last, same, exact))| PickerRow {
+                    exact: *exact,
+                    ..row(i64::try_from(index).expect("small"), *course, *days, *last, *same)
                 })
                 .collect();
             let groups = picker_groups(slot, rows.clone());
@@ -582,6 +634,7 @@ mod tests {
             for option in groups.iter().flat_map(|group| &group.options) {
                 let source = &rows[usize::try_from(option.id).expect("an index")];
                 prop_assert_eq!(option.days, source.days);
+                prop_assert_eq!(option.exact, source.exact);
                 prop_assert_eq!(
                     option.last_used,
                     if source.same_name > 1 { source.last_used } else { None }

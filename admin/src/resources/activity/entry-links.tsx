@@ -18,7 +18,8 @@ import { useT } from "@/i18n/keys"
 import { revisionSearch } from "@/resources/history/linked-revision"
 import { filterSearch } from "@/resources/list-link"
 import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
-import { TruncatedTextField } from "@/resources/TruncatedTextField"
+import { recordLabel } from "@/resources/record-label"
+import { TruncatedText } from "@/resources/TruncatedTextField"
 
 import { ACTIVITY_FILTERS, ACTIVITY_RESOURCE } from "./activity-handlers"
 
@@ -116,6 +117,8 @@ function useRecordTarget(): (
 /**
  * What an entry is about: the record's label at the time, or its id for
  * people, whose names the log does not hold, or the path of a media file.
+ * A canteen day's label, its day, is shown as `2026. 09. 01.`
+ * (`recordLabel`; research: DECISIONS R66 (D304)).
  *
  * @param props - see {@link EntryProps}.
  * @returns the text, linked when its record has a page; nothing for an entry
@@ -124,7 +127,7 @@ function useRecordTarget(): (
 export function EntrySubject({ entry }: EntryProps) {
   const t = useT()
   const recordTarget = useRecordTarget()
-  const { entity_id, label, old_path, new_path } = entry
+  const { entity_type, entity_id, label, old_path, new_path } = entry
   if (entity_id === null) {
     return old_path !== null && new_path !== null && old_path !== new_path
       ? t("activity.moved", { from: old_path, to: new_path })
@@ -132,7 +135,11 @@ export function EntrySubject({ entry }: EntryProps) {
   }
   return (
     <GatedLink target={recordTarget(entry)}>
-      {label === null ? `#${entity_id}` : <TruncatedTextField source="label" />}
+      {label === null ? (
+        `#${entity_id}`
+      ) : (
+        <TruncatedText text={recordLabel(entity_type, label)} />
+      )}
     </GatedLink>
   )
 }

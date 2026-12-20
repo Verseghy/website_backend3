@@ -25,11 +25,15 @@
 //!   calendar day and the dishes' ids in position order (ADR 0011 §4, ADR
 //!   0018 §4.1), so a revert restores the order of the slots.
 //! - What the restore of a day from the trash asks of its stored dishes
-//!   ([`check_restore`], parity CAN-04; ADR 0011 §3, ADR 0018 §4.1): 2 or 3
-//!   of them, as on every write path, and none in the trash. Whether a dish
-//!   is in the trash only the database can tell; the model locks and reads
-//!   them, and this module decides. The refusals are [`RestoreRefusal`]'s,
-//!   with the date that another live day has, which the index tells.
+//!   ([`check_restore`], parity CAN-04; ADR 0011 §3): none in the trash. A
+//!   restore brings the day back as it was deleted, so it does not count
+//!   them: a legacy day that the import kept with fewer than 2 dishes comes
+//!   back like any other, and its next save must meet the rule of 2 or 3
+//!   (research: DECISIONS R66 (D305), "Restore it as it was"; ADR 0018
+//!   §4.1's editorial note). Whether a dish is in the trash only the
+//!   database can tell; the model locks and reads them, and this module
+//!   decides. The refusals are [`RestoreRefusal`]'s, with the date that
+//!   another live day has, which the index tells.
 //!
 //! A day is stored as the instant of its Europe/Budapest midnight (ADR 0010
 //! point 2) and goes on the wire as the calendar day `YYYY-MM-DD`
@@ -342,10 +346,11 @@ pub struct RestoredDish {
 }
 
 /// Why a canteen day in the trash may not come back (ADR 0011 §3, ADR 0018
-/// §4.1): a live day holds 2 or 3 live dishes, as every save of one does,
-/// and no other live day has its date.
+/// §4.1): a live day holds live dishes only, and no other live day has its
+/// date. The number of its dishes is no reason: a restore brings the day
+/// back as it was deleted (research: DECISIONS R66 (D305)).
 ///
-/// [`check_restore`] gives the two refusals of the dishes. The date's,
+/// [`check_restore`] gives the refusal of the dishes. The date's,
 /// [`Self::DateTaken`], is the database's: the unique index over the live
 /// days' dates refuses the restore's write, and the model names the date
 /// that it read under the day's lock.
@@ -361,16 +366,6 @@ pub enum RestoreRefusal {
         /// it.
         date: NaiveDate,
     },
-    /// The day holds fewer than [`MIN_DISHES`] or more than [`MAX_DISHES`]
-    /// dishes: only a legacy day that the import kept unchanged can
-    /// (data-migration.md §8, D7). A code of its own
-    /// (`canteen.restore_dish_count`), because the day cannot be edited in
-    /// the trash, and its message says how to enter the day again.
-    #[error("the canteen day holds {count} dishes, and a live day holds 2 or 3")]
-    DishCount {
-        /// How many dishes the day holds.
-        count: usize,
-    },
     /// Dishes of the day are in the trash: the restore would give a live day
     /// a dish that is not live (ADR 0011 §3, "a canteen day with a trashed
     /// dish"). A code of its own (`canteen.restore_dish_trashed`), whose
@@ -378,36 +373,35 @@ pub enum RestoreRefusal {
     #[error("{} dishes of the canteen day are in the trash", dishes.total)]
     DishesTrashed {
         /// The trashed dishes, by name in the order of the day's slots, and
-        /// how many there are: at most [`MAX_DISHES`], so all are named.
+        /// how many there are: at most [`MAX_DISHES`], the slots that the
+        /// table's CHECK `canteen_day_dishes_position_slot` allows, so all
+        /// are named.
         dishes: Dependents,
     },
 }
 
 /// Whether a canteen day in the trash may come back with the dishes it
-/// stores (ADR 0011 §3, ADR 0018 §4.1: the rule of 2 or 3 dishes runs on
-/// every write path, the restore included).
+/// stores (ADR 0011 §3): only while none of them is in the trash.
 ///
 /// - `dishes`: the day's dishes as stored, in the order of its slots, each
 ///   with whether it is in the trash.
 ///
-/// The count comes first: no restore of a dish can mend it, while a dish in
-/// the trash can be restored first. A day's dishes are kept whatever happens
-/// to them while it is in the trash (a dish that a day names, live or
-/// trashed, cannot be deleted for good), so the count is the one that the
-/// day had when it went.
+/// The number of the dishes is not checked: a restore brings the day back
+/// as it was deleted, so a legacy day that the import kept with fewer than
+/// [`MIN_DISHES`] dishes (data-migration.md §8, D7) comes back like any
+/// other, and the rule of 2 or 3 meets it at its next save, whose form
+/// refuses it with `canteen.dish_count` ([`CanteenDayInput::check`];
+/// research: DECISIONS R66 (D305), "Restore it as it was"; ADR 0018 §4.1's
+/// editorial note). A day's dishes are kept whatever happens to them while
+/// it is in the trash (a dish that a day names, live or trashed, cannot be
+/// deleted for good), so they are the ones that the day had when it went.
 ///
 /// # Errors
 ///
-/// [`RestoreRefusal::DishCount`] for fewer than [`MIN_DISHES`] or more than
-/// [`MAX_DISHES`] dishes, then [`RestoreRefusal::DishesTrashed`] with every
-/// dish in the trash, in slot order; never [`RestoreRefusal::DateTaken`],
-/// which only the database can tell.
+/// [`RestoreRefusal::DishesTrashed`] with every dish in the trash, in slot
+/// order; never [`RestoreRefusal::DateTaken`], which only the database can
+/// tell.
 pub fn check_restore(dishes: &[RestoredDish]) -> Result<(), RestoreRefusal> {
-    if !(MIN_DISHES..=MAX_DISHES).contains(&dishes.len()) {
-        return Err(RestoreRefusal::DishCount {
-            count: dishes.len(),
-        });
-    }
     let names: Vec<String> = dishes
         .iter()
         .filter(|dish| dish.trashed)
@@ -656,25 +650,45 @@ mod tests {
     }
 
     #[test]
-    fn a_day_with_another_number_of_dishes_is_refused_before_its_trashed_dishes() {
-        // ADR 0018 §4.1: the rule of 2 or 3 runs on the restore too, and a
-        // legacy day that the import kept may hold fewer (D7). The count
-        // comes first: restoring the dish would not mend it.
-        assert_eq!(
-            check_restore(&[]),
-            Err(RestoreRefusal::DishCount { count: 0 })
-        );
-        assert_eq!(
-            check_restore(&[restored("Gulyásleves", true)]),
-            Err(RestoreRefusal::DishCount { count: 1 })
-        );
+    fn a_day_with_another_number_of_live_dishes_comes_back_as_it_was() {
+        // Research: DECISIONS R66 (D305), "Restore it as it was": a restore
+        // does not count the dishes, so a legacy day that the import kept
+        // with none or one (data-migration.md §8, D7) comes back, and so
+        // would one with more than the form's three slots.
+        assert_eq!(check_restore(&[]), Ok(()));
+        assert_eq!(check_restore(&[restored("Gulyásleves", false)]), Ok(()));
         let four: Vec<_> = ["A", "B", "C", "D"]
             .into_iter()
             .map(|name| restored(name, false))
             .collect();
+        assert_eq!(check_restore(&four), Ok(()));
+    }
+
+    #[test]
+    fn a_day_with_another_number_of_dishes_is_still_refused_for_a_trashed_dish() {
+        // ADR 0011 §3 holds whatever the number: a live day never names a
+        // dish in the trash.
+        assert_eq!(
+            check_restore(&[restored("Gulyásleves", true)]),
+            Err(RestoreRefusal::DishesTrashed {
+                dishes: Dependents {
+                    total: 1,
+                    names: vec!["Gulyásleves".to_owned()],
+                },
+            })
+        );
+        let four: Vec<_> = [("A", false), ("B", true), ("C", false), ("D", true)]
+            .into_iter()
+            .map(|(name, trashed)| restored(name, trashed))
+            .collect();
         assert_eq!(
             check_restore(&four),
-            Err(RestoreRefusal::DishCount { count: 4 })
+            Err(RestoreRefusal::DishesTrashed {
+                dishes: Dependents {
+                    total: 2,
+                    names: vec!["B".to_owned(), "D".to_owned()],
+                },
+            })
         );
     }
 
@@ -1233,9 +1247,11 @@ mod tests {
         }
 
         #[test]
-        fn a_restore_is_refused_exactly_for_another_count_or_a_trashed_dish(
+        fn a_restore_is_refused_exactly_for_a_trashed_dish_whatever_the_count(
             dishes in proptest::collection::vec((".{0,12}", any::<bool>()), 0..=5),
         ) {
+            // Research: DECISIONS R66 (D305): the number of the dishes, 0 to
+            // 5 here, never refuses a restore; only a dish in the trash does.
             let dishes: Vec<RestoredDish> = dishes
                 .into_iter()
                 .map(|(name, trashed)| RestoredDish { name, trashed })
@@ -1245,9 +1261,7 @@ mod tests {
                 .filter(|dish| dish.trashed)
                 .map(|dish| dish.name.clone())
                 .collect();
-            let expected = if !(MIN_DISHES..=MAX_DISHES).contains(&dishes.len()) {
-                Err(RestoreRefusal::DishCount { count: dishes.len() })
-            } else if trashed.is_empty() {
+            let expected = if trashed.is_empty() {
                 Ok(())
             } else {
                 Err(RestoreRefusal::DishesTrashed {
