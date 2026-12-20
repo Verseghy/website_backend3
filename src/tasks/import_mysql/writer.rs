@@ -85,9 +85,9 @@ use crate::{
             source_session::SourceFacts,
             source_tables::SourceTable,
             tables::{
-                CheckOutcome, ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, SourceRows,
-                TableReport, TableState, TargetRule, import_entry_details, next_id, verify_links,
-                verify_table,
+                CheckOutcome, ExemptedRow, ImportEntry, JoinDrops, ResolvedIds, RowRefusal,
+                SourceRows, TableReport, TableState, TargetRule, import_entry_details, next_id,
+                verify_links, verify_table,
             },
             times::{ExpectedTimes, FoundTimes, verify_times},
             values::RowKey,
@@ -253,14 +253,21 @@ pub struct JoinRow<A> {
 }
 
 /// What a table step hands the writer for a join table: every legacy row is
-/// added ([`Self::add`]) or dropped by a rule of data-migration.md §6
+/// added ([`Self::add`]), left out by a rule of data-migration.md §6
+/// ([`Self::leave_out`]) or dropped with its parent by a resolution
 /// ([`Self::drop_rows`]).
+///
+/// A join row has no id, so the drops are counted ([`JoinDrops`]). V1 takes
+/// off the rows left out, and of the dropped ones only those of a defect
+/// whose drop data-migration.md §10 documents for the table
+/// (`domain::import_mysql::tables::DOCUMENTED_LINK_DROPS`): any other drop
+/// is still expected, so it fails V1, by the name of its defect.
 #[derive(Debug, Clone)]
 pub struct JoinTable<A> {
     source: SourceTable,
     source_rows: usize,
     rows: Vec<JoinRow<A>>,
-    dropped: usize,
+    dropped: JoinDrops,
 }
 
 impl<A> JoinTable<A> {
@@ -269,12 +276,12 @@ impl<A> JoinTable<A> {
     /// - `source`: the legacy table.
     /// - `source_rows`: how many rows it has, for V1.
     #[must_use]
-    pub const fn new(source: SourceTable, source_rows: usize) -> Self {
+    pub fn new(source: SourceTable, source_rows: usize) -> Self {
         Self {
             source,
             source_rows,
             rows: Vec::new(),
-            dropped: 0,
+            dropped: JoinDrops::default(),
         }
     }
 
@@ -285,11 +292,28 @@ impl<A> JoinTable<A> {
         self.rows.push(row);
     }
 
-    /// Records that a rule leaves legacy rows out.
+    /// Records that a rule of data-migration.md §6 leaves legacy rows out,
+    /// such as the role assignment of a deleted account (§6.14). No defect
+    /// drops them, so V1 takes them off as they are.
     ///
     /// - `count`: how many.
-    pub const fn drop_rows(&mut self, count: usize) {
-        self.dropped += count;
+    pub const fn leave_out(&mut self, count: usize) {
+        self.dropped.left_out += count;
+    }
+
+    /// Records that a resolution drops legacy rows of the table with the
+    /// rows they link: D8's pairs that collapse once a merged label's posts
+    /// are re-pointed (`post_labels`), D6's links of the days that it drops
+    /// (`canteen_day_dishes`). V1 takes them off only when data-migration.md
+    /// §10 documents a drop by `by` for the table; otherwise it still
+    /// expects them, and fails, naming `by`.
+    ///
+    /// - `count`: how many; nothing is recorded for none.
+    /// - `by`: the defect whose resolution drops them.
+    pub fn drop_rows(&mut self, count: usize, by: DefectId) {
+        if count > 0 {
+            *self.dropped.by_defect.entry(by).or_default() += count;
+        }
     }
 }
 
@@ -483,7 +507,12 @@ impl TableWriter<'_> {
         <A::Entity as EntityTrait>::Model: Send + Sync,
     {
         let target = A::Entity::default().table_name();
-        let mut report = TableReport::join(target, table.source, table.source_rows, table.dropped);
+        let mut report = TableReport::join(
+            target,
+            table.source,
+            table.source_rows,
+            table.dropped.clone(),
+        );
         let result = self.write_join_table(&table, &mut report).await;
         reports.push(report);
         result

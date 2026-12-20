@@ -310,7 +310,7 @@ async fn signed_entries_resolve_both_defects_and_the_next_save_of_a_draft_sets_i
             assert_nothing_written(&ctx, "the dry run").await;
             assert_eq!(
                 dry_run.summary["defects"]["checked"],
-                json!(["D8", "D1", "D5", "D7"])
+                json!(["D8", "D1", "D5", "D6", "D7"])
             );
             assert_eq!(
                 dry_run.summary["defects"]["records"],
