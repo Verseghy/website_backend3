@@ -345,6 +345,11 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
         AdminRoute::get("/posts/{id}", posts::READ, posts::show)
             .serving("posts", &[AccessAction::Show]),
+        // The post's body, which the post form's content tab loads: the
+        // stored bytes, or the sanitiser's copy of a body that backend3 did
+        // not write (editor.md §8.2).
+        AdminRoute::get("/posts/{id}/content", posts::READ, posts::show_content)
+            .serving("posts", &[AccessAction::Edit]),
         // Today's date, which the post form fills in (ADR 0018 §1.3).
         AdminRoute::get("/posts/defaults", posts::WRITE, posts::defaults)
             .serving("posts", &[AccessAction::Create, AccessAction::Edit]),
@@ -1840,6 +1845,8 @@ mod tests {
         let expected = [
             (Method::GET, "", edit),
             (Method::GET, "/{id}", edit),
+            // The body that the editor loads (editor.md §8.2).
+            (Method::GET, "/{id}/content", edit),
             (Method::GET, "/defaults", edit),
             (Method::POST, "", edit),
             (Method::PUT, "/{id}", edit),

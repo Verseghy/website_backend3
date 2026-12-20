@@ -51,7 +51,9 @@
 //! [`Busy`], and its body is never read: the admin API answers
 //! `503 server_busy`. The permit belongs to the run
 //! ([`ContentSanitising::run`]), so a client that disconnects cannot add
-//! runs beyond the permits.
+//! runs beyond the permits. A read that sanitises a stored body again, because
+//! its tag does not verify, takes one of the same permits and waits as long
+//! ([`ContentSanitising::make_copy`], `super::content_serve`, editor.md §8.2).
 //!
 //! **The search text** of the posts (`content_text`, ADR 0020 §2) is
 //! derived from the stored body, so the write service sets it with every
@@ -90,6 +92,7 @@ use crate::domain::{
         SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
         integrity::{ContentEntity, ContentIntegrity},
         search_text::posts_within_bytes,
+        serve::{CachedCopy, CopyKind, make_copy},
     },
 };
 
@@ -344,7 +347,8 @@ pub struct ContentSanitising {
     free: Arc<Semaphore>,
     /// How many there are in all.
     permits: NonZeroUsize,
-    /// How long a write waits for one.
+    /// How long a write, or a read that sanitises a body again, waits for
+    /// one.
     wait: Duration,
     /// Where the drift canary is counted.
     canary: CanaryMetrics,
@@ -456,6 +460,31 @@ impl ContentSanitising {
             work()
         });
         ran.await.map(Ok).map_err(ModelError::wrap)
+    }
+
+    /// Makes the copy of a stored body that a read serves in its place, on a
+    /// blocking thread under a permit ([`Self::run`]), as a write's body is
+    /// sanitised: reads and writes share the permits, because both can keep
+    /// a CPU busy for seconds (`crate::domain::rich_text::serve::make_copy`,
+    /// editor.md §8.2, §12.4).
+    ///
+    /// - `kind`: `S(content)`, or `S(normalise(raw))` for an
+    ///   `import_original` revision.
+    /// - `body`: the stored body.
+    ///
+    /// The caller, `super::content_serve::ContentServing`, counts, logs and
+    /// caches the copy; this only makes it.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the run panicked. Its permit is free again.
+    pub async fn make_copy(
+        &self,
+        kind: CopyKind,
+        body: String,
+    ) -> ModelResult<Result<CachedCopy, Busy>> {
+        let sanitizer = Arc::clone(&self.sanitizer);
+        self.run(move || make_copy(kind, &body, &sanitizer)).await
     }
 
     /// Sanitises and checks the body of an admin write, on a blocking

@@ -17,6 +17,10 @@
 //! sanitiser wrote it, and its answer carries [`ContentNormalized`], the
 //! drift canary of ADR 0013 §5: the stored body, how many removals each
 //! rule made and what was removed.
+//!
+//! The editor loads a record's body from a route of its own, which answers a
+//! [`ContentResponse`]: the stored bytes when the server wrote them, and its
+//! sanitiser's copy otherwise (editor.md §8.2).
 
 use std::collections::BTreeMap;
 
@@ -348,6 +352,23 @@ impl ContentNormalized {
     }
 }
 
+/// A record's rich-text body as the editor loads it: what
+/// `GET /api/admin/posts/{id}/content` answers. The server sends the stored
+/// bytes only when their integrity tag shows that it wrote them itself under
+/// the current policy, and otherwise its sanitiser's copy of them, which is
+/// empty when the sanitiser refuses the body (editor.md §8.2). The record's
+/// own answer carries no body, so the list and the record keep one shape.
+///
+/// - `content`: the body; `null` for a record that has never had one,
+///   which the editor opens empty.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct ContentResponse {
+    /// The body; `null` for a record that has never had one.
+    pub content: Option<String>,
+}
+
 /// A count for the wire. A body within the input limit (at most 16 MiB)
 /// makes fewer than 2^32 removals, so this never saturates.
 fn count_of(count: usize) -> u32 {
@@ -662,6 +683,21 @@ mod tests {
         assert!(canary.contains("content: string"), "{canary}");
         assert!(canary.contains("rules: Array<RuleCount>"), "{canary}");
         assert!(canary.contains("removals: Array<RemovalCount>"), "{canary}");
+    }
+
+    #[test]
+    fn a_body_and_its_absence_serialize_as_the_editor_reads_them() {
+        let body = ContentResponse {
+            content: Some("<p>Szia</p>".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(body).expect("serializes"),
+            json!({"content": "<p>Szia</p>"})
+        );
+        assert_eq!(
+            serde_json::to_value(ContentResponse { content: None }).expect("serializes"),
+            json!({"content": null})
+        );
     }
 
     proptest! {

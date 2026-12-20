@@ -262,7 +262,8 @@ async fn a_body_is_stored_as_the_sanitiser_writes_it_and_the_canary_names_the_re
         );
 
         // The revision holds the stored body, the entry names it, and the
-        // history never shows it (ADR 0011 §4).
+        // history shows only the display copy (ADR 0011 §4, editor.md §12.3),
+        // which of a stored body, the sanitiser's fixed point, is the body.
         let (revisions, entries) = history(&ctx, id).await;
         let revision = revisions.last().expect("a revision");
         assert_eq!(revision.snapshot["content"], json!(content));
@@ -276,13 +277,16 @@ async fn a_body_is_stored_as_the_sanitiser_writes_it_and_the_canary_names_the_re
         let shown = call(&server, &ctx, Method::GET, &shown, Some(&user)).await;
         assert_eq!(shown.status_code(), StatusCode::OK);
         let fields = shown.json::<Value>()["fields"].clone();
-        let names: Vec<_> = fields
+        let shown_body = fields
             .as_array()
             .expect("fields")
             .iter()
-            .map(|field| field["name"].clone())
-            .collect();
-        assert!(!names.contains(&json!("content")), "{fields}");
+            .find(|field| field["name"] == "content")
+            .unwrap_or_else(|| panic!("no content in {fields}"));
+        assert_eq!(
+            shown_body,
+            &json!({"name": "content", "value": content, "purged_ids": []})
+        );
     })
     .await;
 }

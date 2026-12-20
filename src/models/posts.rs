@@ -335,6 +335,36 @@ impl fmt::Debug for LinkRow {
     }
 }
 
+/// A post's body as stored, with its policy and its integrity tag: the
+/// columns that `crate::domain::rich_text::integrity::verify` reads, and no
+/// other, for the admin's read of the body for editing (editor.md §8.2).
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct BodyRow {
+    /// `posts.id`.
+    pub id: i64,
+    /// `posts.content`; `None` for a post that never had a body.
+    pub content: Option<String>,
+    /// `posts.content_policy`.
+    pub content_policy: Option<String>,
+    /// `posts.content_mac`.
+    pub content_mac: Option<String>,
+}
+
+impl BodyRow {
+    /// The body with what its tag binds, as [`Model::stored_body`] gives it
+    /// for the whole row.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: ContentEntity::Posts,
+            id: self.id,
+            content: self.content.as_deref(),
+            policy: self.content_policy.as_deref(),
+            mac: self.content_mac.as_deref(),
+        }
+    }
+}
+
 impl LinkRow {
     /// The stored post as `post_link` reads it.
     #[must_use]
@@ -704,6 +734,36 @@ impl Model {
             ])
             .filter(Column::Id.eq(id))
             .into_model::<LinkRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The body of the live post `id` as stored, with its policy and its
+    /// tag, and none of the other columns (the search text is as long as the
+    /// body): what the admin's read of the body for editing serves through
+    /// `super::content_serve::ContentServing::serve_content`.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_live_by_id`].
+    pub async fn find_live_body_row<C>(db: &C, id: i64) -> ModelResult<BodyRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Content,
+                Column::ContentPolicy,
+                Column::ContentMac,
+            ])
+            .filter(Column::Id.eq(id))
+            .into_model::<BodyRow>()
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)

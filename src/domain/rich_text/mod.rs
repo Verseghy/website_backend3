@@ -31,7 +31,9 @@
 //! them run at once ([`run_limits`]), the plain-text copy that
 //! search matches against ([`search_text`], ADR 0020 §2), the integrity tag
 //! of a stored body and its key ring ([`integrity`], ADR 0013 §6, editor.md
-//! §8.1) and the policy manifest that the admin imports ([`manifest`],
+//! §8.1), the read path's copy of a body that does not verify, with its
+//! cache key and bound ([`serve`], editor.md §8.2), and the policy manifest
+//! that the admin imports ([`manifest`],
 //! editor.md §3.9).
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008): the
@@ -63,6 +65,7 @@ pub mod run_limits;
 pub mod sanitize;
 pub mod search_text;
 pub(super) mod serialize;
+pub mod serve;
 pub mod structure;
 pub mod url_rules;
 pub mod validate;

@@ -9,7 +9,9 @@ export type RevisionFieldResponse = {
  */
 name: string, 
 /**
- * Its value: any JSON value.
+ * Its value: any JSON value. For a rich-text field, such as a post's
+ * `content`, the display copy as text: `""` for a body that the
+ * sanitiser refused, `null` for none.
  */
 value: unknown, 
 /**

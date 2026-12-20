@@ -11,7 +11,7 @@
 //! to another post, to a page with the same id or under another policy does
 //! not; (d) a tag of a key that the ring does not hold does not, while the
 //! previous key of a rotation still does. The read path itself, which
-//! serves an unverified body sanitised again, comes with `serve_content`.
+//! serves an unverified body sanitised again, is `content_serve`'s.
 //!
 //! The app's ring is the one that `App::after_context` builds from
 //! `settings.content_integrity`, the previous key of a rotation included,

@@ -218,18 +218,67 @@ pub fn changed_fields(details: Option<&Value>) -> Vec<String> {
 /// another field or lack one: such a field is left out, so nothing that this
 /// release has not listed is ever sent.
 ///
-/// The rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) are left out
-/// too. The panel may show only the server's sanitised display copy of them
-/// (ADR 0011 §4; `docs/design/editor.md` §12.3), which nothing makes yet.
-#[must_use]
+/// The rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) come apart
+/// from the others, as [`OrderedField::RichText`], with their stored HTML:
+/// the panel may show only the server's sanitised display copy of them
+/// (ADR 0011 §4; `docs/design/editor.md` §12.3), which the caller makes in
+/// their place (`models::content_serve::ContentServing::display_copy`), so
+/// the stored bytes are never sent.
+///
+/// # Errors
+///
+/// [`RichTextValueError`] for a rich-text field that is neither text nor
+/// `null`, which no write path stores: a defect in the revision.
 pub fn ordered_fields<S: RevisionSnapshot>(
     mut snapshot: SnapshotObject,
-) -> Vec<(&'static str, Value)> {
+) -> Result<Vec<OrderedField>, RichTextValueError> {
     S::FIELDS
         .iter()
-        .filter(|field| !S::RICH_TEXT_FIELDS.contains(field))
-        .filter_map(|field| snapshot.remove(*field).map(|value| (*field, value)))
+        .filter_map(|&name| snapshot.remove(name).map(|value| (name, value)))
+        .map(|(name, value)| {
+            if !S::RICH_TEXT_FIELDS.contains(&name) {
+                return Ok(OrderedField::Plain { name, value });
+            }
+            let stored = match value {
+                Value::Null => None,
+                Value::String(html) => Some(html),
+                _ => return Err(RichTextValueError { field: name }),
+            };
+            Ok(OrderedField::RichText { name, stored })
+        })
         .collect()
+}
+
+/// A field of a snapshot, as [`ordered_fields`] prepares it for the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrderedField {
+    /// A field that the panel compares and a revert loads as it is stored,
+    /// once the caller has put an image or a wall time into the record
+    /// route's form.
+    Plain {
+        /// The field's name, one of the snapshot type's `FIELDS`.
+        name: &'static str,
+        /// Its value in the snapshot type's current shape.
+        value: Value,
+    },
+    /// A rich-text field ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) with its
+    /// stored HTML, which is never sent: the history sends its display copy.
+    RichText {
+        /// The field's name, one of the snapshot type's `RICH_TEXT_FIELDS`.
+        name: &'static str,
+        /// The stored HTML; `None` for `null`.
+        stored: Option<String>,
+    },
+}
+
+/// Why a rich-text field of a snapshot has no display copy: its value is
+/// neither text nor `null`. A defect in the stored revision, never in a
+/// request, so the history answers it as a server error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the revision's {field} is a rich-text field, but its value is neither null nor text")]
+pub struct RichTextValueError {
+    /// The field, as the snapshot type names it.
+    pub field: &'static str,
 }
 
 /// Why a snapshot field that [`RevisionSnapshot::WALL_TIME_FIELDS`] names
@@ -487,6 +536,11 @@ mod tests {
         );
     }
 
+    /// A plain field of [`ordered_fields`].
+    fn plain(name: &'static str, value: Value) -> OrderedField {
+        OrderedField::Plain { name, value }
+    }
+
     #[test]
     fn the_fields_come_in_the_declared_order_and_no_other_is_sent() {
         let snapshot = object(json!({
@@ -494,30 +548,60 @@ mod tests {
         }));
         assert_eq!(
             ordered_fields::<Note>(snapshot),
-            [
-                ("title", json!("Ünnepség")),
-                ("body", Value::Null),
-                ("label_ids", json!([2, 1])),
-            ]
+            Ok(vec![
+                plain("title", json!("Ünnepség")),
+                plain("body", Value::Null),
+                plain("label_ids", json!([2, 1])),
+            ])
         );
         // A newer release renamed `body`: neither name is sent.
         let newer = object(json!({"title": "Ünnepség", "content": "x", "label_ids": []}));
         assert_eq!(
             ordered_fields::<Note>(newer),
-            [("title", json!("Ünnepség")), ("label_ids", json!([]))]
+            Ok(vec![
+                plain("title", json!("Ünnepség")),
+                plain("label_ids", json!([])),
+            ])
         );
     }
 
     #[test]
-    fn stored_rich_text_is_never_sent() {
+    fn stored_rich_text_comes_apart_from_the_plain_fields() {
         assert_eq!(check_snapshot_type::<Article>(), Ok(()));
         let snapshot = object(json!({
             "title": "Ünnepség", "content": "<script>alert(1)</script>", "color": "#123456",
         }));
         assert_eq!(
             ordered_fields::<Article>(snapshot),
-            [("title", json!("Ünnepség")), ("color", json!("#123456"))]
+            Ok(vec![
+                plain("title", json!("Ünnepség")),
+                OrderedField::RichText {
+                    name: "content",
+                    stored: Some("<script>alert(1)</script>".to_owned()),
+                },
+                plain("color", json!("#123456")),
+            ])
         );
+        let empty = object(json!({"title": "Ünnepség", "content": null, "color": "#123456"}));
+        assert_eq!(
+            ordered_fields::<Article>(empty).map(|fields| fields[1].clone()),
+            Ok(OrderedField::RichText {
+                name: "content",
+                stored: None,
+            })
+        );
+        // No write path stores another value there: a defect, named.
+        for value in [
+            json!(1),
+            json!(["<p>a</p>"]),
+            json!({"html": "<p>a</p>"}),
+            json!(true),
+        ] {
+            let defect = object(json!({"title": "Ünnepség", "content": value, "color": "#123456"}));
+            let error = ordered_fields::<Article>(defect).expect_err("not text");
+            assert_eq!(error, RichTextValueError { field: "content" });
+            assert!(error.to_string().contains("content"), "{error}");
+        }
     }
 
     #[test]
@@ -656,11 +740,28 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (key.clone(), Value::from(*value)))
                 .collect();
-            let expected: Vec<(&str, Value)> = Note::FIELDS
+            let expected: Vec<OrderedField> = Note::FIELDS
                 .iter()
-                .filter_map(|field| keys.get(*field).map(|value| (*field, Value::from(*value))))
+                .filter_map(|field| keys.get(*field).map(|value| plain(field, Value::from(*value))))
                 .collect();
-            prop_assert_eq!(ordered_fields::<Note>(snapshot), expected);
+            prop_assert_eq!(ordered_fields::<Note>(snapshot), Ok(expected));
+        }
+
+        #[test]
+        fn a_rich_text_field_carries_its_text_and_nothing_else_does(
+            title in "\\PC{0,20}",
+            content in proptest::option::of("\\PC{0,200}"),
+        ) {
+            let snapshot = object(json!({"title": title, "content": content, "color": "#123456"}));
+            let fields = ordered_fields::<Article>(snapshot).expect("text or null");
+            prop_assert_eq!(
+                fields,
+                vec![
+                    plain("title", json!(title)),
+                    OrderedField::RichText { name: "content", stored: content },
+                    plain("color", json!("#123456")),
+                ]
+            );
         }
     }
 }

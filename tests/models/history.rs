@@ -2,16 +2,17 @@
 //! the probe entity, whose snapshot type has an earlier version: an old
 //! snapshot is read in the current shape, and one that a newer release wrote
 //! only with the fields that this one knows. Ids of other rows come with
-//! those that were permanently deleted since. The rest of the module is
+//! those that were permanently deleted since, and rich text comes apart from
+//! the plain fields with the revision's reason. The rest of the module is
 //! tested through its routes (`tests/requests/admin_history.rs`).
 
 use backend3::{
     domain::{
         activity::Actor,
-        revision::{Reference, RevisionSnapshot},
+        revision::{Reason, Reference, RevisionSnapshot},
     },
     models::{
-        history::{SnapshotField, snapshot_fields},
+        history::{RevisionField, RevisionFields, SnapshotField, StoredRichText, snapshot_fields},
         trash::{self, is_outside_trash},
     },
 };
@@ -49,13 +50,18 @@ impl RevisionSnapshot for ProbeLinkRevision {
     ];
 }
 
-/// A field whose ids, if it has any, all name a row.
-const fn field(name: &'static str, value: Value) -> SnapshotField {
-    SnapshotField {
+/// A plain field whose ids, if it has any, all name a row.
+const fn field(name: &'static str, value: Value) -> RevisionField {
+    purged(name, value, Vec::new())
+}
+
+/// A plain field with `purged_ids`, the ids in it that name no row.
+const fn purged(name: &'static str, value: Value, purged_ids: Vec<i64>) -> RevisionField {
+    RevisionField::Plain(SnapshotField {
         name,
         value,
-        purged_ids: Vec::new(),
-    }
+        purged_ids,
+    })
 }
 
 #[tokio::test]
@@ -85,14 +91,8 @@ async fn ids_of_purged_rows_are_named_and_those_of_trashed_rows_are_not() {
                 [
                     field("title", json!("A")),
                     // The value stays as stored, for the comparison.
-                    SnapshotField {
-                        purged_ids: vec![8, 9],
-                        ..field("label_ids", json!([9, 2, 8, 1, 9]))
-                    },
-                    SnapshotField {
-                        purged_ids: vec![7],
-                        ..field("note_id", json!(7))
-                    },
+                    purged("label_ids", json!([9, 2, 8, 1, 9]), vec![8, 9]),
+                    purged("note_id", json!(7), vec![7]),
                 ],
             ),
             (
@@ -115,7 +115,8 @@ async fn ids_of_purged_rows_are_named_and_those_of_trashed_rows_are_not() {
             assert_eq!(
                 snapshot_fields::<ProbeLinkRevision>(db, 4, number)
                     .await
-                    .expect("a snapshot"),
+                    .expect("a snapshot")
+                    .fields,
                 expected,
                 "revision {number}"
             );
@@ -140,7 +141,11 @@ async fn a_snapshot_is_read_in_the_current_shape_whatever_release_wrote_it() {
         ))
         .await
         .expect("insert the revisions");
-        let fields = async |id, number| snapshot_fields::<ProbeNoteRevision>(db, id, number).await;
+        let fields = async |id, number| {
+            snapshot_fields::<ProbeNoteRevision>(db, id, number)
+                .await
+                .map(|read| read.fields)
+        };
         assert_eq!(
             fields(4, 1).await.expect("an old snapshot"),
             [
@@ -162,6 +167,70 @@ async fn a_snapshot_is_read_in_the_current_shape_whatever_release_wrote_it() {
                 "revision {number} of {id}"
             );
         }
+    })
+    .await;
+}
+
+/// A snapshot type with rich text after its plain field.
+#[derive(Serialize, Deserialize)]
+struct ProbeArticleRevision {
+    title: String,
+    content: Option<String>,
+}
+
+impl RevisionSnapshot for ProbeArticleRevision {
+    const ENTITY_TYPE: &'static str = "probe_articles";
+    const SCHEMA_VERSION: i32 = 1;
+    const FIELDS: &'static [&'static str] = &["title", "content"];
+    const RICH_TEXT_FIELDS: &'static [&'static str] = &["content"];
+}
+
+#[tokio::test]
+async fn rich_text_comes_apart_with_the_reason_that_decides_its_copy() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared(
+            "INSERT INTO revisions (entity_type, entity_id, revision_no, reason, schema_version, \
+             snapshot) VALUES \
+             ('probe_articles', 4, 1, 'import_original', 1, \
+              '{\"title\": \"A\", \"content\": \"<center><script>x</script></center>\"}'), \
+             ('probe_articles', 4, 2, 'update', 1, '{\"title\": \"A\", \"content\": null}'), \
+             ('probe_articles', 4, 3, 'update', 1, '{\"title\": \"A\", \"content\": 5}')",
+        )
+        .await
+        .expect("insert the revisions");
+        let read = async |number| snapshot_fields::<ProbeArticleRevision>(db, 4, number).await;
+        // The stored bytes are handed over apart, never as a plain value, so
+        // the history sends only their display copy.
+        assert_eq!(
+            read(1).await.expect("the legacy revision"),
+            RevisionFields {
+                reason: Reason::ImportOriginal,
+                fields: vec![
+                    field("title", json!("A")),
+                    RevisionField::RichText(StoredRichText {
+                        name: "content",
+                        stored: Some("<center><script>x</script></center>".to_owned()),
+                    }),
+                ],
+            }
+        );
+        assert_eq!(
+            read(2).await.expect("an update"),
+            RevisionFields {
+                reason: Reason::Update,
+                fields: vec![
+                    field("title", json!("A")),
+                    RevisionField::RichText(StoredRichText {
+                        name: "content",
+                        stored: None,
+                    }),
+                ],
+            }
+        );
+        // A body that is neither text nor null is a defect of the revision.
+        let error = read(3).await.expect_err("not text");
+        assert!(error.to_string().contains("content"), "{error}");
     })
     .await;
 }

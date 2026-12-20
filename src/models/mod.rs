@@ -27,6 +27,11 @@
 //!   the checks of an admin write, and the body with its search text and
 //!   policy version set in the record's own `UPDATE` (ADR 0013 §5, §6); a
 //!   model module without an entity.
+//! - [`content_serve`]: the read path of a stored rich-text body,
+//!   `serve_content`: the stored bytes when their integrity tag verifies,
+//!   otherwise the sanitiser's copy, cached, counted and logged once, and the
+//!   history's display copy of a revision's body (ADR 0013 §6, editor.md
+//!   §8.2, §12.3); a model module without an entity.
 //! - [`credentials`]: the operating system's random source of the credentials
 //!   that backend3 issues, a reset link's token and a temporary password
 //!   (ADR 0006 §5); a model module without an entity.
@@ -129,6 +134,7 @@ pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;
 pub mod content;
+pub mod content_serve;
 pub mod credentials;
 pub mod database_failure;
 pub mod diaktoll_issues;

@@ -2,8 +2,9 @@
 import type { RevisionFieldResponse } from "./RevisionFieldResponse";
 
 /**
- * The fields that a record had at one of its revisions, without its rich
- * text.
+ * The fields that a record had at one of its revisions. A rich-text field
+ * holds the server's sanitised display copy of the stored body, never the
+ * stored bytes (ADR 0011 §4, editor.md §12.3).
  */
 export type RevisionFieldsResponse = { 
 /**
