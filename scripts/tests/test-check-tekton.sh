@@ -69,21 +69,24 @@ run_case "an unchanged copy passes" 0 -- bash "$SCRIPT" --root "$(variant same '
 # The innermost layer is spec.build.spec.timeout: another value there that
 # still nests passes, so the check reads that field and not spec.timeout.
 run_case "a shorter spec.build.spec.timeout passes" 0 --contains "Tekton OK" -- \
-  bash "$SCRIPT" --root "$(variant br-shorter 's/,"timeout":"1h30m0s"}}}}/,"timeout":"1h0m0s"}}}}/')"
-run_case "BuildRun timeout equal to oc wait fails" 1 --contains "BuildRun spec.build.spec.timeout (100m) must be smaller than oc wait --timeout (100m)" -- \
-  bash "$SCRIPT" --root "$(variant br-equal 's/"timeout":"1h30m0s"/"timeout":"100m"/')"
-run_case "oc wait longer than the task fails" 1 --contains "oc wait --timeout (2h) must be smaller than task timeout (1h45m0s)" -- \
-  bash "$SCRIPT" --root "$(variant wait-long 's/--timeout=100m/--timeout=2h/')"
-run_case "task longer than the PipelineRun fails" 1 --contains "task timeout (3h0m0s) must be smaller than PipelineRun timeouts.pipeline (2h0m0s)" -- \
-  bash "$SCRIPT" --root "$(variant task-long "s/timeout: '1h45m0s'/timeout: '3h0m0s'/")"
+  bash "$SCRIPT" --root "$(variant br-shorter 's/,"timeout":"30m0s"}}}}/,"timeout":"20m0s"}}}}/')"
+run_case "BuildRun timeout equal to oc wait fails" 1 --contains "BuildRun spec.build.spec.timeout (40m) must be smaller than oc wait --timeout (40m)" -- \
+  bash "$SCRIPT" --root "$(variant br-equal 's/"timeout":"30m0s"/"timeout":"40m"/')"
+run_case "oc wait longer than the task fails" 1 --contains "oc wait --timeout (1h) must be smaller than task timeout (45m0s)" -- \
+  bash "$SCRIPT" --root "$(variant wait-long 's/--timeout=40m/--timeout=1h/')"
+# 61m0s against 1h0m0s compares minutes with hours, so this case also fails
+# when the check misreads the minutes of a duration: the real file's four
+# values keep their order even if a minute counted as a second.
+run_case "task longer than the PipelineRun fails" 1 --contains "task timeout (61m0s) must be smaller than PipelineRun timeouts.pipeline (1h0m0s)" -- \
+  bash "$SCRIPT" --root "$(variant task-long "s/timeout: '45m0s'/timeout: '61m0s'/")"
 run_case "a missing task timeout fails" 1 --contains "task timeout is missing" -- \
-  bash "$SCRIPT" --root "$(variant task-missing "/timeout: '1h45m0s'/d")"
+  bash "$SCRIPT" --root "$(variant task-missing "/timeout: '45m0s'/d")"
 run_case "a missing BuildRun timeout fails" 1 --contains "BuildRun spec.build.spec.timeout is missing" -- \
-  bash "$SCRIPT" --root "$(variant br-missing 's/,"timeout":"1h30m0s"}}}}/}}}}/')"
+  bash "$SCRIPT" --root "$(variant br-missing 's/,"timeout":"30m0s"}}}}/}}}}/')"
 run_case "a missing oc wait timeout fails" 1 --contains "oc wait --timeout is missing" -- \
-  bash "$SCRIPT" --root "$(variant wait-missing 's/ --timeout=100m//')"
+  bash "$SCRIPT" --root "$(variant wait-missing 's/ --timeout=40m//')"
 run_case "a missing pipeline timeout fails" 1 --contains "PipelineRun timeouts.pipeline is missing" -- \
-  bash "$SCRIPT" --root "$(variant pipe-missing "s/pipeline: '2h0m0s'/finally: '2h0m0s'/")"
+  bash "$SCRIPT" --root "$(variant pipe-missing "s/pipeline: '1h0m0s'/finally: '1h0m0s'/")"
 
 # Rule 3: the BuildRun.
 run_case "a :latest image tag fails" 1 --contains "Image Updater only accepts full commit SHA tags" -- \
@@ -99,14 +102,14 @@ run_case "a wrong generateName fails" 1 --contains "backend3-pac-" -- \
 run_case "a pinned branch revision fails" 1 --contains "source.git.revision" -- \
   bash "$SCRIPT" --root "$(variant revision 's/"revision":"{{ revision }}"/"revision":"master"/')"
 run_case "stepResources fail" 1 --contains "stepResources must not be set" -- \
-  bash "$SCRIPT" --root "$(variant step-resources 's/,"timeout":"1h30m0s"}}}}/,"timeout":"1h30m0s","stepResources":[]}}}}/')"
+  bash "$SCRIPT" --root "$(variant step-resources 's/,"timeout":"30m0s"}}}}/,"timeout":"30m0s","stepResources":[]}}}}/')"
 
 # Rule 3: no BuildRun-level override next to the inline build spec.
-# Regression: the BuildRun of the first PAC build, with the timeout in
-# spec.timeout beside spec.build.spec instead of inside it. The fixture is
-# made once, before the two cases that read it, so neither depends on the
-# other; under set -e a stale sed script stops the run here.
-br_override=$(variant br-override 's/"spec":{"build":{"spec":{/"spec":{"timeout":"1h30m0s","build":{"spec":{/; s/,"timeout":"1h30m0s"}}}}/}}}}/')
+# Regression: the BuildRun of the first PAC build, with the timeout it had
+# then (1h30m0s) in spec.timeout beside spec.build.spec instead of inside it.
+# The fixture is made once, before the two cases that read it, so neither
+# depends on the other; under set -e a stale sed script stops the run here.
+br_override=$(variant br-override 's/"spec":{"build":{"spec":{/"spec":{"timeout":"1h30m0s","build":{"spec":{/; s/,"timeout":"30m0s"}}}}/}}}}/')
 run_case "spec.timeout beside spec.build.spec (the first PAC build) fails" 1 \
   --contains "spec.timeout must not be set next to the inline spec.build.spec; Shipwright fails such a BuildRun with reason BuildRunBuildFieldOverrideForbidden: \"cannot use 'timeout' override and 'buildSpec' simultaneously\"" -- \
   bash "$SCRIPT" --root "$br_override"
