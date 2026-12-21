@@ -64,9 +64,10 @@
 //!   §7.3).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
-//! - [`warnings`]: the once-log of the warnings that public answers log
-//!   about stored values they cannot send as stored, the handle that
-//!   `App::after_context` stores.
+//!
+//! The once-log of the warnings that public answers log about stored values
+//! they cannot send as stored is `super::row_warnings`, which the admin
+//! shares.
 //!
 //! Each public endpoint slice (ADR 0025 §3, class (c)) merges its module's
 //! routes in [`routes`] and adds its operation to the document.
@@ -96,7 +97,6 @@ pub mod media;
 pub mod openapi;
 pub mod posts;
 pub mod site_settings;
-pub mod warnings;
 
 /// The `Access-Control-Allow-Origin` value of every `/api/v1` response
 /// (ADR 0014). [`cors_layer`] sends it through `Any`; the router fallback

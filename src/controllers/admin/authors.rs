@@ -16,7 +16,16 @@
 //! the list's „Lomtár” filter (ADR 0011 §8), as for the labels.
 //!
 //! An author's image goes out as the root-relative address that the admin
-//! loads it from, `/storage/authors_images/<file name>` (ADR 0015 §3).
+//! loads it from, `/storage/authors_images/<file name>` (ADR 0015 §3). A
+//! stored image value that names no file below the media root goes out as no
+//! image, with a warning that names the author, logged once per author and
+//! server process through the once-log that the public API shares
+//! (`crate::controllers::row_warnings`): a list loaded again and again does
+//! not repeat it (research: DECISIONS R77 (D358)). The public post logs its
+//! own warning about the same row once too, under a kind of its own. The
+//! form then sends no image, so the next save clears the column; the value
+//! stays in the author's revisions. A restart forgets what was logged, so the
+//! warning comes once more after one while the value is stored.
 //!
 //! The create and the edit follow the shared write contract (recipe 12), as
 //! the labels' do, in this order: the body is an [`AuthorRequest`], or for an
@@ -76,7 +85,10 @@ use super::{
     trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
-    controllers::error::HandlerResult,
+    controllers::{
+        error::HandlerResult,
+        row_warnings::{ADMIN_IMAGE, RowWarning, RowWarnings, row_warnings},
+    },
     domain::{
         activity::Actor,
         authors::{AuthorInput, LIST},
@@ -126,22 +138,35 @@ fn author_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 
+/// The table of an author's warnings ([`RowWarning::table`]).
+const AUTHORS: &str = "authors";
+
 /// The wire form of an author: the allow-listed columns only (ADR 0005).
 ///
+/// - `warnings`: the once-log of the row warnings, which the process shares
+///   (`crate::controllers::row_warnings`).
 /// - `author`: the stored row.
 ///
 /// A stored image value that cannot name a file below the media root is
-/// answered as no image, with a warning that names the author's id: one bad
-/// row must not fail the whole list.
-fn author_response(author: authors::Model) -> AuthorResponse {
+/// answered as no image: one bad row must not fail the whole list. A
+/// warning that names the author's id says so the first time that the
+/// process answers the row, and never again until it restarts, however
+/// often a list or a record shows it (research: DECISIONS R77 (D358)).
+fn author_response(warnings: &RowWarnings, author: authors::Model) -> AuthorResponse {
     let image = author.image.and_then(|stored| {
         storage_rules::entity_image_url(EntityImageFolder::AuthorImages, &stored)
             .inspect_err(|error| {
-                tracing::warn!(
-                    author_id = author.id,
-                    %error,
-                    "the author's stored image names no file; answering no image"
-                );
+                if warnings.first(RowWarning {
+                    table: AUTHORS,
+                    id: author.id,
+                    kind: ADMIN_IMAGE,
+                }) {
+                    tracing::warn!(
+                        author_id = author.id,
+                        %error,
+                        "the author's stored image names no file; answering no image"
+                    );
+                }
             })
             .ok()
     });
@@ -158,8 +183,8 @@ fn author_response(author: authors::Model) -> AuthorResponse {
 /// `GET /api/admin/authors`: one page of the live authors, or of those in the
 /// trash, and their total.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its grants decide whether it may
 ///   see the trash.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
@@ -173,7 +198,8 @@ fn author_response(author: authors::Model) -> AuthorResponse {
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database fails.
+/// An internal error (`500`) when the database fails, or for a context
+/// without the once-log.
 #[debug_handler]
 pub async fn list(
     State(ctx): State<AppContext>,
@@ -184,6 +210,7 @@ pub async fn list(
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     if query.in_trash() {
         if !WRITE.is_met_by(&session.grants) {
             return Ok(error_response(ErrorCode::Forbidden));
@@ -191,7 +218,7 @@ pub async fn list(
         let page = authors::Model::list_trashed_page(&ctx.db, &query).await?;
         let trashed = |(author, deletion)| AuthorResponse {
             deleted: Some(deletion_response(deletion)),
-            ..author_response(author)
+            ..author_response(&warnings, author)
         };
         return Ok(format::json(ListResponse {
             data: page.rows.into_iter().map(trashed).collect(),
@@ -200,15 +227,19 @@ pub async fn list(
     }
     let page = authors::Model::list_live_page(&ctx.db, &query).await?;
     Ok(format::json(ListResponse {
-        data: page.rows.into_iter().map(author_response).collect(),
+        data: page
+            .rows
+            .into_iter()
+            .map(|author| author_response(&warnings, author))
+            .collect(),
         total: page.total,
     })?)
 }
 
 /// `GET /api/admin/authors/{id}`: one live author.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
 /// An id that names no live author, or that cannot name one (the public
@@ -217,7 +248,8 @@ pub async fn list(
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database fails.
+/// An internal error (`500`) when the database fails, or for a context
+/// without the once-log.
 #[debug_handler]
 pub async fn show(
     State(ctx): State<AppContext>,
@@ -226,8 +258,9 @@ pub async fn show(
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     match authors::Model::find_live_by_id(&ctx.db, id).await {
-        Ok(author) => Ok(format::json(author_response(author))?),
+        Ok(author) => Ok(format::json(author_response(&warnings, author))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -236,8 +269,8 @@ pub async fn show(
 /// `POST /api/admin/authors`: creates an author, with its revision 1 and its
 /// `create` entry, and answers `201 Created` with the saved author.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   author's `created_by` and `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -250,7 +283,8 @@ pub async fn show(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, or for a
+/// context without the once-log, which is refused before the save starts.
 #[debug_handler]
 pub async fn create(
     State(ctx): State<AppContext>,
@@ -266,6 +300,7 @@ pub async fn create(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     // A failed write drops `txn`, which rolls the row, the revision and the
@@ -275,7 +310,7 @@ pub async fn create(
     txn.commit().await?;
     Ok(format::render()
         .status(StatusCode::CREATED)
-        .json(author_response(author))?)
+        .json(author_response(&warnings, author))?)
 }
 
 /// `PUT /api/admin/authors/{id}`: saves the name, the description and the
@@ -287,8 +322,8 @@ pub async fn create(
 /// The body states the version of the author that the form read (`version`,
 /// and `overwrite` to save over a newer one on purpose; ADR 0064).
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   author's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -307,7 +342,8 @@ pub async fn create(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, or for a
+/// context without the once-log, which is refused before the save starts.
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
@@ -331,6 +367,7 @@ pub async fn update(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let image = request.image.as_deref();
@@ -350,7 +387,7 @@ pub async fn update(
     match saved {
         Ok(author) => {
             txn.commit().await?;
-            Ok(format::json(author_response(author))?)
+            Ok(format::json(author_response(&warnings, author))?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
@@ -370,8 +407,8 @@ pub async fn update(
 /// the image of a live author, with the author's next revision and an
 /// `update` entry, and answers `200` with the saved author.
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`MediaUploads`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   [`MediaUploads`] and the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   author's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -393,7 +430,8 @@ pub async fn update(
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database or the volume fails.
+/// An internal error (`500`) when the database or the volume fails, or for a
+/// context without the once-log, which is refused before the body is read.
 #[debug_handler]
 pub async fn upload_image(
     State(ctx): State<AppContext>,
@@ -403,6 +441,7 @@ pub async fn upload_image(
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> HandlerResult {
     let uploads = media_uploads(&ctx)?;
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let record = uploads.metrics.start();
@@ -414,7 +453,7 @@ pub async fn upload_image(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            Ok(format::json(author_response(author))?)
+            Ok(format::json(author_response(&warnings, author))?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -518,8 +557,8 @@ fn refused_or_failed(error: ModelError) -> ImageFailure {
 /// `delete` entry and no revision, and answers `200` with the author. Its
 /// image's file stays.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   author's `deleted_by`.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -533,7 +572,8 @@ fn refused_or_failed(error: ModelError) -> ImageFailure {
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// activity entry, which rolls the delete back.
+/// activity entry, which rolls the delete back, or for a context without the
+/// once-log, which is refused before the step starts.
 #[debug_handler]
 pub async fn delete(
     State(ctx): State<AppContext>,
@@ -544,9 +584,10 @@ pub async fn delete(
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     match delete_author(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(author) => Ok(format::json(author_response(author))?),
+        Ok(author) => Ok(format::json(author_response(&warnings, author))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -555,8 +596,8 @@ pub async fn delete(
 /// trash, with a `restore` entry and no revision, and answers `200` with the
 /// author.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   author's `updated_by`.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -568,7 +609,8 @@ pub async fn delete(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// activity entry, which rolls the restore back.
+/// activity entry, which rolls the restore back, or for a context without
+/// the once-log, which is refused before the step starts.
 #[debug_handler]
 pub async fn restore(
     State(ctx): State<AppContext>,
@@ -579,9 +621,10 @@ pub async fn restore(
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     match restore_author(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(author) => Ok(format::json(author_response(author))?),
+        Ok(author) => Ok(format::json(author_response(&warnings, author))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }

@@ -8,8 +8,11 @@
 //! revision and activity entry, the upload metrics, and the warning that
 //! names the file of a save that failed. The edit: it keeps the image, clears
 //! it or brings an earlier one back, and names no other; a stored value that
-//! names no file is answered as no image, with a warning, until a save clears
-//! it. No step here removes a file: the colleague's permanent delete does
+//! names no file is answered as no image until a save clears it, with a
+//! warning logged once per colleague and process within the once-log's bound
+//! (research: DECISIONS R77 (D358)), and a context without that log answers
+//! `500` on every route that answers a colleague and writes nothing. No step
+//! here removes a file: the colleague's permanent delete does
 //! (`admin_colleagues_trash.rs`). The upload path that every entity's image
 //! shares has its own tests (`media_upload.rs`), and so has the version that
 //! an upload states (`admin_stale_save.rs`). Every account and colleague is
@@ -31,7 +34,10 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::admin::{JSON_BODY_LIMIT, media::media_uploads},
+    controllers::{
+        admin::{JSON_BODY_LIMIT, media::media_uploads},
+        row_warnings::RowWarnings,
+    },
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::{Permission, Role},
@@ -45,7 +51,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::{
-    admin_authors_image::{assert_uploads, files},
+    admin_authors_image::{assert_internal_error, assert_no_uploads, assert_uploads, files},
     admin_colleagues_write::{
         LIST, assert_envelope, create, for_method, granted, history, request_id, secretary, send,
         send_raw, stored, teacher, totals, write,
@@ -59,7 +65,9 @@ use crate::support::{
     admin_probe::account_with,
     image_fixture,
     stale_save::{unversioned, version_of},
-    time_limit, with_app, with_server,
+    time_limit,
+    trash::call,
+    with_app, with_server,
 };
 
 /// The folder of the colleagues' images on the volume and in their addresses.
@@ -67,6 +75,9 @@ pub(super) const FOLDER: &str = "colleagues_images";
 
 /// The module whose log lines the warnings are.
 const TARGET: &str = "backend3::controllers::admin::colleagues";
+
+/// The module of the once-log, which says when it is full.
+pub(super) const WARNINGS_TARGET: &str = "backend3::controllers::row_warnings";
 
 /// Uploads `content` as `file_name` for colleague `id`.
 async fn upload(
@@ -613,35 +624,72 @@ async fn an_edit_cannot_name_an_image_that_the_colleague_never_had() {
     .await;
 }
 
+/// Stores `value` as colleague `id`'s image in SQL, as a row changed outside
+/// backend3 holds it.
+async fn store_image(ctx: &AppContext, id: i64, value: &str) {
+    write(
+        ctx,
+        &format!("UPDATE colleagues SET image = '{value}' WHERE id = {id}"),
+    )
+    .await;
+}
+
+/// Reads each of `paths` as `user`, each answered `200`, and returns the
+/// warnings of this module that the reads logged.
+async fn warnings_of_reads(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    paths: &[&str],
+) -> Vec<(String, Value)> {
+    let (log, guard) = Log::capture();
+    for path in paths {
+        let response = read(server, ctx, user, path).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+    }
+    drop(guard);
+    warnings(&log)
+}
+
 #[tokio::test]
-async fn a_stored_image_that_names_no_file_warns_on_each_answer_until_a_save_clears_it() {
+async fn a_stored_image_that_names_no_file_warns_once_per_colleague_and_process() {
     // A legacy value that no address can name (ADR 0015 §3) is answered as no
-    // image, with a warning that names the colleague and no value of the
-    // row. The form then sends no image, so its next save clears the column,
-    // and the warnings stop; a revision that held the value, such as the
-    // legacy import's, would keep it. Here none did: it was set in SQL.
+    // image, with a warning that names the colleague and no value of the row,
+    // logged the first time that the process answers the row and never again
+    // until it restarts, however often a list or a record shows it (research:
+    // DECISIONS R77 (D358)); another colleague's is logged once too. The form
+    // then sends no image, so its next save clears the column; a revision
+    // that held the value, such as the legacy import's, would keep it. Here
+    // none did: it was set in SQL.
     with_server(|server, ctx| async move {
         let user = secretary(&ctx).await;
         let id = create(&server, &ctx, &user, &teacher("Alma Próba")).await;
-        write(
-            &ctx,
-            &format!("UPDATE colleagues SET image = '../uploads/kep.png' WHERE id = {id}"),
-        )
-        .await;
+        let other = create(&server, &ctx, &user, &teacher("Körte Próba")).await;
+        store_image(&ctx, id, "../uploads/kep.png").await;
         let path = format!("{LIST}/{id}");
+        let other_path = format!("{LIST}/{other}");
 
-        let (log, guard) = Log::capture();
-        for path in [path.as_str(), LIST] {
-            let response = read(&server, &ctx, &user, path).await;
-            assert_eq!(response.status_code(), StatusCode::OK);
-        }
-        drop(guard);
-        let lines = warnings(&log);
-        assert_eq!(lines.len(), 2, "one warning per answer: {lines:?}");
-        for (text, line) in &lines {
-            assert_eq!(line["fields"]["colleague_id"], json!(id), "{text}");
-            assert!(!text.contains("Alma"), "{text}");
-        }
+        // The record, then the list twice and the record again: one warning.
+        let paths = [path.as_str(), LIST, LIST, path.as_str()];
+        let lines = warnings_of_reads(&server, &ctx, &user, &paths).await;
+        let [(text, line)] = &lines[..] else {
+            panic!("one warning for the row: {lines:?}");
+        };
+        assert_eq!(line["fields"]["colleague_id"], json!(id), "{text}");
+        assert!(text.contains("names no file"), "{text}");
+        assert!(!text.contains("Alma"), "{text}");
+        assert!(!text.contains("kep.png"), "{text}");
+
+        // Another row with such a value is logged once, by the list that
+        // shows it first, and the first row is not logged again.
+        store_image(&ctx, other, "/kep.png").await;
+        let paths = [LIST, other_path.as_str(), LIST, path.as_str()];
+        let lines = warnings_of_reads(&server, &ctx, &user, &paths).await;
+        let [(text, line)] = &lines[..] else {
+            panic!("one warning for the other row: {lines:?}");
+        };
+        assert_eq!(line["fields"]["colleague_id"], json!(other), "{text}");
+        assert!(!text.contains("Körte"), "{text}");
 
         // What the form loaded, sent back.
         let loaded = read(&server, &ctx, &user, &path).await.json::<Value>();
@@ -656,7 +704,7 @@ async fn a_stored_image_that_names_no_file_warns_on_each_answer_until_a_save_cle
             assert_eq!(response.status_code(), StatusCode::OK);
         }
         drop(guard);
-        assert_eq!(warnings(&log), [], "no warning once the save cleared it");
+        assert_eq!(warnings(&log), [], "the save cleared it, and none repeats");
         assert_eq!(stored(&ctx, id).await.image, None);
         let (revisions, entries) = history(&ctx, id).await;
         let entry = entries.last().expect("an entry");
@@ -666,6 +714,114 @@ async fn a_stored_image_that_names_no_file_warns_on_each_answer_until_a_save_cle
             "revision 1 had no image either"
         );
         assert_eq!(revisions.len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_image_warnings_are_bounded_on_the_record_the_list_and_the_trash() {
+    // The once-log remembers at most its capacity of rows: here one, so the
+    // first row's warning is logged, the next row finds the log full, which
+    // the log says once in place of that warning, and nothing more is logged
+    // until the process restarts. The trash filter's list answers through
+    // the same log. The server's own capacity is the unit tests'
+    // (`controllers::row_warnings`).
+    with_server(|server, ctx| async move {
+        let user = secretary(&ctx).await;
+        let first = create(&server, &ctx, &user, &teacher("Alma Próba")).await;
+        let second = create(&server, &ctx, &user, &teacher("Körte Próba")).await;
+        let third = create(&server, &ctx, &user, &teacher("Szilva Próba")).await;
+        for id in [first, second, third] {
+            store_image(&ctx, id, "../uploads/kep.png").await;
+        }
+        write(
+            &ctx,
+            &format!("UPDATE colleagues SET deleted_at = CURRENT_TIMESTAMP WHERE id = {third}"),
+        )
+        .await;
+        ctx.shared_store.insert(RowWarnings::new(1));
+        let (log, guard) = Log::capture();
+        for path in [
+            format!("{LIST}/{first}"),
+            format!("{LIST}/{second}"),
+            LIST.to_owned(),
+            format!("{LIST}?trashed=true"),
+        ] {
+            let response = read(&server, &ctx, &user, &path).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+        }
+        drop(guard);
+        let lines: Vec<_> = log
+            .take()
+            .into_iter()
+            .filter(|(_, line)| line["level"] == "WARN")
+            .collect();
+        let [(row, row_line), (full, full_line)] = &lines[..] else {
+            panic!("the first row's warning and the full log's: {lines:?}");
+        };
+        assert_eq!(row_line["target"], TARGET, "{row}");
+        assert_eq!(row_line["fields"]["colleague_id"], json!(first), "{row}");
+        assert_eq!(full_line["target"], WARNINGS_TARGET, "{full}");
+        assert_eq!(full_line["fields"]["capacity"], json!(1), "{full}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_context_without_the_once_log_answers_500_and_writes_nothing() {
+    // Every context that Loco builds has the once-log (`App::after_context`).
+    // One without it answers the admin's 500 on every route that answers a
+    // colleague, rather than an answer that might log without a bound. Each
+    // handler takes the log before it writes anything or reads an upload's
+    // body, so no row, revision, activity entry, file or upload count
+    // changes.
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let user = secretary(&ctx).await;
+        let live = create(&server, &ctx, &user, &teacher("Alma Próba")).await;
+        let trashed = create(&server, &ctx, &user, &teacher("Körte Próba")).await;
+        write(
+            &ctx,
+            &format!("UPDATE colleagues SET deleted_at = CURRENT_TIMESTAMP WHERE id = {trashed}"),
+        )
+        .await;
+        let before = totals(&ctx).await;
+        let rows = [stored(&ctx, live).await, stored(&ctx, trashed).await];
+        let histories = [history(&ctx, live).await, history(&ctx, trashed).await];
+        assert!(ctx.shared_store.remove::<RowWarnings>().is_some());
+
+        let record = format!("{LIST}/{live}");
+        for path in [
+            LIST.to_owned(),
+            format!("{LIST}?trashed=true"),
+            record.clone(),
+        ] {
+            assert_internal_error(&read(&server, &ctx, &user, &path).await, &path);
+        }
+        let body = teacher("Új Próba");
+        let response = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
+        assert_internal_error(&response, "create");
+        let edit = for_method(&Method::PUT, &body);
+        let response = send(&server, &ctx, &Method::PUT, &record, &user, &edit).await;
+        assert_internal_error(&response, "edit");
+        let png = image_fixture("png/rgb.png");
+        let response = upload((&server, &ctx), Some(&user), live, "kep.png", &png).await;
+        assert_internal_error(&response, "image upload");
+        let response = call(&server, &ctx, Method::DELETE, &record, Some(&user)).await;
+        assert_internal_error(&response, "delete");
+        let restore = format!("{LIST}/{trashed}/restore");
+        let response = call(&server, &ctx, Method::POST, &restore, Some(&user)).await;
+        assert_internal_error(&response, "restore");
+
+        assert_eq!(totals(&ctx).await, before);
+        let after = [stored(&ctx, live).await, stored(&ctx, trashed).await];
+        assert_eq!(after, rows);
+        let after = [history(&ctx, live).await, history(&ctx, trashed).await];
+        assert_eq!(after, histories);
+        assert_eq!(files(&volume), Vec::<PathBuf>::new());
+        let staged = TempMedia::files(&volume.settings().tmp_dir);
+        assert_eq!(staged, Vec::<PathBuf>::new());
+        assert_no_uploads(&ctx);
     })
     .await;
 }

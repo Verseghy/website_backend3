@@ -23,10 +23,14 @@
 //! A colleague's image goes out as the root-relative address that the admin
 //! loads it from, `/storage/colleagues_images/<file name>` (ADR 0015 §3),
 //! and the category as its name (ADR 0005). A stored image value that names
-//! no file below the media root goes out as no image, with a warning on each
-//! answer that shows it, as an author's does. The form then sends no image,
-//! so the next save clears the column, and the warning stops; the value stays
-//! in the colleague's revisions.
+//! no file below the media root goes out as no image, as an author's does,
+//! with a warning that names the colleague, logged once per colleague and
+//! server process through the once-log that the public API shares
+//! (`crate::controllers::row_warnings`): a list loaded again and again does
+//! not repeat it (research: DECISIONS R77 (D358)). The form then sends no
+//! image, so the next save clears the column; the value stays in the
+//! colleague's revisions. A restart forgets what was logged, so the warning
+//! comes once more after one while the value is stored.
 //!
 //! The create and the edit follow the shared write contract (recipe 12 of the
 //! project skill), as the authors' do, in this order: the body is a
@@ -107,7 +111,10 @@ use super::{
     trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
-    controllers::error::HandlerResult,
+    controllers::{
+        error::HandlerResult,
+        row_warnings::{ADMIN_IMAGE, RowWarning, RowWarnings, row_warnings},
+    },
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -161,30 +168,46 @@ fn colleague_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 
+/// The table of a colleague's warnings ([`RowWarning::table`]).
+const COLLEAGUES: &str = "colleagues";
+
 /// The wire form of a colleague: the allow-listed columns only (ADR 0005),
 /// and its version, the stored `updated_at` (ADR 0064).
 ///
+/// - `warnings`: the once-log of the row warnings, which the process shares
+///   (`crate::controllers::row_warnings`).
 /// - `colleague`: the stored row.
 ///
 /// A stored image value that cannot name a file below the media root is
-/// answered as no image, with a warning that names the colleague's id: one
-/// bad row must not fail the whole list.
+/// answered as no image: one bad row must not fail the whole list. A
+/// warning that names the colleague's id says so the first time that the
+/// process answers the row, and never again until it restarts, however
+/// often a list or a record shows it (research: DECISIONS R77 (D358)).
 ///
 /// # Errors
 ///
 /// An internal error for a stored category that is none of the five, which
 /// the table's CHECK (`colleagues_category_known`) keeps out of the column
 /// (`colleagues::UnknownCategory`).
-fn colleague_response(colleague: colleagues::Model) -> Result<ColleagueResponse> {
+fn colleague_response(
+    warnings: &RowWarnings,
+    colleague: colleagues::Model,
+) -> Result<ColleagueResponse> {
     let category = colleague.stored_category()?;
     let image = colleague.image.and_then(|stored| {
         storage_rules::entity_image_url(EntityImageFolder::ColleagueImages, &stored)
             .inspect_err(|error| {
-                tracing::warn!(
-                    colleague_id = colleague.id,
-                    %error,
-                    "the colleague's stored image names no file; answering no image"
-                );
+                if warnings.first(RowWarning {
+                    table: COLLEAGUES,
+                    id: colleague.id,
+                    kind: ADMIN_IMAGE,
+                }) {
+                    tracing::warn!(
+                        colleague_id = colleague.id,
+                        %error,
+                        "the colleague's stored image names no file; answering no image"
+                    );
+                }
             })
             .ok()
     });
@@ -205,8 +228,8 @@ fn colleague_response(colleague: colleagues::Model) -> Result<ColleagueResponse>
 /// `GET /api/admin/colleagues`: one page of the live colleagues, or of those
 /// in the trash, and their total.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
 ///   `order`, the `id` filter, the search `q` and the trash filter `trashed`
 ///   (`crate::domain::colleagues::LIST`).
@@ -218,13 +241,15 @@ fn colleague_response(colleague: colleagues::Model) -> Result<ColleagueResponse>
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, or for a stored
-/// category that the table's CHECK refuses.
+/// category that the table's CHECK refuses, or for a context without the
+/// once-log.
 #[debug_handler]
 pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     if query.in_trash() {
         let page = colleagues::Model::list_trashed_page(&ctx.db, &query).await?;
         let data = page
@@ -233,7 +258,7 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
             .map(|(colleague, deletion)| {
                 Ok(ColleagueResponse {
                     deleted: Some(deletion_response(deletion)),
-                    ..colleague_response(colleague)?
+                    ..colleague_response(&warnings, colleague)?
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -247,7 +272,7 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         data: page
             .rows
             .into_iter()
-            .map(colleague_response)
+            .map(|colleague| colleague_response(&warnings, colleague))
             .collect::<Result<Vec<_>>>()?,
         total: page.total,
     })?)
@@ -255,8 +280,8 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
 
 /// `GET /api/admin/colleagues/{id}`: one live colleague.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
 /// An id that names no live colleague, or that cannot name one (the public
@@ -266,7 +291,8 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, or for a stored
-/// category that the table's CHECK refuses.
+/// category that the table's CHECK refuses, or for a context without the
+/// once-log.
 #[debug_handler]
 pub async fn show(
     State(ctx): State<AppContext>,
@@ -275,8 +301,9 @@ pub async fn show(
     let Some(id) = colleague_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     match colleagues::Model::find_live_by_id(&ctx.db, id).await {
-        Ok(colleague) => Ok(format::json(colleague_response(colleague)?)?),
+        Ok(colleague) => Ok(format::json(colleague_response(&warnings, colleague)?)?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -286,8 +313,8 @@ pub async fn show(
 /// and its `create` entry, and answers `201 Created` with the saved
 /// colleague.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   colleague's `created_by` and `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -300,7 +327,8 @@ pub async fn show(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, or for a
+/// context without the once-log, which is refused before the save starts.
 #[debug_handler]
 pub async fn create(
     State(ctx): State<AppContext>,
@@ -316,6 +344,7 @@ pub async fn create(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     // A failed write drops `txn`, which rolls the row, the revision and the
     // entry back together (ADR 0011 §7).
@@ -325,7 +354,7 @@ pub async fn create(
     txn.commit().await?;
     Ok(format::render()
         .status(StatusCode::CREATED)
-        .json(colleague_response(colleague)?)?)
+        .json(colleague_response(&warnings, colleague)?)?)
 }
 
 /// `PUT /api/admin/colleagues/{id}`: saves the fields and the image of a live
@@ -337,8 +366,8 @@ pub async fn create(
 /// of the colleague that the form read (`version`, and `overwrite` to save
 /// over a newer one on purpose; ADR 0064).
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   colleague's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -357,7 +386,8 @@ pub async fn create(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, or for a
+/// context without the once-log, which is refused before the save starts.
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
@@ -382,6 +412,7 @@ pub async fn update(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let txn = ctx.db.begin().await?;
@@ -400,7 +431,7 @@ pub async fn update(
     match saved {
         Ok(colleague) => {
             txn.commit().await?;
-            Ok(format::json(colleague_response(colleague)?)?)
+            Ok(format::json(colleague_response(&warnings, colleague)?)?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
@@ -421,8 +452,8 @@ pub async fn update(
 /// an `update` entry, and answers `200` with the saved colleague. The file of
 /// the image that it replaces stays (ADR 0011 §6).
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`MediaUploads`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   [`MediaUploads`] and the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   colleague's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -445,7 +476,8 @@ pub async fn update(
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database or the volume fails.
+/// An internal error (`500`) when the database or the volume fails, or for a
+/// context without the once-log, which is refused before the body is read.
 #[debug_handler]
 pub async fn upload_image(
     State(ctx): State<AppContext>,
@@ -455,6 +487,7 @@ pub async fn upload_image(
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> HandlerResult {
     let uploads = media_uploads(&ctx)?;
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let record = uploads.metrics.start();
@@ -466,7 +499,7 @@ pub async fn upload_image(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            Ok(format::json(colleague_response(colleague)?)?)
+            Ok(format::json(colleague_response(&warnings, colleague)?)?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -591,8 +624,8 @@ fn checked(request: &ColleagueRequest) -> std::result::Result<ColleagueInput, Fi
 /// with a `delete` entry that keeps only its id and no revision, and answers
 /// `200` with the colleague. The image's file stays (ADR 0011 §3).
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   colleague's `deleted_by`.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -605,7 +638,8 @@ fn checked(request: &ColleagueRequest) -> std::result::Result<ColleagueInput, Fi
 ///
 /// An internal error (`500`) when the database fails, including a refused
 /// activity entry, which rolls the delete back, or for a stored category
-/// that the table's CHECK refuses.
+/// that the table's CHECK refuses, or for a context without the once-log,
+/// which is refused before the step starts.
 #[debug_handler]
 pub async fn delete(
     State(ctx): State<AppContext>,
@@ -616,9 +650,10 @@ pub async fn delete(
     let Some(id) = colleague_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     match delete_colleague(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(colleague) => Ok(format::json(colleague_response(colleague)?)?),
+        Ok(colleague) => Ok(format::json(colleague_response(&warnings, colleague)?)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -627,8 +662,8 @@ pub async fn delete(
 /// the trash, its image included, with a `restore` entry and no revision,
 /// and answers `200` with the colleague.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and
+///   the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   colleague's `updated_by`.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -650,9 +685,10 @@ pub async fn restore(
     let Some(id) = colleague_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     let actor = Actor::User(session.user.id);
     match restore_colleague(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(colleague) => Ok(format::json(colleague_response(colleague)?)?),
+        Ok(colleague) => Ok(format::json(colleague_response(&warnings, colleague)?)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
