@@ -1431,31 +1431,37 @@ fn check_current_password(stored: Option<&str>, current: &str) -> bool {
 }
 
 /// The part of [`Model::check_password_change`] that hashes: checks the
-/// current password and hashes the new one. It blocks.
+/// current password and hashes the new one. It blocks while `hash_new` does.
 ///
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `new`: the new password, which met the password rule.
 /// - `must_differ`: whether `new` may not be `current` again.
+/// - `hash_new`: the hashing of the new password, given `new` once on every
+///   path but the one below, before `current` is checked, so that it cannot
+///   depend on the answer. It is [`Model::check_password_change_with`]'s,
+///   which says why it is an argument.
 ///
-/// Every path computes one bcrypt and two Argon2id hashes, but for a `new`
-/// that is refused as the same: nothing would store its hash, so a right and a
-/// wrong `current` both leave it out. The shorter time tells the caller only
-/// that the two passwords it sent are the same.
+/// Every path computes one bcrypt and one Argon2id hash for `current`
+/// ([`check_current_password`]) and `hash_new` once, but for a `new` that is
+/// refused as the same: nothing would store its hash, so a right and a wrong
+/// `current` both leave it out. The shorter time tells the caller only that
+/// the two passwords it sent are the same.
 ///
 /// # Errors
 ///
-/// The error of [`hash_password`].
+/// The error of `hash_new`; `current` is not checked after it.
 fn check_own_password(
     stored: Option<&str>,
     current: &str,
     new: &str,
     must_differ: bool,
+    hash_new: impl FnOnce(&str) -> ModelResult<String>,
 ) -> ModelResult<PasswordChangeCheck> {
     let new_hash = if must_differ && is_same_password(current, new) {
         None
     } else {
-        Some(hash_password(new)?)
+        Some(hash_new(new)?)
     };
     Ok(match (check_current_password(stored, current), new_hash) {
         (false, _) => PasswordChangeCheck::WrongCurrent,
@@ -1868,9 +1874,51 @@ impl Model {
         new: String,
         must_differ: bool,
     ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
+        // `hash_password` is passed by name, not called here: `_with` calls it
+        // in its permit, the call that the hashing lint checks
+        // (`tests/architecture/password_hashing.rs`).
+        self.check_password_change_with(hashing, current, new, must_differ, hash_password)
+            .await
+    }
+
+    /// [`Model::check_password_change`] with the hashing of the new password
+    /// as an argument, which it calls in the same permit.
+    ///
+    /// - `hashing`, `current`, `new`, `must_differ`: as for
+    ///   [`Model::check_password_change`].
+    /// - `hash_new`: the hashing of `new`, given it once on every path but the
+    ///   one that `must_differ` refuses, before `current` is checked.
+    ///   [`Model::check_password_change`] passes [`hash_password`]. A test
+    ///   passes one that also counts, to prove that a wrong `current` hashes
+    ///   `new` too, and one that hashes nothing, to measure the check of
+    ///   `current` on its own: a check of the time of the whole path, three
+    ///   hashes, could not tell a skipped one on a busy machine
+    ///   (`tests/support/hashing_cost.rs`). The count is taken here, on the
+    ///   method that holds the permit, and not on the blocking helper that it
+    ///   runs, because a single hash gives a test of the method's time no
+    ///   floor to hold it to, as the recovery codes' many hashes do. A
+    ///   closure costs nothing at run time.
+    ///
+    /// Returns what the check found, or [`Busy`] when no permit became free in
+    /// time; then `hash_new` has not run.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when `hash_new` or the check panics, and the error
+    /// of `hash_new`.
+    pub async fn check_password_change_with(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        new: String,
+        must_differ: bool,
+        hash_new: impl FnOnce(&str) -> ModelResult<String> + Send + 'static,
+    ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || check_own_password(stored.as_deref(), &current, &new, must_differ))
+            .run(move || {
+                check_own_password(stored.as_deref(), &current, &new, must_differ, hash_new)
+            })
             .await?;
         checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
     }

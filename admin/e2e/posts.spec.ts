@@ -11,8 +11,10 @@
  * `LOCO_ENV=e2e cargo loco db seed` after the server has migrated
  * `backend3_e2e` (the E2E CI job does both). The seed writes no file, so the
  * tests put the posts' image into the server's media root themselves, as
- * `authors.spec.ts` does. Each test searches for a term that only seeded
- * posts hold, so posts that another test writes do not show.
+ * `authors.spec.ts` does. Each test opens the list already searched for a
+ * term that only seeded posts hold ({@link openPosts}), so posts that other
+ * tests write, and delete for good with their images at the same time, never
+ * show.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -61,23 +63,31 @@ function titleCells(page: Page): Locator {
 }
 
 /**
- * Signs in and opens the post list from the sidebar, searched for `term`.
+ * Signs in and opens the post list at an address that holds the search for
+ * `term`, so that the list is never shown unsearched.
+ *
+ * Unsearched, as the sidebar's link opens it, its first page holds the
+ * newest posts: those that the other post specs write beside this one, with
+ * an index image each, and delete for good with their images after each
+ * test (`written-posts.ts`). One that a test of `post-trash.spec.ts` deletes
+ * between the list's read and the browser's request for its thumbnail
+ * answers that request `404`, and the page guard rightly fails this test.
+ * The sidebar's link itself is `access.spec.ts`'s.
  *
  * @param page - the test's page.
- * @param term - what to type into the search box.
+ * @param term - the search, which the search box then holds; a term that
+ *   only seeded posts hold.
  * @returns the search box.
  */
 async function openPosts(page: Page, term: string): Promise<Locator> {
   await signIn(page)
-  await page
-    .locator('[data-sidebar="content"]')
-    .getByRole("link", { name: "Bejegyzések", exact: true })
-    .click()
+  const filter = encodeURIComponent(JSON.stringify({ q: term }))
+  await page.goto(`/admin/posts?filter=${filter}`)
   await expect(
     page.getByRole("heading", { name: "Bejegyzések", exact: true })
   ).toBeVisible()
   const box = page.getByRole("textbox", { name: "Keresés", exact: true })
-  await box.fill(term)
+  await expect(box).toHaveValue(term)
   return box
 }
 
@@ -156,8 +166,6 @@ test.describe("the „Bejegyzések” list", () => {
     page,
   }) => {
     await openPosts(page, "Őszi próbahír")
-    // The search is sent half a second after the typing, and would bring the
-    // list back over a page opened before that.
     await expect(titleCells(page)).toHaveText(["Őszi próbahír"])
     await page.getByRole("link", { name: "Őszi próbahír", exact: true }).click()
     await expect(page).toHaveURL(/\/admin\/posts\/\d+\/show$/)

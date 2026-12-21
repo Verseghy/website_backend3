@@ -895,7 +895,16 @@ history panel open waits until the panel shows the revision of its last save
 (`expectNewestInHistory` of `e2e/history.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
-it, still hold. A test that signs
+it, still hold. A test of a list whose rows show the images of records that
+other tests delete for good with their files (the posts, the authors, the
+colleagues) opens the list at an address that already holds a search that
+only its own or seeded rows match (`openPosts` of `e2e/posts.spec.ts`),
+never unsearched, as the sidebar's link opens it: the unsearched first page
+also shows the rows that those tests write and purge at the same time, and a
+thumbnail whose file such a purge removed answers `404`, which the guard
+rightly fails. A list whose images are media-library files that no test
+removes is outside the rule: the banners' image is written once by
+`e2e/banners.spec.ts`, and a banner's purge leaves its file. A test that signs
 out or changes the password ends the seed account's sessions, which the other
 tests share in parallel, and one that changes the account's address stops their
 sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
