@@ -4,4 +4,4 @@
  * Why the sanitiser removed or rewrote something (`RemovalRule` of
  * `domain::rich_text::report`).
  */
-export type RemovalRuleName = "comment_removed" | "element_removed" | "element_unwrapped" | "attribute_not_allowed" | "attribute_value_rejected" | "default_value_omitted" | "value_canonicalised" | "style_rejected" | "style_declaration_rejected" | "style_outside_alphabet" | "image_src_rejected" | "embed_src_rejected" | "link_href_rejected" | "iframe_content_removed" | "image_without_src_removed" | "nested_sub_sup_unwrapped" | "nested_font_size_removed" | "nested_link_unwrapped";
+export type RemovalRuleName = "comment_removed" | "element_removed" | "element_unwrapped" | "attribute_not_allowed" | "attribute_value_rejected" | "default_value_omitted" | "value_canonicalised" | "style_rejected" | "style_declaration_rejected" | "style_outside_alphabet" | "image_src_rejected" | "embed_src_rejected" | "link_href_rejected" | "iframe_content_removed" | "image_without_src_removed" | "iframe_without_src_removed" | "nested_sub_sup_unwrapped" | "nested_font_size_removed" | "nested_link_unwrapped";

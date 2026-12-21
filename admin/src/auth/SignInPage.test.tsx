@@ -14,6 +14,7 @@ import { toast } from "sonner"
 import { describe, expect, it, vi } from "vitest"
 
 import { noteOwnSave, ownVersion } from "@/data-provider/stale-save"
+import { noteSavedBody, savedBodyAt } from "@/resources/posts/saved-bodies"
 import { createI18nProvider } from "@/i18n/provider"
 import { ADMIN_BASENAME } from "@/router"
 
@@ -26,6 +27,9 @@ const SHA = "0123456789abcdef0123456789abcdef01234567"
 
 /** Two versions of a label: one that this page saved over, and its answer. */
 const [V1, V2] = ["2026-11-30T08:00:00.000001Z", "2026-11-30T08:00:00.000002Z"]
+
+/** The body that this page's save of post 7 stored at version `V2`. */
+const SAVED_BODY = { kind: "written", content: "<p>Régi</p>" } as const
 
 /**
  * A JSON answer.
@@ -219,6 +223,7 @@ describe("SignInPage", () => {
       json(200, { step: "done" })
     )
     noteOwnSave("/labels", 1, V1, V2)
+    noteSavedBody(7, V2, SAVED_BODY)
     act(() => {
       toast("A lomtárba került: „Próbacímke”.")
     })
@@ -231,6 +236,8 @@ describe("SignInPage", () => {
     expect(store.getItem("labels.selectedIds")).toBeUndefined()
     // The next account's forms are never based on this page's saves.
     expect(ownVersion("/labels", 1, V1)).toBe(V1)
+    // Nor does its post form show a body that this page saved.
+    expect(savedBodyAt(7, V2)).toBeUndefined()
   })
 
   it("shows the one generic message for a wrong address or password, and empties nothing", async () => {
@@ -243,6 +250,7 @@ describe("SignInPage", () => {
       })
     )
     noteOwnSave("/labels", 1, V1, V2)
+    noteSavedBody(7, V2, SAVED_BODY)
     await signIn("proba@example.test", "rossz jelszó")
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Hibás e-mail-cím vagy jelszó."
@@ -250,6 +258,7 @@ describe("SignInPage", () => {
     expect(store.getItem("labels.selectedIds")).toEqual([1])
     expect(queryClient.getQueryData(["labels"])).toBe("Próbacímke")
     expect(ownVersion("/labels", 1, V1)).toBe(V2)
+    expect(savedBodyAt(7, V2)).toBe(SAVED_BODY)
     // The form keeps what was typed, so the user can correct it.
     expect(screen.getByLabelText(/E-mail-cím/)).toHaveValue(
       "proba@example.test"

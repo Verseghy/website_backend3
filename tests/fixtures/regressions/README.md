@@ -68,3 +68,14 @@ for, not for its id. `canonical-shapes` stores its YouTube embed with the
 wrong length, `videoseries` without `list` and the `listType` form are
 refused, `videoseries` with `list` is kept, and `min-height` is kept only
 at its locked `200px`.
+
+The removal of a refused iframe changed three outputs (`POLICY_VERSION`
+`"content-v3"`; research: DECISIONS R69 (D326)). The structural pass now
+removes an `iframe` without `src`, the one whose address the filter refused
+included, as it removes an `img` without `src` (editor.md §7.5). The refused
+embeds of `embed-look-alike-hosts`, `embed-queries-and-markers` and
+`youtube-id-rules-and-minimum-height`, which stayed as empty iframes with
+the forced embed attributes, are gone; their marker paragraphs stay, empty
+(`<p data-youtube-video=""></p>`, `<p data-padlet-embed=""></p>`), and every
+embed whose address the policy keeps is unchanged. No input changed: each
+case still fails or passes for the reason it was written for.

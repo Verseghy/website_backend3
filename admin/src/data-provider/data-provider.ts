@@ -57,7 +57,9 @@
  * (`./account-state-methods.ts`), the reset of another account's two-factor
  * sign-in, `TWO_FACTOR_RESET_METHODS` (`./two-factor-reset-methods.ts`), a
  * post's address outside the admin and a draft's new preview link,
- * `POST_LINK_METHODS` (`./post-link-methods.ts`), the copy of a record,
+ * `POST_LINK_METHODS` (`./post-link-methods.ts`), a record's rich-text body
+ * as the editor loads it, `CONTENT_METHODS` (`./content-methods.ts`), the
+ * copy of a record,
  * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
  * or at least one of several, which the question of a delete shows,
  * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), what the dish picker
@@ -100,6 +102,7 @@ import {
   type CanteenWeekMethods,
 } from "./canteen-week-methods"
 import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
+import { CONTENT_METHODS, type ContentMethods } from "./content-methods"
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
 import {
   DISH_PICKER_METHODS,
@@ -163,6 +166,7 @@ export const ALL_METHODS = [
   ...ACCOUNT_STATE_METHODS,
   ...TWO_FACTOR_RESET_METHODS,
   ...POST_LINK_METHODS,
+  ...CONTENT_METHODS,
   ...CLONE_METHODS,
   ...LABEL_USAGE_METHODS,
   ...DISH_PICKER_METHODS,
@@ -188,6 +192,7 @@ export type AdminDataProvider = DataProvider &
   AccountStateMethods &
   TwoFactorResetMethods &
   PostLinkMethods &
+  ContentMethods &
   CloneMethods &
   LabelUsageMethods &
   DishPickerMethods &

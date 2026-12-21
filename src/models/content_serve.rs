@@ -186,6 +186,24 @@ enum Logged {
     },
 }
 
+/// What a read serves for a row's body ([`ContentServing::serve_content`]).
+///
+/// The public routes send only `content`. The admin's edit read sends the
+/// refusal beside it, so that the editor can tell a body that the sanitiser
+/// refused, which `content` serves as `""` (D97), from an empty one, and warn
+/// before a save would store a new body over it (ADR 0108 Q6; the
+/// maintainer's answer, research: DECISIONS R69 (D325)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedBody {
+    /// The body: the stored bytes, the sanitiser's copy, `""` for a body
+    /// that the sanitiser refused, or `None` for a NULL body.
+    pub content: Option<String>,
+    /// Why the sanitiser refused the stored body, when it did; then
+    /// `content` is `Some("")`. `None` for every body that it did not
+    /// refuse, a verified or NULL one included.
+    pub refusal: Option<ReadRefusal>,
+}
+
 /// A rich-text field of a revision, as the history reads it
 /// (`super::history::snapshot_fields`), for [`ContentServing::display_copy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,8 +276,9 @@ impl ContentServing {
     /// The body that a read answers for `row` (editor.md §8.2): the stored
     /// bytes when the tag verifies with a key of the ring under the current
     /// policy, `None` for a NULL body, and otherwise the copy `S(content)`,
-    /// or `""` when the sanitiser refuses the body (D97). The module
-    /// documentation says what is counted, logged and cached.
+    /// or `""` with the refusal's reason when the sanitiser refuses the body
+    /// (D97; [`ServedBody`]). The module documentation says what is
+    /// counted, logged and cached.
     ///
     /// - `cache`: the application's cache, `ctx.cache`.
     /// - `row`: the stored body with its policy, its tag and what the tag
@@ -274,10 +293,20 @@ impl ContentServing {
         &self,
         cache: &Cache,
         row: &StoredBody<'_>,
-    ) -> ModelResult<Result<Option<String>, Busy>> {
+    ) -> ModelResult<Result<ServedBody, Busy>> {
         let (content, reason) = match plan(row, self.sanitising.integrity()) {
-            ServePlan::Null => return Ok(Ok(None)),
-            ServePlan::Verbatim(content) => return Ok(Ok(Some(content.to_owned()))),
+            ServePlan::Null => {
+                return Ok(Ok(ServedBody {
+                    content: None,
+                    refusal: None,
+                }));
+            }
+            ServePlan::Verbatim(content) => {
+                return Ok(Ok(ServedBody {
+                    content: Some(content.to_owned()),
+                    refusal: None,
+                }));
+            }
             ServePlan::Fallback { content, reason } => (content, reason),
         };
         let entity = row.entity.as_str();
@@ -298,7 +327,8 @@ impl ContentServing {
             Ok(copy) => copy,
             Err(busy) => return Ok(Err(busy)),
         };
-        if let Some(refusal) = copy.refusal() {
+        let refusal = copy.refusal();
+        if let Some(refusal) = refusal {
             self.metrics.failed(refusal);
             if self.first_time(Logged::RowRefused {
                 entity: row.entity,
@@ -313,7 +343,10 @@ impl ContentServing {
                 );
             }
         }
-        Ok(Ok(Some(copy.into_body())))
+        Ok(Ok(ServedBody {
+            content: Some(copy.into_body()),
+            refusal,
+        }))
     }
 
     /// The display copy of a revision's rich-text field (editor.md §12.3,

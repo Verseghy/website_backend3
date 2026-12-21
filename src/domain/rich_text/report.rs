@@ -3,10 +3,10 @@
 //!
 //! [`super::validate::validate_content`] turns some of these counts into
 //! admin errors (every `img` that the structural pass removed is one
-//! `image_src_rejected`, every `iframe` whose children it removed one
-//! `iframe_content`), the drift canary returns them when an admin write
-//! changed, and the importer and `content_normalize` record them (editor.md
-//! §7.6, §7.7).
+//! `image_src_rejected`, every `iframe` it removed one `embed_rejected`, and
+//! every `iframe` whose children it removed one `iframe_content`), the drift
+//! canary returns them when an admin write changed, and the importer and
+//! `content_normalize` record them (editor.md §7.6, §7.7).
 //!
 //! ammonia reports nothing about what it removes, and its own allow-list
 //! step runs before any callback of ours, so the report cannot be collected
@@ -26,6 +26,7 @@
 //! §7.5) runs on a tree this crate builds, so it records its own removals
 //! while it runs ([`RemovalRule::IframeContentRemoved`],
 //! [`RemovalRule::ImageWithoutSrcRemoved`],
+//! [`RemovalRule::IframeWithoutSrcRemoved`],
 //! [`RemovalRule::NestedSubSupUnwrapped`],
 //! [`RemovalRule::NestedLinkUnwrapped`],
 //! [`RemovalRule::NestedFontSizeRemoved`]), and the fixed-point loop merges
@@ -95,6 +96,12 @@ pub enum RemovalRule {
     /// §7.5). An `img` whose `src` the filter dropped counts here as well as
     /// under [`Self::ImageSrcRejected`].
     ImageWithoutSrcRemoved,
+    /// An `iframe` without `src` was removed together with its child nodes
+    /// (the structural pass, editor.md §7.5; research: DECISIONS R69
+    /// (D326)). An `iframe` whose `src` the filter dropped counts here as
+    /// well as under [`Self::EmbedSrcRejected`], and one that had child
+    /// nodes under [`Self::IframeContentRemoved`] too.
+    IframeWithoutSrcRemoved,
     /// A `sub` or `sup` inside another `sub` or `sup` was unwrapped (the
     /// structural pass, editor.md §7.5).
     NestedSubSupUnwrapped,
@@ -113,7 +120,7 @@ impl RemovalRule {
     /// metric creates one series for each from the start
     /// (`models::content::CanaryMetrics`), so a dashboard sees every rule
     /// before it first fires; a test holds the list to the enum.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::CommentRemoved,
         Self::ElementRemoved,
         Self::ElementUnwrapped,
@@ -129,6 +136,7 @@ impl RemovalRule {
         Self::LinkHrefRejected,
         Self::IframeContentRemoved,
         Self::ImageWithoutSrcRemoved,
+        Self::IframeWithoutSrcRemoved,
         Self::NestedSubSupUnwrapped,
         Self::NestedFontSizeRemoved,
         Self::NestedLinkUnwrapped,
@@ -153,6 +161,7 @@ impl RemovalRule {
             Self::LinkHrefRejected => "link_href_rejected",
             Self::IframeContentRemoved => "iframe_content_removed",
             Self::ImageWithoutSrcRemoved => "image_without_src_removed",
+            Self::IframeWithoutSrcRemoved => "iframe_without_src_removed",
             Self::NestedSubSupUnwrapped => "nested_sub_sup_unwrapped",
             Self::NestedFontSizeRemoved => "nested_font_size_removed",
             Self::NestedLinkUnwrapped => "nested_link_unwrapped",
@@ -693,6 +702,7 @@ mod tests {
             (LinkHrefRejected, "link_href_rejected"),
             (IframeContentRemoved, "iframe_content_removed"),
             (ImageWithoutSrcRemoved, "image_without_src_removed"),
+            (IframeWithoutSrcRemoved, "iframe_without_src_removed"),
             (NestedSubSupUnwrapped, "nested_sub_sup_unwrapped"),
             (NestedFontSizeRemoved, "nested_font_size_removed"),
             (NestedLinkUnwrapped, "nested_link_unwrapped"),
@@ -725,9 +735,10 @@ mod tests {
                 RemovalRule::LinkHrefRejected => 12,
                 RemovalRule::IframeContentRemoved => 13,
                 RemovalRule::ImageWithoutSrcRemoved => 14,
-                RemovalRule::NestedSubSupUnwrapped => 15,
-                RemovalRule::NestedFontSizeRemoved => 16,
-                RemovalRule::NestedLinkUnwrapped => 17,
+                RemovalRule::IframeWithoutSrcRemoved => 15,
+                RemovalRule::NestedSubSupUnwrapped => 16,
+                RemovalRule::NestedFontSizeRemoved => 17,
+                RemovalRule::NestedLinkUnwrapped => 18,
             }
         };
         for (index, rule) in RemovalRule::ALL.into_iter().enumerate() {

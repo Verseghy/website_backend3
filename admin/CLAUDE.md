@@ -75,7 +75,14 @@ ADR 0005 (bindings) before changing anything here.
   `regeneratePreviewToken`, a post's address on the public website and a
   draft's new preview link, which the post form keeps only while it is open,
   because whoever has a draft's link reads the draft
-  (`src/data-provider/post-link-methods.ts`), `clone`, the copy of a page,
+  (`src/data-provider/post-link-methods.ts`), `getContent`, a post's body
+  as the body editor loads it (`serve_content`, with the reason of a body
+  that the server refused), which the post form reads when it opens and
+  for each newer version of the record that it shows, but not for the
+  version of a save that the open form made itself when it knows the body
+  that the save stored (`src/resources/posts/saved-bodies.ts` says when it
+  does not), and never caches beyond the open form
+  (`src/data-provider/content-methods.ts`), `clone`, the copy of a page,
   which answers the new record (`src/data-provider/clone-methods.ts`),
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads
@@ -897,10 +904,23 @@ sent after that cleanup answers `404`, rightly, and the guard fails the test.
 So a create that opens the edit page waits for that page's read of the new
 record (`save` of `e2e/event-forms.spec.ts`), and a test that ends with the
 history panel open waits until the panel shows the revision of its last save
-(`expectNewestInHistory` of `e2e/history.ts`).
+(`expectNewestInHistory` of `e2e/history.ts`). A test that ends on a
+post's edit page, such as after a reload, waits until the form has read the
+post's body and link (`expectPostFormRead` of `e2e/written-posts.ts`), and
+one that loads a newer version into the form waits for that version's body
+before it saves (`e2e/stale-save.spec.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
-it, still hold. A test that signs
+it, still hold. A test of a list whose rows show the images of records that
+other tests delete for good with their files (the posts, the authors, the
+colleagues) opens the list at an address that already holds a search that
+only its own or seeded rows match (`openPosts` of `e2e/posts.spec.ts`),
+never unsearched, as the sidebar's link opens it: the unsearched first page
+also shows the rows that those tests write and purge at the same time, and a
+thumbnail whose file such a purge removed answers `404`, which the guard
+rightly fails. A list whose images are media-library files that no test
+removes is outside the rule: the banners' image is written once by
+`e2e/banners.spec.ts`, and a banner's purge leaves its file. A test that signs
 out or changes the password ends the seed account's sessions, which the other
 tests share in parallel, and one that changes the account's address stops their
 sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs

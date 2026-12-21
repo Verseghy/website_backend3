@@ -12,9 +12,10 @@
  * (`seed-colleagues.ts`): `LOCO_ENV=e2e cargo loco db seed` after the server
  * has migrated `backend3_e2e` (the E2E CI job does both). The seed writes no
  * file, so the tests put the one colleague's image into the server's media
- * root themselves, as `authors.spec.ts` does. Each test searches for a term
- * that only seeded colleagues hold, so colleagues that a later test writes do
- * not show.
+ * root themselves, as `authors.spec.ts` does. Each test opens the list
+ * already searched for a term that only seeded colleagues hold
+ * ({@link openColleagues}), so colleagues that other tests write, and delete
+ * for good with their images at the same time, never show.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -64,24 +65,31 @@ function nameCells(page: Page): Locator {
 }
 
 /**
- * Signs in and opens the colleague list from the sidebar, searched for
- * `term`.
+ * Signs in and opens the colleague list at an address that holds the search
+ * for `term`, so that the list is never shown unsearched.
+ *
+ * Unsearched, as the sidebar's link opens it, its first page holds the
+ * colleagues that the other colleague specs write beside this one, some with
+ * an image, and delete for good with their images after each test
+ * (`written-colleagues.ts`). One deleted between the list's read and the
+ * browser's request for its thumbnail answers that request `404`, and the
+ * page guard rightly fails the test, as `posts.spec.ts`'s list did beside
+ * `post-trash.spec.ts`. The sidebar's link itself is `access.spec.ts`'s.
  *
  * @param page - the test's page.
- * @param term - what to type into the search box.
+ * @param term - the search, which the search box then holds; a term that
+ *   only seeded colleagues hold.
  * @returns the search box.
  */
 async function openColleagues(page: Page, term: string): Promise<Locator> {
   await signIn(page)
-  await page
-    .locator('[data-sidebar="content"]')
-    .getByRole("link", { name: "Munkatársak", exact: true })
-    .click()
+  const filter = encodeURIComponent(JSON.stringify({ q: term }))
+  await page.goto(`/admin/colleagues?filter=${filter}`)
   await expect(
     page.getByRole("heading", { name: "Munkatársak", exact: true })
   ).toBeVisible()
   const box = page.getByRole("textbox", { name: "Keresés", exact: true })
-  await box.fill(term)
+  await expect(box).toHaveValue(term)
   return box
 }
 

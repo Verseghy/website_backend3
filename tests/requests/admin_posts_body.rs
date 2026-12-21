@@ -10,9 +10,11 @@
 //! `img` without a usable source (P7 (g)), counted in the app's
 //! `backend3_rich_text_read_resanitized_total{entity="posts"}` and logged
 //! once per row, never with the body; a body that the sanitiser refuses is
-//! answered empty, counted in `backend3_rich_text_sanitize_failed_total`
-//! and logged once per row as an error, never with the body (D97); a post
-//! that never had a body answers `null`; a missing or trashed post `404`;
+//! answered empty, with the refusal's reason beside it (research:
+//! DECISIONS R69 (D325)), counted in
+//! `backend3_rich_text_sanitize_failed_total` and logged once per row as an
+//! error, never with the body (D97); a post that never had a body answers
+//! `null`; a missing or trashed post `404`;
 //! and a body that gets no turn at the sanitiser `503 server_busy` with
 //! `Retry-After`. The guard's `401` and `403` are the role matrix's
 //! (`tests/requests/authz_matrix.rs`).
@@ -57,15 +59,11 @@ use crate::support::{self, trash::call};
 const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
      <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
 
-/// What the sanitiser makes of [`DIRTY`]: the script and the image are gone,
-/// and the embed is an empty iframe without the foreign address, which loads
-/// nothing (`embed_src_rejected`, editor.md §7.3), with the attributes that
-/// every embed carries.
-const CLEAN: &str = concat!(
-    "<p>Hír</p><p></p><p><iframe allow=\"accelerometer; autoplay; clipboard-write; ",
-    "encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" ",
-    "referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
-);
+/// What the sanitiser makes of [`DIRTY`]: the script, the image and the embed
+/// are gone, the embed whole, because the policy refuses its address
+/// (`embed_src_rejected`, editor.md §7.3, §7.5; research: DECISIONS R69
+/// (D326)).
+const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
 
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
@@ -118,9 +116,9 @@ fn failed(ctx: &AppContext, reason: &str) -> u64 {
     )
 }
 
-/// The body that `GET {LIST}/{id}/content` answers as `user`'s session, after
-/// checking that it is a `200` with that one member.
-async fn body_of(server: &TestServer, ctx: &AppContext, user: &User, id: i64) -> Value {
+/// What `GET {LIST}/{id}/content` answers as `user`'s session, after checking
+/// that it is a `200` that may not be cached.
+async fn answer_of(server: &TestServer, ctx: &AppContext, user: &User, id: i64) -> Value {
     let path = format!("{LIST}/{id}/content");
     let response = call(server, ctx, Method::GET, &path, Some(user)).await;
     assert_eq!(
@@ -130,7 +128,13 @@ async fn body_of(server: &TestServer, ctx: &AppContext, user: &User, id: i64) ->
         response.text()
     );
     assert_eq!(response.header("cache-control"), "no-store");
-    let answer = response.json::<Value>();
+    response.json::<Value>()
+}
+
+/// The body that `GET {LIST}/{id}/content` answers as `user`'s session, after
+/// checking that it is a `200` with that one member: no `refusal`.
+async fn body_of(server: &TestServer, ctx: &AppContext, user: &User, id: i64) -> Value {
+    let answer = answer_of(server, ctx, user, id).await;
     let members = answer.as_object().expect("an object");
     assert_eq!(members.len(), 1, "{answer}");
     answer["content"].clone()
@@ -230,14 +234,17 @@ async fn the_editor_reads_a_stored_body_verbatim_and_any_other_as_the_sanitisers
         assert_eq!(resanitized(&ctx), 3);
 
         // A body that the sanitiser refuses is served empty (D97), never
-        // as stored, counted on every read and logged once as an error,
+        // as stored, with the reason beside it, which the editor warns with
+        // before a save would replace the stored body (research: DECISIONS
+        // R69 (D325)), counted on every read and logged once as an error,
         // without the body.
         let deep = "<div>".repeat(300);
         out_of_band(&ctx, id, &deep).await;
         assert_eq!(failed(&ctx, "content_too_deep"), 0);
         let (log, guard) = Log::capture();
-        assert_eq!(body_of(&server, &ctx, &user, id).await, json!(""));
-        assert_eq!(body_of(&server, &ctx, &user, id).await, json!(""));
+        let refused = json!({"content": "", "refusal": "content_too_deep"});
+        assert_eq!(answer_of(&server, &ctx, &user, id).await, refused);
+        assert_eq!(answer_of(&server, &ctx, &user, id).await, refused);
         drop(guard);
         assert_eq!(failed(&ctx, "content_too_deep"), 2);
         assert_eq!(resanitized(&ctx), 5);
@@ -382,8 +389,10 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
         let copy = shown(10).await;
         assert_eq!(copy, json!(CLEAN));
         let copy = copy.as_str().expect("a copy");
+        // Without the script and the foreign iframe, which goes whole
+        // (research: DECISIONS R69 (D326)).
         assert!(
-            !copy.contains("script") && !copy.contains("evil.example"),
+            !copy.contains("script") && !copy.contains("evil.example") && !copy.contains("<iframe"),
             "{copy}"
         );
         let normalised = shown(11).await;

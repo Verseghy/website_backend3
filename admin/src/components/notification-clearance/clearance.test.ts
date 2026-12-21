@@ -226,22 +226,60 @@ describe("noticeOffsets", () => {
     }
   )
 
+  /**
+   * Any clearance up to a million pixels: to a huge double, adding 24 or 16
+   * adds nothing, and the difference of 8 would be lost.
+   */
+  const clearances = fc.oneof(
+    fc.double({ min: -1e6, max: 1e6 }),
+    fc.constantFrom(Number.NaN, Infinity, -Infinity)
+  )
+
+  /**
+   * Asserts that the offsets of `clearance` name only the bottom, which
+   * stands at least sonner's own offset high, and that the two stand
+   * sonner's 8 pixels apart, to the precision of a double.
+   *
+   * Each sum is rounded to its own precision, one unit in its last place,
+   * and the two differ where only one of them has passed a power of two: for
+   * a clearance of 10.11 pixels, 24 + 10.11 lies above 32 and 16 + 10.11
+   * below it. The difference of the two sums is exact (Sterbenz: the larger
+   * one is at most twice the smaller), so it is off by those two roundings
+   * only, at most one unit in the last place of the larger sum, which is at
+   * most `Number.EPSILON` times that sum.
+   *
+   * @param clearance - the clearance that the offsets are raised by.
+   */
+  function expectBottomOnly(clearance: number): void {
+    const { offset, mobileOffset } = noticeOffsets(clearance)
+    expect(Object.keys(offset)).toEqual(["bottom"])
+    expect(Object.keys(mobileOffset)).toEqual(["bottom"])
+    const apart = offset.bottom - mobileOffset.bottom
+    expect(
+      Math.abs(apart - (NOTICE_OFFSET - MOBILE_NOTICE_OFFSET))
+    ).toBeLessThanOrEqual(Number.EPSILON * offset.bottom)
+    expect(offset.bottom).toBeGreaterThanOrEqual(NOTICE_OFFSET)
+  }
+
   it("name only the bottom, so that the other sides keep sonner's defaults", () => {
-    // Up to a million pixels: to a huge double, adding 24 or 16 adds
-    // nothing, and the difference of 8 would be lost.
-    const clearances = fc.oneof(
-      fc.double({ min: -1e6, max: 1e6 }),
-      fc.constantFrom(Number.NaN, Infinity, -Infinity)
-    )
+    fc.assert(fc.property(clearances, expectBottomOnly))
+  })
+
+  it("stand 8 pixels apart to a double's precision for fast-check's seed 2042705384", () => {
+    // The seed made the property fail when it compared the difference with
+    // 8 exactly: it shrank to this clearance, whose offsets are
+    // 7.9999999999999964 pixels apart. The value stays here in case another
+    // release of fast-check draws other values from the seed.
+    expectBottomOnly(10.112658297871153)
+    fc.assert(fc.property(clearances, expectBottomOnly), { seed: 2042705384 })
+  })
+
+  it("stand exactly 8 pixels apart for a whole number of pixels, as every clearance of clearanceOf is", () => {
     fc.assert(
-      fc.property(clearances, (clearance) => {
+      fc.property(fc.integer({ min: 0, max: 1_000_000 }), (clearance) => {
         const { offset, mobileOffset } = noticeOffsets(clearance)
-        expect(Object.keys(offset)).toEqual(["bottom"])
-        expect(Object.keys(mobileOffset)).toEqual(["bottom"])
-        expect(offset.bottom - mobileOffset.bottom).toBe(
-          NOTICE_OFFSET - MOBILE_NOTICE_OFFSET
-        )
-        expect(offset.bottom).toBeGreaterThanOrEqual(NOTICE_OFFSET)
+        expect(offset.bottom).toBe(NOTICE_OFFSET + clearance)
+        expect(mobileOffset.bottom).toBe(MOBILE_NOTICE_OFFSET + clearance)
       })
     )
   })

@@ -41,7 +41,17 @@ use url::{Host, Url};
 /// (item D148, research: DECISIONS R31). No body was stored under
 /// `content-v1`, so `content_normalize` has nothing to rewrite (editor.md
 /// §3). Every later change bumps this version again.
-pub const POLICY_VERSION: &str = "content-v2";
+///
+/// `content-v3` is the second bump: the structural pass removes an `iframe`
+/// without `src`, together with its child nodes, as it removes an `img`
+/// without `src`, where `content-v2` kept an empty `iframe` with the forced
+/// embed attributes (the maintainer's answer "Remove it entirely" of
+/// 2026-12-20, item D326, research: DECISIONS R69; editor.md §7.5). A body
+/// stored under `content-v2` is read through `serve_content`'s fallback,
+/// which serves the sanitiser's copy without such an `iframe`, until
+/// `content_normalize` rewrites it and tags it under `content-v3` (editor.md
+/// §3, §8.3).
+pub const POLICY_VERSION: &str = "content-v3";
 
 /// How the value of one allowed attribute is checked (editor.md §3.2, §7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

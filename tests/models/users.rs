@@ -13,7 +13,10 @@
 //! `token_version` that leaves `updated_at` alone (ADR 0006 §2, ADR 0011
 //! §4). Every account, password and secret is invented.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use backend3::{
     app::App,
@@ -47,6 +50,10 @@ use crate::support::{authenticate, hashing, hashing_cost::assert_same_hashing_co
 
 /// The password of the hashing tests.
 const PASSWORD: &str = "any password";
+
+/// The new password of the password change's cost tests, other than
+/// [`PASSWORD`].
+const NEW: &str = "new password";
 
 /// Genuine Argon2i and Argon2d hashes of [`PASSWORD`], made once with the
 /// argon2 crate 0.5.3 and its default parameters; test values, not
@@ -626,8 +633,19 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
     // The own password change can still be refused after its hashing, when
     // others locked the address meanwhile, and the time of that answer must
     // not tell that the current password was right: every path computes one
-    // bcrypt and two Argon2id hashes (`Model::check_password_change`). A forced
-    // change to another password is one of them.
+    // bcrypt and one Argon2id hash for the current password and one Argon2id
+    // hash of the new one (`Model::check_password_change`). A forced change
+    // to another password is one of them.
+    //
+    // Three hashes are too many for a check of their time: on a busy CI
+    // runner the paths of this test differed by more than half of one
+    // Argon2id verification although none of them skipped a hash
+    // (`support::hashing_cost`). So the two parts are proven apart, as for
+    // the recovery codes (`super::users_recovery_codes`), through
+    // `Model::check_password_change_with`, which takes the new password's
+    // hashing: that hashing is counted on every path, and the time is that of
+    // the method with a hashing that hashes nothing, the current password's
+    // check alone, two hashes.
     with_app(|_router, ctx| async move {
         let argon2id = users::hash_password(PASSWORD).expect("hash");
         // The shape of every imported hash ($2y$, cost 10), made here.
@@ -651,16 +669,82 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
             (&imported, "wrong password", false),
         ];
         let hashing = hashing();
-        assert_same_hashing_cost(&paths, async |(user, password, must_differ)| {
-            let new = "new password".to_owned();
+        for (user, password, must_differ) in paths {
+            // The method with the real hashing, which also sends every
+            // password that it is given, with the hash that it makes. The
+            // hashing runs on the permit's thread, so it cannot borrow from
+            // the test.
+            let (sender, hashed) = mpsc::channel();
+            let hash_new = move |new: &str| {
+                let hash = users::hash_password(new)?;
+                let sent = sender.send((new.to_owned(), hash.clone()));
+                sent.expect("the test keeps the receiver");
+                Ok(hash)
+            };
             let checked = user
-                .check_password_change(&hashing, password.to_owned(), new, must_differ)
+                .check_password_change_with(
+                    &hashing,
+                    password.to_owned(),
+                    NEW.to_owned(),
+                    must_differ,
+                    hash_new,
+                )
                 .await;
             let checked = checked.expect("hashed").expect("a free permit");
+            // The new password once, for a right and a wrong current one; its
+            // hash is the answer only for the right one.
+            let hashed: Vec<(String, String)> = hashed.try_iter().collect();
+            let given: Vec<&str> = hashed.iter().map(|(given, _)| given.as_str()).collect();
+            assert_eq!(given, [NEW], "{:?}, {password}, {must_differ}", user.email);
+            let expected = if password == PASSWORD {
+                let (_, password_hash) = hashed[0].clone();
+                PasswordChangeCheck::Accepted { password_hash }
+            } else {
+                PasswordChangeCheck::WrongCurrent
+            };
+            assert_eq!(checked, expected, "{:?}, {password}", user.email);
+        }
+
+        // The method with a hashing that hashes nothing, which leaves the
+        // current password's check: one bcrypt and one Argon2id hash on every
+        // path.
+        assert_same_hashing_cost(&paths, async |(user, password, must_differ)| {
+            let unhashed = |_: &str| Ok(String::new());
+            let checked = user
+                .check_password_change_with(
+                    &hashing,
+                    password.to_owned(),
+                    NEW.to_owned(),
+                    must_differ,
+                    unhashed,
+                )
+                .await;
+            let checked = checked.expect("nothing to hash").expect("a free permit");
             let right = matches!(checked, PasswordChangeCheck::Accepted { .. });
             assert_eq!(right, password == PASSWORD, "{:?}, {password}", user.email);
         })
         .await;
+
+        // `check_password_change` gives that method the real hashing: its
+        // answer to a right current password is an Argon2id hash of the new
+        // one. Neither the count nor a time reaches this wrapper itself (a
+        // single hash is below what `assert_hashing_cost_floor` can hold a
+        // path to), so a rewrite of it that stopped calling
+        // `check_password_change_with` would be caught on the right path
+        // only (`support::hashing_cost`).
+        for (user, password, must_differ) in paths {
+            let checked = user
+                .check_password_change(&hashing, password.to_owned(), NEW.to_owned(), must_differ)
+                .await;
+            match checked.expect("hashed").expect("a free permit") {
+                PasswordChangeCheck::Accepted { password_hash } if password == PASSWORD => {
+                    assert_eq!(phc_head(&password_hash), phc_head(DUMMY_PASSWORD_HASH));
+                    assert!(users::verify_stored_password(Some(&password_hash), NEW));
+                }
+                PasswordChangeCheck::WrongCurrent if password != PASSWORD => {}
+                other => panic!("{:?}, {password}: {other:?}", user.email),
+            }
+        }
     })
     .await;
 }
@@ -676,13 +760,33 @@ async fn the_same_password_again_costs_the_check_of_the_current_one_only() {
                 ActiveValue::Set(Some(users::hash_password(PASSWORD).expect("hash")));
         })
         .await;
+        let hashing = hashing();
+        // The method gives the new password's hashing nothing, for a right
+        // and a wrong current password (counted, as in
+        // `a_right_current_password_costs_what_a_wrong_one_costs`).
+        for (password, expected) in [
+            (PASSWORD, PasswordChangeCheck::Unchanged),
+            ("wrong password", PasswordChangeCheck::WrongCurrent),
+        ] {
+            let (sender, given) = mpsc::channel();
+            let hash_new = move |new: &str| {
+                let sent = sender.send(new.to_owned());
+                sent.expect("the test keeps the receiver");
+                Ok(String::new())
+            };
+            let current = password.to_owned();
+            let checked = user
+                .check_password_change_with(&hashing, current.clone(), current, true, hash_new)
+                .await;
+            assert_eq!(checked.expect("no error"), Ok(expected), "{password}");
+            assert_eq!(given.try_iter().count(), 0, "{password}");
+        }
         let paths = [
             (PASSWORD, None),
             (PASSWORD, Some(PasswordChangeCheck::Unchanged)),
             ("wrong password", Some(PasswordChangeCheck::WrongCurrent)),
         ];
         let paths: Vec<_> = paths.iter().collect();
-        let hashing = hashing();
         assert_same_hashing_cost(&paths, async |(password, expected)| {
             let current = (*password).to_owned();
             let Some(expected) = expected else {

@@ -552,20 +552,20 @@ mod tests {
 
     #[test]
     fn swap_remove_reorders_only_when_the_filter_drops() {
-        let foreign = YOUTUBE.replace(
-            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=30",
-            "https://evil.example/embed/x",
-        );
-        // The filter drops `src` (index 0); `swap_remove` moves the last
+        // A width outside its rule, on an embed that keeps its address: an
+        // embed whose address the filter drops is removed whole by the
+        // structural pass (research: DECISIONS R69 (D326)).
+        let wide = YOUTUBE.replace(r#"width="640""#, r#"width="wide""#);
+        // The filter drops `width` (index 1); `swap_remove` moves the last
         // attribute into its place.
         assert_eq!(
-            ammonia(&foreign),
-            r#"<p data-youtube-video=""><iframe referrerpolicy="strict-origin-when-cross-origin" width="640" height="360" title="Videó" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen=""></iframe></p>"#
+            ammonia(&wide),
+            r#"<p data-youtube-video=""><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=30" referrerpolicy="strict-origin-when-cross-origin" height="360" title="Videó" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen=""></iframe></p>"#
         );
         // The structural pass restores the order.
         assert_eq!(
-            clean(&foreign),
-            r#"<p data-youtube-video=""><iframe width="640" height="360" title="Videó" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen="" referrerpolicy="strict-origin-when-cross-origin"></iframe></p>"#
+            clean(&wide),
+            r#"<p data-youtube-video=""><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=30" height="360" title="Videó" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen="" referrerpolicy="strict-origin-when-cross-origin"></iframe></p>"#
         );
     }
 
@@ -951,10 +951,12 @@ mod tests {
             clean(r#"<img src="/storage/uploads/a.jpg" srcset="/a.jpg 2x" alt="a" title="t">"#),
             format!(r#"<img src="/storage/uploads/a.jpg" alt="a"{IMAGE_STYLE}>"#)
         );
-        let iframe =
-            clean(r#"<iframe srcdoc="<script></script>" frameborder="0" onload="x"></iframe>"#);
+        let iframe = clean(
+            r#"<iframe src="https://padlet.com/embed/k" srcdoc="<script></script>" frameborder="0" onload="x"></iframe>"#,
+        );
         assert!(
-            !iframe.contains("srcdoc")
+            iframe.starts_with(r#"<iframe src="https://padlet.com/embed/k" "#)
+                && !iframe.contains("srcdoc")
                 && !iframe.contains("frameborder")
                 && !iframe.contains("onload"),
             "{iframe}"
@@ -1866,7 +1868,8 @@ mod tests {
         }
 
         // The full report holds the ammonia part and the structural part:
-        // the image without `src` and the iframe text are each counted once.
+        // the image without `src`, the iframe without `src` (research:
+        // DECISIONS R69 (D326)) and the iframe text are each counted once.
         #[test]
         fn the_full_report_adds_the_structural_removals(
             tag in prop::sample::select(&["img", "iframe"][..]),
@@ -1877,12 +1880,54 @@ mod tests {
             let result = sanitizer().sanitize(&input).unwrap();
             let mut expected = explain(&SanitizePolicy::content_v1(), &input);
             let single_pass = ammonia(&input);
+            let lost_src = |tag: &str| attributes_of(&single_pass, tag).is_some_and(|kept| !kept.iter().any(|(n, _)| n == "src"));
             if tag == "iframe" {
+                if lost_src("iframe") {
+                    expected.record(RemovalRule::IframeWithoutSrcRemoved, "iframe", None);
+                }
                 expected.record(RemovalRule::IframeContentRemoved, "iframe", None);
-            } else if attributes_of(&single_pass, "img").is_some_and(|kept| !kept.iter().any(|(n, _)| n == "src")) {
+            } else if lost_src("img") {
                 expected.record(RemovalRule::ImageWithoutSrcRemoved, "img", None);
             }
             prop_assert_eq!(&result.report, &expected, "{} -> {}", input, result.html);
+        }
+
+        // research: DECISIONS R69 (D326): an iframe keeps its element
+        // exactly when the policy keeps its address, and then holds that
+        // address and no content. One whose address the policy refuses, or
+        // that has none, goes whole, in a marker paragraph or not: the
+        // output is the input without it, so none of its attribute values
+        // and none of its content leak, and the removal is counted once.
+        // The content has no `i`, so it cannot end the iframe early.
+        #[test]
+        fn an_iframe_stays_exactly_when_its_address_does(
+            src in prop::option::of(prop_oneof![prop::sample::select(URL_VALUES).prop_map(str::to_owned), ".{0,30}"]),
+            attributes in prop::collection::vec((prop::sample::select(&["width", "height", "title", "style", "allow", "allowfullscreen", "referrerpolicy", "name", "srcdoc", "onload"][..]), "[a-hj-z0-9:; ]{0,8}"), 0..5),
+            content in "[a-hj-z<>/ ]{0,12}",
+            marked in any::<bool>(),
+        ) {
+            let escape = |value: &str| value.replace('&', "&amp;").replace('"', "&quot;");
+            let src_attribute = src.as_deref().map(|value| format!(r#" src="{}""#, escape(value))).unwrap_or_default();
+            let rendered = attributes.iter().map(|(n, v)| format!(r#" {n}="{}""#, escape(v))).collect::<Vec<_>>().concat();
+            let (open, close) = if marked { (r#"<p data-youtube-video="">"#, "</p>") } else { ("", "") };
+            let input = format!("<p>a</p>{open}<iframe{src_attribute}{rendered}>{content}</iframe>{close}<p>b</p>");
+            let kept = attribute(&input, "iframe", "src")
+                .and_then(|decoded| url_outcome(&SanitizePolicy::content_v1(), "iframe", "src", &decoded).map(std::borrow::Cow::into_owned));
+            let result = sanitizer().sanitize(&input).unwrap();
+            let output = result.html.as_str();
+            let emptied = usize::from(!content.is_empty());
+            prop_assert_eq!(result.report.count(RemovalRule::IframeContentRemoved), emptied, "{} -> {}", input, output);
+            if let Some(kept) = kept {
+                prop_assert_eq!(output.matches("<iframe").count(), 1, "{} -> {}", input, output);
+                prop_assert_eq!(attribute(output, "iframe", "src"), Some(kept), "{} -> {}", input, output);
+                let end = format!("></iframe>{close}<p>b</p>");
+                prop_assert!(output.ends_with(&end), "{} -> {}", input, output);
+                prop_assert_eq!(result.report.count(RemovalRule::IframeWithoutSrcRemoved), 0);
+            } else {
+                prop_assert_eq!(output, format!("<p>a</p>{open}{close}<p>b</p>"), "{}", input);
+                prop_assert_eq!(result.report.count(RemovalRule::IframeWithoutSrcRemoved), 1, "{}", input);
+            }
+            prop_assert_eq!(clean(output), output);
         }
 
         // The element counts are checked against ammonia's real output: the

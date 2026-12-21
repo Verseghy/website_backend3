@@ -125,6 +125,9 @@ function mountAdmin(
       // The edit page shows the post's address (`PostLink.test.tsx`).
       case "/api/admin/posts/1/link":
         return Response.json({ kind: "preview", url: null })
+      // The body that the „Tartalom” tab's editor loads (PostForm.test.tsx).
+      case "/api/admin/posts/1/content":
+        return Response.json({ content: "<p>Szöveg</p>" })
       case "/api/admin/posts/2":
         return Response.json(POSTS[0])
       case "/api/admin/posts/1/restore":
