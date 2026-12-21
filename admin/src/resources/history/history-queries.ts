@@ -15,15 +15,21 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import { useDataProvider, type Identifier } from "ra-core"
-import { use } from "react"
+import { use, useState } from "react"
 
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
+import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { HistoryPageParams } from "@/data-provider/history-methods"
 import type { ListPage } from "@/data-provider/list-handlers"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 
-import { RevisionLoaderContext } from "./LoadedRevision"
+import {
+  ConfirmedRefusalContext,
+  RevisionLoaderContext,
+} from "./LoadedRevision"
+import { refusedReasons } from "./revision-values"
 
 /** A record whose history is shown. */
 export interface HistoryRecord {
@@ -180,16 +186,43 @@ export function useRevisionFields(record: HistoryRecord, revisionNo: number) {
   })
 }
 
+/** A revision whose loading waits for the editor's answer. */
+export interface RefusedRevision {
+  /** The revision as the server sent it. */
+  readonly revision: RevisionFieldsResponse
+  /**
+   * Why the server refused the stored body of its rich-text fields, each
+   * reason once (`refusedReasons`).
+   */
+  readonly reasons: readonly ContentRefusal[]
+}
+
 /** What {@link useLoadRevision} returns. */
 export interface LoadRevisionState {
   /**
-   * Loads a revision into the edit form.
+   * Loads a revision into the edit form, or asks first: see
+   * {@link LoadRevisionState.asking}.
    *
    * @param revisionNo - the revision's number.
    */
   readonly load: (revisionNo: number) => void
   /** Whether the server's answer is awaited. */
   readonly isPending: boolean
+  /**
+   * A revision with a body that the server refused, and so sent as `""`
+   * with the reason beside it, which waits until the editor confirms or
+   * cancels: loaded, it would put the empty body in place of the form's
+   * (research: DECISIONS R70 (D327)). `undefined` while nothing waits.
+   */
+  readonly asking: RefusedRevision | undefined
+  /**
+   * Loads the revision that waits, and asks no more: the edit page keeps
+   * the answer, so the body editor does not ask about the loaded `""`
+   * before a save either.
+   */
+  readonly confirm: () => void
+  /** Drops the revision that waits: the form stays as it is. */
+  readonly cancel: () => void
 }
 
 /**
@@ -197,7 +230,12 @@ export interface LoadRevisionState {
  *
  * It asks the server every time: the cached fields of {@link useRevisionFields}
  * never go stale, but a row that a field names can be purged meanwhile. A
- * refusal is a notification, and the form stays as it is.
+ * refusal is a notification, and the form stays as it is. A revision with a
+ * rich-text body that the server refused is not loaded at once: it waits in
+ * {@link LoadRevisionState.asking} for the editor's answer, whatever the form
+ * keeps, since no form keeps its body (ADR 0063). The edit page keeps a
+ * confirmed answer (`ConfirmedRefusalContext`), which spares the body editor
+ * its own question about that `""` (research: DECISIONS R70 (D327)).
  *
  * @param record - the record.
  * @returns see {@link LoadRevisionState}.
@@ -206,6 +244,8 @@ export function useLoadRevision(record: HistoryRecord): LoadRevisionState {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const notifyRejection = useNotifyRejection()
   const loader = use(RevisionLoaderContext)
+  const confirmedRefusal = use(ConfirmedRefusalContext)
+  const [asking, setAsking] = useState<RefusedRevision>()
   const { mutate, isPending } = useMutation({
     networkMode: "always",
     mutationFn: async (revisionNo: number) => {
@@ -223,13 +263,32 @@ export function useLoadRevision(record: HistoryRecord): LoadRevisionState {
       mutate(revisionNo, {
         onSuccess: (revision) => {
           // `{}` after a refusal that signed the user out, as above.
-          if (revision.fields !== undefined) {
+          if (revision.fields === undefined) {
+            return
+          }
+          const reasons = refusedReasons(revision.fields)
+          if (reasons.length === 0) {
             loader?.current?.(revision)
+          } else {
+            setAsking({ revision, reasons })
           }
         },
         onError: notifyRejection,
       }),
     isPending,
+    asking,
+    confirm: () => {
+      if (asking !== undefined) {
+        // Kept before the load, in the same event, so the body editor never
+        // sees the loaded `""` without the answer that covers it.
+        confirmedRefusal?.confirm(record, asking.revision)
+        // The loader moves the focus to its notice above the form, which the
+        // closing dialog leaves there.
+        loader?.current?.(asking.revision)
+        setAsking(undefined)
+      }
+    },
+    cancel: () => setAsking(undefined),
   }
 }
 

@@ -1617,6 +1617,10 @@ export const hu = {
       // (the history's rich-text view may then widen this string).
       same: "Az itt látható mezők a két változatban megegyeznek.",
       empty: "üres",
+      // A rich-text field whose stored body the server refused, and so sent
+      // as `""` (D97) with the reason, in the words of `editor.refused.*`:
+      // not an empty body (research: DECISIONS R70 (D327)).
+      refused: "a változat tárolt tartalma nem jeleníthető meg (%{reason})",
     },
     // Loading an earlier revision into the edit form (ADR 0011 §4, "Revert").
     // Nothing is stored until the form is saved, which the notice says.
@@ -1637,6 +1641,17 @@ export const hu = {
       // them would ask for what the reader may not do.
       kept: "Ez a mező a betöltött változatban másként állt, de a mostani értéke maradt: %{fields}. |||| Ezek a mezők a betöltött változatban másként álltak, de a mostani értékük maradt: %{fields}.",
       undo: "Betöltés visszavonása",
+      // The question before a revision whose rich-text body the server
+      // refused, and so sent as `""`, is loaded into the form (research:
+      // DECISIONS R70 (D327)): `number` is the revision's, `reasons` the
+      // words of `editor.refused.*`, separated by commas. Cancelling loads
+      // nothing. It is the one warning before the save: once confirmed, the
+      // body editor does not ask `editor.empty_copy.*` about that body.
+      refused: {
+        title: "A tartalom nem jeleníthető meg: %{number}. változat",
+        body: "A szerver nem tudta biztonságosan beolvasni ennek a változatnak a tárolt tartalmát (%{reasons}), ezért betöltéskor a tartalom üres lenne. Ha így elmented, a jelenlegi tartalom helyére üres tartalom kerül; a változat tárolt tartalmát csak a honlap üzemeltetője tudja visszahozni. A „Betöltés visszavonása” a betöltés után is visszahozza a jelenlegi tartalmat.",
+        confirm: "Betöltés üres tartalommal",
+      },
     },
     actor: {
       system: "Rendszer",
@@ -2077,7 +2092,9 @@ export const hu = {
     refused: {
       title: "A tárolt tartalom nem jeleníthető meg",
       // Promises nothing that the admin cannot do: the history serves such
-      // a body as `""` too, and only the site's operator can read it back.
+      // a body as `""` too (marked, with these reason words: research:
+      // DECISIONS R70 (D327)), and only the site's operator can read it
+      // back.
       body: "A szerver nem tudta biztonságosan beolvasni a bejegyzés tárolt tartalmát (%{reason}), ezért a szerkesztő üresen mutatja. A tárolt tartalom addig megmarad, amíg egy mentés felül nem írja; ha vissza szeretnéd kapni, kérd a honlap üzemeltetőjének segítségét. Ha most új tartalmat írsz és elmented, az felülírja a tárolt tartalmat.",
       confirm: "Tudom, hogy a mentés felülírja a tárolt tartalmat",
       confirm_required:
@@ -2088,10 +2105,13 @@ export const hu = {
       invariant_violated: "a tartalomszűrő hibája",
     },
     // A version loaded with „Visszaállítás erre a változatra” whose body
-    // the history sent as `""`, over a stored body that holds something: the
-    // history serves a copy that the sanitiser refused as `""` too, so the
-    // editor cannot tell it from an empty body (editor.md §12.4, "As
-    // built"). The warning and the question before a save empties the body.
+    // the history sent as `""`, over a stored body that holds something: a
+    // version whose body was empty (a page's version 1; editor.md §12.4,
+    // "As built"). A version whose body the sanitiser refused is asked about
+    // by the history before it loads (`history.revert.refused`), and comes
+    // here only when the stored body was read again after that answer
+    // (research: DECISIONS R70 (D327)), so the body names both cases. The
+    // warning and the question before a save empties the body.
     empty_copy: {
       title: "A betöltött változat tartalma üres",
       body: "A szerver üresen küldte a betöltött változat tartalmát: vagy valóban üres volt, vagy a szerver nem tudta biztonságosan beolvasni. Ha így mented, a jelenlegi tartalom helyére üres tartalom kerül. A „Betöltés visszavonása” visszahozza a jelenlegi tartalmat.",

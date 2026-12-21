@@ -92,6 +92,26 @@ describe("createHistoryHandlers", () => {
     expect(fetch.mock.calls[0][0]).toBe("/api/admin/labels/7/revisions/2")
   })
 
+  it("reads the reason of a rich-text body that the server refused, beside its empty copy", async () => {
+    // research: DECISIONS R70 (D327)
+    const body = {
+      revision_no: 2,
+      fields: [
+        { name: "title", value: "Hírek", purged_ids: [] },
+        {
+          name: "content",
+          value: "",
+          purged_ids: [],
+          refusal: "content_not_normalisable",
+        },
+      ],
+    }
+    const { provider: data } = provider(body)
+    await expect(
+      data.getRevisionFields("labels", { id: 7, revisionNo: 2 })
+    ).resolves.toEqual({ data: body })
+  })
+
   it("keeps only the members of the bindings", async () => {
     const extra = { email: "proba@example.test" }
     const { provider: data } = provider({
@@ -188,6 +208,39 @@ describe("createHistoryHandlers", () => {
     { revision_no: 2, fields: [{ name: "name", purged_ids: [] }] },
     { revision_no: 2, fields: [{ name: "name", value: 1 }] },
     { revision_no: 2, fields: [{ name: "a", value: 1, purged_ids: ["1"] }] },
+    // A refusal is one of the four reasons, and only beside the empty body.
+    {
+      revision_no: 2,
+      fields: [
+        { name: "content", value: "", purged_ids: [], refusal: "too_big" },
+      ],
+    },
+    {
+      revision_no: 2,
+      fields: [{ name: "content", value: "", purged_ids: [], refusal: null }],
+    },
+    {
+      revision_no: 2,
+      fields: [
+        {
+          name: "content",
+          value: "<p>Hír</p>",
+          purged_ids: [],
+          refusal: "content_too_deep",
+        },
+      ],
+    },
+    {
+      revision_no: 2,
+      fields: [
+        {
+          name: "content",
+          value: null,
+          purged_ids: [],
+          refusal: "content_too_deep",
+        },
+      ],
+    },
   ])("refuses the fields %j of revision 2", async (body) => {
     const { provider: data } = provider(body)
     await expect(

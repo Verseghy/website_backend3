@@ -38,6 +38,18 @@ const CONTENT_REFUSALS: ReadonlySet<string> = new Set([
 ] satisfies ContentRefusal[])
 
 /**
+ * Whether a member of an answer names why the server refused a stored body:
+ * the `refusal` of the body read and of a revision's rich-text field
+ * (research: DECISIONS R69 (D325), R70 (D327)).
+ *
+ * @param value - the member.
+ * @returns whether it is one of the four reasons.
+ */
+export function isContentRefusal(value: unknown): value is ContentRefusal {
+  return typeof value === "string" && CONTENT_REFUSALS.has(value)
+}
+
+/**
  * Reads a record's body as the body editor loads it.
  *
  * @param value - the body of the content route.
@@ -60,10 +72,8 @@ export function parseContent(value: unknown): ContentResponse | undefined {
   if (refusal === undefined) {
     return { content }
   }
-  return typeof refusal === "string" &&
-    CONTENT_REFUSALS.has(refusal) &&
-    content === ""
-    ? { content, refusal: refusal as ContentRefusal }
+  return isContentRefusal(refusal) && content === ""
+    ? { content, refusal }
     : undefined
 }
 

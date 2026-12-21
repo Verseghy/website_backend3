@@ -28,7 +28,9 @@
 //! stored it tagged; a body that gets no turn at the sanitiser is
 //! `503 server_busy`; a missing or trashed page `404`; and the read needs
 //! `edit pages`, which the menu form's `edit menu` lacks. The history shows
-//! a body only as its display copy.
+//! a body only as its display copy, a refused one as `""` with the
+//! refusal's reason beside it, which neither another revision nor the empty
+//! body of a version-1 revision has (research: DECISIONS R70 (D327)).
 //!
 //! The copy's body is the source's as every read serves it, tagged for the
 //! copy: the stored bytes of a source whose tag verifies, without the
@@ -185,21 +187,38 @@ async fn revision_with(ctx: &AppContext, id: i64, number: i32, content: &str) {
     .await;
 }
 
-/// The value of the `content` field of revision `number` of page `id` as
-/// the history sends it to `user`.
-async fn shown(server: &TestServer, ctx: &AppContext, user: &User, id: i64, number: i32) -> Value {
+/// The `content` field of revision `number` of page `id` as the history
+/// sends it to `user`, after checking that no other field has a `refusal`.
+async fn body_field(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    id: i64,
+    number: i32,
+) -> Value {
     let path = format!("{LIST}/{id}/revisions/{number}");
     let response = call(server, ctx, Method::GET, &path, Some(user)).await;
     assert_eq!(response.status_code(), StatusCode::OK, "{number}");
     let fields = response.json::<Value>()["fields"].clone();
+    let fields = fields.as_array().expect("fields");
+    for field in fields.iter().filter(|field| field["name"] != "content") {
+        assert_eq!(field.as_object().expect("a field").len(), 3, "{field}");
+    }
     let body = fields
-        .as_array()
-        .expect("fields")
         .iter()
         .find(|field| field["name"] == "content")
-        .unwrap_or_else(|| panic!("no content in {fields}"))
+        .unwrap_or_else(|| panic!("no content in {fields:?}"))
         .clone();
     assert_eq!(body["purged_ids"], json!([]), "{number}");
+    body
+}
+
+/// The value of the `content` field of revision `number` of page `id` as
+/// the history sends it to `user`, after checking that it has no `refusal`
+/// beside it (research: DECISIONS R70 (D327)).
+async fn shown(server: &TestServer, ctx: &AppContext, user: &User, id: i64, number: i32) -> Value {
+    let body = body_field(server, ctx, user, id, number).await;
+    assert_eq!(body.get("refusal"), None, "{number}: {body}");
     body["value"].clone()
 }
 
@@ -537,9 +556,31 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
         )
         .await;
         assert_eq!(shown(&server, &ctx, &user, id, 10).await, json!(CLEAN));
+        // The empty body of version 1 is no refusal: it has no marker, and
+        // the editor's own question about an empty copy covers its revert.
         assert_eq!(shown(&server, &ctx, &user, id, 11).await, json!(""));
         // Neither is a fallback of a stored row.
         assert_eq!(resanitized(&ctx), 0);
+
+        // A body that the sanitiser refuses shows as `""` with the refusal's
+        // reason beside it, as a post's does, which the history panel marks
+        // and warns with before a revert loads it (research: DECISIONS R70
+        // (D327)), counted but not as a fallback.
+        revision_with(&ctx, id, 12, &"<div>".repeat(300)).await;
+        assert_eq!(failed(&ctx, "content_too_deep"), 0);
+        assert_eq!(
+            body_field(&server, &ctx, &user, id, 12).await,
+            json!({
+                "name": "content",
+                "value": "",
+                "purged_ids": [],
+                "refusal": "content_too_deep",
+            })
+        );
+        assert_eq!(failed(&ctx, "content_too_deep"), 1);
+        assert_eq!(resanitized(&ctx), 0);
+        // The marker belongs to that revision alone.
+        assert_eq!(shown(&server, &ctx, &user, id, 10).await, json!(CLEAN));
     })
     .await;
 }

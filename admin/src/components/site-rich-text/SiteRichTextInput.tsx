@@ -29,9 +29,15 @@
  *     the body asks again;
  *   - the empty copy's question, after „Visszaállítás erre a változatra”
  *     loaded a version whose body the server sent as `""` over a stored body
- *     that holds something: the history serves a copy that the sanitiser
- *     refused as `""` too, so the editor cannot tell it from an empty body
- *     (editor.md §12.4, "As built"), and the save would empty the post;
+ *     that holds something, and the save would empty the post or the page:
+ *     a version whose body was empty (a page's version 1 reads with the
+ *     empty body; editor.md §12.4, "As built"). A version whose body the
+ *     sanitiser refused is marked by the history panel, which asks before
+ *     it loads it; once the editor confirmed that, this question does not
+ *     ask again about its `""` ("Mark it and warn before a revert",
+ *     research: DECISIONS R70 (D327); `useConfirmedRefusal`), until the
+ *     stored body is read again: then the answer was about another body,
+ *     and this question asks;
  *   - and the read's, while the stored body is still being read: only a
  *     loaded version can put a body into the form then, and the editor
  *     compares it with the stored body only once that is known.
@@ -56,10 +62,15 @@ import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useT, type MessageKey } from "@/i18n/keys"
+import {
+  useConfirmedRefusal,
+  type ConfirmedRefusal,
+} from "@/resources/history/LoadedRevision"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
 
 import type { MeasureImage } from "./MediaButtons"
+import { REFUSAL_REASONS } from "./refusal-reasons"
 import { SiteToolbar } from "./SiteToolbar"
 import { useSiteEditor } from "./use-site-editor"
 
@@ -92,14 +103,6 @@ export interface SiteRichTextInputProps {
  * this input's `undefined` means "unchanged" and `""` is an empty body.
  */
 const AS_IS = (value: unknown) => value
-
-/** The refused body's reasons and their `hu.ts` keys. */
-const REFUSAL_REASONS: Readonly<Record<ContentRefusal, MessageKey>> = {
-  content_too_large: "editor.refused.content_too_large",
-  content_too_deep: "editor.refused.content_too_deep",
-  content_not_normalisable: "editor.refused.content_not_normalisable",
-  invariant_violated: "editor.refused.invariant_violated",
-}
 
 /**
  * Where the empty copy's question stands: no empty copy in the form, asked,
@@ -191,10 +194,11 @@ export function SiteRichTextInput({
   })
 
   // A loaded version's `""`, which the history also sends for a copy that
-  // the sanitiser refused, is an empty copy until the form holds no body
-  // again (the load undone, or the editor found no change); a new reading of
-  // the body asks again. The `null` of a version without a body is no such
-  // copy: that version had none.
+  // the sanitiser refused (marked there, and asked about: below), is an
+  // empty copy until the form holds no body again (the load undone, or the
+  // editor found no change); a new reading of the body asks again. The
+  // `null` of a version without a body is no such copy: that version had
+  // none.
   const [emptyCopy, setEmptyCopy] = useState<EmptyCopyQuestion>("none")
   if (value === "" && emptyCopy === "none") {
     setEmptyCopy("asked")
@@ -203,6 +207,24 @@ export function SiteRichTextInput({
   } else if (stored === undefined && emptyCopy === "answered") {
     setEmptyCopy("asked")
   }
+  // The panel's question answered for the form's `""`: the editor chose to
+  // load a version whose body the server refused (research: DECISIONS R70
+  // (D327)), which stands for the empty copy's question. A new reading of
+  // the stored body ends it, as it ends a tick (set while rendering, as
+  // above): the panel asked about the body that was stored then. The
+  // answer is a new object each time, so a later one counts again.
+  const confirmedLoad = useConfirmedRefusal(source)
+  const [lapsed, setLapsed] = useState<ConfirmedRefusal>()
+  if (
+    stored === undefined &&
+    confirmedLoad !== undefined &&
+    lapsed !== confirmedLoad
+  ) {
+    setLapsed(confirmedLoad)
+  }
+  const confirmedRefusal =
+    confirmedLoad !== undefined && lapsed !== confirmedLoad
+
   // A version without a body (the first one: a create stores none) loads
   // `null`, which the editor shows as the empty body; it sends the stored
   // HTML of that, or `undefined` when that is no change, so the save sends
@@ -231,12 +253,14 @@ export function SiteRichTextInput({
   // save no longer empties the body), and only over a stored body that
   // holds something and that the server served: over a refused one the
   // refused body's question asks, and over an empty one nothing is lost.
+  // Not about a refused version's `""` that the panel's question loaded.
   const emptyOverBody =
     emptyCopy !== "none" &&
     editor?.isEmpty === true &&
     refusal === undefined &&
     typeof stored === "string" &&
-    stored !== ""
+    stored !== "" &&
+    !confirmedRefusal
 
   useEffect(() => {
     refusalRef.current = refusal

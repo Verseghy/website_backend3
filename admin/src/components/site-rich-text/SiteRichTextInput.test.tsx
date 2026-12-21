@@ -5,21 +5,28 @@
  * banner and its refusal of a changed body, the refused body's warning and
  * its question (ADR 0108 Q6; research: DECISIONS R69 (D325)), the revert of
  * a version without a body and of a display copy, which the loss guard
- * covers too (editor.md §12.4), the empty copy's warning and question, a
- * loaded version over a refused body, the refusal of a loaded body while
+ * covers too (editor.md §12.4), the empty copy's warning and question, which
+ * a refused version's `""` that the history's question loaded does not ask
+ * until the body is read again (research: DECISIONS R70 (D327)), a loaded
+ * version over a refused body, the refusal of a loaded body while
  * the stored body is read and the guard that stands in for the input until
  * then, the hint of an empty editor (§4.3 row 14), and the read-only input.
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { CoreAdminContext, Form, ResourceContextProvider } from "ra-core"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { useFormContext, type UseFormReturn } from "react-hook-form"
 import { describe, expect, it, vi } from "vitest"
 
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
+import { LOADED_REVISION } from "@/data-provider/loaded-revision"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import {
+  ConfirmedRefusalContext,
+  type ConfirmedRefusal,
+} from "@/resources/history/LoadedRevision"
 import { renderHungarian } from "@/test/render"
 
 import { SiteRichTextInput, UnreadRichTextGuard } from "./SiteRichTextInput"
@@ -139,6 +146,105 @@ function mountGuard() {
     </CoreAdminContext>
   )
   return onSubmit
+}
+
+/**
+ * The edit page's answer to the history panel's question about revision 2,
+ * whose body the server refused (research: DECISIONS R70 (D327)): the
+ * editor chose „Betöltés üres tartalommal”.
+ */
+const CONFIRMED: ConfirmedRefusal = {
+  record: { resource: "posts", id: 7 },
+  revision: {
+    revision_no: 2,
+    fields: [
+      { name: "title", value: "Hír", purged_ids: [] },
+      {
+        name: "content",
+        value: "",
+        purged_ids: [],
+        refusal: "content_too_deep",
+      },
+    ],
+  },
+}
+
+/** Serves another stored body to the input that {@link mountConfirmed} mounted. */
+let serve: ((stored: string | undefined) => void) | undefined
+
+/**
+ * The body editor over a stored body that the test can read again, as the
+ * „Tartalom” tab passes it (`RecordBody.tsx`).
+ *
+ * @param props - `initial`: the stored body that is served first.
+ */
+function ServedInput({ initial }: { readonly initial: string }) {
+  const [stored, setStored] = useState<string | undefined>(initial)
+  // A state setter keeps its identity, so handing it over once is enough.
+  useEffect(() => {
+    serve = setStored
+  }, [])
+  return (
+    <SiteRichTextInput
+      source="content"
+      label="resources.posts.fields.content"
+      helperText="resources.posts.help.content"
+      stored={stored}
+    />
+  )
+}
+
+/**
+ * Mounts a post form with the body editor and a save button on an edit page
+ * that keeps {@link CONFIRMED}.
+ *
+ * @param stored - the stored body that is served first.
+ * @returns the form's `onSubmit` stub.
+ */
+function mountConfirmed(stored: string) {
+  const onSubmit = vi.fn()
+  renderHungarian(
+    <CoreAdminContext
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+    >
+      <ResourceContextProvider value="posts">
+        <ConfirmedRefusalContext
+          value={{ confirmed: CONFIRMED, confirm: () => undefined }}
+        >
+          <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
+            <ServedInput initial={stored} />
+            <FormHandle
+              onForm={(context) => {
+                form = context
+              }}
+            />
+            <button type="submit">{hu.ra.action.save}</button>
+          </Form>
+        </ConfirmedRefusalContext>
+      </ResourceContextProvider>
+    </CoreAdminContext>
+  )
+  return onSubmit
+}
+
+/**
+ * Loads a revision's body and its number into the form, as „Visszaállítás
+ * erre a változatra” does (`LoadedRevision.tsx`).
+ *
+ * @param revisionNo - the revision's number, the save's `revert_of`.
+ * @param value - the revision's `content`.
+ */
+function loadRevision(revisionNo: number, value: string): void {
+  act(() => {
+    form?.setValue("content", value, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+    form?.setValue(LOADED_REVISION, revisionNo, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+  })
 }
 
 /** The editing surface. */
@@ -342,7 +448,8 @@ describe("SiteRichTextInput", () => {
   })
 
   it("warns of a version whose body came as an empty copy over a body that holds something, and asks before the save empties it", async () => {
-    // editor.md §12.4, "As built": the history sends a refused copy as "" too.
+    // editor.md §12.4, "As built": a version whose body was empty, such as
+    // a page's version 1.
     const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
     await surface()
     loadRevisionBody("")
@@ -402,6 +509,74 @@ describe("SiteRichTextInput", () => {
     expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
     await save()
     expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("asks nothing more of a refused version's empty copy once the history's question was confirmed, and saves the empty body", async () => {
+    // "Mark it and warn before a revert" (research: DECISIONS R70 (D327)):
+    // the panel's question was the warning before this save.
+    const onSubmit = mountConfirmed("<p>Régi hír</p>")
+    await surface()
+    loadRevision(2, "")
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe("<p></p>")
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    await save()
+    const values = await saved(onSubmit)
+    expect(values.content).toBe("<p></p>")
+    expect(values[LOADED_REVISION]).toBe(2)
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+  })
+
+  it("asks the empty copy's question of another version's empty copy, and not once the refused version is loaded over it", async () => {
+    // A version whose body was empty, such as a page's version 1, still
+    // asks (research: DECISIONS R76 (D353)): the answer is only about
+    // revision 2.
+    const onSubmit = mountConfirmed("<p>Régi hír</p>")
+    await surface()
+    loadRevision(1, "")
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    await save()
+    expect(
+      await screen.findByText(hu.editor.empty_copy.confirm_required)
+    ).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    loadRevision(2, "")
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<p></p>")
+  })
+
+  it("asks the empty copy's question once the stored body is read again after the answer", async () => {
+    // The panel asked about the body that was stored then; a new reading,
+    // such as another editor's newer version, asks again, as for a tick.
+    const onSubmit = mountConfirmed("<p>Régi hír</p>")
+    await surface()
+    loadRevision(2, "")
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe("<p></p>")
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    act(() => {
+      serve?.(undefined)
+    })
+    act(() => {
+      serve?.("<p>Máshol írt szöveg</p>")
+    })
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    await save()
+    expect(
+      await screen.findByText(hu.editor.empty_copy.confirm_required)
+    ).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.empty_copy.confirm })
+    )
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<p></p>")
   })
 
   it.each([

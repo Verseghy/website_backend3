@@ -6,6 +6,7 @@ import { createSessionExpiry } from "@/auth/session-expiry"
 
 import {
   createContentHandlers,
+  isContentRefusal,
   parseContent,
   withStoredContent,
 } from "./content-handlers"
@@ -50,6 +51,47 @@ const SAVED_ROW: Row = { id: 7, title: "Bemutatkozás", version: SAVED_AT }
 
 beforeEach(() => {
   forgetSavedBodies()
+})
+
+describe("isContentRefusal", () => {
+  it.each([
+    "content_too_large",
+    "content_too_deep",
+    "content_not_normalisable",
+    "invariant_violated",
+  ])("names the reason %s", (value) => {
+    expect(isContentRefusal(value)).toBe(true)
+  })
+
+  it.each([
+    null,
+    undefined,
+    7,
+    "",
+    "content_unknown",
+    // The server's codes are lower case; another case is no reason.
+    "CONTENT_TOO_DEEP",
+    "Content_too_large",
+    ["content_too_deep"],
+    { refusal: "content_too_deep" },
+  ])("refuses %j", (value) => {
+    expect(isContentRefusal(value)).toBe(false)
+  })
+
+  it("names no other text", () => {
+    fc.assert(
+      fc.property(fc.string(), (value) => {
+        expect(isContentRefusal(value)).toBe(
+          [
+            "content_too_large",
+            "content_too_deep",
+            "content_not_normalisable",
+            "invariant_violated",
+          ].includes(value)
+        )
+      })
+    )
+  })
 })
 
 describe("parseContent", () => {

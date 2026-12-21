@@ -265,7 +265,12 @@ ADR 0005 (bindings) before changing anything here.
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
   project skill has the steps. Its „Visszaállítás erre a változatra” only
-  fills the form; the loaded revision's number is a value of the form
+  fills the form, and asks first when the server refused the revision's
+  rich-text body, which the panel marks (`refusal`; research: DECISIONS R70
+  (D327)): `ResourceEdit` keeps the editor's answer
+  (`ConfirmedRefusalProvider` in `src/resources/history/LoadedRevision.tsx`),
+  so the body editor does not ask again about that empty body before the
+  save; the loaded revision's number is a value of the form
   (`src/data-provider/loaded-revision.ts`), which `createWriteHandlers` sends
   as `revert_of` with the next save. It fills every field of the revision
   but those that the form lists in `keepOnRevert` of `ResourceForm`, each
@@ -960,7 +965,10 @@ tests share in parallel, and one that changes the account's address stops their
 sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,
 one test at a time. Its forced password change sets the account's
-`must_change_password` with `psql`, which must be on the PATH.
+`must_change_password` with `psql`, which must be on the PATH; so does a
+state that no admin route makes, such as the refused version of
+`e2e/revision-refusal.spec.ts` (`e2e/database.ts`, which writes
+`backend3_e2e` on `localhost:5432` whatever `DATABASE_URL` says).
 `e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not

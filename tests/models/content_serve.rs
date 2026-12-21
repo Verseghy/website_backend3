@@ -27,8 +27,10 @@
 //!
 //! The display copy: `S(content)` for an ordinary revision, so a `<script>`
 //! and an iframe of a foreign host are gone, and `S(normalise(raw))` for an
-//! `import_original` revision; neither is counted as a fallback. Every body
-//! is invented.
+//! `import_original` revision; neither is counted as a fallback. A refused
+//! one is `""` with the refusal's reason beside it, as a row's is, and every
+//! other copy has none (research: DECISIONS R70 (D327)). Every body is
+//! invented.
 
 use std::{
     num::NonZeroUsize,
@@ -291,6 +293,16 @@ impl Reader {
             .expect("no panic")
             .expect("a turn")
     }
+
+    /// The display copy of `revision`'s field, which must get a turn: its
+    /// copy and the refusal beside it (research: DECISIONS R70 (D327)).
+    async fn shown(&self, cache: &Cache, revision: RevisionBody<'_>) -> ServedBody {
+        self.serving
+            .display_copy(cache, revision)
+            .await
+            .expect("no panic")
+            .expect("a turn")
+    }
 }
 
 /// The `Null` cache, which keeps nothing: the test configuration's.
@@ -528,18 +540,12 @@ async fn the_null_cache_and_the_memory_cache_give_the_same_answers() {
     for cache in [null_cache(), memory_cache()] {
         let reader = Reader::new(2, Duration::from_secs(5));
         let mut served = Vec::new();
-        // Each body twice, so the memory cache answers the second read.
+        // Each body twice, so the memory cache answers the second read; the
+        // refusals beside the copies too.
         for body in bodies.iter().chain(&bodies) {
-            served.push(reader.serve(&cache, &post(Some(body), None)).await);
+            served.push(reader.served(&cache, &post(Some(body), None)).await);
             for reason in [Reason::Update, Reason::ImportOriginal] {
-                served.push(
-                    reader
-                        .serving
-                        .display_copy(&cache, revision(reason, Some(body)))
-                        .await
-                        .expect("no panic")
-                        .expect("a turn"),
-                );
+                served.push(reader.shown(&cache, revision(reason, Some(body))).await);
             }
         }
         answers.push((
@@ -615,17 +621,15 @@ async fn a_copy_is_kept_and_read_back_while_a_long_one_is_not() {
     // The display copy of a legacy body has a key of its own.
     let legacy = "<center><p>Régi</p></center>";
     let shown = reader
-        .serving
-        .display_copy(&cache, revision(Reason::ImportOriginal, Some(legacy)))
-        .await
-        .expect("no panic")
-        .expect("a turn");
+        .shown(&cache, revision(Reason::ImportOriginal, Some(legacy)))
+        .await;
+    assert_eq!(shown.refusal, None);
     assert_eq!(
         cache
             .get::<CachedCopy>(&cache_key(CopyKind::Normalised, legacy))
             .await
             .expect("a read"),
-        shown.map(CachedCopy::Clean)
+        shown.content.map(CachedCopy::Clean)
     );
     assert!(
         !cache
@@ -663,16 +667,32 @@ async fn a_refused_body_is_served_empty_and_counted() {
         assert_eq!(reader.failed(reason), 1, "{reason:?}");
     }
     assert_eq!(reader.resanitized("posts"), 2);
-    // A revision's refused copy is counted too, but not as a fallback.
-    let shown = reader
-        .serving
-        .display_copy(&cache, revision(Reason::Update, Some(&deep)))
-        .await
-        .expect("no panic")
-        .expect("a turn");
-    assert_eq!(shown.as_deref(), Some(""));
+    // A revision's refused copy is counted too, but not as a fallback, and
+    // it names its reason as the row's does, which the history panel marks
+    // (research: DECISIONS R70 (D327)).
+    assert_eq!(
+        reader
+            .shown(&cache, revision(Reason::Update, Some(&deep)))
+            .await,
+        ServedBody {
+            content: Some(String::new()),
+            refusal: Some(ReadRefusal::ContentTooDeep),
+        }
+    );
     assert_eq!(reader.failed(ReadRefusal::ContentTooDeep), 2);
     assert_eq!(reader.resanitized("posts"), 2);
+    // So does the legacy body of an `import_original` revision that the
+    // normaliser or the sanitiser refuses.
+    assert_eq!(
+        reader
+            .shown(&cache, revision(Reason::ImportOriginal, Some(&too_many)))
+            .await,
+        ServedBody {
+            content: Some(String::new()),
+            refusal: Some(ReadRefusal::ContentTooLarge),
+        }
+    );
+    assert_eq!(reader.failed(ReadRefusal::ContentTooLarge), 2);
 }
 
 #[tokio::test]
@@ -730,13 +750,12 @@ async fn a_read_without_a_turn_is_busy_and_still_counted() {
 async fn a_revision_shows_its_display_copy_and_a_legacy_one_is_normalised_first() {
     let reader = Reader::new(2, Duration::from_secs(5));
     let cache = null_cache();
+    // The copy alone: a copy that was made, or none, has no refusal beside
+    // it (research: DECISIONS R70 (D327)).
     let shown = async |reason, content| {
-        reader
-            .serving
-            .display_copy(&cache, revision(reason, content))
-            .await
-            .expect("no panic")
-            .expect("a turn")
+        let shown = reader.shown(&cache, revision(reason, content)).await;
+        assert_eq!(shown.refusal, None, "{reason:?}");
+        shown.content
     };
     // An ordinary revision: S(content), without the script and the foreign
     // iframe, which goes whole (research: DECISIONS R69 (D326)).

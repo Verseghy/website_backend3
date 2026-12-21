@@ -1,13 +1,21 @@
 /**
- * What a revision puts into the edit form, and which kept fields it would have
- * changed (`./revision-values.ts`; ADR 0011 §4, ADR 0063).
+ * What a revision puts into the edit form, which kept fields it would have
+ * changed (`./revision-values.ts`; ADR 0011 §4, ADR 0063), and which of its
+ * rich-text bodies the server refused, with why (research: DECISIONS R70
+ * (D327)).
  */
 import fc from "fast-check"
 import { describe, expect, it } from "vitest"
 
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 
-import { keptChanges, revisionValues } from "./revision-values"
+import {
+  isRefusedField,
+  keptChanges,
+  refusedReasons,
+  revisionValues,
+} from "./revision-values"
 
 /** A few field names, so that kept and loaded names meet often. */
 const NAME = fc.constantFrom(
@@ -204,6 +212,144 @@ describe("keptChanges", () => {
           fields.map(({ name, value }) => [name, value])
         )
         expect(keptChanges(fields, kept, current)).toEqual([])
+      })
+    )
+  })
+})
+
+/** Every refusal that the server names (`ContentRefusal`). */
+const REFUSAL = fc.constantFrom<ContentRefusal>(
+  "content_too_large",
+  "content_too_deep",
+  "content_not_normalisable",
+  "invariant_violated"
+)
+
+/** A revision's fields, some of them with a refused body. */
+const MARKED_FIELDS = fc.uniqueArray(
+  fc.record(
+    {
+      name: NAME,
+      value: VALUE,
+      purged_ids: fc.constant([]),
+      refusal: REFUSAL,
+    },
+    { requiredKeys: ["name", "value", "purged_ids"] }
+  ),
+  { selector: ({ name }) => name }
+) satisfies fc.Arbitrary<RevisionFieldResponse[]>
+
+describe("refusedReasons", () => {
+  it("names the reason of a body that the server refused, beside its empty copy", () => {
+    // The server sends a refused body as `""` with the reason beside it
+    // (research: DECISIONS R70 (D327)).
+    expect(
+      refusedReasons([
+        { name: "title", value: "Hírek", purged_ids: [] },
+        {
+          name: "content",
+          value: "",
+          purged_ids: [],
+          refusal: "content_too_deep",
+        },
+      ])
+    ).toEqual(["content_too_deep"])
+  })
+
+  it("names nothing for a body that was served, an empty one or none", () => {
+    for (const value of ["<p>Hír</p>", "", null]) {
+      expect(
+        refusedReasons([
+          { name: "title", value: "Hírek", purged_ids: [] },
+          { name: "content", value, purged_ids: [] },
+        ])
+      ).toEqual([])
+    }
+    expect(refusedReasons([])).toEqual([])
+  })
+
+  it("names each reason once, in the order of the fields", () => {
+    expect(
+      refusedReasons([
+        { name: "a", value: "", purged_ids: [], refusal: "content_too_large" },
+        { name: "b", value: "", purged_ids: [], refusal: "invariant_violated" },
+        { name: "c", value: "", purged_ids: [], refusal: "content_too_large" },
+      ])
+    ).toEqual(["content_too_large", "invariant_violated"])
+  })
+
+  it("names exactly the reasons that the fields carry, and loads them as sent", () => {
+    fc.assert(
+      fc.property(MARKED_FIELDS, (fields) => {
+        const reasons = refusedReasons(fields)
+        const carried = fields.flatMap(({ refusal }) =>
+          refusal === undefined ? [] : [refusal]
+        )
+        expect(new Set(reasons)).toEqual(new Set(carried))
+        expect(reasons.length).toBe(new Set(carried).size)
+        // The mark changes nothing that the revision puts into the form.
+        expect(revisionValues(fields)).toEqual(
+          revisionValues(
+            fields.map(({ name, value, purged_ids }) => ({
+              name,
+              value,
+              purged_ids,
+            }))
+          )
+        )
+      })
+    )
+  })
+})
+
+describe("isRefusedField", () => {
+  it("is true for the field that carries a refusal beside its empty copy", () => {
+    // The body editor asks nothing more of this `""` once the panel's
+    // question was confirmed (research: DECISIONS R70 (D327)).
+    const fields: RevisionFieldResponse[] = [
+      { name: "title", value: "Hírek", purged_ids: [] },
+      {
+        name: "content",
+        value: "",
+        purged_ids: [],
+        refusal: "content_too_deep",
+      },
+    ]
+    expect(isRefusedField(fields, "content")).toBe(true)
+    expect(isRefusedField(fields, "title")).toBe(false)
+  })
+
+  it("is false for a body that was served, an empty one or none, and for a field that the revision lacks", () => {
+    for (const value of ["<p>Hír</p>", "", null]) {
+      expect(
+        isRefusedField([{ name: "content", value, purged_ids: [] }], "content")
+      ).toBe(false)
+    }
+    expect(isRefusedField([], "content")).toBe(false)
+    expect(
+      isRefusedField(
+        [
+          {
+            name: "title",
+            value: "",
+            purged_ids: [],
+            refusal: "content_too_large",
+          },
+        ],
+        "content"
+      )
+    ).toBe(false)
+  })
+
+  it("agrees with the fields: a field is refused exactly when it carries a reason", () => {
+    fc.assert(
+      fc.property(MARKED_FIELDS, NAME, (fields, name) => {
+        const field = fields.find((candidate) => candidate.name === name)
+        expect(isRefusedField(fields, name)).toBe(field?.refusal !== undefined)
+        // A refused field's reason is among the revision's.
+        if (field?.refusal !== undefined) {
+          expect(refusedReasons(fields)).toContain(field.refusal)
+        }
       })
     )
   })

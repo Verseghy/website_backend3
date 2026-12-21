@@ -23,8 +23,10 @@
 //! iframe of a foreign host shows its display copy without the script and
 //! without the foreign address, an `import_original` revision's legacy body
 //! goes through the normaliser first, and neither counts as a fallback; a
-//! revision's body that the sanitiser refuses shows as `""`, logged once per
-//! revision as an error. Every account, post and body is invented.
+//! revision's body that the sanitiser refuses shows as `""` with the
+//! refusal's reason beside it, which no other field or revision has
+//! (research: DECISIONS R70 (D327)), logged once per revision as an error.
+//! Every account, post and body is invented.
 
 use std::{
     num::NonZeroUsize,
@@ -370,19 +372,30 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
         let legacy = "<center><p>Ünnepség</p></center><script>alert(1)</script>";
         revision_with(&ctx, id, 10, "update", DIRTY).await;
         revision_with(&ctx, id, 11, "import_original", legacy).await;
-        let shown = async |number: i32| {
+        // The `content` field of revision `number`, after checking that no
+        // other field has a `refusal`.
+        let body_field = async |number: i32| {
             let path = format!("{LIST}/{id}/revisions/{number}");
             let response = call(&server, &ctx, Method::GET, &path, Some(&user)).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{number}");
             let fields = response.json::<Value>()["fields"].clone();
+            let fields = fields.as_array().expect("fields");
+            for field in fields.iter().filter(|field| field["name"] != "content") {
+                assert_eq!(field.as_object().expect("a field").len(), 3, "{field}");
+            }
             let body = fields
-                .as_array()
-                .expect("fields")
                 .iter()
                 .find(|field| field["name"] == "content")
-                .unwrap_or_else(|| panic!("no content in {fields}"))
+                .unwrap_or_else(|| panic!("no content in {fields:?}"))
                 .clone();
             assert_eq!(body["purged_ids"], json!([]), "{number}");
+            body
+        };
+        // The display copy of a body that the sanitiser did not refuse,
+        // which has no `refusal` beside it.
+        let shown = async |number: i32| {
+            let body = body_field(number).await;
+            assert_eq!(body.get("refusal"), None, "{number}: {body}");
             body["value"].clone()
         };
         assert_eq!(shown(1).await, Value::Null);
@@ -402,12 +415,21 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
         // Neither is a fallback of a stored row.
         assert_eq!(resanitized(&ctx), 0);
 
-        // A body that the sanitiser refuses shows as `""`, counted on every
-        // read and logged once per revision as an error, without the body.
+        // A body that the sanitiser refuses shows as `""` with the refusal's
+        // reason beside it, which the history panel marks and warns with
+        // before a revert loads it (research: DECISIONS R70 (D327)),
+        // counted on every read and logged once per revision as an error,
+        // without the body.
         revision_with(&ctx, id, 12, "update", &"<div>".repeat(300)).await;
         let (log, guard) = Log::capture();
-        assert_eq!(shown(12).await, json!(""));
-        assert_eq!(shown(12).await, json!(""));
+        let refused = json!({
+            "name": "content",
+            "value": "",
+            "purged_ids": [],
+            "refusal": "content_too_deep",
+        });
+        assert_eq!(body_field(12).await, refused);
+        assert_eq!(body_field(12).await, refused);
         drop(guard);
         assert_eq!(failed(&ctx, "content_too_deep"), 2);
         assert_eq!(resanitized(&ctx), 0);
@@ -429,6 +451,9 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
             lines.iter().all(|(text, _)| !text.contains("<div")),
             "the body is never logged: {lines:?}"
         );
+        // The marker belongs to the revision whose body was refused: the
+        // others still have none.
+        assert_eq!(shown(10).await, json!(CLEAN));
     })
     .await;
 }
