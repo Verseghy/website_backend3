@@ -759,7 +759,7 @@ mod tests {
         );
         let policy = content_v1();
         assert_eq!(policy["$comment"], POLICY_COMMENT);
-        assert_eq!(policy["policy_version"], "content-v2");
+        assert_eq!(policy["policy_version"], "content-v3");
     }
 
     #[test]

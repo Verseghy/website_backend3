@@ -274,7 +274,7 @@ type RuleLabel = [(&'static str, &'static str); 1];
 /// [`RemovalRule::as_str`]), or once under [`UNRECORDED_RULE`] when no rule
 /// recorded the change. So the values count writes, not removals, and a
 /// write that several rules changed counts under each of them. The labels
-/// are the 18 rules and [`UNRECORDED_RULE`], a set the code bounds, and
+/// are the 19 rules and [`UNRECORDED_RULE`], a set the code bounds, and
 /// every series exists from the start, so an alert on any increase needs no
 /// first canary. It counts when the sanitiser accepts the body, as the
 /// canary's log line does, also when the save then fails on something else.
@@ -903,7 +903,7 @@ mod tests {
         );
         assert_eq!(
             columns.content_policy,
-            ActiveValue::Set(Some("content-v2".to_owned()))
+            ActiveValue::Set(Some("content-v3".to_owned()))
         );
         // The tag of this body in post 41, under the ring's current key; it
         // verifies there and in no other post.
@@ -1277,6 +1277,36 @@ mod tests {
         expected.sort();
         assert_eq!(canaries(&registry), expected);
         assert!(expected.len() > 2, "{expected:?}");
+    }
+
+    #[test]
+    fn a_removed_embed_has_its_own_rule_label() {
+        // research: DECISIONS R69 (D326): an iframe whose address the
+        // sanitiser refused goes whole, under its own rule, which has its
+        // series from the start like every other.
+        let mut registry = Registry::default();
+        let canary = CanaryMetrics::register(&mut registry);
+        let mut text = String::new();
+        encode(&mut text, &registry).expect("encodes");
+        assert!(
+            text.lines().any(|line| line
+                == "backend3_rich_text_normalized_total{rule=\"iframe_without_src_removed\"} 0"),
+            "{text}"
+        );
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let removed = sanitizer
+            .sanitize(r#"<p><iframe src="https://evil.example/embed">x</iframe></p>"#)
+            .expect("a small body");
+        assert_eq!(removed.html.as_str(), "<p></p>");
+        canary.count(&removed.report);
+        assert_eq!(
+            canaries(&registry),
+            [
+                "embed_src_rejected=1",
+                "iframe_content_removed=1",
+                "iframe_without_src_removed=1",
+            ]
+        );
     }
 
     #[test]

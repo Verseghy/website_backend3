@@ -23,8 +23,8 @@
 //! # Where each finding comes from
 //!
 //! The sanitised output alone cannot show every case, because the
-//! structural pass removes an `img` without `src` and the children of an
-//! `iframe` (editor.md §7.5). So:
+//! structural pass removes an `img` without `src`, an `iframe` without
+//! `src` and the children of an `iframe` (editor.md §7.5). So:
 //!
 //! - `image_src_rejected` comes from the removal report: one per `img` the
 //!   structural pass removed ([`RemovalRule::ImageWithoutSrcRemoved`]),
@@ -32,11 +32,18 @@
 //!   whose `src` the filter dropped is also counted under
 //!   [`RemovalRule::ImageSrcRejected`]; that count is not added, so each
 //!   image is refused once.
+//! - `embed_rejected` comes from the report as well: one per `iframe` the
+//!   structural pass removed ([`RemovalRule::IframeWithoutSrcRemoved`]),
+//!   whether the filter refused its `src` or it never had one. Until
+//!   content-v3 the pass kept such an `iframe`, and this finding came from
+//!   the output; the maintainer had it removed (research: DECISIONS R69
+//!   (D326)). The filter's [`RemovalRule::EmbedSrcRejected`] is not added,
+//!   so each embed is refused once.
 //! - `iframe_content` comes from the report too:
-//!   [`RemovalRule::IframeContentRemoved`], once per `iframe`.
-//! - `image_alt_missing` and `embed_rejected` come from the sanitised
-//!   output: an `img` whose `alt` is missing or blank, and an `iframe` left
-//!   without `src`.
+//!   [`RemovalRule::IframeContentRemoved`], once per `iframe`, whether the
+//!   pass kept it or removed it.
+//! - `image_alt_missing` comes from the sanitised output: an `img` whose
+//!   `alt` is missing or blank.
 //! - `content_too_large`, `content_too_deep` and `content_not_normalisable`
 //!   are the sanitiser's own refusals, mapped by [`refusal`]: nothing was
 //!   sanitised then, so there is nothing to validate. `content_too_large`
@@ -67,13 +74,13 @@
 //! images and embeds it lists are the ones the editor showed, in document
 //! order. Their sources are decided by the same function the report uses
 //! (`report::url_outcome`). The walk is trusted only where it agrees with
-//! the authority for that finding: the number of removed images and of
-//! emptied embeds must equal the report's counts, and the kept images
-//! (source and alt) and the embeds (source) must be the same multisets as
-//! the output's. By construction they always agree; the proptests check it
-//! over tag soup. Where they do not, the findings still come from the
-//! authority, without an index, rather than with an index that could point
-//! at the wrong image.
+//! the authority for that finding: the number of removed images, of
+//! removed embeds and of emptied embeds must equal the report's counts, and
+//! the kept images (source and alt) and the kept embeds (source) must be
+//! the same multisets as the output's. By construction they always agree;
+//! the proptests check it over tag soup. Where they do not, the findings
+//! still come from the authority, without an index, rather than with an
+//! index that could point at the wrong image or embed.
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008): the
 //! policy, the output and the report come in as arguments.
@@ -384,22 +391,23 @@ pub fn validate_content(
     let output = Elements::of_output(clean.as_str());
     let removed_images = report.count(RemovalRule::ImageWithoutSrcRemoved);
     let emptied_embeds = report.count(RemovalRule::IframeContentRemoved);
+    let removed_embeds = report.count(RemovalRule::IframeWithoutSrcRemoved);
     let unnamed_images = output
         .images
         .iter()
         .filter(|image| is_missing(image.alt.as_deref()))
         .count();
-    let rejected_embeds = output
-        .embeds
-        .iter()
-        .filter(|embed| embed.src.is_none())
-        .count();
-    if removed_images + emptied_embeds + unnamed_images + rejected_embeds == 0 {
+    if removed_images + emptied_embeds + unnamed_images + removed_embeds == 0 {
         return Ok(());
     }
     let input = Elements::of_input(policy, original);
     let mut errors = image_errors(&input, &output, removed_images);
-    errors.extend(embed_errors(&input, &output, emptied_embeds));
+    errors.extend(embed_errors(
+        &input,
+        &output,
+        emptied_embeds,
+        removed_embeds,
+    ));
     // Every finding is computed before the cut, so the ones kept are the
     // first in the documented order whatever the cap; the work stays linear
     // in the body.
@@ -553,8 +561,8 @@ struct Embed {
     index: NonZeroUsize,
     /// The `src` value of the input, or of the output.
     src: Option<String>,
-    /// The `src` that the sanitiser keeps, if any. In the output, the same
-    /// as `src`.
+    /// The `src` that the sanitiser keeps; `None` when it removes the embed
+    /// (research: DECISIONS R69 (D326)). In the output, the same as `src`.
     kept: Option<String>,
     /// Whether the element has child nodes.
     has_content: bool,
@@ -707,8 +715,16 @@ fn image_errors(input: &Elements, output: &Elements, removed: usize) -> Vec<Cont
 /// `iframe_content` and `embed_rejected`, by embed position.
 ///
 /// - `emptied`: the report's count of embeds whose children the structural
-///   pass removed.
-fn embed_errors(input: &Elements, output: &Elements, emptied: usize) -> Vec<ContentError> {
+///   pass removed, with the embed or from a kept one.
+/// - `removed`: the report's count of embeds that the structural pass
+///   removed, because the filter refused their `src` or they had none
+///   (research: DECISIONS R69 (D326)).
+fn embed_errors(
+    input: &Elements,
+    output: &Elements,
+    emptied: usize,
+    removed: usize,
+) -> Vec<ContentError> {
     let mut errors = Vec::new();
     let with_content: Vec<_> = input
         .embeds
@@ -726,29 +742,27 @@ fn embed_errors(input: &Elements, output: &Elements, emptied: usize) -> Vec<Cont
     } else {
         errors.extend((0..emptied).map(|_| ContentError::IframeContent { index: None }));
     }
+    // The rejected embeds are gone from the output, so the report counts
+    // them, as it counts the removed images. The walk names their positions
+    // only when it agrees with both authorities: as many lost embeds as the
+    // report removed, and the kept ones exactly the output's.
+    let lost: Vec<_> = input
+        .embeds
+        .iter()
+        .filter(|embed| embed.kept.is_none())
+        .collect();
     let key = |embed: &Embed| embed.kept.clone();
-    if same_multiset(input.embeds.iter().map(key), output.embeds.iter().map(key)) {
-        errors.extend(
-            input
-                .embeds
-                .iter()
-                .filter(|embed| embed.kept.is_none())
-                .map(|embed| ContentError::EmbedRejected {
-                    index: Some(embed.index),
-                    src: embed.src.as_deref().map(excerpt),
-                }),
-        );
+    let kept = input.embeds.iter().filter(|embed| embed.kept.is_some());
+    if lost.len() == removed && same_multiset(kept.map(key), output.embeds.iter().map(key)) {
+        errors.extend(lost.iter().map(|embed| ContentError::EmbedRejected {
+            index: Some(embed.index),
+            src: embed.src.as_deref().map(excerpt),
+        }));
     } else {
-        errors.extend(
-            output
-                .embeds
-                .iter()
-                .filter(|embed| embed.src.is_none())
-                .map(|_| ContentError::EmbedRejected {
-                    index: None,
-                    src: None,
-                }),
-        );
+        errors.extend((0..removed).map(|_| ContentError::EmbedRejected {
+            index: None,
+            src: None,
+        }));
     }
     // Stable: for one embed, `iframe_content` stays before `embed_rejected`.
     errors.sort_by_key(|error| error.index().map_or(usize::MAX, NonZeroUsize::get));
@@ -1030,12 +1044,14 @@ mod tests {
     #[test]
     fn findings_without_a_trace_keep_no_index() {
         let policy = SanitizePolicy::content_v1();
-        // A report that counts more removed images and emptied embeds than
-        // the input has: the findings follow the report, without positions.
+        // A report that counts more removed images, emptied embeds and
+        // removed embeds than the input has: the findings follow the report,
+        // without positions.
         let result = sanitized("<p>szöveg</p>");
         let mut report = result.report.clone();
         report.record(RemovalRule::ImageWithoutSrcRemoved, "img", None);
         report.record(RemovalRule::IframeContentRemoved, "iframe", None);
+        report.record(RemovalRule::IframeWithoutSrcRemoved, "iframe", None);
         assert_eq!(
             validate_content("<p>szöveg</p>", &result.html, &report, &policy),
             Err(vec![
@@ -1044,10 +1060,15 @@ mod tests {
                     src: None,
                 },
                 ContentError::IframeContent { index: None },
+                ContentError::EmbedRejected {
+                    index: None,
+                    src: None,
+                },
             ])
         );
-        // An output whose images and embeds are not the input's: the
-        // output's findings stand, without positions.
+        // An output and a report whose images and embeds are not the
+        // input's: the output's image and the report's removed embed stand,
+        // without positions.
         let output = sanitized(&format!(
             "{}{}",
             image(GOOD_IMAGE, ""),
@@ -1065,6 +1086,45 @@ mod tests {
                     src: None,
                 },
             ])
+        );
+    }
+
+    #[test]
+    fn a_removed_embed_keeps_its_position_only_beside_the_outputs_kept_embeds() {
+        let policy = SanitizePolicy::content_v1();
+        let refused = "https://evil.example/embed/x";
+        let input = format!("{}{}", embed(YOUTUBE), embed(refused));
+        // The walk agrees with the report and the output: the refused embed
+        // is the second, and the finding names it with its address.
+        let own = sanitized(&input);
+        assert_eq!(
+            validate_content(&input, &own.html, &own.report, &policy),
+            Err(vec![ContentError::EmbedRejected {
+                index: at(2),
+                src: Some(refused.into()),
+            }])
+        );
+        // The report removed as many embeds as the walk loses, but the embed
+        // that the output kept is not the input's: the count alone would
+        // trust the walk, so the kept embeds decide, and the finding keeps
+        // no position rather than one that could point at the wrong embed.
+        let other = sanitized(&format!(
+            "{}{}",
+            embed("https://padlet.com/embed/k"),
+            embed(refused)
+        ));
+        assert_eq!(
+            other.report.count(RemovalRule::IframeWithoutSrcRemoved),
+            1,
+            "{}",
+            other.html
+        );
+        assert_eq!(
+            validate_content(&input, &other.html, &other.report, &policy),
+            Err(vec![ContentError::EmbedRejected {
+                index: None,
+                src: None,
+            }])
         );
     }
 

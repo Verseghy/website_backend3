@@ -16,6 +16,10 @@
 //! - removes an `img` without `src`, which ammonia keeps when the filter
 //!   drops the `src`, and which the Angular site's image rewrite cannot
 //!   handle;
+//! - removes an `iframe` without `src`, together with its child nodes:
+//!   ammonia keeps the element when the filter refuses the address, and an
+//!   embed that loads nothing would show as an empty box, so it goes as an
+//!   image without `src` does (research: DECISIONS R69 (D326));
 //! - unwraps a `sub` or `sup` inside another `sub` or `sup`, because each
 //!   level shrinks the text again;
 //! - unwraps an `a` inside another `a` in the same table cell, or outside
@@ -312,6 +316,7 @@ enum Step<N> {
 /// - `report`: the report of the current sanitiser run; the pass adds its
 ///   [`RemovalRule::IframeContentRemoved`],
 ///   [`RemovalRule::ImageWithoutSrcRemoved`],
+///   [`RemovalRule::IframeWithoutSrcRemoved`],
 ///   [`RemovalRule::NestedSubSupUnwrapped`],
 ///   [`RemovalRule::NestedLinkUnwrapped`] and
 ///   [`RemovalRule::NestedFontSizeRemoved`] entries.
@@ -387,6 +392,20 @@ fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<St
         match tag {
             "img" if element.attr("src").is_none() => {
                 report.record(RemovalRule::ImageWithoutSrcRemoved, tag, None);
+                continue;
+            }
+            // An embed whose address the filter refused, or that had none,
+            // loads nothing: it goes whole, its children with it, which are
+            // never pushed onto the stack (research: DECISIONS R69 (D326)).
+            // The children are counted as removed too, as they were when
+            // the empty iframe stayed, so an admin write that carried them
+            // is still refused with `iframe_content` beside `embed_rejected`
+            // (editor.md §7.6).
+            "iframe" if element.attr("src").is_none() => {
+                report.record(RemovalRule::IframeWithoutSrcRemoved, tag, None);
+                if node.has_children() {
+                    report.record(RemovalRule::IframeContentRemoved, tag, None);
+                }
                 continue;
             }
             "table" if open.inside(Counted::Paragraph) => {
@@ -585,12 +604,51 @@ mod tests {
         );
         // Raw text that looks like markup is a child too, and so is text
         // that the parser kept after a broken end tag.
+        let padlet = r#"<iframe src="https://padlet.com/embed/k">"#;
         assert_eq!(
-            rewritten("<iframe><p>x</p><script>y</script></iframe><iframe>a</iframe</iframe>"),
-            "<iframe></iframe><iframe></iframe>"
+            rewritten(&format!(
+                "{padlet}<p>x</p><script>y</script></iframe>{padlet}a</iframe</iframe>"
+            )),
+            format!("{padlet}</iframe>{padlet}</iframe>")
         );
-        let (_, empty) = run("<iframe></iframe>");
+        let (_, empty) = run(&format!("{padlet}</iframe>"));
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn an_iframe_without_src_is_removed_with_its_children() {
+        // research: DECISIONS R69 (D326): an embed whose address the filter
+        // refused leaves nothing behind, as an image without `src` does.
+        let kept = format!(r#"<iframe src="https://padlet.com/embed/k" {IFRAME_TAIL}></iframe>"#);
+        let (output, report) = run(&format!(
+            r#"<p data-youtube-video=""><iframe width="640" height="360" title="Videó" {IFRAME_TAIL}></iframe></p><p>a<iframe></iframe>b</p>{kept}"#
+        ));
+        assert_eq!(
+            output,
+            format!(r#"<p data-youtube-video=""></p><p>ab</p>{kept}"#)
+        );
+        assert_eq!(
+            counts(&report),
+            [(RemovalRule::IframeWithoutSrcRemoved, "iframe".into(), 2)]
+        );
+        // Its children go with it, text that looks like markup included, and
+        // are counted as the children of a kept embed are.
+        let (output, report) = run(
+            "<p>x<iframe>&lt;img src=x onerror=alert(1)&gt;<p>y</p></iframe>z</p><iframe>a</iframe</iframe>",
+        );
+        assert_eq!(output, "<p>xz</p>");
+        assert_eq!(
+            counts(&report),
+            [
+                (RemovalRule::IframeContentRemoved, "iframe".into(), 2),
+                (RemovalRule::IframeWithoutSrcRemoved, "iframe".into(), 2),
+            ]
+        );
+        // An empty `src` is a `src`; the URL rule, not this pass, decides it.
+        assert_eq!(
+            rewritten(r#"<iframe src=""></iframe>"#),
+            r#"<iframe src=""></iframe>"#
+        );
     }
 
     #[test]
@@ -1074,21 +1132,22 @@ mod tests {
             let _ = restructure(&input, &mut RemovalReport::default());
         }
 
-        // What the pass writes has no iframe children, no image without
-        // `src`, no nested `sub` or `sup` and no link nested in a link in
-        // the same cell. A tree that only tag soup gives (an `li` that a
-        // `table` fosters inside another `li`, a heading that a heading
-        // holds) is written as the parser built it and parses differently
-        // once, so the second application may still change it; its output
-        // is a fixed point that the third application returns with nothing
-        // removed ("How the output settles" in the module documentation).
+        // What the pass writes has no iframe children, no image or iframe
+        // without `src`, no nested `sub` or `sup` and no link nested in a
+        // link in the same cell. A tree that only tag soup gives (an `li`
+        // that a `table` fosters inside another `li`, a heading that a
+        // heading holds) is written as the parser built it and parses
+        // differently once, so the second application may still change it;
+        // its output is a fixed point that the third application returns
+        // with nothing removed ("How the output settles" in the module
+        // documentation).
         #[test]
         fn the_output_keeps_the_invariants_and_settles(parts in prop::collection::vec(prop::sample::select(&[
             "<p>", "</p>", "<sub>", "</sub>", "<sup>", "</sup>", "<em>", "</em>", "x", "&amp;",
             "<img alt=\"a\">", "<img alt=\"a\" src=\"/storage/uploads/a.jpg\" width=\"1\">",
             "<img src=\"/storage/uploads/b.jpg\" alt=\"b\" style=\"display: block; height: auto; margin: 0 auto; max-width: 100%; width: 9px\">",
             "<span style=\"font-size: 2em\">", "<span style=\"color: #c00000; font-size: 0.5em\">", "<span>", "</span>",
-            "<iframe height=\"1\" src=\"https://padlet.com/embed/k\">", "</iframe>",
+            "<iframe height=\"1\" src=\"https://padlet.com/embed/k\">", "<iframe title=\"t\">", "</iframe>",
             "<a rel=\"noopener noreferrer\" href=\"/x\">", "</a>", "<table>", "<tr>", "<td rowspan=\"2\" colspan=\"2\">", "</td>", "<th>", "</th>", "</table>",
             "<ol type=\"a\" start=\"2\">", "<li>", "</ol>", "<br>", "<h2>", "</h2>",
             "<h3>", "<blockquote>", "</blockquote>",
@@ -1161,6 +1220,7 @@ mod tests {
             let tag = element.name();
             if tag == "iframe" {
                 prop_assert!(!node.has_children(), "{}", output);
+                prop_assert!(element.attr("src").is_some(), "{}", output);
             }
             if tag == "img" {
                 prop_assert!(element.attr("src").is_some(), "{}", output);

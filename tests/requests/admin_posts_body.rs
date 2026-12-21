@@ -57,15 +57,11 @@ use crate::support::{self, trash::call};
 const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
      <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
 
-/// What the sanitiser makes of [`DIRTY`]: the script and the image are gone,
-/// and the embed is an empty iframe without the foreign address, which loads
-/// nothing (`embed_src_rejected`, editor.md §7.3), with the attributes that
-/// every embed carries.
-const CLEAN: &str = concat!(
-    "<p>Hír</p><p></p><p><iframe allow=\"accelerometer; autoplay; clipboard-write; ",
-    "encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" ",
-    "referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
-);
+/// What the sanitiser makes of [`DIRTY`]: the script, the image and the embed
+/// are gone, the embed whole, because the policy refuses its address
+/// (`embed_src_rejected`, editor.md §7.3, §7.5; research: DECISIONS R69
+/// (D326)).
+const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
 
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
@@ -382,8 +378,10 @@ async fn a_revisions_body_is_shown_only_as_its_display_copy() {
         let copy = shown(10).await;
         assert_eq!(copy, json!(CLEAN));
         let copy = copy.as_str().expect("a copy");
+        // Without the script and the foreign iframe, which goes whole
+        // (research: DECISIONS R69 (D326)).
         assert!(
-            !copy.contains("script") && !copy.contains("evil.example"),
+            !copy.contains("script") && !copy.contains("evil.example") && !copy.contains("<iframe"),
             "{copy}"
         );
         let normalised = shown(11).await;

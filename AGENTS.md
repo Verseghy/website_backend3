@@ -807,7 +807,7 @@ signal (ADR 0023 §9, ADR 0008).
   connection closed first (`src/domain/http_metrics.rs`); the five job
   states Loco writes or `other` (`src/domain/runtime_metrics.rs`); the six
   upload outcomes; `account` or `address`, the target of a sign-in lock; the
-  18 removal rules of `RemovalRule::ALL` or `unrecorded`, the rule of a
+  19 removal rules of `RemovalRule::ALL` or `unrecorded`, the rule of a
   drift canary; `posts` or `pages`, the table of a read fallback
   (`ContentEntity::ALL`); the four reasons of a refused copy
   (`ReadRefusal::ALL`).

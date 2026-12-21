@@ -3,10 +3,10 @@
 //! `pages` table has had since its own migration.
 //!
 //! - `content_policy` is the `POLICY_VERSION` that the content write service
-//!   (`src/models/content.rs`) sanitised the stored body under, `content-v2`
-//!   now. It is NULL for a post whose body the write service never wrote: a
-//!   new post, which has no body, and every post until its first body is
-//!   written.
+//!   (`src/models/content.rs`) sanitised the stored body under, the one
+//!   current at that write (editor.md §8.1 names today's). It is NULL for a
+//!   post whose body the write service never wrote: a new post, which has no
+//!   body, and every post until its first body is written.
 //! - `content_mac` is the body's integrity tag, `k<key id>:` and a hex
 //!   HMAC-SHA256 under a server-held key, made for the row that the write
 //!   service stores the body in (`StoredContent::post_columns`,
