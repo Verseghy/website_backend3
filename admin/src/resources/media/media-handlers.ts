@@ -8,13 +8,23 @@
  * other query parameter. The rows come back folders first, each group by name
  * in the Hungarian order of the server's lists (ADR 0021 §5).
  * `create` makes a folder from a `MediaFolderRequest`, or uploads the file of
- * a {@link MediaUpload}.
+ * a {@link MediaUpload}. `renameMedia` and `moveMedia` rename a file or a
+ * folder and move it into another folder, and answer it under its new path;
+ * `getMediaReferences` reads the posts and pages whose body names one
+ * (`src/data-provider/media-methods.ts`).
  */
 import type { MediaConflict } from "@/bindings/MediaConflict"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaFolderRequest } from "@/bindings/MediaFolderRequest"
 import type { MediaKind } from "@/bindings/MediaKind"
-import type { ResourceHandlers } from "@/data-provider/data-provider"
+import type { MediaReferenceResource } from "@/bindings/MediaReferenceResource"
+import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
+import type { MediaMoveRequest } from "@/bindings/MediaMoveRequest"
+import type { MediaRenameRequest } from "@/bindings/MediaRenameRequest"
+import type {
+  DataProviderContext,
+  ResourceHandlers,
+} from "@/data-provider/data-provider"
 import {
   UnreadableAnswerError,
   getPage,
@@ -35,6 +45,15 @@ export const MEDIA_FOLDERS_PATH = "/media/folders"
 
 /** The upload's path below the admin API. */
 export const MEDIA_FILES_PATH = "/media/files"
+
+/** The references' path below the admin API. */
+export const MEDIA_REFERENCES_PATH = "/media/references"
+
+/** The rename's path below the admin API. */
+export const MEDIA_RENAME_PATH = "/media/rename"
+
+/** The move's path below the admin API. */
+export const MEDIA_MOVE_PATH = "/media/move"
 
 /** The library's top folder. */
 export const UPLOADS = "uploads"
@@ -115,6 +134,64 @@ export function compareEntries(
   )
 }
 
+/** The resources whose records name an entry, as the server sends them. */
+const REFERENCE_RESOURCES: readonly MediaReferenceResource[] = [
+  "posts",
+  "pages",
+]
+
+/**
+ * Reads one record of the references.
+ *
+ * @param value - one row of the answer's `data`.
+ * @returns the record, with exactly the binding's fields, when each has its
+ *   type; otherwise `undefined`.
+ */
+export function parseMediaReference(
+  value: unknown
+): MediaReferenceResponse | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined
+  }
+  const { resource, id, title, trashed } = value as Record<string, unknown>
+  const known = REFERENCE_RESOURCES.find((name) => name === resource)
+  return known !== undefined &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    typeof title === "string" &&
+    typeof trashed === "boolean"
+    ? { resource: known, id, title, trashed }
+    : undefined
+}
+
+/**
+ * Sends a rename or a move and reads the entry it answers.
+ *
+ * @param context - the provider's context.
+ * @param target - the route below the admin API.
+ * @param payload - the request body.
+ * @returns the entry under its new path.
+ * @throws {UnreadableAnswerError} when the answer is no entry.
+ * Rejects as {@link requestJson} does for a refusal.
+ */
+async function relocate(
+  context: DataProviderContext,
+  target: string,
+  payload: MediaRenameRequest | MediaMoveRequest
+): Promise<{ data: MediaEntryResponse }> {
+  // ra-core passes a write no signal, and the dialog waits for the answer.
+  const { status, body } = await requestJson(
+    context,
+    target,
+    undefined,
+    payload
+  )
+  const entry = parseMediaEntry(body)
+  if (entry === undefined) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return { data: entry }
+}
 /**
  * The request of a `create`.
  *
@@ -142,7 +219,8 @@ function createRequest(data: MediaFolderRequest | MediaUpload): {
 /**
  * Builds the media library's handlers.
  *
- * @returns `getList` and `create` for `media`.
+ * @returns `getList`, `create` and the methods of `MEDIA_METHODS` for
+ *   `media`.
  */
 export function createMediaHandlers(): ResourceHandlers {
   return {
@@ -177,6 +255,26 @@ export function createMediaHandlers(): ResourceHandlers {
         )
       }
       return { data: entry }
+    },
+
+    async getMediaReferences({ path, signal }, context) {
+      const { data } = await getPage(
+        { path: MEDIA_REFERENCES_PATH, parseRow: parseMediaReference },
+        context,
+        new URLSearchParams({ path }),
+        signal
+      )
+      return { data }
+    },
+
+    renameMedia({ data }, context) {
+      const { path, name } = data
+      return relocate(context, MEDIA_RENAME_PATH, { path, name })
+    },
+
+    moveMedia({ data }, context) {
+      const { path, folder } = data
+      return relocate(context, MEDIA_MOVE_PATH, { path, folder })
     },
   }
 }

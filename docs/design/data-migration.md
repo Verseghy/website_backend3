@@ -486,7 +486,7 @@ Not changed on purpose:
 
 ### 7.3 Re-running over backend3's own data
 
-The same function is exposed as a second Loco task, `content_normalize` (`mode:dry-run` by default). It runs over backend3's `posts` and `pages` and changes only rows that are not already at the fixed point. Right after an import it must report zero changes (V13). It is the tool for any later re-normalisation, for example after an editor schema change, and it records a revision for every row it changes. It also selects rows whose integrity tag does not verify or whose `content_policy` is not the current policy; a row whose bytes are already at the fixed point only gets a new tag, without a revision (ADR 0013, [editor.md](editor.md) §8.3).
+The same function is exposed as a second Loco task, `content_normalize` (`mode:dry-run` by default). It runs over backend3's `posts` and `pages` and changes only rows that are not already at the fixed point. Right after an import it must report zero changes (V13). It is the tool for any later re-normalisation, for example after an editor schema change, and it records a revision for every row it changes. It also selects rows whose integrity tag does not verify or whose `content_policy` is not the current policy; a row whose bytes are already at the fixed point only gets a new tag, without a revision (ADR 0013, [editor.md](editor.md) §8.3). Its commands, its report directory and how it reads this section are [editor.md](editor.md) §8.3, "As built".
 
 ### 7.4 How the normaliser reads the cases §7.1 leaves open
 

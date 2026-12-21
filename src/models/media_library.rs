@@ -30,6 +30,21 @@
 //!   remain). A folder that another request has filled by then stays. An
 //!   `uploads/` that is created on the way is no editor's folder and has no
 //!   entry.
+//! - **An undo knows its entry by a descriptor it holds.** Every guard that
+//!   undoes a change on the volume (a new folder here, an upload, a rename or
+//!   a move) acts only on the entry that its change made. It holds that entry
+//!   open from the change until the change is kept or undone, and the undo
+//!   compares the device and inode number of the entry under the name now
+//!   with those of the descriptor ([`holds_entry_at`]). A number read once
+//!   and kept is not enough: ext4 and xfs give a freed inode number to the
+//!   next entry created on the file system at once, so a file that another
+//!   request put in the entry's place right after removing it could carry
+//!   the old number, and the undo would remove or rename that file. An open
+//!   descriptor, also an `O_PATH` one, keeps its inode allocated after its
+//!   last name is gone, so no other entry gets the number while the guard
+//!   lives. The device is compared too, because an inode number is unique
+//!   only within one file system: a mount or a btrfs subvolume below
+//!   `uploads/` numbers its entries on its own.
 //!
 //! - **A record that names a file of the library** reads its first bytes
 //!   with [`file_head`], by the same rules: a Diáktoll issue checks that its
@@ -38,6 +53,7 @@
 //! The calls run on a blocking thread, like every file-system call of an
 //! upload. [`upload`] adds a file.
 
+pub mod relocate;
 pub mod upload;
 
 use std::{
@@ -72,6 +88,13 @@ const FOLDER_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+/// How an entry is held open for an undo ([`pin_entry`]): as a place in the
+/// file system only (`O_PATH`), which reads and writes nothing, opens no
+/// device and never waits for the other end of a named pipe, so any entry
+/// opens at once, a file and a folder alike; and never through a symbolic
+/// link (`O_NOFOLLOW`): a link is opened itself, and its type shows.
+const PIN_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 /// What the operator reads when `uploads` is there but is no folder.
 const UPLOADS_NO_FOLDER: &str = "the media library's top folder is a file or a symbolic link; \
@@ -439,8 +462,8 @@ fn list_blocking(volume: &Volume, folder: &UploadsPath) -> Result<Vec<Entry>, Li
 struct NewFolder {
     /// The open parent.
     parent: OwnedFd,
-    /// The folder itself. While it is open, no other folder gets its inode,
-    /// by which an undo knows it again.
+    /// The folder itself, held open, by which an undo knows it again
+    /// ([`holds_entry_at`]).
     folder: OwnedFd,
     /// The folder's path.
     path: UploadsPath,
@@ -453,12 +476,54 @@ impl NewFolder {
     /// has put something else in its place by now.
     fn undo(&self) -> Result<(), Errno> {
         let name = self.path.name();
-        let now = at::statat(&self.parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if now.st_ino != at::fstat(&self.folder)?.st_ino {
+        if !holds_entry_at(&self.folder, &self.parent, name)? {
             return Err(Errno::STALE);
         }
         at::unlinkat(&self.parent, name, AtFlags::REMOVEDIR)
     }
+}
+
+/// Opens the entry `name` in `dir` to hold it while a change of it may still
+/// be undone, never through a symbolic link, and reads its status from the
+/// descriptor, so that the status is the held entry's ([`PIN_FLAGS`] says
+/// why every kind of entry opens at once).
+///
+/// - `dir`: the open folder of the entry.
+/// - `name`: the entry's name in it.
+///
+/// # Errors
+///
+/// The operating system's: `ENOENT` for a missing entry, `ENOTDIR` when
+/// `dir` is no folder.
+fn pin_entry(dir: &OwnedFd, name: &str) -> Result<(OwnedFd, Stat), Errno> {
+    let held = at::openat(dir, name, PIN_FLAGS, Mode::empty())?;
+    let stat = at::fstat(&held)?;
+    Ok((held, stat))
+}
+
+/// Whether two statuses are of one entry: the same inode number on the same
+/// device, the identity of a file on Unix. Either number alone is not.
+///
+/// - `a`, `b`: the statuses, each read without following a link.
+fn same_entry(a: &Stat, b: &Stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino
+}
+
+/// Whether the entry `name` in `dir` is the entry that `held` holds open.
+/// Only an entry that has been held open since its change is known again
+/// for sure: the module documentation says why a kept number is not.
+///
+/// - `held`: a descriptor of the entry, opened when its change was made and
+///   open since, by [`pin_entry`] or as a folder.
+/// - `dir`: the open folder in which the entry should be.
+/// - `name`: its name there.
+///
+/// # Errors
+///
+/// The operating system's: `ENOENT` when `dir` has no entry `name`.
+fn holds_entry_at(held: &OwnedFd, dir: &OwnedFd, name: &str) -> Result<bool, Errno> {
+    let now = at::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(same_entry(&now, &at::fstat(held)?))
 }
 
 impl Drop for NewFolder {
@@ -553,4 +618,147 @@ fn file_head_blocking(
             source,
         })?;
     Ok(Some(head))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        path::{Path, PathBuf},
+    };
+
+    use super::*;
+
+    /// A folder below the git-ignored `target/tmp`, open, and removed on
+    /// drop. The label and the process id keep tests and processes apart.
+    struct Folder {
+        path: PathBuf,
+        dir: OwnedFd,
+    }
+
+    impl Folder {
+        fn new(label: &str) -> Self {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target/tmp")
+                .join(format!("library-held-{label}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create the folder");
+            let dir = at::open(&path, FOLDER_FLAGS, Mode::empty()).expect("open the folder");
+            Self { path, dir }
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn one_entry_is_one_inode_number_on_one_device() {
+        let stat = at::stat(env!("CARGO_MANIFEST_DIR")).expect("stat");
+        assert!(same_entry(&stat, &stat));
+        // The same number on another file system is another entry, and so
+        // is another number on the same one.
+        let mut other_device = stat;
+        other_device.st_dev = other_device.st_dev.wrapping_add(1);
+        assert!(!same_entry(&stat, &other_device));
+        assert!(!same_entry(&other_device, &stat));
+        let mut other_inode = stat;
+        other_inode.st_ino = other_inode.st_ino.wrapping_add(1);
+        assert!(!same_entry(&stat, &other_inode));
+        assert!(!same_entry(&other_inode, &stat));
+        // What changes with the entry's content and names does not count.
+        let mut changed = stat;
+        changed.st_size = changed.st_size.wrapping_add(1);
+        changed.st_mtime = changed.st_mtime.wrapping_add(1);
+        changed.st_nlink = changed.st_nlink.wrapping_add(1);
+        assert!(same_entry(&stat, &changed));
+    }
+
+    /// Whichever file system runs it: ext4 and xfs would give a freed
+    /// number to the next new entry at once, btrfs and tmpfs would not, and
+    /// a held entry's number is never freed.
+    #[test]
+    fn no_other_entry_gets_the_number_of_a_held_one() {
+        let folder = Folder::new("numbers");
+        for kind in ["file", "folder"] {
+            let name = format!("held {kind}");
+            let path = folder.path.join(&name);
+            let create = || {
+                if kind == "file" {
+                    fs::write(&path, kind)
+                } else {
+                    fs::create_dir(&path)
+                }
+            };
+            let remove = || {
+                if kind == "file" {
+                    fs::remove_file(&path)
+                } else {
+                    fs::remove_dir(&path)
+                }
+            };
+            create().expect("create");
+            let (held, stat) = pin_entry(&folder.dir, &name).expect("held");
+            assert!(
+                holds_entry_at(&held, &folder.dir, &name).expect("compare"),
+                "{kind}"
+            );
+            remove().expect("remove");
+            for round in 0..32 {
+                create().expect("create");
+                let now = at::statat(&folder.dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                    .expect("stat");
+                assert!(!same_entry(&now, &stat), "{kind}, round {round}");
+                assert!(
+                    !holds_entry_at(&held, &folder.dir, &name).expect("compare"),
+                    "{kind}, round {round}"
+                );
+                remove().expect("remove");
+            }
+            // The held entry is still itself, under no name.
+            assert!(
+                same_entry(&at::fstat(&held).expect("fstat"), &stat),
+                "{kind}"
+            );
+            assert_eq!(
+                holds_entry_at(&held, &folder.dir, &name),
+                Err(Errno::NOENT),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_kind_of_entry_is_held_at_once_and_a_link_as_itself() {
+        let folder = Folder::new("kinds");
+        fs::write(folder.path.join("file"), "file").expect("write");
+        fs::create_dir(folder.path.join("folder")).expect("create");
+        symlink("file", folder.path.join("link")).expect("link");
+        // Opened for reading, a named pipe would wait for a writer.
+        at::mknodat(
+            &folder.dir,
+            "pipe",
+            FileType::Fifo,
+            Mode::from_raw_mode(0o644),
+            0,
+        )
+        .expect("mkfifo");
+        for (name, kind) in [
+            ("file", FileType::RegularFile),
+            ("folder", FileType::Directory),
+            ("link", FileType::Symlink),
+            ("pipe", FileType::Fifo),
+        ] {
+            let (held, stat) = pin_entry(&folder.dir, name).expect(name);
+            assert_eq!(FileType::from_raw_mode(stat.st_mode), kind, "{name}");
+            assert!(
+                holds_entry_at(&held, &folder.dir, name).expect("compare"),
+                "{name}"
+            );
+        }
+        assert_eq!(pin_entry(&folder.dir, "missing").err(), Some(Errno::NOENT));
+    }
 }

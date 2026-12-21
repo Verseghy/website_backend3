@@ -7,17 +7,21 @@
 //! while the CPU time of a path varies under load by an amount that grows
 //! with the path: on a busy machine, a path of ten Argon2id verifications
 //! varies from one run to the next by about one of them, so no number of
-//! rounds that a test can afford tells nine from ten. A test therefore times
-//! paths of a password check and at most a hash or two beside it, and proves
-//! a cost of many hashes by counting them instead. The blocking helpers that
-//! spend many hashes take the hashing as an argument for that: the comparison
-//! of a typed recovery code its verification
-//! (`users::find_open_recovery_code`,
-//! `users::check_password_and_recovery_code`), and the new codes' check
-//! their hashing (`users::check_password_for_new_codes`). A test gives the
-//! helper the real hashing with a counter around it, and times one hash, or
-//! the password's check, alone. Counting, unlike timing, gives the same
-//! answer on every machine.
+//! rounds that a test can afford tells nine from ten, and on a busy CI runner
+//! even paths of three hashes, a password check and the hash of a new
+//! password, differed by more than half of an Argon2id verification. A test
+//! therefore times paths of one hash, or of a password check alone (one
+//! bcrypt and one Argon2id hash), and proves every hash beyond that by
+//! counting it instead. The code that spends more hashes takes the hashing
+//! as an argument for that: the comparison of a typed recovery code its
+//! verification (`users::find_open_recovery_code`,
+//! `users::check_password_and_recovery_code`), the new codes' check their
+//! hashing (`users::check_password_for_new_codes`), and the own password
+//! change the hashing of the new password
+//! (`users::Model::check_password_change_with`, below). A test gives it the
+//! real hashing with a counter around it, and times one hash, or the
+//! password's check, alone. Counting, unlike timing, gives the same answer
+//! on every machine.
 //!
 //! The count is taken on the blocking helper, not on the model method that
 //! runs it in a hashing permit. [`assert_hashing_cost_floor`] covers that
@@ -27,6 +31,15 @@
 //! after a few of them, does not pass it. What the two leave out is a model
 //! method that does not run its helper and still spends at least half of
 //! the hashes.
+//!
+//! A single counted hash, the new password's of an own password change, has
+//! no floor, which needs two. So that count is taken on the model method
+//! that holds the permit, `users::Model::check_password_change_with`, which
+//! takes the hashing, and `users::Model::check_password_change` only gives
+//! it the real one. What that leaves out is a `check_password_change` that
+//! no longer calls `check_password_change_with`: its answer shows that a
+//! right current password gets a real hash of the new one, but nothing shows
+//! that a wrong one still costs the new password's hash.
 
 use std::time::Duration;
 
@@ -59,8 +72,8 @@ impl CpuInstant {
 
 /// Asserts that every one of `paths` costs the same, up to half of one hash.
 ///
-/// - `paths`: the paths to compare, each of a few hashes at most (the module
-///   documentation says why).
+/// - `paths`: the paths to compare, each of one hash or of a password check
+///   alone, two hashes, at most (the module documentation says why).
 /// - `run`: takes one of them once.
 ///
 /// A path that skipped a bcrypt or an Argon2id hash which the others compute

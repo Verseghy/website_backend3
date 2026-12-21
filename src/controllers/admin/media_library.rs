@@ -1,8 +1,14 @@
 //! The media library, „Médiatár” (ADR 0015 §5; parity FILE-01): one folder of
 //! `uploads/`, `GET /api/admin/media?path=`, a new folder,
-//! `POST /api/admin/media/folders`, and an uploaded file,
-//! `POST /api/admin/media/files?path=&conflict=`. (`super::media` is what every
-//! upload endpoint shares, the entity images' too.)
+//! `POST /api/admin/media/folders`, an uploaded file,
+//! `POST /api/admin/media/files?path=&conflict=`, a file or a folder renamed,
+//! `POST /api/admin/media/rename`, or moved into another folder,
+//! `POST /api/admin/media/move`, and the posts and pages whose body names one,
+//! `GET /api/admin/media/references?path=`, which the admin shows before a
+//! rename or a move, since release 1 rewrites no link
+//! (`crate::models::media_library::relocate`).
+//! (`super::media` is what every upload endpoint shares, the entity images'
+//! too.)
 //!
 //! The list takes one parameter, `path`, the folder's path below
 //! `media.root`, `uploads` by default. A folder is answered whole, as a
@@ -27,27 +33,45 @@
 //!    (`crate::dtos::admin::list`); the new folder: a body that is not a
 //!    [`MediaFolderRequest`] is `422 invalid_body`; the upload: so is a query
 //!    that is not a [`MediaUploadQuery`] or a body that is not one file part;
+//!    the rename and the move: a body that is not a [`MediaRenameRequest`] or
+//!    a [`MediaMoveRequest`]; the references: a missing `path` is
+//!    `422 field_required`;
 //! 2. a path that is not `uploads` or plainly below it is
 //!    `422 media.invalid_path` (`crate::domain::media_paths`), before the
-//!    file system is touched;
+//!    file system is touched, on the member that holds it: an entity image
+//!    lives outside `uploads/`, so it is never renamed or moved;
 //! 3. a name that cannot be stored is a `422` on `name`, or on `file` for an
 //!    upload, whose type, content, image and size are refused next
 //!    (`media.type_not_allowed` and the answers of `super::media`);
-//! 4. a folder that does not exist, is a file, or is or lies behind a
-//!    symbolic link is `404 not_found`;
-//! 5. a name that the folder already has is `409 media.name_taken`, and for
+//! 4. a rename or a move of `uploads` itself is `422 media.top_folder` on
+//!    `path`, one of a folder that backend3 names by its path
+//!    (`uploads/diaktoll`, `media_paths::FIXED_FOLDERS`)
+//!    `422 media.fixed_folder` on `path`, and a folder moved into itself or
+//!    below it `422 media.move_into_itself` on `folder`;
+//! 5. a folder that does not exist, is a file, or is or lies behind a
+//!    symbolic link is `404 not_found`, and so is an entry to rename, move or
+//!    look up that is missing or a symbolic link;
+//! 6. a renamed file whose new name has another extension is
+//!    `422 media.extension_changed` on `name`;
+//! 7. a name that the folder already has is `409 media.name_taken`, and for
 //!    an upload without a choice `409 media.file_exists` when the entry is a
-//!    file, which it may replace.
+//!    file, which it may replace. A rename answers it on `name` with the new
+//!    name, a move on `folder` with the entry's own name; a rename to the
+//!    name that the entry has, and a move into its own folder, are answered
+//!    so too. Nothing is ever overwritten.
 //!
 //! A missing media root, or an `uploads` that is a file or a symbolic link,
-//! is a `500` whose log line names `settings.media.root`.
+//! is a `500` whose log line names `settings.media.root`, and so is a rename
+//! between two file systems, which the library never does by copying.
 //!
-//! All three ask for `manage media` ([`MANAGE`]); the route table checks it
+//! All of them ask for `manage media` ([`MANAGE`]); the route table checks it
 //! before a handler runs.
 //!
 //! Every change writes an activity entry (ADR 0015 §5, "Audit"): a new folder
-//! `media_folder_create` (ADR 0053), an upload `media_upload`. A change whose
-//! entry cannot be written is undone and answered with a `500`.
+//! `media_folder_create` (ADR 0053), an upload `media_upload`, a rename
+//! `media_rename` and a move `media_move`, each with the old and the new
+//! path. A change whose entry cannot be written is undone and answered with
+//! a `500`.
 
 use axum::{
     Extension, Json,
@@ -81,15 +105,18 @@ use crate::{
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         media::{
-            MediaEntryResponse, MediaFolderRequest, MediaKind, MediaUploadQuery, NAME_FIELD,
-            PARENT_FIELD, PATH_PARAMETER, invalid_path_envelope, name_conflict_envelope,
-            new_name_envelope, type_not_allowed_envelope,
+            FOLDER_FIELD, MediaEntryResponse, MediaFolderRequest, MediaKind, MediaMoveRequest,
+            MediaReferenceResource, MediaReferenceResponse, MediaRenameRequest, MediaUploadQuery,
+            NAME_FIELD, PARENT_FIELD, PATH_FIELD, PATH_PARAMETER, extension_changed_envelope,
+            invalid_path_envelope, name_conflict_envelope, new_name_envelope, relocation_envelope,
+            type_not_allowed_envelope,
         },
     },
     models::{
         media::UploadError,
         media_library::{
             self, Entry, LibraryError,
+            relocate::{self, Reference, ReferenceTable, RelocateError},
             upload::{StoreError, StoredFile, Target, Uploader, receive_file, store_file},
         },
     },
@@ -262,6 +289,191 @@ pub async fn create_folder(
         // kind and constraint (`crate::controllers::error`).
         Err(LibraryError::Entry(error)) => Err(error.into()),
         Err(error) => Err(Error::Message(error.to_string()).into()),
+    }
+}
+
+/// `GET /api/admin/media/references?path=`: the posts and pages, live and in
+/// the trash, whose body names the file or folder `path`, which the rename
+/// and the move show before they change it (ADR 0015 §5, "References"). The
+/// list is answered whole, as a folder is.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`MediaLibrary`] from it.
+/// - `raw`: the query string, still encoded.
+///
+/// # Errors
+///
+/// An internal error (`500`), as for [`list`], or when the query fails.
+#[debug_handler]
+pub async fn references(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+    let path = match list_query::only_parameter(raw.as_deref(), PATH_PARAMETER) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return Ok(envelope_response(ErrorEnvelope {
+                description: "path names the file or folder whose references to list".to_owned(),
+                field: Some(PATH_PARAMETER.to_owned()),
+                ..ErrorEnvelope::new(ErrorCode::FieldRequired)
+            }));
+        }
+        Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
+    };
+    let path = match UploadsPath::parse(&path) {
+        Ok(path) => path,
+        Err(error) => {
+            return Ok(envelope_response(invalid_path_envelope(
+                PATH_PARAMETER,
+                error,
+            )));
+        }
+    };
+    let library = library(&ctx)?;
+    match relocate::references(&ctx.db, &library.media, &path).await {
+        Ok(found) => Ok(format::json(ListResponse::whole(
+            found.into_iter().map(reference_response).collect(),
+        ))?),
+        Err(error) => relocate_error_response(error, PATH_PARAMETER, path.name()),
+    }
+}
+
+/// The wire form of a record that names an entry.
+///
+/// - `reference`: the record.
+fn reference_response(reference: Reference) -> MediaReferenceResponse {
+    MediaReferenceResponse {
+        resource: match reference.table {
+            ReferenceTable::Posts => MediaReferenceResource::Posts,
+            ReferenceTable::Pages => MediaReferenceResource::Pages,
+        },
+        id: reference.id,
+        title: reference.title,
+        trashed: reference.trashed,
+    }
+}
+
+/// `POST /api/admin/media/rename`: renames a file or a folder in its folder
+/// and answers `200` with it under its new path. A file keeps its extension;
+/// no link to it is rewritten (ADR 0015 §5).
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`MediaLibrary`] from it.
+/// - `session`: the checked admin session, for the activity entry.
+/// - `request_id`: Loco's request id, for the activity entry.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// # Errors
+///
+/// An internal error (`500`), as for [`list`], when the two folders are on
+/// different file systems, or when the activity entry cannot be written.
+#[debug_handler]
+pub async fn rename(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<MediaRenameRequest>, JsonRejection>,
+) -> HandlerResult {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let path = match UploadsPath::parse(&request.path) {
+        Ok(path) => path,
+        Err(error) => return Ok(envelope_response(invalid_path_envelope(PATH_FIELD, error))),
+    };
+    let name = match FolderName::parse(&request.name) {
+        Ok(name) => name,
+        Err(error) => return Ok(envelope_response(new_name_envelope(NAME_FIELD, error))),
+    };
+    let library = library(&ctx)?;
+    let renamed = relocate::rename(
+        &ctx.db,
+        Actor::User(session.user.id),
+        request_id_of(request_id),
+        &library.media,
+        &path,
+        &name,
+    )
+    .await;
+    match renamed {
+        Ok(entry) => Ok(format::json(library.response(&entry))?),
+        Err(error) => relocate_error_response(error, NAME_FIELD, name.as_str()),
+    }
+}
+
+/// `POST /api/admin/media/move`: moves a file or a folder into another folder
+/// under its own name and answers `200` with it under its new path. No link
+/// to it is rewritten (ADR 0015 §5).
+///
+/// - `ctx`, `session`, `request_id`, `body`: as for [`rename`].
+///
+/// # Errors
+///
+/// As for [`rename`].
+#[debug_handler]
+pub async fn move_entry(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<MediaMoveRequest>, JsonRejection>,
+) -> HandlerResult {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let path = match UploadsPath::parse(&request.path) {
+        Ok(path) => path,
+        Err(error) => return Ok(envelope_response(invalid_path_envelope(PATH_FIELD, error))),
+    };
+    let folder = match UploadsPath::parse(&request.folder) {
+        Ok(folder) => folder,
+        Err(error) => {
+            return Ok(envelope_response(invalid_path_envelope(
+                FOLDER_FIELD,
+                error,
+            )));
+        }
+    };
+    let library = library(&ctx)?;
+    let moved = relocate::move_entry(
+        &ctx.db,
+        Actor::User(session.user.id),
+        request_id_of(request_id),
+        &library.media,
+        &path,
+        &folder,
+    )
+    .await;
+    match moved {
+        Ok(entry) => Ok(format::json(library.response(&entry))?),
+        Err(error) => relocate_error_response(error, FOLDER_FIELD, path.name()),
+    }
+}
+
+/// The answer to a [`RelocateError`].
+///
+/// - `error`: why the change or the read did not happen.
+/// - `field`: the member that a name conflict is about: `name` for a rename,
+///   `folder` for a move.
+/// - `name`: the name that the target folder has already.
+///
+/// # Errors
+///
+/// An internal error (`500`) for a failure inside backend3 or on the
+/// volume.
+fn relocate_error_response(error: RelocateError, field: &str, name: &str) -> HandlerResult {
+    match error {
+        RelocateError::Path(error) => Ok(envelope_response(relocation_envelope(error))),
+        RelocateError::ExtensionChanged { extension } => Ok(envelope_response(
+            extension_changed_envelope(extension.as_deref()),
+        )),
+        RelocateError::Library(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
+        RelocateError::Library(LibraryError::NameTaken) => Ok(envelope_response(
+            name_conflict_envelope(ErrorCode::MediaNameTaken, field, name),
+        )),
+        // As in `create_folder`: the database's own error, for its log line.
+        RelocateError::Library(LibraryError::Entry(error)) | RelocateError::Query(error) => {
+            Err(error.into())
+        }
+        RelocateError::Library(error) => Err(Error::Message(error.to_string()).into()),
     }
 }
 

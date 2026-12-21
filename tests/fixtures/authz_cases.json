@@ -927,7 +927,7 @@
       "resource": "media",
       "action": "list",
       "record": null,
-      "access": ["list", "create"],
+      "access": ["list", "create", "edit"],
       "expected": true
     },
     {
@@ -937,8 +937,28 @@
       "resource": "media",
       "action": "create",
       "record": null,
-      "access": ["list", "create"],
+      "access": ["list", "create", "edit"],
       "expected": true
+    },
+    {
+      "name": "manage media alone may rename and move in the media library",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "edit",
+      "record": null,
+      "access": ["list", "create", "edit"],
+      "expected": true
+    },
+    {
+      "name": "edit posts does not rename or move media library entries",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "edit",
+      "record": null,
+      "access": [],
+      "expected": false
     },
     {
       "name": "edit posts does not open the media library",

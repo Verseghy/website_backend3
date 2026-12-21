@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::{
     media::{mode, strict_umask, umask},
-    media_library_upload::{lock_entries, refuse_commits, run_into_lock},
+    media_library_upload::{identity, lock_entries, refuse_commits, run_into_lock},
 };
 use crate::support::{TempMedia, admin_probe::account_with, with_app};
 
@@ -309,7 +309,7 @@ async fn a_folder_without_its_entry_is_removed_again() {
 async fn a_dropped_request_removes_only_its_own_empty_folder() {
     with_app(|_router, ctx| async move {
         let (volume, uploads) = volume();
-        for meanwhile in ["nothing", "filled", "replaced"] {
+        for meanwhile in ["nothing", "filled", "replaced", "recreated"] {
             let folder = uploads.join(meanwhile);
             let folder_name = name(meanwhile);
             let root = UploadsPath::root();
@@ -329,6 +329,14 @@ async fn a_dropped_request_removes_only_its_own_empty_folder() {
                 "replaced" => {
                     fs::rename(&folder, uploads.join("moved")).expect("rename");
                     fs::create_dir(&folder).expect("create");
+                }
+                "recreated" => {
+                    let created = identity(&folder);
+                    fs::remove_dir(&folder).expect("remove");
+                    fs::create_dir(&folder).expect("create");
+                    // The creation holds its folder open, so its number is
+                    // no other folder's, whatever the file system reuses.
+                    assert_ne!(identity(&folder), created);
                 }
                 _ => {}
             }

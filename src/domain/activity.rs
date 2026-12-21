@@ -184,8 +184,8 @@ actions! {
     Media {
         MediaFolderCreate => "media_folder_create", "A folder was created in the media library (ADR 0053).";
         MediaUpload => "media_upload", "A file was uploaded to the media library.";
-        MediaRename => "media_rename", "A media file was renamed.";
-        MediaMove => "media_move", "A media file was moved to another folder.";
+        MediaRename => "media_rename", "A file or a folder of the media library was renamed.";
+        MediaMove => "media_move", "A file or a folder of the media library was moved to another folder.";
         MediaDelete => "media_delete", "A media file was moved to the media trash.";
         MediaRestore => "media_restore", "A media file was restored from the media trash.";
         MediaPurge => "media_purge", "A media file was deleted permanently.";

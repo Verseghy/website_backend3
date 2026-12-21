@@ -4,9 +4,12 @@
 //! (`super::list`), `POST /api/admin/media/folders` reads a
 //! [`MediaFolderRequest`] and answers the new folder, and
 //! `POST /api/admin/media/files` reads a [`MediaUploadQuery`] beside its file
-//! and answers the stored one. The envelope functions are the refusals that
-//! the path and name rules of `crate::domain::media_paths` and the volume
-//! decide.
+//! and answers the stored one. `GET /api/admin/media/references?path=` answers
+//! a `ListResponse<MediaReferenceResponse>`, the posts and pages that name an
+//! entry, `POST /api/admin/media/rename` reads a [`MediaRenameRequest`] and
+//! `POST /api/admin/media/move` a [`MediaMoveRequest`], and both answer the
+//! entry under its new path. The envelope functions are the refusals that the
+//! path and name rules of `crate::domain::media_paths` and the volume decide.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +23,7 @@ use super::{
 };
 use crate::domain::{
     library_types::LibraryTypeError,
-    media_paths::{FileKind, FolderNameError, OnConflict, UploadsPathError},
+    media_paths::{FileKind, FolderNameError, OnConflict, RelocationError, UploadsPathError},
     media_rules::MAX_SEGMENT_BYTES,
 };
 
@@ -32,6 +35,12 @@ pub const PARENT_FIELD: &str = "parent";
 
 /// The request member that names the new folder.
 pub const NAME_FIELD: &str = "name";
+
+/// The request member that names the entry to rename or to move.
+pub const PATH_FIELD: &str = "path";
+
+/// The request member that names the folder that a moved entry goes into.
+pub const FOLDER_FIELD: &str = "folder";
 
 /// What an entry of the media library is. A file's kind comes from its
 /// extension alone.
@@ -125,6 +134,105 @@ impl<'de> Deserialize<'de> for MediaFolderRequest {
         )?;
         Ok(Self { parent, name })
     }
+}
+
+/// The body of `POST /api/admin/media/rename`: a file or a folder renamed in
+/// its folder. A file keeps its extension.
+///
+/// Read only from a JSON object with exactly these two string members.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaRenameRequest {
+    /// The entry's path, such as `uploads/posts/a.jpg`.
+    pub path: String,
+    /// Its new name; the server trims it.
+    pub name: String,
+}
+
+/// The members of a [`MediaRenameRequest`], read by serde's derive, which
+/// refuses any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaRenameFields {
+    path: String,
+    name: String,
+}
+
+impl<'de> Deserialize<'de> for MediaRenameRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MediaRenameFields { path, name } =
+            deserialize_object(deserializer, "a JSON object with the members path and name")?;
+        Ok(Self { path, name })
+    }
+}
+
+/// The body of `POST /api/admin/media/move`: a file or a folder moved into
+/// another folder under its own name.
+///
+/// Read only from a JSON object with exactly these two string members.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaMoveRequest {
+    /// The entry's path, such as `uploads/posts/a.jpg`.
+    pub path: String,
+    /// The path of the folder it goes into, such as `uploads`.
+    pub folder: String,
+}
+
+/// The members of a [`MediaMoveRequest`], read by serde's derive, which
+/// refuses any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaMoveFields {
+    path: String,
+    folder: String,
+}
+
+impl<'de> Deserialize<'de> for MediaMoveRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MediaMoveFields { path, folder } = deserialize_object(
+            deserializer,
+            "a JSON object with the members path and folder",
+        )?;
+        Ok(Self { path, folder })
+    }
+}
+
+/// The resource of a record whose body names an entry of the library: the
+/// ra-core resource whose edit page opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum MediaReferenceResource {
+    /// A post.
+    Posts,
+    /// An information page.
+    Pages,
+}
+
+/// A post or a page whose body names an entry of the library, which a rename
+/// or a move leaves pointing at the old address (ADR 0015 §5,
+/// "References": release 1 rewrites no link).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaReferenceResponse {
+    /// Where the record is.
+    pub resource: MediaReferenceResource,
+    /// The record's id.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// Its title.
+    pub title: String,
+    /// Whether it is in the trash.
+    pub trashed: bool,
 }
 
 /// What an upload does with a file that already has its name.
@@ -236,6 +344,44 @@ pub fn type_not_allowed_envelope(field: &str, error: LibraryTypeError) -> ErrorE
     }
 }
 
+/// The `422` of a rename or a move that its paths alone refuse:
+/// `media.top_folder` or `media.fixed_folder` on [`PATH_FIELD`], or
+/// `media.move_into_itself` on [`FOLDER_FIELD`].
+///
+/// - `error`: the refusal.
+#[must_use]
+pub fn relocation_envelope(error: RelocationError) -> ErrorEnvelope {
+    let (code, field) = match error {
+        RelocationError::TopFolder => (ErrorCode::MediaTopFolder, PATH_FIELD),
+        RelocationError::FixedFolder => (ErrorCode::MediaFixedFolder, PATH_FIELD),
+        RelocationError::IntoItself => (ErrorCode::MediaMoveIntoItself, FOLDER_FIELD),
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(field.to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
+/// The `422 media.extension_changed` of a renamed file, on [`NAME_FIELD`].
+///
+/// - `extension`: the old name's extension without its dot, or `None` when
+///   it has none; only the English `description` names it. A message with
+///   it would read wrong for a name without one, and the admin's dialog
+///   names it before the rename.
+#[must_use]
+pub fn extension_changed_envelope(extension: Option<&str>) -> ErrorEnvelope {
+    let description = extension.map_or_else(
+        || "a renamed file without an extension gets none".to_owned(),
+        |extension| format!("a renamed file keeps its extension, \"{extension}\""),
+    );
+    ErrorEnvelope {
+        description,
+        field: Some(NAME_FIELD.to_owned()),
+        ..ErrorEnvelope::new(ErrorCode::MediaExtensionChanged)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -338,9 +484,89 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_and_a_move_are_objects_with_exactly_their_members() {
+        assert_eq!(
+            serde_json::from_value::<MediaRenameRequest>(
+                json!({"path": "uploads/a.pdf", "name": "b.pdf"})
+            )
+            .expect("valid"),
+            MediaRenameRequest {
+                path: "uploads/a.pdf".to_owned(),
+                name: "b.pdf".to_owned(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<MediaMoveRequest>(
+                json!({"path": "uploads/a.pdf", "folder": "uploads/docs"})
+            )
+            .expect("valid"),
+            MediaMoveRequest {
+                path: "uploads/a.pdf".to_owned(),
+                folder: "uploads/docs".to_owned(),
+            }
+        );
+        for body in [
+            json!(["uploads/a.pdf", "b.pdf"]),
+            json!({"path": "uploads/a.pdf"}),
+            json!({"path": "uploads/a.pdf", "name": null}),
+            json!({"path": "uploads/a.pdf", "name": "b.pdf", "folder": "uploads"}),
+        ] {
+            assert!(
+                serde_json::from_value::<MediaRenameRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
+        for body in [
+            json!("uploads/a.pdf"),
+            json!({"folder": "uploads"}),
+            json!({"path": "uploads/a.pdf", "folder": 1}),
+            json!({"path": "uploads/a.pdf", "folder": "uploads", "name": "b.pdf"}),
+        ] {
+            assert!(
+                serde_json::from_value::<MediaMoveRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_names_the_resource_whose_page_opens_it() {
+        for (resource, name) in [
+            (MediaReferenceResource::Posts, "posts"),
+            (MediaReferenceResource::Pages, "pages"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(MediaReferenceResponse {
+                    resource,
+                    id: 7,
+                    title: "Ünnepség".to_owned(),
+                    trashed: true,
+                })
+                .expect("serializes"),
+                json!({"resource": name, "id": 7, "title": "Ünnepség", "trashed": true})
+            );
+        }
+    }
+
+    /// Checks that each envelope has its status, code, field and params.
+    ///
+    /// - `cases`: the envelope, then what it must hold.
+    fn assert_refusals<const N: usize>(
+        cases: [(ErrorEnvelope, u16, &str, &str, serde_json::Value); N],
+    ) {
+        for (envelope, status, code, field, params) in cases {
+            assert_eq!(envelope.error.status(), status, "{code}");
+            let value = serde_json::to_value(&envelope).expect("serializes");
+            assert_eq!(value["error"], code);
+            assert_eq!(value["field"], field, "{code}");
+            assert_eq!(value["params"], params, "{code}");
+        }
+    }
+
+    #[test]
     fn each_refusal_names_its_field_and_params() {
         let path = UploadsPathError::Rule(PathRuleError::DotSegment);
-        for (envelope, status, code, field, params) in [
+        assert_refusals([
             (
                 invalid_path_envelope(PARENT_FIELD, path),
                 422,
@@ -390,16 +616,58 @@ mod tests {
                 "file",
                 json!({}),
             ),
-        ] {
-            assert_eq!(envelope.error.status(), status, "{code}");
-            let value = serde_json::to_value(&envelope).expect("serializes");
-            assert_eq!(value["error"], code);
-            assert_eq!(value["field"], field, "{code}");
-            assert_eq!(value["params"], params, "{code}");
-        }
+        ]);
         assert_eq!(
             invalid_path_envelope(PATH_PARAMETER, path).description,
             "path is not a path of the media library: a path segment is or starts with a dot"
         );
+    }
+
+    #[test]
+    fn each_refusal_of_a_rename_or_a_move_names_its_field_and_params() {
+        assert_refusals([
+            (
+                relocation_envelope(RelocationError::TopFolder),
+                422,
+                "media.top_folder",
+                "path",
+                json!({}),
+            ),
+            (
+                relocation_envelope(RelocationError::FixedFolder),
+                422,
+                "media.fixed_folder",
+                "path",
+                json!({}),
+            ),
+            (
+                relocation_envelope(RelocationError::IntoItself),
+                422,
+                "media.move_into_itself",
+                "folder",
+                json!({}),
+            ),
+            (
+                extension_changed_envelope(Some("PDF")),
+                422,
+                "media.extension_changed",
+                "name",
+                json!({}),
+            ),
+            (
+                extension_changed_envelope(None),
+                422,
+                "media.extension_changed",
+                "name",
+                json!({}),
+            ),
+            (
+                name_conflict_envelope(ErrorCode::MediaNameTaken, FOLDER_FIELD, "a.pdf"),
+                409,
+                "media.name_taken",
+                "folder",
+                json!({"name": "a.pdf"}),
+            ),
+        ]);
     }
 }

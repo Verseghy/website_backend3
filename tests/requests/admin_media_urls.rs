@@ -253,11 +253,13 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             answers.push((route.to_owned(), response.json::<Value>()));
         }
         for route in table().iter().filter(|route| route.method() == Method::GET) {
-            // The usage of several labels takes its ids as a query, and the
-            // dish picker the slot's course.
+            // The usage of several labels takes its ids as a query, the dish
+            // picker the slot's course, and the references of a media library
+            // entry its path.
             let path = route.path().replace("{id}", "1").replace("{no}", "1");
             let path = path.replace("/labels/usage", "/labels/usage?id=1");
             let path = path.replace("/dishes/picker", "/dishes/picker?course=soup");
+            let path = path.replace("/media/references", "/media/references?path=uploads/docs");
             // The canteen week view reads the week of canteen day 1, 2026-W36.
             let path = path
                 .replace("{iso_year}", "2026")

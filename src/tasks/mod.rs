@@ -30,7 +30,14 @@
 //! the others (research: DECISIONS R65 (D298)), and it only queues
 //! `DeleteOwnedFiles`, whose own check decides what goes, so a second run
 //! removes nothing more.
+//!
+//! `content_normalize` runs by hand, after a policy change, a key rotation, a
+//! lost key or a restored backup (editor.md §8.3): a dry run, its default,
+//! reports and writes its report and nothing else, and `mode:apply` writes
+//! the new tags, and the new bodies with their revisions, each only while
+//! its row is still the one it read, so a second run writes nothing.
 
+pub mod content_normalize;
 pub mod create_account;
 pub mod events_tz_report;
 #[cfg(feature = "import-mysql")]

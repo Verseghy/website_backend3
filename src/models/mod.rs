@@ -27,6 +27,11 @@
 //!   the checks of an admin write, and the body with its search text and
 //!   policy version set in the record's own `UPDATE` (ADR 0013 §5, §6); a
 //!   model module without an entity.
+//! - [`content_normalize`]: the reads and the compare-and-set writes of the
+//!   `content_normalize` task: every stored body of the posts and pages in
+//!   bounded batches, a new tag alone, or a new body with its revision and
+//!   entry by the system, and the run's one entry for the new tags (editor.md
+//!   §8.3); a model module without an entity.
 //! - [`content_serve`]: the read path of a stored rich-text body,
 //!   `serve_content`: the stored bytes when their integrity tag verifies,
 //!   otherwise the sanitiser's copy, cached, counted and logged once, and the
@@ -138,6 +143,7 @@ pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;
 pub mod content;
+pub mod content_normalize;
 pub mod content_serve;
 pub mod credentials;
 pub mod database_failure;

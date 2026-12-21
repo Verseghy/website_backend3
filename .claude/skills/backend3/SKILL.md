@@ -1257,6 +1257,14 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    no entry. A change on the media volume cannot join a transaction: it comes
    first, with a guard that undoes it when dropped, and then
    `media_library::commit_entry` writes the entry and lets the change stay.
+   Until then the guard holds open the entry that its change made: an entry
+   that it renames from before the rename, for example with
+   `media_library::pin_entry` (`O_PATH`, as an upload and a rename or move
+   do), or a folder that it creates as the folder it opened right after
+   `mkdirat` (as a new folder does). Its undo acts only on an entry that
+   `media_library::holds_entry_at` finds to be that one, by device and inode
+   number; never keep an inode number alone for it, because ext4 and xfs give
+   a freed number to the next new file at once.
    Otherwise only an entry that records no data change (a failed sign-in)
    goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a
@@ -1416,16 +1424,21 @@ outside the table; its documentation lists what a text check cannot see.
    the address meanwhile or `503`, is the same for both, so its time must
    not tell that the password was right (ADR 0023 §3; research: DECISIONS
    R39 (D171)). A model test holds each such path to it with
-   `tests/support/hashing_cost.rs`, which times paths of a few hashes only:
-   a cost of many, such as the ten verifications of a recovery code's
-   comparison or a new set's ten hashes, is proven by counting them, through
-   the hashing that the blocking helper takes as an argument
-   (`users::find_open_recovery_code`, `users::check_password_for_new_codes`),
-   and the model method that runs the helper is held to a floor of half of
-   them by `assert_hashing_cost_floor` (the module documentation of
-   `hashing_cost` says why). The handler's two steps in the database, the
-   throttle check with the lookup before the hashing and the record of the
-   outcome after it, each run inside `SignInConnections::step`
+   `tests/support/hashing_cost.rs`, which times paths of one hash or of a
+   password check alone, two hashes: every hash beyond that, such as the
+   new password's hash of an own password change, the ten verifications of
+   a recovery code's comparison or a new set's ten hashes, is proven by
+   counting it, through the hashing that the blocking helper takes as an
+   argument (`users::find_open_recovery_code`,
+   `users::check_password_for_new_codes`), and the model method that runs
+   the helper is held to a floor of half of them by
+   `assert_hashing_cost_floor`. A single counted hash has no floor, so its
+   count is taken on the model method that holds the permit, which takes the
+   hashing itself (`users::Model::check_password_change_with`; the module
+   documentation of `hashing_cost` says why, and what each way leaves out).
+   The handler's two steps in the database, the throttle check with the
+   lookup before the hashing and the record of the outcome after it, each
+   run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
    for everything the answer records, and no hashing in it. Such a step runs

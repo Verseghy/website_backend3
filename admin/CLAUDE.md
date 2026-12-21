@@ -105,7 +105,12 @@ ADR 0005 (bindings) before changing anything here.
   `createTreeHandlers`, and `moveInList`, the move of a record to an index of
   a flat list whose order the editors set by hand, which answers the moved
   record (`src/data-provider/list-order-methods.ts`), registered with
-  `createListOrderHandlers`. They are called through
+  `createListOrderHandlers`, and `getMediaReferences`, the posts and pages
+  whose body names a file of the media library, or a file of a folder, which
+  the dialogs of „Átnevezés” and „Áthelyezés” read when they open, and
+  `renameMedia` and `moveMedia`, which answer the entry under its new path
+  (`src/data-provider/media-methods.ts`), registered with the media
+  library's handlers. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -911,7 +916,16 @@ one that loads a newer version into the form waits for that version's body
 before it saves (`e2e/stale-save.spec.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
-it, still hold. A test that signs
+it, still hold. A test of a list whose rows show the images of records that
+other tests delete for good with their files (the posts, the authors, the
+colleagues) opens the list at an address that already holds a search that
+only its own or seeded rows match (`openPosts` of `e2e/posts.spec.ts`),
+never unsearched, as the sidebar's link opens it: the unsearched first page
+also shows the rows that those tests write and purge at the same time, and a
+thumbnail whose file such a purge removed answers `404`, which the guard
+rightly fails. A list whose images are media-library files that no test
+removes is outside the rule: the banners' image is written once by
+`e2e/banners.spec.ts`, and a banner's purge leaves its file. A test that signs
 out or changes the password ends the seed account's sessions, which the other
 tests share in parallel, and one that changes the account's address stops their
 sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs

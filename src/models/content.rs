@@ -55,6 +55,14 @@
 //! its tag does not verify, takes one of the same permits and waits as long
 //! ([`ContentSanitising::make_copy`], `super::content_serve`, editor.md §8.2).
 //!
+//! **Re-normalisation** (editor.md §8.3): the `content_normalize` task makes
+//! `S(normalise(content))` of every stored body under the same permits
+//! ([`ContentSanitising::renormalise`]), and writes the result, or only its
+//! tag, through [`StoredContent::post_columns`] and
+//! [`StoredContent::page_columns`] (`super::content_normalize`), so that a
+//! re-tagged or rewritten row gets its tag from the same place as every
+//! other write.
+//!
 //! **The search text** of the posts (`content_text`, ADR 0020 §2) is
 //! derived from the stored body, so the write service sets it with every
 //! body, in the same `UPDATE`, not in a `before_save` hook (editor.md §7.7;
@@ -84,9 +92,11 @@ use sea_orm::{
 };
 use tokio::{sync::Semaphore, time::timeout};
 
-use super::_entities::posts;
+use super::_entities::{pages, posts};
 use crate::domain::{
+    content_normalize::{Refusal, diff::unified_diff, diff_labels, renormalise},
     hashing_limits::retry_after_secs,
+    normalise::NormaliseReport,
     rich_text::{
         AdminWrite, ContentError, POLICY_VERSION, RemovalReport, RemovalRule, SanitizePolicy,
         SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
@@ -231,6 +241,25 @@ impl StoredContent {
             ..columns
         }
     }
+
+    /// `columns` with the body set on it, for the `UPDATE` of page `id`:
+    /// `content`, `content_policy` (the current `POLICY_VERSION`) and
+    /// `content_mac`, the integrity tag of the body in that row
+    /// ([`Self::tag`]). A page has no search text: ADR 0020 §2 keeps one
+    /// for the posts alone (`posts.content_text`).
+    ///
+    /// - `id`: the page that the statement writes, and no other: the tag
+    ///   binds the id, so it verifies in that row alone.
+    /// - `columns`: the other columns that the same statement writes.
+    #[must_use]
+    pub fn page_columns(&self, id: i64, columns: pages::ActiveModel) -> pages::ActiveModel {
+        pages::ActiveModel {
+            content: ActiveValue::Set(self.html().to_owned()),
+            content_policy: ActiveValue::Set(Some(POLICY_VERSION.to_owned())),
+            content_mac: ActiveValue::Set(Some(self.tag(ContentEntity::Pages, id))),
+            ..columns
+        }
+    }
 }
 
 /// What an admin write's body comes to, once the sanitiser ran.
@@ -355,6 +384,32 @@ pub struct ContentSanitising {
     /// The key ring that tags every stored body and verifies it on the way
     /// out (editor.md §8.1, §8.2).
     integrity: Arc<ContentIntegrity>,
+}
+
+/// What [`ContentSanitising::renormalise`] made of a stored body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renormalised {
+    /// The body as the normaliser and the sanitiser leave it. Boxed: the
+    /// result holds the body, its search text and the normaliser's report,
+    /// some 250 bytes, and a refusal only a reason and a message (clippy's
+    /// `large_enum_variant`).
+    Settled(Box<RenormalisedBody>),
+    /// The normaliser or the sanitiser refused the body; it keeps its bytes
+    /// and its tag.
+    Refused(Refusal),
+}
+
+/// A stored body brought to the fixed point: [`Renormalised::Settled`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenormalisedBody {
+    /// `S(normalise(body))`, with its tag for the row that it was read from:
+    /// when its bytes are the stored ones, only that tag is new.
+    pub stored: StoredContent,
+    /// What the normaliser changed and observed.
+    pub report: NormaliseReport,
+    /// The unified diff of the stored bytes and the result, when they
+    /// differ; `None` when the body is at the fixed point.
+    pub diff: Option<String>,
 }
 
 /// No permit became free in time, so the body was not read.
@@ -485,6 +540,54 @@ impl ContentSanitising {
     ) -> ModelResult<Result<CachedCopy, Busy>> {
         let sanitizer = Arc::clone(&self.sanitizer);
         self.run(move || make_copy(kind, &body, &sanitizer)).await
+    }
+
+    /// `S(normalise(body))` of a stored body for the `content_normalize`
+    /// task (editor.md §8.3), on a blocking thread under a permit
+    /// ([`Self::run`]), with what the task needs of it made on the same
+    /// thread: the [`StoredContent`] of the result with its tag for the
+    /// row, and, when the result differs from the stored bytes, the
+    /// readable diff of the two for the run report
+    /// (`crate::domain::content_normalize::diff`).
+    ///
+    /// - `entity`, `id`: the row that the body is stored in, whose tag the
+    ///   result gets ([`StoredContent::for_row`]).
+    /// - `body`: the stored body.
+    ///
+    /// The normaliser, the tag and the diff each cost a pass over the body
+    /// or more, so none of them runs on the async executor's thread.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the run panicked. Its permit is free again.
+    pub async fn renormalise(
+        &self,
+        entity: ContentEntity,
+        id: i64,
+        body: String,
+    ) -> ModelResult<Result<Renormalised, Busy>> {
+        let sanitizer = Arc::clone(&self.sanitizer);
+        let integrity = Arc::clone(&self.integrity);
+        self.run(move || match renormalise(&body, &sanitizer) {
+            Err(refusal) => Renormalised::Refused(refusal),
+            Ok(settled) => {
+                let diff = (settled.html.as_str() != body).then(|| {
+                    let (stored_label, normalised_label) = diff_labels(entity, id);
+                    unified_diff(
+                        &stored_label,
+                        &normalised_label,
+                        &body,
+                        settled.html.as_str(),
+                    )
+                });
+                Renormalised::Settled(Box::new(RenormalisedBody {
+                    stored: StoredContent::for_row(settled.html, integrity, entity, id),
+                    report: settled.report,
+                    diff,
+                }))
+            }
+        })
+        .await
     }
 
     /// Sanitises and checks the body of an admin write, on a blocking
@@ -1322,6 +1425,98 @@ mod tests {
             .to_string(),
             "the server is sanitising as many bodies as it may (settings.rich_text); try again \
              in 5 s"
+        );
+    }
+
+    #[test]
+    fn a_page_s_columns_hold_the_body_and_its_tag_for_that_page() {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let output = sanitizer.sanitize("<p>Oldal</p>").expect("a small body");
+        let stored = StoredContent::new(output.html, Arc::new(ring()));
+        let columns = stored.page_columns(
+            9,
+            pages::ActiveModel {
+                title: ActiveValue::Set("Cím".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(columns.content, ActiveValue::Set("<p>Oldal</p>".to_owned()));
+        assert_eq!(columns.title, ActiveValue::Set("Cím".to_owned()));
+        assert_eq!(
+            columns.content_policy,
+            ActiveValue::Set(Some(POLICY_VERSION.to_owned()))
+        );
+        let ActiveValue::Set(Some(tag)) = columns.content_mac else {
+            panic!("{:?}", columns.content_mac);
+        };
+        let page = |id| StoredBody {
+            entity: ContentEntity::Pages,
+            id,
+            content: Some("<p>Oldal</p>"),
+            policy: Some(POLICY_VERSION),
+            mac: Some(tag.as_str()),
+        };
+        assert_eq!(verify(&page(9), &ring()), Verdict::Current);
+        // The tag binds the page's id and the table: not post 9, not page 10.
+        assert_ne!(verify(&page(10), &ring()), Verdict::Current);
+        assert!(!verifies(&tag, "<p>Oldal</p>", 9));
+    }
+
+    #[tokio::test]
+    async fn renormalise_gives_the_fixed_point_its_row_s_tag_and_the_diff() {
+        let sanitising = sanitising(1, HANG);
+        let changed = sanitising
+            .renormalise(ContentEntity::Posts, 5, "<p><b>vastag</b></p>".to_owned())
+            .await
+            .expect("no panic")
+            .expect("a permit");
+        let Renormalised::Settled(changed) = changed else {
+            panic!("{changed:?}");
+        };
+        let RenormalisedBody {
+            stored,
+            report,
+            diff,
+        } = *changed;
+        assert_eq!(stored.html(), "<p><strong>vastag</strong></p>");
+        assert!(verifies(
+            &stored.tag(ContentEntity::Posts, 5),
+            stored.html(),
+            5
+        ));
+        assert!(report.has_hits());
+        let diff = diff.expect("the bytes changed");
+        assert!(
+            diff.starts_with("--- posts/5 stored\n+++ posts/5 normalised\n"),
+            "{diff}"
+        );
+        assert!(diff.contains("\n-<b>vastag\n"), "{diff}");
+        assert!(diff.contains("\n+<strong>vastag\n"), "{diff}");
+
+        let fixed = sanitising
+            .renormalise(ContentEntity::Pages, 2, "<p>Kész</p>".to_owned())
+            .await
+            .expect("no panic")
+            .expect("a permit");
+        let Renormalised::Settled(fixed) = fixed else {
+            panic!("{fixed:?}");
+        };
+        let RenormalisedBody { stored, diff, .. } = *fixed;
+        assert_eq!(stored.html(), "<p>Kész</p>");
+        assert_eq!(diff, None);
+
+        let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        let refused = sanitising
+            .renormalise(ContentEntity::Posts, 6, deep)
+            .await
+            .expect("no panic")
+            .expect("a permit");
+        let Renormalised::Refused(refusal) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            refusal.reason,
+            crate::domain::rich_text::serve::ReadRefusal::ContentTooDeep
         );
     }
 }

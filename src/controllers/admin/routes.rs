@@ -1145,6 +1145,26 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::post("/media/files", media_library::MANAGE, media_library::upload)
             .upload()
             .serving("media", &[AccessAction::Create]),
+        // The posts and pages that name an entry, which the rename and the
+        // move show first, and the two changes themselves.
+        AdminRoute::get(
+            "/media/references",
+            media_library::MANAGE,
+            media_library::references,
+        )
+        .serving("media", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/media/rename",
+            media_library::MANAGE,
+            media_library::rename,
+        )
+        .serving("media", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/media/move",
+            media_library::MANAGE,
+            media_library::move_entry,
+        )
+        .serving("media", &[AccessAction::Edit]),
     ]
 }
 
