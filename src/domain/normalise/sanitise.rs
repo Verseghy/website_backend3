@@ -419,21 +419,23 @@ impl<'p> StyleReview<'p> {
         review
     }
 
-    /// Whether the sanitiser adds to the kept element `node` markup that
-    /// content-v1 locks on it and that it lacks, without reporting it: a
-    /// forced attribute that ammonia appends (a link's `target`, the locked
-    /// `style` of a table and its `tbody`, an embed's `allow`,
-    /// `allowfullscreen` and `referrerpolicy`), the `rel` that ammonia
-    /// appends to every link, and the locked `style` that the structural
-    /// pass gives an image without one. An image that the structural pass
-    /// removes (its `src` is refused or missing) gets nothing, and is not
-    /// counted; the removal is reported. A link is counted whether or not
-    /// the structural pass then unwraps it inside another link (ADR 0037):
-    /// which ones it unwraps depends on how its own parse of ammonia's
-    /// output nests them, which N7 does not repeat, and every such unwrap
-    /// is reported as `nested_link_unwrapped` anyway.
+    /// Whether the sanitiser adds to `element` markup that content-v1 locks
+    /// on it and that it lacks, without reporting it: a forced attribute
+    /// that ammonia appends (a link's `target`, the locked `style` of a
+    /// table and its `tbody`, an embed's `allow`, `allowfullscreen` and
+    /// `referrerpolicy`), the `rel` that ammonia appends to every link, and
+    /// the locked `style` that the structural pass gives an image without
+    /// one. An image or an embed that the structural pass then removes (its
+    /// `src` is refused or missing) gets nothing, and is not counted; the
+    /// removal is reported (research: DECISIONS R69 (D326) for the embed).
+    /// A link is counted whether or not the structural pass then unwraps it
+    /// inside another link (ADR 0037): which ones it unwraps depends on how
+    /// its own parse of ammonia's output nests them, which N7 does not
+    /// repeat, and every such unwrap is reported as `nested_link_unwrapped`
+    /// anyway.
     ///
-    /// - `element`: an element of the input that the sanitiser keeps.
+    /// - `element`: an element of the input that the sanitiser's ammonia
+    ///   step keeps; the structural pass may still remove it, as above.
     /// - `rule`: its content-v1 rule.
     fn lacks_locked_markup(&self, element: &scraper::node::Element, rule: &ElementRule) -> bool {
         let lacks = |attribute: &str| element.attr(attribute).is_none();
@@ -444,6 +446,18 @@ impl<'p> StyleReview<'p> {
                     && element
                         .attr("src")
                         .is_some_and(|src| url_outcome(self.policy, "img", "src", src).is_some())
+            }
+            // An embed whose address the sanitiser refuses, or that has
+            // none, is removed whole by the structural pass (research:
+            // DECISIONS R69 (D326)), so its forced attributes never reach
+            // the output; the removal is reported.
+            "iframe"
+                if element
+                    .attr("src")
+                    .and_then(|src| url_outcome(self.policy, "iframe", "src", src))
+                    .is_none() =>
+            {
+                false
             }
             _ => rule.attributes.iter().any(|attribute| {
                 matches!(attribute.rule, ValueRule::Forced(_)) && lacks(attribute.name)
@@ -1214,8 +1228,13 @@ mod tests {
             r#"<div class="x"><p class="lead">a</p></div>"#,
             r#"<p><strong style="font-weight: normal">b</strong></p>"#,
             r#"<p><img src="data:image/png;base64,AA" alt="kép"></p>"#,
+            // A legacy embed whose address the sanitiser refuses is removed
+            // whole by the structural pass (research: DECISIONS R69 (D326)):
+            // both the refused address and the removal are unplanned, so the
+            // import's review (data-migration.md §7.4, N7) sees the body.
+            r#"<p><iframe src="https://evil.example/embed/x"></iframe></p>"#,
         ));
-        assert_eq!(out, "<p>a</p><p><strong>b</strong></p><p></p>");
+        assert_eq!(out, "<p>a</p><p><strong>b</strong></p><p></p><p></p>");
         assert_eq!(
             unplanned(&report),
             [
@@ -1223,7 +1242,9 @@ mod tests {
                 ("attribute_not_allowed p[class]".to_owned(), 1),
                 ("attribute_not_allowed strong[style]".to_owned(), 1),
                 ("image_src_rejected img[src]".to_owned(), 1),
+                ("embed_src_rejected iframe[src]".to_owned(), 1),
                 ("image_without_src_removed img".to_owned(), 1),
+                ("iframe_without_src_removed iframe".to_owned(), 1),
             ],
             "D146: the style of a renamed mark is reviewed"
         );
@@ -1406,11 +1427,18 @@ mod tests {
             (r#"<p><a href="/x" target="_blank">x</a></p>"#, 1),
             // A table and its `tbody` get their locked styles.
             ("<table><tbody><tr><td>x</td></tr></tbody></table>", 2),
-            // An embed gets its forced attributes.
+            // An embed the structural pass keeps gets its forced
+            // attributes; one it removes, whose address is refused or
+            // missing, gets nothing (research: DECISIONS R69 (D326)).
             (
                 r#"<p data-youtube-video=""><iframe src="https://www.youtube-nocookie.com/embed/AbCdEfGhIjK"></iframe></p>"#,
                 1,
             ),
+            (
+                r#"<p><iframe src="https://evil.example/embed/x"></iframe></p>"#,
+                0,
+            ),
+            (r#"<p><iframe title="Videó"></iframe></p>"#, 0),
             // An image the structural pass keeps gets its locked style; one
             // it removes gets nothing.
             (

@@ -393,7 +393,6 @@ mod tests {
     use crate::domain::rich_text::{
         RemovalReport, SanitizePolicy, Violation,
         integrity::{ContentEntity, MIN_KEY_LEN, MacKey},
-        policy::IFRAME_ALLOW,
     };
 
     /// The sanitiser of the committed configurations.
@@ -543,15 +542,14 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_embed_keeps_no_address_and_a_script_goes() {
+    fn a_foreign_embed_and_a_script_go() {
+        // The embed goes whole, as the image does, because the policy
+        // refuses its address (research: DECISIONS R69 (D326)).
         let dirty = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
              <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
         assert_eq!(
             make_copy(CopyKind::Sanitised, dirty, &sanitizer()),
-            CachedCopy::Clean(format!(
-                "<p>Hír</p><p></p><p><iframe allow=\"{IFRAME_ALLOW}\" allowfullscreen=\"\" \
-                 referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
-            ))
+            CachedCopy::Clean("<p>Hír</p><p></p><p></p>".to_owned())
         );
     }
 
@@ -883,9 +881,10 @@ mod tests {
                 return Err(TestCaseError::fail(format!("a small body is sanitised: {copy:?}")));
             };
             prop_assert!(!html.contains("<script"), "{}", html);
-            // An iframe whose address content-v2 refuses stays as an empty one,
-            // which loads nothing (`embed_src_rejected`, editor.md §7.3).
+            // An iframe whose address the policy refuses goes whole, as an
+            // image without `src` does (research: DECISIONS R69 (D326)).
             prop_assert!(!html.contains("evil.example"), "{}", html);
+            prop_assert!(!html.contains("<iframe"), "{}", html);
             prop_assert!(!html.contains("src="), "{}", html);
             prop_assert!(!html.contains("<img"), "{}", html);
             prop_assert_eq!(make_copy(CopyKind::Sanitised, html, &sanitizer), copy.clone());
