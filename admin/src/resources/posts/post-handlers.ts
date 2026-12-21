@@ -19,7 +19,11 @@
  * sends the `PostEditRequest`, with the body only when the body editor
  * changed it, so a save of the other fields leaves the stored body byte for
  * byte. A create sends no body: the server's create takes none, so a new
- * post gets its body at its first edit. Every route asks for `edit
+ * post gets its body at its first edit. The answer of an update whose body
+ * the sanitiser changed names the body as stored (`normalized`, the drift
+ * canary, ADR 0013 §5), and the update notes what each stored save left as
+ * the post's body (`./saved-bodies.ts`), so that the post form shows the
+ * saved version without reading its body back. Every route asks for `edit
  * posts` (ADR 0007 §4), and a save that publishes or features a post, or
  * changes a published one, for `publish posts` too (ADR 0018 §1.2), as the
  * delete and the restore of a published one do. A restore is refused while
@@ -48,9 +52,14 @@ import {
   createTrashHandlers,
   parseDeletion,
 } from "@/data-provider/trash-handlers"
-import { createWriteHandlers } from "@/data-provider/write-handlers"
+import {
+  createWriteHandlers,
+  updateBasis,
+} from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
 import { isWebAddress } from "@/resources/web-address"
+
+import { noteSavedBody, savedBodyOf } from "./saved-bodies"
 
 /** The ra-core resource name of the posts, as the access map names it. */
 export const POSTS_RESOURCE = "posts"
@@ -168,6 +177,52 @@ export function parsePost(value: unknown): PostResponse | undefined {
   }
   const deletion = parseDeletion(deleted)
   return deletion && { ...post, deleted: deletion }
+}
+
+/**
+ * A post as the answer of one of its saves reads: the post, and the body as
+ * the server stored it, which the drift canary names when the stored body
+ * differs from the sent one (ADR 0013 §5, editor.md §7.7).
+ */
+export interface SavedPost extends PostResponse {
+  /**
+   * The `content` of the answer's `normalized`, the body as stored; `null`
+   * for a `normalized` whose `content` is no text, whose stored body the
+   * page then does not know; missing when the answer carries no
+   * `normalized`. The posts' update handler takes it off before ra-core gets
+   * the post, so that no cache and no form holds it. A create's answer never
+   * has it: the create takes no body (`PostRequest`).
+   */
+  readonly storedContent?: string | null
+}
+
+/**
+ * Reads the answer of a post's create, update or image upload: the post, as
+ * {@link parsePost} reads it, and the stored body of the drift canary. Only
+ * an update that sent a body that the sanitiser changed answers one; the
+ * canary's counts are left for the canary's notice (editor.md §7.7), which
+ * comes with a later unit.
+ *
+ * @param value - the body of the answer.
+ * @returns the post, with `storedContent` when the answer carries
+ *   `normalized`; `undefined` when the post cannot be read. A `normalized`
+ *   that cannot be read does not make the answer unreadable: the server
+ *   stored the save, whose version the next save must be based on.
+ */
+export function parseSavedPost(value: unknown): SavedPost | undefined {
+  const post = parsePost(value)
+  if (post === undefined || !isRecord(value)) {
+    return post
+  }
+  const { normalized } = value
+  if (normalized === undefined) {
+    return post
+  }
+  const content: unknown = isRecord(normalized) ? normalized.content : undefined
+  return {
+    ...post,
+    storedContent: typeof content === "string" ? content : null,
+  }
 }
 
 /**
@@ -301,6 +356,9 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
 /**
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
+ * The `update` is the generic one's, which also notes what the stored save
+ * left as the post's body (`noteSavedBody` of `./saved-bodies.ts`) and
+ * answers the post without the canary's stored body.
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
  *   `restore`, `purge`, `trashMany`, `restoreMany`, `getDefaults`, the history
@@ -309,16 +367,38 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
  */
 export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }
+  const writes = createWriteHandlers({
+    ...resource,
+    parseRow: parseSavedPost,
+    toRequest: postRequest,
+    toUpdateRequest: postEditRequest,
+    imageField: "index_image",
+    createsWithImage: true,
+    galleryField: "images",
+  })
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({
-      ...resource,
-      toRequest: postRequest,
-      toUpdateRequest: postEditRequest,
-      imageField: "index_image",
-      createsWithImage: true,
-      galleryField: "images",
-    }),
+    ...writes,
+    async update(params, context) {
+      const { data } = await writes.update(params, context)
+      // The write handlers read every answer with `parseSavedPost`.
+      const { storedContent, ...post } = data as SavedPost
+      // Before ra-core hears of the save: the form shows the saved version
+      // once ra-core has cached it, and then takes the note
+      // (`./saved-bodies.ts`).
+      const basis = updateBasis(params.data)
+      noteSavedBody(
+        post.id,
+        post.version,
+        savedBodyOf({
+          sent: postEditRequest(params.data).content,
+          normalized: storedContent,
+          basis: basis.version,
+          overwrite: basis.overwrite,
+        })
+      )
+      return { data: post }
+    },
     ...createTrashHandlers(resource),
     ...createHistoryHandlers(POSTS_PATH),
     async getDefaults({ signal }, context) {

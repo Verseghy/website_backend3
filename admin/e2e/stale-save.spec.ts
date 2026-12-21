@@ -10,7 +10,11 @@
  * cover (`post-forms.spec.ts`), so that the two tabs are all it drives. It
  * needs the seed account. Each test deletes its drafts for good afterwards
  * (`written-posts.ts`); their titles hold none of the terms that
- * `posts.spec.ts` searches for.
+ * `posts.spec.ts` searches for. A tab whose form shows a version that it did
+ * not save itself (a save over another one's that sent no body, or the newer
+ * version that it loads) reads that version's body, so a test waits for that
+ * read before it goes on: its save is based on the body that it read, and a
+ * read still under way after the cleanup would answer `404`.
  */
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -66,6 +70,23 @@ function isPostSave(response: {
   return (
     /^\/api\/admin\/posts\/\d+$/.test(new URL(response.url()).pathname) &&
     response.request().method() === "PUT"
+  )
+}
+
+/**
+ * Whether an answer is the one of the page's read of a post's body.
+ *
+ * @param response - an answer that the page received.
+ * @returns `true` for the answer of a `GET` of a post's body.
+ */
+function isBodyRead(response: {
+  url(): string
+  request(): { method(): string }
+}): boolean {
+  return (
+    /^\/api\/admin\/posts\/\d+\/content$/.test(
+      new URL(response.url()).pathname
+    ) && response.request().method() === "GET"
   )
 }
 
@@ -190,6 +211,9 @@ test.describe("two tabs that edit one post", () => {
     try {
       // „Mentés így is”: the first tab's values replace the second tab's save.
       const overwritten = page.waitForResponse(isPostSave)
+      // It sends no body and keeps the second tab's, which the first tab
+      // reads then.
+      const reread = page.waitForResponse(isBodyRead)
       await notice
         .getByRole("button", { name: "Mentés így is", exact: true })
         .click()
@@ -201,6 +225,7 @@ test.describe("two tabs that edit one post", () => {
       })
       await expect(notice).toBeHidden()
       await expect(first.description).toHaveValue("Az első lap szövege")
+      expect((await reread).status()).toBe(200)
 
       // The second tab reads the draft again, which now holds the first
       // tab's values, and its next save goes through.
@@ -223,12 +248,15 @@ test.describe("two tabs that edit one post", () => {
     try {
       // „Újabb változat betöltése”: the stored version, in the place of what
       // the first tab typed.
+      const loaded = page.waitForResponse(isBodyRead)
       await notice
         .getByRole("button", { name: "Újabb változat betöltése", exact: true })
         .click()
       await expect(notice).toBeHidden()
       await expect(first.title).toHaveValue(saved)
       await expect(first.description).toHaveValue("")
+      // The editor reads that version's body, which the save keeps.
+      expect((await loaded).status()).toBe(200)
 
       // The next save is based on that version, and goes through.
       await first.description.fill("A betöltött változat után")

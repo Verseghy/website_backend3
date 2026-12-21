@@ -8,9 +8,12 @@
  * the version lacks the author that a published post needs, the edit page's
  * „Törlés”, a published post, which is read only and has no „Törlés”
  * without „publish posts” (ADR 0018 §1.2), and the body on the „Tartalom”
- * tab (POS-C02): read through serve_content, sent only when it changed, read
- * again after a save (an edit taken back after a save of the other fields is
- * no change, and the editor is read only while the body is read), the read
+ * tab (POS-C02): read through serve_content, sent only when it changed, not
+ * read back after the page's own save, which knows the stored body (the sent
+ * one, the drift canary's, or the one read; an edit taken back after a save of
+ * the other fields is no change), read again for a newer version, while the
+ * editor is read only, after a save over one that sent no body, and when
+ * the post's edit page opens again after its save, the read
  * that failed (a version loaded meanwhile waits for it), the server's
  * refusal of a body at the editor, the refused body's warning, asked again
  * at each reading (research: DECISIONS R69 (D325)), and a version whose body
@@ -960,7 +963,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     expect(saves[0]?.[1]).not.toHaveProperty("content")
   })
 
-  it("saves a changed body with the post, reads it again, and holds no change after it", async () => {
+  it("saves a changed body with the post, shows the saved version without reading it again, and holds no change after it", async () => {
     // Each save stores a new version, as the server's does.
     // The stub answers after `mount` has returned, so `saves` is set.
     const { saves, reads } = mount("/admin/posts/7", {
@@ -969,7 +972,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
         version: `2026-12-20T10:00:00.00000${saves.length}Z`,
       }),
     })
-    await openBody()
+    const body = await openBody()
     await makeHeading()
     await click(save_and_edit)
     await waitFor(() => {
@@ -980,21 +983,89 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
         ],
       ])
     })
-    // The save moves the version, and the body is read again.
-    await waitFor(() => {
-      expect(bodyReads(reads)).toBe(2)
-    })
-    expect(
-      await screen.findByRole("textbox", {
-        name: hu.resources.posts.fields.content,
-      })
-    ).toHaveTextContent("A tárolt szöveg")
+    // The save moves the version, and knows the body that it stored: the
+    // editor stays as it is, and may be changed at once.
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(body.querySelector("h2")).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveAttribute("contenteditable", "true")
+    expect(bodyReads(reads)).toBe(1)
     // What was saved is the stored body now: the next save sends none.
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toHaveLength(2)
     })
     expect(saves[1]?.[1]).not.toHaveProperty("content")
+    expect(bodyReads(reads)).toBe(1)
+  })
+
+  it("shows the body that the server stored in place of the sent one, without reading it", async () => {
+    // The drift canary (ADR 0013 §5): the answer names the stored body.
+    const stored = "<p>A kiszolgáló szövege</p>"
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+        ...(saves.length > 0 && {
+          normalized: { content: stored, rules: [], removals: [] },
+        }),
+      }),
+    })
+    const body = await openBody()
+    await makeHeading()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(body.querySelector("h2")).toBeNull()
+    })
+    expect(body).toHaveTextContent("A kiszolgáló szövege")
+    expect(bodyReads(reads)).toBe(1)
+    // The stored body is the form's: the next save sends none.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("reads the body when the post's edit page opens again after its save, at the saved version", async () => {
+    // A note of the save serves only the form that made it: an edit page
+    // that opens reads the body, as it always does (editor.md §4.5).
+    const { router, saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+    })
+    await openBody()
+    await makeHeading()
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts")
+    }, AFTER_NAVIGATION)
+    expect(saves).toEqual([
+      [
+        "PUT /posts/7",
+        expect.objectContaining({ content: expect.any(String) }),
+      ],
+    ])
+    expect(bodyReads(reads)).toBe(1)
+    // The list replaces the edit page once it is read: until then the
+    // router's transition keeps the edit page, and its editor, on screen.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("textbox", {
+          name: hu.resources.posts.fields.content,
+        })
+      ).toBeNull()
+    }, AFTER_NAVIGATION)
+    expect(reads).toContain("/posts")
+    // The same version as the save answered: nobody saved since.
+    await act(() => router.navigate("/admin/posts/7"))
+    const body = await openBody()
+    await waitFor(() => {
+      expect(bodyReads(reads)).toBe(2)
+    })
+    expect(body.querySelector("h2")).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveAttribute("contenteditable", "true")
   })
 
   it("says when the body cannot be read, keeps the other fields savable, and reads it with „Újra”", async () => {
@@ -1075,8 +1146,8 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
   })
 
   it("sends no body after a save of the other fields, when an edit of the body is taken back", async () => {
-    // The save moves the version and the same body is read again, whose
-    // canonical form the editor still knows.
+    // The save moves the version and keeps the body that the form read,
+    // whose canonical form the editor still knows.
     const { saves, reads } = mount("/admin/posts/7", {
       post: () => ({
         ...DRAFT,
@@ -1090,12 +1161,9 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
       expect(saves).toHaveLength(1)
     })
     expect(saves[0]?.[1]).not.toHaveProperty("content")
-    await waitFor(() => {
-      expect(bodyReads(reads)).toBe(2)
-    })
-    await waitFor(() => {
-      expect(body).toHaveAttribute("contenteditable", "true")
-    })
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(bodyReads(reads)).toBe(1)
+    expect(body).toHaveAttribute("contenteditable", "true")
     // On and off again: the body is as stored.
     await makeHeading()
     await makeHeading()
@@ -1107,27 +1175,28 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     expect(saves[1]?.[1]).not.toHaveProperty("content")
   })
 
-  it("keeps the editor read only while the body of the saved version is read", async () => {
+  it("keeps the editor read only while the body of a newer version is read", async () => {
     // Nothing is typed over a body that the editor has not shown yet.
+    let post: PostResponse = DRAFT
     let release: (() => void) | undefined
-    const { saves, reads } = mount("/admin/posts/7", {
-      post: () => ({
-        ...DRAFT,
-        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
-      }),
+    const { queryClient, reads } = mount("/admin/posts/7", {
+      post: () => post,
       body: (content) =>
         bodyReads(reads) <= 1
           ? Response.json({ content })
           : new Promise((resolve) => {
-              release = () => resolve(Response.json({ content }))
+              release = () =>
+                resolve(Response.json({ content: "<p>Máshol írt szöveg</p>" }))
             }),
     })
-    await userEvent.type(await titleInput(), "!")
     const body = await openBody()
     const bold = () =>
       screen.getByRole("button", { name: hu.editor.toolbar.bold })
     expect(body).toHaveAttribute("contenteditable", "true")
-    await click(save_and_edit)
+    // Another editor's save, which the form reads when the window gets the
+    // focus again: a version that this page did not save.
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000009Z" }
+    await act(() => queryClient.refetchQueries({ stale: true }))
     await waitFor(() => {
       expect(release).toBeDefined()
     })
@@ -1140,7 +1209,35 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
       expect(body).toHaveAttribute("contenteditable", "true")
     })
     expect(bold()).toBeEnabled()
-    expect(body).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveTextContent("Máshol írt szöveg")
+  })
+
+  it("reads the body again after a save over a newer version that sent none", async () => {
+    // „Mentés így is” keeps the other save's body, which the form has not
+    // read (ADR 0064).
+    let post: PostResponse = DRAFT
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => post,
+      refuse: refusal(409, "record_changed"),
+    })
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await userEvent.type(await titleInput(), "!")
+    await openBody()
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000009Z" }
+    await click(save_and_edit)
+    const notice = await screen.findByTestId("stale-save")
+    // The answer of the save over it.
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000010Z" }
+    await userEvent.click(
+      within(notice).getByRole("button", {
+        name: hu.app.form.stale_save.overwrite,
+      })
+    )
+    await waitFor(() => {
+      expect(bodyReads(reads)).toBe(2)
+    })
+    expect(saves[1]?.[1]).toMatchObject({ overwrite: true })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
   })
 
   it("holds back the save of a version loaded while the body could not be read, and saves it once the body is read", async () => {
@@ -1230,11 +1327,15 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     )
   })
 
-  it("asks the refused body's question again for each new reading of the body", async () => {
-    const { saves, reads } = mount("/admin/posts/7", {
+  it("asks the refused body's question again for each new reading of the body, which a save of the other fields is not", async () => {
+    // Whether another editor has saved a newer version.
+    let newer = false
+    const { queryClient, saves, reads } = mount("/admin/posts/7", {
       post: () => ({
         ...DRAFT,
-        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+        version: newer
+          ? "2026-12-20T11:00:00.000001Z"
+          : `2026-12-20T10:00:00.00000${saves.length}Z`,
       }),
       body: () => Response.json({ content: "", refusal: "content_too_deep" }),
     })
@@ -1244,8 +1345,14 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
       screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
     await userEvent.click(tick())
     expect(tick()).toBeChecked()
-    // A save of the other fields reads the body again: the same refusal.
+    // A save of the other fields keeps the stored body, and the answer.
     await click(save_and_edit)
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(bodyReads(reads)).toBe(1)
+    expect(tick()).toBeChecked()
+    // Another editor's version is read again: the same refusal, asked anew.
+    newer = true
+    await act(() => queryClient.refetchQueries({ stale: true }))
     await waitFor(() => {
       expect(bodyReads(reads)).toBe(2)
     })

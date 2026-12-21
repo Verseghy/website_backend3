@@ -55,9 +55,12 @@ import { useThrottle } from "./use-throttle"
 export const SEND_DELAY_MS = 150
 
 /**
- * How many of the bodies it sent the editor remembers: a stored body that
- * the server answers after a save is one of them (the save stores what the
- * editor wrote, byte for byte), and so the stored body's canonical form.
+ * How many of the bodies it sent the editor remembers: the stored body that
+ * its page gives it after a save is one of them (the save stores what the
+ * editor wrote, byte for byte, and the page takes it from the save, not from
+ * a read), and so the stored body's canonical form. A body that the server
+ * changed on the save (the drift canary, editor.md §7.7) is none of them,
+ * and the editor loads it like any other.
  */
 const REMEMBERED_SENDS = 8
 
@@ -166,9 +169,12 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   const storedCanonical = useRef<string | null>(null)
   // The stored body (as shown: `null` as `""`) whose canonical form the
   // editor worked out last, with that form. A later reading of the same
-  // body, after a save of the other fields or any newer reading of an
-  // unchanged record, has the same form, which the editor then knows
-  // without loading the body again (it shows it already).
+  // body, for a newer version of a record whose body did not change (another
+  // editor's save of the other fields, or a save over another one's version
+  // that kept the body), has the same form, which the editor then knows
+  // without loading the body again (it shows it already). After a save of
+  // the other fields by its own page the editor gets the same `stored`
+  // without a reading at all.
   const known = useRef<{
     readonly source: string
     readonly canonical: string
@@ -260,9 +266,9 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
 
   // A new reading of the stored body (another version) has its own
   // canonical form: until the editor knows it, every edit is a change. The
-  // same body as before has the form worked out before. The answer to the
-  // editor's own save is one of the bodies it sent, and so its own canonical
-  // form. Any other body is loaded below, which works its form out.
+  // same body as before has the form worked out before. The stored body
+  // after the editor's own save is one of the bodies it sent, and so its own
+  // canonical form. Any other body is loaded below, which works its form out.
   useEffect(() => {
     if (stored === undefined) {
       storedCanonical.current = null

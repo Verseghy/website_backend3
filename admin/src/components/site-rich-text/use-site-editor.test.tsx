@@ -281,8 +281,8 @@ describe("useSiteEditor", () => {
   })
 
   it("knows the same stored body read again after the version moved, so an edit back to it is no change", async () => {
-    // A save of the other fields moves the version, and the body is read
-    // again: unchanged, canonical or not.
+    // Another editor's save of the other fields moves the version, and the
+    // body of the newer version is read: unchanged, canonical or not.
     for (const stored of [
       STORED,
       "<p>Régi <strong>h</strong><strong>ír</strong></p>",

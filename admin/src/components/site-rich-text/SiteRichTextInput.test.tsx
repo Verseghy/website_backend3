@@ -434,8 +434,9 @@ describe("SiteRichTextInput", () => {
   )
 
   it("refuses a loaded version's body while the stored body is read", async () => {
-    // A version loaded while a saved version's body is read again: the
-    // editor compares it with the stored body only once that is known.
+    // A version loaded while the body of a newer version of the record is
+    // read: the editor compares it with the stored body only once that is
+    // known.
     const onSubmit = mountInput({ stored: undefined })
     await surface()
     loadRevisionBody("<p>Előző változat</p>")

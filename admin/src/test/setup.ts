@@ -9,7 +9,9 @@
  * - Forgets the notes of the own saves (`forgetOwnSaves`, ADR 0064) before
  *   each test: they are the page's, and each test is a page of its own,
  *   whose fake API counts its versions from the start again. A note of an
- *   earlier test would base a save on a version of that test.
+ *   earlier test would base a save on a version of that test. So is the
+ *   body that the last save of a post stored (`forgetSavedBodies`), which a
+ *   later test's post of the same id and version would show unread.
  * - Fails any test that writes to `console.error` without expecting it. The
  *   i18n provider reports a missing Hungarian key through `console.error`
  *   (ADR 0021 §3), so a screen that would show English fails its test. React
@@ -23,6 +25,7 @@ import { cleanup, configure } from "@testing-library/react"
 import { afterEach, beforeEach, vi } from "vitest"
 
 import { forgetOwnSaves } from "@/data-provider/stale-save"
+import { forgetSavedBodies } from "@/resources/posts/saved-bodies"
 
 configure({ asyncUtilTimeout: 5_000 })
 
@@ -82,6 +85,7 @@ let unexpected: unknown[][] = []
 
 beforeEach(() => {
   forgetOwnSaves()
+  forgetSavedBodies()
   unexpected = []
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
     unexpected.push(args)

@@ -40,14 +40,17 @@
  *   its save is refused at the author until the editor picks one or turns
  *   „Közzétéve” off (ADR 0018 §1.3).
  * - The body is read through `serve_content` when the edit page opens and
- *   after each save, and a save sends it only when the editor changed it
- *   (editor.md §4.5). A body that the server refused to serve opens empty
- *   with a warning, and a save of a new body over it asks first (ADR 0108
- *   Q6; research: DECISIONS R69 (D325)). „Visszaállítás erre a változatra”
- *   loads the version's body too, in the editor's form (editor.md §12.4):
- *   a save of it waits until the stored body is read, and a version whose
- *   body came as `""` over a body that holds something asks before the save
- *   empties it.
+ *   for each newer version that the form shows, and a save sends it only
+ *   when the editor changed it (editor.md §4.5). The version of a save that
+ *   the open form made itself is not read when the save tells the body that
+ *   it stored; `./saved-bodies.ts` lists when it does not („Mentés így is”
+ *   without a body, among others). A body that the server refused to serve
+ *   opens empty with a warning, and a save of a new body over it asks first
+ *   (ADR 0108 Q6; research: DECISIONS R69 (D325)). „Visszaállítás erre a
+ *   változatra” loads the version's body too, in the editor's form
+ *   (editor.md §12.4): a save of it waits until the stored body is read, and
+ *   a version whose body came as `""` over a body that holds something asks
+ *   before the save empties it.
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
  *   editor takes it off, so a restore brings it back (ADR 0011 §3; research:
@@ -66,7 +69,7 @@ import {
   useDataProvider,
   useRecordContext,
 } from "ra-core"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useWatch } from "react-hook-form"
 
 import { parseErrorEnvelope } from "@/api/error-envelope"
@@ -98,6 +101,7 @@ import {
 
 import { POSTS_RESOURCE } from "./post-handlers"
 import { PostLink } from "./PostLink"
+import { knownBody, savedBodyAt, type ReadBody } from "./saved-bodies"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
@@ -336,12 +340,15 @@ function contentQueryKey(
 }
 
 /**
- * The body of one post, read through `serve_content` (`getContent`).
+ * The body of one post, read through `serve_content` (`getContent`), unless
+ * this page's own save of the version knows it (`./saved-bodies.ts`).
  *
  * @param props - `id`: the post; `version`: the version of the post that the
- *   form's values are based on, so a save, or a newer reading of a form that
- *   nobody typed into, reads the body again; `readOnly`: whether the writer
- *   lock covers the post.
+ *   form shows, so a newer reading of the record, by a form that nobody
+ *   typed into or under one that did, reads the body again, while the
+ *   version of this form's own save takes the body that the save stored
+ *   when the form knows it; `readOnly`: whether the writer lock covers the
+ *   post.
  * @returns the editor once the body is known; until then the notice of its
  *   read, or why it could not be read with „Újra”, beside the guard that
  *   holds back the save of a version's body loaded meanwhile.
@@ -357,6 +364,11 @@ function PostBody({
 }) {
   const t = useT()
   const dataProvider = useDataProvider<AdminDataProvider>()
+  // The body that the form read or took last, with the version it is of: a
+  // save that sent no body kept it, and a form without one has made no save
+  // and reads the body (`knownBody`). A ref of this editor alone, so a form
+  // that opens again starts without one.
+  const lastBody = useRef<ReadBody | undefined>(undefined)
   const { data, isError, refetch } = useQuery({
     queryKey: contentQueryKey(id, version),
     queryFn: async ({ signal }) => {
@@ -371,6 +383,13 @@ function PostBody({
       }
       return data
     },
+    // The version of this form's own save: the body that the save stored,
+    // without a read, which would answer the same bytes and leave the
+    // editor read only meanwhile. react-query asks once, when it first
+    // meets the version's key, which the form shows only after the posts'
+    // update handler has noted the save; `undefined` reads the body, as it
+    // does for a form that opens (`lastBody` unset).
+    initialData: () => knownBody(savedBodyAt(id, version), lastBody.current),
     // Read when the version changes, never on its own: a body read again
     // under the editor would need to be compared with what was typed.
     staleTime: Infinity,
@@ -378,9 +397,14 @@ function PostBody({
     retry: false,
     networkMode: "always",
   })
+  useEffect(() => {
+    if (data !== undefined) {
+      lastBody.current = { version, body: data }
+    }
+  }, [version, data])
   // The editor opens only once the body is known: what was typed into an
-  // empty editor before would replace the stored body. Later readings (after
-  // a save) keep it open with what it shows.
+  // empty editor before would replace the stored body. Later readings (of a
+  // newer version) keep it open with what it shows.
   // Set while rendering, as React's "storing information from previous
   // renders" does, so the editor never misses the first answer for a render.
   const [opened, setOpened] = useState(false)

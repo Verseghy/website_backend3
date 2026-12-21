@@ -4,8 +4,10 @@
  * Hungarian toolbar, a heading and a table, goes out with the post's `PUT`
  * as the editor's stored HTML, which the server keeps byte for byte (no
  * `normalized` in the answer) and serves back unchanged through
- * `serve_content`; after a reload the editor shows it, and the form holds no
- * change, so the next save sends no body.
+ * `serve_content`; the page reads it back only after a reload, which the
+ * editor then shows, and the form holds no change, so the next save sends no
+ * body. A save knows the body that it stored, so the page reads no body after
+ * its own save (editor.md §4.5).
  *
  * It needs the seed account. The post is created through the API, with the
  * index image that a create needs (POS-H13), and deleted for good after the
@@ -18,7 +20,11 @@ import type { Page, Request } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
-import { purgePosts, writtenPostTitle } from "./written-posts.ts"
+import {
+  expectPostFormRead,
+  purgePosts,
+  writtenPostTitle,
+} from "./written-posts.ts"
 
 /** The table's own style and its body's, as the editor writes them. */
 const TABLE =
@@ -132,6 +138,15 @@ test.describe("the body of a post", () => {
   }) => {
     await signIn(page)
     const id = await createDraft(page)
+    // The methods of the page's own requests for the post's body (those of
+    // `page.request` are not the page's).
+    const bodyReads: string[] = []
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url())
+      if (pathname === `/api/admin/posts/${id}/content`) {
+        bodyReads.push(request.method())
+      }
+    })
     await page.goto(`/admin/posts/${id}`)
     const body = await openBody(page)
     // A draft without a body opens empty, with the hint of an empty editor.
@@ -173,6 +188,10 @@ test.describe("the body of a post", () => {
     const served = await page.request.get(`/api/admin/posts/${id}/content`)
     expect(served.status()).toBe(200)
     expect(await served.json()).toEqual({ content: BODY })
+    // Meanwhile the page shows what it saved, which it did not read back.
+    await expect(body).toHaveAttribute("contenteditable", "true")
+    await expect(body.getByRole("cell", { name: "hétfő" })).toBeVisible()
+    expect(bodyReads).toEqual(["GET"])
 
     await page.reload()
     const reloaded = await openBody(page)
@@ -184,6 +203,10 @@ test.describe("the body of a post", () => {
       reloaded.getByRole("columnheader", { name: "Nap" })
     ).toBeVisible()
     await expect(reloaded.getByRole("cell", { name: "hétfő" })).toBeVisible()
+    // The reload reads the body and the link, which the cleanup must not
+    // outrun.
+    await expectPostFormRead(page)
+    expect(bodyReads).toEqual(["GET", "GET"])
     // A focus and a blur of the editor send what waits: nothing.
     await reloaded.click()
     await page.getByRole("tab", { name: "Tartalom", exact: true }).focus()
@@ -193,6 +216,7 @@ test.describe("the body of a post", () => {
     const second = await save(page, id)
     expect(second.status).toBe(200)
     expect(sent(second.request)).not.toHaveProperty("content")
+    expect(bodyReads).toEqual(["GET", "GET"])
     const again = await page.request.get(`/api/admin/posts/${id}/content`)
     expect(await again.json()).toEqual({ content: BODY })
   })

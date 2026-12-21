@@ -19,7 +19,9 @@
  * opened searched for such a title: the seeded posts have an image that only
  * `posts.spec.ts` writes, and the console guard fails on a missing one. A
  * test that ends with the history open waits until it shows the revision of
- * its last save (`history.ts`).
+ * its last save (`history.ts`), and one that ends on the post's edit page
+ * otherwise waits until the form has read the post's body and link
+ * (`expectPostFormRead` of `written-posts.ts`).
  */
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -29,7 +31,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
-import { purgePosts } from "./written-posts.ts"
+import { expectPostFormRead, purgePosts } from "./written-posts.ts"
 
 /** The address of a stored GIF, at a random name (ADR 0015 §6). */
 const INDEX_IMAGE = /^\/storage\/posts_images\/index\/[0-9a-f]{32}\.gif$/
@@ -179,6 +181,9 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
 
 /**
  * Opens the history of a post and loads an earlier revision into the form.
+ * It returns once the form holds the revision, which its notice says: the
+ * revision's fields are read first, and a check that reads a value as it is,
+ * such as the gallery's addresses, would pass before they are in the form.
  *
  * @param page - the test's page.
  * @param loaded - the number of the revision to load.
@@ -199,6 +204,9 @@ async function openRevision(page: Page, loaded = 1, newest = 2) {
       name: `Visszaállítás erre a változatra: ${loaded}. változat`,
     })
     .click()
+  await expect(
+    page.getByText(`Betöltve az űrlapba: ${loaded}. változat.`)
+  ).toBeVisible()
   return entry
 }
 
@@ -282,6 +290,9 @@ test.describe("the post forms", () => {
     await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
     await page.reload()
     await expect(description).toHaveValue(text)
+    // The reload reads the body and the link too, which the cleanup must not
+    // outrun.
+    await expectPostFormRead(page)
   })
 
   test("save the labels and the author with the post, and the labels alone", async ({
@@ -389,6 +400,7 @@ test.describe("the post forms", () => {
     await openImages(page)
     await expect(shown).toHaveAttribute("src", first)
     await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+    await expectPostFormRead(page)
   })
 
   test("add images to the gallery in order, take them out and bring them back", async ({
@@ -482,6 +494,7 @@ test.describe("the post forms", () => {
     await page.reload()
     await openImages(page)
     expect(await addresses(2)).toEqual([first, second])
+    await expectPostFormRead(page)
   })
 
   test("publish, feature and unpublish a post, which a writer cannot change", async ({
@@ -580,6 +593,8 @@ test.describe("the post forms", () => {
       status: 200,
       body: { published: false, featured: false },
     })
+    // A draft again: the form reads its preview link in place of the address.
+    await expectPostFormRead(page, "preview")
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
     await expect(entry).toContainText("Közzététel visszavonása")
     // The unpublishing wrote revision 4, which the panel reads last.
