@@ -28,8 +28,8 @@
 //!   from PostgreSQL's clock and `updated_by` NULL (ADR 0011 §2, §4); its
 //!   entry's details are the caller's (`domain::content_normalize::rewrite_details`).
 //!   A new tag alone is no change of the record: no revision, `updated_at`
-//!   and `updated_by` stay, and one entry per run counts these rows
-//!   ([`record_retags`]).
+//!   and `updated_by` stay, and one entry per table and run, about the
+//!   table, counts these rows ([`record_retags`]).
 
 use std::num::NonZeroU64;
 
@@ -42,7 +42,7 @@ use serde_json::{Map, Value};
 
 use super::{
     _entities::{pages, posts},
-    activity_log::{self, Entry},
+    activity_log::{self, EntityRef, Entry},
     content::StoredContent,
     revisions::{self, Save, Saved},
 };
@@ -415,25 +415,31 @@ fn read_body<'a>(
     }
 }
 
-/// Writes the one entry of a run for the rows whose tag alone it rewrote
-/// (editor.md §8.3): an `update` by the system, about no one record, whose
-/// details count those rows per table
-/// (`domain::content_normalize::retag_details`). The caller writes it only
-/// when the run rewrote at least one tag, so that a run that changes
-/// nothing writes no entry.
+/// Writes a run's entry for the rows of `entity` whose tag alone it rewrote
+/// (editor.md §8.3): an `update` by the system about the whole table, with
+/// the table's name as its `entity_type` and no `entity_id`, as the import's
+/// entry of a table (data-migration.md §5.4), so that the activity log's
+/// type filter finds it (research: DECISIONS R71 (D339)), and no label,
+/// since it names no record. Its details count those rows
+/// (`domain::content_normalize::retag_details`). The caller writes one per
+/// table, and only for a table in which the run rewrote at least one tag,
+/// so that a run that changes nothing writes no entry.
 ///
 /// - `db`: the application's pool; the entry is a statement of its own,
 ///   after the new tags.
-/// - `details`: the counts.
+/// - `entity`: the table whose new tags the entry counts.
+/// - `details`: the count.
 ///
 /// # Errors
 ///
 /// The errors of `activity_log::record`.
 pub async fn record_retags(
     db: &DatabaseConnection,
+    entity: ContentEntity,
     details: Map<String, Value>,
 ) -> ModelResult<activity_log::Model> {
     let entry = Entry {
+        entity: Some(EntityRef::table(entity.as_str())),
         details: Some(details),
         ..Entry::new(Action::Update)
     };

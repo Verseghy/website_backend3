@@ -1046,8 +1046,8 @@ apart (ADR 0016 §4).
    Loco skill, with its flags and file lists, is not used here, except to
    refuse one of the task's keys that comes twice, which Loco's map of the
    pairs hides by keeping only the last: pass `vars.args()` and the task's
-   keys to `task_arguments::repeated_key`, as `create_account` and
-   `import_mysql` do.
+   keys to `task_arguments::repeated_key`, as `create_account`,
+   `import_mysql` and `content_normalize` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
