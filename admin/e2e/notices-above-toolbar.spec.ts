@@ -29,7 +29,8 @@ import { randomUUID } from "node:crypto"
 import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
-import { writtenLabelName } from "./written-labels.ts"
+import { noticeWith } from "./sonner-notices.ts"
+import { expectLabelUsageShown, writtenLabelName } from "./written-labels.ts"
 import { purgePages, writtenPage } from "./written-pages.ts"
 
 /** The ids of the pages that the running test has created. */
@@ -111,13 +112,27 @@ interface ListUnderTest {
   readonly path: string
   /** Creates three records, which only this test's search finds. */
   readonly create: typeof createLabels
+  /**
+   * Waits until the question of a row's delete has read what it reads when
+   * it opens, before the test answers it: a read answered after the delete
+   * would fail the guard (`expectLabelUsageShown`).
+   */
+  readonly questionRead: typeof expectLabelUsageShown
 }
 
 /** The labels' list. */
-const LABELS: ListUnderTest = { path: "/admin/labels", create: createLabels }
+const LABELS: ListUnderTest = {
+  path: "/admin/labels",
+  create: createLabels,
+  questionRead: expectLabelUsageShown,
+}
 
-/** The pages' list. */
-const PAGES: ListUnderTest = { path: "/admin/pages", create: createPages }
+/** The pages' list, whose question reads nothing. */
+const PAGES: ListUnderTest = {
+  path: "/admin/pages",
+  create: createPages,
+  questionRead: async () => {},
+}
 
 /**
  * A record's row of the list on screen.
@@ -136,24 +151,21 @@ const toolbar = (page: Page) =>
   page.locator('[data-slot="card"]').filter({ hasText: "elem kijelölve" })
 
 /**
- * The notice that says `text`.
- *
- * @param page - the test's page.
- * @param text - the notice's message.
- * @returns the notice.
- */
-const notice = (page: Page, text: string) =>
-  page.locator("[data-sonner-toast]").filter({ hasText: text })
-
-/**
  * Answers the open question of „Törlés” with yes.
  *
  * @param page - the test's page.
  * @param heading - the question.
+ * @param questionRead - waits for what the question reads when it opens
+ *   (`ListUnderTest.questionRead`), or nothing.
  */
-async function confirmDelete(page: Page, heading: string): Promise<void> {
+async function confirmDelete(
+  page: Page,
+  heading: string,
+  questionRead: typeof expectLabelUsageShown = async () => {}
+): Promise<void> {
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("heading", { name: heading })).toBeVisible()
+  await questionRead(dialog)
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(dialog).toHaveCount(0)
 }
@@ -224,9 +236,9 @@ async function deleteOneThenTickTwo(page: Page, list: ListUnderTest) {
   await rowOf(page, first)
     .getByRole("button", { name: "Törlés", exact: true })
     .click()
-  await confirmDelete(page, `Törlöd ezt: „${first}”?`)
+  await confirmDelete(page, `Törlöd ezt: „${first}”?`, list.questionRead)
   await expect(rowOf(page, first)).toHaveCount(0)
-  const rowNotice = notice(page, `A lomtárba került: „${first}”.`)
+  const rowNotice = noticeWith(page, `A lomtárba került: „${first}”.`)
   await expect(rowNotice).toBeVisible()
   // A pointer that rests on a notice keeps it open.
   await rowNotice.hover()
@@ -275,7 +287,7 @@ async function deleteTicked(
   for (const name of names) {
     await expect(rowOf(page, name)).toHaveCount(0)
   }
-  const bulkNotice = notice(page, `${names.length} elem a lomtárba került.`)
+  const bulkNotice = noticeWith(page, `${names.length} elem a lomtárba került.`)
   await expect(bulkNotice).toBeVisible()
   await expect(
     bulkNotice.getByRole("button", { name: "Visszavonás" })
@@ -315,7 +327,7 @@ test.describe("in a phone's window", () => {
       await expect(undo).toBeFocused({ timeout: 500 })
     }).toPass({ timeout: 5_000 })
     await page.keyboard.press("Enter")
-    await expect(notice(page, `Visszaállítva: „${first}”.`)).toBeVisible()
+    await expect(noticeWith(page, `Visszaállítva: „${first}”.`)).toBeVisible()
     await expect(rowOf(page, first)).toBeVisible()
 
     // The two rows are still ticked, and the pointer reaches „Törlés”.

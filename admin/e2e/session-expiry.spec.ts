@@ -35,6 +35,7 @@ import { initials } from "../src/layout/initials.ts"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { notices } from "./sonner-notices.ts"
 import { writtenLabelName } from "./written-labels.ts"
 
 /** The cookie that carries the admin session (ADR 0006 §1). */
@@ -283,6 +284,6 @@ test.describe("the in-place sign-in when the session ends", () => {
       "sign-out answered 401",
       "navigation to /admin/login",
     ])
-    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0)
+    await expect(notices(page)).toHaveCount(0)
   })
 })

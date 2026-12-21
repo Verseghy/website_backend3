@@ -26,6 +26,7 @@ import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeShownNotice, notices } from "./sonner-notices.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
 
 /** The menu items' endpoint. */
@@ -306,7 +307,7 @@ test.describe("a refused step", () => {
     const item = `${group} menüpont`
     const groupId = await createItem(page, group, null)
     const itemId = await createItem(page, item, groupId)
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
 
     // The menücsoport's delete, refused by its item's name (ADR 0018 §3.3).
     await openForm(page, groupId, group)
@@ -315,8 +316,7 @@ test.describe("a refused step", () => {
     await expect(notice).toHaveText(
       `A menücsoport nem törölhető, amíg menüpontok vannak benne. Előbb helyezd át vagy töröld a benne lévő 1 menüpontot! Menüpontok: „${item}”`
     )
-    await notice.getByRole("button", { name: "Bezárás" }).click()
-    await expect(notice).toHaveCount(0)
+    await closeShownNotice(notice)
     await expect(
       treeOf(page).getByRole("link", { name: group, exact: true })
     ).toBeVisible()
@@ -331,7 +331,7 @@ test.describe("a refused step", () => {
     await expect(notice).toHaveText(
       `A menüpont nem állítható vissza, mert a menücsoportja, „${group}”, a lomtárban van. Előbb azt állítsd vissza!`
     )
-    await notice.getByRole("button", { name: "Bezárás" }).click()
+    await closeShownNotice(notice)
     await expect(itemRow).toBeVisible()
 
     // The menücsoport first, then its item. The item's row names the

@@ -27,6 +27,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice } from "./sonner-notices.ts"
 
 /**
  * Sends a write of the admin API with the page's session.
@@ -128,12 +129,7 @@ async function confirmDelete(page: Page): Promise<void> {
  * @param name - the name that the notification gives the account.
  */
 async function expectRestoredNotice(page: Page, name: string): Promise<void> {
-  const notice = page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: `Visszaállítva: „${name}”.` })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
 }
 
 test("a deactivated account is deleted and brought back three ways, deactivated as it was", async ({

@@ -182,4 +182,38 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // admin/CLAUDE.md, "The admin gate": an E2E test finds the notices
+    // (sonner's toasts) through e2e/sonner-notices.ts and closes one with its
+    // closeNotice, which reaches „Bezárás” with the keyboard. A pointer click
+    // on it waited, in CI, until the test's time ran out for a button that
+    // moved under the pointer (that module's documentation says why). So,
+    // anywhere else under e2e/:
+    // - sonner's selector is refused, in a string or a template literal;
+    // - so is a click (click, dblclick, tap) whose own chain names
+    //   „Bezárás” in a literal, such as
+    //   noticeWith(page, text).getByRole("button", { name: "Bezárás" }).click(),
+    //   unless the chain goes through a dialog: a locator named `dialog` or
+    //   getByRole("dialog"), whose „Bezárás” holds still (media, reset-link,
+    //   temporary-password).
+    // A syntax rule sees one expression only, so a click on a locator that an
+    // earlier statement found (const close = ...; await close.click()), or
+    // whose name comes from a constant, passes it; review keeps those out.
+    files: ["e2e/**/*.ts"],
+    ignores: ["e2e/sonner-notices.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...[
+          "Literal[value=/data-sonner-toast/]",
+          "TemplateElement[value.raw=/data-sonner-toast/]",
+          "CallExpression[callee.property.name=/^(click|dblclick|tap)$/]:has(Literal[raw=/Bezárás/]):not(:has(Identifier[name='dialog'])):not(:has(Literal[value='dialog']))",
+        ].map((selector) => ({
+          selector,
+          message:
+            'Find a notice with notices or noticeWith of ./sonner-notices.ts, and close it with closeNotice or closeShownNotice there, never with a pointer click on its „Bezárás”; a dialog\'s „Bezárás” is clicked through a locator named dialog or getByRole("dialog").',
+        })),
+      ],
+    },
+  },
 ])

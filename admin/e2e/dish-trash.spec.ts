@@ -29,6 +29,12 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import { SEED_CANTEEN_DAYS } from "./seed-canteen-days.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  noticeWith,
+  notices,
+} from "./sonner-notices.ts"
 import { purgeDishes, writtenDishName } from "./written-dishes.ts"
 
 /** The first words of every name that this file writes. */
@@ -103,25 +109,6 @@ async function confirmDelete(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0)
 }
 
-/**
- * Expects the notice that says `text`, then closes it and waits until it is
- * gone.
- *
- * A notice stays 4 seconds, or 10 for a delete's notice with its
- * „Visszavonás”, and longer while the pointer is on it. A test that goes on
- * to delete selected rows closes the notices of its earlier steps first, so
- * that the notice of that delete is the only one with „Visszavonás”.
- *
- * @param page - the test's page.
- * @param text - the notice's message.
- */
-async function closeNotice(page: Page, text: string): Promise<void> {
-  const notice = page.locator("[data-sonner-toast]").filter({ hasText: text })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
-}
-
 /** The toolbar of the selected rows. */
 const toolbar = (page: Page) =>
   page.locator('[data-slot="card"]').filter({ hasText: "elem kijelölve" })
@@ -160,9 +147,7 @@ async function deleteSelected(page: Page, count: number) {
     })
   ).toBeVisible()
   await confirmDelete(page)
-  return page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: `${count} elem a lomtárba került.` })
+  return noticeWith(page, `${count} elem a lomtárba került.`)
 }
 
 /**
@@ -322,11 +307,10 @@ test.describe("a dish on the menu of a live canteen day", () => {
     const used = rowOf(page, USED_DISH)
     await used.getByRole("button", { name: "Törlés", exact: true }).click()
     await confirmDelete(page)
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
     await expect(notice).toHaveText(new RegExp(`^${reason}$`))
     await expect(notice).toContainText(seeded[0])
-    await notice.getByRole("button", { name: "Bezárás" }).click()
-    await expect(notice).toHaveCount(0)
+    await closeShownNotice(notice)
     await expect(used).toBeVisible()
 
     // Among others: the free one goes, the used one is named with its

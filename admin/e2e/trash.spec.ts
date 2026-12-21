@@ -17,6 +17,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeShownNotice, noticeWith } from "./sonner-notices.ts"
 import { writtenLabelName } from "./written-labels.ts"
 
 /**
@@ -134,14 +135,11 @@ test("an admin restores and deletes for good, one record and several", async ({
   await expect(toolbar(page)).toContainText("2 elem kijelölve")
   await toolbar(page).getByRole("button", { name: "Visszaállítás" }).click()
   await expect(page.getByText(`Visszaállítva: „${twice}”.`)).toBeVisible()
-  const refused = page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: "Nem sikerült visszaállítani:" })
+  const refused = noticeWith(page, "Nem sikerült visszaállítani:")
   await expect(refused.getByRole("listitem")).toHaveText([
     `Címke: ${twice} – A címke nem állítható vissza, mert már van „${twice}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!`,
   ])
-  await refused.getByRole("button", { name: "Bezárás" }).click()
-  await expect(refused).toHaveCount(0)
+  await closeShownNotice(refused)
   await expect(same).toHaveCount(1)
 
   // The refused one is still selected, and goes for good with another.
