@@ -67,8 +67,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    The snapshot shows only what the module doc of `tests/schema/catalog.rs`
    lists. Before it compares, the test runs the guard of
    `tests/schema/guard.rs`, which fails on anything else in the schema (a
-   view, a sequence, a grant, a policy, a storage parameter, a comment on an
-   index, a disabled foreign-key trigger, ...), within the limits that its
+   view, a sequence, a grant, a policy, a view's storage parameter, a comment
+   on an index, a disabled foreign-key trigger, ...; a table's storage
+   parameters are on its table line), within the limits that its
    module documentation lists, and names each object and the rule that found
    it. A migration
    that needs such an object, in the same PR: extends that reader to show it,

@@ -20,8 +20,11 @@
 //!   (`pg_collation`: provider, locale, a libc `LC_CTYPE` that differs, ICU
 //!   tailoring rules, determinism);
 //! - the ordinary and partitioned tables (`pg_class`), each with UNLOGGED,
-//!   its parent (PARTITION OF with the bound, or INHERITS) and its partition
-//!   key;
+//!   its parent (PARTITION OF with the bound, or INHERITS), its partition
+//!   key, and its storage parameters with those of its TOAST table (`WITH`,
+//!   the TOAST table's with their `toast.` prefix), such as the
+//!   `vacuum_truncate = false` of the tables that vacuum must not truncate
+//!   (`migration/src/m20261221_090000_no_vacuum_truncate.rs`);
 //! - their columns (`pg_attribute`, `pg_attrdef`): type, collation, NOT NULL,
 //!   identity, generation expression and default;
 //! - the comments on those tables and columns (`pg_description`);
@@ -34,8 +37,9 @@
 //! Anything else is not in the snapshot: for example other schemas, views,
 //! sequences and the options of an identity column's sequence, types,
 //! aggregates, operators, text search objects, rules, row-level security and
-//! its policies, privileges, storage parameters and column storage settings,
-//! statistics objects, and comments on any other object. The guard in
+//! its policies, privileges, the storage parameters of any relation other
+//! than these tables (an index's are part of its definition), column storage
+//! settings, statistics objects, and comments on any other object. The guard in
 //! `guard.rs` fails the snapshot test when the database holds any of these,
 //! and names each one. A migration that needs one extends this reader in the
 //! same PR, and stops the guard from reporting it, so that the snapshot still
@@ -101,21 +105,35 @@ pub fn collation_is_read(c: &str) -> String {
 
 /// What `CREATE TABLE` says about table `c` besides its columns and
 /// constraints: UNLOGGED, the parent (PARTITION OF with the bound, or the
-/// INHERITS list) and PARTITION BY. Each part is `NULL` when it does not
-/// apply, so `concat_ws` leaves it out, and a plain table gets empty text.
-/// It reads the parents `p` of [`TABLE_JOINS`].
+/// INHERITS list), PARTITION BY and the storage parameters (`WITH`). Each
+/// part is `NULL` when it does not apply, so `concat_ws` leaves it out, and a
+/// plain table gets empty text. It reads the parents `p` and the TOAST
+/// table's parameters `s` of [`TABLE_JOINS`].
+///
+/// `WITH` lists the table's own parameters, then its TOAST table's with the
+/// `toast.` prefix that `CREATE TABLE` and `ALTER TABLE` write them with
+/// (PostgreSQL stores them on the TOAST table without it), each list in the
+/// order that `reloptions` holds, which is the order the statement gave.
+/// The `NULLIF` drops a `WITH ()`: `concat_ws` of two `NULL`s is empty text,
+/// not `NULL`.
 const TABLE_CLAUSE: &str = "concat_ws(' ', \
      CASE WHEN c.relpersistence = 'u' THEN 'UNLOGGED' END, \
      CASE WHEN c.relispartition \
      THEN 'PARTITION OF ' || p.parents || ' ' || pg_get_expr(c.relpartbound, c.oid) \
      ELSE 'INHERITS (' || p.parents || ')' END, \
-     'PARTITION BY ' || pg_get_partkeydef(c.oid))";
+     'PARTITION BY ' || pg_get_partkeydef(c.oid), \
+     'WITH (' || NULLIF(concat_ws(', ', array_to_string(c.reloptions, ', '), s.toast), '') \
+     || ')')";
 
-/// The `pg_class` row `c` of each table `t`, and its parents `p`, in the
-/// order `INHERITS` lists them, for [`TABLE_CLAUSE`].
+/// The `pg_class` row `c` of each table `t`, its parents `p`, in the order
+/// `INHERITS` lists them, and the storage parameters `s` of its TOAST table,
+/// if it has one, for [`TABLE_CLAUSE`].
 const TABLE_JOINS: &str = "JOIN pg_class c ON c.oid = t.oid \
      LEFT JOIN LATERAL (SELECT string_agg(i.inhparent::regclass::text, ', ' \
-     ORDER BY i.inhseqno) AS parents FROM pg_inherits i WHERE i.inhrelid = c.oid) p ON true";
+     ORDER BY i.inhseqno) AS parents FROM pg_inherits i WHERE i.inhrelid = c.oid) p ON true \
+     LEFT JOIN LATERAL (SELECT string_agg('toast.' || u.option, ', ' ORDER BY u.n) AS toast \
+     FROM pg_class toast, unnest(toast.reloptions) WITH ORDINALITY AS u(option, n) \
+     WHERE toast.oid = c.reltoastrelid) s ON true";
 
 /// The column clause of `CREATE TABLE`: the type, a collation other than the
 /// type's own, NOT NULL, then the identity (`attidentity` `a` or `d`), the

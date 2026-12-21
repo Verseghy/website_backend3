@@ -37,6 +37,9 @@
 //!   a path of many hashes, counted elsewhere, spends at least half of them.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
 //!   test's database slow to answer.
+//! - [`vacuum_truncate`]: the tables that vacuum must not truncate, rows
+//!   that each takes, and their storage parameters as the catalog holds
+//!   them, for the tests of the migration that sets them.
 //! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
 //!   machine stretches with `TEST_TIME_LIMIT_FACTOR`.
 
@@ -59,6 +62,7 @@ pub mod slow_database;
 pub mod stale_save;
 mod time_limit;
 pub mod trash;
+pub mod vacuum_truncate;
 
 use std::{
     collections::BTreeSet,

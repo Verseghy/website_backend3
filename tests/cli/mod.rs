@@ -28,3 +28,4 @@ mod public_site_url;
 mod queue_table;
 mod session_secret;
 mod task_arguments;
+mod vacuum_truncate;

@@ -49,10 +49,12 @@ async fn the_migrated_schema_matches_the_snapshot() {
 /// stored and virtual generated columns, a CHECK, a foreign key, NOT NULL
 /// constraints that are NOT VALID, NO INHERIT or named (beside plain ones,
 /// which only their column lines show), an index, an enabled and a disabled
-/// trigger and their function, a partitioned table with a partition, and an
-/// UNLOGGED table that inherits a NOT NULL column from another. Every name
-/// starts with `probe`. One batch of statements, which `execute_unprepared` sends as a
-/// simple query.
+/// trigger and their function, a partitioned table with a partition, an
+/// UNLOGGED table that inherits a NOT NULL column from another, and storage
+/// parameters: the table's own and its TOAST table's on `probe`, the table's
+/// alone after UNLOGGED and INHERITS on `probe_heir`, and the TOAST table's
+/// alone on `probe_root`. Every name starts with `probe`. One batch of
+/// statements, which `execute_unprepared` sends as a simple query.
 const PROBE: &str = "
     CREATE COLLATION probe_rules (provider = icu, locale = 'hu', rules = '&a < z');
     CREATE COLLATION probe_ctype (provider = libc, lc_collate = 'C', lc_ctype = 'POSIX');
@@ -66,7 +68,9 @@ const PROBE: &str = "
         parent_id bigint REFERENCES probe (id) ON DELETE RESTRICT,
         note text CONSTRAINT probe_note_nn NOT NULL NO INHERIT,
         label text CONSTRAINT probe_label_nn NOT NULL,
-        CONSTRAINT probe_name_check CHECK (name <> 'x'));
+        CONSTRAINT probe_name_check CHECK (name <> 'x'))
+        WITH (fillfactor = 70, vacuum_truncate = false,
+              toast.vacuum_truncate = false, toast.autovacuum_enabled = false);
     ALTER TABLE probe ADD CONSTRAINT probe_parent_id_nn NOT NULL parent_id NOT VALID;
     CREATE INDEX probe_parent_id_idx ON probe (parent_id);
     CREATE TRIGGER probe_guard BEFORE DELETE ON probe
@@ -78,8 +82,10 @@ const PROBE: &str = "
     COMMENT ON COLUMN probe.name IS E'Two\\nlines';
     CREATE TABLE probe_part (id bigint) PARTITION BY LIST (id);
     CREATE TABLE probe_part_one PARTITION OF probe_part FOR VALUES IN (1);
-    CREATE TABLE probe_root (rooted int NOT NULL);
-    CREATE UNLOGGED TABLE probe_heir () INHERITS (probe_root);
+    CREATE TABLE probe_root (rooted int NOT NULL, remark text)
+        WITH (toast.vacuum_truncate = false);
+    CREATE UNLOGGED TABLE probe_heir () INHERITS (probe_root)
+        WITH (autovacuum_enabled = false);
 ";
 
 /// What [`PROBE`] renders as: its collation, table and function sections.
@@ -87,12 +93,15 @@ const PROBE: &str = "
 /// `parent_id` says NOT NULL and the constraint line says NOT VALID. The
 /// plain NOT NULL of `name` has the default name, `probe_name_not_null`, so
 /// it has no line of its own, and neither has the one `probe_heir` inherits,
-/// which keeps its parent's name, `probe_root_rooted_not_null`.
+/// which keeps its parent's name, `probe_root_rooted_not_null`. `WITH` lists
+/// a table's own storage parameters first and then its TOAST table's, each in
+/// the order the statement gave them; `probe_heir` inherits `remark`, which
+/// gives it a TOAST table of its own without parameters.
 const PROBE_TEXT: &str = "\
 collation probe_ctype: provider libc, locale C, ctype POSIX, deterministic
 collation probe_rules: provider icu, locale hu, rules '&a < z', deterministic
 
-table probe
+table probe: WITH (fillfactor=70, vacuum_truncate=false, toast.vacuum_truncate=false, toast.autovacuum_enabled=false)
 comment on table probe: Próba
 column probe.id: bigint NOT NULL GENERATED ALWAYS AS IDENTITY
 column probe.name: text COLLATE hu_icu NOT NULL DEFAULT ''::text
@@ -114,8 +123,9 @@ index probe.probe_pkey: CREATE UNIQUE INDEX probe_pkey ON public.probe USING btr
 trigger probe.probe_guard: CREATE TRIGGER probe_guard BEFORE DELETE ON public.probe FOR EACH ROW EXECUTE FUNCTION probe_reject()
 trigger probe.probe_off: CREATE TRIGGER probe_off BEFORE UPDATE ON public.probe FOR EACH ROW EXECUTE FUNCTION probe_reject() -- tgenabled = D
 
-table probe_heir: UNLOGGED INHERITS (probe_root)
+table probe_heir: UNLOGGED INHERITS (probe_root) WITH (autovacuum_enabled=false)
 column probe_heir.rooted: integer NOT NULL
+column probe_heir.remark: text
 
 table probe_part: PARTITION BY LIST (id)
 column probe_part.id: bigint
@@ -123,8 +133,9 @@ column probe_part.id: bigint
 table probe_part_one: PARTITION OF probe_part FOR VALUES IN ('1')
 column probe_part_one.id: bigint
 
-table probe_root
+table probe_root: WITH (toast.vacuum_truncate=false)
 column probe_root.rooted: integer NOT NULL
+column probe_root.remark: text
 
 function probe_reject(): CREATE OR REPLACE FUNCTION public.probe_reject()
     |  RETURNS trigger

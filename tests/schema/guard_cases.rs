@@ -373,20 +373,64 @@ const CASES: &[Case] = &[
             ("pg_class.owner", "index probe_one", "owned by pg_monitor"),
         ],
     },
+    // The table line shows a read table's storage parameters and its TOAST
+    // table's (`catalog::TABLE_CLAUSE`), so the guard reports none of them.
     Case {
-        name: "storage parameters of a table and of its TOAST table",
+        name: "storage parameters of a table and of its TOAST table, which its line shows",
         sql: "CREATE TABLE probe (one text) \
-              WITH (fillfactor = 70, toast.autovacuum_enabled = false)",
+              WITH (fillfactor = 70, vacuum_truncate = false, \
+              toast.autovacuum_enabled = false, toast.vacuum_truncate = false)",
+        expected: &[],
+    },
+    // The same parameters on relations that the reader does not show: a
+    // table outside schema `public` and a materialized view, each with a
+    // TOAST table of its own, because both have a text column.
+    Case {
+        name: "storage parameters of a table outside schema public and of a materialized view",
+        sql: "CREATE SCHEMA probe; \
+              CREATE TABLE probe.probe (one text) \
+              WITH (fillfactor = 70, toast.autovacuum_enabled = false); \
+              CREATE MATERIALIZED VIEW probe WITH (vacuum_truncate = false, \
+              toast.vacuum_truncate = false) AS SELECT 'x'::text AS one",
         expected: &[
+            ("pg_namespace.created", "schema probe", "not read"),
+            ("pg_class.created", "table probe.probe", "not read"),
             (
                 "pg_class.storage_parameters",
-                "table probe",
+                "table probe.probe",
                 "fillfactor=70",
             ),
             (
                 "pg_class.toast_storage_parameters",
-                "table probe",
+                "table probe.probe",
                 "autovacuum_enabled=false",
+            ),
+            ("pg_class.created", "materialized view probe", "not read"),
+            (
+                "pg_class.storage_parameters",
+                "materialized view probe",
+                "vacuum_truncate=false",
+            ),
+            (
+                "pg_class.toast_storage_parameters",
+                "materialized view probe",
+                "vacuum_truncate=false",
+            ),
+        ],
+    },
+    // A plain view's storage parameter, the example that AGENTS.md and
+    // recipe 1 of the project skill give: a view is never a table that the
+    // reader reads, so its `security_barrier` stays reported by name. A view
+    // has no TOAST table, so the second rule has nothing to report.
+    Case {
+        name: "a view with a storage parameter",
+        sql: "CREATE VIEW probe WITH (security_barrier = true) AS SELECT 1 AS one",
+        expected: &[
+            ("pg_class.created", "view probe", "not read"),
+            (
+                "pg_class.storage_parameters",
+                "view probe",
+                "security_barrier=true",
             ),
         ],
     },
