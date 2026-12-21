@@ -696,6 +696,13 @@ mod tests {
         assert_eq!(schema["example"], json!("2026-09-01"));
         assert_eq!(schema["description"], json!(CALENDAR_DATE_DESCRIPTION));
         assert_eq!(<CalendarDate as utoipa::ToSchema>::name(), "CalendarDate");
+        // No `format`: a chrono date would be described as RFC 3339's.
+        assert!(schema.get("format").is_none(), "{schema}");
+        // The published text is written for API users; the binding keeps
+        // the admin's (above).
+        let description = schema["description"].as_str().expect("a description");
+        assert!(description.contains("`YYYY-MM-DD`"), "{description}");
+        assert!(!description.contains("send it back"), "{description}");
         // The example is a day that the type reads.
         assert_eq!(
             serde_json::from_value::<CalendarDate>(schema["example"].clone()).ok(),

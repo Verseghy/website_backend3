@@ -56,10 +56,17 @@
 //!   preview), the error mapper and the `304` middleware.
 //! - [`canteen`]: `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of
 //!   the canteen's menus (public-api.md §7.8).
+//! - [`media`]: the base of every absolute media URL (public-api.md §2.3),
+//!   the handle that `App::after_context` stores.
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
+//! - [`posts`]: `GET /api/v1/posts/{id}`, one published post (public-api.md
+//!   §7.3).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
+//! - [`warnings`]: the once-log of the warnings that public answers log
+//!   about stored values they cannot send as stored, the handle that
+//!   `App::after_context` stores.
 //!
 //! Each public endpoint slice (ADR 0025 §3, class (c)) merges its module's
 //! routes in [`routes`] and adds its operation to the document.
@@ -85,8 +92,11 @@ use crate::dtos::v1::error::{Error, ErrorCode};
 
 pub mod caching;
 pub mod canteen;
+pub mod media;
 pub mod openapi;
+pub mod posts;
 pub mod site_settings;
+pub mod warnings;
 
 /// The `Access-Control-Allow-Origin` value of every `/api/v1` response
 /// (ADR 0014). [`cors_layer`] sends it through `Any`; the router fallback
@@ -118,6 +128,7 @@ pub type PublicLayers = ServiceBuilder<
 pub fn routes() -> Routes {
     Routes::new()
         .merge(openapi::routes())
+        .merge(posts::routes())
         .merge(site_settings::routes())
         .merge(canteen::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
@@ -380,6 +391,12 @@ mod tests {
                 .handlers
                 .iter()
                 .any(|handler| handler.uri == canteen::ROUTE && handler.actions == [Method::GET])
+        );
+        assert!(
+            routes
+                .handlers
+                .iter()
+                .any(|handler| handler.uri == posts::ROUTE && handler.actions == [Method::GET])
         );
         assert_eq!(METHODS, [Method::GET, Method::HEAD]);
     }

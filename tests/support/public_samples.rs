@@ -50,7 +50,7 @@
 use std::collections::BTreeSet;
 
 use backend3::controllers::v1::{
-    canteen::ROUTE as CANTEEN_WEEK_ROUTE, openapi::DOCUMENT_ROUTE,
+    canteen::ROUTE as CANTEEN_WEEK_ROUTE, openapi::DOCUMENT_ROUTE, posts::ROUTE as POST_ROUTE,
     site_settings::ROUTE as SETTINGS_ROUTE,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -157,6 +157,18 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             "the site settings are one record without an id or a trash (public-api.md §3, \
              §6.13), so no twin exists; tests/requests/public_settings.rs asserts its fields",
         ),
+    },
+    // One published post (public-api.md §7.3): the post of `Label counts`
+    // with six labels (`fixtures::posts::SIX_LABELS`), each also linked to its
+    // label's trashed twin, so the twin check has a post, an author and six
+    // labels to miss. No query parameter: the preview `token` comes with its
+    // own slice, and until then it is an unknown parameter.
+    RouteSamples {
+        route: POST_ROUTE,
+        path: &[("id", "132")],
+        query: &[],
+        fixtures: &["Label counts"],
+        rows: Rows::Twinned,
     },
     // One ISO week of menus (public-api.md §7.8): ISO week 1 of 2026, whose
     // days of two calendar years the `New-year week` writes, each day and

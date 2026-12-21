@@ -68,6 +68,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 
 pub mod canteen_days;
+pub mod posts;
 pub mod site_settings;
 
 /// The first id of the twin range. Fixture rows keep their ids below it,
@@ -110,6 +111,34 @@ impl fmt::Debug for Fixture {
 /// Every registered fixture. An endpoint slice adds the §17.1 fixtures its
 /// tests read, each with the twins of its public rows.
 pub const FIXTURES: &[Fixture] = &[
+    Fixture {
+        name: "Empty body",
+        load: posts::load_empty_body,
+    },
+    Fixture {
+        name: "No description",
+        load: posts::load_no_description,
+    },
+    Fixture {
+        name: "Gallery",
+        load: posts::load_gallery,
+    },
+    Fixture {
+        name: "Label counts",
+        load: posts::load_label_counts,
+    },
+    Fixture {
+        name: "Trashed label",
+        load: posts::load_trashed_label,
+    },
+    Fixture {
+        name: "Draft with legacy token",
+        load: posts::load_legacy_draft,
+    },
+    Fixture {
+        name: "Trashed posts",
+        load: posts::load_trashed_posts,
+    },
     Fixture {
         name: "Site settings",
         load: site_settings::load,

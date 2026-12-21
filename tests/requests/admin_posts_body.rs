@@ -56,14 +56,14 @@ use crate::support::{self, trash::call};
 
 /// A body with what the fallback removes: a script, an image without a
 /// usable source (P7 (g)) and an embed of a host that the policy refuses.
-const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
+pub(super) const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
      <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
 
 /// What the sanitiser makes of [`DIRTY`]: the script, the image and the embed
 /// are gone, the embed whole, because the policy refuses its address
 /// (`embed_src_rejected`, editor.md §7.3, §7.5; research: DECISIONS R69
 /// (D326)).
-const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
+pub(super) const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
 
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
@@ -101,7 +101,7 @@ fn count(ctx: &AppContext, series: &str) -> u64 {
 }
 
 /// The app's count of reads of unverified post bodies.
-fn resanitized(ctx: &AppContext) -> u64 {
+pub(super) fn resanitized(ctx: &AppContext) -> u64 {
     count(
         ctx,
         "backend3_rich_text_read_resanitized_total{entity=\"posts\"}",
@@ -109,7 +109,7 @@ fn resanitized(ctx: &AppContext) -> u64 {
 }
 
 /// The app's count of copies refused for `reason`.
-fn failed(ctx: &AppContext, reason: &str) -> u64 {
+pub(super) fn failed(ctx: &AppContext, reason: &str) -> u64 {
     count(
         ctx,
         &format!("backend3_rich_text_sanitize_failed_total{{reason=\"{reason}\"}}"),
@@ -170,7 +170,7 @@ async fn revision_with(ctx: &AppContext, id: i64, number: i32, reason: &str, bod
 /// Work for `ContentSanitising::run` that holds its permit until the test
 /// releases it: the work, the signal that it has started, and the sender
 /// that ends it.
-fn held_run() -> (
+pub(super) fn held_run() -> (
     impl FnOnce() -> bool + Send + 'static,
     oneshot::Receiver<()>,
     Sender<()>,
