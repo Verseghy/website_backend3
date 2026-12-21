@@ -42,6 +42,7 @@ mod login_throttle;
 mod media;
 mod media_library;
 mod media_library_relocate;
+mod media_library_trash;
 mod media_library_upload;
 pub(crate) mod menu_items;
 mod menu_items_move;

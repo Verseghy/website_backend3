@@ -104,12 +104,14 @@ function DeletedRecords(props: DeletedRecordsProps) {
 }
 
 /**
- * Shows the notice of a bulk delete.
+ * Shows the notice of a bulk delete: also the media library's, whose moved
+ * entries its „Visszavonás” restores by their trash ids
+ * (`src/resources/media/DeleteMediaButtons.tsx`).
  *
  * @param resource - the ra-core resource.
  * @param outcome - the records that moved, and the refused ones.
  */
-function showOutcome(
+export function showBulkDeleteOutcome(
   resource: string,
   { done, refused }: BulkTrashOutcome
 ): void {
@@ -166,7 +168,7 @@ function DeleteSelected({
     rows,
     through: resource,
     onOutcome: (outcome) => {
-      showOutcome(resource, outcome)
+      showBulkDeleteOutcome(resource, outcome)
     },
   })
   const isOne = rows.length === 1

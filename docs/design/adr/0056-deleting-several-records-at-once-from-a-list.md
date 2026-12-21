@@ -1,6 +1,6 @@
 # 0056. Deleting several records at once from a list
 
-- Status: Accepted (2026-12-08)
+- Status: Amended by [0110](0110-deleting-several-media-library-entries-at-once.md) (2026-12-19)
 - Decision questions: none: records the maintainer's answer of 2026-12-08 to item D194 of the decision register (research: DECISIONS R43 (D194)), on whether the admin's lists let people delete several records together. It amends [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §8.
 
 ## Context

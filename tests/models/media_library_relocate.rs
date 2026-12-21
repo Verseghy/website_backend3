@@ -50,7 +50,7 @@ fn name(text: &str) -> FolderName {
 /// A volume whose `uploads/` holds an invented tree, and the path of that
 /// folder: `a.pdf`, `ke\u{301}p.jpg` (in NFD), `README`, and the folders
 /// `docs` with `docs/terv.pdf` and `docs/belső/b.pdf`, and `üres`.
-fn volume() -> (TempMedia, PathBuf) {
+pub(super) fn volume() -> (TempMedia, PathBuf) {
     let volume = TempMedia::new();
     let uploads = volume.settings().root.join("uploads");
     fs::create_dir_all(uploads.join("docs/belső")).expect("create");
@@ -69,7 +69,7 @@ fn volume() -> (TempMedia, PathBuf) {
 
 /// Every entry below `dir`, without following a link: a file's content, a
 /// folder as `/`, and a link as `-> ` and its target.
-fn tree(dir: &Path) -> BTreeMap<String, String> {
+pub(super) fn tree(dir: &Path) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(folder) = stack.pop() {

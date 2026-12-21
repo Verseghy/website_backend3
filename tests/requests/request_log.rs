@@ -32,7 +32,8 @@ const CHAIN: &str = "198.51.100.1, 192.0.2.99, 203.0.113.9";
 /// The last value of [`CHAIN`].
 const CLIENT: &str = "203.0.113.9";
 
-/// The log output of this thread.
+/// The log output of this thread, for the tests that read what a request
+/// or a model logged.
 #[derive(Clone, Default)]
 pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
 
@@ -54,7 +55,7 @@ impl Log {
     }
 
     /// [`Log::capture`] at `level`, another than production's.
-    pub(super) fn capture_at(level: &LogLevel) -> (Self, DefaultGuard) {
+    pub(crate) fn capture_at(level: &LogLevel) -> (Self, DefaultGuard) {
         let log = Self::default();
         let writer = log.clone();
         let subscriber = registry()

@@ -174,7 +174,7 @@ impl<'de> Deserialize<'de> for TrashIdsRequest {
 /// Refuses a bulk step of no record, or of more than [`MAX_STEP_RECORDS`].
 ///
 /// - `count`: how many records the request names.
-fn check_length<E: Error>(count: usize) -> Result<(), E> {
+pub(super) fn check_length<E: Error>(count: usize) -> Result<(), E> {
     if (1..=MAX_STEP_RECORDS).contains(&count) {
         return Ok(());
     }

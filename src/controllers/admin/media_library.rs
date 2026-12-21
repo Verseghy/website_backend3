@@ -152,7 +152,7 @@ impl MediaLibrary {
     /// The wire form of `entry`.
     ///
     /// - `entry`: a folder or file of the library.
-    fn response(&self, entry: &Entry) -> MediaEntryResponse {
+    pub(super) fn response(&self, entry: &Entry) -> MediaEntryResponse {
         let is_file = entry.size.is_some();
         MediaEntryResponse {
             id: entry.path.to_string(),
@@ -505,7 +505,7 @@ impl UploadFailure {
                 StoreError::FileExists(_) | StoreError::Library(LibraryError::NameTaken),
                 _,
             ) => UploadOutcome::Conflict,
-            Self::Store(StoreError::Library(_), _) => UploadOutcome::Failed,
+            Self::Store(StoreError::Library(_) | StoreError::Trash(_), _) => UploadOutcome::Failed,
         }
     }
 
