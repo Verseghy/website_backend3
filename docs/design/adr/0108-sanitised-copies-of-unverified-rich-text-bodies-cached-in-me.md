@@ -64,7 +64,7 @@ The copy is made on Tokio's blocking pool under one of the content write service
 
 ### 5. A refused body in the editor (Q6)
 
-As built, the edit read answers `""` for a refused body, as D97 has every read do, and says nothing more. No admin screen saves a post's body yet, so nothing can be lost today. The body editor's slice adds a warning before a save over a refused body if the answer to Q6 asks for one; a history revert of a refused revision loads `""` in the same way, which the history's rich-text view handles with it.
+The slice that built the read answered `""` for a refused body, as D97 has every read do, and said nothing more, while no admin screen saved a post's body. Asked Q6, the maintainer answered "Tell the editor and warn before saving" on 2026-12-20 (research: DECISIONS R69 (D325)). As built by the body editor's slice (parity POS-C02): the edit read still serves `""` for a refused body, and `ContentResponse` gains the optional member `refusal`, the reason as `ContentRefusal` (`content_too_large`, `content_too_deep`, `content_not_normalisable` or `invariant_violated`, the four reasons of §6), only beside that `""` and left out otherwise, so an answer without it reads as before. The body editor shows the Hungarian warning with the reason above an empty editor, and a save that would store a new body over the refused one is held back at the input until the editor ticks that it replaces the stored body (`editor.refused.*`); a save of the post's other fields sends no body and needs no tick, and each new reading of the body asks again. The warning promises no copy of the refused body: a revision holds it only where a write stored it with that revision (an import, or a save under an older policy), and the history serves such a copy as `""` too (§6), so the warning sends the editor to the site's operator. A history revert of a refused revision still loads `""`, which the editor cannot tell from an empty body: loaded over a stored body that holds something, it warns and asks before a save empties the body (editor.md §12.4, "As built"), and the history's rich-text view handles it further.
 
 ### 6. Readings that ask nothing new
 
@@ -83,10 +83,10 @@ As built, the edit read answers `""` for a refused body, as D97 has every read d
   - Up to about 32 MiB of memory per process go to the cache when many large bodies fall back at once.
   - A read can now answer `503` when the sanitiser is busy, which a public client must retry, and a burst of such reads can make the editors' saves answer `503` too (§2).
   - Every read checks the tag on the async executor's thread, one HMAC-SHA256 pass over the body, and a fallback also hashes the body there for its cache key: at the rate that `models::content::StoredContent::for_row` cites (about 70 ms for 8 MiB on a CPU without SHA instructions), about 1.3 ms a pass for a body of 150 KB and about 35 ms at the admin API's 4 MiB request limit. The admin's reads are rare; a public route reads on every request.
-  - Until Q6 is answered and the body editor exists, a refused body reaches the editor as `""`, like an empty one (§5).
+  - A refused body reaches the editor as `""` with its reason (§5): the editor shows an empty body, and an editor who ticks the question replaces it with what was typed there.
 - Follow-up work:
   - The public routes of editor.md §8.2 (`/api/v1` posts, the draft preview and pages) and the page body's admin read call `ContentServing::serve_content` in their slices. Before a public route does, its slice measures the hashing above and decides whether a large body is hashed on a blocking thread instead.
-  - The body editor's slice follows the answer to Q6, and loads a display copy, from the edit read or a revert, through the loss guard of editor.md §4.5.
+  - The body editor's slice follows the answer to Q6 (§5), and loads a display copy, from the edit read or a revert, through the loss guard of editor.md §4.5 (done: editor.md §4.5 and §12.4, "As built").
   - The hub-monitoring ADR alerts on any increase of `backend3_rich_text_read_resanitized_total` and `backend3_rich_text_sanitize_failed_total` (ADR 0013, follow-up 6).
   - Once release 1 runs, compare the read path's p95 latency with and without hits before the cache gets a second use.
 - What must be true in code and tests:
