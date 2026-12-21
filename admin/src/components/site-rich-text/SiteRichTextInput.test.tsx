@@ -1,0 +1,500 @@
+/**
+ * The body editor in ra-core's form (editor.md §4.5, parity POS-C02): the
+ * stored body under its label, a save without a change that sends no body,
+ * a change that goes into the form as the stored HTML, the loss guard's
+ * banner and its refusal of a changed body, the refused body's warning and
+ * its question (ADR 0108 Q6; research: DECISIONS R69 (D325)), the revert of
+ * a version without a body and of a display copy, which the loss guard
+ * covers too (editor.md §12.4), the empty copy's warning and question, a
+ * loaded version over a refused body, the refusal of a loaded body while
+ * the stored body is read and the guard that stands in for the input until
+ * then, the hint of an empty editor (§4.3 row 14), and the read-only input.
+ */
+import { act, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { CoreAdminContext, Form, ResourceContextProvider } from "ra-core"
+import { useEffect } from "react"
+import { useFormContext, type UseFormReturn } from "react-hook-form"
+import { describe, expect, it, vi } from "vitest"
+
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { renderHungarian } from "@/test/render"
+
+import { SiteRichTextInput, UnreadRichTextGuard } from "./SiteRichTextInput"
+
+/** The heading button of the toolbar, which changes the first block. */
+const H2 = hu.editor.toolbar.heading.replace("%{level}", "2")
+
+/** The toolbar's rule button, which makes any body hold something. */
+const RULE = hu.editor.toolbar.rule
+
+/** The form of the last mounted input, as the history panel reaches it. */
+let form: UseFormReturn | undefined
+
+/**
+ * Hands the surrounding form to the test.
+ *
+ * @param props - `onForm`: takes the form after each render.
+ */
+function FormHandle({
+  onForm,
+}: {
+  readonly onForm: (form: UseFormReturn) => void
+}) {
+  const context = useFormContext()
+  useEffect(() => {
+    onForm(context)
+  })
+  return null
+}
+
+/**
+ * Loads a revision's body into the form after it was mounted, as
+ * „Visszaállítás erre a változatra” does (`LoadedRevision.tsx`: a dirty
+ * value that is validated at once; editor.md §12.4).
+ *
+ * @param value - the revision's `content`: its display copy, or `null` for a
+ *   version without a body; `undefined` is „Betöltés visszavonása” of a
+ *   form whose record has no body member.
+ */
+function loadRevisionBody(value: string | null | undefined): void {
+  act(() => {
+    form?.setValue("content", value, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+  })
+}
+
+/**
+ * Mounts a post form with the body editor and a save button.
+ *
+ * @param options - `stored`: the served body; `refusal`: why it was refused;
+ *   `readOnly`: the input's prop. The record is a post without a body
+ *   member, as `PostResponse` is.
+ * @returns the form's `onSubmit` stub.
+ */
+function mountInput({
+  stored,
+  refusal,
+  readOnly,
+}: {
+  readonly stored: string | null | undefined
+  readonly refusal?: ContentRefusal
+  readonly readOnly?: boolean
+}) {
+  const onSubmit = vi.fn()
+  renderHungarian(
+    <CoreAdminContext
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+    >
+      <ResourceContextProvider value="posts">
+        <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
+          <SiteRichTextInput
+            source="content"
+            label="resources.posts.fields.content"
+            helperText="resources.posts.help.content"
+            stored={stored}
+            refusal={refusal}
+            readOnly={readOnly}
+          />
+          <FormHandle
+            onForm={(context) => {
+              form = context
+            }}
+          />
+          <button type="submit">{hu.ra.action.save}</button>
+        </Form>
+      </ResourceContextProvider>
+    </CoreAdminContext>
+  )
+  return onSubmit
+}
+
+/**
+ * Mounts a post form with the guard in the body editor's place, as the post
+ * form has it while the stored body is read, and a save button.
+ *
+ * @returns the form's `onSubmit` stub.
+ */
+function mountGuard() {
+  const onSubmit = vi.fn()
+  renderHungarian(
+    <CoreAdminContext
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+    >
+      <ResourceContextProvider value="posts">
+        <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
+          <UnreadRichTextGuard source="content" />
+          <FormHandle
+            onForm={(context) => {
+              form = context
+            }}
+          />
+          <button type="submit">{hu.ra.action.save}</button>
+        </Form>
+      </ResourceContextProvider>
+    </CoreAdminContext>
+  )
+  return onSubmit
+}
+
+/** The editing surface. */
+const surface = () =>
+  screen.findByRole("textbox", { name: hu.resources.posts.fields.content })
+
+/** Presses the save button. */
+const save = () =>
+  userEvent.click(screen.getByRole("button", { name: hu.ra.action.save }))
+
+/**
+ * The values of the form's one save.
+ *
+ * @param onSubmit - the form's stub.
+ * @returns the saved values.
+ */
+async function saved(
+  onSubmit: ReturnType<typeof mountInput>
+): Promise<Record<string, unknown>> {
+  await waitFor(() => {
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+  return onSubmit.mock.calls[0]?.[0] as Record<string, unknown>
+}
+
+/**
+ * Turns the first block into a heading with the toolbar, once the body is
+ * shown.
+ */
+async function changeBody(): Promise<void> {
+  await userEvent.click(await screen.findByRole("button", { name: H2 }))
+}
+
+describe("SiteRichTextInput", () => {
+  it("shows the stored body under its label and help text, and saves no body unchanged", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    const editor = await surface()
+    expect(editor).toHaveTextContent("Régi hír")
+    expect(editor).toHaveAttribute("contenteditable", "true")
+    expect(editor).toHaveAccessibleDescription(hu.resources.posts.help.content)
+    expect(
+      screen.getByRole("toolbar", { name: hu.editor.toolbar.label })
+    ).toBeVisible()
+    await save()
+    const values = await saved(onSubmit)
+    expect(values.content).toBeUndefined()
+    expect(values.title).toBe("Hír")
+  })
+
+  it("puts a changed body into the form as its stored HTML", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    await changeBody()
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<h2>Régi hír</h2>")
+  })
+
+  it("names what a loaded body would lose, and refuses a changed body over it", async () => {
+    // editor.md §4.5: the load-time loss guard, noLegacyLoss.
+    const onSubmit = mountInput({
+      stored: '<p><span style="font-family: Arial">Régi hír</span></p>',
+    })
+    await surface()
+    const banner = within(
+      screen
+        .getAllByRole("alert")
+        .find((alert) => alert.textContent?.includes(hu.editor.loss.title)) ??
+        document.body
+    )
+    expect(
+      banner.getByText(
+        hu.editor.loss.body.replace(
+          "%{facts}",
+          "<span>, span[style], span[style] font-family"
+        )
+      )
+    ).toBeVisible()
+    await changeBody()
+    await save()
+    expect(await screen.findByText(hu.editor.loss.blocked)).toBeVisible()
+    expect(await surface()).toHaveAccessibleDescription(
+      `${hu.resources.posts.help.content} ${hu.editor.loss.blocked}`
+    )
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("saves the other fields of a post whose body would lose something, while the body is unchanged", async () => {
+    const onSubmit = mountInput({
+      stored: '<p><span style="font-family: Arial">Régi hír</span></p>',
+    })
+    await surface()
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("warns of a refused body, and asks before a new body replaces it", async () => {
+    // ADR 0108 Q6; research: DECISIONS R69 (D325).
+    const onSubmit = mountInput({ stored: "", refusal: "content_too_deep" })
+    await surface()
+    expect(screen.getByText(hu.editor.refused.title)).toBeVisible()
+    expect(
+      screen.getByText(
+        hu.editor.refused.body.replace(
+          "%{reason}",
+          hu.editor.refused.content_too_deep
+        )
+      )
+    ).toBeVisible()
+    // Unchanged, the save keeps the stored body and asks nothing.
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+    onSubmit.mockClear()
+
+    await changeBody()
+    await save()
+    expect(
+      await screen.findByText(hu.editor.refused.confirm_required)
+    ).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
+    )
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.refused.confirm_required)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<h2></h2>")
+  })
+
+  it.each([
+    ["content_too_large", hu.editor.refused.content_too_large],
+    ["content_not_normalisable", hu.editor.refused.content_not_normalisable],
+    ["invariant_violated", hu.editor.refused.invariant_violated],
+  ] as const)("names the reason %s", async (refusal, reason) => {
+    mountInput({ stored: "", refusal })
+    await surface()
+    expect(
+      screen.getByText(hu.editor.refused.body.replace("%{reason}", reason))
+    ).toBeVisible()
+  })
+
+  it("loads a version without a body as the empty body, which the save sends", async () => {
+    // A revision's `content: null`: the first version, which the create
+    // stored without a body.
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    expect(await surface()).toHaveTextContent("Régi hír")
+    loadRevisionBody(null)
+    await waitFor(async () => {
+      expect((await surface()).textContent).toBe("")
+    })
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe("<p></p>")
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<p></p>")
+  })
+
+  it("loads a revision's display copy in the editor's form, which the save sends", async () => {
+    // editor.md §12.4: the copy is canonicalised before the save; this one
+    // loses nothing, so the save goes through.
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    loadRevisionBody("<h3>Előző változat</h3>\n<p>szöveg</p>")
+    await waitFor(async () => {
+      expect(await surface()).toHaveTextContent("Előző változatszöveg")
+    })
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe(
+        "<h3>Előző változat</h3><p>szöveg</p>"
+      )
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe(
+      "<h3>Előző változat</h3><p>szöveg</p>"
+    )
+  })
+
+  it("holds back the save of a revision whose display copy would lose something", async () => {
+    // The loss guard of editor.md §4.5 covers a loaded copy too (§12.4).
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    loadRevisionBody(
+      '<p><span style="font-family: Arial">Előző változat</span></p>'
+    )
+    expect(await screen.findByText(hu.editor.loss.title)).toBeVisible()
+    await save()
+    expect(await screen.findByText(hu.editor.loss.blocked)).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // „Betöltés visszavonása” puts the record's value back, no body: the
+    // stored body shows again, and the save keeps it.
+    loadRevisionBody(undefined)
+    await waitFor(async () => {
+      expect(await surface()).toHaveTextContent("Régi hír")
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.loss.title)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("warns of a version whose body came as an empty copy over a body that holds something, and asks before the save empties it", async () => {
+    // editor.md §12.4, "As built": the history sends a refused copy as "" too.
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    loadRevisionBody("")
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    expect(screen.getByText(hu.editor.empty_copy.body)).toBeVisible()
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe("<p></p>")
+    })
+    await save()
+    expect(
+      await screen.findByText(hu.editor.empty_copy.confirm_required)
+    ).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.empty_copy.confirm })
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByText(hu.editor.empty_copy.confirm_required)
+      ).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe("<p></p>")
+  })
+
+  it("takes the empty copy's question away once the body holds something, and after „Betöltés visszavonása”", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    loadRevisionBody("")
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: RULE }))
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toMatch(/^<hr/)
+    onSubmit.mockClear()
+
+    loadRevisionBody("")
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    loadRevisionBody(undefined)
+    await waitFor(async () => {
+      expect(await surface()).toHaveTextContent("Régi hír")
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("asks nothing of an empty copy over an empty body, which it leaves as it is", async () => {
+    const onSubmit = mountInput({ stored: "" })
+    await surface()
+    loadRevisionBody("")
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBeUndefined()
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it.each([
+    ["an empty copy", ""],
+    ["a version without a body", null],
+  ] as const)(
+    "sends %s over a refused body as the empty body, after the refused body's question",
+    async (_name, copy) => {
+      // The refused body is not the empty document shown in its place, so
+      // the version's empty body is a change, which D325's question covers.
+      const onSubmit = mountInput({ stored: "", refusal: "content_too_large" })
+      await surface()
+      loadRevisionBody(copy)
+      await waitFor(() => {
+        expect(form?.getValues("content")).toBe("<p></p>")
+      })
+      // The refused body's question asks; the empty copy's does not.
+      expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+      await save()
+      expect(
+        await screen.findByText(hu.editor.refused.confirm_required)
+      ).toBeVisible()
+      expect(onSubmit).not.toHaveBeenCalled()
+      await userEvent.click(
+        screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
+      )
+      await save()
+      expect((await saved(onSubmit)).content).toBe("<p></p>")
+    }
+  )
+
+  it("refuses a loaded version's body while the stored body is read", async () => {
+    // A version loaded while the body of a newer version of the record is
+    // read: the editor compares it with the stored body only once that is
+    // known.
+    const onSubmit = mountInput({ stored: undefined })
+    await surface()
+    loadRevisionBody("<p>Előző változat</p>")
+    await save()
+    expect(await screen.findByText(hu.editor.unread.blocked)).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("stands in for the input with a guard that refuses a loaded body until the load is undone", async () => {
+    const onSubmit = mountGuard()
+    for (const copy of ["<p>Előző változat</p>", null]) {
+      loadRevisionBody(copy)
+      await save()
+      expect(await screen.findByText(hu.editor.unread.blocked)).toBeVisible()
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+    loadRevisionBody(undefined)
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.unread.blocked)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("shows its hint in an empty body only, and none while it is read only", async () => {
+    const hint = (editor: HTMLElement) =>
+      editor
+        .querySelector("[data-placeholder]")
+        ?.getAttribute("data-placeholder")
+    const onSubmit = mountInput({ stored: "" })
+    const empty = await surface()
+    expect(hint(empty)).toBe(hu.editor.placeholder)
+    expect(empty.firstElementChild).toHaveClass("is-editor-empty")
+    // A hint is a decoration of the view, never a change of the body.
+    expect(empty).toHaveTextContent("")
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("shows no hint over a body", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    const filled = await surface()
+    expect(filled.querySelector("[data-placeholder]")).toBeNull()
+  })
+
+  it("shows no hint in an empty body that is read only", async () => {
+    mountInput({ stored: "", readOnly: true })
+    const locked = await surface()
+    expect(locked.querySelector("[data-placeholder]")).toBeNull()
+  })
+
+  it("shows a read-only body with its toolbar closed", async () => {
+    mountInput({ stored: "<p>Régi hír</p>", readOnly: true })
+    const editor = await surface()
+    expect(editor).toHaveAttribute("contenteditable", "false")
+    expect(screen.getByRole("button", { name: H2 })).toBeDisabled()
+    expect(
+      screen.getByRole("button", { name: hu.editor.toolbar.bold })
+    ).toBeDisabled()
+  })
+})

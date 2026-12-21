@@ -6,10 +6,20 @@
  * refusals at their inputs, the history with a revert, the switches of the
  * „Közzététel” tab, which a revert leaves as they are (ADR 0063), also when
  * the version lacks the author that a published post needs, the edit page's
- * „Törlés”, and a published post, which is read only and has no „Törlés”
- * without „publish posts” (ADR 0018 §1.2). The
- * picker and the image input themselves are tested in `RecordPicker.test.tsx`
- * and `ImageInput.test.tsx`. What every resource
+ * „Törlés”, a published post, which is read only and has no „Törlés”
+ * without „publish posts” (ADR 0018 §1.2), and the body on the „Tartalom”
+ * tab (POS-C02): read through serve_content, sent only when it changed, not
+ * read back after the page's own save, which knows the stored body (the sent
+ * one, the drift canary's, or the one read; an edit taken back after a save of
+ * the other fields is no change), read again for a newer version, while the
+ * editor is read only, after a save over one that sent no body, and when
+ * the post's edit page opens again after its save, the read
+ * that failed (a version loaded meanwhile waits for it), the server's
+ * refusal of a body at the editor, the refused body's warning, asked again
+ * at each reading (research: DECISIONS R69 (D325)), and a version whose body
+ * came empty. The picker and the image input
+ * themselves are tested in `RecordPicker.test.tsx` and `ImageInput.test.tsx`,
+ * and the body editor in `components/site-rich-text/`. What every resource
  * form shares is tested with the labels (`labels/LabelForm.test.tsx`,
  * `history/`), and the tabs in `FormTabs.test.tsx`. The rules are the server's
  * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts` against
@@ -121,8 +131,17 @@ const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
   actor: { kind: "user", name: ME.name, active: true },
 }))
 
-/** The display copy of revision 1's body. */
-const BODY_COPY = '<p>Régi <b>hír</b> <img src="/storage/uploads/x.jpg"></p>'
+/** The post's stored body, as its body route serves it at first. */
+const STORED_BODY = "<p>A tárolt szöveg</p>"
+
+/**
+ * The display copy of revision 1's body: what the sanitiser keeps, with two
+ * equal neighbours that the editor's form joins (editor.md §6, §12.4).
+ */
+const BODY_COPY = "<p>Régi <strong>h</strong><strong>ír</strong></p>"
+
+/** What the editor stores for {@link BODY_COPY}. */
+const BODY_COPY_STORED = "<p>Régi <strong>hír</strong></p>"
 
 /** The fields of revision 1, every one that the server sends. */
 const REVISION_FIELDS: RevisionFieldsResponse = {
@@ -205,7 +224,10 @@ function linkOf({ id, published, author_id }: PostResponse): PostLinkResponse {
  *   default; `refuse`: the answer to the first save, if it is refused;
  *   `defaults`: the answer to the question for today's date, {@link TODAY} by
  *   default; `revision`: the fields of both revisions, {@link REVISION_FIELDS}
- *   by default.
+ *   by default; `body`: the answer of the post's body route for the stored
+ *   body, which a save with `content` replaces, or a promise of it, which
+ *   holds the read back until a test settles it; by default the
+ *   `ContentResponse` of that body, which starts as {@link STORED_BODY}.
  * @returns the memory router, the query client, the saves received so far,
  *   each as its method and path and its {@link sentBody}, and the paths read.
  */
@@ -217,17 +239,21 @@ function mount(
     refuse,
     defaults = () => Response.json({ date: TODAY }),
     revision = REVISION_FIELDS,
+    body = (content) => Response.json({ content }),
   }: {
     readonly post?: PostResponse | (() => PostResponse)
     readonly me?: MeResponse
     readonly refuse?: () => Response
     readonly defaults?: () => Response
     readonly revision?: RevisionFieldsResponse
+    readonly body?: (content: string | null) => Response | Promise<Response>
   } = {}
 ) {
   const saves: [string, unknown][] = []
   const reads: string[] = []
   const current = () => (typeof post === "function" ? post() : post)
+  // The stored body, which only a save that sends one changes.
+  let storedBody: string | null = STORED_BODY
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname, searchParams } = new URL(
       String(input),
@@ -244,10 +270,19 @@ function mount(
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
     if (method !== "GET") {
-      saves.push([`${method} ${path}`, sentBody(init?.body)])
-      return saves.length === 1 && refuse !== undefined
-        ? refuse()
-        : Response.json(current(), { status: path === "/posts" ? 201 : 200 })
+      const sent = sentBody(init?.body)
+      saves.push([`${method} ${path}`, sent])
+      if (saves.length === 1 && refuse !== undefined) {
+        return refuse()
+      }
+      if (
+        typeof sent === "object" &&
+        sent !== null &&
+        typeof (sent as { content?: unknown }).content === "string"
+      ) {
+        storedBody = (sent as { content: string }).content
+      }
+      return Response.json(current(), { status: path === "/posts" ? 201 : 200 })
     }
     reads.push(path)
     switch (path) {
@@ -276,6 +311,8 @@ function mount(
         return Response.json({ data: [], total: 0 })
       case "/posts/7/link":
         return Response.json(linkOf(current()))
+      case "/posts/7/content":
+        return body(storedBody)
       default:
         throw new Error(`unexpected request: ${method} ${path}`)
     }
@@ -468,8 +505,12 @@ describe("creating a post", () => {
       await userEvent.click(screen.getByRole("tab", { name }))
       return within(screen.getByRole("tabpanel", { name }))
     }
+    // The server's create takes no body: it is written on the edit page.
     const content = await open(tabs.content)
-    expect(await content.findByText(tabs.coming)).toBeVisible()
+    expect(
+      await content.findByText(hu.resources.posts.content.after_create)
+    ).toBeVisible()
+    expect(content.queryByRole("textbox")).toBeNull()
     const images = await open(tabs.images)
     const button = await images.findByRole("button", { name: choose })
     expect(button).toBeVisible()
@@ -824,7 +865,7 @@ describe("editing a draft", () => {
     const compared = screen.getByRole("table", {
       name: hu.history.compare.title,
     })
-    expect(compared.querySelector("b, img")).toBeNull()
+    expect(compared.querySelector("strong")).toBeNull()
     await click(LOAD_FIRST)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("2026-01-05")
@@ -840,9 +881,8 @@ describe("editing a draft", () => {
     expect(kept).toHaveTextContent(/^Ez a mező a betöltött változatban /)
     expect(switches().featured).not.toBeChecked()
     await click(save_and_edit)
-    // The form loads the body's copy with the other fields, but has no body
-    // editor yet, so the save sends no `content` and the stored body stays
-    // (editor.md §12.4, "As built").
+    // The form loads the body's copy with the other fields, in the editor's
+    // form, which the save sends (editor.md §12.4).
     await waitFor(() => {
       expect(saves).toEqual([
         [
@@ -858,6 +898,7 @@ describe("editing a draft", () => {
             published: false,
             index_image: "/storage/posts_images/index/0f1e.jpg",
             images: ["/storage/posts_images/2a3b.jpg"],
+            content: BODY_COPY_STORED,
             revert_of: 1,
             version: DRAFT.version,
           },
@@ -878,6 +919,478 @@ describe("editing a draft", () => {
     }, AFTER_NAVIGATION)
     // The trash step states no version (ADR 0064 §4).
     expect(saves).toEqual([["DELETE /posts/7", null]])
+  })
+})
+
+/**
+ * Opens the „Tartalom” tab once the form is on screen.
+ *
+ * @returns the body editor's editing surface, once the body is read.
+ */
+async function openBody(): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByRole("tab", { name: tabs.content }))
+  return screen.findByRole("textbox", {
+    name: hu.resources.posts.fields.content,
+  })
+}
+
+/** Turns the body's first block into a heading with the toolbar. */
+async function makeHeading(): Promise<void> {
+  await click(hu.editor.toolbar.heading.replace("%{level}", "2"))
+}
+
+/**
+ * How many times the page read the post's body.
+ *
+ * @param reads - the paths read, from {@link mount}.
+ */
+const bodyReads = (reads: readonly string[]) =>
+  reads.filter((path) => path === "/posts/7/content").length
+
+describe("the body on the „Tartalom” tab (POS-C02)", () => {
+  it("shows the stored body that serve_content answers, and a save of the other fields sends none", async () => {
+    const { saves, reads } = mount("/admin/posts/7")
+    await userEvent.type(await titleInput(), "!")
+    const body = await openBody()
+    expect(body).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveAttribute("contenteditable", "true")
+    expect(body).toHaveAccessibleDescription(help.content)
+    expect(bodyReads(reads)).toBe(1)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("saves a changed body with the post, shows the saved version without reading it again, and holds no change after it", async () => {
+    // Each save stores a new version, as the server's does.
+    // The stub answers after `mount` has returned, so `saves` is set.
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+    })
+    const body = await openBody()
+    await makeHeading()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ content: "<h2>A tárolt szöveg</h2>" }),
+        ],
+      ])
+    })
+    // The save moves the version, and knows the body that it stored: the
+    // editor stays as it is, and may be changed at once.
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(body.querySelector("h2")).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveAttribute("contenteditable", "true")
+    expect(bodyReads(reads)).toBe(1)
+    // What was saved is the stored body now: the next save sends none.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+    expect(bodyReads(reads)).toBe(1)
+  })
+
+  it("shows the body that the server stored in place of the sent one, without reading it", async () => {
+    // The drift canary (ADR 0013 §5): the answer names the stored body.
+    const stored = "<p>A kiszolgáló szövege</p>"
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+        ...(saves.length > 0 && {
+          normalized: { content: stored, rules: [], removals: [] },
+        }),
+      }),
+    })
+    const body = await openBody()
+    await makeHeading()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(body.querySelector("h2")).toBeNull()
+    })
+    expect(body).toHaveTextContent("A kiszolgáló szövege")
+    expect(bodyReads(reads)).toBe(1)
+    // The stored body is the form's: the next save sends none.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("reads the body when the post's edit page opens again after its save, at the saved version", async () => {
+    // A note of the save serves only the form that made it: an edit page
+    // that opens reads the body, as it always does (editor.md §4.5).
+    const { router, saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+    })
+    await openBody()
+    await makeHeading()
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts")
+    }, AFTER_NAVIGATION)
+    expect(saves).toEqual([
+      [
+        "PUT /posts/7",
+        expect.objectContaining({ content: expect.any(String) }),
+      ],
+    ])
+    expect(bodyReads(reads)).toBe(1)
+    // The list replaces the edit page once it is read: until then the
+    // router's transition keeps the edit page, and its editor, on screen.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("textbox", {
+          name: hu.resources.posts.fields.content,
+        })
+      ).toBeNull()
+    }, AFTER_NAVIGATION)
+    expect(reads).toContain("/posts")
+    // The same version as the save answered: nobody saved since.
+    await act(() => router.navigate("/admin/posts/7"))
+    const body = await openBody()
+    await waitFor(() => {
+      expect(bodyReads(reads)).toBe(2)
+    })
+    expect(body.querySelector("h2")).toHaveTextContent("A tárolt szöveg")
+    expect(body).toHaveAttribute("contenteditable", "true")
+  })
+
+  it("says when the body cannot be read, keeps the other fields savable, and reads it with „Újra”", async () => {
+    // ra-core reports a failed call of the data provider on the console.
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {})
+    let fails = true
+    const { saves, reads } = mount("/admin/posts/7", {
+      body: (content) =>
+        fails ? refusal(503, "server_busy")() : Response.json({ content }),
+    })
+    await userEvent.type(await titleInput(), "!")
+    await userEvent.click(
+      await screen.findByRole("tab", { name: tabs.content })
+    )
+    expect(
+      await screen.findByText(hu.resources.posts.content.unreadable)
+    ).toBeVisible()
+    expect(reported).toHaveBeenCalled()
+    expect(
+      screen.queryByRole("textbox", { name: hu.resources.posts.fields.content })
+    ).toBeNull()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+
+    fails = false
+    const before = bodyReads(reads)
+    await click(hu.resources.posts.content.retry)
+    expect(
+      await screen.findByRole("textbox", {
+        name: hu.resources.posts.fields.content,
+      })
+    ).toHaveTextContent("A tárolt szöveg")
+    expect(bodyReads(reads)).toBeGreaterThan(before)
+    expect(screen.queryByText(hu.resources.posts.content.unreadable)).toBeNull()
+  })
+
+  it("warns of a body that the server refused to serve, and asks before a new one replaces it", async () => {
+    // ADR 0108 Q6; research: DECISIONS R69 (D325).
+    const { saves } = mount("/admin/posts/7", {
+      body: () => Response.json({ content: "", refusal: "content_too_large" }),
+    })
+    await openBody()
+    expect(screen.getByText(hu.editor.refused.title)).toBeVisible()
+    expect(
+      screen.getByText(
+        hu.editor.refused.body.replace(
+          "%{reason}",
+          hu.editor.refused.content_too_large
+        )
+      )
+    ).toBeVisible()
+    await makeHeading()
+    await click(save_and_edit)
+    expect(
+      await screen.findByText(hu.editor.refused.confirm_required)
+    ).toBeVisible()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
+    )
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["PUT /posts/7", expect.objectContaining({ content: "<h2></h2>" })],
+      ])
+    })
+  })
+
+  it("is read only on a published post that a writer opens", async () => {
+    mount("/admin/posts/7", { post: { ...DRAFT, published: true } })
+    expect(await openBody()).toHaveAttribute("contenteditable", "false")
+    expect(
+      screen.getByRole("button", { name: hu.editor.toolbar.bold })
+    ).toBeDisabled()
+  })
+
+  it("sends no body after a save of the other fields, when an edit of the body is taken back", async () => {
+    // The save moves the version and keeps the body that the form read,
+    // whose canonical form the editor still knows.
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+    })
+    await userEvent.type(await titleInput(), "!")
+    const body = await openBody()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(bodyReads(reads)).toBe(1)
+    expect(body).toHaveAttribute("contenteditable", "true")
+    // On and off again: the body is as stored.
+    await makeHeading()
+    await makeHeading()
+    expect(body.querySelector("h2")).toBeNull()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("keeps the editor read only while the body of a newer version is read", async () => {
+    // Nothing is typed over a body that the editor has not shown yet.
+    let post: PostResponse = DRAFT
+    let release: (() => void) | undefined
+    const { queryClient, reads } = mount("/admin/posts/7", {
+      post: () => post,
+      body: (content) =>
+        bodyReads(reads) <= 1
+          ? Response.json({ content })
+          : new Promise((resolve) => {
+              release = () =>
+                resolve(Response.json({ content: "<p>Máshol írt szöveg</p>" }))
+            }),
+    })
+    const body = await openBody()
+    const bold = () =>
+      screen.getByRole("button", { name: hu.editor.toolbar.bold })
+    expect(body).toHaveAttribute("contenteditable", "true")
+    // Another editor's save, which the form reads when the window gets the
+    // focus again: a version that this page did not save.
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000009Z" }
+    await act(() => queryClient.refetchQueries({ stale: true }))
+    await waitFor(() => {
+      expect(release).toBeDefined()
+    })
+    expect(body).toHaveAttribute("contenteditable", "false")
+    expect(bold()).toBeDisabled()
+    act(() => {
+      release?.()
+    })
+    await waitFor(() => {
+      expect(body).toHaveAttribute("contenteditable", "true")
+    })
+    expect(bold()).toBeEnabled()
+    expect(body).toHaveTextContent("Máshol írt szöveg")
+  })
+
+  it("reads the body again after a save over a newer version that sent none", async () => {
+    // „Mentés így is” keeps the other save's body, which the form has not
+    // read (ADR 0064).
+    let post: PostResponse = DRAFT
+    const { saves, reads } = mount("/admin/posts/7", {
+      post: () => post,
+      refuse: refusal(409, "record_changed"),
+    })
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await userEvent.type(await titleInput(), "!")
+    await openBody()
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000009Z" }
+    await click(save_and_edit)
+    const notice = await screen.findByTestId("stale-save")
+    // The answer of the save over it.
+    post = { ...DRAFT, version: "2026-11-30T08:00:00.000010Z" }
+    await userEvent.click(
+      within(notice).getByRole("button", {
+        name: hu.app.form.stale_save.overwrite,
+      })
+    )
+    await waitFor(() => {
+      expect(bodyReads(reads)).toBe(2)
+    })
+    expect(saves[1]?.[1]).toMatchObject({ overwrite: true })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("holds back the save of a version loaded while the body could not be read, and saves it once the body is read", async () => {
+    // ra-core reports a failed call of the data provider on the console.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    let fails = true
+    const { saves } = mount("/admin/posts/7", {
+      body: (content) =>
+        fails ? refusal(503, "server_busy")() : Response.json({ content }),
+    })
+    await userEvent.click(
+      await screen.findByRole("tab", { name: tabs.content })
+    )
+    expect(
+      await screen.findByText(hu.resources.posts.content.unreadable)
+    ).toBeVisible()
+    await click(hu.history.title)
+    await click(LOAD_FIRST)
+    await click(save_and_edit)
+    // The version's copy is sent only once the editor has loaded it.
+    expect(await screen.findByText(hu.editor.unread.blocked)).toBeVisible()
+    expect(saves).toEqual([])
+
+    fails = false
+    await click(hu.resources.posts.content.retry)
+    expect(
+      await screen.findByRole("textbox", {
+        name: hu.resources.posts.fields.content,
+      })
+    ).toHaveTextContent("Régi hír")
+    await waitFor(() => {
+      expect(screen.queryByText(hu.editor.unread.blocked)).toBeNull()
+    })
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({
+            content: BODY_COPY_STORED,
+            revert_of: 1,
+          }),
+        ],
+      ])
+    })
+  })
+
+  it("shows the server's refusal of a body under the editor, keeps the body and focuses the editor", async () => {
+    // ADR 0094: the envelope of the first finding, on `content`, and every
+    // finding in `problems`. ra-core reports the refused save on the console.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const src = "/storage/uploads/kep.jpg"
+    const { saves } = mount("/admin/posts/7", {
+      refuse: () =>
+        Response.json(
+          {
+            error: "image_alt_missing",
+            description: "English text",
+            field: "content",
+            params: { index: 1, src },
+            problems: [
+              { code: "image_alt_missing", index: 1, detail: { src } },
+            ],
+          },
+          { status: 422 }
+        ),
+    })
+    const body = await openBody()
+    await makeHeading()
+    // Away from the tab: the refused save opens it again.
+    await userEvent.click(screen.getByRole("tab", { name: tabs.properties }))
+    await click(save_and_edit)
+    const message = hu.errors.image_alt_missing.replace("%{index}", "1")
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(body).toHaveAccessibleDescription(`${help.content} ${message}`)
+    await waitFor(() => {
+      expect(body).toHaveFocus()
+    })
+    expect(body.querySelector("h2")).toHaveTextContent("A tárolt szöveg")
+    // The stub refuses only the first save.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).toEqual(
+      expect.objectContaining({ content: "<h2>A tárolt szöveg</h2>" })
+    )
+  })
+
+  it("asks the refused body's question again for each new reading of the body, which a save of the other fields is not", async () => {
+    // Whether another editor has saved a newer version.
+    let newer = false
+    const { queryClient, saves, reads } = mount("/admin/posts/7", {
+      post: () => ({
+        ...DRAFT,
+        version: newer
+          ? "2026-12-20T11:00:00.000001Z"
+          : `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+      body: () => Response.json({ content: "", refusal: "content_too_deep" }),
+    })
+    await userEvent.type(await titleInput(), "!")
+    await openBody()
+    const tick = () =>
+      screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
+    await userEvent.click(tick())
+    expect(tick()).toBeChecked()
+    // A save of the other fields keeps the stored body, and the answer.
+    await click(save_and_edit)
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(bodyReads(reads)).toBe(1)
+    expect(tick()).toBeChecked()
+    // Another editor's version is read again: the same refusal, asked anew.
+    newer = true
+    await act(() => queryClient.refetchQueries({ stale: true }))
+    await waitFor(() => {
+      expect(bodyReads(reads)).toBe(2)
+    })
+    await waitFor(() => {
+      expect(tick()).not.toBeChecked()
+    })
+  })
+
+  it("warns of a version whose body came empty over the stored body, and asks before the save empties it", async () => {
+    // The history serves a refused copy as "" too (editor.md §12.4).
+    const revision: RevisionFieldsResponse = {
+      ...REVISION_FIELDS,
+      fields: REVISION_FIELDS.fields.map((field) =>
+        field.name === "content" ? { ...field, value: "" } : field
+      ),
+    }
+    const { saves } = mount("/admin/posts/7", { revision })
+    await openBody()
+    await click(hu.history.title)
+    await click(LOAD_FIRST)
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    await click(save_and_edit)
+    expect(
+      await screen.findByText(hu.editor.empty_copy.confirm_required)
+    ).toBeVisible()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.empty_copy.confirm })
+    )
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ content: "<p></p>", revert_of: 1 }),
+        ],
+      ])
+    })
   })
 })
 

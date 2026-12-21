@@ -9,7 +9,10 @@
  *   the test's authors: an author that a post has, live or in the trash,
  *   cannot be deleted for good (ADR 0011 §6). A post's purge takes its images
  *   with it, which the media folder of another checkout that shares the
- *   database does not have.
+ *   database does not have. So a test that ends on a post's edit page
+ *   waits until the page has read the post's body and link
+ *   ({@link expectPostFormRead}): a read still under way after the delete
+ *   answers `404`.
  */
 import { randomUUID } from "node:crypto"
 
@@ -45,4 +48,43 @@ export async function purgePosts(
     const purged = await page.request.post(`${post}/purge`, { headers })
     expect([204, 404]).toContain(purged.status())
   }
+}
+
+/** The name of the link's copy button, by the post's state. */
+const COPY_LINK = {
+  preview: "Előnézeti link másolása",
+  public: "Link másolása",
+} as const
+
+/**
+ * Waits until a post's edit page, for an account that may edit the post, has
+ * read what its form reads beside the record: the post's body, which the
+ * body editor shows and opens for typing once it is read, and
+ * the post's link, which the „Közzététel” tab shows with its copy button,
+ * also while the tab is closed. Both are read when the page opens or is
+ * reloaded, the link also after a save that publishes or unpublishes the
+ * post or gives a draft its first author, and the body for a newer version
+ * of the post. A test calls it before it ends on such a page: its
+ * `afterEach` deletes the post, and a read still under way would then
+ * answer `404`, which the console guard reports (`fixtures.ts`).
+ *
+ * @param page - the test's page, on the edit page of a post.
+ * @param link - the link that the post has once it is read: `preview` for a
+ *   draft (whose copy button is there, disabled, also without an author),
+ *   `public` for a published post. A save that changed it is read again, so
+ *   this tells the new link from the old one.
+ */
+export async function expectPostFormRead(
+  page: Page,
+  link: keyof typeof COPY_LINK = "preview"
+): Promise<void> {
+  // The closed tabs stay mounted (`src/resources/FormTabs.tsx`), hidden.
+  const hidden = { exact: true, includeHidden: true } as const
+  // Read only also while a newer version's body is read.
+  await expect(
+    page.getByRole("textbox", { ...hidden, name: "Tartalom" })
+  ).toHaveAttribute("contenteditable", "true")
+  await expect(
+    page.getByRole("button", { ...hidden, name: COPY_LINK[link] })
+  ).toBeAttached()
 }

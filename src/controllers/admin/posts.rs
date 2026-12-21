@@ -328,8 +328,9 @@ pub async fn show(
 /// `GET /api/admin/posts/{id}/content`: the body of one live post as the
 /// editor loads it (editor.md §8.2, P7 (h)): the stored bytes when their
 /// integrity tag verifies under the current policy, the sanitiser's copy
-/// otherwise, empty when the sanitiser refuses the body, and `null` for a
-/// post that has never had one ([`ContentResponse`],
+/// otherwise, empty when the sanitiser refuses the body, with the refusal's
+/// reason beside it (ADR 0108 Q6; research: DECISIONS R69 (D325)), and
+/// `null` for a post that has never had one ([`ContentResponse`],
 /// `crate::models::content_serve`).
 ///
 /// - `ctx`: the application context; the handler takes the database, the
@@ -367,7 +368,10 @@ pub async fn show_content(
         .serve_content(&ctx.cache, &row.stored_body())
         .await?
     {
-        Ok(content) => Ok(format::json(ContentResponse { content })?),
+        Ok(served) => Ok(format::json(ContentResponse {
+            content: served.content,
+            refusal: served.refusal.map(Into::into),
+        })?),
         Err(busy) => Ok(server_busy_response(busy.retry_after_secs)),
     }
 }

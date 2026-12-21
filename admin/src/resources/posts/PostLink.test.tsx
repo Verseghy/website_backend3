@@ -167,6 +167,9 @@ function mount(
         return Response.json(post)
       case "/posts/7/link":
         return read()
+      // The body that the „Tartalom” tab's editor loads (PostForm.test.tsx).
+      case "/posts/7/content":
+        return Response.json({ content: "<p>Szöveg</p>" })
       case "/authors": {
         // The picker's list, and its `getMany` of the chosen ids.
         const ids = searchParams.getAll("id")

@@ -524,6 +524,22 @@ export const hu = {
         // permission as `enums.permission` names it.
         publish_posts_needed:
           "Ezeket a »Bejegyzések közzététele« jogosultsággal lehet átállítani.",
+        // Under the body editor (POS-C02): the body is saved only when it
+        // changed, so a save of the other tabs keeps it as it is.
+        content:
+          "A bejegyzés szövege, ahogy a honlapon megjelenik. A mentés csak akkor küldi el, ha megváltoztattad.",
+      },
+      // The „Tartalom” tab around the body editor.
+      content: {
+        // On the create page: the server's create takes no body.
+        after_create:
+          "A tartalmat az első mentés után lehet megírni: a „Mentés és szerkesztés” a bejegyzés szerkesztőoldalára visz, ahol a „Tartalom” lapon folytathatod.",
+        // While the body is read.
+        loading: "A tartalom betöltése…",
+        // When it could not be read; „Újra” reads it again.
+        unreadable:
+          "A tartalmat nem sikerült betölteni, ezért most nem szerkeszthető. A bejegyzés többi adata menthető.",
+        retry: "Újra",
       },
       tabs: {
         // What a screen reader calls the row of tabs.
@@ -532,8 +548,6 @@ export const hu = {
         content: "Tartalom",
         images: "Képek",
         publishing: "Közzététel",
-        // A tab whose inputs are not there yet.
-        coming: "Ez a lap még készül.",
       },
       // The post's address on the public website, on the „Közzététel” tab
       // (POS-H06, POS-H07; ADR 0018 §1.5): a draft's preview link, or a
@@ -1834,6 +1848,170 @@ export const hu = {
       not_padlet:
         "Ez nem Padlet beágyazási cím. A címnek így kell kezdődnie: https://padlet.com/embed/",
       insert: "Beillesztés",
+    },
+    // The hint of an empty body editor (editor.md §4.3 row 14).
+    placeholder: "Kezdd el írni a szöveget…",
+    // The body editor's toolbar (editor.md §4.5, parity POS-C02): each
+    // button's name, which its tooltip shows and a screen reader reads.
+    toolbar: {
+      label: "Szövegformázás",
+      heading: "%{level}. szintű címsor",
+      bold: "Félkövér",
+      italic: "Dőlt",
+      underline: "Aláhúzott",
+      strike: "Áthúzott",
+      subscript: "Alsó index",
+      superscript: "Felső index",
+      color: "Betűszín",
+      highlight: "Kiemelés (háttérszín)",
+      size: "Betűméret",
+      align_left: "Balra igazítás",
+      align_center: "Középre igazítás",
+      align_right: "Jobbra igazítás",
+      align_justify: "Sorkizárt",
+      bullet_list: "Felsorolás",
+      ordered_list: "Számozott lista",
+      list_style: "A lista jelölése",
+      list_start: "Kezdőszám",
+      blockquote: "Idézet",
+      rule: "Vízszintes vonal",
+      link: "Hivatkozás",
+      image: "Kép a médiatárból",
+      video: "YouTube-videó",
+      padlet: "Padlet",
+      table: "Táblázat",
+      clear: "Formázás törlése",
+    },
+    // The palettes of the colour, highlight and cell fill menus (literal hex
+    // values, editor.md §4.5) and the font sizes (15c): each entry's name.
+    palette: {
+      none_color: "Alapértelmezett szín",
+      none_highlight: "Nincs kiemelés",
+      none_fill: "Nincs kitöltés",
+      black: "Fekete",
+      dark_grey: "Sötétszürke",
+      grey: "Szürke",
+      light_grey: "Világosszürke",
+      red: "Piros",
+      orange: "Narancs",
+      yellow: "Sárga",
+      green: "Zöld",
+      light_blue: "Világoskék",
+      blue: "Kék",
+      purple: "Lila",
+      pale_yellow: "Halványsárga",
+      pale_green: "Halványzöld",
+      pale_blue: "Halványkék",
+      pale_red: "Halványpiros",
+    },
+    size: {
+      small: "Kicsi",
+      normal: "Normál",
+      large: "Nagy",
+      larger: "Nagyobb",
+      largest: "Legnagyobb",
+    },
+    // The markers of a list (`ol[type]`, `ul` `list-style-type`).
+    list: {
+      decimal: "1, 2, 3",
+      lower_alpha: "a, b, c",
+      upper_alpha: "A, B, C",
+      lower_roman: "i, ii, iii",
+      upper_roman: "I, II, III",
+      disc: "Telt kör",
+      circle: "Üres kör",
+      square: "Négyzet",
+    },
+    link: {
+      title: "Hivatkozás",
+      url_label: "Cím",
+      url_hint:
+        "Webcím (https://…), e-mail-cím (mailto:…), telefonszám (tel:+36…) vagy a honlap egy oldala (/…).",
+      text_label: "Megjelenő szöveg (nem kötelező)",
+      invalid:
+        "Ez a cím nem menthető. Teljes webcímet (https://…), e-mail-címet (mailto:…), telefonszámot (tel:+…) vagy a honlap egy oldalát (/…) adj meg.",
+      save: "Hivatkozás beállítása",
+      remove: "Hivatkozás eltávolítása",
+    },
+    table: {
+      insert: "Táblázat beszúrása",
+      row_before: "Sor beszúrása fölé",
+      row_after: "Sor beszúrása alá",
+      row_delete: "Sor törlése",
+      column_before: "Oszlop beszúrása balra",
+      column_after: "Oszlop beszúrása jobbra",
+      column_delete: "Oszlop törlése",
+      merge: "Cellák egyesítése",
+      split: "Cella felosztása",
+      header: "Fejléccella be/ki",
+      fill: "Cella kitöltése",
+      borders_all: "Minden szegély",
+      borders_outer: "Külső szegély",
+      borders_none: "Nincs szegély",
+      valign_top: "Függőlegesen felülre",
+      valign_middle: "Függőlegesen középre",
+      valign_bottom: "Függőlegesen alulra",
+      wrap: "Sortörés a cellában be/ki",
+      delete: "Táblázat törlése",
+    },
+    // The image button's media library tab (editor.md §5.4): a file that
+    // the image rule refuses can go in as a link instead.
+    media: {
+      not_an_image:
+        "Ezt a fájlt nem lehet képként beilleszteni, mert a honlap nem jeleníti meg ezt a képformátumot. Hivatkozásként beszúrhatod.",
+      insert_link: "Beszúrás hivatkozásként",
+      unreadable:
+        "A kép méretét nem sikerült beolvasni, ezért a kép nem került be. Próbáld újra, vagy válassz másik képet.",
+      // A media node goes only into a block of its own (editor.md §4.2).
+      not_here:
+        "Ide nem lehet képet vagy beágyazást tenni (például táblázatba, listába, idézetbe vagy címsorba). Tedd a kurzort egy önálló bekezdésbe, és próbáld újra.",
+    },
+    // The body that the server refused to serve (D97), which the editor
+    // shows empty: the warning and the question before a save would store a
+    // new body over it (ADR 0108 Q6; research: DECISIONS R69 (D325)). Each
+    // reason is a code of `ContentRefusal`.
+    refused: {
+      title: "A tárolt tartalom nem jeleníthető meg",
+      // Promises nothing that the admin cannot do: the history serves such
+      // a body as `""` too, and only the site's operator can read it back.
+      body: "A szerver nem tudta biztonságosan beolvasni a bejegyzés tárolt tartalmát (%{reason}), ezért a szerkesztő üresen mutatja. A tárolt tartalom addig megmarad, amíg egy mentés felül nem írja; ha vissza szeretnéd kapni, kérd a honlap üzemeltetőjének segítségét. Ha most új tartalmat írsz és elmented, az felülírja a tárolt tartalmat.",
+      confirm: "Tudom, hogy a mentés felülírja a tárolt tartalmat",
+      confirm_required:
+        "A tartalom mentése felülírná a tárolt tartalmat. Ha ezt szeretnéd, jelöld be a figyelmeztetés alatti négyzetet.",
+      content_too_large: "túl nagy",
+      content_too_deep: "túl mélyen egymásba ágyazott",
+      content_not_normalisable: "nem alakítható egységes formára",
+      invariant_violated: "a tartalomszűrő hibája",
+    },
+    // A version loaded with „Visszaállítás erre a változatra” whose body
+    // the history sent as `""`, over a stored body that holds something: the
+    // history serves a copy that the sanitiser refused as `""` too, so the
+    // editor cannot tell it from an empty body (editor.md §12.4, "As
+    // built"). The warning and the question before a save empties the body.
+    empty_copy: {
+      title: "A betöltött változat tartalma üres",
+      body: "A szerver üresen küldte a betöltött változat tartalmát: vagy valóban üres volt, vagy a szerver nem tudta biztonságosan beolvasni. Ha így mented, a jelenlegi tartalom helyére üres tartalom kerül. A „Betöltés visszavonása” visszahozza a jelenlegi tartalmat.",
+      confirm: "Tudom, hogy a mentés kiüríti a tartalmat",
+      confirm_required:
+        "A mentés kiürítené a tartalmat. Ha ezt szeretnéd, jelöld be a figyelmeztetés alatti négyzetet, vagy vond vissza a betöltést.",
+    },
+    // A save of a loaded version's body while the stored body is still
+    // being read, or could not be read: the editor loads the version's copy
+    // only once it knows the stored body (editor.md §12.4).
+    unread: {
+      blocked:
+        "A tárolt tartalom még nem töltődött be, ezért a betöltött változat tartalma most nem menthető. Várd meg, amíg betöltődik (ha nem sikerült, az „Újra” gombbal töltsd be), vagy vond vissza a változat betöltését.",
+    },
+    // The load-time loss guard, `noLegacyLoss` (editor.md §4.5): what the
+    // editor cannot keep of the loaded body, named by its HTML spelling
+    // (`<span>`, `span[style]`, `font-family`): markup, not words to
+    // translate, for the site's operator, whom the message sends the editor
+    // to (editor.md §4.5, "As built").
+    loss: {
+      title: "A szerkesztő nem tudja megtartani a tartalom egy részét",
+      body: "A betöltött tartalom olyan részeket is tartalmaz, amelyeket a szerkesztő nem tud megjeleníteni, így mentéskor elvesznének: %{facts}. Ezért a tartalom módosítása nem menthető. A bejegyzés többi adata menthető; a tartalomhoz kérd a honlap üzemeltetőjének segítségét.",
+      blocked:
+        "A tartalom nem menthető, mert a mentés elhagyná a betöltött tartalom egy részét (lásd a figyelmeztetést a szerkesztő fölött).",
     },
   },
   errors: {
