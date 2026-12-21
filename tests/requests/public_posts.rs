@@ -24,7 +24,7 @@
 //! absolute URLs with each segment percent-encoded and the extension's case
 //! kept (public-api.md §2.3), and a stored gallery that is no array of
 //! strings answers `[]` with a warning (DEC-5f), each warning logged once
-//! per row, kind and process (`controllers::v1::warnings`); an empty
+//! per row, kind and process (`controllers::row_warnings`); an empty
 //! description is `null`; the author with its picture's URL, or `null`
 //! once in the trash; the date as the Budapest calendar day in summer and
 //! in winter time; the id rule of §2.5; posts in the trash and every twin
@@ -48,10 +48,10 @@ use axum_test::{TestResponse, TestServer};
 use backend3::{
     controllers::{
         admin::content_sanitising,
+        row_warnings::{RowWarning, RowWarnings, row_warnings},
         v1::{
             media::{PublicMedia, public_media},
             posts::ROUTE,
-            warnings::{RowWarning, RowWarnings, row_warnings},
         },
     },
     domain::{etag::weak_etag, rich_text::Sanitizer},

@@ -58,11 +58,12 @@
 //!   answers `[]` with a warning (DEC-5f): one bad value never fails the
 //!   post.
 //! - **Warnings** about such stored values go through the once-log of
-//!   `super::warnings`: each is logged the first time that the process
-//!   answers it, per row and kind (the post's index image or gallery, the
-//!   author's picture on the author's row, a missing or trashed author), so
-//!   a client that repeats the request cannot fill the log with it. No
-//!   warning repeats a stored value.
+//!   `crate::controllers::row_warnings`, which the admin shares: each is
+//!   logged the first time that the process answers it, per row and kind
+//!   (the post's index image or gallery, the author's picture on the
+//!   author's row, a missing or trashed author), so a client that repeats
+//!   the request cannot fill the log with it. No warning repeats a stored
+//!   value.
 //! - **The date** is the calendar day of the stored Budapest midnight
 //!   (`CalendarDate`, ADR 0010). A published post always has one (the
 //!   table's CHECK); a row without one, or with a date that is no midnight,
@@ -93,13 +94,13 @@
 use axum::extract::rejection::PathRejection;
 use loco_rs::prelude::*;
 
-use super::{
-    caching,
-    media::public_media,
-    warnings::{RowWarning, RowWarnings, row_warnings},
-};
+use super::{caching, media::public_media};
 use crate::{
-    controllers::{admin::content_serving, error::HandlerResult},
+    controllers::{
+        admin::content_serving,
+        error::HandlerResult,
+        row_warnings::{RowWarning, RowWarnings, row_warnings},
+    },
     domain::{
         base_url::BaseUrl,
         media_rules::EntityImageFolder,
@@ -140,7 +141,7 @@ const POSTS: &str = "posts";
 const AUTHORS: &str = "authors";
 
 /// The kinds of warning that a post's answer logs, once per row and
-/// process ([`RowWarning::kind`]; `super::warnings`).
+/// process ([`RowWarning::kind`]; `crate::controllers::row_warnings`).
 mod kind {
     /// The post's index image names no file.
     pub(super) const INDEX_IMAGE: &str = "index_image";
@@ -162,7 +163,7 @@ mod kind {
 /// meets it.
 ///
 /// - `base`: `media.public_base_url`.
-/// - `warnings`: the once-log of the public row warnings.
+/// - `warnings`: the once-log of the row warnings.
 /// - `post_id`: the post whose answer holds the image, for the warning.
 /// - `row`: the row that stores the value and the kind of its warning.
 /// - `folder`: the image's folder.
@@ -207,7 +208,7 @@ const fn gallery_kind(problem: &GalleryProblem) -> &'static str {
 /// The wire form of a visible post (public-api.md §6.2).
 ///
 /// - `base`: `media.public_base_url`, the start of every media URL.
-/// - `warnings`: the once-log of the public row warnings, for the stored
+/// - `warnings`: the once-log of the row warnings, for the stored
 ///   values that the answer cannot send as stored.
 /// - `post`: the post's row, read with the visibility rule.
 /// - `author`: the post's live author, or `None` when it has none.
@@ -327,7 +328,7 @@ fn calendar_date(id: i64, date: Option<DateTimeWithTimeZone>) -> Result<Calendar
 /// the first time the process meets the post so.
 ///
 /// - `db`: the connection to read with.
-/// - `warnings`: the once-log of the public row warnings.
+/// - `warnings`: the once-log of the row warnings.
 /// - `post`: the post's row.
 ///
 /// # Errors
@@ -559,7 +560,7 @@ mod tests {
 
     /// An empty once-log of the server's size.
     fn warnings() -> RowWarnings {
-        RowWarnings::new(crate::controllers::v1::warnings::ROW_WARNING_CAPACITY)
+        RowWarnings::new(crate::controllers::row_warnings::ROW_WARNING_CAPACITY)
     }
 
     /// Whether `warnings` has already noted the warning of `kind` about row

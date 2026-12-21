@@ -20,6 +20,11 @@
 //!   (D119)).
 //! - [`request_log`]: one log line for each request, and the client address
 //!   on every line that a request logs (ADR 0023 §2, §9).
+//! - [`row_warnings`]: the once-log of the warnings that the public API's
+//!   and the admin's answers log about stored values they cannot send as
+//!   stored, each once per row, kind and process, the handle that
+//!   `App::after_context` stores (research: DECISIONS R77 (D358) for the
+//!   admin's).
 //! - [`site`]: `/` and `/robots.txt` (ADR 0014).
 //! - [`storage`]: `/storage/**` served by backend3 itself, the fallback of
 //!   ADR 0015 §4, mounted only when `settings.media.serve_storage` is on.
@@ -38,6 +43,7 @@ pub mod metrics;
 pub mod not_found;
 pub mod request_id;
 pub mod request_log;
+pub mod row_warnings;
 pub mod site;
 pub mod storage;
 pub mod v1;

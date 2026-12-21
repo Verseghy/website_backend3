@@ -198,7 +198,11 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    the path below the root: the public URL is
    `{public_base_url}/{disk}/{stored value}` (public-api.md §2.3), and the
    admin's is `/storage/` followed by `stored.path` (ADR 0015 §3), which
-   `storage_rules::entity_image_url` builds from the column's value. The
+   `storage_rules::entity_image_url` builds from the column's value. A
+   stored value that it refuses goes out as no image, with a warning that
+   `controllers::row_warnings::row_warnings(&ctx)` lets through once per
+   row and process under the kind `ADMIN_IMAGE`, as the authors' and the
+   colleagues' answers do (research: DECISIONS R77 (D358)). The
    slice that adds the column joins the file-owner registry with one line,
    `FileOwner { entity: "<table>", column: "<column>", folder: <the
    EntityImageFolder> }` in `FILE_OWNERS` (`src/domain/owned_files.rs`):
@@ -581,8 +585,9 @@ public DTOs and operations that steps 2 and 5 follow.
    `controllers::v1::media::public_media(&ctx)`, and a stored value that
    the answer cannot send as stored (an image value that names no file, a
    gallery that is no array of strings) answers `null` or `[]` with a
-   warning that `controllers::v1::warnings::row_warnings(&ctx)` lets through
-   once per row, kind and process. Answer a `200` with
+   warning that `controllers::row_warnings::row_warnings(&ctx)` lets through
+   once per row, kind and process, under a `RowWarning::kind` of the
+   handler's own. Answer a `200` with
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
