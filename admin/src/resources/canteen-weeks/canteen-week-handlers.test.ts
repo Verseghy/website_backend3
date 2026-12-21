@@ -2,8 +2,9 @@
 /**
  * The handlers of the canteen's week view (`./canteen-week-handlers.ts`),
  * driven through backend3's data provider against a `fetch` stub that
- * answers as `GET /api/admin/canteen-weeks/{isoYear}/{isoWeek}` and
- * `GET /api/admin/canteen-weeks/defaults` do. Every day is invented.
+ * answers as `GET /api/admin/canteen-weeks/{isoYear}/{isoWeek}`, `PUT` on
+ * the same path and `GET /api/admin/canteen-weeks/defaults` do. Every day is
+ * invented.
  */
 import { HttpError } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
@@ -16,10 +17,13 @@ import {
   CANTEEN_WEEKS_PATH,
   CANTEEN_WEEKS_RESOURCE,
   createCanteenWeekHandlers,
+  emptiedDates,
   isWeekNumber,
   parseCanteenWeek,
   parseCanteenWeekDefaults,
   parseCanteenWeekRef,
+  weekFormValues,
+  weekSaveRequest,
 } from "./canteen-week-handlers"
 
 /** A Monday with a day of two dishes, as the server answers it. */
@@ -301,5 +305,229 @@ describe("getDefaults", () => {
     expect(error).toMatchObject({
       url: "/api/admin/canteen-weeks/defaults",
     })
+  })
+})
+
+/**
+ * {@link WEEK} as the handlers read it.
+ *
+ * @returns the week.
+ */
+function parsedWeek() {
+  const week = parseCanteenWeek(WEEK)
+  if (week === undefined) {
+    throw new Error("WEEK is a week")
+  }
+  return week
+}
+
+/** The save of {@link WEEK} as loaded: Monday's day, the rest empty. */
+const AS_LOADED = {
+  days: [
+    {
+      date: "2026-12-28",
+      loaded: { id: 7, version: "2026-12-11T08:00:00.000001Z" },
+      dish_ids: [8, 3, null],
+    },
+    { date: "2026-12-29", loaded: null, dish_ids: [null, null, null] },
+    { date: "2026-12-30", loaded: null, dish_ids: [null, null, null] },
+    { date: "2026-12-31", loaded: null, dish_ids: [null, null, null] },
+    { date: "2027-01-01", loaded: null, dish_ids: [null, null, null] },
+  ],
+}
+
+describe("weekFormValues", () => {
+  it("holds each weekday's date, its loaded day with the version as sent, and three slots", () => {
+    expect(weekFormValues(parsedWeek())).toEqual(AS_LOADED)
+  })
+
+  it("keeps a legacy day's one dish in the first slot", () => {
+    const week = parseCanteenWeek(
+      weekWith({
+        weekdays: WEEK.weekdays.with(0, {
+          ...WEEK.weekdays[0],
+          day: { ...MONDAY_DAY, dishes: [MONDAY_DAY.dishes[1]], dish_ids: [8] },
+        }),
+      })
+    )
+    expect(week && weekFormValues(week).days[0]?.dish_ids).toEqual([
+      8,
+      null,
+      null,
+    ])
+  })
+})
+
+describe("weekSaveRequest", () => {
+  it("keeps exactly the request's members of every row, all three slots", () => {
+    const values = {
+      ...AS_LOADED,
+      // ra-core and react-hook-form may add members of their own.
+      id: undefined,
+      days: AS_LOADED.days.map((row, index) => ({
+        ...row,
+        weekday: "monday",
+        dish_ids: index === 1 ? [11, undefined, 12] : row.dish_ids,
+      })),
+    }
+    expect(weekSaveRequest(values)).toEqual({
+      days: AS_LOADED.days.map((row, index) =>
+        index === 1 ? { ...row, dish_ids: [11, null, 12] } : row
+      ),
+    })
+  })
+
+  it.each([
+    [undefined],
+    [{}],
+    [{ days: null }],
+    [{ days: [{ date: 1, loaded: null, dish_ids: [] }] }],
+    [{ days: [{ date: "2026-12-28", dish_ids: [] }] }],
+    [{ days: [{ date: "2026-12-28", loaded: { id: 7 }, dish_ids: [] }] }],
+  ])("refuses %j, which no week form holds", (values) => {
+    expect(() => weekSaveRequest(values)).toThrow(TypeError)
+  })
+})
+
+describe("emptiedDates", () => {
+  it("names the loaded days whose slots are all empty, in the rows' order", () => {
+    const loaded = { id: 1, version: "2026-12-11T08:00:00Z" }
+    expect(
+      emptiedDates({
+        days: [
+          { date: "2027-01-01", loaded, dish_ids: [null, null, null] },
+          { date: "2026-12-28", loaded, dish_ids: [8, null, null] },
+          { date: "2026-12-30", loaded, dish_ids: [] },
+          // An empty row without a loaded day saves nothing.
+          { date: "2026-12-29", loaded: null, dish_ids: [null, null, null] },
+        ],
+      })
+    ).toEqual(["2027-01-01", "2026-12-30"])
+    expect(emptiedDates(AS_LOADED)).toEqual([])
+  })
+})
+
+describe("saveCanteenWeek", () => {
+  it("puts the request to /canteen-weeks/<year>/<week> and answers the saved week", async () => {
+    const { fetch, provider: data } = provider(200, WEEK)
+    await expect(
+      data.saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+        isoYear: 2026,
+        isoWeek: 53,
+        data: AS_LOADED,
+      })
+    ).resolves.toEqual({ data: WEEK })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/canteen-weeks/2026/53",
+      expect.objectContaining({
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+      })
+    )
+    const init = fetch.mock.calls[0]?.[1]
+    expect(JSON.parse(String(init?.body))).toEqual(AS_LOADED)
+  })
+
+  it.each([
+    ["days.1.dish_ids", "canteen.dish_count"],
+    ["days.0.dish_ids.2", "canteen.dish_repeated"],
+    ["days.4.dish_ids.1", "field_unavailable_record"],
+  ])(
+    "rejects a refusal at %s with ra-core's errors there",
+    async (field, code) => {
+      const { provider: data } = provider(422, {
+        error: code,
+        description: "refused",
+        field,
+        params: {},
+      })
+      const error = await data
+        .saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+          isoYear: 2026,
+          isoWeek: 53,
+          data: AS_LOADED,
+        })
+        .catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(HttpError)
+      expect(error).toMatchObject({
+        status: 422,
+        message: `errors.${code}`,
+        body: { errors: { [field]: expect.stringContaining(code) } },
+      })
+    }
+  )
+
+  it.each([
+    [422, "canteen.date_outside_week", "days.0.date"],
+    [422, "canteen.date_repeated", "days.3.date"],
+    [409, "record_changed", null],
+    [403, "forbidden", null],
+  ])(
+    "rejects %i %s, which has no input in the grid, with its message alone",
+    async (status, code, field) => {
+      const body = { error: code, description: "refused", field, params: {} }
+      const { provider: data } = provider(status, body)
+      const error = await data
+        .saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+          isoYear: 2026,
+          isoWeek: 53,
+          data: AS_LOADED,
+        })
+        .catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(HttpError)
+      expect(error).toMatchObject({ status, message: `errors.${code}`, body })
+      expect((error as HttpError).body).not.toHaveProperty("errors")
+    }
+  )
+
+  it("rejects a week that cannot exist as not found without a request", async () => {
+    const { fetch, provider: data } = provider(200, WEEK)
+    const error = await data
+      .saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+        isoYear: 2026,
+        isoWeek: 54,
+        data: AS_LOADED,
+      })
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ status: 404, message: "errors.not_found" })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["no week", { date: "2026-12-28" }],
+    ["another week", weekWith({ iso_week: 52 })],
+  ])("rejects an answer that is %s as unreadable", async (_, body) => {
+    const { provider: data } = provider(200, body)
+    const error = await data
+      .saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+        isoYear: 2026,
+        isoWeek: 53,
+        data: AS_LOADED,
+      })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UnreadableAnswerError)
+    expect(error).toMatchObject({ url: "/api/admin/canteen-weeks/2026/53" })
+  })
+
+  it("rejects a failed request with the provider's network message", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      throw new TypeError("offline")
+    })
+    const data = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [CANTEEN_WEEKS_RESOURCE]: createCanteenWeekHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      data.saveCanteenWeek(CANTEEN_WEEKS_RESOURCE, {
+        isoYear: 2026,
+        isoWeek: 53,
+        data: AS_LOADED,
+      })
+    ).rejects.toThrow("ra.notification.http_error")
   })
 })

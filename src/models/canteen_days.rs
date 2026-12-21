@@ -4,8 +4,9 @@
 //! rows of the „Menzanapok” list, each day with its dishes, the days of one
 //! week of the week view, „Heti étlap” ([`Model::live_rows_between`], ADR
 //! 0018 §4.2), the create and the edit of the single-day form, which write a
-//! day and its dishes under the safety net (ADR 0011 §7, ADR 0018 §4.5), and
-//! the three steps of the trash.
+//! day and its dishes under the safety net (ADR 0011 §7, ADR 0018 §4.5), the
+//! week save of the week editor ([`week_save`], §4.4), and the three steps
+//! of the trash.
 //!
 //! A day in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every other live finder here starts
@@ -109,10 +110,12 @@
 //! (ADR 0011 §4, §5, §7). The entries carry the day's calendar day,
 //! `YYYY-MM-DD`: a canteen day is content (ADR 0011 §5), and its date is
 //! what names it, in the entries of the trash too. The week editor's save
-//! comes with its own slice. [`Model::seed_canteen_days`] writes the
-//! invented days of the development, test and E2E seed, which, like the
-//! seed's labels and events, carry no revision and no activity entry,
-//! because only local databases ever hold them (ADR 0040).
+//! ([`week_save`], ADR 0018 §4.4) writes each day of a week through these
+//! writes and the trash step, in one transaction.
+//! [`Model::seed_canteen_days`] writes the invented days of the
+//! development, test and E2E seed, which, like the seed's labels and
+//! events, carry no revision and no activity entry, because only local
+//! databases ever hold them (ADR 0040).
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
 //! actor's user id, NULL for the system; the instants are PostgreSQL's: an
@@ -154,6 +157,8 @@ use crate::domain::{
     revision::Reason,
     seed::SeedCanteenDay,
 };
+
+pub mod week_save;
 
 /// The `canteen_days` entity, under the name Loco's generated models use.
 pub type CanteenDays = Entity;

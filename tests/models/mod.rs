@@ -8,6 +8,7 @@ mod banners;
 mod banners_order;
 mod canteen_days;
 mod canteen_days_trash;
+mod canteen_days_week_save;
 mod canteen_days_write;
 mod colleagues;
 mod colleagues_trash;

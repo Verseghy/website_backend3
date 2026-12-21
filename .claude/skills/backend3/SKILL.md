@@ -1413,8 +1413,19 @@ outside the table; its documentation lists what a text check cannot see.
 1. **Write the handler** in `src/controllers/admin/<name>.rs` (recipe 1
    step 7). It takes `AdminSession` when it needs the account, and never
    checks a permission itself: the table's guard has done that before the
-   handler runs. A handler that checks or sets a password (or a recovery
-   code, ADR 0006 section 6) takes the permits with
+   handler runs. The one exception is a handler whose one request writes
+   records of another resource than its route's: it also asks
+   `domain::authz::allows` with `session.grants`, against that resource's
+   row of the access table, for each action that its writes take, before
+   the database is asked, and answers `403 forbidden` when one is refused,
+   as the week save (`controllers/admin/canteen_weeks.rs`) asks the
+   `canteen_days` row for the `create`, `edit` or `delete` of each day
+   (ADR 0007 §4: "each day is checked"). A property of the access table
+   then holds the route's own rule to imply those actions, so that an
+   account that the guard lets in is never refused one
+   (`the_week_save_writes_only_days_that_its_account_may_write` in
+   `src/domain/authz.rs`). A handler that checks or sets a password (or a
+   recovery code, ADR 0006 section 6) takes the permits with
    `controllers::admin::password_hashing(&ctx)` and passes them to its model,
    which hashes inside `PasswordHashing::run`
    (`src/models/password_hashing.rs`): one `run` for everything the answer
