@@ -334,16 +334,8 @@ fn read_to_end(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Str
 /// target (`CARGO_TARGET_TMPDIR`, inside the git-ignored `target/`), with a
 /// name no other test or process uses; removed with everything in it when
 /// dropped.
-#[cfg_attr(
-    not(feature = "import-mysql"),
-    allow(dead_code, reason = "only the import_mysql tests use it so far")
-)]
 pub struct ScratchDir(PathBuf);
 
-#[cfg_attr(
-    not(feature = "import-mysql"),
-    allow(dead_code, reason = "only the import_mysql tests use it so far")
-)]
 impl ScratchDir {
     /// Creates the directory; `label` starts its name, to tell runs apart
     /// when one is kept for debugging.

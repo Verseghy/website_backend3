@@ -1,5 +1,6 @@
 //! Task tests; `cargo loco generate task` adds a module per task here.
 
+mod content_normalize;
 mod create_account;
 mod events_tz_report;
 mod import_feature;
