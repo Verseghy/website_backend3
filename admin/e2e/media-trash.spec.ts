@@ -13,17 +13,23 @@
  * as `media.spec.ts` does, so they run in parallel. What a test leaves in
  * the media trash is deleted for good after it, through the API with the
  * page's session.
+ *
+ * A test finds each notice that it checks with `noticeWith` and closes it
+ * once it has checked it (`sonner-notices.ts`): the notice of a restore says
+ * the same whether „Visszavonás” or the media trash brought the file back,
+ * and stays 4 seconds (a delete's 10), so a second one would otherwise come
+ * while the first is still on the screen.
  */
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot } from "./image-field.ts"
-import { closeShownNotice, noticeWith } from "./sonner-notices.ts"
+import { closeNotice, closeShownNotice, noticeWith } from "./sonner-notices.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
 const UPLOADS = fileURLToPath(
@@ -110,21 +116,27 @@ async function openFolder(page: Page): Promise<void> {
 }
 
 /**
- * Deletes one row's entry, which no post names.
+ * Deletes one row's entry, which no post names, and returns the delete's
+ * notice.
  *
  * @param page - the page, on the entry's folder.
  * @param name - the entry's name.
+ * @returns the notice, on the screen, which offers „Visszavonás”; the test
+ *   presses that or closes the notice (`closeShownNotice`).
  */
-async function deleteRow(page: Page, name: string): Promise<void> {
+async function deleteRow(page: Page, name: string): Promise<Locator> {
   await page.getByRole("button", { name: `Törlés: ${name}` }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText(
     "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel."
   )
   await dialog.getByRole("button", { name: "Törlés" }).click()
-  await expect(
-    page.getByText(`A lomtárba került: „uploads/${folder}/${name}”.`)
-  ).toBeVisible()
+  const notice = noticeWith(
+    page,
+    `A lomtárba került: „uploads/${folder}/${name}”.`
+  )
+  await expect(notice).toBeVisible()
+  return notice
 }
 
 test("a deleted file comes back with „Visszavonás” and from the media trash", async ({
@@ -132,18 +144,21 @@ test("a deleted file comes back with „Visszavonás” and from the media trash
 }) => {
   await openFolder(page)
   const table = page.getByRole("table")
+  // The notice of both restores below.
+  const restored = `Visszaállítva: „uploads/${folder}/Meghívó.pdf”.`
 
-  await deleteRow(page, "Meghívó.pdf")
+  const deleted = await deleteRow(page, "Meghívó.pdf")
   await expect(table.getByRole("row", { name: /Meghívó\.pdf/ })).toHaveCount(0)
   expect(await exists("Meghívó.pdf")).toBe(false)
-  await page.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(
-    page.getByText(`Visszaállítva: „uploads/${folder}/Meghívó.pdf”.`)
-  ).toBeVisible()
+  // „Visszavonás” closes its notice, so that the next delete's notice is
+  // the only one of its text.
+  await deleted.getByRole("button", { name: "Visszavonás" }).click()
+  await expect(deleted).toHaveCount(0)
+  await closeNotice(page, restored)
   await expect(table.getByRole("row", { name: /Meghívó\.pdf/ })).toBeVisible()
   expect(await exists("Meghívó.pdf")).toBe(true)
 
-  await deleteRow(page, "Meghívó.pdf")
+  await closeShownNotice(await deleteRow(page, "Meghívó.pdf"))
   // The sidebar's „Lomtár” is the global trash.
   await page
     .getByRole("main")
@@ -157,9 +172,7 @@ test("a deleted file comes back with „Visszavonás” and from the media trash
     .getByRole("row", { name: new RegExp(`${folder}/Meghívó\\.pdf`) })
   await expect(row).toContainText("Próba Adminisztrátor")
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(
-    page.getByText(`Visszaállítva: „uploads/${folder}/Meghívó.pdf”.`)
-  ).toBeVisible()
+  await closeNotice(page, restored)
   await expect(row).toHaveCount(0)
   expect(
     await readFile(path.join(UPLOADS, folder, "Meghívó.pdf"), "utf8")
@@ -185,12 +198,13 @@ test("ticked files and a folder go with one question and come back with one „V
     "A kijelölt elemek egyetlen bejegyzésben és oldalon sem szerepelnek."
   )
   await dialog.getByRole("button", { name: "Törlés" }).click()
-  await expect(page.getByText("3 elem a lomtárba került.")).toBeVisible()
+  const deleted = noticeWith(page, "3 elem a lomtárba került.")
+  await expect(deleted).toBeVisible()
   expect(await exists("archív")).toBe(false)
   expect(await exists("Meghívó.pdf")).toBe(false)
 
-  await page.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("3 elem visszaállítva.")).toBeVisible()
+  await deleted.getByRole("button", { name: "Visszavonás" }).click()
+  await closeNotice(page, "3 elem visszaállítva.")
   await expect(table.getByRole("row", { name: /Program\.pdf/ })).toBeVisible()
   // The folder comes back whole.
   expect(await exists("archív", "Régi.pdf")).toBe(true)
@@ -263,10 +277,10 @@ test.describe("„Csere”", () => {
     const name = dialog.getByRole("textbox", { name: "Az új név" })
     await name.fill("Meghívó új.pdf")
     await name.press("Enter")
-    await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+    await closeNotice(page, "Az átnevezés megtörtént.")
     await page.goto(GLOBAL_TRASH)
     await row.getByRole("button", { name: "Visszaállítás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${former}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${former}”.`)
     await expect(row).toHaveCount(0)
     expect(
       await readFile(path.join(UPLOADS, folder, "Meghívó.pdf"), "utf8")
@@ -281,7 +295,7 @@ test("the admin deletes an item of the media trash for good", async ({
   page,
 }) => {
   await openFolder(page)
-  await deleteRow(page, "Program.pdf")
+  await closeShownNotice(await deleteRow(page, "Program.pdf"))
   // The sidebar's „Lomtár” is the global trash.
   await page
     .getByRole("main")
@@ -296,9 +310,10 @@ test("the admin deletes an item of the media trash for good", async ({
     `Végleg törlöd ezt: „uploads/${folder}/Program.pdf”?`
   )
   await dialog.getByRole("button", { name: "Végleges törlés" }).click()
-  await expect(
-    page.getByText(`Véglegesen törölve: „uploads/${folder}/Program.pdf”.`)
-  ).toBeVisible()
+  await closeNotice(
+    page,
+    `Véglegesen törölve: „uploads/${folder}/Program.pdf”.`
+  )
   await expect(row).toHaveCount(0)
   expect(await exists("Program.pdf")).toBe(false)
 })

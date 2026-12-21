@@ -278,7 +278,7 @@ pub async fn restore(
     media: &MediaSettings,
     id: i64,
 ) -> Result<Entry, TrashError> {
-    let Some(item) = find(db, id).await? else {
+    let Some(item) = find_trashed_path(db, id).await? else {
         return Err(LibraryError::NotFound.into());
     };
     let root = media.root.clone();
@@ -376,7 +376,7 @@ pub async fn purge(
     media: &MediaSettings,
     id: i64,
 ) -> Result<(), TrashError> {
-    let Some(item) = find(db, id).await? else {
+    let Some(item) = find_trashed_path(db, id).await? else {
         return Err(LibraryError::NotFound.into());
     };
     let trash_dir = media.trash_dir.clone();
@@ -472,6 +472,12 @@ fn remove_purged(purging: &Renamed) -> Result<(), Errno> {
 /// it is in the trash: while the latest of its entries is its
 /// `media_delete`.
 ///
+/// Its name says what it reads and is no method of the standard library
+/// (such as `str::find`): the architecture test of the public API knows a
+/// model function that takes a connection by its name only, and fails a
+/// public module's method call of that name, whatever its receiver
+/// (`the_public_api_reads_only_through_live_row_finders`).
+///
 /// - `db`: the connection or transaction to read with.
 /// - `id`: the trash id, unchecked; one that cannot name an item names none.
 ///
@@ -479,7 +485,10 @@ fn remove_purged(purging: &Renamed) -> Result<(), Errno> {
 ///
 /// [`TrashError::Query`] when the query fails or the entry's action is
 /// unknown.
-pub async fn find(db: &impl ConnectionTrait, id: i64) -> Result<Option<TrashedPath>, TrashError> {
+pub async fn find_trashed_path(
+    db: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<TrashedPath>, TrashError> {
     if !is_trash_id(id) {
         return Ok(None);
     }

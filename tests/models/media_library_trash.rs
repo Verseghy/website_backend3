@@ -31,7 +31,7 @@ use backend3::{
         media::UploadGate,
         media_library::{
             LibraryError,
-            trash::{TrashError, delete, find, list, purge, restore},
+            trash::{TrashError, delete, find_trashed_path, list, purge, restore},
             upload::{Target, Uploader, receive_file, store_file},
         },
     },
@@ -148,7 +148,7 @@ async fn a_deleted_file_waits_in_the_trash_and_comes_back() {
             [logged("media_delete", id, deleted.clone())]
         );
         assert_eq!(
-            find(&ctx.db, id).await.expect("read"),
+            find_trashed_path(&ctx.db, id).await.expect("read"),
             Some(TrashedPath {
                 path: path("uploads/a.pdf"),
                 size: Some(1),
@@ -182,7 +182,7 @@ async fn a_deleted_file_waits_in_the_trash_and_comes_back() {
                 ),
             ]
         );
-        assert_eq!(find(&ctx.db, id).await.expect("read"), None);
+        assert_eq!(find_trashed_path(&ctx.db, id).await.expect("read"), None);
         assert!(list(&ctx.db).await.expect("listed").is_empty());
         // Restored once: neither step finds it again.
         for refused in [
@@ -1122,7 +1122,7 @@ async fn a_replaced_file_goes_to_the_trash_and_comes_back_once_its_name_is_free(
             .await
             .expect("restored");
         assert_eq!(fs::read(uploads.join("terv.pdf")).expect("read"), old);
-        assert_eq!(find(&ctx.db, newer).await.expect("read").map(|item| item.size), Some(Some(new.len() as u64)));
+        assert_eq!(find_trashed_path(&ctx.db, newer).await.expect("read").map(|item| item.size), Some(Some(new.len() as u64)));
     })
     .await;
 }
