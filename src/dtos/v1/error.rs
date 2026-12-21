@@ -25,12 +25,19 @@
 //! through `From`, so a handler answers it as
 //! `Ok(Error::from(rejection).into_response())`.
 //!
+//! A read whose stored body needed the sanitiser's copy and got no permit in
+//! time is answered by [`server_busy_response`]: `503 server_busy` with
+//! `Retry-After` (public-api.md §8, ADR 0108 §2).
+//!
 //! `405` has no code: axum answers it with an empty body, which clients must
 //! not rely on (public-api.md §8).
 
 use axum::{
     Json,
-    http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, RETRY_AFTER},
+    },
     response::{IntoResponse, Response},
 };
 use loco_rs::controller::ErrorDetail;
@@ -68,11 +75,18 @@ pub enum ErrorCode {
     /// `500`: a database failure or a bug; the description has no internal
     /// details.
     InternalServerError,
+    /// `503`: the server could not prepare the answer in time, and the
+    /// request may be repeated after the seconds of its `Retry-After` header.
+    // public-api.md §8: a stored body whose integrity tag does not verify is
+    // served as the sanitiser's copy, made under the permits that the admin's
+    // writes share; a read that gets none in time answers this (ADR 0108 §2,
+    // editor.md §8.2).
+    ServerBusy,
 }
 
 impl ErrorCode {
     /// Every code, in the order of public-api.md §8.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::InvalidLimit,
         Self::InvalidCursor,
         Self::InvalidQuery,
@@ -81,6 +95,7 @@ impl ErrorCode {
         Self::InvalidWeek,
         Self::NotFound,
         Self::InternalServerError,
+        Self::ServerBusy,
     ];
 
     /// The HTTP status that goes with this code (public-api.md §8).
@@ -95,6 +110,7 @@ impl ErrorCode {
             | Self::InvalidWeek => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -110,6 +126,7 @@ impl ErrorCode {
             Self::InvalidWeek => "invalid_week",
             Self::NotFound => "not_found",
             Self::InternalServerError => "internal_server_error",
+            Self::ServerBusy => "server_busy",
         }
     }
 
@@ -131,6 +148,11 @@ impl ErrorCode {
             // reads the same, whoever built it.
             Self::NotFound => "Resource was not found",
             Self::InternalServerError => "Internal Server Error",
+            // The admin API's text for the same code.
+            Self::ServerBusy => {
+                "The server is busy and did not complete the request; try again after the \
+                 seconds in the Retry-After header"
+            }
         }
     }
 }
@@ -196,6 +218,22 @@ impl IntoResponse for Error {
     }
 }
 
+/// The answer to a read whose stored body needed the sanitiser's copy and
+/// got no permit in time: `503 server_busy`, `no-store`, and `Retry-After`
+/// with the seconds after which the client repeats the request
+/// (public-api.md §8, editor.md §8.2, ADR 0108 §2).
+///
+/// - `retry_after_secs`: the `retry_after_secs` of the read path's refusal
+///   (`crate::models::content::Busy`).
+#[must_use]
+pub fn server_busy_response(retry_after_secs: u64) -> Response {
+    let mut response = Error::new(ErrorCode::ServerBusy).into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(retry_after_secs));
+    response
+}
+
 /// A parameter that the rules of public-api.md §2.5 refused, as the error
 /// the client gets: the `400` code of the parameter, or `404 not_found` for
 /// a preview token that no stored token can equal (§2.5, §8). The
@@ -243,6 +281,7 @@ mod tests {
             (ErrorCode::InvalidWeek, 400, "invalid_week"),
             (ErrorCode::NotFound, 404, "not_found"),
             (ErrorCode::InternalServerError, 500, "internal_server_error"),
+            (ErrorCode::ServerBusy, 503, "server_busy"),
         ];
         assert_eq!(
             table.map(|(code, _, _)| code),
@@ -333,6 +372,24 @@ mod tests {
                 .expect("body");
             assert_eq!(body.as_ref(), expected.as_slice(), "{}", code.as_str());
         }
+    }
+
+    #[tokio::test]
+    async fn a_busy_read_is_a_503_with_retry_after_and_no_store() {
+        let response = server_busy_response(5);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(values(&response, &RETRY_AFTER), ["5"]);
+        assert_eq!(values(&response, &CACHE_CONTROL), ["no-store"]);
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).expect("JSON"),
+            json!({
+                "error": "server_busy",
+                "description": ErrorCode::ServerBusy.default_description()
+            })
+        );
     }
 
     proptest! {

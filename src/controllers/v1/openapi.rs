@@ -100,11 +100,12 @@ const DESCRIPTION: &str = concat!(
         title = "backend3 public read API",
         // The contract version (ADR 0005 §4): bump the minor by hand for an
         // added operation or field, in the PR that updates the snapshot.
-        version = "1.4.0",
+        version = "1.5.0",
         description = DESCRIPTION,
         license(name = "AGPL-3.0-only", identifier = "AGPL-3.0-only"),
     ),
     paths(
+        crate::controllers::v1::posts::show,
         crate::controllers::v1::site_settings::show,
         crate::controllers::v1::canteen::week
     ),

@@ -13,7 +13,11 @@
 //!   image optimiser permit, ADR 0015 §7), which upload handlers take from
 //!   there, the media library's handle ([`MediaLibrary`]: the media settings
 //!   and the public site address, ADR 0015 §5), the post links' handle
-//!   ([`PostLinks`]: the public site address, ADR 0018 §1.5), the handles
+//!   ([`PostLinks`]: the public site address, ADR 0018 §1.5), the public
+//!   API's media base ([`PublicMedia`]: `media.public_base_url`,
+//!   public-api.md §2.3) and the once-log of its row warnings
+//!   ([`RowWarnings`]: each stored value that a public answer cannot send
+//!   as stored is logged once per process), the handles
 //!   of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
 //!   the media settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
@@ -173,7 +177,11 @@ use crate::{
         not_found,
         request_log::RequestLog,
         storage,
-        v1::caching::NotModifiedCors,
+        v1::{
+            caching::NotModifiedCors,
+            media::PublicMedia,
+            warnings::{ROW_WARNING_CAPACITY, RowWarnings},
+        },
     },
     domain::{
         clock::Clock,
@@ -600,7 +608,9 @@ impl Hooks for App {
     /// unused one costs a few allocations. Last, it stores the upload
     /// handles ([`MediaUploads`]), one optimiser permit per process, the
     /// media library's and the post links' handles ([`MediaLibrary`],
-    /// [`PostLinks`]), the handles of the `DeleteOwnedFiles` worker
+    /// [`PostLinks`]), the public API's media base ([`PublicMedia`]) and the
+    /// once-log of its row warnings ([`RowWarnings`]), the handles of the
+    /// `DeleteOwnedFiles` worker
     /// ([`OwnedFiles`]), whose file-owner registry it checks, the session
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
@@ -661,6 +671,14 @@ impl Hooks for App {
         // The public site address of the pages' „Megnyitás a honlapon”
         // (ADR 0018 §2.5).
         ctx.shared_store.insert(PageLinks::new(&settings));
+        // The base of the public API's absolute media URLs (public-api.md
+        // §2.3).
+        ctx.shared_store.insert(PublicMedia::new(&settings));
+        // The once-log of the warnings that public answers log about stored
+        // values they cannot send as stored, one per row and kind (public-api.md
+        // §6.2, DEC-5d, DEC-5f), so that a request loop cannot flood the log.
+        ctx.shared_store
+            .insert(RowWarnings::new(ROW_WARNING_CAPACITY));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.

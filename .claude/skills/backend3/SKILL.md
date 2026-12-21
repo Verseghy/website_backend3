@@ -542,7 +542,9 @@ public DTOs and operations that steps 2 and 5 follow.
    parameters first, returning the first `Rejection`. A new parameter adds
    its check there and its `Rejection` variant at its place in that order.
 4. **Query on the model** (`posts::Model::list_live_published(db, filter, cursor, limit)`
-   style) using the live-row helper of recipe 2. The handler reads rows only
+   style) using the live-row helper of recipe 2; every public read of posts
+   starts from `posts::Model::find_live_visible`, which adds the one rule of
+   a visible post (`domain::public_posts::VISIBLE`, section 3). The handler reads rows only
    through such live-row finders, whose names have the word `live`; it calls
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
@@ -570,7 +572,17 @@ public DTOs and operations that steps 2 and 5 follow.
    `Ok(Error::from(rejection).into_response())`), never turned into a
    `loco_rs::Error`, which Loco logs at `ERROR` level; a database failure
    stays `?` and becomes Loco's `500`, logged by its kind and constraint
-   (step 7 of recipe 1). Answer a `200` with
+   (step 7 of recipe 1). A body that `serve_content` answers busy is
+   `Ok(server_busy_response(busy.retry_after_secs))` of
+   `dtos::v1::error` (`503 server_busy` with `Retry-After`); otherwise the
+   answer sends `served.content`, `""` for `None` (DEC-5a), and never
+   `served.refusal`, which is the admin's. A media URL comes from
+   `domain::public_media` with the base of
+   `controllers::v1::media::public_media(&ctx)`, and a stored value that
+   the answer cannot send as stored (an image value that names no file, a
+   gallery that is no array of strings) answers `null` or `[]` with a
+   warning that `controllers::v1::warnings::row_warnings(&ctx)` lets through
+   once per row, kind and process. Answer a `200` with
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never

@@ -9,8 +9,12 @@
 //! for `published` (public-api.md §3).
 //!
 //! The admin reads [`PostRow`], which leaves the body out and adds the
-//! author's name and the ids of the labels. The public reads come with their
-//! own slice.
+//! author's name and the ids of the labels. The public read API reads
+//! through [`Model::find_live_visible`], which adds the visibility rule of
+//! `crate::domain::public_posts` (public-api.md §3) to the live posts, and
+//! one post's answer as a [`VisiblePostRow`], with its body for the read path
+//! (`super::content_serve`) and without the columns that never reach the
+//! wire.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked [`PostInput`], the only value they
@@ -142,6 +146,7 @@ use crate::domain::{
         AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
         PostRevision, PublishError,
     },
+    public_posts::VISIBLE,
     revision::{Reason, RevisionSnapshot},
     rich_text::integrity::{ContentEntity, StoredBody},
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
@@ -351,6 +356,56 @@ pub struct BodyRow {
 }
 
 impl BodyRow {
+    /// The body with what its tag binds, as [`Model::stored_body`] gives it
+    /// for the whole row.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: ContentEntity::Posts,
+            id: self.id,
+            content: self.content.as_deref(),
+            policy: self.content_policy.as_deref(),
+            mac: self.content_mac.as_deref(),
+        }
+    }
+}
+
+/// A visible post as the public read API answers it (public-api.md §6.2,
+/// §7.3): the columns of `dtos::v1::posts::PostDetail` and the body with its
+/// policy and integrity tag, for the read path of stored rich text
+/// (`super::content_serve`), and none of the others: not the search text,
+/// the flags, the preview token or the audit columns, which never reach the
+/// wire (§6.2).
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct VisiblePostRow {
+    /// `posts.id`.
+    pub id: i64,
+    /// `posts.title`.
+    pub title: String,
+    /// `posts.description`.
+    pub description: Option<String>,
+    /// `posts.color`, `#rrggbb`.
+    pub color: String,
+    /// `posts.date`, a Europe/Budapest midnight; set for every published
+    /// post (`posts_published_has_date`).
+    pub date: Option<DateTimeWithTimeZone>,
+    /// `posts.index_image`, `index/<name>`; set for every published post
+    /// (`posts_published_has_index_image`).
+    pub index_image: Option<String>,
+    /// `posts.images`, a JSON array of `<name>`.
+    pub images: Value,
+    /// `posts.author_id`; set for every published post
+    /// (`posts_published_has_author`).
+    pub author_id: Option<i64>,
+    /// `posts.content`; `None` for a post that never had a body.
+    pub content: Option<String>,
+    /// `posts.content_policy`.
+    pub content_policy: Option<String>,
+    /// `posts.content_mac`.
+    pub content_mac: Option<String>,
+}
+
+impl VisiblePostRow {
     /// The body with what its tag binds, as [`Model::stored_body`] gives it
     /// for the whole row.
     #[must_use]
@@ -764,6 +819,57 @@ impl Model {
             ])
             .filter(Column::Id.eq(id))
             .into_model::<BodyRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The select of every post that the public read API shows: the live
+    /// posts in the state of `crate::domain::public_posts::VISIBLE`,
+    /// published and not in the trash (public-api.md §3). Every public read
+    /// of posts starts from it, so the post by id, the lists, the feeds and
+    /// the sitemap show the same posts; a draft's preview has its own rule
+    /// (§7.3).
+    #[must_use]
+    pub fn find_live_visible() -> Select<Entity> {
+        // `find_live` leaves the trash out, which the rule asks for; the
+        // assertion fails the build if the rule ever changes that.
+        const { assert!(!VISIBLE.in_trash) };
+        Self::find_live().filter(Column::Published.eq(VISIBLE.published))
+    }
+
+    /// The visible post `id` with the columns that its public answer is made
+    /// of (public-api.md §6.2).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no post has the id, or it is a
+    /// draft or in the trash, so that none of them can be told apart; a
+    /// database error otherwise.
+    pub async fn find_live_visible_by_id<C>(db: &C, id: i64) -> ModelResult<VisiblePostRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live_visible()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Title,
+                Column::Description,
+                Column::Color,
+                Column::Date,
+                Column::IndexImage,
+                Column::Images,
+                Column::AuthorId,
+                Column::Content,
+                Column::ContentPolicy,
+                Column::ContentMac,
+            ])
+            .filter(Column::Id.eq(id))
+            .into_model::<VisiblePostRow>()
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)

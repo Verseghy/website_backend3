@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.4.0"
+    "version": "1.5.0"
   },
   "paths": {
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
@@ -99,6 +99,106 @@ expression: document
         }
       }
     },
+    "/api/v1/posts/{id}": {
+      "get": {
+        "tags": [
+          "posts"
+        ],
+        "summary": "One published post: everything that the post's page shows.",
+        "description": "The post's card fields (title, description, colour, date, index image,\nauthor and labels) with its body, its gallery and its author's\nintroduction. Only a published post is answered; any other id, a draft's\nincluded, answers `404`. The body is HTML that the server has sanitised,\nto be shown as it is. Media URLs are absolute and percent-encoded.",
+        "operationId": "getPost",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The post's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are allowed.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The post.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostDetail"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "The id is not a positive integer up to 2^53 − 1 (`invalid_id`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No published post has the id (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not prepare the post's body in time (`server_busy`). Repeat the request after the seconds of `Retry-After`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The seconds to wait before the request is repeated."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings": {
       "get": {
         "tags": [
@@ -150,6 +250,43 @@ expression: document
   },
   "components": {
     "schemas": {
+      "Author": {
+        "type": "object",
+        "description": "An author: the person or group that posts are published under, such as\na club or the editorial team, with a short introduction and a picture.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "image"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A short introduction of the author, plain text that may contain line\nbreaks, or `null` when there is none."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The author's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the author's picture, or `null` when there is\nnone."
+          },
+          "name": {
+            "type": "string",
+            "description": "The author's name, never empty."
+          }
+        }
+      },
       "CalendarDate": {
         "type": "string",
         "description": "A day of the school's calendar (Europe/Budapest), written `YYYY-MM-DD`, such as `2026-09-01`, with no time and no offset. Read it as a date without a time zone: parsed as an instant, as JavaScript's Date constructor parses it, it is midnight UTC, which is the day before in a time zone west of Greenwich.",
@@ -239,8 +376,36 @@ expression: document
           "invalid_date",
           "invalid_week",
           "not_found",
-          "internal_server_error"
+          "internal_server_error",
+          "server_busy"
         ]
+      },
+      "Label": {
+        "type": "object",
+        "description": "A label, such as „Hírek”: a topic that posts are filed under, with the\ncolour of its chip.",
+        "required": [
+          "id",
+          "name",
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "The colour of the label's chip, `#rrggbb`.",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The label's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "The label's name, never empty."
+          }
+        }
       },
       "Phone": {
         "type": "object",
@@ -260,6 +425,87 @@ expression: document
           "number": {
             "type": "string",
             "description": "The number as written, for example `56/514-953`."
+          }
+        }
+      },
+      "PostDetail": {
+        "type": "object",
+        "description": "A published post with everything its page shows: the card's fields, the\nbody, the gallery and the author's introduction.",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "color",
+          "date",
+          "indexImage",
+          "images",
+          "content",
+          "author",
+          "labels"
+        ],
+        "properties": {
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Author",
+                "description": "The author the post is published under. A published post always has\none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "type": "string",
+            "description": "The post's colour, `#rrggbb`.",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "content": {
+            "type": "string",
+            "description": "The body, HTML that the server has sanitised: show it as it is. `\"\"`\nwhen the post has no body."
+          },
+          "date": {
+            "$ref": "#/components/schemas/CalendarDate",
+            "description": "The post's date."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The short description that the post's card shows, plain text that may\ncontain line breaks, or `null` when there is none."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The post's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The absolute URLs of the gallery's files, in the order the editor gave\nthem; `[]` when the post has no gallery. Each URL is percent-encoded,\nso it can be put into a CSS `url()` as it is."
+          },
+          "indexImage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the post's index image, the picture of its card.\nA published post always has one."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "description": "The post's labels, the label with the highest id first; `[]` when it\nhas none."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title, never empty."
           }
         }
       },

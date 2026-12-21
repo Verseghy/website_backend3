@@ -1,8 +1,9 @@
 //! The `posts` and `post_labels` models (ADR 0009, ADR 0011 §3; parity
-//! POS-H11): the live finders leave trashed posts out and keep drafts, an
-//! admin list orders, searches and filters them (POS-L01 to POS-L03), an
-//! insert through the entities makes the preview token (POS-H09) and leaves
-//! the rest to the database's defaults,
+//! POS-H11): the live finders leave trashed posts out and keep drafts, the
+//! visible finders of the public read API read published live posts only
+//! (public-api.md §3), an admin list orders, searches and filters them
+//! (POS-L01 to POS-L03), an insert through the entities makes the preview
+//! token (POS-H09) and leaves the rest to the database's defaults,
 //! the file-owner registry finds a post's files in the column that stores them
 //! (ADR 0011 §6), and `App::truncate` empties both tables before the authors
 //! and labels they refer to. Every name is invented.
@@ -13,7 +14,7 @@ use backend3::{
     app::App,
     domain::{
         list_query::parse, media_rules::EntityImageFolder, owned_files::FILE_OWNERS, posts::LIST,
-        seed::SeedPost,
+        public_posts::PostState, seed::SeedPost,
     },
     models::{
         authors, labels,
@@ -91,6 +92,111 @@ async fn page(db: &DatabaseConnection, raw: &str) -> (Vec<i64>, u64) {
         .await
         .unwrap_or_else(|error| panic!("{raw}: {error}"));
     (page.rows.iter().map(|row| row.id).collect(), page.total)
+}
+
+#[tokio::test]
+async fn the_visible_finders_read_published_live_posts_only() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_posts(db).await;
+        // The fourth state: a draft in the trash, with a stale-tagged body.
+        db.execute_unprepared(
+            "INSERT INTO posts (id, title, color, preview_token, published, deleted_at) VALUES \
+             (4, 'Törölt piszkozat', '#123456', 'negy', false, '2026-12-07 08:00+00'); \
+             UPDATE posts SET description = 'Leírás', images = '[\"x.jpg\", \"y.JPG\"]', \
+             content = '<p>Szöveg</p>', content_policy = 'v0', content_mac = 'tag' \
+             WHERE id = 1",
+        )
+        .await
+        .expect("the fourth post");
+        // The finder agrees with the one rule of the visible state
+        // (public-api.md §3) over every state that a post can be in.
+        let states = [
+            (
+                1,
+                PostState {
+                    published: true,
+                    in_trash: false,
+                },
+            ),
+            (
+                2,
+                PostState {
+                    published: false,
+                    in_trash: false,
+                },
+            ),
+            (
+                3,
+                PostState {
+                    published: true,
+                    in_trash: true,
+                },
+            ),
+            (
+                4,
+                PostState {
+                    published: false,
+                    in_trash: true,
+                },
+            ),
+        ];
+        let visible: BTreeSet<i64> = Model::find_live_visible()
+            .all(db)
+            .await
+            .expect("visible posts")
+            .iter()
+            .map(|post| post.id)
+            .collect();
+        let by_rule: BTreeSet<i64> = states
+            .iter()
+            .filter(|(_, state)| state.is_visible())
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(visible, by_rule);
+        assert_eq!(visible, BTreeSet::from([1]));
+
+        // One post's row holds the columns of its answer, as stored.
+        let row = Model::find_live_visible_by_id(db, 1).await.expect("post 1");
+        assert_eq!(
+            (
+                row.id,
+                row.title.as_str(),
+                row.description.as_deref(),
+                row.color.as_str(),
+                row.index_image.as_deref(),
+                row.author_id,
+            ),
+            (
+                1,
+                "Közzétett",
+                Some("Leírás"),
+                "#123456",
+                Some("index/a.jpg"),
+                Some(1)
+            )
+        );
+        assert_eq!(
+            row.date.map(|date| date.to_rfc3339()),
+            Some("2026-12-06T23:00:00+00:00".to_owned())
+        );
+        assert_eq!(row.images, serde_json::json!(["x.jpg", "y.JPG"]));
+        let body = row.stored_body();
+        assert_eq!(
+            (body.id, body.content, body.policy, body.mac),
+            (1, Some("<p>Szöveg</p>"), Some("v0"), Some("tag"))
+        );
+        for missing in [2, 3, 4, 5, 0, -1] {
+            assert!(
+                matches!(
+                    Model::find_live_visible_by_id(db, missing).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

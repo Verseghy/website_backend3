@@ -122,7 +122,7 @@ Rules:
 - `media.public_base_url` is a required configuration value without a trailing slash. It sits beside `media.root`, `media.tmp_dir` and `media.trash_dir` in the media settings of [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §3, which use the same name. It is passed explicitly to the code that builds URLs; it is never read from the environment inside that code (engineering standard, [ADR 0008](adr/0008-code-layout-a-pure-src-domain-beside-loco-models.md)). Startup fails with a clear message when it is missing, is not an absolute URL, or ends with a slash. In production it is `https://backend.microshift.verseghy-gimnazium.net/storage`, the value backend2 uses today, because the Angular `environment.origin`, the service worker's `images` group and cached `og:image` URLs all point there (research: SYNTHESIS §5.15.1, §5.17.3).
 - Each path segment is percent-encoded as an RFC 3986 path segment (unreserved characters kept, everything else as UTF-8 `%XX`); `/` separators are kept. Media-library paths contain spaces, accents, brackets and parentheses (research: SYNTHESIS §5.15.2). The legacy hex names contain only unreserved characters, so their URLs are byte-identical to backend2's.
 - The URL for every imported row equals backend2's URL for that row. A rehearsal check verifies this (section 16.4).
-- A missing file reference is `null`, never a directory URL (DEC-5d).
+- A missing file reference is `null`, never a directory URL (DEC-5d). As built, a stored value names no file when the path rule of `media_rules::relative_segments` refuses it: an empty value, an absolute one (a leading `/`), or one with a segment that is empty (`a//b`, a trailing `/`), starts with a dot (`.`, `..`, `.kep.jpg`, which the media server never serves, [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §1), holds a backslash or a control character, or is longer than 255 bytes. Such a value is answered as `null` with a warning, logged once per row and process (`controllers::v1::warnings`), so that a repeated request does not repeat it. backend3 never stores one; it guards against a row changed outside backend3.
 
 ### 2.4 HTML content
 
@@ -309,7 +309,7 @@ A list item: home list, featured strip, search, author and label lists, archive 
 | Field | Type | Rule |
 |---|---|---|
 | `content` | string | HTML, served verbatim (2.4). `""` when the post has no body (DEC-5a); 28 published legacy posts have none. |
-| `images` | string[] | Gallery as absolute URLs, in stored order. `[]` when none. The Angular slideshow puts each URL into a CSS `url()`, so percent-encoding (2.3) matters. Legacy object-shaped values arrive as arrays from the importer (section 17.2). If a stored value is somehow not an array of strings, the API emits `[]` and logs a warning; it never fails the whole post (DEC-5f). |
+| `images` | string[] | Gallery as absolute URLs, in stored order. `[]` when none. The Angular slideshow puts each URL into a CSS `url()`, so percent-encoding (2.3) matters. Legacy object-shaped values arrive as arrays from the importer (section 17.2). If a stored value is somehow not an array of strings, the API emits `[]` and logs a warning; it never fails the whole post (DEC-5f). A string entry that names no file below `posts_images/` (one that the path rule of 2.3 refuses: empty, absolute, or with a segment that is empty, starts with a dot, holds a backslash or a control character, or is longer than 255 bytes) is left out with a warning, because 2.3 never builds a directory URL (DEC-5d), and the other entries keep their order, rather than `[]` for the whole gallery as for a value that is not an array of strings (research: DECISIONS R73). |
 | `author` | `AuthorDetail`? | `AuthorRef` plus `description: string?`. |
 
 ```json
@@ -343,6 +343,8 @@ The envelope of every paged post list (section 5.4): `{ items: PostSummary[], pa
 `Author = { id: int, name: string, description: string?, image: string? }`.
 
 `Label = { id: int, name: string, color: string }`.
+
+The OpenAPI document has one component for each: `AuthorDetail` of 6.2 is `Author`, and `LabelRef` of 6.1 is `Label`, since their fields are the same.
 
 ### 6.5 `ArchiveMonth`
 
@@ -842,6 +844,7 @@ Every `4xx` and `5xx` body under `/api/v1` is `application/json` in the `Error` 
 | 404 | `not_found` | the resource does not exist or is not visible (section 3); a wrong or stale preview token; an unknown path under `/api/v1` | `Resource was not found` |
 | 405 | none | a method other than `GET`, `HEAD` or `OPTIONS`, which gets the CORS preflight answer of 2.1 (open item O-10) | axum's default, with `Allow: GET,HEAD`; clients must not rely on a body |
 | 500 | `internal_server_error` | a database failure or a bug | no internal details |
+| 503 | `server_busy` | a stored body that must go through the sanitiser (editor.md §8.2) found no free permit in time ([ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §2); the response carries `Retry-After`, and the client may repeat the request after that many seconds. A script on another origin sees the status but cannot read the header, because `Retry-After` is not a CORS-safelisted response header and the CORS layer of 2.1 exposes none; the SSR pod and same-origin clients read it | `The server is busy and did not complete the request; try again after the seconds in the Retry-After header` |
 
 Rules:
 
@@ -873,6 +876,7 @@ Rules:
 - backend2 sends no caching headers at all, and its responses are `POST`s that no browser caches (research: SYNTHESIS §5.9). `no-cache` keeps the "edits are visible at once" behaviour while letting browsers revalidate cheaply.
 - The Angular service worker caches no API response today: its four `dataGroups` match unused legacy `/api/posts/**`-style paths on the legacy host, not this host (research: SYNTHESIS §5.9). Nothing in this API depends on the service worker.
 - Release 1 caches no public response ([ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md)). A later PR may use the in-memory cache only with a measurement that shows the need, such as p95 latency or database load. It never caches whole list responses, keeps values well below 64 KiB, gives every public entry an expiry of at most 60 seconds, and stays correct with the `Null` cache. That PR updates this section, because "visible on the next request" becomes "visible within a minute".
+- One part of a public answer may come from the in-memory cache: the sanitised copy of a stored body whose integrity tag does not verify ([editor.md](editor.md) §8.2, [ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §1; research: DECISIONS R69 (D320)). It is kept for 60 seconds under the policy and the SHA-256 of the stored body, only when its value is at most 32 KiB, and every answer is the same with the `Null` cache. No whole response is cached, and an edit is still visible on the next request, because an edited body has another hash and so another key. `GET /posts/{id}` is the first public route that serves it.
 
 ## 10. Size limits
 
