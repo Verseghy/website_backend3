@@ -1,6 +1,6 @@
 # 0015. Media: separate static server, media library, image optimisation
 
-- Status: Amended by [0033](0033-image-optimisation-ssim-floor-reference-parsing-cpu-limits-a.md) (2026-10-26) and [0046](0046-only-content-range-exposed-to-cross-origin-storage-readers.md) (2026-11-15)
+- Status: Amended by [0033](0033-image-optimisation-ssim-floor-reference-parsing-cpu-limits-a.md) (2026-10-26) and [0046](0046-only-content-range-exposed-to-cross-origin-storage-readers.md) (2026-11-15) and by [0109](0109-a-file-replaced-by-an-upload-goes-to-the-media-trash.md) (2026-12-19) and [0111](0111-the-media-trash-as-built-folders-whole-the-log-as-its-state.md) (2026-12-21)
 - Decision questions: Q17; Q26; Q27 (the image half; the dashboard half is in [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md)); Q28 (only the archiving and deletion of the 2020-21 backup archives)
 
 ## Context

@@ -8,8 +8,10 @@ import { createDataProvider } from "@/data-provider/data-provider"
 import {
   MEDIA_RESOURCE,
   createMediaHandlers,
+  parseMediaDeleteResult,
   parseMediaEntry,
   parseMediaReference,
+  parseMediaTrashEntry,
   type MediaUpload,
 } from "./media-handlers"
 
@@ -291,5 +293,156 @@ describe("the rename, the move and the references", () => {
     await expect(
       provider(200, {}).dataProvider.renameMedia(MEDIA_RESOURCE, rename)
     ).rejects.toThrow("ra.notification.http_error")
+  })
+})
+
+/** An item of the media trash: an invented PDF that an invented account deleted. */
+const TRASHED = {
+  id: 9007199254740991,
+  path: "uploads/docs/terv.pdf",
+  name: "terv.pdf",
+  kind: "pdf",
+  size: 4,
+  deleted: {
+    at: "2026-12-19T10:00:00Z",
+    by: { kind: "user", name: "Próba Szerkesztő", active: true },
+  },
+} as const
+
+/** A refusal's envelope. */
+const FIXED = {
+  error: "media.fixed_folder",
+  description: "d",
+  field: null,
+  params: {},
+}
+
+describe("parseMediaTrashEntry", () => {
+  it("reads a file and a folder with exactly the binding's fields", () => {
+    expect(parseMediaTrashEntry({ ...TRASHED, extra: 1 })).toEqual(TRASHED)
+    const folder = { ...TRASHED, kind: "folder", size: null }
+    expect(parseMediaTrashEntry(folder)).toEqual(folder)
+  })
+
+  it("refuses a size that does not go with the kind, and a bad id", () => {
+    for (const value of [
+      { ...TRASHED, size: null },
+      { ...TRASHED, kind: "folder" },
+      { ...TRASHED, id: 0 },
+      { ...TRASHED, id: "9" },
+      { ...TRASHED, kind: "zip" },
+      { ...TRASHED, deleted: null },
+      { ...TRASHED, path: 1 },
+      null,
+    ]) {
+      expect(parseMediaTrashEntry(value)).toBeUndefined()
+    }
+  })
+})
+
+describe("parseMediaDeleteResult", () => {
+  it("reads a moved entry and a refused one", () => {
+    expect(
+      parseMediaDeleteResult(
+        { path: "uploads/a.pdf", id: 12, refusal: null },
+        "uploads/a.pdf"
+      )
+    ).toEqual({ path: "uploads/a.pdf", id: 12, refusal: null })
+    expect(
+      parseMediaDeleteResult(
+        { path: "uploads/diaktoll", id: null, refusal: FIXED },
+        "uploads/diaktoll"
+      )
+    ).toEqual({ path: "uploads/diaktoll", id: null, refusal: FIXED })
+  })
+
+  it("refuses another path, both an id and a refusal, and neither", () => {
+    for (const [value, path] of [
+      [{ path: "uploads/b.pdf", id: 12, refusal: null }, "uploads/a.pdf"],
+      [{ path: "uploads/a.pdf", id: 12, refusal: FIXED }, "uploads/a.pdf"],
+      [{ path: "uploads/a.pdf", id: null, refusal: null }, "uploads/a.pdf"],
+      [{ path: "uploads/a.pdf", id: null, refusal: {} }, "uploads/a.pdf"],
+    ] as const) {
+      expect(parseMediaDeleteResult(value, path)).toBeUndefined()
+    }
+  })
+})
+
+describe("the delete and the media trash", () => {
+  it("post the paths alone and answer one result per path", async () => {
+    const results = [
+      { path: "uploads/a.pdf", id: 12, refusal: null },
+      { path: "uploads/diaktoll", id: null, refusal: FIXED },
+    ]
+    const { fetch, dataProvider } = provider(200, { results })
+    await expect(
+      dataProvider.deleteMedia(MEDIA_RESOURCE, {
+        paths: ["uploads/a.pdf", "uploads/diaktoll"],
+      })
+    ).resolves.toEqual({ data: results })
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe("/api/admin/media/delete")
+    expect(init?.method).toBe("POST")
+    expect(JSON.parse(String(init?.body))).toEqual({
+      paths: ["uploads/a.pdf", "uploads/diaktoll"],
+    })
+  })
+
+  it("refuse an answer that does not say what became of each path", async () => {
+    const paths = ["uploads/a.pdf", "uploads/b.pdf"]
+    for (const body of [
+      { results: [{ path: "uploads/a.pdf", id: 12, refusal: null }] },
+      { results: "x" },
+      {},
+    ]) {
+      await expect(
+        provider(200, body).dataProvider.deleteMedia(MEDIA_RESOURCE, { paths })
+      ).rejects.toThrow("ra.notification.http_error")
+    }
+  })
+
+  it("list the trash whole, without a query", async () => {
+    const { fetch, dataProvider } = provider(200, {
+      data: [TRASHED],
+      total: 1,
+    })
+    await expect(
+      dataProvider.getList(MEDIA_RESOURCE, listParams({ trash: true }))
+    ).resolves.toEqual({ data: [TRASHED], total: 1 })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("/api/admin/media/trash")
+  })
+
+  it("restore and purge an item by its trash id, and restore several", async () => {
+    const restored = provider(200, file("a.pdf"))
+    await expect(
+      restored.dataProvider.restore(MEDIA_RESOURCE, { id: 12 })
+    ).resolves.toEqual({ data: file("a.pdf") })
+    expect(String(restored.fetch.mock.calls[0]?.[0])).toBe(
+      "/api/admin/media/12/restore"
+    )
+    // No body: a `204` may have none.
+    const purged = provider(204, undefined)
+    await expect(
+      purged.dataProvider.purge(MEDIA_RESOURCE, { id: 12 })
+    ).resolves.toEqual({ data: { id: 12 } })
+    expect(String(purged.fetch.mock.calls[0]?.[0])).toBe(
+      "/api/admin/media/12/purge"
+    )
+    const results = [
+      { resource: "media", id: 13, refusal: null },
+      { resource: "media", id: 12, refusal: null },
+    ]
+    const many = provider(200, { results })
+    await expect(
+      many.dataProvider.restoreMany(MEDIA_RESOURCE, {
+        records: [
+          { resource: "media", id: 13 },
+          { resource: "media", id: 12 },
+        ],
+      })
+    ).resolves.toEqual({ data: results })
+    const [url, init] = many.fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe("/api/admin/media/restore")
+    expect(JSON.parse(String(init?.body))).toEqual({ ids: [13, 12] })
   })
 })

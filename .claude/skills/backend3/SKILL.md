@@ -1279,12 +1279,12 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    `media_library::commit_entry` writes the entry and lets the change stay.
    Until then the guard holds open the entry that its change made: an entry
    that it renames from before the rename, for example with
-   `media_library::pin_entry` (`O_PATH`, as an upload and a rename or move
-   do), or a folder that it creates as the folder it opened right after
-   `mkdirat` (as a new folder does). Its undo acts only on an entry that
-   `media_library::holds_entry_at` finds to be that one, by device and inode
-   number; never keep an inode number alone for it, because ext4 and xfs give
-   a freed number to the next new file at once.
+   `media_library::pin_entry` (`O_PATH`, as an upload, a rename or move and
+   a step of the media trash do), or a folder that it creates as the folder
+   it opened right after `mkdirat` (as a new folder does). Its undo acts only
+   on an entry that `media_library::holds_entry_at` finds to be that one, by
+   device and inode number; never keep an inode number alone for it, because
+   ext4 and xfs give a freed number to the next new file at once.
    Otherwise only an entry that records no data change (a failed sign-in)
    goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a
@@ -1903,7 +1903,14 @@ the folder and the conflict choice from the query and the file from the body;
 code that stores another file in `uploads/` calls
 `models::media_library::upload::{receive_file, store_file}`, with
 `OnConflict::KeepBoth` where nobody can be asked, and never writes there
-itself.
+itself. Its trash, `GET /media/trash` (`src/controllers/admin/media_trash.rs`,
+ADR 0111), is answered whole as well, after `list_query::refuse_parameters`,
+and the admin reads it as the `media` list with the `trash` filter. Code that
+takes a file or a folder out of `uploads/` calls
+`models::media_library::trash::delete`, which moves it into the media trash
+with its `media_delete` entry, and never removes it itself; the media trash
+has no table, so a type with a trash of its own is not the way to add one
+(its `MediaTrash` joins `REGISTRY` with `deletes_by_id` false).
 
 The choices of one filter may have a route of their own when the list they
 come from asks for another permission: `GET /activity/actors`

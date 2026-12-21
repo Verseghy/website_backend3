@@ -124,7 +124,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, canteen_weeks,
     colleagues, credentials, diaktoll, dishes, error_response, events, history, labels,
-    media_library, menu_items, notices, origin, pages, post_links, posts,
+    media_library, media_trash, menu_items, notices, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -1158,14 +1158,16 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::post("/media/files", media_library::MANAGE, media_library::upload)
             .upload()
             .serving("media", &[AccessAction::Create]),
-        // The posts and pages that name an entry, which the rename and the
-        // move show first, and the two changes themselves.
+        // The posts and pages that name an entry, which the rename, the move
+        // and the delete show first (so it serves the delete too, as a
+        // question's read of the trash does: `trash::tests::QUESTION_READS`),
+        // and the two changes themselves.
         AdminRoute::get(
             "/media/references",
             media_library::MANAGE,
             media_library::references,
         )
-        .serving("media", &[AccessAction::Edit]),
+        .serving("media", &[AccessAction::Edit, AccessAction::Delete]),
         AdminRoute::post(
             "/media/rename",
             media_library::MANAGE,
@@ -1178,6 +1180,29 @@ pub fn table() -> Vec<AdminRoute> {
             media_library::move_entry,
         )
         .serving("media", &[AccessAction::Edit]),
+        // The media trash (ADR 0111): the delete of a row's entry or of the
+        // ticked ones, by their paths (ADR 0110), the „Lomtár” view, and the
+        // restore and the permanent delete of an item by its trash id, the
+        // restore also for several, the delete's „Visszavonás”. The global
+        // trash lists, restores and purges the items too.
+        AdminRoute::post("/media/delete", media_library::MANAGE, media_trash::delete)
+            .serving("media", &[AccessAction::Delete]),
+        AdminRoute::get("/media/trash", media_library::MANAGE, media_trash::list)
+            .serving("media", &[AccessAction::List]),
+        AdminRoute::post(
+            "/media/{id}/restore",
+            media_library::MANAGE,
+            media_trash::restore,
+        )
+        .serving("media", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/media/restore",
+            media_library::MANAGE,
+            trash::restore_ids::<media_trash::MediaTrash>,
+        )
+        .serving("media", &[AccessAction::Restore]),
+        AdminRoute::post("/media/{id}/purge", media_trash::PURGE, media_trash::purge)
+            .serving("media", &[AccessAction::Purge]),
     ]
 }
 

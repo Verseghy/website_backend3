@@ -1113,14 +1113,21 @@ export const hu = {
         done: "Kétlépcsős azonosítás alaphelyzetbe állítva: „%{name}”.",
       },
     },
+    // The singular names an item of the media trash, a file or a folder, as
+    // the global trash and the activity log show its type (ADR 0111); the
+    // plural is the screen's name.
     media: {
-      name: "Médiatár |||| Médiatár",
+      name: "Fájl |||| Médiatár",
       fields: {
         name: "Név",
         kind: "Típus",
         size: "Méret",
         modified_at: "Módosítva",
         public_url: "URL",
+        // An entry's id is its path, which names it.
+        id: "Útvonal",
+        // The media trash's column: where the item was.
+        path: "Eredeti hely",
       },
     },
     // The global trash; its other columns are `trash.deleted_at` and
@@ -1402,8 +1409,10 @@ export const hu = {
       progress: "Kész: %{done} / %{total}",
       // ADR 0015 §6 names the two choices.
       exists: "Ebben a mappában már van „%{name}” nevű fájl.",
+      // A replaced file goes to the media trash (ADR 0109 §1; research:
+      // DECISIONS R42 (D191)).
       exists_hint:
-        "Csere esetén az új fájl lép a régi helyére, ugyanazon az URL-en, és a régi végleg törlődik. Ha mindkettőt megtartod, az új fájl nevébe sorszám kerül.",
+        "Csere esetén az új fájl lép a régi helyére, ugyanazon az URL-en, a régi pedig a médiatár lomtárába kerül, ahonnan visszaállítható. Ha mindkettőt megtartod, az új fájl nevébe sorszám kerül.",
       replace: "Csere",
       keep_both: "Mindkettő megtartása",
       skip: "Kihagyás",
@@ -1481,6 +1490,42 @@ export const hu = {
       // `place` is one of the two above.
       trashed: "%{place} (a lomtárban)",
     },
+    // „Törlés” of a row and of the ticked rows (ADR 0111, ADR 0110): into
+    // the media trash, a folder whole. The warning is `references`, and for
+    // several entries the keys with `references` below.
+    delete: {
+      open: "Törlés",
+      // The button's name for a screen reader: every row has one.
+      open_for: "Törlés: %{name}",
+      description: "Ezt törlöd: %{path}",
+      description_many: "A kijelölt elemeket törlöd (%{count}).",
+      consequence_file:
+        "A fájl a médiatár lomtárába kerül, onnan visszaállítható. Amíg ott van, a címe nem működik.",
+      consequence_folder:
+        "A mappa a teljes tartalmával a médiatár lomtárába kerül, onnan egészben visszaállítható. Amíg ott van, a fájljainak címe nem működik.",
+      consequence_many:
+        "Az elemek a médiatár lomtárába kerülnek, a mappák a teljes tartalmukkal; onnan visszaállíthatók. Amíg ott vannak, a fájlok címe nem működik.",
+      submit: "Törlés",
+      // When posts or pages name an entry: the press confirms the warning.
+      submit_anyway: "Törlés így is",
+      references: "Ezek szerepelnek bejegyzésben vagy oldalon:",
+      // `path` is the entry's, `count` the number of its places.
+      references_entry: "%{path}: %{count} helyen",
+      references_none:
+        "A kijelölt elemek egyetlen bejegyzésben és oldalon sem szerepelnek.",
+      references_failed:
+        "Nem sikerült minden elemről megnézni, hol szerepel. A hivatkozásokat a rendszer így sem írja át.",
+      // One delete takes at most `max` paths (`MAX_STEP_RECORDS`).
+      too_many:
+        "Egyszerre legfeljebb %{max} elem törölhető. Szűkítsd a kijelölést!",
+    },
+    // The media trash's screen, „Lomtár” (ADR 0111); its steps are those of
+    // `trash`.
+    trash: {
+      title: "A médiatár lomtára",
+      back: "Vissza a médiatárba",
+      empty: "A médiatár lomtára üres.",
+    },
   },
   // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
   // filter, `deleted_at` and `deleted_by` the columns that it adds. The keys
@@ -1544,6 +1589,12 @@ export const hu = {
         "Az elemek a korábbi változataikkal együtt törlődnek. Ezt nem lehet visszavonni.",
       done_many: "%{count} elem véglegesen törölve.",
       refused: "Nem sikerült véglegesen törölni:",
+      // An item of the media trash has no earlier versions, and the posts
+      // and pages that name it stay as they are (ADR 0111 §4).
+      media_consequence:
+        "Az elem (mappa esetén a teljes tartalmával) végleg törlődik a tárhelyről. A bejegyzések és oldalak, amelyek hivatkoznak rá, nem változnak. Ezt nem lehet visszavonni.",
+      media_consequence_many:
+        "Az elemek (a mappák a teljes tartalmukkal) végleg törlődnek a tárhelyről. A bejegyzések és oldalak, amelyek hivatkoznak rájuk, nem változnak. Ezt nem lehet visszavonni.",
       // An account's permanent delete is its anonymisation (ADR 0011 §6): the
       // row stays, named by its id, so that what the account did keeps its
       // author; the person's data, the account's own earlier versions and
@@ -1693,9 +1744,11 @@ export const hu = {
       media_upload: "Fájl feltöltése",
       media_rename: "Fájl vagy mappa átnevezése",
       media_move: "Fájl vagy mappa áthelyezése",
-      media_delete: "Fájl lomtárba helyezése",
-      media_restore: "Fájl visszaállítása a lomtárból",
-      media_purge: "Fájl végleges törlése",
+      // A delete, a restore and a purge take a folder too, as a rename and a
+      // move do (research: DECISIONS R68 (D317) for those two labels).
+      media_delete: "Fájl vagy mappa lomtárba helyezése",
+      media_restore: "Fájl vagy mappa visszaállítása a lomtárból",
+      media_purge: "Fájl vagy mappa végleges törlése",
     } satisfies Record<ActivityAction, string>,
   },
   dashboard: {
@@ -2467,18 +2520,26 @@ export const hu = {
       "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
     // The upload dialog asks instead of showing this one.
     "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
-    // A rename or a move of `uploads` itself.
+    // A rename, a move or a delete of `uploads` itself.
     "media.top_folder":
-      "A médiatár legfelső mappája nem nevezhető át és nem helyezhető át.",
+      "A médiatár legfelső mappája nem nevezhető át, nem helyezhető át és nem törölhető.",
     // A folder that backend3 names by its path, so far the Diáktoll issues'
-    // PDF folder, uploads/diaktoll (`FIXED_FOLDERS` of media_paths.rs).
+    // PDF folder, uploads/diaktoll (`FIXED_FOLDERS` of media_paths.rs), or
+    // a folder that holds it, which a delete would take with it.
     "media.fixed_folder":
-      "Ezt a mappát a rendszer ezen a néven keresi (például a Diáktoll-számok PDF-jeit), ezért nem nevezhető át és nem helyezhető át.",
+      "Ezt a mappát a rendszer ezen a néven keresi (például a Diáktoll-számok PDF-jeit), ezért nem nevezhető át, nem helyezhető át és nem törölhető, és az a mappa sem törölhető, amelyben van.",
     "media.move_into_itself":
       "Egy mappa nem kerülhet önmagába vagy a saját almappájába. Válassz másik mappát!",
     // The rename dialog names the extension beside the input.
     "media.extension_changed":
       "Átnevezéskor a fájl kiterjesztése, a név utolsó pont utáni része nem változhat; a kis- és nagybetű mindegy.",
+    // A restore from the media trash never replaces an entry and never
+    // creates a folder (ADR 0111 §3). `path` is the item's former path,
+    // `folder` the folder that held it.
+    "media.restore_taken":
+      "A(z) %{path} helyen most másik elem van. Nevezd át, helyezd át vagy töröld, és próbáld újra!",
+    "media.restore_folder_missing":
+      "Már nincs meg a mappa, amelyben volt: %{folder}. Állítsd vissza vagy hozd létre, és próbáld újra!",
     // An address that another account has, a deleted one included (ADR 0011
     // §3).
     "user.email_taken":

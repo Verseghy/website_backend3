@@ -993,6 +993,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::ManageMedia)],
             ),
+            // The media trash (ADR 0015 §5, ADR 0011 §6, ADR 0111): a delete
+            // and a restore with `manage media`, the permanent delete with the
+            // `admin` role.
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
         ],
     },
     ResourceAccess {

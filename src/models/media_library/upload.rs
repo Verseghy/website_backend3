@@ -24,31 +24,36 @@
 //!
 //! **No file without its entry.** The entry needs the final name, so the file
 //! comes first and the entry commits after it (ADR 0011 §5). Until then the
-//! replaced file waits in the staging directory, and [`Placement`] puts
-//! everything back when the entry fails or the request is dropped, but only
-//! while the uploaded file is still under its name: it holds the file open
-//! from before the rename and knows it again by that descriptor, never by an
-//! inode number alone, which ext4 and xfs give to the next new file at once
-//! (`super`'s documentation, "An undo knows its entry"). Once the
-//! commit is on its way, only its error does: PostgreSQL carries it out
-//! whether or not the request is still there. Two gaps remain. The file is
-//! without an entry when the process stops between the rename and the
-//! commit, or when a commit fails whose request was dropped. And when the
-//! connection to the database is lost during the commit, there can be an
-//! entry whose upload was undone.
+//! replaced file waits in the media trash, and [`Placement`] puts everything
+//! back when the entry fails or the request is dropped, but only while the
+//! uploaded file is still under its name: it holds the file open from before
+//! the rename and knows it again by that descriptor, never by an inode
+//! number alone, which ext4 and xfs give to the next new file at once
+//! (`super`'s documentation, "An undo knows its entry"). Once the commit is
+//! on its way, only its error does: PostgreSQL carries it out whether or not
+//! the request is still there. The staging name's guard, which removes the
+//! upload once an undo has swapped it back there, knows it by the same
+//! descriptor: a replaced file that an undo could not swap back to its path
+//! is never removed, keeps the staging name and is logged for the operator.
+//! Two gaps remain. The file is without an entry when the process stops
+//! between the rename and the commit, or when a commit fails whose request
+//! was dropped. And when the connection to the database is lost during the
+//! commit, there can be an entry whose upload was undone.
 //!
-//! **A replaced file is removed after the commit, for now.** The ADRs do not
-//! say whether it belongs in the media trash: ADR 0015 §5 describes the trash
-//! for the files that an editor deletes, and §6 says of a replacement only
-//! that the URL stays. The maintainer decided that it goes to the trash
-//! (research: DECISIONS R42 (D191)), which comes with the trash's own slice.
-//! Until then no copy is kept, and the dialog tells the editor so before the
-//! choice.
+//! **A replaced file goes to the media trash** (ADR 0109 §1; research:
+//! DECISIONS R42 (D191)). Once the swap has given it the staging name, it is
+//! renamed into `media.trash_dir` under a trash id of its own, as a deleted
+//! file is (`super::trash`), and the upload commits two entries on one
+//! transaction: the replaced file's `media_delete`, which lists it in both
+//! trash views, and the upload's own `media_upload`. It can be restored from
+//! there once its former path is free again, and it waits there until the
+//! media trash's purge, as a deleted file does.
 
 use std::{
     collections::HashSet,
     io::{self, Read as _, Seek as _, SeekFrom},
     os::fd::{AsFd as _, OwnedFd},
+    path::Path,
     time::Duration,
 };
 
@@ -60,7 +65,10 @@ use rustix::{
 use sea_orm::DatabaseConnection;
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::{Entry, LibraryError, Volume, commit_entry, holds_entry_at, pin_entry};
+use super::{
+    Entry, LibraryError, Volume, commit_entries, holds_entry_at, pin_entry,
+    trash::{Renamed, TrashError, create_trash, move_into_trash, size_of},
+};
 use crate::{
     domain::{
         activity::{Action, Actor, media_details},
@@ -72,9 +80,10 @@ use crate::{
         },
         media_paths::{FileName, OnConflict, UploadsPath, same_name},
         media_rules::MediaRuleError,
+        media_trash::TRASH_ENTITY_TYPE,
     },
     models::{
-        activity_log,
+        activity_log::{self, EntityRef},
         media::{
             BodyError, Received, ReceivedImage, STORED_FILE_MODE, Staged, TMP_DIR_KEY, UploadError,
             UploadGate, UploadRefusal, blocking, hex, optimise_staged, random_name_bytes, receive,
@@ -136,6 +145,9 @@ pub struct StoredFile {
     pub entry: Entry,
     /// Whether it replaced a file.
     pub replaced: bool,
+    /// The trash id of the file it replaced, which went to the media trash
+    /// (ADR 0109 §1); `None` when it replaced none.
+    pub trashed: Option<i64>,
     /// How many bytes were uploaded.
     pub received_bytes: u64,
     /// How many bytes were stored.
@@ -171,6 +183,21 @@ pub enum StoreError {
     /// failed.
     #[error(transparent)]
     Upload(#[from] UploadError),
+    /// The file that the upload replaces could not be moved to the media
+    /// trash; the upload was undone.
+    #[error(transparent)]
+    Trash(TrashError),
+}
+
+impl From<TrashError> for StoreError {
+    /// The library's own errors keep their variant, so that a caller answers
+    /// them as it answers any other.
+    fn from(error: TrashError) -> Self {
+        match error {
+            TrashError::Library(error) => Self::Library(error),
+            error => Self::Trash(error),
+        }
+    }
 }
 
 /// Streams one uploaded file into the staging directory and checks its type
@@ -341,6 +368,7 @@ pub async fn store_file(
     let volume = Volume {
         root: media.root.clone(),
     };
+    let trash_dir = media.trash_dir.clone();
     let (mut placement, received_bytes, stored_bytes, image) = match received.0 {
         Content::Image(upload) => {
             let staging_name = format!("library-{}", hex(random_name_bytes()?));
@@ -359,7 +387,7 @@ pub async fn store_file(
                     treatment: optimised.treatment,
                     optimise_time: optimised.time,
                 };
-                let placement = volume.place(dir, optimised.staged, &target)?;
+                let placement = volume.place(dir, optimised.staged, &target, &trash_dir)?;
                 Ok((placement, received_bytes, optimised.bytes, Some(facts)))
             })
             .await?
@@ -375,7 +403,7 @@ pub async fn store_file(
                         path: upload.staged.path.clone(),
                         source: errno.into(),
                     })?;
-                let placement = volume.place(dir, upload.staged, &target)?;
+                let placement = volume.place(dir, upload.staged, &target, &trash_dir)?;
                 Ok((placement, upload.bytes, upload.bytes, None))
             })
             .await?
@@ -384,17 +412,29 @@ pub async fn store_file(
 
     let path = placement.entry.path.as_str();
     let old_path = placement.replaced.then_some(path);
-    let entry = activity_log::Entry {
+    let mut entries = Vec::with_capacity(2);
+    // The replaced file's delete first, as it happened first.
+    let trashed = placement.trashed.as_ref().map(|replaced| {
+        entries.push(activity_log::Entry {
+            entity: Some(EntityRef::record(TRASH_ENTITY_TYPE, replaced.id)),
+            details: Some(media_details(Some(path), None, Some(replaced.size))),
+            request_id: uploader.request_id.clone(),
+            ..activity_log::Entry::new(Action::MediaDelete)
+        });
+        replaced.id
+    });
+    entries.push(activity_log::Entry {
         details: Some(media_details(old_path, Some(path), Some(stored_bytes))),
         request_id: uploader.request_id,
         ..activity_log::Entry::new(Action::MediaUpload)
-    };
+    });
     // An error from here on drops the placement, which undoes it, and so
     // does a dropped request until the commit.
-    commit_entry(db, uploader.actor, entry, &mut placement.kept).await?;
+    commit_entries(db, uploader.actor, entries, &mut placement.kept).await?;
 
     Ok(StoredFile {
         replaced: placement.replaced,
+        trashed,
         entry: placement.entry.clone(),
         received_bytes,
         stored_bytes,
@@ -480,21 +520,25 @@ impl Volume {
         }
     }
 
-    /// Renames a staged file into its folder.
+    /// Renames a staged file into its folder, and the file that it replaces,
+    /// if any, into the media trash.
     ///
     /// - `dir`: the open folder.
     /// - `staged`: the file, flushed and with its final mode.
     /// - `target`: the upload's target.
+    /// - `trash_dir`: `media.trash_dir`, created when it is missing.
     ///
     /// # Errors
     ///
-    /// Those of [`Volume::slot`], and [`LibraryError::Storage`] when a rename
-    /// fails. The folder is as it was then.
+    /// Those of [`Volume::slot`], [`LibraryError::Storage`] when a rename
+    /// fails, and [`StoreError::Trash`] when the replaced file cannot be
+    /// moved to the trash. The folder is as it was then.
     fn place(
         &self,
         dir: OwnedFd,
         mut staged: Staged,
         target: &Target,
+        trash_dir: &Path,
     ) -> Result<Placement, StoreError> {
         // Held from before the rename until the upload is kept or undone, by
         // which the undo knows the file again (`super::holds_entry_at`).
@@ -525,13 +569,14 @@ impl Volume {
             if !renamed {
                 continue;
             }
-            let placement = Placement {
+            let mut placement = Placement {
                 dir,
                 name,
                 entry,
                 replaced,
                 held,
                 staged,
+                trashed: None,
                 kept: false,
             };
             at::fsync(&placement.dir).map_err(|errno| {
@@ -541,6 +586,9 @@ impl Volume {
                     errno,
                 )
             })?;
+            if replaced {
+                placement.trash_replaced(self, trash_dir)?;
+            }
             return Ok(placement);
         }
         Err(self
@@ -628,8 +676,9 @@ fn is_file(stat: &at::Stat) -> bool {
 }
 
 /// An upload in its folder. Dropping it undoes the upload, unless it is
-/// `kept`: a new file is removed and a replaced one comes back. These are a few system calls, which do not block in practice,
-/// like the drop of a [`Staged`].
+/// `kept`: a new file is removed and a replaced one comes back from the
+/// media trash. These are a few system calls, which do not block in
+/// practice, like the drop of a [`Staged`].
 #[derive(Debug)]
 struct Placement {
     /// The folder.
@@ -638,29 +687,98 @@ struct Placement {
     name: String,
     /// The file as the library lists it.
     entry: Entry,
-    /// Whether the file replaced another, which then has the staging name.
+    /// Whether the file replaced another, which then has the staging name
+    /// until [`Placement::trash_replaced`] moves it to the media trash.
     replaced: bool,
     /// The uploaded file, held open (`O_PATH`) since before its rename, by
     /// which an undo knows it again (`super::holds_entry_at`). While it is
     /// open, no other file of the volume gets its inode number, also after
     /// another request removed the upload.
     held: OwnedFd,
-    /// The staging name's guard: it removes the replaced file, or after an
-    /// undo the uploaded one. Dropped after this value's own `drop`.
+    /// The staging name's guard: after an undo, it removes the uploaded
+    /// file, which then has the staging name, and nothing else
+    /// ([`Placement::spare_the_replaced_file`]). Dropped after this value's
+    /// own `drop`.
     staged: Staged,
-    /// Whether the upload stays when this value is dropped; a replaced file
-    /// is removed then.
+    /// The replaced file in the media trash.
+    trashed: Option<ReplacedInTrash>,
+    /// Whether the upload stays when this value is dropped.
     kept: bool,
 }
 
+/// The file that an upload replaced, in the media trash (ADR 0109 §1).
+#[derive(Debug)]
+struct ReplacedInTrash {
+    /// The rename from the staging name into the trash. It is kept on its
+    /// own: [`Placement::undo`] undoes it, before the swap that it must
+    /// precede.
+    guard: Renamed,
+    /// Its trash id.
+    id: i64,
+    /// Its size in bytes.
+    size: u64,
+}
+
 impl Placement {
+    /// Moves the replaced file, which has the staging name, to the media
+    /// trash under a trash id of its own.
+    ///
+    /// - `volume`: the media root, for messages.
+    /// - `trash_dir`: `media.trash_dir`, created when it is missing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Upload`] when the staged file cannot be read, and the
+    /// errors of moving it to the trash; it keeps the staging name then.
+    fn trash_replaced(&mut self, volume: &Volume, trash_dir: &Path) -> Result<(), StoreError> {
+        let failed = |action, source| UploadError::Storage {
+            action,
+            key: TMP_DIR_KEY,
+            path: self.staged.path.clone(),
+            source,
+        };
+        // Held from before its rename into the trash until the upload is
+        // kept or undone, by which the trash guard's undo knows it again
+        // (`super::holds_entry_at`).
+        let (held, stat) =
+            pin_entry(&self.staged.dir, self.staged.name.as_str()).map_err(|errno| {
+                failed("cannot read the file that an upload replaced", errno.into())
+            })?;
+        let staging =
+            self.staged.dir.try_clone().map_err(|source| {
+                failed("cannot hold the upload staging folder open twice", source)
+            })?;
+        let trash = create_trash(trash_dir)?;
+        let (mut guard, id) = move_into_trash(
+            volume,
+            staging,
+            &self.staged.name,
+            held,
+            trash,
+            trash_dir,
+            &self.entry.path,
+        )?;
+        guard.kept = true;
+        self.trashed = Some(ReplacedInTrash {
+            guard,
+            id,
+            // Only a regular file is ever replaced.
+            size: size_of(&stat).unwrap_or(0),
+        });
+        Ok(())
+    }
+
     /// Undoes the upload, unless another request has put something else in
-    /// its place by now.
-    fn undo(&self) -> Result<(), Errno> {
+    /// its place by now: the replaced file comes back from the trash to the
+    /// staging name, and the two files are swapped back.
+    fn undo(&mut self) -> Result<(), Errno> {
         if !holds_entry_at(&self.held, &self.dir, self.name.as_str())? {
             return Err(Errno::STALE);
         }
         if self.replaced {
+            if let Some(trashed) = &mut self.trashed {
+                trashed.guard.undo()?;
+            }
             at::renameat_with(
                 &*self.staged.dir,
                 self.staged.name.as_str(),
@@ -672,11 +790,49 @@ impl Placement {
             at::unlinkat(&self.dir, self.name.as_str(), AtFlags::empty())
         }
     }
+
+    /// Leaves the staging name's guard armed only while that name holds the
+    /// uploaded file, which an undo of a replacement swaps back there: the
+    /// guard removes the upload then, when it is dropped after this value.
+    /// Any other entry under the staging name is the replaced file, which
+    /// an undo could not swap back to its path: the upload had left its
+    /// name, or the trash step had failed, when [`Placement::undo`] ran, or
+    /// the exchange failed after the file came back from the trash. It is
+    /// never removed. It keeps the staging name, and the error log names it
+    /// for the operator. The guard knows the upload by the descriptor that
+    /// this value holds (`super::holds_entry_at`), as every undo of the
+    /// library does, never by the name alone.
+    fn spare_the_replaced_file(&mut self) {
+        let error = match holds_entry_at(&self.held, &self.staged.dir, self.staged.name.as_str()) {
+            Ok(true) => return,
+            // Nothing to remove.
+            Err(Errno::NOENT) => {
+                self.staged.disarm();
+                return;
+            }
+            Ok(false) => "the staging name holds another entry than the upload".to_owned(),
+            // Unknown, so left alone.
+            Err(errno) => std::io::Error::from(errno).to_string(),
+        };
+        self.staged.disarm();
+        tracing::error!(
+            path = %self.staged.path.display(),
+            replaced = %self.entry.path,
+            error = %error,
+            "the file that an upload replaced could not be put back at its path; what the \
+             staging name holds stays there ({TMP_DIR_KEY})"
+        );
+    }
 }
 
 impl Drop for Placement {
     fn drop(&mut self) {
         if self.kept {
+            // The staging name holds nothing once the replaced file is in
+            // the trash.
+            if self.trashed.is_some() {
+                self.staged.disarm();
+            }
             return;
         }
         if let Err(errno) = self.undo() {
@@ -686,6 +842,11 @@ impl Drop for Placement {
                 error = %std::io::Error::from(errno),
                 "an upload without an activity entry could not be undone"
             );
+        }
+        // A new name's upload left the staging name at its rename, and
+        // `add` disarmed its guard then.
+        if self.replaced {
+            self.spare_the_replaced_file();
         }
     }
 }
@@ -704,17 +865,31 @@ mod tests {
     use crate::domain::base_url::BaseUrl;
 
     /// A directory below the git-ignored `target/tmp`, removed on drop. The
-    /// process id keeps parallel test processes apart.
+    /// test's name and the process id keep tests apart, in one process and
+    /// in parallel ones.
     struct Tree(PathBuf);
 
     impl Tree {
-        fn new() -> Self {
+        fn new(name: &str) -> Self {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("target/tmp")
-                .join(format!("library-replace-{}", std::process::id()));
+                .join(format!("library-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(path.join("public/uploads")).expect("create the tree");
             Self(path)
+        }
+
+        /// The media settings of a volume in the tree, with the staging and
+        /// the trash folders beside the media root, as on the volume.
+        fn media(&self) -> MediaSettings {
+            MediaSettings {
+                root: self.0.join("public"),
+                tmp_dir: self.0.join("tmp"),
+                trash_dir: self.0.join("trash"),
+                min_free_bytes: 0,
+                public_base_url: BaseUrl::parse("http://localhost/storage").expect("a base URL"),
+                serve_storage: false,
+            }
         }
     }
 
@@ -727,15 +902,8 @@ mod tests {
     /// The race that `slot` cannot see: the name was a file's when it looked.
     #[tokio::test]
     async fn what_took_the_name_of_a_file_is_put_back() {
-        let tree = Tree::new();
-        let media = MediaSettings {
-            root: tree.0.join("public"),
-            tmp_dir: tree.0.join("tmp"),
-            trash_dir: tree.0.join("trash"),
-            min_free_bytes: 0,
-            public_base_url: BaseUrl::parse("http://localhost/storage").expect("a base URL"),
-            serve_storage: false,
-        };
+        let tree = Tree::new("replace");
+        let media = tree.media();
         let uploads = media.root.join("uploads");
         fs::create_dir(uploads.join("folder.pdf")).expect("create");
         fs::write(uploads.join("folder.pdf/inner.pdf"), b"inner").expect("write");
@@ -771,5 +939,68 @@ mod tests {
         assert!(matches!(replace("a.pdf"), Ok(true)));
         assert_eq!(fs::read(uploads.join("a.pdf")).expect("read"), b"new");
         assert_eq!(fs::read(&staged.path).expect("read"), b"old");
+    }
+
+    /// An undone „Csere” brings the replaced file back from the trash under
+    /// the staging name and then swaps it with the upload. When another
+    /// request has moved the upload on before the swap, the swap cannot
+    /// happen, and the replaced file, with its own bytes, stays under the
+    /// staging name: the staging name's guard removes only the upload, which
+    /// it knows by the descriptor that the placement holds. An undo that
+    /// nothing hinders swaps the files back, and the guard removes the
+    /// upload.
+    #[tokio::test]
+    async fn an_undo_never_removes_the_replaced_file_from_the_staging_name() {
+        let tree = Tree::new("undo");
+        let media = tree.media();
+        let uploads = media.root.join("uploads");
+        let volume = Volume {
+            root: media.root.clone(),
+        };
+        let target = Target {
+            folder: UploadsPath::root(),
+            name: FileName::parse("a.pdf").expect("a name"),
+            on_conflict: OnConflict::Replace,
+        };
+        for moved_on in [false, true] {
+            fs::write(uploads.join("a.pdf"), b"old").expect("write");
+            let body = stream::iter([Ok::<_, BodyError>(b"new")]);
+            let staged = receive(&media, body, |_, _| Ok(true))
+                .await
+                .expect("received")
+                .staged;
+            let staging = staged.path.clone();
+            let dir = volume.open_to_add(&target.folder).expect("open");
+            let mut placement = volume
+                .place(dir, staged, &target, &media.trash_dir)
+                .expect("placed");
+            assert_eq!(fs::read(uploads.join("a.pdf")).expect("read"), b"new");
+            assert!(!staging.exists(), "{moved_on}");
+            if moved_on {
+                // The undo's own first step, by hand: the replaced file is
+                // back under the staging name. Then another request moves
+                // the upload on, before the undo swaps the two.
+                let mut trashed = placement.trashed.take().expect("in the trash");
+                trashed.guard.undo().expect("back from the trash");
+                assert_eq!(fs::read(&staging).expect("read"), b"old");
+                fs::rename(uploads.join("a.pdf"), uploads.join("b.pdf")).expect("move it on");
+            }
+            drop(placement);
+            if moved_on {
+                assert_eq!(fs::read(&staging).expect("read"), b"old");
+                assert_eq!(fs::read(uploads.join("b.pdf")).expect("read"), b"new");
+                assert!(!uploads.join("a.pdf").exists());
+                fs::remove_file(&staging).expect("remove");
+                fs::remove_file(uploads.join("b.pdf")).expect("remove");
+            } else {
+                assert_eq!(fs::read(uploads.join("a.pdf")).expect("read"), b"old");
+                assert!(!staging.exists());
+            }
+            assert_eq!(
+                fs::read_dir(&media.trash_dir).expect("read").count(),
+                0,
+                "{moved_on}"
+            );
+        }
     }
 }

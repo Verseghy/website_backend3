@@ -927,7 +927,7 @@
       "resource": "media",
       "action": "list",
       "record": null,
-      "access": ["list", "create", "edit"],
+      "access": ["list", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -937,7 +937,7 @@
       "resource": "media",
       "action": "create",
       "record": null,
-      "access": ["list", "create", "edit"],
+      "access": ["list", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -947,7 +947,7 @@
       "resource": "media",
       "action": "edit",
       "record": null,
-      "access": ["list", "create", "edit"],
+      "access": ["list", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -967,6 +967,110 @@
       "resource": "media",
       "action": "list",
       "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "manage media alone may delete media library entries into the media trash",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "delete",
+      "record": null,
+      "access": ["list", "create", "edit", "delete", "restore"],
+      "expected": true
+    },
+    {
+      "name": "manage media alone may restore from the media trash",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "restore",
+      "record": { "id": 42 },
+      "access": ["list", "create", "edit", "delete", "restore"],
+      "expected": true
+    },
+    {
+      "name": "manage media alone may not delete from the media trash for good",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "purge",
+      "record": { "id": 42 },
+      "access": ["list", "create", "edit", "delete", "restore"],
+      "expected": false
+    },
+    {
+      "name": "the admin role may delete from the media trash for good",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "media",
+      "action": "purge",
+      "record": { "id": 42 },
+      "access": ["list", "create", "edit", "delete", "restore", "purge"],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not delete from the media trash for good",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "media",
+      "action": "purge",
+      "record": { "id": 42 },
+      "access": ["list", "create", "edit", "delete", "restore"],
+      "expected": false
+    },
+    {
+      "name": "view logs, which restores in the global trash, does not delete media library entries",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "delete",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "view logs, which lists the global trash, does not restore from the media trash",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "restore",
+      "record": { "id": 42 },
       "access": [],
       "expected": false
     },

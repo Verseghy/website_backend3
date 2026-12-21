@@ -57,13 +57,13 @@ const PDF: &[u8] = b"%PDF-1.7\nan invented document";
 const DOCX: &[&str] = &["[Content_Types].xml", "_rels/.rels", "word/document.xml"];
 
 /// The image settings of the committed configuration files.
-const IMAGES: ImageOptimisationSettings = ImageOptimisationSettings {
+pub(super) const IMAGES: ImageOptimisationSettings = ImageOptimisationSettings {
     pixel_budget: PixelBudget::DEFAULT,
     png: PngEffort::DEFAULT,
 };
 
 /// `bytes` as a body stream of small chunks.
-fn chunks(bytes: &[u8]) -> impl Stream<Item = Result<Vec<u8>, BodyError>> + use<> {
+pub(super) fn chunks(bytes: &[u8]) -> impl Stream<Item = Result<Vec<u8>, BodyError>> + use<> {
     let parts: Vec<_> = bytes
         .chunks(4099)
         .flat_map(|part| {

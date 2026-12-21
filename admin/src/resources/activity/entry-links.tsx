@@ -7,6 +7,12 @@
  * A link shows only to an account that may open its page (ADR 0007 §7); the
  * others read the same text without it. The question is asked without the
  * record, which the log does not have.
+ *
+ * An entry about an item of the media trash (`media_delete`,
+ * `media_restore`, `media_purge`) names the item by its trash id, so it
+ * leads to the item's row in the global trash while it is there, and to its
+ * `media_purge` entry once it is gone; it shows the path, as every media
+ * entry does (ADR 0111 §2).
  */
 import { LinkBase, useCreatePath, useResourceDefinitions } from "ra-core"
 import type { ReactNode } from "react"
@@ -16,12 +22,24 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { LogEntryResponse } from "@/bindings/LogEntryResponse"
 import { useT } from "@/i18n/keys"
 import { revisionSearch } from "@/resources/history/linked-revision"
+import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { filterSearch } from "@/resources/list-link"
 import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
 import { recordLabel } from "@/resources/record-label"
 import { TruncatedText } from "@/resources/TruncatedTextField"
 
 import { ACTIVITY_FILTERS, ACTIVITY_RESOURCE } from "./activity-handlers"
+
+/**
+ * The action of a record's permanent delete: an item of the media trash has
+ * its own.
+ *
+ * @param type - the entry's `entity_type`.
+ * @returns the action that the log's filter names.
+ */
+export function purgeActionOf(type: string): "purge" | "media_purge" {
+  return type === MEDIA_RESOURCE ? "media_purge" : "purge"
+}
 
 /** Props of the links: the entry of the row. */
 export interface EntryProps {
@@ -94,12 +112,13 @@ function useRecordTarget(): (
       return list(TRASH_RESOURCE, { resource: type, id })
     }
     if (record_state === "purged") {
-      return action === "purge"
+      const purge = purgeActionOf(type)
+      return action === purge
         ? undefined
         : list(ACTIVITY_RESOURCE, {
             [ACTIVITY_FILTERS.entityType]: type,
             [ACTIVITY_FILTERS.entityId]: id,
-            [ACTIVITY_FILTERS.action]: "purge",
+            [ACTIVITY_FILTERS.action]: purge,
           })
     }
     const { hasEdit, hasShow } = definitions[type] ?? {}
@@ -116,9 +135,9 @@ function useRecordTarget(): (
 
 /**
  * What an entry is about: the record's label at the time, or its id for
- * people, whose names the log does not hold, or the path of a media file.
- * A canteen day's label, its day, is shown as `2026. 09. 01.`
- * (`recordLabel`; research: DECISIONS R66 (D304)).
+ * people, whose names the log does not hold, or the path of a media file,
+ * also of an item of the media trash. A canteen day's label, its day, is
+ * shown as `2026. 09. 01.` (`recordLabel`; research: DECISIONS R66 (D304)).
  *
  * @param props - see {@link EntryProps}.
  * @returns the text, linked when its record has a page; nothing for an entry
@@ -128,17 +147,19 @@ export function EntrySubject({ entry }: EntryProps) {
   const t = useT()
   const recordTarget = useRecordTarget()
   const { entity_type, entity_id, label, old_path, new_path } = entry
-  if (entity_id === null) {
-    return old_path !== null && new_path !== null && old_path !== new_path
+  const path =
+    old_path !== null && new_path !== null && old_path !== new_path
       ? t("activity.moved", { from: old_path, to: new_path })
       : (new_path ?? old_path)
+  if (entity_id === null) {
+    return path
   }
   return (
     <GatedLink target={recordTarget(entry)}>
-      {label === null ? (
-        `#${entity_id}`
-      ) : (
+      {label !== null ? (
         <TruncatedText text={recordLabel(entity_type, label)} />
+      ) : (
+        (path ?? `#${entity_id}`)
       )}
     </GatedLink>
   )

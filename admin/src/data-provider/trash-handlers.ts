@@ -73,7 +73,8 @@ export function parseDeletion(value: unknown): DeletionResponse | undefined {
 }
 
 /**
- * Sends one trash step.
+ * Sends one trash step without a body: also the media trash's, whose items
+ * are no records of a list (`src/resources/media/media-handlers.ts`).
  *
  * @param context - the provider's context, whose `request` sends it.
  * @param method - the HTTP method.
@@ -82,7 +83,7 @@ export function parseDeletion(value: unknown): DeletionResponse | undefined {
  * @throws {Error} with `ra.notification.http_error` on a network failure.
  * @throws {HttpError} from `refusalError` for a refused step.
  */
-async function send(
+export async function sendTrashStep(
   context: DataProviderContext,
   method: "DELETE" | "POST",
   target: string
@@ -213,18 +214,18 @@ export function createTrashHandlers<Row extends ListRow>({
   return {
     async delete({ id }, context) {
       const target = recordPath(path, id)
-      const response = await send(context, "DELETE", target)
+      const response = await sendTrashStep(context, "DELETE", target)
       return { data: await readRecord(response, context, target) }
     },
 
     async restore({ id }, context) {
       const target = `${recordPath(path, id)}/restore`
-      const response = await send(context, "POST", target)
+      const response = await sendTrashStep(context, "POST", target)
       return { data: await readRecord(response, context, target) }
     },
 
     async purge({ id }, context) {
-      await send(context, "POST", `${recordPath(path, id)}/purge`)
+      await sendTrashStep(context, "POST", `${recordPath(path, id)}/purge`)
       return { data: { id } }
     },
 
