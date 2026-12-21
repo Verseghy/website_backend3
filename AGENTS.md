@@ -505,6 +505,21 @@ runs it on an empty database. To start a
 database over, recreate it (the commands above); never empty these tables in
 place.
 
+The uploads volume's served tree, `media.root`, has a rule of the same kind:
+until the cut-over window freezes the old admin, the old admin still writes
+that tree and the old site still links its paths, so backend3 writes nothing
+there: no entity image, none of the media library's writes (an upload, a
+new folder, a rename, a move, and the delete into the media trash and the
+restore from it) and no sitemap; release 1 rewrites no link, and before the
+import the reference check finds no post or page to warn about (cutover.md
+§2, "backend3 writes nothing into the served tree before the freeze"). In
+production it follows from the invariant for the entity images and the
+media library, because each of their writes needs a signed-in account; code
+that would write files there without one (a task, or a worker that a
+CronJob queues, such as the sitemap's, which writes nothing until the
+activity log holds an `import` entry: research: DECISIONS R9 (D54)) needs a
+guard of its own in the same PR.
+
 ## Rust dependencies
 
 Every requirement of the workspace is declared once, in
@@ -779,9 +794,10 @@ signal (ADR 0023 §9, ADR 0008).
 - **The metrics port is never routed.** No Route, Ingress or proxy rule
   targets it, in any environment, and the application router has no
   `/metrics` route: on the HTTP port the path is an unknown path like any
-  other. Only the hub's monitoring may reach the port, by a path that its own
-  ADR designs (ADR 0014, ADR 0023 §9). `tests/requests/metrics.rs` asserts
-  the HTTP-port side.
+  other. Only the hub's monitoring may reach the port, by the path that
+  ADR 0112 §1 designs: the edge API server's service proxy, with a token
+  whose grant names only the metrics ports (ADR 0014, ADR 0023 §9).
+  `tests/requests/metrics.rs` asserts the HTTP-port side.
 - **One registry per application context, never a global one.**
   `App::after_context` creates the `prometheus_client` registry, registers
   every metric family on it and stores `controllers::metrics::Metrics` in
@@ -849,11 +865,12 @@ signal (ADR 0023 §9, ADR 0008).
   "Prefix them with backend3_" on 2026-12-08 (research: DECISIONS R43
   (D195)). So a new family that only backend3 has takes the prefix
   `backend3_`; the names confirmed in D85 stay, and that answer did not
-  rename the `media_*` families either. The hub-monitoring ADR that ADR 0023
-  plans (follow-up 5) will build its alerts on these names, so a rename or
-  another port is the maintainer's decision.
+  rename the `media_*` families either. The hub monitoring of ADR 0112,
+  which ADR 0023 planned (follow-up 5), builds its alerts on these names
+  (its §4), so a rename or another port is the maintainer's decision.
 - **The snapshot.** A PR that adds or renames a family updates the
-  metric-name snapshot in `tests/requests/metrics.rs`.
+  metric-name snapshot in `tests/requests/metrics.rs`, and a rename also
+  updates ADR 0112 §4 (its "What must be true in code and tests").
 
 ## The request log
 
