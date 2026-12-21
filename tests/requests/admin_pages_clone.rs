@@ -12,7 +12,8 @@
 //! request has no body to read and states no version: a body that is sent is
 //! ignored. `404 not_found` answers an id that names no live page, and `409
 //! page.clone_slug_taken` a copy whose made slug other saves took twice at
-//! the same moment. A refused copy writes nothing.
+//! the same moment. A refused copy writes nothing. What the copy makes of
+//! its source's body is `tests/requests/admin_pages_content.rs`'s.
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's does
 //! (ADR 0044). Every account and page is invented.
@@ -80,7 +81,8 @@ async fn source(server: &TestServer, ctx: &AppContext, user: &User) -> Value {
     assert_eq!(response.status_code(), StatusCode::CREATED);
     let created = response.json::<Value>();
     assert_eq!(created["id"], json!(1));
-    // No route writes a body yet (the content slice).
+    // A body that the content write service did not write, as an import
+    // leaves it: the copy holds the sanitiser's output of it, the same bytes.
     write(
         ctx,
         "UPDATE pages SET content = '<p>Jelentkezés</p>' WHERE id = 1",
@@ -217,6 +219,7 @@ async fn a_copy_answers_201_with_the_hidden_copy_and_writes_its_own_history() {
                 "internal_note": "A régi oldal helyett",
                 "seo_description": "Minden a felvételiről.",
                 "published": false,
+                "content": "<p>Jelentkezés</p>",
             })
         );
         assert_eq!(entry.action(), Ok(Action::Create));

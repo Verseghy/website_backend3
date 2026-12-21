@@ -29,7 +29,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
-import { purgePages, writtenPage } from "./written-pages.ts"
+import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
 
 /** The first words of every title that this file writes. */
 const TITLE_START = "E2E szemetes oldal"
@@ -255,6 +255,8 @@ test("an admin deletes a page, brings it back twice and deletes it for good", as
   await expect(
     page.getByRole("link", { name: "Megnyitás a honlapon" })
   ).toBeVisible()
+  // The body, which the edit page reads, before the page leaves the live ones.
+  await expectPageFormRead(page)
   await button(page, "Törlés").click()
   await confirmDelete(page)
   await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
@@ -343,6 +345,7 @@ test("an editor deletes, undoes and restores pages, alone and several at once, a
   await expect(page).toHaveURL(new RegExp(`/admin/pages/${String(ids[0])}$`))
   // The list's rows have „Törlés” too, until the edit page replaces them.
   await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
+  await expectPageFormRead(page)
   await button(page, "Törlés").click()
   await confirmDelete(page)
   await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
@@ -479,5 +482,6 @@ test.describe("a refused step", () => {
         exact: false,
       })
     ).toBeVisible()
+    await expectPageFormRead(page)
   })
 })

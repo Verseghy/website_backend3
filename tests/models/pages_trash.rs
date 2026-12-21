@@ -37,12 +37,15 @@ use backend3::{
         trash::Deletion,
     },
 };
-use loco_rs::model::{ModelError, ModelResult};
+use loco_rs::{
+    app::AppContext,
+    model::{ModelError, ModelResult},
+};
 use sea_orm::{
     ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait,
 };
 
-use super::pages_write::{PageSaves, create, editor, input, totals};
+use super::pages_write::{PageSaves, create, editor, input, sanitising, totals};
 use crate::support::{
     concurrent::{commit_once_one_waits, default_isolation_level, with_second_pool},
     trash::{PurgeEntity, TrashEntity, assert_trash},
@@ -139,8 +142,8 @@ async fn purge(db: &DatabaseConnection, id: i64) -> ModelResult<Model> {
 
 /// Creates a published page called `title`, with the slug that the title
 /// gives, and returns its id.
-async fn new_page(db: &DatabaseConnection, title: &str) -> i64 {
-    create(db, Actor::System, &input(title, None, true))
+async fn new_page(ctx: &AppContext, title: &str) -> i64 {
+    create(ctx, Actor::System, &input(title, None, true))
         .await
         .id
 }
@@ -229,8 +232,8 @@ async fn listed(db: &DatabaseConnection, raw: &str) -> (Vec<(i64, bool)>, u64) {
 async fn the_page_trash_meets_every_check_for_a_user_and_for_the_system() {
     with_app(|_router, ctx| async move {
         let user = Actor::User(editor(&ctx).await);
-        assert_trash(&ctx.db, &PageSaves::default(), Actor::System, user).await;
-        assert_trash(&ctx.db, &PageSaves::default(), user, Actor::System).await;
+        assert_trash(&ctx.db, &PageSaves::new(&ctx), Actor::System, user).await;
+        assert_trash(&ctx.db, &PageSaves::new(&ctx), user, Actor::System).await;
     })
     .await;
 }
@@ -239,7 +242,7 @@ async fn the_page_trash_meets_every_check_for_a_user_and_for_the_system() {
 async fn each_finder_reads_only_its_own_side_of_the_trash_and_a_step_needs_an_id() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         let trashed = Model::find_trashed_by_id(db, id).await;
         assert!(matches!(trashed, Err(ModelError::EntityNotFound)));
         let trashed_row = Model::find_trashed_row_by_id(db, id).await;
@@ -281,8 +284,8 @@ async fn each_finder_reads_only_its_own_side_of_the_trash_and_a_step_needs_an_id
 async fn live_items_refuse_a_delete_and_any_item_refuses_a_purge_by_name_and_number() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
-        let other = new_page(db, "Csengetési rend").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
+        let other = new_page(&ctx, "Csengetési rend").await;
         for number in 1..=7 {
             let name = format!("{number}. menüpont");
             run(db, async |txn| new_link(txn, &name, id).await)
@@ -363,7 +366,7 @@ async fn live_items_refuse_a_delete_and_any_item_refuses_a_purge_by_name_and_num
 async fn the_shared_query_counts_live_items_or_every_item_and_only_those_of_the_page() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         let none = menu_items::Model::linking_page(db, PageLinkScope::Any, id).await;
         assert_eq!(none.expect("read"), dependents(0, &[]));
         run(db, async |txn| new_link(txn, "Felvételi", id).await)
@@ -408,8 +411,8 @@ async fn the_warning_also_names_the_live_items_under_the_linking_ones_once() {
     // that will disappear".
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
-        let other = new_page(db, "Csengetési rend").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
+        let other = new_page(&ctx, "Csengetési rend").await;
         let linking = run(db, async |txn| new_link(txn, "Felvételi", id).await)
             .await
             .expect("an item");
@@ -465,12 +468,12 @@ async fn the_title_of_the_live_page_with_a_slug_is_read_alone() {
     // The page that a refused restore names (ADR 0018 §2.1).
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let trashed = new_page(db, "Felvételi tájékoztató").await;
+        let trashed = new_page(&ctx, "Felvételi tájékoztató").await;
         delete(db, trashed).await.expect("trashed");
         let title = async |slug| Model::live_title_by_slug(db, slug).await.expect("read");
         assert_eq!(title("felveteli-tajekoztato").await, None, "in the trash");
         create(
-            db,
+            &ctx,
             Actor::System,
             &input("Új felvételi", Some("felveteli-tajekoztato"), false),
         )
@@ -489,11 +492,11 @@ async fn the_title_of_the_live_page_with_a_slug_is_read_alone() {
 async fn a_restore_whose_slug_a_live_page_took_is_refused_and_writes_nothing() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         delete(db, id).await.expect("trashed");
         // A trashed page's slug is free for a new page (ADR 0018 §2.1).
         let taker = create(
-            db,
+            &ctx,
             Actor::System,
             &input("Új felvételi", Some("felveteli-tajekoztato"), true),
         )
@@ -531,12 +534,13 @@ async fn a_restore_that_meets_an_uncommitted_slug_waits_and_is_then_refused() {
     // the restore waits for it and is then refused, never a `500`.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let saving = &sanitising(&ctx);
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         delete(db, id).await.expect("trashed");
         with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
             let first = pool.begin().await.expect("begin the create");
             let typed = input("Új felvételi", Some("felveteli-tajekoztato"), true);
-            Model::create(&first, Actor::System, &typed, None)
+            Model::create(&first, saving, Actor::System, &typed, None)
                 .await
                 .expect("the slug is free among the live pages");
             let (outcome, ()) = tokio::join!(restore(&pool, id), commit_once_one_waits(db, first));
@@ -560,8 +564,8 @@ async fn of_a_restore_and_a_purge_at_the_same_time_only_the_first_happens() {
     // never both go through.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let restored = new_page(db, "Visszaállított oldal").await;
-        let purged = new_page(db, "Törölt oldal").await;
+        let restored = new_page(&ctx, "Visszaállított oldal").await;
+        let purged = new_page(&ctx, "Törölt oldal").await;
         delete(db, restored).await.expect("trashed");
         delete(db, purged).await.expect("trashed");
         with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
@@ -611,7 +615,7 @@ async fn a_delete_waits_for_an_item_save_that_links_the_page_and_is_then_refused
     // sees it.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         default_isolation_level(db, "repeatable read").await;
         with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
             let save = pool.begin().await.expect("begin the save");
@@ -629,7 +633,7 @@ async fn a_delete_waits_for_an_item_save_that_links_the_page_and_is_then_refused
 async fn an_item_save_that_waited_for_a_delete_finds_no_page() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let id = new_page(db, "Felvételi tájékoztató").await;
+        let id = new_page(&ctx, "Felvételi tájékoztató").await;
         with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
             let first = begin_trash_step(&pool).await.expect("begin the delete");
             page(id)
@@ -654,12 +658,12 @@ async fn an_item_save_that_waited_for_a_delete_finds_no_page() {
 async fn the_lists_show_and_filter_whether_a_live_item_links_each_page() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let linked = new_page(db, "Felvételi tájékoztató").await;
-        let twice = new_page(db, "Csengetési rend").await;
-        let unlinked = new_page(db, "Menza").await;
-        let only_trashed = new_page(db, "Régi oldal").await;
-        let gone = new_page(db, "Archívum").await;
-        let gone_too = new_page(db, "Régi archívum").await;
+        let linked = new_page(&ctx, "Felvételi tájékoztató").await;
+        let twice = new_page(&ctx, "Csengetési rend").await;
+        let unlinked = new_page(&ctx, "Menza").await;
+        let only_trashed = new_page(&ctx, "Régi oldal").await;
+        let gone = new_page(&ctx, "Archívum").await;
+        let gone_too = new_page(&ctx, "Régi archívum").await;
         for (name, id) in [
             ("Felvételi", linked),
             ("Csengetés", twice),

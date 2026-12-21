@@ -1,13 +1,15 @@
 //! The information pages, „oldalak”, of the admin API (parity PAGE-01,
 //! PAGE-02; ADR 0018 §2.5): the list, `GET /api/admin/pages`, one page,
-//! `GET /api/admin/pages/{id}`, the two writes of a page's properties,
-//! `POST /api/admin/pages` (create) and `PUT /api/admin/pages/{id}` (edit),
-//! the copy of a page, `POST /api/admin/pages/{id}/clone` (Clone, ADR
-//! 0018 §2.4), a create that takes its values from the source page: a hidden
-//! page with the source's slug and the first free number, which the admin
-//! opens at once, the live menu items that link a page,
-//! `GET /api/admin/pages/{id}/menu-items`, which the page form's warning
-//! names before the editor hides it, and the trash.
+//! `GET /api/admin/pages/{id}`, the create of a page, `POST
+//! /api/admin/pages`, the edit of its properties and its body, `PUT
+//! /api/admin/pages/{id}`, the body that the page form's editor loads,
+//! `GET /api/admin/pages/{id}/content`, the copy of a page,
+//! `POST /api/admin/pages/{id}/clone` (Clone, ADR 0018 §2.4), a create that
+//! takes its values from the source page: a hidden page with the source's
+//! slug and the first free number, which the admin opens at once, the live
+//! menu items that link a page, `GET /api/admin/pages/{id}/menu-items`,
+//! which the page form's warning names before the editor hides it, and the
+//! trash.
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the posts do: the query is checked against
@@ -22,7 +24,8 @@
 //!
 //! The writes follow the shared write contract (recipe 12), in this order:
 //!
-//! 1. the body is a [`PageRequest`], or `422 invalid_body` (parity SHR-10,
+//! 1. the body is a [`PageRequest`] for a create and a [`PageEditRequest`]
+//!    for an edit, or `422 invalid_body` (parity SHR-10,
 //!    `crate::dtos::admin::write`); an edit's also states the version that
 //!    the form read and may have `revert_of`, the revision that the form was
 //!    loaded from ([`UpdateRequest`], ADR 0064, ADR 0011 §4);
@@ -30,16 +33,28 @@
 //!    column limit, or the first refused field is a `422` on that field
 //!    ([`page_input_envelope`]); a create may leave the slug empty, to have
 //!    it made from the title, an edit may not (ADR 0018 §2.3);
-//! 3. the model writes the row, its revision and its activity entry in one
-//!    transaction (ADR 0011 §7), with the signed-in account as the actor; a
-//!    slug that a live page already has is `409 page.slug_taken` on `slug`,
-//!    an edit of a page that is missing or in the trash `404 not_found`, one
-//!    based on a version that changed meanwhile `409 record_changed`, and a
-//!    `revert_of` that names no revision of the page `422 invalid_revert_of`;
-//! 4. the answer is the saved page, as the record route sends it, read again
+//! 3. an edit's body, when it sends one, goes through the content write
+//!    service before the transaction, as a post's does (`super::posts`,
+//!    ADR 0013 §5): a body that the sanitiser or the checks of an admin
+//!    write refuse is a `422` on `content` with every finding in `problems`
+//!    (ADR 0094), and one that gets no turn at the sanitiser in time
+//!    `503 server_busy`, both before the page is read. The empty body is a
+//!    body, and no limit of the page's own is put on it: the sanitiser's
+//!    `settings.rich_text.max_input_bytes` is the only one (ADR 0018 §2.1,
+//!    "no 64 KiB cap");
+//! 4. the model writes the row, the body included, its revision and its
+//!    activity entry in one transaction (ADR 0011 §7), with the signed-in
+//!    account as the actor; a slug that a live page already has is
+//!    `409 page.slug_taken` on `slug`, an edit of a page that is missing or
+//!    in the trash `404 not_found`, one based on a version that changed
+//!    meanwhile `409 record_changed`, and a `revert_of` that names no
+//!    revision of the page `422 invalid_revert_of`;
+//! 5. the answer is the saved page, as the record route sends it, read again
 //!    in the write's transaction for its `has_menu_item`: `201` for a
-//!    create, `200` for an edit. Hiding a page that menu items link is never
-//!    refused: the form warns first (ADR 0018 §2.5).
+//!    create, `200` for an edit, with `normalized`, the drift canary, when
+//!    the sanitiser changed the body that the edit sent (editor.md §7.7).
+//!    Hiding a page that menu items link is never refused: the form warns
+//!    first (ADR 0018 §2.5).
 //!
 //! **The trash** follows the shared convention (recipe 13) as the authors'
 //! does (`super::authors`, also for the bulk routes and the global trash,
@@ -51,16 +66,25 @@
 //! of the trash needs [`WRITE`]: the route lets `edit menu` in for the menu
 //! form's page picker, which offers live pages only (ADR 0011 §8).
 //!
-//! Every answer sends [`PageResponse`], without the page's body, which comes
-//! with the content slice, and with the page's public address, which
+//! **The body.** Every page answer but the body's own sends [`PageResponse`],
+//! without the page's body, and with the page's public address, which
 //! „Megnyitás a honlapon” opens (ADR 0018 §2.5): it starts with
 //! `settings.public_site_url`, which `App::after_context` stores in the
-//! [`PageLinks`] handle, and is built by `crate::domain::public_urls`.
+//! [`PageLinks`] handle, and is built by `crate::domain::public_urls`. The
+//! page form's body editor reads the body from [`show_content`], through
+//! `serve_content` (`crate::models::content_serve`, editor.md §8.2, ADR
+//! 0108), as the post form does: the stored bytes when their tag verifies
+//! under the current policy, otherwise the sanitiser's copy, or the empty
+//! body with the refusal's reason when it refuses the body. A copy's body is
+//! its source's as the service stores it, tagged for the copy
+//! ([`clone_page`]); the history sends each revision's body as its display
+//! copy (`super::history`, editor.md §12.4).
 //!
 //! Who may call them: the reads ([`READ`]) an account with `edit pages`, or
 //! with `edit menu`, whose menu form picks a page from this list (ADR 0007
-//! §4); the writes ([`WRITE`]), the copy among them ("Clone is a create",
-//! ADR 0007 §4), the delete and the restore, the menu items of a page, and
+//! §4); the body, which only the page form reads, the writes ([`WRITE`]),
+//! the copy among them ("Clone is a create", ADR 0007 §4), the delete and
+//! the restore, the menu items of a page, and
 //! the history ([`HISTORY`], served by `super::history`) `edit pages` only
 //! (ADR 0018 §2.5: "Every page operation requires `edit pages`"); the purge
 //! ([`PURGE`]) the `admin` role (ADR 0011 §6). The admin route table checks
@@ -86,9 +110,10 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    envelope_response, error_response,
+    content_refusal_response, content_sanitising, content_serving, envelope_response,
+    error_response,
     history::deletion_response,
-    json_rejection_response, refusal_envelope, request_id_of,
+    json_rejection_response, refusal_envelope, request_id_of, server_busy_response,
     session::AdminSession,
     trash::{StepCaller, StepOutcome, TrashedType},
 };
@@ -101,21 +126,24 @@ use crate::{
         list_query,
         pages::{LIST, PageInput, PageSave},
         public_urls::page_url,
+        rich_text::integrity::ContentEntity,
         v1_params,
     },
     dtos::admin::{
+        content::{ContentNormalized, ContentResponse},
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         pages::{
-            PageMenuItemsResponse, PageRequest, PageResponse, clone_slug_taken_envelope,
-            has_menu_items_envelope, page_input_envelope, restore_slug_taken_envelope,
-            slug_taken_envelope,
+            PageEditRequest, PageMenuItemsResponse, PageRequest, PageResponse,
+            clone_slug_taken_envelope, has_menu_items_envelope, page_input_envelope,
+            restore_slug_taken_envelope, slug_taken_envelope,
         },
         write::UpdateRequest,
     },
     models::{
+        content::AdminContent,
         global_trash::trashed_rows,
-        pages::{self, PageRow, menu_items_in_the_way, slug_taken},
+        pages::{self, PageEdit, PageRow, PreparedCopy, menu_items_in_the_way, slug_taken},
         stale_save,
     },
     settings::Settings,
@@ -128,8 +156,9 @@ pub const READ: Requirement =
 
 /// What the page writes ask of the account: `edit pages` (ADR 0007 §4,
 /// ADR 0018 §2.5). Publishing a page and hiding it need nothing more, and
-/// neither do the delete, the restore, the list of the trash and the read of
-/// a page's menu items, which only the page form's warning shows.
+/// neither do the delete, the restore, the list of the trash, the read of
+/// a page's menu items, which only the page form's warning shows, and the
+/// read of its body, which only the page form's editor loads.
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditPages);
 
 /// What a page's history asks of the account: `edit pages`, which the access
@@ -180,6 +209,7 @@ impl PageLinks {
             updated_at,
             has_menu_item: page.has_menu_item,
             deleted: None,
+            normalized: None,
         }
     }
 }
@@ -296,6 +326,61 @@ pub async fn show(
     }
 }
 
+/// `GET /api/admin/pages/{id}/content`: the body of one live page as the
+/// page form's editor loads it (editor.md §8.2, P7 (h)), as the post form's
+/// does (`super::posts::show_content`): the stored bytes when their
+/// integrity tag verifies under the current policy, the sanitiser's copy
+/// otherwise, and the empty body, with the refusal's reason beside it, when
+/// the sanitiser refuses the body (ADR 0108 Q6; research: DECISIONS R69
+/// (D325)) ([`ContentResponse`], `crate::models::content_serve`). A page
+/// always has a body, the empty one at least (ADR 0018 §2.1), so `content`
+/// is never `null` here.
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   cache and the read path from it.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live page, or that cannot name one, answers
+/// `404 not_found`, as [`show`] does. A body that must be sanitised again
+/// and gets no turn at the sanitiser within `settings.rich_text.wait_secs`
+/// answers `503 server_busy` with `Retry-After`: never the stored bytes,
+/// and never an empty body, which the editor would save over the real one.
+/// It writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, the read path is
+/// missing from the context or the sanitiser's run panicked.
+#[debug_handler]
+pub async fn show_content(
+    State(ctx): State<AppContext>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let serving = content_serving(&ctx)?;
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    // The read holds no connection while the body is sanitised: the row is
+    // read first, and the pool's connection goes back before the wait. A
+    // page's row holds its body once (it has no search text), so the whole
+    // row is read.
+    let page = match pages::Model::find_live_by_id(&ctx.db, id).await {
+        Ok(page) => page,
+        Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => return Err(error.into()),
+    };
+    match serving
+        .serve_content(&ctx.cache, &page.stored_body())
+        .await?
+    {
+        Ok(served) => Ok(format::json(ContentResponse {
+            content: served.content,
+            refusal: served.refusal.map(Into::into),
+        })?),
+        Err(busy) => Ok(server_busy_response(busy.retry_after_secs)),
+    }
+}
+
 /// The checked properties of a page save, from the request.
 ///
 /// - `save`: whether the request creates a page or edits one: an edit must
@@ -319,10 +404,13 @@ fn checked(save: PageSave, request: &PageRequest) -> std::result::Result<PageInp
 }
 
 /// `POST /api/admin/pages`: creates a page, with its revision 1 and its
-/// `create` entry, and answers `201 Created` with the saved page.
+/// `create` entry, and answers `201 Created` with the saved page. The page's
+/// body is the empty one, which a create's request cannot send, stored as
+/// the content write service stores any body, tagged for the page
+/// (`pages::Model::create`).
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`PageLinks`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   content write service and the [`PageLinks`] from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   page's `created_by` and `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -356,12 +444,16 @@ pub async fn create(
         Ok(input) => input,
         Err(refusal) => return Ok(envelope_response(refusal)),
     };
+    // The service that stores the new page's empty body, tagged for its row,
+    // so that the edit form's first read of it is verbatim (no sanitiser
+    // runs, so a create never waits for a permit).
+    let sanitising = content_sanitising(&ctx)?;
     let actor = Actor::User(session.user.id);
     // A failed write drops `txn`, which rolls the row, the revision and the
     // entry back together (ADR 0011 §7). `READ COMMITTED`, whatever the
     // database's default: the retry of a made slug needs it.
     let txn = pages::begin_new_page(&ctx.db).await?;
-    match pages::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
+    match pages::Model::create(&txn, &sanitising, actor, &input, request_id_of(request_id)).await {
         Ok(page) => {
             let row = pages::Model::find_live_row_by_id(&txn, page.id).await?;
             txn.commit().await?;
@@ -381,15 +473,16 @@ pub async fn create(
     }
 }
 
-/// `PUT /api/admin/pages/{id}`: saves the properties of a live page, with its
-/// next revision and an `update` entry that lists the changed fields, and
-/// answers `200` with the saved page. With `revert_of` in the body, the
-/// revision and the entry are a `revert` (ADR 0011 §4). The body states the
-/// version of the page that the form read (`version`, and `overwrite` to save
-/// over a newer one on purpose; ADR 0064).
+/// `PUT /api/admin/pages/{id}`: saves the properties of a live page and,
+/// when the body sends one, its body, with its next revision and an `update`
+/// entry that lists the changed fields, and answers `200` with the saved
+/// page. With `revert_of` in the body, the revision and the entry are a
+/// `revert` (ADR 0011 §4). The body states the version of the page that the
+/// form read (`version`, and `overwrite` to save over a newer one on
+/// purpose; ADR 0064).
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`PageLinks`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   content write service and the [`PageLinks`] from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   page's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -399,26 +492,33 @@ pub async fn create(
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name a page,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
-/// field, `404 not_found` for a page that is missing or in the trash,
+/// field, a `422` on `content` with every finding in `problems` for a body
+/// that the content write service refuses and `503 server_busy` for one that
+/// gets no turn at the sanitiser in time (both before the page is read),
+/// `404 not_found` for a page that is missing or in the trash,
 /// `409 record_changed` when the page was saved again after the version that
 /// the body states, `409 page.slug_taken` for a slug that another live page
 /// has, and `422 invalid_revert_of` for a revision that the page does not
 /// have. A refused save writes nothing. The slug stays as the body sends it,
 /// whatever the title: a changed title never changes it (parity PAGE-01),
 /// and an empty one is `422 field_required` on `slug`, since only a create
-/// makes a slug from the title (ADR 0018 §2.3).
+/// makes a slug from the title (ADR 0018 §2.3). A body is stored as the
+/// sanitiser writes it, tagged for this page, and the answer carries
+/// `normalized` when those bytes differ from the sent ones (the drift
+/// canary, editor.md §7.7); a save without one keeps the stored body.
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
+/// revision or activity entry, which rolls the whole save back, or when the
+/// sanitiser broke one of its invariants.
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-    body: std::result::Result<Json<UpdateRequest<PageRequest>>, JsonRejection>,
+    body: std::result::Result<Json<UpdateRequest<PageEditRequest>>, JsonRejection>,
 ) -> HandlerResult {
     let links = links(&ctx)?;
     let Some(id) = page_id(id) else {
@@ -427,16 +527,43 @@ pub async fn update(
     // The write contract's first two refusals, before any query: a body
     // that is not the DTO, then the first field that cannot be stored.
     let UpdateRequest {
-        fields: request,
+        fields: PageEditRequest {
+            properties,
+            content,
+        },
         revert_of,
         based_on,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    let input = match checked(PageSave::Edit, &request) {
+    let input = match checked(PageSave::Edit, &properties) {
         Ok(input) => input,
         Err(refusal) => return Ok(envelope_response(refusal)),
+    };
+    // The body before the transaction: the sanitiser can take seconds, and
+    // no connection waits for it (`crate::models::content`). Its tag is made
+    // for this page on the sanitiser's thread.
+    let content = match content {
+        Some(body) => {
+            let sanitising = content_sanitising(&ctx)?;
+            match sanitising
+                .check_admin_write(ContentEntity::Pages, id, body)
+                .await?
+            {
+                Ok(AdminContent::Accepted(accepted)) => Some(accepted),
+                Ok(AdminContent::Refused(findings)) => {
+                    return content_refusal_response(&findings);
+                }
+                Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+            }
+        }
+        None => None,
+    };
+    let edit = PageEdit::new(&input);
+    let edit = match &content {
+        Some(accepted) => edit.with_content(&accepted.stored),
+        None => edit,
     };
     let actor = Actor::User(session.user.id);
     let txn = ctx.db.begin().await?;
@@ -450,7 +577,7 @@ pub async fn update(
         pages::Model::find_live_by_id(&txn, id)
             .await?
             .into_active_model()
-            .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
+            .edit(&txn, actor, edit, revert_of, request_id_of(request_id))
             .await?;
         pages::Model::find_live_row_by_id(&txn, id).await
     }
@@ -458,7 +585,13 @@ pub async fn update(
     let error = match saved {
         Ok(row) => {
             txn.commit().await?;
-            return Ok(format::json(links.response(row))?);
+            let mut response = links.response(row);
+            // The drift canary: only for a body that the sanitiser changed.
+            if let Some(accepted) = content.filter(|accepted| accepted.changed) {
+                let stored = accepted.stored.html();
+                response.normalized = Some(ContentNormalized::new(stored, &accepted.report));
+            }
+            return Ok(format::json(response)?);
         }
         Err(error) => error,
     };
@@ -483,8 +616,8 @@ pub async fn update(
 /// §2.4), with the copy's revision 1 and its `create` entry, which names the
 /// source page, and answers `201 Created` with the copy.
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`PageLinks`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   content write service and the [`PageLinks`] from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   copy's `created_by` and `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -493,19 +626,28 @@ pub async fn update(
 ///
 /// The copy has the source's title, internal note, content and SEO
 /// description, starts hidden, and its slug is the source's with the first
-/// number that no page, live or trashed, has. A body, if one is sent, is not
-/// read, and the request states no version: a copy is a create, which takes
-/// nothing from the form (ADR 0064, recipe 12 step 10 of the project skill).
+/// number that no page, live or trashed, has. Its body is the one that every
+/// read of the source serves, stored through the content write service and
+/// tagged for the copy (`pages::Model::prepare_copy`), never the source's
+/// tag: the source's stored bytes when their tag verifies, which need no
+/// sanitiser, and the sanitiser's output of any other body. A body, if one
+/// is sent, is not read, and the request states no version: a copy is a
+/// create, which takes nothing from the form (ADR 0064, recipe 12 step 10 of
+/// the project skill).
 ///
 /// The refusals: `404 not_found` for an id that cannot name a page or names
-/// none that is live, and `409 page.clone_slug_taken` when other saves took
-/// the made slug twice at the same moment (the one retry of §2.4). A refused
-/// copy writes nothing.
+/// none that is live, a `422` on `content` with the sanitiser's refusal in
+/// `problems` for a source whose unverified body the sanitiser refuses,
+/// which every read of the source serves empty, `503 server_busy` when such
+/// a body gets no turn at the sanitiser in time, and
+/// `409 page.clone_slug_taken` when other saves took the made slug twice at
+/// the same moment (the one retry of §2.4). A refused copy writes nothing.
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole copy back.
+/// revision or activity entry, which rolls the whole copy back, or when the
+/// sanitiser broke one of its invariants.
 #[debug_handler]
 pub async fn clone_page(
     State(ctx): State<AppContext>,
@@ -517,14 +659,27 @@ pub async fn clone_page(
     let Some(id) = page_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    // The source is read and its body sanitised before the transaction: the
+    // sanitiser can take seconds, and no connection waits for it.
+    let sanitising = content_sanitising(&ctx)?;
+    let copy = match pages::Model::prepare_copy(&ctx.db, &sanitising, id).await {
+        Ok(Ok(PreparedCopy::Ready(copy))) => copy,
+        Ok(Ok(PreparedCopy::Refused(finding))) => {
+            return content_refusal_response(std::slice::from_ref(&finding));
+        }
+        Ok(Err(busy)) => return Ok(server_busy_response(busy.retry_after_secs)),
+        Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => return Err(error.into()),
+    };
     let actor = Actor::User(session.user.id);
     // A failed copy drops `txn`, which rolls the row, the revision and the
     // entry back together (ADR 0011 §7). `READ COMMITTED`, whatever the
     // database's default: the retry of the made slug needs it.
     let txn = pages::begin_new_page(&ctx.db).await?;
-    let error = match pages::Model::create_copy(&txn, actor, id, request_id_of(request_id)).await {
-        Ok(copy) => {
-            let row = pages::Model::find_live_row_by_id(&txn, copy.id).await?;
+    let error = match pages::Model::create_copy(&txn, actor, &copy, request_id_of(request_id)).await
+    {
+        Ok(copied) => {
+            let row = pages::Model::find_live_row_by_id(&txn, copied.id).await?;
             txn.commit().await?;
             return Ok(format::render()
                 .status(StatusCode::CREATED)
@@ -532,13 +687,8 @@ pub async fn clone_page(
         }
         Err(error) => error,
     };
-    let refusal = if matches!(error, ModelError::EntityNotFound) {
-        Some(ErrorEnvelope::new(ErrorCode::NotFound))
-    } else {
-        // The index's refusal aborted `txn`; nothing was written.
-        slug_taken(&error).map(|taken| clone_slug_taken_envelope(&taken.slug))
-    };
-    match refusal {
+    // The index's refusal aborted `txn`; nothing was written.
+    match slug_taken(&error).map(|taken| clone_slug_taken_envelope(&taken.slug)) {
         Some(refusal) => {
             txn.rollback().await?;
             Ok(envelope_response(refusal))

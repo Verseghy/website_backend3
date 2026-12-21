@@ -6,7 +6,9 @@
 //! a key of the ring and its policy is the current one ([`plan`], over
 //! `super::integrity::verify`). Anything else is sanitised again on the way
 //! out, `S(content)`, so bytes that backend3 did not write never reach a
-//! renderer, the admin's editor included. A NULL body stays NULL.
+//! renderer, the admin's editor included. A NULL body stays NULL. The bytes
+//! that a read serves verbatim are the sanitiser's output, which a copy of a
+//! page takes as it is ([`verified_html`]).
 //!
 //! **The copy.** [`make_copy`] makes `S(content)` for a row and for an
 //! ordinary revision, and `S(normalise(raw))` for an `import_original`
@@ -42,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    POLICY_VERSION, SanitizeError, Sanitizer,
+    POLICY_VERSION, SanitizeError, SanitizedHtml, Sanitizer,
     integrity::{ContentIntegrity, StoredBody, Unverified, Verdict, hex, verify},
 };
 use crate::domain::normalise::{NormaliseError, normalise};
@@ -112,6 +114,29 @@ pub fn plan<'a>(row: &StoredBody<'a>, ring: &ContentIntegrity) -> ServePlan<'a> 
             content,
             reason: Unverified::MissingTag,
         },
+    }
+}
+
+/// The stored bytes of `row` as the sanitiser's output, when a read serves
+/// them verbatim ([`plan`]): their tag verifies with a key of the ring under
+/// the current policy, so the content write service stored them, and it
+/// tags only the sanitiser's output (editor.md §8.1). `None` for a NULL body
+/// and for every body that a read sanitises again.
+///
+/// - `row`: the stored body with its policy, its tag and what the tag binds.
+/// - `ring`: the deployment's key ring.
+///
+/// What a copy of a page takes of its source's body without a second run of
+/// the sanitiser (ADR 0018 §2.4, `models::content::ContentSanitising::copy_body`).
+/// A second run would be more than wasted work: the sanitiser bounds its
+/// input by `max_input_bytes` and only its output by the larger
+/// `max_output_bytes`, so a body that it stored, and that every read serves,
+/// can be too large to go through it again (an escaped `&` is five bytes).
+#[must_use]
+pub fn verified_html(row: &StoredBody<'_>, ring: &ContentIntegrity) -> Option<SanitizedHtml> {
+    match plan(row, ring) {
+        ServePlan::Verbatim(content) => Some(SanitizedHtml::verified(content)),
+        ServePlan::Null | ServePlan::Fallback { .. } => None,
     }
 }
 
@@ -519,6 +544,56 @@ mod tests {
     }
 
     #[test]
+    fn only_a_body_that_a_read_serves_verbatim_is_taken_as_sanitiser_output() {
+        let ring = key_ring(1);
+        let content = "<p>Első&amp;második</p>";
+        let tag = ring.tag(ContentEntity::Posts, 7, content);
+        assert_eq!(
+            verified_html(&post(content, &tag), &ring).map(SanitizedHtml::into_string),
+            Some(content.to_owned())
+        );
+        // The previous key of a rotation, which a read serves verbatim too.
+        assert_eq!(
+            verified_html(&post(content, &tag), &rotation(2, 1)).map(SanitizedHtml::into_string),
+            Some(content.to_owned())
+        );
+        // A body larger than the sanitiser's input limit, which only its
+        // output limit bounds, is its output all the same.
+        let large = format!(
+            "<p>{}</p>",
+            "&amp;".repeat(sanitizer().policy().max_input_bytes / 5 + 1)
+        );
+        assert!(large.len() > sanitizer().policy().max_input_bytes);
+        let large_tag = ring.tag(ContentEntity::Posts, 7, &large);
+        assert_eq!(
+            verified_html(&post(&large, &large_tag), &ring).map(SanitizedHtml::into_string),
+            Some(large.clone())
+        );
+        // Every body that a read sanitises again, and a NULL one, is not.
+        let untagged = StoredBody {
+            mac: None,
+            ..post(content, &tag)
+        };
+        let older = StoredBody {
+            policy: Some("content-v1"),
+            ..post(content, &tag)
+        };
+        let other_row = StoredBody {
+            id: 8,
+            ..post(content, &tag)
+        };
+        let null = StoredBody {
+            content: None,
+            ..post(content, &tag)
+        };
+        for row in [untagged, older, other_row, null] {
+            assert_eq!(verified_html(&row, &ring), None, "{row:?}");
+        }
+        assert_eq!(verified_html(&post(content, &tag), &key_ring(2)), None);
+        assert_eq!(verified_html(&post("<p>Más</p>", &tag), &ring), None);
+    }
+
+    #[test]
     fn a_copy_is_the_sanitiser_s_output_or_empty_with_its_reason() {
         let sanitizer = sanitizer();
         assert_eq!(
@@ -792,6 +867,38 @@ mod tests {
                 mac: Some(&tag),
             };
             prop_assert_eq!(plan(&row, &rotation(4, 3)), ServePlan::Verbatim(content.as_str()));
+        }
+
+        #[test]
+        fn a_body_is_taken_as_sanitiser_output_exactly_when_a_read_serves_it_verbatim(
+            entity in any_entity(),
+            id in any::<i64>(),
+            content in proptest::option::of("\\PC{0,200}"),
+            signer in 3_u8..=7,
+            tag_id in prop_oneof![Just(None), any::<i64>().prop_map(Some)],
+            policy in prop_oneof![Just("content-v1"), Just(POLICY_VERSION)],
+        ) {
+            // A tag by one of five keys, of which the rotation's ring holds
+            // two, made for this row or another one, under either policy
+            // name: every verdict of `verify` comes up.
+            let tag = content
+                .as_deref()
+                .map(|body| key_ring(signer).tag(entity, tag_id.unwrap_or(id), body));
+            let row = StoredBody {
+                entity,
+                id,
+                content: content.as_deref(),
+                policy: Some(policy),
+                mac: tag.as_deref(),
+            };
+            let ring = rotation(4, 3);
+            let verified = verified_html(&row, &ring);
+            match plan(&row, &ring) {
+                ServePlan::Verbatim(served) => {
+                    prop_assert_eq!(verified.as_ref().map(SanitizedHtml::as_str), Some(served));
+                }
+                ServePlan::Null | ServePlan::Fallback { .. } => prop_assert_eq!(verified, None),
+            }
         }
 
         #[test]

@@ -45,31 +45,36 @@ use crate::support::{
 };
 
 /// The list route, where a create posts.
-const LIST: &str = "/api/admin/pages";
+pub(super) const LIST: &str = "/api/admin/pages";
 
 /// The public site address of the test configuration.
 const SITE: &str = "http://localhost";
 
 /// An account with `edit pages` as its only grant.
-async fn editor(ctx: &AppContext) -> User {
+pub(super) async fn editor(ctx: &AppContext) -> User {
     granted(ctx, "oldalak@example.test", &[Permission::EditPages]).await
 }
 
 /// A page body with `title` and `slug`, hidden, without a note or a
 /// description.
-fn body(title: &str, slug: Option<&str>) -> Value {
+pub(super) fn body(title: &str, slug: Option<&str>) -> Value {
     json!({"title": title, "slug": slug, "internal_note": null, "seo_description": null, "published": false})
 }
 
 /// Creates a page through the API as `user` and returns its answer.
-async fn create(server: &TestServer, ctx: &AppContext, user: &User, page: &Value) -> Value {
+pub(super) async fn create(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    page: &Value,
+) -> Value {
     let response = send(server, ctx, &Method::POST, LIST, user, page).await;
     assert_eq!(response.status_code(), StatusCode::CREATED, "{page}");
     response.json::<Value>()
 }
 
 /// The id of a page answer.
-fn id_of(page: &Value) -> i64 {
+pub(super) fn id_of(page: &Value) -> i64 {
     page["id"].as_i64().expect("an id")
 }
 
@@ -85,7 +90,7 @@ async fn count(ctx: &AppContext, sql: &str) -> i64 {
 }
 
 /// The number of pages, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [i64; 3] {
+pub(super) async fn totals(ctx: &AppContext) -> [i64; 3] {
     let mut counts = [0; 3];
     for (total, table) in counts
         .iter_mut()
@@ -97,7 +102,7 @@ async fn totals(ctx: &AppContext) -> [i64; 3] {
 }
 
 /// The stored page `id`.
-async fn stored(ctx: &AppContext, id: i64) -> pages::Model {
+pub(super) async fn stored(ctx: &AppContext, id: i64) -> pages::Model {
     pages::Entity::find_by_id(id)
         .one(&ctx.db)
         .await
@@ -107,7 +112,10 @@ async fn stored(ctx: &AppContext, id: i64) -> pages::Model {
 
 /// The revisions of page `id`, oldest first, and its activity entries,
 /// oldest first.
-async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
+pub(super) async fn history(
+    ctx: &AppContext,
+    id: i64,
+) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
     let entries = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("pages"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -238,7 +246,7 @@ async fn a_create_answers_201_with_the_trimmed_page_and_writes_its_safety_net() 
         let ([revision], [entry]) = (&revisions[..], &entries[..]) else {
             panic!("{revisions:?} {entries:?}");
         };
-        assert_eq!((revision.revision_no, revision.schema_version), (1, 1));
+        assert_eq!((revision.revision_no, revision.schema_version), (1, 2));
         assert_eq!(revision.reason(), Ok(Reason::Create));
         assert_eq!(revision.created_by, Some(user.id));
         assert_eq!(revision.created_at, row.created_at);
@@ -250,6 +258,7 @@ async fn a_create_answers_201_with_the_trimmed_page_and_writes_its_safety_net() 
                 "internal_note": "A régi oldal\n\nhelyett",
                 "seo_description": "Minden a felvételiről.",
                 "published": true,
+                "content": "",
             })
         );
         assert_eq!(entry.action(), Ok(Action::Create));
@@ -320,11 +329,14 @@ async fn an_edit_answers_200_keeps_the_slug_and_the_content_and_writes_the_next_
         assert_eq!(entry.action(), Ok(Action::Update));
         assert_eq!(entry.actor(), Ok(Actor::User(admin.id)));
         assert_eq!(entry.label.as_deref(), Some("Ebédlő"));
-        // The names of the changed fields, never their values.
+        // The names of the changed fields, never their values. The body is
+        // among them: the revision holds the body as the row has it, and
+        // the SQL above changed it after revision 1.
         assert_eq!(
             entry.details,
-            Some(json!({ CHANGED_FIELDS_KEY: ["internal_note", "published", "title"] }))
+            Some(json!({ CHANGED_FIELDS_KEY: ["content", "internal_note", "published", "title"] }))
         );
+        assert_eq!(revision.snapshot["content"], json!("<p>Törzs</p>"));
         assert_eq!(entry.request_id, Some(request_id(&response)));
     })
     .await;
@@ -674,8 +686,9 @@ async fn a_hidden_page_has_its_address_too() {
 
 #[tokio::test]
 async fn a_body_that_is_not_the_page_request_is_refused_whole() {
-    // SHR-10: the id, the address, the content and the audit and trash
-    // columns are not writable.
+    // SHR-10: the id, the address and the audit and trash columns are not
+    // writable, and a body is never `null` or anything but a string; a
+    // create takes no body at all, which only an edit sends (D292).
     with_server(|server, ctx| async move {
         let user = editor(&ctx).await;
         let id = id_of(&create(&server, &ctx, &user, &body("Menza", None)).await);
@@ -696,7 +709,9 @@ async fn a_body_that_is_not_the_page_request_is_refused_whole() {
         };
         for (raw, (status, code)) in [
             (with("id", json!(id)), invalid),
-            (with("content", json!("<p>Törzs</p>")), invalid),
+            (with("content", Value::Null), invalid),
+            (with("content", json!(5)), invalid),
+            (with("content", json!(["<p>Törzs</p>"])), invalid),
             (with("public_url", json!("http://localhost/x")), invalid),
             (with("deleted_at", Value::Null), invalid),
             (with("title", Value::Null), invalid),
@@ -751,6 +766,26 @@ async fn a_body_that_is_not_the_page_request_is_refused_whole() {
             &Value::Null,
             &json!({}),
             "a create with a version",
+        );
+        // A create takes no body: the page form saves one only once the page
+        // exists, as the post form does.
+        let mut with_body = body("Menza", None);
+        with_body["content"] = json!("<p>Törzs</p>");
+        assert_envelope(
+            &send_raw(
+                &server,
+                &ctx,
+                &Method::POST,
+                LIST,
+                Some(&user),
+                with_body.to_string(),
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_body",
+            &Value::Null,
+            &json!({}),
+            "a create with a body",
         );
         assert_eq!(totals(&ctx).await, before, "a refused body writes nothing");
     })
@@ -910,6 +945,8 @@ async fn a_pages_history_is_read_with_edit_pages_only() {
                 {"name": "internal_note", "value": "Régi név", "purged_ids": []},
                 {"name": "seo_description", "value": null, "purged_ids": []},
                 {"name": "published", "value": true, "purged_ids": []},
+                // The display copy of the create's empty body (editor.md §12.4).
+                {"name": "content", "value": "", "purged_ids": []},
             ])
         );
     })

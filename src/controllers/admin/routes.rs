@@ -438,6 +438,12 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
+        // The page's body, which the page form's editor loads, as the post
+        // form's does: the stored bytes, or the sanitiser's copy of a body
+        // that backend3 did not write (editor.md §8.2). `edit pages` only:
+        // the menu form's page picker never reads a body.
+        AdminRoute::get("/pages/{id}/content", pages::WRITE, pages::show_content)
+            .serving("pages", &[AccessAction::Edit]),
         AdminRoute::post("/pages", pages::WRITE, pages::create)
             .serving("pages", &[AccessAction::Create]),
         AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
@@ -1963,7 +1969,8 @@ mod tests {
     #[test]
     fn pages_are_read_with_edit_pages_or_edit_menu_written_with_edit_pages_and_purged_by_admins() {
         // ADR 0007 §4: `edit menu` for the menu form's page picker, which
-        // neither writes a page nor reads its history; ADR 0018 §2.5: every
+        // neither writes a page nor reads its body or its history; ADR 0018
+        // §2.5: every
         // other page operation needs `edit pages`, but the permanent delete,
         // which asks for the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
@@ -1980,6 +1987,8 @@ mod tests {
         let expected = [
             (Method::GET, "", read),
             (Method::GET, "/{id}", read),
+            // The body, which only the page form reads.
+            (Method::GET, "/{id}/content", edit),
             (Method::POST, "", edit),
             (Method::PUT, "/{id}", edit),
             (Method::POST, "/{id}/clone", edit),

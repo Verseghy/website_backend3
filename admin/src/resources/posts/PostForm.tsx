@@ -43,10 +43,12 @@
  *   for each newer version that the form shows, and a save sends it only
  *   when the editor changed it (editor.md §4.5). The version of a save that
  *   the open form made itself is not read when the save tells the body that
- *   it stored; `./saved-bodies.ts` lists when it does not („Mentés így is”
- *   without a body, among others). A body that the server refused to serve
- *   opens empty with a warning, and a save of a new body over it asks first
- *   (ADR 0108 Q6; research: DECISIONS R69 (D325)). „Visszaállítás erre a
+ *   it stored; `src/data-provider/saved-bodies.ts` lists when it does not
+ *   („Mentés így is” without a body, among others). The tab is
+ *   `src/resources/RecordBody.tsx`, which the page form shares. A body that
+ *   the server refused to serve opens empty with a warning, and a save of a
+ *   new body over it asks first (ADR 0108 Q6; research: DECISIONS R69
+ *   (D325)). „Visszaállítás erre a
  *   változatra” loads the version's body too, in the editor's form
  *   (editor.md §12.4): a save of it waits until the stored body is read, and
  *   a version whose body came as `""` over a body that holds something asks
@@ -69,7 +71,7 @@ import {
   useDataProvider,
   useRecordContext,
 } from "ra-core"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, type ReactNode } from "react"
 import { useWatch } from "react-hook-form"
 
 import { parseErrorEnvelope } from "@/api/error-envelope"
@@ -77,11 +79,6 @@ import { invalidateAccessChecks } from "@/auth/access-checks"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { PostResponse } from "@/bindings/PostResponse"
 import { BooleanInput, TextInput } from "@/components/admin"
-import {
-  SiteRichTextInput,
-  UnreadRichTextGuard,
-} from "@/components/site-rich-text/SiteRichTextInput"
-import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
@@ -93,6 +90,7 @@ import type { KeptField } from "@/resources/history/LoadedRevision"
 import { ImageInput } from "@/resources/ImageInput"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
+import { RecordContent, type RecordBodyTexts } from "@/resources/RecordBody"
 import {
   ResourceCreate,
   ResourceEdit,
@@ -101,7 +99,6 @@ import {
 
 import { POSTS_RESOURCE } from "./post-handlers"
 import { PostLink } from "./PostLink"
-import { knownBody, savedBodyAt, type ReadBody } from "./saved-bodies"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
@@ -331,157 +328,31 @@ function PostPublishing() {
   )
 }
 
-/** The query key of a post's stored body at one version of the post. */
-function contentQueryKey(
-  id: PostResponse["id"],
-  version: string
-): readonly unknown[] {
-  return [POSTS_RESOURCE, "content", id, version]
-}
-
-/**
- * The body of one post, read through `serve_content` (`getContent`), unless
- * this page's own save of the version knows it (`./saved-bodies.ts`).
- *
- * @param props - `id`: the post; `version`: the version of the post that the
- *   form shows, so a newer reading of the record, by a form that nobody
- *   typed into or under one that did, reads the body again, while the
- *   version of this form's own save takes the body that the save stored
- *   when the form knows it; `readOnly`: whether the writer lock covers the
- *   post.
- * @returns the editor once the body is known; until then the notice of its
- *   read, or why it could not be read with „Újra”, beside the guard that
- *   holds back the save of a version's body loaded meanwhile.
- */
-function PostBody({
-  id,
-  version,
-  readOnly,
-}: {
-  readonly id: PostResponse["id"]
-  readonly version: string
-  readonly readOnly: boolean
-}) {
-  const t = useT()
-  const dataProvider = useDataProvider<AdminDataProvider>()
-  // The body that the form read or took last, with the version it is of: a
-  // save that sent no body kept it, and a form without one has made no save
-  // and reads the body (`knownBody`). A ref of this editor alone, so a form
-  // that opens again starts without one.
-  const lastBody = useRef<ReadBody | undefined>(undefined)
-  const { data, isError, refetch } = useQuery({
-    queryKey: contentQueryKey(id, version),
-    queryFn: async ({ signal }) => {
-      const { data } = await dataProvider.getContent(POSTS_RESOURCE, {
-        id,
-        signal,
-      })
-      // A refusal that signed the user out arrives as `{ data: {} }`
-      // (ra-core's useDataProvider): no body to edit.
-      if (!("content" in data)) {
-        throw new Error("The post's body was not answered.")
-      }
-      return data
-    },
-    // The version of this form's own save: the body that the save stored,
-    // without a read, which would answer the same bytes and leave the
-    // editor read only meanwhile. react-query asks once, when it first
-    // meets the version's key, which the form shows only after the posts'
-    // update handler has noted the save; `undefined` reads the body, as it
-    // does for a form that opens (`lastBody` unset).
-    initialData: () => knownBody(savedBodyAt(id, version), lastBody.current),
-    // Read when the version changes, never on its own: a body read again
-    // under the editor would need to be compared with what was typed.
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-    networkMode: "always",
-  })
-  useEffect(() => {
-    if (data !== undefined) {
-      lastBody.current = { version, body: data }
-    }
-  }, [version, data])
-  // The editor opens only once the body is known: what was typed into an
-  // empty editor before would replace the stored body. Later readings (of a
-  // newer version) keep it open with what it shows.
-  // Set while rendering, as React's "storing information from previous
-  // renders" does, so the editor never misses the first answer for a render.
-  const [opened, setOpened] = useState(false)
-  if (!opened && data !== undefined) {
-    setOpened(true)
-  }
-  const unreadable = isError ? (
-    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-      <span className="text-destructive">
-        {t("resources.posts.content.unreadable")}
-      </span>
-      <Button type="button" variant="outline" onClick={() => void refetch()}>
-        {t("resources.posts.content.retry")}
-      </Button>
-    </div>
-  ) : null
-  if (!opened && data === undefined) {
-    // A version loaded meanwhile would put its body into the form, which
-    // the guard holds back until the editor can load it (editor.md §12.4).
-    return (
-      <>
-        {unreadable ?? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t("resources.posts.content.loading")}
-          </p>
-        )}
-        <UnreadRichTextGuard source="content" />
-      </>
-    )
-  }
-  return (
-    <>
-      {unreadable}
-      <SiteRichTextInput
-        source="content"
-        label="resources.posts.fields.content"
-        helperText="resources.posts.help.content"
-        stored={data === undefined ? undefined : data.content}
-        refusal={data?.refusal}
-        // Also while another version's body is read, so that nothing is
-        // typed over a body that the editor has not shown.
-        readOnly={readOnly || data === undefined}
-      />
-    </>
-  )
+/** The texts of the post's „Tartalom” tab. */
+const POST_BODY_TEXTS: RecordBodyTexts = {
+  label: "resources.posts.fields.content",
+  helperText: "resources.posts.help.content",
+  afterCreate: "resources.posts.content.after_create",
+  loading: "resources.posts.content.loading",
+  unreadable: "resources.posts.content.unreadable",
+  retry: "resources.posts.content.retry",
 }
 
 /**
  * The „Tartalom” tab: the body editor on the edit page (parity POS-C02,
- * editor.md §4.5). The create page has none, because the server's create
- * takes no body: the tab says that the body is written after the first save.
+ * editor.md §4.5), read only under the writer lock. The create page has
+ * none, because the server's create takes no body: the tab says that the
+ * body is written after the first save (`RecordContent`).
  *
  * @returns the tab's content.
  */
 function PostContent() {
-  const t = useT()
-  const post = useRecordContext<PostResponse>()
   const locked = useIsLocked()
-  // The form's version moves with the values that a save or a new reading
-  // puts into the form, in the same render as the body's value, so the
-  // editor never sees the old version's body with the new values.
-  const version: unknown = useWatch({ name: "version" })
-  if (post?.id === undefined) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        {t("resources.posts.content.after_create")}
-      </p>
-    )
-  }
-  // Keyed by the post: another post shown in the same page gets an editor
-  // of its own, with nothing of the last one's (its ticks, what it sent).
   return (
-    <PostBody
-      key={post.id}
-      id={post.id}
-      version={typeof version === "string" ? version : post.version}
+    <RecordContent
+      resource={POSTS_RESOURCE}
       readOnly={locked}
+      texts={POST_BODY_TEXTS}
     />
   )
 }

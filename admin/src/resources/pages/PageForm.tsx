@@ -1,9 +1,21 @@
 /**
  * The create and edit pages of the information pages, „oldalak” (parity
- * PAGE-01, PAGE-02; ADR 0018 §2): one form with the page's properties, the
- * title, the URL-név (slug), the internal note, the SEO description and
- * „Közzétéve”. The copy of a page, „Másolat készítése”, is on the rows of the
- * list (`./ClonePageButton.tsx`); the content comes with its own slice.
+ * PAGE-01, PAGE-02, EDIT-01; ADR 0018 §2): one form with two tabs,
+ * „Tulajdonságok”, with the page's properties, the title, the URL-név
+ * (slug), the internal note, the SEO description and „Közzétéve”, and
+ * „Tartalom”, with the body editor (`SiteRichTextInput`) on the edit page.
+ * The copy of a page, „Másolat készítése”, is on the rows of the list
+ * (`./ClonePageButton.tsx`).
+ *
+ * - The body is read and saved as a post's (`src/resources/RecordBody.tsx`,
+ *   which the post form shares): through `serve_content` when the edit page
+ *   opens and for each newer version that the form shows, sent only when
+ *   the editor changed it, and not read again for the version of the open
+ *   form's own save when the save tells the body that it stored. A body
+ *   that the server refused to serve opens empty with a warning, and a save
+ *   of a new body over it asks first (ADR 0108 Q6). The create page has no
+ *   editor: the server's create takes no body, so a page gets its body at
+ *   its first edit. An empty body is a body too (editor.md §4.5).
  *
  * - The slug of a new page may be left empty: the server then makes it from
  *   the title (ADR 0018 §2.3, "on create"). An edit states the slug, so on
@@ -30,6 +42,11 @@
  *   „Közzétéve”, which keeps what the form holds, as the post form's switches
  *   do: restoring an old version never hides or publishes a page (ADR 0073,
  *   which extends ADR 0063 to the pages; research: DECISIONS R51 (D223)).
+ *   The version's body comes in the editor's form (editor.md §12.4): a save
+ *   of it waits until the stored body is read, and a version whose body came
+ *   as `""` over a body that holds something asks before the save empties
+ *   it. A version from before the page had a body in its history loads the
+ *   empty body.
  *
  * `required()` gives the title, and the slug of an edit, the marker
  * (SHR-07). Every other rule is the server's alone, shown at its input in
@@ -46,7 +63,9 @@ import type { PageResponse } from "@/bindings/PageResponse"
 import { BooleanInput, TextInput } from "@/components/admin"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { FormTabs, type FormTabsProps } from "@/resources/FormTabs"
 import type { KeptField } from "@/resources/history/LoadedRevision"
+import { RecordContent, type RecordBodyTexts } from "@/resources/RecordBody"
 import {
   ResourceCreate,
   ResourceEdit,
@@ -54,6 +73,7 @@ import {
 } from "@/resources/ResourceForms"
 import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
 
+import { PAGES_RESOURCE } from "./page-handlers"
 import { PageHideWarning } from "./PageHideWarning"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
@@ -187,16 +207,16 @@ export function OpenOnSiteButton({
 }
 
 /**
- * The page form: the five properties over the save toolbar.
+ * The „Tulajdonságok” tab: the five properties.
  *
  * @param props.edit - `true` on the edit page, where the slug is required
  *   (ADR 0018 §2.3 makes one from the title only on create), with its own
  *   help text.
- * @returns the form of the surrounding create or edit page.
+ * @returns the tab's content.
  */
-function PageForm({ edit }: { readonly edit: boolean }) {
+function PageProperties({ edit }: { readonly edit: boolean }) {
   return (
-    <ResourceForm defaultValues={DEFAULT_VALUES} keepOnRevert={KEEP_ON_REVERT}>
+    <>
       {/* aria-required: the marker itself is hidden from screen readers. */}
       <TextInput
         source="title"
@@ -241,6 +261,62 @@ function PageForm({ edit }: { readonly edit: boolean }) {
         />
         <PageHideWarning />
       </div>
+    </>
+  )
+}
+
+/** The texts of the page's „Tartalom” tab. */
+const PAGE_BODY_TEXTS: RecordBodyTexts = {
+  label: "resources.pages.fields.content",
+  helperText: "resources.pages.help.content",
+  afterCreate: "resources.pages.content.after_create",
+  loading: "resources.pages.content.loading",
+  unreadable: "resources.pages.content.unreadable",
+  retry: "resources.pages.content.retry",
+}
+
+/**
+ * The form's tabs.
+ *
+ * @param edit - `true` on the edit page.
+ * @returns „Tulajdonságok” and „Tartalom”, the body editor (parity PAGE-02,
+ *   EDIT-01), which the create page replaces with the text that the body
+ *   is written after the first save, as the post form does.
+ */
+function pageTabs(edit: boolean): FormTabsProps["tabs"] {
+  return [
+    {
+      name: "properties",
+      label: "resources.pages.tabs.properties",
+      content: <PageProperties edit={edit} />,
+    },
+    {
+      name: "content",
+      label: "resources.pages.tabs.content",
+      content: (
+        <RecordContent resource={PAGES_RESOURCE} texts={PAGE_BODY_TEXTS} />
+      ),
+    },
+  ]
+}
+
+/** The tabs of the create page and of the edit page, made once. */
+const CREATE_TABS = pageTabs(false)
+const EDIT_TABS = pageTabs(true)
+
+/**
+ * The page form: the tabs over the save toolbar.
+ *
+ * @param props.edit - `true` on the edit page (`pageTabs`).
+ * @returns the form of the surrounding create or edit page.
+ */
+function PageForm({ edit }: { readonly edit: boolean }) {
+  return (
+    <ResourceForm defaultValues={DEFAULT_VALUES} keepOnRevert={KEEP_ON_REVERT}>
+      <FormTabs
+        label="resources.pages.tabs.label"
+        tabs={edit ? EDIT_TABS : CREATE_TABS}
+      />
     </ResourceForm>
   )
 }

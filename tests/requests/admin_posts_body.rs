@@ -84,7 +84,7 @@ where
 
 /// The value of `series` (`name_total{label="value"}`) in the app's own
 /// registry.
-fn count(ctx: &AppContext, series: &str) -> u64 {
+pub(super) fn count(ctx: &AppContext, series: &str) -> u64 {
     let exposition = ctx
         .shared_store
         .get::<Metrics>()
@@ -109,7 +109,7 @@ fn resanitized(ctx: &AppContext) -> u64 {
 }
 
 /// The app's count of copies refused for `reason`.
-fn failed(ctx: &AppContext, reason: &str) -> u64 {
+pub(super) fn failed(ctx: &AppContext, reason: &str) -> u64 {
     count(
         ctx,
         &format!("backend3_rich_text_sanitize_failed_total{{reason=\"{reason}\"}}"),

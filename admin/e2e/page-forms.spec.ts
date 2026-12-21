@@ -22,7 +22,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
-import { purgePages, writtenPage } from "./written-pages.ts"
+import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
 
 /** The pages' endpoint. */
 const PAGES_PATH = "/api/admin/pages"
@@ -230,6 +230,9 @@ test.describe("the page forms", () => {
       "href",
       `${PUBLIC_SITE}/information/${made}-uj`
     )
+    // The body was read when the page opened, which the cleanup must not
+    // outrun.
+    await expectPageFormRead(page)
   })
 
   test("hide a page, and bring its first version back with „Közzétéve” as it is", async ({
@@ -279,6 +282,7 @@ test.describe("the page forms", () => {
     ).toContainText("Visszaállítás egy korábbi változatra")
     // The revert wrote revision 3, which the panel reads last.
     await expectNewestInHistory(page, 3)
+    await expectPageFormRead(page)
   })
 })
 

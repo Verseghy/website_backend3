@@ -2,8 +2,8 @@
  * The data provider's method for a record's rich-text body as the editor
  * loads it (editor.md §8.2, ADR 0108): its name and types. ra-core has no
  * method for it, so it is backend3's own; it is apart from its handlers
- * (`src/resources/posts/post-handlers.ts`) because `./data-provider.ts`,
- * which a handler's module needs, lists it.
+ * (`./content-handlers.ts`, which the posts and the pages register) because
+ * `./data-provider.ts`, which a handler's module needs, lists it.
  *
  * The record's own answer carries no body, so the list and the record keep
  * one shape; the body editor reads it from `GET /<resource>/{id}/content`.

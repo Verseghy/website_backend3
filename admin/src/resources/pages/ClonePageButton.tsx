@@ -13,7 +13,10 @@
  * A copy is a create (ADR 0007 §4), so the button shows only to an account
  * that the access map offers `create` on the pages, as the server lets in
  * only `edit pages`. A refusal, such as `404 not_found` for a page that was
- * moved to the trash meanwhile, or `409 page.clone_slug_taken`, is a
+ * moved to the trash meanwhile, `409 page.clone_slug_taken`, a `422` on
+ * `content` for a source body that came in another way and that the
+ * sanitiser refuses, whose sizes show as sizes (`displayParams`), or
+ * `503 server_busy` when that body gets no turn at the sanitiser, is a
  * notification in Hungarian, and the list stays.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"

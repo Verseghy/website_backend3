@@ -1,9 +1,10 @@
 /**
  * „Másolat készítése” on the rows of the „Oldalak” list (Clone; parity
  * PAGE-01; ADR 0018 §2.4), in the whole admin over one `fetch` stub: what the
- * button sends, the copy's edit form that it opens with its notice, a refusal
- * as a notification that leaves the list on screen, and the account that is
- * not offered it. The copy itself is the server's
+ * button sends, the copy's edit form that it opens with its notice, each
+ * refusal as a notification with its values filled in that leaves the list
+ * on screen, and the account that is not offered it. The copy itself is the
+ * server's
  * (`tests/requests/admin_pages_clone.rs`, and `e2e/page-forms.spec.ts`
  * against backend3).
  */
@@ -112,6 +113,10 @@ async function mount({
       case "/pages/7/activity":
       case "/pages/8/activity":
         return Response.json({ data: [], total: 0 })
+      // The body that the edit form's „Tartalom” tab reads (PAGE-02).
+      case "/pages/7/content":
+      case "/pages/8/content":
+        return Response.json({ content: "<p>A menza nyitvatartása.</p>" })
       default:
         throw new Error(`unexpected request: ${method} ${path}`)
     }
@@ -195,6 +200,35 @@ describe("„Másolat készítése”", () => {
       refusal(404, "not_found"),
       hu.errors.not_found,
       "errors.not_found",
+    ],
+    // A source body that came in another way than the content write
+    // service goes through the sanitiser, which may refuse it or have no
+    // turn for it (editor.md §8.2, §8.3).
+    [
+      "source body that the sanitiser refuses",
+      refusal(422, "content_too_deep", "content", { limit: 256, line: 1 }),
+      hu.errors.content_too_deep
+        .replace("%{line}", "1")
+        .replace("%{limit}", "256"),
+      "errors.content_too_deep",
+    ],
+    [
+      "source body over the sanitiser's input limit, shown as sizes",
+      refusal(422, "content_too_large", "content", {
+        limit: 2_097_152,
+        actual: 3_145_728,
+        measured: "input",
+      }),
+      hu.errors.content_too_large
+        .replace("%{actual}", "3 MB")
+        .replace("%{limit}", "2 MB"),
+      "errors.content_too_large",
+    ],
+    [
+      "no turn at the sanitiser",
+      refusal(503, "server_busy"),
+      hu.errors.server_busy,
+      "errors.server_busy",
     ],
   ])(
     "says why a copy was refused (%s) and stays on the list",

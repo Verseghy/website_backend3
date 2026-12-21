@@ -106,11 +106,11 @@ fn html_tags(tags: usize, attributes: usize) -> String {
 }
 
 /// Ends a test that would hang; no passing test waits this long.
-const HANG: Duration = Duration::from_secs(120);
+pub(super) const HANG: Duration = Duration::from_secs(120);
 
 /// The value of the drift canary's series for `rule` in the app's own
 /// registry (`backend3_rich_text_normalized_total`).
-fn canary_count(ctx: &AppContext, rule: &str) -> u64 {
+pub(super) fn canary_count(ctx: &AppContext, rule: &str) -> u64 {
     let exposition = ctx
         .shared_store
         .get::<Metrics>()
@@ -129,7 +129,7 @@ fn canary_count(ctx: &AppContext, rule: &str) -> u64 {
 /// Gives the app of `ctx` a content sanitiser with the app's policy, the
 /// app's key ring and one permit, for which a write waits `wait`, and
 /// returns it.
-fn one_permit(ctx: &AppContext, wait: Duration) -> ContentSanitising {
+pub(super) fn one_permit(ctx: &AppContext, wait: Duration) -> ContentSanitising {
     let app = content_sanitising(ctx).expect("the app's");
     let sanitising = ContentSanitising::new(
         Sanitizer::new(app.policy().clone()).expect("the app's policy"),
@@ -145,7 +145,7 @@ fn one_permit(ctx: &AppContext, wait: Duration) -> ContentSanitising {
 /// Work for [`ContentSanitising::run`] that holds its permit until the test
 /// releases it: the work, the signal that it has started, and the sender
 /// that ends it. The work returns whether the test released it.
-fn held_run() -> (
+pub(super) fn held_run() -> (
     impl FnOnce() -> bool + Send + 'static,
     oneshot::Receiver<()>,
     Sender<()>,

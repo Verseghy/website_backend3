@@ -12,7 +12,7 @@ import {
   type StoredUpdate,
 } from "./saved-bodies"
 
-/** Two invented versions of a post, the second one saved after the first. */
+/** Two invented versions of a record, the second one saved after the first. */
 const READ_AT = "2026-12-20T10:00:00.000001Z"
 const SAVED_AT = "2026-12-20T10:00:05.000001Z"
 
@@ -146,30 +146,42 @@ describe("the notes of the saved bodies", () => {
   const written: SavedBody = { kind: "written", content: "<p>Új</p>" }
 
   it("answer the note at the version that the save answered, and only there", () => {
-    noteSavedBody(7, SAVED_AT, written)
-    expect(savedBodyAt(7, SAVED_AT)).toBe(written)
-    expect(savedBodyAt(7, READ_AT)).toBeUndefined()
-    expect(savedBodyAt(8, SAVED_AT)).toBeUndefined()
+    noteSavedBody("posts", 7, SAVED_AT, written)
+    expect(savedBodyAt("posts", 7, SAVED_AT)).toBe(written)
+    expect(savedBodyAt("posts", 7, READ_AT)).toBeUndefined()
+    expect(savedBodyAt("posts", 8, SAVED_AT)).toBeUndefined()
   })
 
-  it("keep only the page's last save, of whichever post", () => {
+  it("answer a post's note to no page of the same id, and the other way round", () => {
+    // A post and a page may have the same id and, saved at the same moment,
+    // the same version.
+    noteSavedBody("posts", 7, SAVED_AT, written)
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBeUndefined()
+    noteSavedBody("pages", 7, SAVED_AT, written)
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBe(written)
+    expect(savedBodyAt("posts", 7, SAVED_AT)).toBeUndefined()
+  })
+
+  it("keep only the page's last save, of whichever record", () => {
     // One stored body at most: the form takes a note as soon as it shows
     // the save's version.
     const kept: SavedBody = { kind: "kept", basis: SAVED_AT }
-    noteSavedBody(7, READ_AT, written)
-    noteSavedBody(8, READ_AT, written)
-    expect(savedBodyAt(7, READ_AT)).toBeUndefined()
-    expect(savedBodyAt(8, READ_AT)).toBe(written)
-    noteSavedBody(7, SAVED_AT, kept)
-    expect(savedBodyAt(8, READ_AT)).toBeUndefined()
-    expect(savedBodyAt(7, SAVED_AT)).toBe(kept)
+    noteSavedBody("posts", 7, READ_AT, written)
+    noteSavedBody("posts", 8, READ_AT, written)
+    expect(savedBodyAt("posts", 7, READ_AT)).toBeUndefined()
+    expect(savedBodyAt("posts", 8, READ_AT)).toBe(written)
+    noteSavedBody("pages", 7, SAVED_AT, kept)
+    expect(savedBodyAt("posts", 8, READ_AT)).toBeUndefined()
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBe(kept)
   })
 
-  it("answer only the last note, at its post and version, after any saves", () => {
+  it("answer only the last note, at its resource, record and version, after any saves", () => {
+    const resources = ["posts", "pages"] as const
     fc.assert(
       fc.property(
         fc.array(
           fc.tuple(
+            fc.constantFrom(...resources),
             fc.integer({ min: 1, max: 3 }),
             fc.constantFrom(READ_AT, SAVED_AT),
             fc.option(notes, { nil: undefined })
@@ -178,19 +190,29 @@ describe("the notes of the saved bodies", () => {
         ),
         (saves) => {
           forgetSavedBodies()
-          // The model: the page's last save, as its post, version and note.
-          let model = { id: 0, version: "", body: undefined as unknown }
-          for (const [id, version, body] of saves) {
-            noteSavedBody(id, version, body)
-            model = { id, version, body }
+          // The model: the page's last save, as its resource, record,
+          // version and note.
+          let model = {
+            resource: "",
+            id: 0,
+            version: "",
+            body: undefined as unknown,
           }
-          for (const id of [1, 2, 3]) {
-            for (const version of [READ_AT, SAVED_AT]) {
-              expect(savedBodyAt(id, version)).toBe(
-                id === model.id && version === model.version
-                  ? model.body
-                  : undefined
-              )
+          for (const [resource, id, version, body] of saves) {
+            noteSavedBody(resource, id, version, body)
+            model = { resource, id, version, body }
+          }
+          for (const resource of resources) {
+            for (const id of [1, 2, 3]) {
+              for (const version of [READ_AT, SAVED_AT]) {
+                expect(savedBodyAt(resource, id, version)).toBe(
+                  resource === model.resource &&
+                    id === model.id &&
+                    version === model.version
+                    ? model.body
+                    : undefined
+                )
+              }
             }
           }
         }
@@ -199,28 +221,38 @@ describe("the notes of the saved bodies", () => {
   })
 
   it("forget the note for a save whose body the page does not know", () => {
-    noteSavedBody(7, READ_AT, written)
-    noteSavedBody(7, SAVED_AT, undefined)
-    expect(savedBodyAt(7, READ_AT)).toBeUndefined()
-    expect(savedBodyAt(7, SAVED_AT)).toBeUndefined()
+    noteSavedBody("posts", 7, READ_AT, written)
+    noteSavedBody("posts", 7, SAVED_AT, undefined)
+    expect(savedBodyAt("posts", 7, READ_AT)).toBeUndefined()
+    expect(savedBodyAt("posts", 7, SAVED_AT)).toBeUndefined()
   })
 
   it("forget the note at a sign-in", () => {
-    noteSavedBody(7, SAVED_AT, written)
+    noteSavedBody("pages", 7, SAVED_AT, written)
     forgetSavedBodies()
-    expect(savedBodyAt(7, SAVED_AT)).toBeUndefined()
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBeUndefined()
   })
 
   it.each([
-    ["an id of 0", 0, SAVED_AT, /positive whole number; got 0/],
-    ["an id that is not whole", 7.5, SAVED_AT, /positive whole number/],
-    ["an empty version", 7, "", /non-empty text; got ""/],
-  ])("refuse %s, which could never match a read", (_, id, version, message) => {
-    expect(() => {
-      noteSavedBody(id, version, written)
-    }).toThrow(new RegExp(`^noteSavedBody expects .*${message.source}`))
-    expect(() => savedBodyAt(id, version)).toThrow(
-      new RegExp(`^savedBodyAt expects .*${message.source}`)
-    )
-  })
+    ["an empty resource", "", 7, SAVED_AT, /resource name.*got an empty text/],
+    ["an id of 0", "posts", 0, SAVED_AT, /positive whole number; got 0/],
+    [
+      "an id that is not whole",
+      "posts",
+      7.5,
+      SAVED_AT,
+      /positive whole number/,
+    ],
+    ["an empty version", "posts", 7, "", /non-empty text; got ""/],
+  ])(
+    "refuse %s, which could never match a read",
+    (_, resource, id, version, message) => {
+      expect(() => {
+        noteSavedBody(resource, id, version, written)
+      }).toThrow(new RegExp(`^noteSavedBody expects .*${message.source}`))
+      expect(() => savedBodyAt(resource, id, version)).toThrow(
+        new RegExp(`^savedBodyAt expects .*${message.source}`)
+      )
+    }
+  )
 })
