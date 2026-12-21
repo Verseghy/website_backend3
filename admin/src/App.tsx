@@ -126,6 +126,7 @@ import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
 import { LabelList } from "@/resources/labels/LabelList"
 import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
+import { MEDIA_TRASH_ROUTE, MediaTrash } from "@/resources/media/MediaTrash"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
 import { MenuTree } from "@/resources/menu-items/MenuTree"
 import { NOTICES_RESOURCE } from "@/resources/notices/notice-handlers"
@@ -397,7 +398,18 @@ export function AdminApp({
         edit={UserEdit}
         recordRepresentation="name"
       />
-      <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
+      {/* An entry's id is its path, and a trashed item's its former path
+          (the label of its „Fájl” row in the global trash): with the
+          representation, the media trash is a type of record, which the
+          type filters of the global trash and the activity log offer. The
+          media trash's own screen is a route of the resource (ADR 0111). */}
+      <Resource
+        name={MEDIA_RESOURCE}
+        list={MediaLibrary}
+        recordRepresentation="id"
+      >
+        <Route path={MEDIA_TRASH_ROUTE} element={<MediaTrash />} />
+      </Resource>
       <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
       <Resource name={ACTIVITY_RESOURCE} list={ActivityLogList} />
       {/* One record, which the list page edits: the flag tells ra-core,

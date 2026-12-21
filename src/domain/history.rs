@@ -80,7 +80,16 @@ pub enum RecordState {
 impl RecordState {
     /// The actions that move a record in or out of the trash: every one is
     /// logged (ADR 0011 §5), so the last of them says where the record is.
-    pub const STEPS: [Action; 3] = [Action::Delete, Action::Restore, Action::Purge];
+    /// An item of the media trash is a record of its own, named by its trash
+    /// id, with the media library's three steps (ADR 0111 §2).
+    pub const STEPS: [Action; 6] = [
+        Action::Delete,
+        Action::Restore,
+        Action::Purge,
+        Action::MediaDelete,
+        Action::MediaRestore,
+        Action::MediaPurge,
+    ];
 
     /// The state after a record's last step.
     ///
@@ -89,8 +98,8 @@ impl RecordState {
     #[must_use]
     pub const fn after(last_step: Option<Action>) -> Self {
         match last_step {
-            Some(Action::Delete) => Self::Trashed,
-            Some(Action::Purge) => Self::Purged,
+            Some(Action::Delete | Action::MediaDelete) => Self::Trashed,
+            Some(Action::Purge | Action::MediaPurge) => Self::Purged,
             _ => Self::Live,
         }
     }
@@ -435,15 +444,22 @@ mod tests {
         assert_eq!(RecordState::after(None), RecordState::Live);
         for action in Action::ALL {
             let expected = match action {
-                Action::Delete => RecordState::Trashed,
-                Action::Purge => RecordState::Purged,
+                Action::Delete | Action::MediaDelete => RecordState::Trashed,
+                Action::Purge | Action::MediaPurge => RecordState::Purged,
                 _ => RecordState::Live,
             };
             assert_eq!(RecordState::after(Some(*action)), expected, "{action:?}");
         }
         assert_eq!(
             RecordState::STEPS,
-            [Action::Delete, Action::Restore, Action::Purge]
+            [
+                Action::Delete,
+                Action::Restore,
+                Action::Purge,
+                Action::MediaDelete,
+                Action::MediaRestore,
+                Action::MediaPurge
+            ]
         );
     }
 

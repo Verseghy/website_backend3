@@ -289,6 +289,61 @@ describe("the „Tevékenységnapló” screen", () => {
     ).toHaveAttribute("href", "/admin/users/5?revision=2")
   })
 
+  it("names an item of the media trash by its path, and links it to the trash or to its permanent delete", async () => {
+    const item = {
+      ...UPDATED,
+      ...PLAIN,
+      entity_type: "media",
+      label: null,
+      old_path: "uploads/terv.pdf",
+    }
+    mount(ADMIN, [
+      {
+        ...item,
+        id: 3,
+        action: "media_delete",
+        entity_id: 42,
+        record_state: "trashed",
+      },
+      {
+        ...item,
+        id: 2,
+        action: "media_restore",
+        entity_id: 41,
+        record_state: "live",
+      },
+      {
+        ...item,
+        id: 1,
+        action: "media_delete",
+        entity_id: 40,
+        record_state: "purged",
+      },
+    ])
+    const items = await screen.findAllByText("uploads/terv.pdf")
+    expect(items).toHaveLength(3)
+    await waitFor(async () => {
+      expect(
+        (await rows()).map((row) =>
+          within(row)
+            .queryAllByRole("link")
+            .map((link) => link.getAttribute("href"))
+        )
+      ).toEqual([
+        [`/admin/trash${filterSearch({ resource: "media", id: 42 })}`],
+        // Back in the library: the item has no page of its own.
+        [],
+        [
+          `/admin/activity${filterSearch({
+            entity_type: "media",
+            entity_id: 40,
+            action: "media_purge",
+          })}`,
+        ],
+      ])
+    })
+  })
+
   it("says where a menu item's move to another parent took it, and nothing for a move among the siblings", async () => {
     const moved: LogEntryResponse = {
       ...UPDATED,
@@ -453,7 +508,8 @@ describe("the filters of the log", () => {
     )
     const options = await screen.findAllByRole("option")
     // The site settings are one record without a name field: their
-    // representation is a function, which makes them a type too.
+    // representation is a function, which makes them a type too. „Fájl” is
+    // an item of the media trash (ADR 0111 §2).
     expect(options.map((option) => option.textContent)).toEqual([
       "Bejegyzés",
       "Címke",
@@ -461,6 +517,7 @@ describe("the filters of the log", () => {
       "Értesítés",
       "Esemény",
       "Étel",
+      "Fájl",
       "Felhasználó",
       "Menüpont",
       "Menzanap",

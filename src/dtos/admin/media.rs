@@ -8,8 +8,14 @@
 //! a `ListResponse<MediaReferenceResponse>`, the posts and pages that name an
 //! entry, `POST /api/admin/media/rename` reads a [`MediaRenameRequest`] and
 //! `POST /api/admin/media/move` a [`MediaMoveRequest`], and both answer the
-//! entry under its new path. The envelope functions are the refusals that the
-//! path and name rules of `crate::domain::media_paths` and the volume decide.
+//! entry under its new path. The media trash (ADR 0111): `POST
+//! /api/admin/media/delete` reads a [`MediaDeleteRequest`] and answers a
+//! [`MediaDeleteResponse`], one result per path, and `GET
+//! /api/admin/media/trash` answers a `ListResponse<MediaTrashEntryResponse>`;
+//! a restore answers the entry back in its folder, and the bulk restore the
+//! global trash's `TrashStepResponse`. The envelope functions are the
+//! refusals that the path and name rules of `crate::domain::media_paths` and
+//! the volume decide.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +25,7 @@ use ts_rs::TS;
 
 use super::{
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::{DeletionResponse, check_length},
     write::deserialize_object,
 };
 use crate::domain::{
@@ -270,6 +277,85 @@ impl MediaUploadQuery {
     }
 }
 
+/// The body of `POST /api/admin/media/delete`: the files and folders to move
+/// to the media trash, one after the other in this order (ADR 0111 §1,
+/// ADR 0110). A row's delete sends one path, the bulk delete the ticked
+/// entries of one folder.
+///
+/// Read only from a JSON object with exactly this member, which holds 1 to
+/// `MAX_STEP_RECORDS` paths, as every bulk step takes.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaDeleteRequest {
+    /// The entries' paths, such as `uploads/posts/a.jpg`.
+    pub paths: Vec<String>,
+}
+
+/// The members of a [`MediaDeleteRequest`], read by serde's derive, which
+/// refuses any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaDeleteFields {
+    paths: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for MediaDeleteRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why), with 1 to `MAX_STEP_RECORDS`
+    /// paths.
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MediaDeleteFields { paths } =
+            deserialize_object(deserializer, "a JSON object with the member paths")?;
+        check_length(paths.len())?;
+        Ok(Self { paths })
+    }
+}
+
+/// What a delete did with one path of its request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaDeleteResult {
+    /// The path, as the request named it.
+    pub path: String,
+    /// The trash id under which the entry waits in the media trash, which
+    /// „Visszavonás” restores; `null` when it was left as it was.
+    #[ts(type = "number | null")]
+    pub id: Option<i64>,
+    /// Why the entry was left as it was; `null` when it went to the trash.
+    pub refusal: Option<ErrorEnvelope>,
+}
+
+/// The answer to `POST /api/admin/media/delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaDeleteResponse {
+    /// One result per path of the request, in its order.
+    pub results: Vec<MediaDeleteResult>,
+}
+
+/// An item of the media trash, as the media library's „Lomtár” view lists
+/// it (`GET /api/admin/media/trash`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaTrashEntryResponse {
+    /// Its trash id, which its restore and its permanent delete name.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// Its former path, where a restore puts it back.
+    pub path: String,
+    /// Its own name, the last segment of `path`.
+    pub name: String,
+    /// What it is.
+    pub kind: MediaKind,
+    /// The size of a file in bytes; `null` for a folder.
+    #[ts(type = "number | null")]
+    pub size: Option<u64>,
+    /// When it was deleted, and by whom.
+    pub deleted: DeletionResponse,
+}
+
 /// The `422 media.invalid_path` of a path that is not one of the media
 /// library.
 ///
@@ -363,6 +449,43 @@ pub fn relocation_envelope(error: RelocationError) -> ErrorEnvelope {
     }
 }
 
+/// The `422` of a delete that its path alone refuses: `media.top_folder` or
+/// `media.fixed_folder`, without a field, since a delete's result names its
+/// path itself.
+///
+/// - `error`: the refusal.
+#[must_use]
+pub fn delete_refusal_envelope(error: RelocationError) -> ErrorEnvelope {
+    ErrorEnvelope {
+        field: None,
+        ..relocation_envelope(error)
+    }
+}
+
+/// The `409 media.restore_taken` of a restore whose former path another
+/// entry has now.
+///
+/// - `path`: the former path, which the Hungarian message shows.
+#[must_use]
+pub fn restore_taken_envelope(path: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("path".to_owned(), ErrorParam::Text(path.to_owned()))]),
+        ..ErrorEnvelope::new(ErrorCode::MediaRestoreTaken)
+    }
+}
+
+/// The `409 media.restore_folder_missing` of a restore whose former folder
+/// is gone.
+///
+/// - `folder`: the folder's path, which the Hungarian message shows.
+#[must_use]
+pub fn restore_folder_missing_envelope(folder: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("folder".to_owned(), ErrorParam::Text(folder.to_owned()))]),
+        ..ErrorEnvelope::new(ErrorCode::MediaRestoreFolderMissing)
+    }
+}
+
 /// The `422 media.extension_changed` of a renamed file, on [`NAME_FIELD`].
 ///
 /// - `extension`: the old name's extension without its dot, or `None` when
@@ -387,7 +510,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::media_rules::PathRuleError;
+    use crate::{
+        domain::{media_rules::PathRuleError, trash::MAX_STEP_RECORDS},
+        dtos::admin::history::ActorResponse,
+    };
 
     #[test]
     fn an_entry_serializes_as_the_screen_reads_it() {
@@ -669,5 +795,120 @@ mod tests {
                 json!({"name": "a.pdf"}),
             ),
         ]);
+    }
+
+    #[test]
+    fn a_delete_names_one_to_a_page_of_paths() {
+        assert_eq!(
+            serde_json::from_value::<MediaDeleteRequest>(
+                json!({"paths": ["uploads/a.pdf", "uploads/docs"]})
+            )
+            .expect("valid"),
+            MediaDeleteRequest {
+                paths: vec!["uploads/a.pdf".to_owned(), "uploads/docs".to_owned()],
+            }
+        );
+        let page: Vec<String> = (0..MAX_STEP_RECORDS)
+            .map(|n| format!("uploads/{n}"))
+            .collect();
+        assert!(serde_json::from_value::<MediaDeleteRequest>(json!({ "paths": page })).is_ok());
+        let longer: Vec<String> = (0..=MAX_STEP_RECORDS)
+            .map(|n| format!("uploads/{n}"))
+            .collect();
+        for body in [
+            json!({"paths": []}),
+            json!({ "paths": longer }),
+            json!(["uploads/a.pdf"]),
+            json!({"path": "uploads/a.pdf"}),
+            json!({"paths": "uploads/a.pdf"}),
+            json!({"paths": [1]}),
+            json!({"paths": ["uploads/a.pdf"], "ids": [1]}),
+        ] {
+            assert!(
+                serde_json::from_value::<MediaDeleteRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delete_answers_one_result_per_path() {
+        let response = MediaDeleteResponse {
+            results: vec![
+                MediaDeleteResult {
+                    path: "uploads/a.pdf".to_owned(),
+                    id: Some(42),
+                    refusal: None,
+                },
+                MediaDeleteResult {
+                    path: "uploads/diaktoll".to_owned(),
+                    id: None,
+                    refusal: Some(delete_refusal_envelope(RelocationError::FixedFolder)),
+                },
+            ],
+        };
+        let value = serde_json::to_value(response).expect("serializes");
+        assert_eq!(
+            value["results"][0],
+            json!({"path": "uploads/a.pdf", "id": 42, "refusal": null})
+        );
+        assert_eq!(value["results"][1]["id"], json!(null));
+        assert_eq!(
+            value["results"][1]["refusal"]["error"],
+            json!("media.fixed_folder")
+        );
+        assert_eq!(value["results"][1]["refusal"]["field"], json!(null));
+    }
+
+    #[test]
+    fn a_trashed_item_serializes_as_the_trash_view_reads_it() {
+        let item = MediaTrashEntryResponse {
+            id: 9_007_199_254_740_991,
+            path: "uploads/docs".to_owned(),
+            name: "docs".to_owned(),
+            kind: MediaKind::Folder,
+            size: None,
+            deleted: DeletionResponse {
+                at: DateTime::from_timestamp(1_796_630_400, 0).expect("in range"),
+                by: ActorResponse::System,
+            },
+        };
+        let value = serde_json::to_value(item).expect("serializes");
+        assert_eq!(value["id"], json!(9_007_199_254_740_991_i64));
+        assert_eq!(value["path"], json!("uploads/docs"));
+        assert_eq!(value["kind"], json!("folder"));
+        assert_eq!(value["size"], json!(null));
+        assert_eq!(value["deleted"]["at"], json!("2026-12-07T08:00:00Z"));
+    }
+
+    #[test]
+    fn a_refused_delete_or_restore_names_what_is_in_the_way() {
+        for (error, code) in [
+            (RelocationError::TopFolder, ErrorCode::MediaTopFolder),
+            (RelocationError::FixedFolder, ErrorCode::MediaFixedFolder),
+        ] {
+            let envelope = delete_refusal_envelope(error);
+            assert_eq!(envelope.error, code);
+            assert_eq!(envelope.field, None);
+            assert_eq!(envelope.description, error.to_string());
+        }
+        let taken = restore_taken_envelope("uploads/a.pdf");
+        assert_eq!(taken.error, ErrorCode::MediaRestoreTaken);
+        assert_eq!(
+            taken.params,
+            BTreeMap::from([(
+                "path".to_owned(),
+                ErrorParam::Text("uploads/a.pdf".to_owned())
+            )])
+        );
+        let missing = restore_folder_missing_envelope("uploads/docs");
+        assert_eq!(missing.error, ErrorCode::MediaRestoreFolderMissing);
+        assert_eq!(
+            missing.params,
+            BTreeMap::from([(
+                "folder".to_owned(),
+                ErrorParam::Text("uploads/docs".to_owned())
+            )])
+        );
     }
 }

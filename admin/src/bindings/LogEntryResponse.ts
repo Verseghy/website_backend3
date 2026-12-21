@@ -10,13 +10,13 @@ import type { RecordState } from "./RecordState";
 export type LogEntryResponse = { 
 /**
  * The record's type by its table's name, such as `labels`, which is also
- * the name of its ra-core resource, if it has one; `null` for a media
- * file.
+ * the name of its ra-core resource, if it has one; `media` for an item
+ * of the media trash (ADR 0111 §2); `null` for another media entry.
  */
 entity_type: string | null, 
 /**
- * The record's id; `null` for a media file and for an entry about a
- * whole table.
+ * The record's id, the trash id of an item of the media trash; `null`
+ * for another media entry and for an entry about a whole table.
  */
 entity_id: number | null, 
 /**

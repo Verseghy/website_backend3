@@ -31,11 +31,12 @@
 //!   `uploads/` that is created on the way is no editor's folder and has no
 //!   entry.
 //! - **An undo knows its entry by a descriptor it holds.** Every guard that
-//!   undoes a change on the volume (a new folder here, an upload, a rename or
-//!   a move) acts only on the entry that its change made. It holds that entry
-//!   open from the change until the change is kept or undone, and the undo
-//!   compares the device and inode number of the entry under the name now
-//!   with those of the descriptor ([`holds_entry_at`]). A number read once
+//!   undoes a change on the volume (a new folder here, an upload, a rename, a
+//!   move or a step of the media trash) acts only on the entry that its
+//!   change made. It holds that entry open from the change until the change
+//!   is kept or undone, and the undo compares the device and inode number of
+//!   the entry under the name now with those of the descriptor
+//!   ([`holds_entry_at`]). A number read once
 //!   and kept is not enough: ext4 and xfs give a freed inode number to the
 //!   next entry created on the file system at once, so a file that another
 //!   request put in the entry's place right after removing it could carry
@@ -51,9 +52,12 @@
 //!   PDF is one (ADR 0019 §5).
 //!
 //! The calls run on a blocking thread, like every file-system call of an
-//! upload. [`upload`] adds a file.
+//! upload. [`upload`] adds a file, [`relocate`] renames and moves an entry,
+//! and [`trash`] deletes one into the media trash, restores it and deletes it
+//! for good (ADR 0111).
 
 pub mod relocate;
+pub mod trash;
 pub mod upload;
 
 use std::{
@@ -274,9 +278,31 @@ async fn commit_entry(
     entry: activity_log::Entry,
     kept: &mut bool,
 ) -> Result<(), LibraryError> {
+    commit_entries(db, actor, vec![entry], kept).await
+}
+
+/// [`commit_entry`] for a change that writes several entries, in their
+/// order, on one transaction: all of them or none. An upload that replaces a
+/// file writes the replaced file's `media_delete` and its own `media_upload`
+/// (ADR 0109 §1).
+///
+/// - `db`, `actor`, `kept`: as for [`commit_entry`].
+/// - `entries`: the entries.
+///
+/// # Errors
+///
+/// As for [`commit_entry`].
+async fn commit_entries(
+    db: &DatabaseConnection,
+    actor: Actor,
+    entries: Vec<activity_log::Entry>,
+    kept: &mut bool,
+) -> Result<(), LibraryError> {
     let txn = db.begin().await.map_err(ModelError::from)?;
-    activity_log::record(&txn, actor, entry).await?;
-    // The first poll of `commit` sends the COMMIT: the insert above has read
+    for entry in entries {
+        activity_log::record(&txn, actor, entry).await?;
+    }
+    // The first poll of `commit` sends the COMMIT: the inserts above have read
     // its whole answer, so nothing is left to wait for (sqlx 0.9
     // `PgConnection::run`). A request that is dropped while it waits for the
     // answer therefore leaves a committed entry, and the change must stay.

@@ -165,6 +165,26 @@ describe("the „Lomtár” screen", () => {
     expect(router.state.location.pathname).toBe("/admin/trash")
   })
 
+  it("lists an item of the media trash as a „Fájl” by its former path, and purges it after a question that says what stays", async () => {
+    const { api } = mount({ ...ADMIN, media: ["list", "restore", "purge"] })
+    api.otherTrash.push({
+      resource: "media",
+      id: 42,
+      label: "uploads/docs/terv.pdf",
+      deleted: DELETION,
+    })
+    const item = await rowOf("uploads/docs/terv.pdf")
+    expect(item.getByRole("cell", { name: "Fájl" })).toBeInTheDocument()
+    await userEvent.click(await item.findByRole("button", { name: PURGE }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.purge.media_consequence)
+    ).toBeInTheDocument()
+    await userEvent.click(dialog.getByRole("button", { name: PURGE }))
+    await notListed("uploads/docs/terv.pdf")
+    expect(api.steps).toEqual(["POST /trash/purge media/42"])
+  })
+
   it("shows the record that a link of the activity log names, by its type and id", async () => {
     const { api } = mount(
       ADMIN,
@@ -575,6 +595,18 @@ describe("purgeConsequence", () => {
       false,
     ],
     [[row("labels", 3), row("users", 5)], "trash.purge.consequence_many", true],
+    // Items of the media trash have no earlier versions (ADR 0111 §4).
+    [[row("media", 7)], "trash.purge.media_consequence", false],
+    [
+      [row("media", 7), row("media", 8)],
+      "trash.purge.media_consequence_many",
+      false,
+    ],
+    [
+      [row("media", 7), row("labels", 3)],
+      "trash.purge.consequence_many",
+      false,
+    ],
   ] as const)(
     "says what the permanent delete of %j does",
     (rows, consequence, accountsAmong) => {
