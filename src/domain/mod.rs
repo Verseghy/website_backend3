@@ -34,6 +34,7 @@ pub mod clock;
 pub mod colleagues;
 pub mod configured_key;
 pub mod connection_share;
+pub mod content_normalize;
 pub mod create_account;
 pub mod credentials;
 pub mod database_failure;
