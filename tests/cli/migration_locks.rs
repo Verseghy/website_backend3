@@ -36,33 +36,38 @@ const EVENTS: &str = "m20261211_030000_events";
 /// The bound of the migrations' wait for a lock in config/production.yaml
 /// (`settings.migrations.lock_timeout_ms`, ADR 0079), which
 /// `tests/boot/config_files.rs` pins.
-const BOUND: Duration = Duration::from_secs(2);
+pub(super) const BOUND: Duration = Duration::from_secs(2);
 
 /// What the command's exit, or a writer's turn, may take beyond [`BOUND`] on
 /// a loaded machine.
-const SLACK: Duration = Duration::from_secs(10);
+pub(super) const SLACK: Duration = Duration::from_secs(10);
 
 /// How long a writer that queued behind the migration may take on CI's
 /// runners to get its lock once the migration has given up: the end of the
 /// migration's statement, the lock passed on and the reply.
-const ANSWER: Duration = Duration::from_secs(1);
+pub(super) const ANSWER: Duration = Duration::from_secs(1);
 
 /// The start of the command's error.
 const GAVE_UP: &str = "Error: the migration m20261211_030000_events waited 2000 ms \
                        (settings.migrations.lock_timeout_ms) for a lock in vain and gave up (";
 
-/// Applies the migrations before [`EVENTS`] to the database of `url`, on a
+/// Applies the migrations before `migration` to the database of `url`, as on
+/// a production database before the deployment that brings it, on a
 /// connection that is closed before the command runs, and returns how many
 /// it applied.
-async fn migrate_before_events(url: &str) -> i64 {
+///
+/// - `url`: the test's own database, empty or migrated part of the way.
+/// - `migration`: the name of a migration of the [`Migrator`], which stays
+///   pending with every one after it.
+pub(super) async fn migrate_before(url: &str, migration: &str) -> i64 {
     let index = Migrator::migrations()
         .iter()
-        .position(|migration| migration.name() == EVENTS)
-        .unwrap_or_else(|| panic!("{EVENTS} is a migration of the Migrator"));
+        .position(|candidate| candidate.name() == migration)
+        .unwrap_or_else(|| panic!("{migration} is a migration of the Migrator"));
     let db = connect(url).await;
     Migrator::up(&db, Some(u32::try_from(index).expect("a count")))
         .await
-        .expect("apply the migrations before the events");
+        .unwrap_or_else(|error| panic!("apply the migrations before {migration}: {error}"));
     db.close().await.expect("close");
     i64::try_from(index).expect("a count")
 }
@@ -156,7 +161,7 @@ async fn assert_rolled_back(db: &DatabaseConnection, applied: i64, shape: &[Stri
 #[tokio::test]
 async fn a_migration_held_up_by_a_writer_gives_up_in_time_and_rolls_back() {
     with_empty_database(|url| async move {
-        let applied = migrate_before_events(&url).await;
+        let applied = migrate_before(&url, EVENTS).await;
         let db = connect(&url).await;
         let shape = users_shape(&db).await;
 
@@ -265,7 +270,7 @@ async fn a_migration_held_up_by_a_writer_gives_up_in_time_and_rolls_back() {
 #[tokio::test]
 async fn a_session_whose_locks_conflict_with_no_migration_changes_nothing() {
     with_empty_database(|url| async move {
-        migrate_before_events(&url).await;
+        migrate_before(&url, EVENTS).await;
         let db = connect(&url).await;
         // A session that read the migrations' own table, as an operator's
         // `db status` does, and keeps its transaction open. No migration

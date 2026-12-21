@@ -3,14 +3,14 @@
 //! D80).
 //!
 //! The reader (`catalog.rs`) shows extensions, collations, tables with their
-//! columns, comments, constraints, indexes and triggers, and functions. A
-//! migration can create far more: views, sequences, types, rules, policies,
-//! grants, storage parameters, operators and so on. Rather than render every
-//! one of those, the snapshot test runs this guard first. It fails when the
-//! migrated database holds anything that the reader does not show, and names
-//! each object. A migration that really needs such an object extends the
-//! reader and narrows the rule here in its own PR, so the snapshot keeps
-//! showing every change.
+//! columns, comments, constraints, indexes, triggers and storage parameters,
+//! and functions. A migration can create far more: views, sequences, types,
+//! rules, policies, grants, the storage parameters of a view, operators and
+//! so on. Rather than render every one of those, the snapshot test runs this
+//! guard first. It fails when the migrated database holds anything that the
+//! reader does not show, and names each object. A migration that really
+//! needs such an object extends the reader and narrows the rule here in its
+//! own PR, so the snapshot keeps showing every change.
 //!
 //! The guard is data, in four tables:
 //!
@@ -21,11 +21,12 @@
 //!   (`<catalog>.owner`) and privileges other than the initial ones
 //!   (`<catalog>.privileges`).
 //! - [`properties`]: what can be set on an object without creating a new one,
-//!   and that the reader's text leaves out (storage parameters, row-level
-//!   security, column settings, identity sequence options, the state of the
-//!   triggers behind constraints, comments, extension membership, ...), and
-//!   the state of the database itself (settings, comment, security label,
-//!   connection options).
+//!   and that the reader's text leaves out (the storage parameters of a
+//!   relation other than a table that the reader reads, row-level security,
+//!   column settings, identity sequence options, the state of the triggers
+//!   behind constraints, comments, extension membership, ...), and the state
+//!   of the database itself (settings, comment, security label, connection
+//!   options).
 //! - [`EXTENSIONS`]: the expected extensions and every object each one owns.
 //!   The reader leaves extension objects out, so a migration could hide an
 //!   object by adding it to an extension; the guard compares the members,
@@ -45,7 +46,8 @@
 //!   deferrable unique, primary key or exclusion constraint, a view's
 //!   `_RETURN` rule, a range type's constructor functions. PostgreSQL
 //!   creates and drops them with their object; the rules check the settings
-//!   a migration can change on them (TOAST storage parameters, identity
+//!   a migration can change on them (the storage parameters of the TOAST
+//!   table of a relation other than a table that the reader reads, identity
 //!   sequence options, the state and name of internal triggers, privileges,
 //!   comments, and the owner where a part can have one of its own);
 //! - members of an extension, which [`EXTENSIONS`] checks;
@@ -540,28 +542,37 @@ pub fn properties() -> Vec<Rule> {
 fn relation_rules() -> Vec<Rule> {
     let created = format!("o.oid >= {FIRST_NORMAL_OID}");
     let table = "pg_describe_object('pg_class'::regclass, o.oid, 0)";
+    // The table line of a table that the reader reads shows its storage
+    // parameters and its TOAST table's (`WITH`, `catalog::TABLE_CLAUSE`), so
+    // the two rules below leave those tables out; the same condition decides
+    // both, so the reader and the guard cannot disagree.
+    let unread = format!("NOT ({})", table_is_read("o"));
     vec![
         // Storage parameters (`WITH (fillfactor = 70)`) of a relation other
-        // than an index, whose parameters `pg_get_indexdef` shows, or a
-        // TOAST table, which `toast_storage_parameters` reports by its table.
+        // than a table that the reader reads, an index, whose parameters
+        // `pg_get_indexdef` shows, or a TOAST table, which
+        // `toast_storage_parameters` reports by its table: a materialized
+        // view's, a view's (`security_barrier`), a table's outside schema
+        // `public`.
         rule(
             "pg_class",
             "storage_parameters",
             format!(
                 "SELECT {table}, 'storage parameters ' || array_to_string(o.reloptions, ', ') \
                  FROM pg_class o WHERE {created} AND o.relkind NOT IN ('i', 'I', 't') \
-                 AND o.reloptions IS NOT NULL"
+                 AND o.reloptions IS NOT NULL AND {unread}"
             ),
         ),
-        // The `toast.` storage parameters, reported by the table they belong
-        // to, because a TOAST table's name carries an oid.
+        // The `toast.` storage parameters of a relation other than a table
+        // that the reader reads, reported by the relation they belong to,
+        // because a TOAST table's name carries an oid.
         rule(
             "pg_class",
             "toast_storage_parameters",
             format!(
                 "SELECT {table}, 'TOAST storage parameters ' || array_to_string(t.reloptions, ', ') \
                  FROM pg_class o JOIN pg_class t ON t.oid = o.reltoastrelid \
-                 WHERE {created} AND t.reloptions IS NOT NULL"
+                 WHERE {created} AND t.reloptions IS NOT NULL AND {unread}"
             ),
         ),
         // ENABLE and FORCE ROW LEVEL SECURITY, each on its own.

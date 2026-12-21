@@ -579,6 +579,26 @@ bound hold a table as the queue's
 tests do, with `tests/support::wait_for_lock_request` and
 `LockRequest::Table`.
 
+Autovacuum and a plain `VACUUM` never truncate `activity_log`, `revisions`,
+`login_throttle_accounts` and `login_throttle_addresses`, nor their TOAST
+tables; only an operator's `VACUUM (TRUNCATE true)` does. They carry
+`vacuum_truncate = false` and `toast.vacuum_truncate = false`
+(`migration/src/m20261221_090000_no_vacuum_truncate.rs`, whose module
+documentation gives the reasons per table and for the tables left alone). A
+truncation holds an `ACCESS EXCLUSIVE` lock on the table, which every
+sign-in or every write would wait behind for as long as the truncation
+takes, and each of these tables empties its last pages in normal use,
+through inserts that roll back and the throttle's deletes. A TOAST table
+reads only its own `toast.` parameter, and PostgreSQL keeps that parameter
+only on a table that has a TOAST table: on one without, `ALTER TABLE ...
+SET` drops it without an error, and a TOAST table that a later
+`ADD COLUMN` creates starts without it, so a migration that gives such a
+table its first column of a variable-length type sets
+`toast.vacuum_truncate = false` again. Setting or resetting either
+parameter takes a `SHARE UPDATE EXCLUSIVE` lock, which no reader or writer
+waits for, so a migration that gives a new table on the same path both
+parameters stays within the bound above.
+
 ## Queue workers
 
 Background jobs run on Loco's Postgres queue, inside the web process
@@ -973,7 +993,8 @@ the test writes a `.snap.new` beside it; read the diff, accept it with
 `cargo insta review` (or rename the file), and commit it with the migration.
 Before it compares, the test runs the guard of `tests/schema/guard.rs`, which
 fails on anything in the schema that the snapshot does not show (a view, a
-grant, a policy, a storage parameter, a disabled foreign-key trigger, ...),
+grant, a policy, a view's storage parameter, a disabled foreign-key trigger,
+...; a table's storage parameters are on its line of the snapshot),
 within the limits that its module documentation lists, and names it; recipe 1
 of the project skill says what to do then.
 

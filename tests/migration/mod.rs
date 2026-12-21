@@ -18,3 +18,4 @@ mod revisions;
 mod search_support;
 mod site_settings;
 mod users;
+mod vacuum_truncate;
