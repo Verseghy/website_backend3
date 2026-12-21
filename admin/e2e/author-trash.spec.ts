@@ -17,6 +17,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { closeShownNotice, notices } from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 import { purgePosts } from "./written-posts.ts"
 
@@ -259,10 +260,9 @@ test.describe("an author with a post", () => {
       .getByRole("button", { name: "Törlés", exact: true })
       .click()
     await confirmDelete(page)
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
     await expect(notice).toHaveText(reason)
-    await notice.getByRole("button", { name: "Bezárás" }).click()
-    await expect(notice).toHaveCount(0)
+    await closeShownNotice(notice)
 
     await page.getByRole("checkbox", { name: "Összes kijelölése" }).click()
     await page

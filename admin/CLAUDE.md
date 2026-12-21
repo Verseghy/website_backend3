@@ -910,6 +910,21 @@ more answers goes in Playwright's `[value, options]` form,
 takes any array whose second item is an object for that form, and would read
 only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
 regular expression, for a record whose id the test learns only when it runs.
+A test finds the notices, sonner's toasts, with `notices` or `noticeWith` of
+`e2e/sonner-notices.ts`, and closes one with its `closeNotice` or
+`closeShownNotice`, which expect the notice on the screen, press its
+„Bezárás” with the keyboard and wait until it is gone; never click
+„Bezárás” with the pointer. A delete's notice gets its „Visszavonás” after
+sonner has measured its height, so with the pointer on it the notice changes
+its height and moves its close button out from under the pointer and back,
+and a pointer click waited for that button until the test's time ran out
+(the module's documentation has the details, and `e2e/sonner-notices.spec.ts`
+closes such a notice once the stack, spread by the resting pointer, has moved
+its button away, which it checks first). ESLint's `no-restricted-syntax`
+fails, anywhere else under `e2e/`, sonner's selector and a click whose own
+expression names „Bezárás”, unless it goes through a dialog (a locator named
+`dialog`, or `getByRole("dialog")`); a click on a locator that an earlier
+statement found passes it, and review keeps that out (`eslint.config.js`).
 A test whose `afterEach` moves the records it wrote out of the live ones, or
 deletes them, ends only once its page reads none of them any more: a read
 sent after that cleanup answers `404`, rightly, and the guard fails the test.
@@ -925,7 +940,12 @@ waits until the form has read the page's body (`expectPageFormRead` of
 waits for that version's body before it saves (`e2e/stale-save.spec.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
-it, still hold. A test of a list whose rows show the images of records that
+it, still hold. It answers the question of one label's delete only once
+the question shows how many live posts use the label
+(`expectLabelUsageShown` there): the question reads that number when it
+opens, and a read that the server answers after the delete gets a `404`,
+which the guard fails.
+A test of a list whose rows show the images of records that
 other tests delete for good with their files (the posts, the authors, the
 colleagues) opens the list at an address that already holds a search that
 only its own or seeded rows match (`openPosts` of `e2e/posts.spec.ts`),

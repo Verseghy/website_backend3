@@ -12,10 +12,13 @@
  * so a local E2E database does not gain a listed label with every run: the
  * list's tests ask to start it over once there are more than a page of 100.
  */
-import { expect, type Page } from "@playwright/test"
+import { expect, type Locator, type Page } from "@playwright/test"
 
 /** What every written label's name starts with. */
 const WRITTEN = "Ω"
+
+/** The question's line of how many live posts use one label, any number. */
+const USAGE_LINE = /^Ezt a címkét \d+ élő bejegyzés használja\.$/
 
 /**
  * A name for a written label.
@@ -29,7 +32,26 @@ export function writtenLabelName(rest: string): string {
 }
 
 /**
+ * Waits until the open question of one label's delete says how many live
+ * posts use the label, so that the test answers it only then.
+ *
+ * The question reads that number when it opens
+ * (`src/resources/labels/LabelUsage.tsx`). Answered before the read is, the
+ * delete races it: a server that answers the read after the delete answers
+ * `404`, since the label is in the trash by then, the browser logs the failed
+ * load, and the guard of `fixtures.ts` fails the test. A person, too, reads
+ * the number before answering.
+ *
+ * @param dialog - the open question of a delete of one label; the question
+ *   of a delete of several selected labels has a line of its own.
+ */
+export async function expectLabelUsageShown(dialog: Locator): Promise<void> {
+  await expect(dialog.getByRole("status")).toHaveText(USAGE_LINE)
+}
+
+/**
  * Deletes the label whose edit page is open, with „Törlés” and its question,
+ * once the question shows the label's usage ({@link expectLabelUsageShown}),
  * and waits for the list that follows.
  *
  * @param page - the test's page.
@@ -40,6 +62,7 @@ export async function deleteOpenLabel(page: Page): Promise<void> {
   await expect(dialog).toContainText(
     "Az elem a lomtárba kerül, onnan visszaállítható."
   )
+  await expectLabelUsageShown(dialog)
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(page).toHaveURL(/\/admin\/labels(\?.*)?$/)
   await expect(page.getByText("A lomtárba került:")).toBeVisible()

@@ -33,6 +33,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice, noticeWith } from "./sonner-notices.ts"
 import {
   DAYS_PATH,
   purgeCanteenDays,
@@ -202,9 +203,6 @@ const rowWithCell = (page: Page, text: string) =>
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true })
 
-/** Every notice on screen. */
-const notices = (page: Page) => page.locator("[data-sonner-toast]")
-
 /**
  * Answers the open question of „Törlés” or „Végleges törlés” with yes.
  *
@@ -218,22 +216,6 @@ async function confirm(
   const dialog = page.getByRole("dialog")
   await dialog.getByRole("button", { name: action, exact: true }).click()
   await expect(dialog).toHaveCount(0)
-}
-
-/**
- * Expects the notice that says `text`, then closes it and waits until it is
- * gone. A refusal stays until it is closed, and a later step's notice must
- * be the only one of its text on screen.
- *
- * @param page - the test's page.
- * @param text - the notice's whole message, beside which it may offer
- *   „Visszavonás”.
- */
-async function closeNotice(page: Page, text: string): Promise<void> {
-  const notice = notices(page).filter({ hasText: text })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
 }
 
 /** The toolbar of the selected rows. */
@@ -371,8 +353,7 @@ test("an admin deletes several days at once and undoes it", async ({
   }
 
   // Back come exactly the three that this delete moved.
-  await notices(page)
-    .filter({ hasText: "3 elem a lomtárba került." })
+  await noticeWith(page, "3 elem a lomtárba került.")
     .getByRole("button", { name: "Visszavonás" })
     .click()
   await expect(page.getByText("3 elem visszaállítva.")).toBeVisible()
@@ -436,8 +417,7 @@ test("an editor deletes, undoes and restores days, alone and several at once, an
   for (const each of both) {
     await expect(dayRow(page, each)).toHaveCount(0)
   }
-  await notices(page)
-    .filter({ hasText: "2 elem a lomtárba került." })
+  await noticeWith(page, "2 elem a lomtárba került.")
     .getByRole("button", { name: "Visszavonás" })
     .click()
   await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()

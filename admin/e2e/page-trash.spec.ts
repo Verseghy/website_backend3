@@ -28,6 +28,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  noticeWith,
+  notices,
+} from "./sonner-notices.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
 import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
 
@@ -123,27 +129,6 @@ async function confirmDelete(page: Page): Promise<void> {
   const dialog = page.getByRole("dialog")
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(dialog).toHaveCount(0)
-}
-
-/**
- * Expects the notice that says `text`, then closes it and waits until it is
- * gone.
- *
- * A notice stays 4 seconds, or 10 for a delete's notice with its
- * „Visszavonás”, and longer while the pointer is on it. A test that goes on
- * to delete selected rows closes the notices of its earlier steps first, so
- * that the notice of that delete is the only one with „Visszavonás”. (The
- * notices stand above the toolbar of the selected rows:
- * `notices-above-toolbar.spec.ts`.)
- *
- * @param page - the test's page.
- * @param text - the notice's message.
- */
-async function closeNotice(page: Page, text: string): Promise<void> {
-  const notice = page.locator("[data-sonner-toast]").filter({ hasText: text })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
 }
 
 /**
@@ -305,9 +290,7 @@ test("an admin deletes several pages at once, hears which one a menu item kept, 
   await selectAll(page, titles)
   await deleteSelected(page, 3)
   // ADR 0056: each page goes or stays on its own.
-  const notice = page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: "2 elem a lomtárba került." })
+  const notice = noticeWith(page, "2 elem a lomtárba került.")
   await expect(notice.getByRole("listitem")).toHaveText([
     `Oldal: ${linked} – ${refusedFor(name)}`,
   ])
@@ -372,9 +355,7 @@ test("an editor deletes, undoes and restores pages, alone and several at once, a
   for (const each of titles) {
     await expect(rowOf(page, each)).toHaveCount(0)
   }
-  const notice = page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: "2 elem a lomtárba került." })
+  const notice = noticeWith(page, "2 elem a lomtárba került.")
   await notice.getByRole("button", { name: "Visszavonás" }).click()
   await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
   for (const each of titles) {
@@ -411,7 +392,7 @@ test.describe("a refused step", () => {
     await button(page, "Lomtár").click()
     const row = rowOf(page, title)
     await row.getByRole("button", { name: "Visszaállítás" }).click()
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
     await expect(notice).toHaveText(
       `Az oldal nem állítható vissza, mert a „${made}” URL-nevet már egy másik oldal használja: „${title} új”. Előbb annak adj másik URL-nevet, vagy töröld!`
     )
@@ -448,11 +429,11 @@ test.describe("a refused step", () => {
     // The delete is refused with the item's name.
     await row.getByRole("button", { name: "Törlés", exact: true }).click()
     await confirmDelete(page)
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
     await expect(notice).toHaveText(
       `Az oldal nem törölhető, mert 1 menüpont mutat rá. Előbb az Információk menüben válassz ezekhez a menüpontokhoz másik oldalt! Menüpontok: „${name}”`
     )
-    await notice.getByRole("button", { name: "Bezárás" }).click()
+    await closeShownNotice(notice)
     await expect(row).toBeVisible()
 
     // Hiding it is allowed, after the warning that names the item and the

@@ -27,6 +27,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice, noticeWith } from "./sonner-notices.ts"
 import { purgeColleagues, writtenColleagueName } from "./written-colleagues.ts"
 
 /** The first words of every name that this file writes. */
@@ -140,21 +141,6 @@ async function confirmDelete(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0)
 }
 
-/**
- * Expects the notice that says `text`, then closes it and waits until it is
- * gone, so that the notice of a later delete is the only one with
- * „Visszavonás” (as in `event-trash.spec.ts`).
- *
- * @param page - the test's page.
- * @param text - the notice's message.
- */
-async function closeNotice(page: Page, text: string): Promise<void> {
-  const notice = page.locator("[data-sonner-toast]").filter({ hasText: text })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
-}
-
 /** The toolbar of the selected rows. */
 const toolbar = (page: Page) =>
   page.locator('[data-slot="card"]').filter({ hasText: "elem kijelölve" })
@@ -193,9 +179,7 @@ async function deleteSelected(page: Page, count: number) {
     })
   ).toBeVisible()
   await confirmDelete(page)
-  return page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: `${count} elem a lomtárba került.` })
+  return noticeWith(page, `${count} elem a lomtárba került.`)
 }
 
 /**

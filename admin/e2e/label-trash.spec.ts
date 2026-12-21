@@ -17,7 +17,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { deleteOpenLabel, writtenLabelName } from "./written-labels.ts"
+import { noticeWith } from "./sonner-notices.ts"
+import {
+  deleteOpenLabel,
+  expectLabelUsageShown,
+  writtenLabelName,
+} from "./written-labels.ts"
 
 /** The button of that exact name. */
 const button = (page: Page, name: string) =>
@@ -65,7 +70,8 @@ async function openList(page: Page, name: string) {
 }
 
 /**
- * Deletes a label with its row's „Törlés” and the question's.
+ * Deletes a label with its row's „Törlés” and the question's, once
+ * the question shows the label's usage (`expectLabelUsageShown`).
  *
  * @param page - the test's page, on the list.
  * @param name - the label's name.
@@ -78,6 +84,7 @@ async function deleteFromList(page: Page, name: string): Promise<void> {
   await expect(
     dialog.getByRole("heading", { name: `Törlöd ezt: „${name}”?` })
   ).toBeVisible()
+  await expectLabelUsageShown(dialog)
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(rowOf(page, name)).toHaveCount(0)
 }
@@ -244,9 +251,7 @@ test("an admin deletes several labels at once, and hears which one was refused",
   expect(status).toBe(200)
 
   await deleteSelected(page, 3)
-  const notice = page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: "2 elem a lomtárba került." })
+  const notice = noticeWith(page, "2 elem a lomtárba került.")
   await expect(notice.getByRole("listitem")).toHaveText([
     new RegExp(`^Címke: ${elsewhere.name} – `),
   ])

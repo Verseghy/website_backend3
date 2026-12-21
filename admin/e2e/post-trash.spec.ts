@@ -18,6 +18,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { closeShownNotice, notices } from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 import { purgePosts, writtenPostTitle } from "./written-posts.ts"
 
@@ -249,11 +250,11 @@ test.describe("a post whose author is in the trash", () => {
     await button(page, "Lomtár").click()
     const row = rowOf(page, title)
     await row.getByRole("button", { name: "Visszaállítás" }).click()
-    const notice = page.locator("[data-sonner-toast]")
+    const notice = notices(page)
     await expect(notice).toHaveText(
       `A bejegyzés nem állítható vissza, mert a szerzője, „${author.name}”, a lomtárban van. Előbb a szerzőt állítsd vissza!`
     )
-    await notice.getByRole("button", { name: "Bezárás" }).click()
+    await closeShownNotice(notice)
     await expect(row).toBeVisible()
 
     // Once the author is back, so is the post.

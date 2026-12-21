@@ -27,6 +27,7 @@ import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { imageFixture } from "./image-field.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeShownNotice, noticeWith } from "./sonner-notices.ts"
 
 /** The folder below `uploads/` that holds the banners' image. */
 const FOLDER = "e2e-partnerbannerek"
@@ -171,9 +172,7 @@ async function deleteFromList(page: Page, alt: string) {
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(rowOf(page, alt)).toHaveCount(0)
-  return page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: "A lomtárba került:" })
+  return noticeWith(page, "A lomtárba került:")
 }
 
 test("an admin creates a banner with an image of the media library, edits it and restores its first version", async ({
@@ -329,8 +328,7 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
     .toBeGreaterThan(await placeOf(page, other))
 
   // From the list's „Lomtár”.
-  const again = await deleteFromList(page, banner)
-  await again.getByRole("button", { name: "Bezárás" }).click()
+  await closeShownNotice(await deleteFromList(page, banner))
   await button(page, "Lomtár").click()
   const trashed = rowOf(page, banner)
   await expect(trashed).toContainText(SEED_ACCOUNT.name)

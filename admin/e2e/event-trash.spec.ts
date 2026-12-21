@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice, noticeWith } from "./sonner-notices.ts"
 import { purgeEvents, writtenEventTitle } from "./written-events.ts"
 
 /** The first words of every title that this file writes. */
@@ -99,27 +100,6 @@ async function confirmDelete(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0)
 }
 
-/**
- * Expects the notice that says `text`, then closes it and waits until it is
- * gone.
- *
- * A notice stays 4 seconds, or 10 for a delete's notice with its
- * „Visszavonás”, and longer while the pointer is on it. A test that goes on
- * to delete selected rows closes the notices of its earlier steps first, so
- * that the notice of that delete is the only one with „Visszavonás”. (The
- * notices stand above the toolbar of the selected rows:
- * `notices-above-toolbar.spec.ts`.)
- *
- * @param page - the test's page.
- * @param text - the notice's message.
- */
-async function closeNotice(page: Page, text: string): Promise<void> {
-  const notice = page.locator("[data-sonner-toast]").filter({ hasText: text })
-  await expect(notice).toBeVisible()
-  await notice.getByRole("button", { name: "Bezárás", exact: true }).click()
-  await expect(notice).toHaveCount(0)
-}
-
 /** The toolbar of the selected rows. */
 const toolbar = (page: Page) =>
   page.locator('[data-slot="card"]').filter({ hasText: "elem kijelölve" })
@@ -158,9 +138,7 @@ async function deleteSelected(page: Page, count: number) {
     })
   ).toBeVisible()
   await confirmDelete(page)
-  return page
-    .locator("[data-sonner-toast]")
-    .filter({ hasText: `${count} elem a lomtárba került.` })
+  return noticeWith(page, `${count} elem a lomtárba került.`)
 }
 
 /**
