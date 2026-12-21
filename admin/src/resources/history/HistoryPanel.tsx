@@ -20,9 +20,23 @@
  *   HTML (ADR 0011 §4). A rich-text field comes as the server's sanitised
  *   display copy (`docs/design/editor.md` §12.4), shown as its HTML text
  *   until the rendered view of §12.3 exists.
+ * - A rich-text body that the server refused comes as `""` with the reason
+ *   beside it, and the comparison says so in its place, with the body
+ *   editor's words for the reason; the revisions' list holds no fields, so
+ *   the mark is where a revision's fields are shown. „Visszaállítás erre a
+ *   változatra” of such a revision asks first, and loads nothing unless the
+ *   editor confirms ("Mark it and warn before a revert", research:
+ *   DECISIONS R70 (D327)). That answer is the warning before the save: the
+ *   edit page keeps it, and the body editor does not ask about the loaded
+ *   `""` again until it reads the stored body anew (`useConfirmedRefusal`).
  * - A changed row says so in words, not in colour alone.
  */
-import { ChevronDown, ChevronRight } from "lucide-react"
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  RotateCcw,
+} from "lucide-react"
 import {
   useCanAccess,
   useRecordContext,
@@ -34,8 +48,11 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useSearchParams } from "react-router-dom"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import { Confirm } from "@/components/admin/confirm"
+import { REFUSAL_REASONS } from "@/components/site-rich-text/refusal-reasons"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -70,6 +87,8 @@ import {
   useRevisions,
   type HistoryList,
   type HistoryRecord,
+  type LoadRevisionState,
+  type RefusedRevision,
 } from "./history-queries"
 import { linkedPair } from "./linked-revision"
 import { ParentChangeText } from "./ParentChangeText"
@@ -131,6 +150,15 @@ const FIELD_TEXTS: ReadonlyMap<
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
+
+/** The question's title before a refused revision is loaded. */
+const REFUSED_TITLE = "history.revert.refused.title" satisfies MessageKey
+
+/** The question's text before a refused revision is loaded. */
+const REFUSED_BODY = "history.revert.refused.body" satisfies MessageKey
+
+/** The question's button that loads a refused revision. */
+const REFUSED_CONFIRM = "history.revert.refused.confirm" satisfies MessageKey
 
 /**
  * A table whose columns do not fit a narrow window. Its texts wrap, and in a
@@ -283,6 +311,7 @@ function Revisions({
   const t = useT()
   const heading = useId()
   const list = useRevisions(record)
+  const revert = useLoadRevision(record)
   // Until the editor picks, the pair follows the newest revision, so a save
   // shows what it changed.
   const [picked, setPicked] = useState(linked)
@@ -309,8 +338,14 @@ function Revisions({
           revisions={rows}
           pair={pair}
           onPick={setPicked}
+          revert={revert}
         />
       )}
+      <RefusedRevisionQuestion
+        asking={revert.asking}
+        onConfirm={revert.confirm}
+        onCancel={revert.cancel}
+      />
       <ListEnd list={list} label="history.older_revisions" />
       {pair !== undefined ? (
         <Comparison
@@ -337,6 +372,8 @@ interface RevisionTableProps {
   readonly pair: RevisionPair | undefined
   /** Called with the pair that the editor picked. */
   readonly onPick: (pair: RevisionPair) => void
+  /** Loads a revision into the form (`useLoadRevision`). */
+  readonly revert: LoadRevisionState
 }
 
 /**
@@ -353,6 +390,7 @@ function RevisionTable({
   revisions,
   pair,
   onPick,
+  revert,
 }: RevisionTableProps) {
   const t = useT()
   // Native radio buttons: the two groups share the rows, and a Base UI
@@ -363,7 +401,7 @@ function RevisionTable({
     resource: record.resource,
     record: useRecordContext(),
   })
-  const { load, isPending } = useLoadRevision(record)
+  const { load, isPending } = revert
   // The newest revision is what the record holds already.
   const canRevert = canAccess === true && revisions.length > 1
   return (
@@ -448,6 +486,59 @@ function RevisionTable({
         ))}
       </TableBody>
     </Table>
+  )
+}
+
+/** Props of the internal {@link RefusedRevisionQuestion}. */
+interface RefusedRevisionQuestionProps {
+  /** The revision that waits for the answer; `undefined` while none does. */
+  readonly asking: RefusedRevision | undefined
+  /** Loads the revision. */
+  readonly onConfirm: () => void
+  /** Loads nothing: the form stays as it is. */
+  readonly onCancel: () => void
+}
+
+/**
+ * The question before „Visszaállítás erre a változatra” loads a revision
+ * whose rich-text body the server refused, and so sent as `""`: the
+ * revision's number and the reasons, in the body editor's words
+ * (`editor.refused.*`), and that a save would put the empty body in place
+ * of the current one (research: DECISIONS R70 (D327)). Closing it in any
+ * way but its button loads nothing.
+ *
+ * @param props - see {@link RefusedRevisionQuestionProps}.
+ * @returns the dialog, open while a revision waits.
+ */
+function RefusedRevisionQuestion({
+  asking,
+  onConfirm,
+  onCancel,
+}: RefusedRevisionQuestionProps) {
+  const t = useT()
+  // The texts of the last revision asked about stay while the dialog
+  // closes, so that its closing animation shows no bare placeholder.
+  const [shown, setShown] = useState(asking)
+  if (asking !== undefined && asking !== shown) {
+    setShown(asking)
+  }
+  return (
+    <Confirm
+      isOpen={asking !== undefined}
+      title={REFUSED_TITLE}
+      titleTranslateOptions={{ number: shown?.revision.revision_no }}
+      content={REFUSED_BODY}
+      contentTranslateOptions={{
+        reasons: (shown?.reasons ?? [])
+          .map((reason) => t(REFUSAL_REASONS[reason]))
+          .join(", "),
+      }}
+      confirm={REFUSED_CONFIRM}
+      confirmColor="warning"
+      ConfirmIcon={RotateCcw}
+      onClose={onCancel}
+      onConfirm={onConfirm}
+    />
   )
 }
 
@@ -552,11 +643,13 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
                 resource={record.resource}
                 name={row.name}
                 value={row.before}
+                refusal={row.beforeRefusal}
               />
               <ValueCell
                 resource={record.resource}
                 name={row.name}
                 value={row.after}
+                refusal={row.afterRefusal}
               />
             </TableRow>
           ))}
@@ -570,24 +663,42 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  * A field's value in the before/after table, as text.
  *
  * @param props - `resource`: the record's resource; `name`: the field's
- *   name; `value`: the value.
- * @returns the cell; an empty value is named as such, a day has the Hungarian
- *   form (ADR 0021 §5), and a role, a permission, a menu item's kind, a
- *   dish's course, a notice's priority or a colleague's category its
- *   Hungarian name, and the site settings' phones are each a number with
- *   its label. One that this build does not know any more stays as stored.
+ *   name; `value`: the value; `refusal`: why the server refused the stored
+ *   rich-text body that it sent as `value`, `""`, if it did.
+ * @returns the cell; a refused body says so with the reason, an empty value
+ *   is named as such, a day has the Hungarian form (ADR 0021 §5), and a
+ *   role, a permission, a menu item's kind, a dish's course, a notice's
+ *   priority or a colleague's category its Hungarian name, and the site
+ *   settings' phones are each a number with its label. One that this build
+ *   does not know any more stays as stored.
  */
 function ValueCell({
   resource,
   name,
   value,
+  refusal,
 }: {
   readonly resource: string
   readonly name: string
   readonly value: unknown
+  readonly refusal: ContentRefusal | undefined
 }) {
   const t = useT()
   const translate = useTranslate()
+  if (refusal !== undefined) {
+    // Not "üres": the version had a body, which the server could not
+    // show (research: DECISIONS R70 (D327)).
+    return (
+      <TableCell className={WRAPPED}>
+        <em className="text-destructive">
+          <AlertTriangle aria-hidden className="mr-1 inline size-4" />
+          {t("history.compare.refused", {
+            reason: t(REFUSAL_REASONS[refusal]),
+          })}
+        </em>
+      </TableCell>
+    )
+  }
   const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
   const texts = FIELD_TEXTS.get(resource)?.get(name)
   let shown = value

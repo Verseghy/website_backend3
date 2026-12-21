@@ -2578,9 +2578,12 @@ one revision. The handlers are generic over the entity
    `S(normalise(raw))`, made under the content write service's permits
    (`models::content_serve::ContentServing::display_copy`, `503
    server_busy` when none is free in time); a copy that the sanitiser
-   refuses goes out as `""`, and `null` stays `null`. So a slice that adds
-   rich text to a snapshot type, also one whose history is already served,
-   names the field there and writes nothing more. `check_snapshot_type`
+   refuses goes out as `""` with its reason in `refusal`, which the panel
+   marks and asks about before a revert loads it (research: DECISIONS R70
+   (D327)), and `null` stays `null`. So a slice that adds rich text to a
+   snapshot type, also one whose history is already served, names the
+   field there and writes nothing more: the mark and the question come
+   with it. `check_snapshot_type`
    refuses a type that lists a column of `RICH_TEXT_COLUMNS` (`content`)
    without naming it; a rich-text column of another name joins that list.
 3. **The admin**: add `...createHistoryHandlers(<PATH>)` of

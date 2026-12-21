@@ -1,21 +1,28 @@
 /**
  * „Visszaállítás erre a változatra” (parity NEW-06; ADR 0011 §4, "Revert") on
  * the label edit page, in the whole admin over the fake admin API of
- * `src/test/labels-admin.tsx`. What a revision puts into the form is tested in
- * `revision-values.test.ts`.
+ * `src/test/labels-admin.tsx`, and the answer that an edit page keeps when the
+ * editor confirms loading a revision whose rich-text body the server refused
+ * (`useConfirmedRefusal`; research: DECISIONS R70 (D327)). What a revision
+ * puts into the form is tested in `revision-values.test.ts`.
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
+  Form,
   RecordContextProvider,
   ResourceContextProvider,
   testDataProvider,
 } from "ra-core"
+import { use, useEffect } from "react"
+import { useFormContext, type UseFormReturn } from "react-hook-form"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
+import { LOADED_REVISION } from "@/data-provider/loaded-revision"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import {
@@ -27,6 +34,12 @@ import {
 } from "@/test/labels-admin"
 
 import { HistoryPanel } from "./HistoryPanel"
+import {
+  ConfirmedRefusalContext,
+  ConfirmedRefusalProvider,
+  useConfirmedRefusal,
+  type ConfirmedRefusal,
+} from "./LoadedRevision"
 
 /** An editor who is also offered the history. */
 const HISTORIAN: MeResponse = {
@@ -386,5 +399,193 @@ describe("„Visszaállítás erre a változatra”", () => {
     await screen.findByText(hu.history.compare.same)
     expect(within(table).queryByRole("button")).toBeNull()
     expect(within(table).getAllByRole("columnheader")).toHaveLength(6)
+  })
+})
+
+describe("useConfirmedRefusal", () => {
+  /** Revision 2 of a post, whose body the server refused. */
+  const REFUSED: RevisionFieldsResponse = {
+    revision_no: 2,
+    fields: [
+      { name: "title", value: "Hír", purged_ids: [] },
+      {
+        name: "content",
+        value: "",
+        purged_ids: [],
+        refusal: "content_too_deep",
+      },
+    ],
+  }
+
+  /** The form of the mounted test, to load a revision's number into. */
+  let form: UseFormReturn | undefined
+
+  /** The answers that the probe of `content` saw, in order. */
+  let seen: (ConfirmedRefusal | undefined)[] = []
+
+  /**
+   * Shows what the hook answers for a field, and hands the form to the test.
+   *
+   * @param props - `source`: the field.
+   */
+  function Probe({ source }: { readonly source: string }) {
+    const confirmed = useConfirmedRefusal(source)
+    const context = useFormContext()
+    useEffect(() => {
+      form = context
+      if (source === "content") {
+        seen.push(confirmed)
+      }
+    })
+    return (
+      <output aria-label={source}>
+        {confirmed === undefined
+          ? "none"
+          : String(confirmed.revision.revision_no)}
+      </output>
+    )
+  }
+
+  /**
+   * The panel's „Betöltés üres tartalommal”, which keeps the answer for a
+   * record: the probes' own, post 7, or another one.
+   */
+  function ConfirmButtons() {
+    const scope = use(ConfirmedRefusalContext)
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => scope?.confirm({ resource: "posts", id: 7 }, REFUSED)}
+        >
+          confirm
+        </button>
+        <button
+          type="button"
+          onClick={() => scope?.confirm({ resource: "posts", id: 8 }, REFUSED)}
+        >
+          confirm post 8
+        </button>
+        <button
+          type="button"
+          onClick={() => scope?.confirm({ resource: "pages", id: 7 }, REFUSED)}
+        >
+          confirm page 7
+        </button>
+      </>
+    )
+  }
+
+  /**
+   * Mounts a form with two probes, `content` and `title`.
+   *
+   * @param scoped - whether an edit page's scope keeps the answer.
+   */
+  function mountProbes(scoped: boolean) {
+    const probes = (
+      <Form record={{ id: 7 }}>
+        <Probe source="content" />
+        <Probe source="title" />
+      </Form>
+    )
+    render(
+      <CoreAdminContext dataProvider={testDataProvider()}>
+        <ResourceContextProvider value="posts">
+          {scoped ? (
+            <ConfirmedRefusalProvider>
+              {probes}
+              <ConfirmButtons />
+            </ConfirmedRefusalProvider>
+          ) : (
+            probes
+          )}
+        </ResourceContextProvider>
+      </CoreAdminContext>
+    )
+  }
+
+  /**
+   * Puts a revision's number into the form, as its load does.
+   *
+   * @param revisionNo - the number, or `undefined` for „Betöltés visszavonása”.
+   */
+  function holdRevision(revisionNo: number | undefined): void {
+    act(() => {
+      form?.setValue(LOADED_REVISION, revisionNo)
+    })
+  }
+
+  /** What the probe of a field shows. */
+  const shown = (source: string) =>
+    screen.getByRole("status", { name: source }).textContent
+
+  beforeEach(() => {
+    form = undefined
+    seen = []
+  })
+
+  it("covers the refused field of the revision that the form holds, once confirmed", async () => {
+    mountProbes(true)
+    await waitFor(() => expect(form).toBeDefined())
+    expect(shown("content")).toBe("none")
+    // Held before an answer: the panel never loads such a revision so, but
+    // a revision held without one is not covered.
+    holdRevision(2)
+    expect(shown("content")).toBe("none")
+    await userEvent.click(screen.getByRole("button", { name: "confirm" }))
+    await waitFor(() => expect(shown("content")).toBe("2"))
+    // The title was served whole: the answer is not about it.
+    expect(shown("title")).toBe("none")
+  })
+
+  it("covers only the revision that the form holds: another one, or none, is not", async () => {
+    mountProbes(true)
+    await waitFor(() => expect(form).toBeDefined())
+    await userEvent.click(screen.getByRole("button", { name: "confirm" }))
+    expect(shown("content")).toBe("none")
+    holdRevision(2)
+    await waitFor(() => expect(shown("content")).toBe("2"))
+    holdRevision(1)
+    await waitFor(() => expect(shown("content")).toBe("none"))
+    holdRevision(undefined)
+    await waitFor(() => expect(shown("content")).toBe("none"))
+    holdRevision(2)
+    await waitFor(() => expect(shown("content")).toBe("2"))
+  })
+
+  it("gives a new answer for each confirmation, also of the same revision", async () => {
+    mountProbes(true)
+    await waitFor(() => expect(form).toBeDefined())
+    holdRevision(2)
+    await userEvent.click(screen.getByRole("button", { name: "confirm" }))
+    await waitFor(() => expect(shown("content")).toBe("2"))
+    const first = seen.at(-1)
+    await userEvent.click(screen.getByRole("button", { name: "confirm" }))
+    await waitFor(() => expect(seen.at(-1)).not.toBe(first))
+    expect(seen.at(-1)?.revision).toBe(REFUSED)
+  })
+
+  it("covers only the record that the answer was about, though the revision has the same number", async () => {
+    // The edit page stays when the editor goes to another record.
+    mountProbes(true)
+    await waitFor(() => expect(form).toBeDefined())
+    holdRevision(2)
+    await userEvent.click(
+      screen.getByRole("button", { name: "confirm post 8" })
+    )
+    expect(shown("content")).toBe("none")
+    await userEvent.click(
+      screen.getByRole("button", { name: "confirm page 7" })
+    )
+    expect(shown("content")).toBe("none")
+    await userEvent.click(screen.getByRole("button", { name: "confirm" }))
+    await waitFor(() => expect(shown("content")).toBe("2"))
+  })
+
+  it("covers nothing outside an edit page's scope", async () => {
+    mountProbes(false)
+    await waitFor(() => expect(form).toBeDefined())
+    holdRevision(2)
+    expect(shown("content")).toBe("none")
   })
 })

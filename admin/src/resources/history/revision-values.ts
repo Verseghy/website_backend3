@@ -1,10 +1,15 @@
 /**
  * The pure part of „Visszaállítás erre a változatra” (ADR 0011 §4, "Revert",
- * as ADR 0063 amends it): what a revision puts into the edit form, and which
- * of the fields that the form keeps it would have changed.
+ * as ADR 0063 amends it): what a revision puts into the edit form, which
+ * of the fields that the form keeps it would have changed, and why the
+ * server refused a rich-text field's stored body, which the panel asks
+ * about before it loads the revision, and which field it refused, whose
+ * `""` the body editor then asks nothing more of (research: DECISIONS R70
+ * (D327)).
  */
 import isEqual from "lodash/isEqual"
 
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 
 /** What a revision puts into the edit form. */
@@ -76,4 +81,45 @@ export function keptChanges(
     const field = fields.find((candidate) => candidate.name === name)
     return field !== undefined && !isEqual(field.value, current[name])
   })
+}
+
+/**
+ * Why the server refused the stored body of the revision's rich-text fields,
+ * which it sent as `""` (D97): the reasons that the panel's question names
+ * before „Visszaállítás erre a változatra” puts such a body into the form.
+ *
+ * @param fields - the revision's fields.
+ * @returns each reason once, in the order of the fields that it marks;
+ *   none for a revision that the server served whole, an empty body or
+ *   none included.
+ */
+export function refusedReasons(
+  fields: readonly RevisionFieldResponse[]
+): readonly ContentRefusal[] {
+  return [
+    ...new Set(
+      fields.flatMap(({ refusal }) => (refusal === undefined ? [] : [refusal]))
+    ),
+  ]
+}
+
+/**
+ * Whether the server refused the stored body of one of the revision's
+ * fields, and so sent it as `""` with the reason (D97): after the panel's
+ * question was confirmed, the body editor asks nothing more of that `""`
+ * (research: DECISIONS R70 (D327)).
+ *
+ * @param fields - the revision's fields.
+ * @param name - the field's name, the `source` of its input.
+ * @returns whether the revision has the field and it carries `refusal`;
+ *   `false` for a field that the server served whole, an empty body
+ *   included, and for a name that the revision does not have.
+ */
+export function isRefusedField(
+  fields: readonly RevisionFieldResponse[],
+  name: string
+): boolean {
+  return fields.some(
+    (field) => field.name === name && field.refusal !== undefined
+  )
 }

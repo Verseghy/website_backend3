@@ -186,21 +186,26 @@ enum Logged {
     },
 }
 
-/// What a read serves for a row's body ([`ContentServing::serve_content`]).
+/// What a read serves for a row's body ([`ContentServing::serve_content`]),
+/// or for a rich-text field of a revision ([`ContentServing::display_copy`]).
 ///
 /// The public routes send only `content`. The admin's edit read sends the
 /// refusal beside it, so that the editor can tell a body that the sanitiser
 /// refused, which `content` serves as `""` (D97), from an empty one, and warn
 /// before a save would store a new body over it (ADR 0108 Q6; the
-/// maintainer's answer, research: DECISIONS R69 (D325)).
+/// maintainer's answer, research: DECISIONS R69 (D325)). The history sends
+/// it beside a revision's display copy in the same way, so that the panel
+/// marks a refused version and asks before a revert loads it ("Mark it and
+/// warn before a revert", research: DECISIONS R70 (D327)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServedBody {
     /// The body: the stored bytes, the sanitiser's copy, `""` for a body
     /// that the sanitiser refused, or `None` for a NULL body.
     pub content: Option<String>,
-    /// Why the sanitiser refused the stored body, when it did; then
-    /// `content` is `Some("")`. `None` for every body that it did not
-    /// refuse, a verified or NULL one included.
+    /// Why the sanitiser (or, for an `import_original` revision, the
+    /// normaliser) refused the stored body, when it did; then `content` is
+    /// `Some("")`. `None` for every body that it did not refuse, a verified
+    /// or NULL one included.
     pub refusal: Option<ReadRefusal>,
 }
 
@@ -351,8 +356,9 @@ impl ContentServing {
 
     /// The display copy of a revision's rich-text field (editor.md §12.3,
     /// §12.4): `S(content)`, or `S(normalise(raw))` for an `import_original`
-    /// revision, `None` for `null`, and `""` when the sanitiser or the
-    /// normaliser refuses the body (D97). Every revision takes it, since no
+    /// revision, `None` for `null`, and `""` with the refusal's reason when
+    /// the sanitiser or the normaliser refuses the body (D97; [`ServedBody`],
+    /// research: DECISIONS R70 (D327)). Every revision takes it, since no
     /// tag says what a snapshot holds; it is not a fallback, so it is not
     /// counted in `backend3_rich_text_read_resanitized_total`, while a
     /// refusal is counted and logged as on a row.
@@ -367,9 +373,12 @@ impl ContentServing {
         &self,
         cache: &Cache,
         revision: RevisionBody<'_>,
-    ) -> ModelResult<Result<Option<String>, Busy>> {
+    ) -> ModelResult<Result<ServedBody, Busy>> {
         let Some(content) = revision.content else {
-            return Ok(Ok(None));
+            return Ok(Ok(ServedBody {
+                content: None,
+                refusal: None,
+            }));
         };
         let kind = if revision.reason == Reason::ImportOriginal {
             CopyKind::Normalised
@@ -380,7 +389,8 @@ impl ContentServing {
             Ok(copy) => copy,
             Err(busy) => return Ok(Err(busy)),
         };
-        if let Some(refusal) = copy.refusal() {
+        let refusal = copy.refusal();
+        if let Some(refusal) = refusal {
             self.metrics.failed(refusal);
             if self.first_time(Logged::RevisionRefused {
                 entity_type: revision.entity_type,
@@ -399,7 +409,10 @@ impl ContentServing {
                 );
             }
         }
-        Ok(Ok(Some(copy.into_body())))
+        Ok(Ok(ServedBody {
+            content: Some(copy.into_body()),
+            refusal,
+        }))
     }
 
     /// The copy of `content`, from the cache or made under a permit and then

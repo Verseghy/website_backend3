@@ -22,6 +22,7 @@ import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { isInstant } from "@/i18n/dates"
 import { hu } from "@/i18n/hu"
 
+import { isContentRefusal } from "./content-handlers"
 import { DataProviderConfigError, type ResourceHandlers } from "./data-provider"
 import type { HISTORY_METHODS } from "./history-methods"
 import { PAGE_PARAM, isRecordId } from "./list-contract"
@@ -84,8 +85,10 @@ export function parseRevision(value: unknown): RevisionResponse | undefined {
  * Reads the fields of one revision.
  *
  * @param value - the answer's body.
- * @returns the fields in the server's order, or `undefined` for another
- *   shape.
+ * @returns the fields in the server's order, a field's `refusal` only when it
+ *   is one of the four reasons beside the empty body, as the server sends a
+ *   rich-text body that it refused (research: DECISIONS R70 (D327)), or
+ *   `undefined` for another shape.
  */
 export function parseRevisionFields(
   value: unknown
@@ -102,16 +105,21 @@ export function parseRevisionFields(
     if (!isRecord(field)) {
       return undefined
     }
-    const { name, value: stored, purged_ids } = field
+    const { name, value: stored, purged_ids, refusal } = field
     if (
       typeof name !== "string" ||
       stored === undefined ||
       !Array.isArray(purged_ids) ||
-      !purged_ids.every(isRecordId)
+      !purged_ids.every(isRecordId) ||
+      (refusal !== undefined && !(isContentRefusal(refusal) && stored === ""))
     ) {
       return undefined
     }
-    fields.push({ name, value: stored, purged_ids })
+    fields.push(
+      refusal === undefined
+        ? { name, value: stored, purged_ids }
+        : { name, value: stored, purged_ids, refusal }
+    )
   }
   return { revision_no: value.revision_no, fields }
 }

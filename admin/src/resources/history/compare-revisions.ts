@@ -4,6 +4,7 @@
  */
 import isEqual from "lodash/isEqual"
 
+import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 
 /** The numbers of two revisions to compare; `before` is the lower one. */
@@ -15,7 +16,10 @@ export interface RevisionPair {
 }
 
 /** What is compared of a revision's field. */
-export type ComparedField = Pick<RevisionFieldResponse, "name" | "value">
+export type ComparedField = Pick<
+  RevisionFieldResponse,
+  "name" | "value" | "refusal"
+>
 
 /** One row of the before/after table. */
 export interface FieldChange {
@@ -25,7 +29,14 @@ export interface FieldChange {
   readonly before: unknown
   /** Its value in the newer revision; `undefined` when it has no such field. */
   readonly after: unknown
-  /** Whether the two values differ. */
+  /**
+   * Why the server refused the older revision's stored body of the field,
+   * which it sent as `""`; `undefined` when it did not.
+   */
+  readonly beforeRefusal: ContentRefusal | undefined
+  /** The same for the newer revision. */
+  readonly afterRefusal: ContentRefusal | undefined
+  /** Whether the two values, or their refusals, differ. */
   readonly changed: boolean
 }
 
@@ -52,20 +63,28 @@ export function latestPair(
  * @param after - the newer revision's fields, in the form's order.
  * @returns one row per field: the newer revision's in its order, then those
  *   that only the older one has. A list counts as changed when its order
- *   does.
+ *   does, and a body that the server refused as changed from an empty one
+ *   or one refused for another reason, although both are sent as `""`
+ *   (research: DECISIONS R70 (D327)).
  */
 export function compareFields(
   before: readonly ComparedField[],
   after: readonly ComparedField[]
 ): FieldChange[] {
-  const old = new Map(before.map(({ name, value }) => [name, value]))
-  const current = new Map(after.map(({ name, value }) => [name, value]))
-  return [...new Set([...current.keys(), ...old.keys()])].map((name) => ({
-    name,
-    before: old.get(name),
-    after: current.get(name),
-    changed: !isEqual(old.get(name), current.get(name)),
-  }))
+  const old = new Map(before.map((field) => [field.name, field]))
+  const current = new Map(after.map((field) => [field.name, field]))
+  return [...new Set([...current.keys(), ...old.keys()])].map((name) => {
+    const was = old.get(name)
+    const is = current.get(name)
+    return {
+      name,
+      before: was?.value,
+      after: is?.value,
+      beforeRefusal: was?.refusal,
+      afterRefusal: is?.refusal,
+      changed: !isEqual(was?.value, is?.value) || was?.refusal !== is?.refusal,
+    }
+  })
 }
 
 /** The words of {@link fieldText}. */
