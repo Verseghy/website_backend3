@@ -20,8 +20,8 @@
 //! - Where the sessions start under `REPEATABLE READ`, a week save that
 //!   waited is still refused as changed, never a serialization error: it
 //!   sets `READ COMMITTED` itself.
-//! - The week save holds its dishes against a move to the trash from before
-//!   its first write until it ends.
+//! - The week save holds the dishes of the rows that it writes against a
+//!   move to the trash from before its first write until it ends.
 //!
 //! No test decides an order with a timer: each other save ends only once
 //! the database shows the week save waiting for it
@@ -512,8 +512,10 @@ async fn a_week_save_that_waited_is_refused_as_changed_under_repeatable_read_too
 
 #[tokio::test]
 async fn the_dishes_of_a_week_save_stay_locked_against_the_trash_until_it_ends() {
-    // The week save locks every dish of every row `FOR SHARE` before its
-    // first write, as a single-day save does, so none can go to the trash
+    // The week save locks every dish of every row that it writes `FOR
+    // SHARE` before its first write, as a single-day save does (a row that
+    // keeps its stored dishes writes nothing and locks none: research:
+    // DECISIONS R73 (D343)), so none can go to the trash
     // (whose lock is `FOR NO KEY UPDATE`) until it ends, while another save
     // may still use them. Here the save waits at its Monday's create for
     // another editor's uncommitted day, and Friday's dishes, which only that

@@ -30,16 +30,22 @@
 //! in the write contract's order, the path first: the body, then the rows
 //! (`crate::domain::canteen::week_save::CheckedWeek::check`: dates on the
 //! week's Monday to Friday, each once, 2 or 3 dishes on each row that holds
-//! any, each once), then the account's right to each day that the save
-//! writes, then the database's checks and the writes in one transaction
+//! any, each once, but for a loaded day's row with a single dish), then the
+//! account's right to each day that the save writes, then the database's
+//! checks and the writes in one transaction
 //! (`models::canteen_days::week_save`): every loaded day still live, on its
 //! date and at its version, or the whole save is `409 record_changed` (ADR
-//! 0064 §6), and every dish live. An emptied row moves its day to the
-//! trash through the canteen days' trash step, a changed or new row writes
-//! its day with the single-day form's own writes, each with its revision,
-//! and every written day gets its activity entry, all with the request's
-//! id. The answer is the saved week, as `GET` sends it, read in the save's
-//! transaction.
+//! 0064 §6), a loaded day's row with a single dish only when that is the
+//! day's stored dish, and every dish of a row that the save writes live. A
+//! row that keeps its loaded day's stored dishes writes nothing and is held
+//! to no rule of the dishes (research: DECISIONS R73 (D343)), so an
+//! imported day with one dish, or one whose dish went to the trash, does
+//! not stop a save of the other weekdays. An emptied row moves its day to
+//! the trash through the canteen days' trash step, a changed or new row
+//! writes its day with the single-day form's own writes, each with its
+//! revision, and every written day gets its activity entry, all with the
+//! request's id. The answer is the saved week, as `GET` sends it, read in
+//! the save's transaction.
 //!
 //! **The week's path** is checked before the database is asked anything
 //! ([`CanteenWeek::parse`](crate::domain::canteen::week::CanteenWeek::parse)):
@@ -257,7 +263,7 @@ pub async fn show(
 ///   read them.
 /// - `body`: the rows, or why axum could not read them.
 ///
-/// The refusals, in order, each before anything is written:
+/// The refusals, in order, each of which leaves the database as it was:
 ///
 /// 1. a path that names no week of the view: `404 not_found`;
 /// 2. a body that is not the request DTO: `422 invalid_body`, or `413
@@ -265,16 +271,29 @@ pub async fn show(
 /// 3. the first row that breaks a rule of its date or its dishes, by its
 ///    path in the request (`days.2.dish_ids.1`): `422
 ///    canteen.date_outside_week`, `canteen.date_repeated`,
-///    `canteen.dish_count` or `canteen.dish_repeated`;
+///    `canteen.dish_count` or `canteen.dish_repeated`, but for a loaded
+///    day's row with a single dish, which step 6 decides on;
 /// 4. a day that the account may not write by the `canteen_days` row of the
-///    access table (`create`, `edit` or `delete`): `403 forbidden`. The
-///    route asks for the same permission today, so an account that the
-///    route lets in passes, and a test of the access table holds the two
-///    together;
-/// 5. a week that changed since it was loaded, a day entered meanwhile on
-///    an empty row included: `409 record_changed`, without a field (ADR
-///    0064 §6), which the admin answers by reading the week again;
-/// 6. a dish that is not live: `422 field_unavailable_record` at its slot.
+///    access table (`create`, `edit` or `delete`): `403 forbidden`. A row
+///    with a loaded day that holds dishes asks for `edit` whether or not
+///    they change (research: DECISIONS R73 (D343)). The route asks for the
+///    same permission today, so an account that the route lets in passes,
+///    and a test of the access table holds the two together;
+/// 5. a week that changed since it was loaded, a loaded day saved, moved
+///    to the trash or deleted meanwhile: `409 record_changed`, without a
+///    field (ADR 0064 §6), which the admin answers by reading the week
+///    again;
+/// 6. the first loaded day's row, in the request's order, whose single dish
+///    is not the one dish that the day stores: `422 canteen.dish_count` at
+///    `days.<row>.dish_ids`. A row that keeps its stored dishes, in the
+///    same order, is held to no rule of the dishes (research: DECISIONS
+///    R73 (D343));
+/// 7. a dish of a row that the save writes that is not live: `422
+///    field_unavailable_record` at its slot;
+/// 8. a day that another editor entered meanwhile on a row that was empty
+///    at load: the same `409 record_changed`. Only the create of that row
+///    meets it (the one-live-day index), after every check above, and its
+///    refusal rolls back the writes before it, so nothing is written.
 ///
 /// # Errors
 ///
@@ -315,6 +334,7 @@ pub async fn update(
     {
         Ok(rows) => Ok(format::json(week_response(week, &rows)?)?),
         Err(WeekRefusal::Changed(changed)) => Ok(envelope_response(week_changed_envelope(changed))),
+        Err(WeekRefusal::Row(error)) => Ok(envelope_response(week_save_envelope(&error))),
         Err(WeekRefusal::UnavailableDish(dish)) => {
             Ok(envelope_response(unavailable_dish_envelope(dish)))
         }

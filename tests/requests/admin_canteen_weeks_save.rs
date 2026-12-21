@@ -19,7 +19,11 @@
 //! in a row, a dish that is missing or in the trash); and `409
 //! record_changed` without a field for a week that changed since it was
 //! loaded: a loaded day saved, moved to the trash or replaced meanwhile,
-//! or a day entered meanwhile on a row that was empty.
+//! or a day entered meanwhile on a row that was empty. A row that keeps
+//! its loaded day's stored dishes is held to no rule of the dishes, only to
+//! its version (research: DECISIONS R73 (D343)): an imported day with one
+//! dish, or a day whose dish is in the trash now, does not stop a save of
+//! the other weekdays.
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's
 //! does (ADR 0044). Every account, day and dish is invented.
@@ -623,9 +627,12 @@ async fn a_row_that_breaks_a_rule_refuses_the_whole_save_at_its_path() {
 
 #[tokio::test]
 async fn a_dish_that_is_not_live_refuses_the_save_at_its_slot() {
-    // ADR 0018 §4.4: 2 or 3 live dishes; a dish in the trash or missing is
-    // refused at its slot, one that the day had already included, after
-    // every rule of the rows.
+    // ADR 0018 §4.4: 2 or 3 live dishes on a row that the save writes; a
+    // dish in the trash or missing is refused at its slot, one that the day
+    // had already included, after every rule of the rows. A row that keeps
+    // its stored dishes is not asked about (research: DECISIONS R73 (D343)),
+    // which `rows_that_keep_their_stored_dishes_are_held_to_no_dish_rule`
+    // shows.
     with_server(|server, ctx| async move {
         insert_dishes(&ctx).await;
         let user = editor(&ctx).await;
@@ -647,19 +654,20 @@ async fn a_dish_that_is_not_live_refuses_the_save_at_its_slot() {
                 json!({"days": [row(&week, 3, [None, Some(11), Some(999)])]}),
                 "days.0.dish_ids.2",
             ),
-            // Monday as loaded, with the dish that is in the trash now.
+            // Monday's dishes in another order: a change, so the dish that
+            // is in the trash now stops it at its new slot.
             (
                 save(
                     &week,
                     [
-                        [Some(10), Some(14), None],
+                        [Some(14), Some(10), None],
                         [Some(12), Some(13), None],
                         [None; 3],
                         [None; 3],
                         [None; 3],
                     ],
                 ),
-                "days.0.dish_ids.1",
+                "days.0.dish_ids.0",
             ),
             // By the request's order, not by the date.
             (
@@ -879,41 +887,246 @@ async fn a_day_entered_meanwhile_or_another_loaded_day_refuses_the_whole_save() 
     .await;
 }
 
+/// Writes the imported day 40 of Wednesday 2026-12-30 with one dish, 11, as
+/// the legacy import keeps a D7 day (data-migration.md §8): straight into
+/// the tables, with no revision and no activity entry of its own.
+async fn insert_legacy_day(ctx: &AppContext) {
+    write(
+        ctx,
+        "INSERT INTO canteen_days (id, date) VALUES (40, '2026-12-29 23:00:00+00'); \
+         INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) \
+         VALUES (40, 11, 0)",
+    )
+    .await;
+}
+
 #[tokio::test]
-async fn a_legacy_day_with_one_dish_meets_the_rule_at_its_row_s_first_save() {
-    // research: DECISIONS R66 (D305), data-migration.md §8 (D7): an imported
-    // day with fewer than 2 dishes stays as it is until a save of its row,
-    // which every week save is that holds it, and its row must then meet
-    // the rule; an emptied row may still take it to the trash.
+async fn a_week_with_an_untouched_legacy_day_of_one_dish_saves_another_weekday() {
+    // research: DECISIONS R73 (D343), R66 (D305), data-migration.md §8
+    // (D7): the imported day keeps its one dish while the save writes
+    // another weekday; it is not written, so it gets no revision, no entry
+    // and no new version.
     with_server(|server, ctx| async move {
         insert_dishes(&ctx).await;
-        write(
-            &ctx,
-            "INSERT INTO canteen_days (id, date) VALUES (40, '2026-12-29 23:00:00+00'); \
-             INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) \
-             VALUES (40, 11, 0)",
-        )
-        .await;
+        insert_legacy_day(&ctx).await;
         let user = editor(&ctx).await;
         let week = load(&server, &ctx, &user).await;
         assert_eq!(day_id(&week, 2), 40);
-        let body = json!({"days": [row(&week, 2, [Some(11), None, None])]});
-        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
-        assert_envelope(
-            &response,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "canteen.dish_count",
-            &json!("days.0.dish_ids"),
-            &json!({}),
-            "the legacy day as loaded",
+        assert_eq!(week["weekdays"][2]["day"]["dish_ids"], json!([11]));
+        let legacy_version = stored(&ctx, 40).await.updated_at;
+        // The admin sends every row: the legacy Wednesday as loaded, and a
+        // new Monday.
+        let body = save(
+            &week,
+            [
+                [Some(10), Some(14), None],
+                [None; 3],
+                [Some(11), None, None],
+                [None; 3],
+                [None; 3],
+            ],
         );
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        let saved = response.json::<Value>();
+        assert_eq!(saved, load(&server, &ctx, &user).await);
+        assert_eq!(saved["weekdays"][0]["day"]["dish_ids"], json!([10, 14]));
+        assert_eq!(saved["weekdays"][2]["day"], week["weekdays"][2]["day"]);
+        assert_eq!(stored(&ctx, 40).await.updated_at, legacy_version);
+        let (revisions, entries) = history(&ctx, 40).await;
+        assert!(
+            revisions.is_empty() && entries.is_empty(),
+            "the legacy day was not written: {revisions:?} {entries:?}"
+        );
+        // Monday's create is the save's one write.
+        let (revisions, entries) = history(&ctx, day_id(&saved, 0)).await;
+        assert_eq!((revisions.len(), entries.len()), (1, 1));
+        assert_eq!(entries[0].action(), Ok(Action::Create));
+
+        // Its one dish in another slot is still that dish: the day stores no
+        // empty slot. A save of it alone writes nothing.
+        let before = totals(&ctx).await;
+        let body = json!({"days": [row(&saved, 2, [None, None, Some(11)])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        assert_eq!(response.json::<Value>(), saved);
+        assert_eq!(totals(&ctx).await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_legacy_day_with_one_dish_meets_the_rule_when_its_row_changes() {
+    // research: DECISIONS R73 (D343), R66 (D305): a row that changes the
+    // imported day must meet the rule, as the day's next save at its
+    // single-day form would; the refusal names the row, after the version
+    // check; an emptied row may still take the day to the trash.
+    with_server(|server, ctx| async move {
+        insert_dishes(&ctx).await;
+        insert_legacy_day(&ctx).await;
+        let user = editor(&ctx).await;
+        let week = load(&server, &ctx, &user).await;
+        let before = totals(&ctx).await;
+        for (body, field) in [
+            // Another single dish.
+            (
+                json!({"days": [row(&week, 2, [Some(13), None, None])]}),
+                "days.0.dish_ids",
+            ),
+            // Named by its row in the request, after a valid new Monday.
+            (
+                json!({"days": [
+                    row(&week, 0, [Some(10), Some(11), None]),
+                    row(&week, 2, [None, Some(12), None]),
+                ]}),
+                "days.1.dish_ids",
+            ),
+        ] {
+            let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+            assert_envelope(
+                &response,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "canteen.dish_count",
+                &json!(field),
+                &json!({}),
+                &body.to_string(),
+            );
+            assert_eq!(totals(&ctx).await, before, "{body}");
+        }
+        // Its single dish is judged only once the stored day is read, so a
+        // later row that breaks a rule of the check is named first.
+        let changed = row(&week, 2, [Some(13), None, None]);
+        for (body, code, field) in [
+            (
+                json!({"days": [
+                    changed,
+                    {"date": "2027-01-02", "loaded": null, "dish_ids": [10, 11, null]},
+                ]}),
+                "canteen.date_outside_week",
+                "days.1.date",
+            ),
+            (
+                json!({"days": [changed, row(&week, 0, [Some(10), None, None])]}),
+                "canteen.dish_count",
+                "days.1.dish_ids",
+            ),
+        ] {
+            let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+            assert_envelope(
+                &response,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                code,
+                &json!(field),
+                &json!({}),
+                &body.to_string(),
+            );
+            assert_eq!(totals(&ctx).await, before, "{body}");
+        }
+        // A version that is not the stored one refuses the whole save first,
+        // also for the row that keeps its one dish and for one that changes
+        // it to another single dish.
+        for (slots, case) in [
+            (
+                [Some(11), None, None],
+                "the legacy day kept at another version",
+            ),
+            (
+                [Some(13), None, None],
+                "the legacy day changed at another version",
+            ),
+        ] {
+            let mut stale = row(&week, 2, slots);
+            stale["loaded"]["version"] = json!("2026-12-11T08:00:00Z");
+            let response = call(
+                &server,
+                &ctx,
+                &Method::PUT,
+                W53,
+                Some(&user),
+                &json!({"days": [stale]}),
+            )
+            .await;
+            assert_week_changed(&response, case);
+            assert_eq!(totals(&ctx).await, before, "{case}");
+        }
+        // With a second dish it is an edit, with the day's first revision
+        // from the admin.
         let body = json!({"days": [row(&week, 2, [Some(11), Some(13), None])]});
         let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
-        assert_eq!(
-            response.json::<Value>()["weekdays"][2]["day"]["dish_ids"],
-            json!([11, 13])
+        let saved = response.json::<Value>();
+        assert_eq!(saved["weekdays"][2]["day"]["dish_ids"], json!([11, 13]));
+        let (revisions, entries) = history(&ctx, 40).await;
+        assert_eq!((revisions.len(), entries.len()), (1, 1));
+        assert_eq!(entries[0].action(), Ok(Action::Update));
+        // Emptied, the day goes to the trash as any other.
+        let body = json!({"days": [row(&saved, 2, [None; 3])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        assert!(stored(&ctx, 40).await.deleted_at.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rows_that_keep_their_stored_dishes_are_held_to_no_dish_rule() {
+    // research: DECISIONS R73 (D343): a dish that went to the trash after
+    // its day was saved stops only a save that writes the day; the day is
+    // still held to its version. That such a row still asks for the days'
+    // `edit` is `CheckedRow::day_action`'s, which `domain::canteen::week_save`
+    // tests: the route's permission and the days' are the same one today.
+    with_server(|server, ctx| async move {
+        insert_dishes(&ctx).await;
+        let user = editor(&ctx).await;
+        let monday = create_day(&server, &ctx, &user, DATES[0], [Some(10), Some(14), None]).await;
+        let week = load(&server, &ctx, &user).await;
+        write(
+            &ctx,
+            "UPDATE dishes SET deleted_at = CURRENT_TIMESTAMP WHERE id = 14",
+        )
+        .await;
+        let monday_version = stored(&ctx, monday).await.updated_at;
+        let body = save(
+            &week,
+            [
+                [Some(10), Some(14), None],
+                [Some(12), Some(13), None],
+                [None; 3],
+                [None; 3],
+                [None; 3],
+            ],
         );
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        let saved = response.json::<Value>();
+        assert_eq!(saved["weekdays"][0]["day"], week["weekdays"][0]["day"]);
+        assert_eq!(saved["weekdays"][1]["day"]["dish_ids"], json!([12, 13]));
+        assert_eq!(stored(&ctx, monday).await.updated_at, monday_version);
+        let (revisions, entries) = history(&ctx, monday).await;
+        assert_eq!((revisions.len(), entries.len()), (1, 1), "the create only");
+
+        // Still held to its version: the row as kept, but stating a version
+        // that is not the stored one, refuses the whole save.
+        let before = totals(&ctx).await;
+        let mut stale = row(&saved, 0, [Some(10), Some(14), None]);
+        let version = saved["weekdays"][0]["day"]["version"]
+            .as_str()
+            .expect("a version");
+        stale["loaded"]["version"] = json!(off_by_a_microsecond(version));
+        let body = json!({"days": [stale, row(&saved, 2, [Some(12), Some(13), None])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_week_changed(&response, "a kept row at another version");
+        assert!(
+            names_date(&response, DATES[0]),
+            "the description names Monday"
+        );
+        assert_eq!(totals(&ctx).await, before);
+        // At its version, a save of that row alone writes nothing.
+        let body = json!({"days": [row(&saved, 0, [Some(10), Some(14), None])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        assert_eq!(response.json::<Value>(), saved);
+        assert_eq!(totals(&ctx).await, before);
     })
     .await;
 }

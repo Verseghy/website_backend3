@@ -3,8 +3,11 @@
 //! rows of one ISO week, written in one transaction ([`Model::save_week`]).
 //!
 //! The rows come checked (`crate::domain::canteen::week_save::CheckedWeek`):
-//! their dates, their dish counts and repeats need no database. What does
-//! is done here, in this order, so that a refused save writes nothing:
+//! their dates, their dish counts and repeats need no database, but for a
+//! loaded day's row with a single dish, which the plan lets through only
+//! when it is the day's stored dish (research: DECISIONS R73 (D343)). What
+//! needs the database is done here, in this order, so that a refused save
+//! writes nothing:
 //!
 //! 1. **The loaded days are locked**, `FOR NO KEY UPDATE` in the order of
 //!    their ids, the lock that a single-day edit takes on its row (and that
@@ -15,12 +18,19 @@
 //!    refuses the whole save when one of them is not live, has another date
 //!    or another version than the one loaded (`409 record_changed`, ADR
 //!    0018 §4.4), and holds the locks until the commit, so nothing comes in
-//!    between.
-//! 2. **The dishes are locked**, every dish of the save `FOR SHARE`
+//!    between. Comparing each row with the day read here, and nothing read
+//!    again, the plan also refuses a loaded day's row whose single dish is
+//!    not the day's stored one (`422 canteen.dish_count`), and leaves out
+//!    every row that keeps its stored dishes.
+//! 2. **The dishes are locked**, every dish of a row that the plan writes,
+//!    a created or a changed day's, `FOR SHARE`
 //!    (`super::super::dishes::Model::lock_live_ids`), as a single-day save
 //!    locks its own: none goes to the trash before the save ends, and the
 //!    first one that is not live refuses the save at its row and slot
-//!    (`field_unavailable_record`).
+//!    (`field_unavailable_record`). A row that keeps its stored dishes
+//!    writes nothing, so its dishes are neither locked nor asked about: a
+//!    dish of its day that went to the trash since does not stop the save
+//!    (research: DECISIONS R73 (D343)).
 //! 3. **The days are written in date order**, each through the single-day
 //!    form's own write, so a week writes nothing that the form would not:
 //!    a changed row through [`super::ActiveModel::edit`], with its next
@@ -55,7 +65,9 @@ use super::{super::dishes, CanteenDayRow, Column, Model};
 use crate::domain::{
     activity::Actor,
     budapest,
-    canteen::week_save::{CheckedWeek, DayStep, StoredDay, UnavailableDish, WeekChanged},
+    canteen::week_save::{
+        CheckedWeek, DayStep, PlanRefusal, StoredDay, UnavailableDish, WeekChanged, WeekSaveError,
+    },
 };
 
 /// Why the database refused a checked week save; nothing was written. The
@@ -69,11 +81,30 @@ pub enum WeekRefusal {
     /// record_changed`.
     #[error(transparent)]
     Changed(#[from] WeekChanged),
-    /// A dish of the save is missing or in the trash: the first one, by row
-    /// in the request's order and then by slot. `422
+    /// A loaded day's row holds a single dish that is not the one dish that
+    /// the day stores, so the save would change the day to one that breaks
+    /// the count rule (research: DECISIONS R73 (D343)): the first such row
+    /// in the request's order. `422 canteen.dish_count` on the row's
+    /// `dish_ids`.
+    #[error(transparent)]
+    Row(#[from] WeekSaveError),
+    /// A dish of a row that the save writes is missing or in the trash: the
+    /// first one, by row in the request's order and then by slot. `422
     /// field_unavailable_record` on the slot's path.
     #[error("{} names a dish that is not live", .0.field())]
     UnavailableDish(UnavailableDish),
+}
+
+impl From<PlanRefusal> for WeekRefusal {
+    /// The refusal of the domain's plan as the save's own.
+    ///
+    /// - `refusal`: why the plan refused the save.
+    fn from(refusal: PlanRefusal) -> Self {
+        match refusal {
+            PlanRefusal::Changed(changed) => Self::Changed(changed),
+            PlanRefusal::Row(error) => Self::Row(error),
+        }
+    }
 }
 
 /// Begins the transaction of a week save under `READ COMMITTED`, whatever
@@ -179,8 +210,10 @@ impl Model {
     /// refused by the write's own check), each a `500`. The inner one is the
     /// refusal of the request: [`WeekRefusal::Changed`] for a week that
     /// changed since it was loaded, a day that another editor entered
-    /// meanwhile on an empty row included, and
-    /// [`WeekRefusal::UnavailableDish`] for the first dish that is not live.
+    /// meanwhile on an empty row included, [`WeekRefusal::Row`] for a loaded
+    /// day's row whose single dish is not the stored one, and
+    /// [`WeekRefusal::UnavailableDish`] for the first dish of a written row
+    /// that is not live.
     pub async fn save_week(
         db: &DatabaseConnection,
         actor: Actor,
@@ -226,15 +259,15 @@ async fn write_week(
     request_id: Option<String>,
 ) -> ModelResult<Result<(), WeekRefusal>> {
     let stored = lock_loaded_days(txn, &week.loaded_ids()).await?;
-    let steps = match week.plan(&stored) {
-        Ok(steps) => steps,
-        Err(changed) => return Ok(Err(changed.into())),
+    let plan = match week.plan(&stored) {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal.into())),
     };
-    let live = dishes::Model::lock_live_ids(txn, &week.dish_id_set()).await?;
-    if let Some(dish) = week.unavailable_dish(&live) {
+    let live = dishes::Model::lock_live_ids(txn, &plan.dish_id_set()).await?;
+    if let Some(dish) = plan.unavailable_dish(&live) {
         return Ok(Err(WeekRefusal::UnavailableDish(dish)));
     }
-    for step in steps {
+    for step in plan.into_steps() {
         match step {
             DayStep::Trash { id, .. } => {
                 Model::find_live_by_id(txn, id)
@@ -243,14 +276,14 @@ async fn write_week(
                     .move_to_trash(txn, actor, request_id.clone())
                     .await?;
             }
-            DayStep::Edit { id, input } => {
+            DayStep::Edit { id, input, .. } => {
                 Model::find_live_by_id(txn, id)
                     .await?
                     .into_active_model()
                     .edit(txn, actor, &input, None, request_id.clone())
                     .await?;
             }
-            DayStep::Create { input } => {
+            DayStep::Create { input, .. } => {
                 match Model::create(txn, actor, &input, request_id.clone()).await {
                     Ok(_) => {}
                     // Another live day has the date: an editor entered it
