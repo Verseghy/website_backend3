@@ -8,7 +8,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{FileTypeExt as _, symlink},
     path::{Path, PathBuf},
 };
 
@@ -27,13 +27,14 @@ use backend3::{
     settings::MediaSettings,
 };
 use loco_rs::app::AppContext;
+use rustix::fs::{self as at, FileType, Mode};
 use sea_orm::{
     ConnectionTrait as _, DatabaseConnection, EntityTrait as _, QueryOrder as _, Statement,
     prelude::Uuid,
 };
 use serde_json::{Value, json};
 
-use super::media_library_upload::{lock_entries, refuse_commits, run_into_lock};
+use super::media_library_upload::{identity, lock_entries, refuse_commits, run_into_lock};
 use crate::support::{TempMedia, admin_probe::account_with, with_app};
 
 /// The checked path `text`.
@@ -397,6 +398,41 @@ async fn every_refusal_leaves_the_volume_as_it_was() {
     assert_eq!(tree(&outside), outside_before);
 }
 
+/// The entry is held open from its first look (`O_PATH`), and a named pipe
+/// opened to be read would wait for a writer that never comes.
+#[tokio::test]
+async fn a_named_pipe_is_no_entry_and_holds_nothing_up() {
+    let (volume, uploads) = volume();
+    let settings = volume.settings();
+    let pipe = uploads.join("cső.pdf");
+    at::mknodat(
+        at::CWD,
+        &pipe,
+        FileType::Fifo,
+        Mode::from_raw_mode(0o644),
+        0,
+    )
+    .expect("mkfifo");
+    let no_database = DatabaseConnection::default();
+    let refusals = [
+        rename_refused(settings, "uploads/cső.pdf", "másik.pdf").await,
+        move_refused(settings, "uploads/cső.pdf", "uploads/üres").await,
+        references(&no_database, settings, &path("uploads/cső.pdf"))
+            .await
+            .expect_err("refused"),
+    ];
+    for refusal in refusals {
+        assert!(
+            matches!(refusal, RelocateError::Library(LibraryError::NotFound)),
+            "{refusal:?}"
+        );
+    }
+    let kind = fs::symlink_metadata(&pipe).expect("stat").file_type();
+    assert!(kind.is_fifo(), "{kind:?}");
+    assert!(!uploads.join("másik.pdf").exists());
+    assert!(!uploads.join("üres/cső.pdf").exists());
+}
+
 #[tokio::test]
 async fn paths_outside_uploads_are_no_paths_of_the_library() {
     // The entity image folders, `..` and absolute paths never reach the
@@ -483,8 +519,12 @@ async fn a_dropped_request_renames_back_only_its_own_entry() {
             match meanwhile {
                 "old name taken" => fs::write(uploads.join("mozgó.pdf"), "új").expect("write"),
                 "replaced" => {
+                    let moved_file = identity(&moved);
                     fs::remove_file(&moved).expect("remove");
                     fs::write(&moved, "más").expect("write");
+                    // The move holds its file open, so its number is no
+                    // other file's, whatever the file system reuses.
+                    assert_ne!(identity(&moved), moved_file);
                 }
                 _ => {}
             }

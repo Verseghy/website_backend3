@@ -1257,6 +1257,14 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    no entry. A change on the media volume cannot join a transaction: it comes
    first, with a guard that undoes it when dropped, and then
    `media_library::commit_entry` writes the entry and lets the change stay.
+   Until then the guard holds open the entry that its change made: an entry
+   that it renames from before the rename, for example with
+   `media_library::pin_entry` (`O_PATH`, as an upload and a rename or move
+   do), or a folder that it creates as the folder it opened right after
+   `mkdirat` (as a new folder does). Its undo acts only on an entry that
+   `media_library::holds_entry_at` finds to be that one, by device and inode
+   number; never keep an inode number alone for it, because ext4 and xfs give
+   a freed number to the next new file at once.
    Otherwise only an entry that records no data change (a failed sign-in)
    goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a

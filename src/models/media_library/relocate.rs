@@ -8,9 +8,11 @@
 //! (`media_paths::FIXED_FOLDERS`, the Diáktoll issues' PDF folder) and a
 //! folder moved into itself. Every folder on either path is opened segment
 //! by segment with `O_NOFOLLOW`, as the rest of the library opens them, and
-//! the entry itself is read with `AT_SYMLINK_NOFOLLOW`: a symbolic link
-//! anywhere on either path, or as the entry, is answered like a missing
-//! entry, and nothing outside `uploads/` is reached. An entity image lives
+//! the entry itself with `O_PATH | O_NOFOLLOW`, which opens a link itself
+//! and never waits for a named pipe: a symbolic link anywhere on either
+//! path, or as the entry, is answered like a missing entry, and so is any
+//! entry that is neither a folder nor a regular file, and nothing outside
+//! `uploads/` is reached. An entity image lives
 //! outside `uploads/` (`media_rules::EntityImageFolder`), so its row never
 //! loses its file to a rename or a move.
 //!
@@ -45,8 +47,13 @@
 //! rename comes first and the entry commits after it (ADR 0011 §5), as for a
 //! new folder: [`Moved`] renames the entry back when the entry fails or the
 //! request is dropped before the commit, unless another request has taken
-//! either name meanwhile. The entry's details are the old and the new path
-//! and a file's size, nothing else (ADR 0053).
+//! either name meanwhile. It knows the entry again by a descriptor that it
+//! holds from the first look at the entry, before the rename, until the
+//! entry is kept or renamed back, never by an inode number alone: ext4 and
+//! xfs give a freed number to the next new file at once, so a file that
+//! another request put in the moved entry's place could carry its number
+//! (`super`'s documentation, "An undo knows its entry"). The entry's details
+//! are the old and the new path and a file's size, nothing else (ADR 0053).
 //!
 //! **Work under way in a moved folder.** An upload and a new folder hold
 //! their folder open from their first look to their final rename (an image
@@ -70,7 +77,7 @@ use std::{io, os::fd::OwnedFd};
 
 use loco_rs::model::ModelError;
 use rustix::{
-    fs::{self as at, AtFlags, Dir, FileType, RenameFlags, Stat},
+    fs::{self as at, Dir, FileType, RenameFlags, Stat},
     io::Errno,
 };
 use sea_orm::{
@@ -78,7 +85,7 @@ use sea_orm::{
     QueryOrder as _, QuerySelect as _, sea_query::LikeExpr,
 };
 
-use super::{Entry, LibraryError, Volume, blocking, commit_entry};
+use super::{Entry, LibraryError, Volume, blocking, commit_entry, holds_entry_at, pin_entry};
 use crate::{
     domain::{
         activity::{Action, Actor, media_details},
@@ -254,17 +261,21 @@ fn parent_of(path: &UploadsPath) -> Result<UploadsPath, RelocateError> {
         .ok_or(RelocateError::Path(RelocationError::TopFolder))
 }
 
-/// The status of the entry at `path` in `dir`, when it is a folder or a
-/// regular file; anything else, a symbolic link included, is
-/// [`LibraryError::NotFound`].
+/// The entry at `path` in `dir`, held open (`super::pin_entry`), with its
+/// status, when it is a folder or a regular file; anything else, a symbolic
+/// link included, is [`LibraryError::NotFound`].
 ///
 /// - `volume`: the volume, for the error of a failed call.
 /// - `dir`: the open folder of `path`.
-/// - `path`: the entry's path, whose last segment is read in `dir`.
-fn entry_stat(volume: &Volume, dir: &OwnedFd, path: &UploadsPath) -> Result<Stat, LibraryError> {
-    match at::statat(dir, path.name(), AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory | FileType::RegularFile => Ok(stat),
+/// - `path`: the entry's path, whose last segment is opened in `dir`.
+fn open_entry(
+    volume: &Volume,
+    dir: &OwnedFd,
+    path: &UploadsPath,
+) -> Result<(OwnedFd, Stat), LibraryError> {
+    match pin_entry(dir, path.name()) {
+        Ok((held, stat)) => match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory | FileType::RegularFile => Ok((held, stat)),
             _ => Err(LibraryError::NotFound),
         },
         Err(Errno::NOENT | Errno::NOTDIR) => Err(LibraryError::NotFound),
@@ -318,7 +329,9 @@ fn relocate_blocking(
     let from_folder = parent_of(from)?;
     let to_folder = parent_of(to)?;
     let from_dir = volume.open(volume.open_root()?, &from_folder)?;
-    let before = entry_stat(volume, &from_dir, from)?;
+    // Held from this first look until the change is kept or renamed back,
+    // so that its checks, the answer and the undo are all of this entry.
+    let (held, before) = open_entry(volume, &from_dir, from)?;
     // A rename to its own name, or a move into its own folder.
     if from == to {
         return Err(LibraryError::NameTaken.into());
@@ -368,7 +381,7 @@ fn relocate_blocking(
         from: from.clone(),
         to_dir,
         to: to.clone(),
-        inode: before.st_ino,
+        held,
         kept: false,
     };
     // The new name first, then the old one's removal.
@@ -387,12 +400,10 @@ fn relocate_blocking(
         )
     })?;
     // The entry as it is now: a moved folder's own time can change with its
-    // `..`. Should another request have swapped it already, the kind read
-    // before stands, and the undo leaves the newcomer alone.
-    let after = at::statat(&moved.to_dir, to.name(), AtFlags::SYMLINK_NOFOLLOW)
-        .ok()
-        .filter(|after| after.st_ino == moved.inode)
-        .unwrap_or(before);
+    // `..`. Read from the held descriptor, it is never an entry that another
+    // request has put under the new name meanwhile, and its kind is the one
+    // checked before.
+    let after = at::fstat(&moved.held).unwrap_or(before);
     let entry = Entry::new(to.clone(), &after).ok_or(LibraryError::NotFound)?;
     Ok((moved, entry))
 }
@@ -410,8 +421,11 @@ struct Moved {
     to_dir: OwnedFd,
     /// Its new path.
     to: UploadsPath,
-    /// Its inode, by which the undo knows it again.
-    inode: u64,
+    /// The entry itself, held open (`O_PATH`) since before the rename, by
+    /// which the undo knows it again (`super::holds_entry_at`). While it is
+    /// open, no other entry of the volume gets its inode number, also after
+    /// another request removed the entry.
+    held: OwnedFd,
     /// Whether the change stays when this value is dropped.
     kept: bool,
 }
@@ -420,8 +434,7 @@ impl Moved {
     /// Renames the entry back, unless another request has put something else
     /// in its place or taken its old name by now.
     fn undo(&self) -> Result<(), Errno> {
-        let now = at::statat(&self.to_dir, self.to.name(), AtFlags::SYMLINK_NOFOLLOW)?;
-        if now.st_ino != self.inode {
+        if !holds_entry_at(&self.held, &self.to_dir, self.to.name())? {
             return Err(Errno::STALE);
         }
         at::renameat_with(
@@ -512,7 +525,7 @@ pub async fn references(
     let named = blocking_relocate(move || {
         let volume = Volume { root };
         let dir = volume.open(volume.open_root()?, &parent_of(&entry)?)?;
-        let stat = entry_stat(&volume, &dir, &entry)?;
+        let (_, stat) = open_entry(&volume, &dir, &entry)?;
         Ok(match FileType::from_raw_mode(stat.st_mode) {
             FileType::Directory => Named::Folder,
             _ => Named::File,

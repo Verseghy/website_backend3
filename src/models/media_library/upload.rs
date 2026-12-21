@@ -25,7 +25,11 @@
 //! **No file without its entry.** The entry needs the final name, so the file
 //! comes first and the entry commits after it (ADR 0011 §5). Until then the
 //! replaced file waits in the staging directory, and [`Placement`] puts
-//! everything back when the entry fails or the request is dropped. Once the
+//! everything back when the entry fails or the request is dropped, but only
+//! while the uploaded file is still under its name: it holds the file open
+//! from before the rename and knows it again by that descriptor, never by an
+//! inode number alone, which ext4 and xfs give to the next new file at once
+//! (`super`'s documentation, "An undo knows its entry"). Once the
 //! commit is on its way, only its error does: PostgreSQL carries it out
 //! whether or not the request is still there. Two gaps remain. The file is
 //! without an entry when the process stops between the rename and the
@@ -56,7 +60,7 @@ use rustix::{
 use sea_orm::DatabaseConnection;
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::{Entry, LibraryError, Volume, commit_entry};
+use super::{Entry, LibraryError, Volume, commit_entry, holds_entry_at, pin_entry};
 use crate::{
     domain::{
         activity::{Action, Actor, media_details},
@@ -492,17 +496,15 @@ impl Volume {
         mut staged: Staged,
         target: &Target,
     ) -> Result<Placement, StoreError> {
-        let new_file = at::statat(
-            &*staged.dir,
-            staged.name.as_str(),
-            AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .map_err(|errno| UploadError::Storage {
-            action: "cannot read a staged upload",
-            key: TMP_DIR_KEY,
-            path: staged.path.clone(),
-            source: errno.into(),
-        })?;
+        // Held from before the rename until the upload is kept or undone, by
+        // which the undo knows the file again (`super::holds_entry_at`).
+        let (held, new_file) =
+            pin_entry(&staged.dir, staged.name.as_str()).map_err(|errno| UploadError::Storage {
+                action: "cannot read a staged upload",
+                key: TMP_DIR_KEY,
+                path: staged.path.clone(),
+                source: errno.into(),
+            })?;
         for _ in 0..PLACE_ATTEMPTS {
             let (name, replaced) = match self.slot(&dir, target)? {
                 Slot::Free(name) => (name, false),
@@ -528,7 +530,7 @@ impl Volume {
                 name,
                 entry,
                 replaced,
-                inode: new_file.st_ino,
+                held,
                 staged,
                 kept: false,
             };
@@ -638,8 +640,11 @@ struct Placement {
     entry: Entry,
     /// Whether the file replaced another, which then has the staging name.
     replaced: bool,
-    /// The uploaded file's inode, by which an undo knows it again.
-    inode: u64,
+    /// The uploaded file, held open (`O_PATH`) since before its rename, by
+    /// which an undo knows it again (`super::holds_entry_at`). While it is
+    /// open, no other file of the volume gets its inode number, also after
+    /// another request removed the upload.
+    held: OwnedFd,
     /// The staging name's guard: it removes the replaced file, or after an
     /// undo the uploaded one. Dropped after this value's own `drop`.
     staged: Staged,
@@ -652,8 +657,7 @@ impl Placement {
     /// Undoes the upload, unless another request has put something else in
     /// its place by now.
     fn undo(&self) -> Result<(), Errno> {
-        let now = at::statat(&self.dir, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
-        if now.st_ino != self.inode {
+        if !holds_entry_at(&self.held, &self.dir, self.name.as_str())? {
             return Err(Errno::STALE);
         }
         if self.replaced {

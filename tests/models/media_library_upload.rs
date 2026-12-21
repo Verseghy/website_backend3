@@ -7,7 +7,7 @@ use std::{
     fmt::Debug,
     fs,
     future::poll_fn,
-    os::unix::fs::symlink,
+    os::unix::fs::{MetadataExt as _, symlink},
     path::{Path, PathBuf},
     task::Poll,
     time::Duration,
@@ -504,6 +504,13 @@ pub(super) async fn lock_entries(db: &DatabaseConnection) -> DatabaseTransaction
     lock
 }
 
+/// The device and inode number of the entry at `path`, read without
+/// following a link: what tells one entry from another.
+pub(super) fn identity(path: &Path) -> (u64, u64) {
+    let metadata = fs::symlink_metadata(path).expect("stat");
+    (metadata.dev(), metadata.ino())
+}
+
 /// Runs `change` until it waits for `lock`, a [`lock_entries`].
 pub(super) async fn run_into_lock<F>(change: &mut F, lock: &DatabaseTransaction)
 where
@@ -613,25 +620,52 @@ async fn an_undo_leaves_the_file_of_another_request() {
     with_app(|_router, ctx| async move {
         let library = Library::new(ctx).await;
         fs::write(library.uploads().join("a.pdf"), b"old").expect("write");
-        for (name, choice) in [
-            ("new.pdf", OnConflict::Refuse),
-            ("a.pdf", OnConflict::Replace),
-        ] {
-            let path = library.uploads().join(name);
-            let lock = lock_entries(&library.ctx.db).await;
-            let mut upload = Box::pin(library.upload(name, PDF, choice));
-            run_into_lock(&mut upload, &lock).await;
-            assert_eq!(fs::read(&path).expect("read"), PDF);
-            let other = library.volume.base().join("other");
-            fs::write(&other, b"other").expect("write");
-            fs::rename(&other, &path).expect("rename");
-            drop(upload);
-            lock.rollback().await.expect("rollback");
-            assert_eq!(fs::read(&path).expect("read"), b"other", "{name}");
+        for meanwhile in ["renamed", "rewritten"] {
+            // Each round's other file has content of its own. A wrong undo of
+            // the replacing upload would swap back the `a.pdf` that it
+            // replaced (`b"old"` in the first round, the first round's other
+            // file in the second), so only content that differs from it shows
+            // which file is left; the check before the upload keeps it so.
+            let other_content = meanwhile.as_bytes();
+            for (name, choice) in [
+                (format!("{meanwhile}.pdf"), OnConflict::Refuse),
+                ("a.pdf".to_owned(), OnConflict::Replace),
+            ] {
+                let path = library.uploads().join(&name);
+                let before = fs::read(&path).ok();
+                assert_ne!(before.as_deref(), Some(other_content), "{name}");
+                let lock = lock_entries(&library.ctx.db).await;
+                let mut upload = Box::pin(library.upload(&name, PDF, choice));
+                run_into_lock(&mut upload, &lock).await;
+                assert_eq!(fs::read(&path).expect("read"), PDF);
+                if meanwhile == "renamed" {
+                    let other = library.volume.base().join("other");
+                    fs::write(&other, other_content).expect("write");
+                    fs::rename(&other, &path).expect("rename");
+                } else {
+                    let uploaded = identity(&path);
+                    fs::remove_file(&path).expect("remove");
+                    fs::write(&path, other_content).expect("write");
+                    // The upload holds its file open, so its number is no
+                    // other file's, whatever the file system reuses.
+                    assert_ne!(identity(&path), uploaded, "{name}");
+                }
+                drop(upload);
+                lock.rollback().await.expect("rollback");
+                assert_eq!(
+                    fs::read(&path).expect("read"),
+                    other_content,
+                    "{meanwhile}: {name}"
+                );
+            }
         }
         assert_eq!(
             library.files(),
-            held(&[("a.pdf", b"other"), ("new.pdf", b"other")])
+            held(&[
+                ("a.pdf", b"rewritten"),
+                ("renamed.pdf", b"renamed"),
+                ("rewritten.pdf", b"rewritten"),
+            ])
         );
         assert_eq!(library.entries().await, Vec::<Value>::new());
     })
