@@ -1,6 +1,6 @@
 # 0090. A menu move to another parent under a table lock, not a content update
 
-- Status: Amended by [0098](0098-a-menu-move-s-parents-shown-in-the-activity-log-and-history.md) (2026-12-19)
+- Status: Amended by [0098](0098-a-menu-move-s-parents-shown-in-the-activity-log-and-history.md) and [0099](0099-the-menu-item-trash-keeps-each-list-dense-not-a-content-upda.md) (2026-12-19)
 - Decision questions: none: records the maintainer's answers of 2026-12-18 to items D277 and D278 of the third decision register (research: DECISIONS R61 (D277, D278)), on what [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) §1 leaves to the slice that builds the move of a menu item to another parent: its lock and its history (Q1 and Q2, end of the Context), and where a move among siblings goes whose item such a move took meanwhile (Q3). D277: "Accept ADR 0090, and name both parents in the entry". D278: "Keep it as built". It amends the Move row of [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3, as ADR 0080 gives it, and [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §4 and §5 for that one step, and decides the bullet "A move to another parent" of ADR 0080 §1.
 
 ## Context

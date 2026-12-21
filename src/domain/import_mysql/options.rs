@@ -8,7 +8,10 @@
 //! ignores keys that a task does not read and keeps only the last of two
 //! arguments with the same key. [`ImportOptions::from_arguments`] refuses
 //! every key it does not know, so a misspelt optional argument cannot
-//! silently fall back to its default.
+//! silently fall back to its default. It also reads the arguments as they
+//! were given (loco-rs 1.4.0 `Vars::args`) and refuses one of its own that
+//! comes twice ([`repeated_argument`]), as the `create_account` task does:
+//! `mode:dry-run ... mode:apply` would otherwise commit without a word.
 //!
 //! Every refusal is an [`ArgumentError`] whose message names the argument and
 //! says what to write instead. The checks here need neither the clock nor the
@@ -181,8 +184,10 @@ impl ImportOptions {
     /// Parses and validates the task's arguments.
     ///
     /// - `arguments`: the `key:value` arguments as Loco hands them over
-    ///   (`Vars::cli`). Loco has already kept only the last of two equal
-    ///   keys, so a repeated argument cannot be detected here.
+    ///   (`Vars::cli`), in which Loco has kept only the last of two equal
+    ///   keys.
+    /// - `typed`: the same arguments as they were typed (`Vars::args`), from
+    ///   which a repeated one is told ([`repeated_argument`]).
     /// - `now`: the start of the run, from the app clock; `snapshot_at` must
     ///   not be later.
     ///
@@ -195,10 +200,11 @@ impl ImportOptions {
     /// # Errors
     ///
     /// The first problem found, as an [`ArgumentError`] that names the
-    /// argument: an unknown key (checked first, in key order), then each
-    /// argument in the order of [`ARGUMENTS`].
+    /// argument: an unknown key (checked first, in key order), then a
+    /// repeated argument, then each argument in the order of [`ARGUMENTS`].
     pub fn from_arguments(
         arguments: &BTreeMap<String, String>,
+        typed: &[String],
         now: DateTime<Utc>,
     ) -> Result<Self, ArgumentError> {
         if let Some(name) = arguments
@@ -206,6 +212,9 @@ impl ImportOptions {
             .find(|name| !ARGUMENTS.contains(&name.as_str()))
         {
             return Err(ArgumentError::Unknown { name: name.clone() });
+        }
+        if let Some(name) = repeated_argument(typed) {
+            return Err(ArgumentError::Repeated { name });
         }
         let given = |name: &'static str| -> Result<Option<&str>, ArgumentError> {
             match arguments.get(name).map(String::as_str) {
@@ -274,6 +283,27 @@ impl ImportOptions {
             ),
         ])
     }
+}
+
+/// The first of the task's arguments ([`ARGUMENTS`]) that `typed` holds more
+/// than once, or `None` when each comes at most once: the rule that every
+/// task shares, [`crate::domain::task_arguments::repeated_key`], over this
+/// task's keys, as the `create_account` task reads its own.
+///
+/// - `typed`: the arguments as they were typed, in order (loco-rs 1.4.0
+///   `Vars::args`). Each is read as Loco reads it: the key is the text before
+///   the first `:`, and a token without a `:` has none
+///   ([`crate::domain::task_arguments`] refuses such a token before the task
+///   runs).
+///
+/// "First" is the argument whose second occurrence comes first. A key that
+/// the task does not take is not reported here, however often it comes: the
+/// refusal of an unknown key names it first. The same value twice is
+/// refused too, because the rule is about the key: Loco keeps only the last
+/// one, so a second `mode` could turn a dry run into a commit unseen.
+#[must_use]
+pub fn repeated_argument(typed: &[String]) -> Option<&'static str> {
+    crate::domain::task_arguments::repeated_key(&ARGUMENTS, typed)
 }
 
 /// Parses `snapshot_at`: an RFC 3339 instant in UTC (`Z` or `+00:00`), not
@@ -372,6 +402,17 @@ pub enum ArgumentError {
     Unknown {
         /// The unknown key.
         name: String,
+    },
+    /// One of the task's arguments was given more than once. Loco would keep
+    /// only the last one, so the task refuses rather than guess which was
+    /// meant. The message names the key only, never a value.
+    #[error(
+        "the argument {name} is given more than once: give each argument once, with the value \
+         you mean (data-migration.md §4.1)"
+    )]
+    Repeated {
+        /// The repeated argument.
+        name: &'static str,
     },
     /// A required argument is not there.
     #[error("the argument {name} is missing: {what} (data-migration.md §4.1)")]
@@ -509,13 +550,112 @@ mod tests {
         arguments(&pairs)
     }
 
+    /// The arguments of `arguments`, each typed once, as `Vars::args` holds
+    /// them for a run that gave no key twice.
+    fn typed_once(arguments: &BTreeMap<String, String>) -> Vec<String> {
+        arguments
+            .iter()
+            .map(|(key, value)| format!("{key}:{value}"))
+            .collect()
+    }
+
+    /// Reads `arguments` as a run that typed each of them once.
+    fn read_options(
+        arguments: &BTreeMap<String, String>,
+        now: DateTime<Utc>,
+    ) -> Result<ImportOptions, ArgumentError> {
+        ImportOptions::from_arguments(arguments, &typed_once(arguments), now)
+    }
+
+    /// The tokens `tokens`, as `Vars::args` holds them.
+    fn typed(tokens: &[&str]) -> Vec<String> {
+        tokens.iter().map(|token| (*token).to_owned()).collect()
+    }
+
     fn refused(arguments: &BTreeMap<String, String>) -> ArgumentError {
-        ImportOptions::from_arguments(arguments, now()).expect_err("refused")
+        read_options(arguments, now()).expect_err("refused")
+    }
+
+    #[test]
+    fn a_repeated_argument_is_refused_by_name_without_its_values() {
+        for name in ARGUMENTS {
+            // Loco's map keeps the last value; the typed arguments show both.
+            let arguments = with(name, Some("second"), &[]);
+            let mut given = typed_once(&arguments);
+            given.insert(0, format!("{name}:first"));
+            let refusal =
+                ImportOptions::from_arguments(&arguments, &given, now()).expect_err("twice");
+            assert_eq!(refusal, ArgumentError::Repeated { name });
+            let message = refusal.to_string();
+            assert!(message.contains(name), "{message}");
+            assert!(
+                !message.contains("first") && !message.contains("second"),
+                "{message}"
+            );
+        }
+        // The same value twice is refused too: the rule is about the key.
+        let arguments = with(MODE, Some("dry-run"), &[]);
+        let mut given = typed_once(&arguments);
+        given.push("mode:dry-run".to_owned());
+        assert_eq!(
+            ImportOptions::from_arguments(&arguments, &given, now()),
+            Err(ArgumentError::Repeated { name: MODE })
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_comes_before_a_repeated_one_and_that_before_the_values() {
+        // `mode` comes twice, `modus` is unknown, and `snapshot_at` is
+        // missing: the unknown key is named first.
+        let arguments = arguments(&[(MODE, "apply"), ("modus", "x")]);
+        let given = typed(&["mode:dry-run", "mode:apply", "modus:x"]);
+        assert_eq!(
+            ImportOptions::from_arguments(&arguments, &given, now()),
+            Err(ArgumentError::Unknown {
+                name: "modus".to_owned()
+            })
+        );
+        // Without it, the repeated `mode` comes before the missing
+        // `snapshot_at` and the refused value of `mode`.
+        let arguments = with(MODE, Some("neither"), &[]);
+        let mut given = typed_once(&arguments);
+        given.push("mode:apply".to_owned());
+        let arguments = {
+            let mut arguments = arguments;
+            arguments.remove(SNAPSHOT_AT);
+            arguments
+        };
+        assert_eq!(
+            ImportOptions::from_arguments(&arguments, &given, now()),
+            Err(ArgumentError::Repeated { name: MODE })
+        );
+    }
+
+    /// How the shared rule reads keys is `task_arguments::repeated_key`'s
+    /// test; this one holds the wrapper to the task's own keys.
+    #[test]
+    fn repeated_argument_reads_the_tasks_own_keys() {
+        assert_eq!(repeated_argument(&[]), None);
+        assert_eq!(
+            repeated_argument(&typed(&[
+                "mode:apply",
+                "snapshot_at:2026-10-23T17:01:02Z",
+                "storage_root:/storage",
+                "report:/reports",
+            ])),
+            None
+        );
+        for name in ARGUMENTS {
+            let twice = [format!("{name}:a"), format!("{name}:b")];
+            assert_eq!(repeated_argument(&twice), Some(name), "{name}");
+        }
+        // A key the task does not take is the unknown key's refusal.
+        assert_eq!(repeated_argument(&typed(&["modus:a", "modus:b"])), None);
     }
 
     #[test]
     fn the_required_arguments_alone_give_the_documented_defaults() {
-        let options = ImportOptions::from_arguments(&arguments(&required()), now()).expect("valid");
+        let options = read_options(&arguments(&required()), now()).expect("valid");
         assert_eq!(
             options,
             ImportOptions {
@@ -541,7 +681,7 @@ mod tests {
             (REPORT, "reports/2026-10-23"),
             (CANTEEN_AUDIT_LOCAL_BEFORE, "all"),
         ];
-        let options = ImportOptions::from_arguments(&arguments(&pairs), now()).expect("valid");
+        let options = read_options(&arguments(&pairs), now()).expect("valid");
         assert_eq!(options.mode, Mode::Apply);
         assert_eq!(options.snapshot_at, instant("2026-10-23T17:01:02.500Z"));
         assert_eq!(
@@ -714,9 +854,7 @@ mod tests {
             );
         }
         for value in ["2026-10-23T17:01:02+00:00", "2026-10-23t17:01:02z"] {
-            let options =
-                ImportOptions::from_arguments(&with(SNAPSHOT_AT, Some(value), &[]), now())
-                    .expect(value);
+            let options = read_options(&with(SNAPSHOT_AT, Some(value), &[]), now()).expect(value);
             assert_eq!(
                 options.snapshot_at,
                 instant("2026-10-23T17:01:02Z"),
@@ -727,11 +865,8 @@ mod tests {
 
     #[test]
     fn snapshot_at_must_not_be_later_than_the_start_of_the_run() {
-        let at_start = ImportOptions::from_arguments(
-            &with(SNAPSHOT_AT, Some("2026-10-31T18:00:00Z"), &[]),
-            now(),
-        )
-        .expect("the start itself is fine");
+        let at_start = read_options(&with(SNAPSHOT_AT, Some("2026-10-31T18:00:00Z"), &[]), now())
+            .expect("the start itself is fine");
         assert_eq!(at_start.snapshot_at, now());
         let error = refused(&with(SNAPSHOT_AT, Some("2026-10-31T18:00:00.001Z"), &[]));
         assert_eq!(
@@ -763,11 +898,8 @@ mod tests {
                 CanteenAuditLocalBefore::default_cutoff(),
             ),
         ] {
-            let options = ImportOptions::from_arguments(
-                &with(CANTEEN_AUDIT_LOCAL_BEFORE, Some(value), &[]),
-                now(),
-            )
-            .expect(value);
+            let options = read_options(&with(CANTEEN_AUDIT_LOCAL_BEFORE, Some(value), &[]), now())
+                .expect(value);
             assert_eq!(options.canteen_audit_local_before, expected, "{value}");
         }
         for value in ["ALL", "none", "2022-01-21", "2022-01-21T00:00:00"] {
@@ -849,7 +981,7 @@ mod tests {
 
     #[test]
     fn to_arguments_spells_out_every_argument() {
-        let options = ImportOptions::from_arguments(&arguments(&required()), now()).expect("valid");
+        let options = read_options(&arguments(&required()), now()).expect("valid");
         assert_eq!(
             options.to_arguments(),
             arguments(&[
@@ -955,7 +1087,7 @@ mod tests {
             // The latest instant the strategy makes is still not later than
             // this start, so snapshot_at always passes its check.
             let start = instant("9999-12-31T23:59:59.999999999Z");
-            let read = ImportOptions::from_arguments(&options.to_arguments(), start);
+            let read = read_options(&options.to_arguments(), start);
             prop_assert_eq!(read, Ok(options));
         }
 
@@ -969,7 +1101,7 @@ mod tests {
             let value = format_instant(snapshot_at);
             let mut arguments = arguments(&required());
             arguments.insert(SNAPSHOT_AT.to_owned(), value);
-            let refused = ImportOptions::from_arguments(&arguments, start);
+            let refused = read_options(&arguments, start);
             let is_in_future = matches!(refused, Err(ArgumentError::SnapshotInFuture { .. }));
             prop_assert!(is_in_future, "{:?}", refused);
         }
@@ -980,8 +1112,23 @@ mod tests {
             let mut arguments = arguments(&required());
             arguments.insert(name.clone(), value);
             prop_assert_eq!(
-                ImportOptions::from_arguments(&arguments, now()),
+                read_options(&arguments, now()),
                 Err(ArgumentError::Unknown { name })
+            );
+        }
+
+        #[test]
+        fn a_repeated_argument_is_refused_whatever_its_values(
+            name in proptest::sample::select(ARGUMENTS.to_vec()),
+            first in "[^\u{0}]{0,12}",
+            second in "[^\u{0}]{0,12}",
+        ) {
+            let arguments = with(name, Some(second.as_str()), &[]);
+            let mut typed = typed_once(&arguments);
+            typed.insert(0, format!("{name}:{first}"));
+            prop_assert_eq!(
+                ImportOptions::from_arguments(&arguments, &typed, now()),
+                Err(ArgumentError::Repeated { name })
             );
         }
 
@@ -1003,7 +1150,7 @@ mod tests {
                 0..6,
             ),
         ) {
-            let _ = ImportOptions::from_arguments(&pairs, now());
+            let _ = read_options(&pairs, now());
         }
 
         #[test]

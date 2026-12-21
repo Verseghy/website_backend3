@@ -142,7 +142,7 @@ export function noticeRequest(
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
- *   `delete`, `deleteMany`, `restore`, `restoreMany` and `purge`, and the
+ *   `delete`, `trashMany`, `restore`, `restoreMany` and `purge`, and the
  *   history methods for `notices`.
  */
 export function createNoticeHandlers(): ResourceHandlers {

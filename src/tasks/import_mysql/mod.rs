@@ -156,7 +156,10 @@ impl Task for ImportMysql {
     async fn run(&self, ctx: &AppContext, vars: &Vars) -> Result<()> {
         let clock = app::clock(ctx)?;
         let started_at = clock.now();
-        let options = ImportOptions::from_arguments(&vars.cli, started_at).map_err(Error::msg)?;
+        // `vars.args()` keeps every argument as it was typed, so a key given
+        // twice is refused rather than read as its last value.
+        let options = ImportOptions::from_arguments(&vars.cli, vars.args(), started_at)
+            .map_err(Error::msg)?;
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let source_options = source::connect_options(
             &settings.import.source_database_url,

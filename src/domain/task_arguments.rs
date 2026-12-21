@@ -14,7 +14,12 @@
 //! to anything. It covers every task, also one that takes no argument.
 //!
 //! Which keys a task takes is the task's own check, as in
-//! `domain::import_mysql::options`.
+//! `domain::import_mysql::options`. Loco hands a task its pairs as a map
+//! (`Vars::cli`) that keeps only the last of two equal keys, so
+//! `mode:dry-run mode:apply` reads as `mode:apply` there. A task that must
+//! refuse such a run also reads the arguments as they were typed
+//! (`Vars::args`) and asks [`repeated_key`], the one reading of that rule,
+//! which `domain::create_account` and `domain::import_mysql::options` share.
 
 /// The names of Loco's `task` subcommand: its own and its alias (loco-rs 1.4.0
 /// `src/cli.rs`, `Commands::Task`).
@@ -121,6 +126,36 @@ pub fn check(args: &[String]) -> Result<(), NotKeyValue> {
     }
 }
 
+/// The first of a task's own keys that `typed` holds more than once, or
+/// `None` when each comes at most once.
+///
+/// - `keys`: the names of the task's arguments. A key that is not among them
+///   is not reported here, however often it comes: the task's refusal of an
+///   unknown key names it, and comes first.
+/// - `typed`: the arguments after the task's name as they were typed, in
+///   order (loco-rs 1.4.0 `Vars::args`). Each is read as Loco reads it into
+///   its map: the key is the text before the first `:`, compared exactly, and
+///   a token without a `:` has none ([`check`] refuses such a token before
+///   the task runs).
+///
+/// "First" is the key whose second occurrence comes first. The same value
+/// twice counts too, because the rule is about the key: Loco keeps only the
+/// last value, so a second `mode` could turn a dry run into a commit unseen.
+#[must_use]
+pub fn repeated_key(keys: &[&'static str], typed: &[String]) -> Option<&'static str> {
+    let mut seen = vec![false; keys.len()];
+    typed.iter().find_map(|token| {
+        let (key, _) = token.split_once(':')?;
+        let index = keys.iter().position(|name| *name == key)?;
+        // `replace` notes the key and says whether it was noted before.
+        if std::mem::replace(&mut seen[index], true) {
+            Some(keys[index])
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,7 +249,105 @@ mod tests {
         );
     }
 
+    /// The keys of [`repeated_key`]'s tests, one of which takes instants.
+    const KEYS: &[&str] = &["mode", "report", "snapshot_at"];
+
+    /// `tokens` as owned arguments, as `Vars::args` holds them.
+    fn typed(tokens: &[&str]) -> Vec<String> {
+        tokens.iter().map(|&token| token.to_owned()).collect()
+    }
+
+    #[test]
+    fn repeated_key_reads_keys_as_loco_does() {
+        assert_eq!(repeated_key(KEYS, &[]), None);
+        assert_eq!(repeated_key(&[], &typed(&["mode:a", "mode:b"])), None);
+        assert_eq!(
+            repeated_key(KEYS, &typed(&["mode:apply", "report:/reports"])),
+            None
+        );
+        // The key ends at the first colon, so an instant's colons do not
+        // make another key.
+        assert_eq!(
+            repeated_key(
+                KEYS,
+                &typed(&[
+                    "snapshot_at:2026-10-23T17:01:02Z",
+                    "snapshot_at:2026-10-23T18:01:02Z",
+                ])
+            ),
+            Some("snapshot_at")
+        );
+        // The same value twice: the rule is about the key.
+        assert_eq!(
+            repeated_key(KEYS, &typed(&["mode:apply", "mode:apply"])),
+            Some("mode")
+        );
+        // A key that the task does not take, a token without a colon and an
+        // empty key are not reported, however often they come.
+        assert_eq!(
+            repeated_key(
+                KEYS,
+                &typed(&["modus:a", "modus:b", ":x", ":y", "mode", "mode"])
+            ),
+            None
+        );
+        // Keys are compared exactly, as Loco compares them.
+        assert_eq!(
+            repeated_key(KEYS, &typed(&["mode:a", "Mode:b", "mode :c"])),
+            None
+        );
+        // The key whose second occurrence comes first, not the first key.
+        assert_eq!(
+            repeated_key(KEYS, &typed(&["report:a", "mode:b", "mode:c", "report:d"])),
+            Some("mode")
+        );
+    }
+
     proptest! {
+        /// The key reported is the task's key whose second occurrence comes
+        /// first, against a model that counts the occurrences of each.
+        #[test]
+        fn repeated_key_names_the_key_whose_second_occurrence_comes_first(
+            tokens in prop::collection::vec(
+                (
+                    prop_oneof![
+                        prop::sample::select(KEYS.to_vec()).prop_map(str::to_owned),
+                        "[a-z_]{0,12}",
+                    ],
+                    ".{0,8}",
+                ),
+                0..10,
+            ),
+        ) {
+            let given: Vec<String> =
+                tokens.iter().map(|(key, value)| format!("{key}:{value}")).collect();
+            let second_at = |name: &str| {
+                tokens
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (key, _))| key == name)
+                    .nth(1)
+                    .map(|(index, _)| index)
+            };
+            let expected = KEYS
+                .iter()
+                .filter_map(|&name| second_at(name).map(|index| (index, name)))
+                .min()
+                .map(|(_, name)| name);
+            prop_assert_eq!(repeated_key(KEYS, &given), expected);
+        }
+
+        /// Arguments whose keys each come once are never reported, whatever
+        /// their values hold, colons included.
+        #[test]
+        fn distinct_keys_are_never_repeated(
+            keys in prop::sample::subsequence(KEYS.to_vec(), 0..=KEYS.len()),
+            value in any::<String>(),
+        ) {
+            let given: Vec<String> = keys.iter().map(|key| format!("{key}:{value}")).collect();
+            prop_assert_eq!(repeated_key(KEYS, &given), None);
+        }
+
         /// A task call passes exactly when each of its arguments is a pair,
         /// whatever they hold, and a refusal names the first that is not.
         #[test]

@@ -149,6 +149,10 @@ the exporter reads nginx's `stub_status` page. website_k8s copies
 `nginx.conf` and changes only its comment and blank lines, so it cannot add
 that page itself; the maintainer decided that this repository adds it, on a
 listener bound to the pod's loopback address (research: DECISIONS R15, D93).
+That decision named no port and no path: `127.0.0.1:8081`, `/stub_status`
+and the listener's `access_log off` (below) were the slice's choices, which
+the maintainer confirmed as built on 2026-11-01, "Confirm both as built"
+(research: DECISIONS R23 (D116)).
 
 - **Where.** `nginx.conf` ends with a second server that listens on
   `127.0.0.1:8081` and serves `stub_status` at `/stub_status`, and `404` for

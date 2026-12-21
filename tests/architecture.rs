@@ -126,6 +126,12 @@
 //! the rows that the session read, never from the rows that a step decoded
 //! (data-migration.md §10).
 //!
+//! A fourteenth check, in [`layer_imports`], covers `src/models/`,
+//! `src/dtos/`, `src/workers/`, `src/tasks/` and, once it exists,
+//! `src/initializers/`: no path there, a `use` tree's included, resolves
+//! into `crate::controllers`, which only `src/app.rs` and the binary depend
+//! on (ADR 0008, "Allowed dependencies").
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -158,6 +164,9 @@ mod handler_results;
 
 #[path = "architecture/source_reads.rs"]
 mod source_reads;
+
+#[path = "architecture/layer_imports.rs"]
+mod layer_imports;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];

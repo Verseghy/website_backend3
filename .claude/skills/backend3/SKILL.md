@@ -1038,7 +1038,11 @@ apart (ADR 0016 §4).
    step 11). Its arguments are `key:value` pairs (`vars.cli`): `backend3-cli`
    refuses any other form before the task runs
    (`src/domain/task_arguments.rs`), so the `vars.args()` of the vendored
-   Loco skill, with its flags and file lists, is not used here.
+   Loco skill, with its flags and file lists, is not used here, except to
+   refuse one of the task's keys that comes twice, which Loco's map of the
+   pairs hides by keeping only the last: pass `vars.args()` and the task's
+   keys to `task_arguments::repeated_key`, as `create_account` and
+   `import_mysql` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
@@ -1479,7 +1483,10 @@ outside the table; its documentation lists what a text check cannot see.
    DECISIONS R50 (D219)), ADR 0067 the sign-in's TOTP step, which checks
    a code of the app, or a recovery code in its place, not a password, and
    completes a password sign-in
-   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)), and
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)),
+   whose steps for a recovery code ADR 0074 records (the comparison between
+   the throttle check and the code's step; research: DECISIONS R54 (D242,
+   D243)), and
    ADR 0072 the check of the TOTP code that a script's sign-in
    (`/auth/token`) sends with its password (ADR 0006 §3). That code is
    checked inside the step that records the script's sign-in, which runs to
