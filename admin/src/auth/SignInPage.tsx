@@ -93,7 +93,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { forgetOwnSaves } from "@/data-provider/stale-save"
 import { useT, type MessageKey } from "@/i18n/keys"
-import { forgetSavedBodies } from "@/resources/posts/saved-bodies"
+import { forgetSavedBodies } from "@/data-provider/saved-bodies"
 import { SourceLink } from "@/source-link/SourceLink"
 
 import {
@@ -188,8 +188,8 @@ export function createSignInPage(
       queryClient.clear()
       toast.dismiss()
       // This page's own saves, which the next account's forms are never
-      // based on (`data-provider/stale-save.ts`), and the post body that the
-      // last of them stored (`resources/posts/saved-bodies.ts`).
+      // based on (`data-provider/stale-save.ts`), and the body of a post or
+      // a page that the last of them stored (`data-provider/saved-bodies.ts`).
       forgetOwnSaves()
       forgetSavedBodies()
       // `login` read the asked page before, and still opens it.

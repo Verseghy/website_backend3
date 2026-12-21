@@ -14,15 +14,28 @@
  * (`domain::public_urls`), and with whether a live menu item links it, the
  * list's „Menüpont”. The list and the record routes let in `edit pages`, and
  * `edit menu` for the menu form's page picker (ADR 0007 §4), which may not
- * list the trash. A save sends the `PageRequest` binding and needs `edit
- * pages`, as the delete, the restore, the history and the read of the menu
- * items do, and so does the copy of a page, `clone` (ADR 0018 §2.4), a create
- * that sends no values and answers the new page. The permanent delete needs
- * the `admin` role. The content comes with its own slice.
+ * list the trash. A create sends the `PageRequest` binding, and an update the
+ * `PageEditRequest`, with the body only when the body editor changed it, so a
+ * save of the other fields leaves the stored body byte for byte (parity
+ * PAGE-02, EDIT-01). A create sends no body: the server's create takes none,
+ * so a new page gets its body at its first edit. The body that the editor
+ * loads, `getContent`, and the update's note of what each stored save left as
+ * the body are those that the posts share (`src/data-provider/
+ * content-handlers.ts`). Every save needs `edit pages`, as the body's read,
+ * the delete, the restore, the history and the read of the menu items do,
+ * and so does the copy of a page, `clone` (ADR 0018 §2.4), a create that
+ * sends no values and answers the new page, with the source's body as the
+ * sanitiser writes it. The permanent delete needs the `admin` role.
  */
+import type { PageEditRequest } from "@/bindings/PageEditRequest"
 import type { PageMenuItemsResponse } from "@/bindings/PageMenuItemsResponse"
 import type { PageRequest } from "@/bindings/PageRequest"
 import type { PageResponse } from "@/bindings/PageResponse"
+import {
+  createContentHandlers,
+  withStoredContent,
+  type SavedContent,
+} from "@/data-provider/content-handlers"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
@@ -201,18 +214,75 @@ export function pageRequest(
 }
 
 /**
+ * The request that updates a page, from the page form's values.
+ *
+ * @param data - ra-core's form values: the five fields, the rest of the
+ *   record and, when the body editor set one, `content`.
+ * @returns the members of {@link pageRequest} and `content`, the body as the
+ *   body editor stores it, only when the form holds a string there. The
+ *   editor sets one only when the body changed, or when a revision was
+ *   loaded (editor.md §12.4); without the member the server keeps the stored
+ *   body byte for byte (`PageEditRequest`). An empty string is a body too:
+ *   it empties the page.
+ */
+export function pageEditRequest(
+  data: Readonly<Record<string, unknown>>
+): PageEditRequest {
+  const { content } = data
+  const request = pageRequest(data)
+  return typeof content === "string" ? { ...request, content } : request
+}
+
+/**
+ * A page as the answer of one of its saves reads: the page, and the body as
+ * the server stored it, which the drift canary names when the stored body
+ * differs from the sent one (`SavedContent`). The pages' update handler
+ * takes `storedContent` off before ra-core gets the page.
+ */
+export type SavedPage = PageResponse & SavedContent
+
+/**
+ * Reads the answer of a page's create or update: the page, as
+ * {@link parsePage} reads it, and the stored body of the drift canary
+ * (`withStoredContent`).
+ *
+ * @param value - the body of the answer.
+ * @returns the page, with `storedContent` when the answer carries
+ *   `normalized`; `undefined` when the page cannot be read.
+ */
+export const parseSavedPage: (value: unknown) => SavedPage | undefined =
+  withStoredContent(parsePage)
+
+/**
  * Builds the pages' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
+ * The `update` and `getContent` are those of
+ * `src/data-provider/content-handlers.ts`, whose `update` wraps the generic
+ * one: it notes what the stored save left as the page's body
+ * (`src/data-provider/saved-bodies.ts`) and answers the page without the
+ * canary's stored body.
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
  *   `restore`, `purge`, the trash steps of several pages, the history
- *   methods, `clone` and `getPageMenuItems` for `pages`.
+ *   methods, `getContent`, `clone` and `getPageMenuItems` for `pages`.
  */
 export function createPageHandlers(): ResourceHandlers {
   const resource = { path: PAGES_PATH, parseRow: parsePage }
+  const writes = createWriteHandlers({
+    ...resource,
+    parseRow: parseSavedPage,
+    toRequest: pageRequest,
+    toUpdateRequest: pageEditRequest,
+  })
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({ ...resource, toRequest: pageRequest }),
+    ...writes,
+    ...createContentHandlers({
+      resource: PAGES_RESOURCE,
+      path: PAGES_PATH,
+      update: writes.update,
+      sentBody: (data) => pageEditRequest(data).content,
+    }),
     ...createTrashHandlers(resource),
     ...createHistoryHandlers(PAGES_PATH),
     async clone({ id }, context) {

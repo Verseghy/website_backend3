@@ -1,0 +1,308 @@
+// @vitest-environment node
+import fc from "fast-check"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { createSessionExpiry } from "@/auth/session-expiry"
+
+import {
+  createContentHandlers,
+  parseContent,
+  withStoredContent,
+} from "./content-handlers"
+import { createDataProvider, type ResourceHandlers } from "./data-provider"
+import { isRecord } from "./list-handlers"
+import { forgetSavedBodies, noteSavedBody, savedBodyAt } from "./saved-bodies"
+import { withSaveBasis } from "./stale-save"
+
+/** The version that a record's form was filled with. */
+const READ_AT = "2026-12-20T10:00:00.000001Z"
+
+/** The version that each stored save below answers. */
+const SAVED_AT = "2026-12-20T10:00:05.000001Z"
+
+/** An invented record of a resource with a body, as its reader reads it. */
+interface Row {
+  readonly id: number
+  readonly title: string
+  readonly version: string
+}
+
+/**
+ * The reader of {@link Row}: its three members, and nothing else.
+ *
+ * @param value - one record of an answer.
+ * @returns the row, or `undefined` for another shape.
+ */
+function parseRow(value: unknown): Row | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { id, title, version } = value
+  return typeof id === "number" &&
+    typeof title === "string" &&
+    typeof version === "string"
+    ? { id, title, version }
+    : undefined
+}
+
+/** The record that each stored save below answers. */
+const SAVED_ROW: Row = { id: 7, title: "Bemutatkozás", version: SAVED_AT }
+
+beforeEach(() => {
+  forgetSavedBodies()
+})
+
+describe("parseContent", () => {
+  it.each([
+    { content: "<p>Szia</p>" },
+    { content: "" },
+    { content: null },
+    ...(
+      [
+        "content_too_large",
+        "content_too_deep",
+        "content_not_normalisable",
+        "invariant_violated",
+      ] as const
+    ).map((refusal) => ({ content: "", refusal })),
+  ])("reads %j", (answer) => {
+    expect(parseContent(answer)).toEqual(answer)
+  })
+
+  it.each([
+    null,
+    "<p>Szia</p>",
+    {},
+    { content: 7 },
+    { content: "<p>Szia</p>", extra: true },
+    // A refusal stands only beside the empty body that it explains.
+    { content: "<p>Szia</p>", refusal: "content_too_deep" },
+    { content: null, refusal: "content_too_deep" },
+    { content: "", refusal: "content_unknown" },
+    { content: "", refusal: null },
+  ])("refuses %j", (value) => {
+    expect(parseContent(value)).toBeUndefined()
+  })
+
+  it("reads any text as a body, and gives it back unchanged", () => {
+    fc.assert(
+      fc.property(fc.string(), (content) => {
+        expect(parseContent({ content })).toEqual({ content })
+      })
+    )
+  })
+})
+
+describe("withStoredContent", () => {
+  const parseSaved = withStoredContent(parseRow)
+
+  it("reads an answer without a canary as the record alone", () => {
+    expect(parseSaved(SAVED_ROW)).toEqual(SAVED_ROW)
+  })
+
+  it("reads the canary's stored body beside the record, and none of its counts", () => {
+    const normalized = { content: "<p>x</p>", rules: [], removals: [] }
+    expect(parseSaved({ ...SAVED_ROW, normalized })).toEqual({
+      ...SAVED_ROW,
+      storedContent: "<p>x</p>",
+    })
+  })
+
+  it.each([
+    ["null", null],
+    ["a text", "<p>x</p>"],
+    ["an object without content", { rules: [], removals: [] }],
+    ["a content that is no text", { content: 5, rules: [], removals: [] }],
+  ])(
+    "marks a canary that is %s as a stored body it cannot read",
+    (_, normalized) => {
+      // The save was stored: the answer stays readable for its version.
+      expect(parseSaved({ ...SAVED_ROW, normalized })).toEqual({
+        ...SAVED_ROW,
+        storedContent: null,
+      })
+    }
+  )
+
+  it("refuses an answer that the resource's reader refuses", () => {
+    expect(parseSaved({ ...SAVED_ROW, version: 1 })).toBeUndefined()
+    expect(parseSaved(null)).toBeUndefined()
+  })
+})
+
+describe("createContentHandlers", () => {
+  /**
+   * The real provider with the body handlers of an invented resource
+   * `pages` at `/pages`, over a resource `update` that answers `answer`, and
+   * a `fetch` that answers `body` with `status`.
+   *
+   * @param options - the stubs' answers.
+   * @param options.answer - what the resource's own update resolves with,
+   *   or the error it rejects with.
+   * @param options.body - the body of every fetched answer.
+   * @param options.status - its status.
+   * @returns the provider, the `fetch` stub and the update stub.
+   */
+  function provider(
+    options: {
+      readonly answer?: Readonly<Record<string, unknown>> | Error
+      readonly body?: unknown
+      readonly status?: number
+    } = {}
+  ) {
+    const { answer = SAVED_ROW, body = null, status = 200 } = options
+    const update = vi.fn<NonNullable<ResourceHandlers["update"]>>(() =>
+      answer instanceof Error
+        ? Promise.reject(answer)
+        : Promise.resolve({ data: { ...answer } as never })
+    )
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify(body), { status }))
+    )
+    const handlers = createContentHandlers({
+      resource: "pages",
+      path: "/pages",
+      update,
+      sentBody: ({ content }) =>
+        typeof content === "string" ? content : undefined,
+    })
+    return {
+      fetch,
+      update,
+      data: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { pages: handlers },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  /** A form's values based on {@link READ_AT}. */
+  const VALUES = withSaveBasis(
+    { title: "Bemutatkozás" },
+    { version: READ_AT, overwrite: false }
+  )
+
+  it("reads the record's body as the editor loads it, with the caller's signal", async () => {
+    const { signal } = new AbortController()
+    const answer = { content: "", refusal: "content_too_deep" }
+    const { data, fetch } = provider({ body: answer })
+    await expect(
+      data.getContent("pages", { id: "7", signal })
+    ).resolves.toEqual({ data: answer })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/pages/7/content",
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("refuses an answer that is no body", async () => {
+    const { data } = provider({ body: { content: "<p>x</p>", refusal: "x" } })
+    await expect(data.getContent("pages", { id: 7 })).rejects.toMatchObject({
+      name: "UnreadableAnswerError",
+      url: "/api/admin/pages/7/content",
+    })
+  })
+
+  it("rejects with the server's refusal, such as a sanitiser without a place", async () => {
+    const { data } = provider({
+      body: {
+        error: "server_busy",
+        description: "English text",
+        field: null,
+        params: {},
+      },
+      status: 503,
+    })
+    await expect(data.getContent("pages", { id: 7 })).rejects.toMatchObject({
+      status: 503,
+    })
+  })
+
+  it("sends nothing for an id that names no record", async () => {
+    const { data, fetch } = provider()
+    await expect(data.getContent("pages", { id: "abc" })).rejects.toMatchObject(
+      { status: 404 }
+    )
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("notes a sent body under the resource, which the server stored as it was", async () => {
+    const { data, update } = provider()
+    const values = { ...VALUES, content: "<p>Új</p>" }
+    await expect(
+      data.update("pages", { id: 7, data: values, previousData: SAVED_ROW })
+    ).resolves.toEqual({ data: SAVED_ROW })
+    expect(update).toHaveBeenCalledOnce()
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toEqual({
+      kind: "written",
+      content: "<p>Új</p>",
+    })
+    // A post of the same id and version has no note.
+    expect(savedBodyAt("posts", 7, SAVED_AT)).toBeUndefined()
+  })
+
+  it("notes the canary's stored body, and answers the record without it", async () => {
+    const { data } = provider({
+      answer: { ...SAVED_ROW, storedContent: "<p>Új</p>" },
+    })
+    const { data: saved } = await data.update("pages", {
+      id: 7,
+      data: { ...VALUES, content: "<p>Új</p >" },
+      previousData: SAVED_ROW,
+    })
+    expect(saved).toEqual(SAVED_ROW)
+    expect(saved).not.toHaveProperty("storedContent")
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toEqual({
+      kind: "written",
+      content: "<p>Új</p>",
+    })
+  })
+
+  it("notes nothing for a canary whose body it cannot read", async () => {
+    const { data } = provider({ answer: { ...SAVED_ROW, storedContent: null } })
+    await data.update("pages", {
+      id: 7,
+      data: { ...VALUES, content: "<p>Új</p>" },
+      previousData: SAVED_ROW,
+    })
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBeUndefined()
+  })
+
+  it("notes a kept body, which the form read for the save's basis", async () => {
+    const { data } = provider()
+    await data.update("pages", { id: 7, data: VALUES, previousData: SAVED_ROW })
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toEqual({
+      kind: "kept",
+      basis: READ_AT,
+    })
+  })
+
+  it("notes nothing after a save over another one that sent no body", async () => {
+    noteSavedBody("pages", 7, READ_AT, { kind: "written", content: "<p>R</p>" })
+    const { data } = provider()
+    const values = withSaveBasis(
+      { title: "Bemutatkozás" },
+      { version: READ_AT, overwrite: true }
+    )
+    await data.update("pages", { id: 7, data: values, previousData: SAVED_ROW })
+    expect(savedBodyAt("pages", 7, SAVED_AT)).toBeUndefined()
+    expect(savedBodyAt("pages", 7, READ_AT)).toBeUndefined()
+  })
+
+  it("leaves the note of the page's last stored save as it was after a refused save", async () => {
+    const earlier = { kind: "written", content: "<p>Régi</p>" } as const
+    noteSavedBody("pages", 7, READ_AT, earlier)
+    const refusal = new Error("record_changed")
+    const { data } = provider({ answer: refusal })
+    await expect(
+      data.update("pages", {
+        id: 7,
+        data: { ...VALUES, content: "<p>Új</p>" },
+        previousData: SAVED_ROW,
+      })
+    ).rejects.toBe(refusal)
+    expect(savedBodyAt("pages", 7, READ_AT)).toBe(earlier)
+  })
+})

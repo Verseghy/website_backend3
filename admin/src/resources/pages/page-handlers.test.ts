@@ -3,14 +3,17 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { savedBodyAt } from "@/data-provider/saved-bodies"
 
 import {
   PAGES_PATH,
   PAGES_RESOURCE,
   createPageHandlers,
+  pageEditRequest,
   pageRequest,
   parsePage,
   parsePageMenuItems,
+  parseSavedPage,
 } from "./page-handlers"
 
 /** A version of a page, as backend3 sends it (ADR 0064). */
@@ -170,6 +173,117 @@ describe("the pages' handlers", () => {
       published: true,
       version: V,
     })
+  })
+})
+
+describe("pageEditRequest", () => {
+  it("takes the body beside the five fields when the editor set one", () => {
+    expect(pageEditRequest({ ...PAGE, content: "<p>Törzs</p>" })).toEqual({
+      ...pageRequest(PAGE),
+      content: "<p>Törzs</p>",
+    })
+  })
+
+  it("sends an empty body, which empties the page", () => {
+    expect(pageEditRequest({ ...PAGE, content: "" })).toEqual({
+      ...pageRequest(PAGE),
+      content: "",
+    })
+  })
+
+  it.each([
+    ["no body", {}],
+    ["a body that is no text", { content: null }],
+  ])("leaves the body out for %s, so the server keeps it", (_, extra) => {
+    const request = pageEditRequest({ ...PAGE, ...extra })
+    expect(request).toEqual(pageRequest(PAGE))
+    expect(request).not.toHaveProperty("content")
+  })
+
+  it("never adds the body to a create's request", () => {
+    expect(
+      pageRequest({ ...PAGE, content: "<p>Törzs</p>" })
+    ).not.toHaveProperty("content")
+  })
+})
+
+describe("parseSavedPage", () => {
+  it("reads a save's answer without a canary as the page alone", () => {
+    expect(parseSavedPage(PAGE)).toEqual(PAGE)
+  })
+
+  it("reads the canary's stored body beside the page", () => {
+    const normalized = { content: "<p>x</p>", rules: [], removals: [] }
+    expect(parseSavedPage({ ...PAGE, normalized })).toEqual({
+      ...PAGE,
+      storedContent: "<p>x</p>",
+    })
+  })
+
+  it("refuses an answer that is no page", () => {
+    expect(parseSavedPage({ ...PAGE, version: 1 })).toBeUndefined()
+  })
+})
+
+describe("the page's body", () => {
+  /** The version that the save below answers. */
+  const SAVED = "2026-12-10T08:00:05.000001Z"
+
+  /**
+   * The real provider with the pages' handlers over one canned answer.
+   *
+   * @param answer - the body of every answer.
+   * @returns the provider and the `fetch` stub.
+   */
+  function provider(answer: unknown) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(Response.json(answer))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { [PAGES_RESOURCE]: createPageHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  it("reads the page's body from its own route, as the editor loads it", async () => {
+    const answer = { content: "", refusal: "content_too_large" }
+    const { provider: data, fetch } = provider(answer)
+    await expect(data.getContent(PAGES_RESOURCE, { id: 7 })).resolves.toEqual({
+      data: answer,
+    })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `/api/admin${PAGES_PATH}/7/content`
+    )
+  })
+
+  it("sends the body with the save, and notes the canary's stored body under the page", async () => {
+    const normalized = { content: "<p>Új</p>", rules: [], removals: [] }
+    const { provider: data, fetch } = provider({
+      ...PAGE,
+      version: SAVED,
+      normalized,
+    })
+    const { data: saved } = await data.update(PAGES_RESOURCE, {
+      id: 7,
+      data: { ...PAGE, content: "<p>Új</p >" },
+      previousData: PAGE,
+    })
+    expect(saved).toEqual({ ...PAGE, version: SAVED })
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      ...pageRequest(PAGE),
+      content: "<p>Új</p >",
+      version: V,
+    })
+    expect(savedBodyAt(PAGES_RESOURCE, 7, SAVED)).toEqual({
+      kind: "written",
+      content: "<p>Új</p>",
+    })
+    expect(savedBodyAt("posts", 7, SAVED)).toBeUndefined()
   })
 })
 

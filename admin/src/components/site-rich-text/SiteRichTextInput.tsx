@@ -1,7 +1,9 @@
 /**
- * `SiteRichTextInput`, the body editor of a post (editor.md §4.5, parity
- * POS-C02), forked from shadcn-admin-kit's `rich-text-input.tsx` (v2.0.0,
- * MIT; see `LICENSE` here and `LOCAL_CHANGES.md`).
+ * `SiteRichTextInput`, the body editor of a post and of a page (editor.md
+ * §4.5, parity POS-C02, PAGE-02, EDIT-01; its tab is
+ * `src/resources/RecordBody.tsx`), forked from shadcn-admin-kit's
+ * `rich-text-input.tsx` (v2.0.0, MIT; see `LICENSE` here and
+ * `LOCAL_CHANGES.md`).
  *
  * The kit's input holds the engine's `getHTML()` and loads every value that
  * differs from it. This one:
@@ -13,8 +15,8 @@
  *   `content` only for a changed body, and a body loaded and saved
  *   unchanged stays byte for byte as stored;
  * - is given the stored body by its page (`stored`), which reads it through
- *   `serve_content` (`GET /posts/{id}/content`), and the reason when the
- *   server refused it (`refusal`, D97);
+ *   `serve_content` (`GET /posts/{id}/content`, `GET /pages/{id}/content`),
+ *   and the reason when the server refused it (`refusal`, D97);
  * - has four validators of its own, read through refs because
  *   react-hook-form validates inside `onChange`, before the state is
  *   rendered, and each refuses only a save that sends a body:

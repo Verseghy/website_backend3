@@ -3,11 +3,14 @@
  * §2, ADR 0073) in the whole admin over one `fetch` stub: the fields, what
  * each save sends, the warning of a published page's moved slug,
  * „Megnyitás a honlapon”, the refusals at their inputs, a save refused for a
- * newer version, and the history with a revert that keeps „Közzétéve”. What
- * every resource form shares is tested with the labels
- * (`labels/LabelForm.test.tsx`, `history/`). The rules are the server's
- * (`tests/requests/admin_pages_write.rs`, and `e2e/page-forms.spec.ts`
- * against backend3).
+ * newer version, the history with a revert that keeps „Közzétéve”, and the
+ * body on the „Tartalom” tab (EDIT-01): its read, what a save sends of it, a
+ * refused or unreadable body and a revision's body. What every resource form
+ * shares is tested with the labels (`labels/LabelForm.test.tsx`,
+ * `history/`), and the body's finer cases, which `RecordBody.tsx` shares,
+ * with the posts (`posts/PostForm.test.tsx`). The rules are the server's
+ * (`tests/requests/admin_pages_write.rs`, `admin_pages_content.rs`, and
+ * `e2e/page-forms.spec.ts` and `e2e/page-body.spec.ts` against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -81,7 +84,13 @@ const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
   actor: { kind: "user", name: ME.name, active: true },
 }))
 
-/** The fields of revision 1: a hidden page with another title and slug. */
+/** The page's stored body, as its body route serves it at first. */
+const STORED_BODY = "<p>A menza hétköznap 12-től 15 óráig van nyitva.</p>"
+
+/**
+ * The fields of revision 1: a hidden page with another title and slug, and
+ * the stored body as its display copy, so that loading it changes no body.
+ */
 const REVISION_FIELDS: RevisionFieldsResponse = {
   revision_no: 1,
   fields: [
@@ -90,6 +99,7 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
     { name: "internal_note", value: null, purged_ids: [] },
     { name: "seo_description", value: null, purged_ids: [] },
     { name: "published", value: false, purged_ids: [] },
+    { name: "content", value: STORED_BODY, purged_ids: [] },
   ],
 }
 
@@ -109,14 +119,19 @@ const {
  * and save of a page.
  *
  * @param entry - the initial path.
- * @param options - `page`: the stored page, {@link PAGE} by default;
- *   `refuse`: the answer to the first save, if it is refused; `menuItems`:
- *   the answer to a read of the page's menu items, {@link MENU_ITEMS} by
- *   default; `me`: the signed-in account, {@link ME} by default.
+ * @param options - `page`: the stored page, {@link PAGE} by default, or a
+ *   function that gives it at each answer; `refuse`: the answer to the
+ *   first save, if it is refused; `menuItems`: the answer to a read of the
+ *   page's menu items, {@link MENU_ITEMS} by default; `me`: the signed-in
+ *   account, {@link ME} by default; `body`: the answer to a read of the
+ *   page's body, given the stored body, by default its `ContentResponse`.
+ *   The stored body starts as {@link STORED_BODY}, and a save that sends a
+ *   body stores it; `revision`: the fields of both revisions,
+ *   {@link REVISION_FIELDS} by default.
  * @returns the memory router, the saves received so far, each as its
- *   method and path and its body, parsed, a function that counts the reads
- *   of the page's menu items so far, and the query client that ra-core
- *   caches its answers in.
+ *   method and path and its body, parsed, the paths read so far, a function
+ *   that counts the reads of the page's menu items so far, and the query
+ *   client that ra-core caches its answers in.
  */
 function mount(
   entry: string,
@@ -125,41 +140,59 @@ function mount(
     refuse,
     menuItems = () => Response.json(MENU_ITEMS),
     me = ME,
+    body = (content) => Response.json({ content }),
+    revision = REVISION_FIELDS,
   }: {
-    page?: PageResponse
+    page?: PageResponse | (() => PageResponse)
     refuse?: () => Response
     menuItems?: () => Response
     me?: MeResponse
+    body?: (stored: string) => Response | Promise<Response>
+    revision?: RevisionFieldsResponse
   } = {}
 ) {
   const saves: [string, unknown][] = []
+  const reads: string[] = []
+  const current = () => (typeof page === "function" ? page() : page)
+  let storedBody = STORED_BODY
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
     if (method !== "GET") {
       const isFirst = saves.length === 0
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
-      return isFirst && refuse !== undefined
-        ? refuse()
-        : Response.json(page, { status: method === "POST" ? 201 : 200 })
+      const sent: unknown = JSON.parse(String(init?.body))
+      saves.push([`${method} ${path}`, sent])
+      if (isFirst && refuse !== undefined) {
+        return refuse()
+      }
+      const { content } = (sent ?? {}) as { content?: unknown }
+      if (typeof content === "string") {
+        storedBody = content
+      }
+      return Response.json(current(), {
+        status: method === "POST" ? 201 : 200,
+      })
     }
+    reads.push(path)
     switch (path) {
       case "/auth/me":
         return Response.json(me)
       case "/pages/7/menu-items":
         return menuItems()
       case "/pages":
-        return Response.json({ data: [page], total: 1 })
+        return Response.json({ data: [current()], total: 1 })
       case "/pages/7":
-        return Response.json(page)
+        return Response.json(current())
+      case "/pages/7/content":
+        return body(storedBody)
       case "/pages/7/revisions":
         return Response.json({ data: REVISIONS, total: REVISIONS.length })
       case "/pages/7/revisions/1":
       case "/pages/7/revisions/2":
         // The same fields for both: the comparison is the panel's own test's.
         return Response.json({
-          ...REVISION_FIELDS,
+          ...revision,
           revision_no: Number(path.at(-1)),
         })
       case "/pages/7/activity":
@@ -195,7 +228,7 @@ function mount(
     fetch.mock.calls.filter(([input]) =>
       String(input).endsWith("/pages/7/menu-items")
     ).length
-  return { router, saves, menuItemReads, queryClient }
+  return { router, saves, reads, menuItemReads, queryClient }
 }
 
 /** The title input, once the form is on screen. */
@@ -734,5 +767,236 @@ describe("the edit page's „Törlés”", () => {
     expect(
       screen.queryByRole("button", { name: hu.ra.action.delete })
     ).toBeNull()
+  })
+})
+
+/**
+ * Opens the „Tartalom” tab once the form is on screen.
+ *
+ * @returns the body editor's editing surface, once the body is read.
+ */
+async function openBody(): Promise<HTMLElement> {
+  await userEvent.click(
+    await screen.findByRole("tab", { name: hu.resources.pages.tabs.content })
+  )
+  return screen.findByRole("textbox", {
+    name: hu.resources.pages.fields.content,
+  })
+}
+
+/** Turns the body's first block into a heading with the toolbar. */
+async function makeHeading(): Promise<void> {
+  await click(hu.editor.toolbar.heading.replace("%{level}", "2"))
+}
+
+/**
+ * How many times the page read the page's body.
+ *
+ * @param reads - the paths read, from {@link mount}.
+ */
+const bodyReads = (reads: readonly string[]) =>
+  reads.filter((path) => path === "/pages/7/content").length
+
+/** The page's text without the markup, as the editor shows it. */
+const STORED_TEXT = "A menza hétköznap 12-től 15 óráig van nyitva."
+
+describe("the body on the „Tartalom” tab (PAGE-02, EDIT-01)", () => {
+  it("shows the stored body that serve_content answers, and a save of the other fields sends none", async () => {
+    const { saves, reads } = mount("/admin/pages/7")
+    await retype(await titleInput(), "Ebédlő")
+    const body = await openBody()
+    expect(body).toHaveTextContent(STORED_TEXT)
+    expect(body).toHaveAttribute("contenteditable", "true")
+    expect(body).toHaveAccessibleDescription(hu.resources.pages.help.content)
+    expect(bodyReads(reads)).toBe(1)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).toMatchObject({ title: "Ebédlő" })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("saves a changed body with the page, shows the saved version without reading it again, and sends none after it", async () => {
+    // Each save stores a new version, as the server's does. The stub
+    // answers after `mount` has returned, so `saves` is set.
+    const { saves, reads } = mount("/admin/pages/7", {
+      page: () => ({
+        ...PAGE,
+        version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+      }),
+    })
+    const body = await openBody()
+    await makeHeading()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /pages/7",
+          expect.objectContaining({ content: `<h2>${STORED_TEXT}</h2>` }),
+        ],
+      ])
+    })
+    await screen.findByText(hu.ra.notification.updated.split(" |||| ")[0])
+    expect(body.querySelector("h2")).toHaveTextContent(STORED_TEXT)
+    expect(body).toHaveAttribute("contenteditable", "true")
+    expect(bodyReads(reads)).toBe(1)
+    // What was saved is the stored body now: the next save sends none.
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).not.toHaveProperty("content")
+    expect(bodyReads(reads)).toBe(1)
+  })
+
+  it("warns of a body that the server refused to serve, and asks before a new one replaces it", async () => {
+    // ADR 0108 Q6; research: DECISIONS R69 (D325).
+    const { saves } = mount("/admin/pages/7", {
+      body: () => Response.json({ content: "", refusal: "content_too_deep" }),
+    })
+    await openBody()
+    expect(screen.getByText(hu.editor.refused.title)).toBeVisible()
+    expect(
+      screen.getByText(
+        hu.editor.refused.body.replace(
+          "%{reason}",
+          hu.editor.refused.content_too_deep
+        )
+      )
+    ).toBeVisible()
+    await makeHeading()
+    await click(save_and_edit)
+    expect(
+      await screen.findByText(hu.editor.refused.confirm_required)
+    ).toBeVisible()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.refused.confirm })
+    )
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["PUT /pages/7", expect.objectContaining({ content: "<h2></h2>" })],
+      ])
+    })
+  })
+
+  it("says when the body cannot be read, keeps the other fields savable, and reads it with „Újra”", async () => {
+    // ra-core reports a failed call of the data provider on the console.
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {})
+    let fails = true
+    const { saves, reads } = mount("/admin/pages/7", {
+      body: (content) =>
+        fails ? refusal(503, "server_busy")() : Response.json({ content }),
+    })
+    await retype(await titleInput(), "Ebédlő")
+    await userEvent.click(
+      await screen.findByRole("tab", { name: hu.resources.pages.tabs.content })
+    )
+    expect(
+      await screen.findByText(hu.resources.pages.content.unreadable)
+    ).toBeVisible()
+    expect(reported).toHaveBeenCalled()
+    expect(
+      screen.queryByRole("textbox", { name: hu.resources.pages.fields.content })
+    ).toBeNull()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+    fails = false
+    const before = bodyReads(reads)
+    await click(hu.resources.pages.content.retry)
+    expect(
+      await screen.findByRole("textbox", {
+        name: hu.resources.pages.fields.content,
+      })
+    ).toHaveTextContent(STORED_TEXT)
+    expect(bodyReads(reads)).toBeGreaterThan(before)
+    expect(screen.queryByText(hu.resources.pages.content.unreadable)).toBeNull()
+  })
+
+  it("has no editor on the create page, which reads no body and sends none", async () => {
+    const { saves, reads } = mount("/admin/pages/create")
+    await userEvent.type(await titleInput(), "Menza")
+    await userEvent.click(
+      await screen.findByRole("tab", { name: hu.resources.pages.tabs.content })
+    )
+    expect(
+      await screen.findByText(hu.resources.pages.content.after_create)
+    ).toBeVisible()
+    expect(
+      screen.queryByRole("textbox", { name: hu.resources.pages.fields.content })
+    ).toBeNull()
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    expect(saves[0]?.[1]).not.toHaveProperty("content")
+    expect(bodyReads(reads)).toBe(0)
+  })
+
+  it("loads a revision's body in the editor's form with the other fields, and the save sends it (editor.md §12.4)", async () => {
+    // The display copy, with two equal neighbours that the editor joins.
+    const revision: RevisionFieldsResponse = {
+      ...REVISION_FIELDS,
+      fields: REVISION_FIELDS.fields.map((field) =>
+        field.name === "content"
+          ? { ...field, value: "<p>Régi <em>n</em><em>yitvatartás</em></p>" }
+          : field
+      ),
+    }
+    const { saves } = mount("/admin/pages/7", { revision })
+    await openBody()
+    await click(hu.history.title)
+    await click("Visszaállítás erre a változatra: 1. változat")
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /pages/7",
+          expect.objectContaining({
+            title: "Étkezés",
+            content: "<p>Régi <em>nyitvatartás</em></p>",
+            revert_of: 1,
+          }),
+        ],
+      ])
+    })
+  })
+
+  it("asks before a version whose body came empty empties the stored body, and then saves the empty body", async () => {
+    // A version from before the page's revisions held its body reads as
+    // the empty body, as one whose copy the sanitiser refused does.
+    const revision: RevisionFieldsResponse = {
+      ...REVISION_FIELDS,
+      fields: REVISION_FIELDS.fields.map((field) =>
+        field.name === "content" ? { ...field, value: "" } : field
+      ),
+    }
+    const { saves } = mount("/admin/pages/7", { revision })
+    await openBody()
+    await click(hu.history.title)
+    await click("Visszaállítás erre a változatra: 1. változat")
+    expect(await screen.findByText(hu.editor.empty_copy.title)).toBeVisible()
+    await click(save_and_edit)
+    expect(
+      await screen.findByText(hu.editor.empty_copy.confirm_required)
+    ).toBeVisible()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: hu.editor.empty_copy.confirm })
+    )
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /pages/7",
+          expect.objectContaining({ content: "<p></p>", revert_of: 1 }),
+        ],
+      ])
+    })
   })
 })

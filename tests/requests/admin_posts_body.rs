@@ -84,7 +84,7 @@ where
 
 /// The value of `series` (`name_total{label="value"}`) in the app's own
 /// registry.
-fn count(ctx: &AppContext, series: &str) -> u64 {
+pub(super) fn count(ctx: &AppContext, series: &str) -> u64 {
     let exposition = ctx
         .shared_store
         .get::<Metrics>()

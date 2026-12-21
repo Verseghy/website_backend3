@@ -1070,6 +1070,27 @@ describe("saveRefusalError", () => {
     }
   )
 
+  it("gives a body over the sanitiser's limit its sizes at the body's input", () => {
+    // A post's or a page's save whose body the content write service
+    // refuses (ADR 0094): `hu.ts`'s message has no unit, so the byte counts
+    // are filled in as sizes (ADR 0021 §5, `displayParams`).
+    const error = saveRefusalError(
+      422,
+      {
+        error: "content_too_large",
+        description: "English text",
+        field: "content",
+        params: { limit: 2_097_152, actual: 3_145_728, measured: "input" },
+      },
+      { title: "", content: "<p>…</p>" }
+    )
+    expect(Object.keys(error.body.errors)).toEqual(["content"])
+    renderHungarian(<ValidationError error={error.body.errors.content} />)
+    expect(
+      screen.getByText("A tartalom túl nagy (3 MB): legfeljebb 2 MB lehet.")
+    ).toBeVisible()
+  })
+
   it.each(["phones.1.number", "phones.0.label", "phones"])(
     "gives the field %s of an item of a list to its input",
     (field) => {

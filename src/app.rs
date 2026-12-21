@@ -163,9 +163,9 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, credentials::CredentialSettings, media::MediaUploads,
-            media_library::MediaLibrary, origin::set_admin_origin, pages::PageLinks,
-            password_hashing, post_links::PostLinks, session::SessionLimits,
+            auth::SignInRules, content_sanitising, credentials::CredentialSettings,
+            media::MediaUploads, media_library::MediaLibrary, origin::set_admin_origin,
+            pages::PageLinks, password_hashing, post_links::PostLinks, session::SessionLimits,
             two_factor::TwoFactorSettings,
         },
         admin_ui::{self, DistRequirement},
@@ -1066,7 +1066,10 @@ impl Hooks for App {
             listed = seed::SEED_POSTS.len(),
             "created the seed posts that no live post named yet"
         );
-        let created = pages::Model::seed_pages(&ctx.db, seed::SEED_PAGES).await?;
+        // The content write service tags each seed page's empty body, as a
+        // create's, so that the E2E suite's reads of it are verbatim.
+        let sanitising = content_sanitising(ctx)?;
+        let created = pages::Model::seed_pages(&ctx.db, &sanitising, seed::SEED_PAGES).await?;
         tracing::info!(
             created,
             listed = seed::SEED_PAGES.len(),

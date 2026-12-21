@@ -13,7 +13,8 @@
 //! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS`, pages of
 //! `SEED_PAGES`, colleagues of `SEED_COLLEAGUES`, events of `SEED_EVENTS` and
 //! canteen days of `SEED_CANTEEN_DAYS`, with the dishes they name, come the
-//! same way.
+//! same way; each page with the empty body that a create stores, tagged for
+//! it, so that the E2E suite's reads of it are verbatim (editor.md §8.2).
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
 //! label, author, post, page, colleague, event and canteen day lists against
@@ -29,10 +30,12 @@ use std::{collections::BTreeSet, path::Path};
 use axum::http::{StatusCode, header::COOKIE};
 use backend3::{
     app::App,
+    controllers::admin::content_sanitising,
     domain::{
         authz::{AccessAction, AccountGrants, Permission, RESOURCE_ACCESS, Role},
         budapest, date_text,
         password_hash::{self, PasswordHashKind},
+        rich_text::integrity::{Verdict, verify},
         seed::{
             SEED_ACCOUNT, SEED_AUTHORS, SEED_CANTEEN_DAYS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES,
             SEED_EVENTS, SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
@@ -417,6 +420,16 @@ async fn the_seed_creates_the_invented_pages_in_order_and_only_once() {
                     .all(|page| page.created_by.is_none() && page.deleted_at.is_none()),
                 "{run}"
             );
+            let sanitising = content_sanitising(&ctx).expect("App::after_context stores it");
+            for page in &rows {
+                assert_eq!(page.content, "", "{run}: {}", page.title);
+                assert_eq!(
+                    verify(&page.stored_body(), sanitising.integrity()),
+                    Verdict::Current,
+                    "{run}: {}",
+                    page.title
+                );
+            }
             assert_eq!(
                 rows.into_iter()
                     .map(|page| (page.title, page.slug, page.internal_note, page.published))

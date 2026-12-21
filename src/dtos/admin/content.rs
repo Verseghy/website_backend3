@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::error::{ErrorCode, ErrorEnvelope, ErrorParam};
@@ -422,6 +422,25 @@ impl From<ReadRefusal> for ContentRefusal {
 /// makes fewer than 2^32 removals, so this never saturates.
 fn count_of(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Reads the `content` of an edit's request that is present: a string, never
+/// `null`, which could only mean to clear the body, which no form asks for.
+/// Its absence is `None`, through `#[serde(default)]` on the member, and
+/// keeps the stored body (editor.md §4.5, "As built"; research: DECISIONS
+/// R65 (D292)). The posts' and the pages' edits share it
+/// (`super::posts::PostEditRequest`, `super::pages::PageEditRequest`).
+///
+/// - `deserializer`: the deserializer at the member.
+///
+/// # Errors
+///
+/// The deserializer's error for a value that is not a string, `null`
+/// included.
+pub fn present_body<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]
@@ -837,6 +856,37 @@ mod tests {
         fn a_source_is_repeated_as_given(src in ".{0,120}") {
             let finding = validate::ContentError::EmbedRejected { index: None, src: Some(src.clone()) };
             prop_assert_eq!(&ContentError::from(&finding).detail["src"], &ErrorParam::Text(src));
+        }
+    }
+
+    /// A member read with [`present_body`], as the edits read `content`.
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct Edit {
+        #[serde(default, deserialize_with = "present_body")]
+        content: Option<String>,
+    }
+
+    #[test]
+    fn a_present_body_is_a_string_and_an_absent_one_none() {
+        let read = |body: serde_json::Value| serde_json::from_value::<Edit>(body);
+        assert_eq!(read(json!({})).expect("absent").content, None);
+        for content in ["", "<p>Szöveg</p>"] {
+            assert_eq!(
+                read(json!({"content": content})).expect("a string").content,
+                Some(content.to_owned())
+            );
+        }
+        // `null` never clears a body, and no other value is one.
+        for value in [json!(null), json!(5), json!(["<p>x</p>"]), json!({})] {
+            assert!(read(json!({"content": value})).is_err(), "{value}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn any_present_string_is_read_as_it_is(content in any::<String>()) {
+            let read = serde_json::from_value::<Edit>(json!({"content": content.clone()}));
+            prop_assert_eq!(read.expect("a string").content, Some(content));
         }
     }
 }

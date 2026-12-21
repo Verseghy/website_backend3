@@ -114,6 +114,10 @@ async function mountPages(
     if (/^\/api\/admin\/pages\/\d+\/(revisions|activity)$/.test(pathname)) {
       return Response.json({ data: [], total: 0 })
     }
+    // The body that the edit form's „Tartalom” tab reads (PAGE-02).
+    if (/^\/api\/admin\/pages\/\d+\/content$/.test(pathname)) {
+      return Response.json({ content: "<p>Szöveg</p>" })
+    }
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(me)

@@ -20,6 +20,8 @@ import { HttpError } from "ra-core"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import { hu } from "@/i18n/hu"
 import type { MessageKey, MessageValues } from "@/i18n/keys"
+// The one way the admin writes a size (ADR 0021 §5), the media library's.
+import { formatSize } from "@/resources/media/media-format"
 
 /**
  * An error envelope as it arrived: the shape of the `ErrorEnvelope` binding,
@@ -139,16 +141,68 @@ export function errorCodeKey(code: ErrorCode): MessageKey {
 }
 
 /**
+ * The `measured` values of a `content_too_large` refusal whose `actual` and
+ * `limit` are byte counts: the submitted body (`input`) or what the
+ * sanitiser wrote from it (`output`). Its third value, `attributes`, counts
+ * attributes, which stay plain numbers (ADR 0093).
+ */
+const MEASURED_IN_BYTES: ReadonlySet<string | number> = new Set([
+  "input",
+  "output",
+])
+
+/**
+ * The values of an envelope's message as the screen shows them: its
+ * `params`, with the byte counts of a `content_too_large` refusal as sizes
+ * („2 MB”, ADR 0021 §5), as `hu.ts` says of that message, which has no unit
+ * of its own. Every way the admin shows an envelope fills its message with
+ * these: the message at a form's input ({@link envelopeMessage}, the
+ * refused body of a post's or a page's save) and a notification
+ * (`rejectionValues` of `src/resources/notify-rejection.ts`, the refused
+ * copy of a page).
+ *
+ * @param envelope - a parsed envelope.
+ * @returns its `params`, with `actual` and `limit` of a `content_too_large`
+ *   whose `measured` is `input` or `output` formatted by
+ *   {@link formatSize}; every other value as the server sent it.
+ */
+export function displayParams(
+  envelope: ReceivedErrorEnvelope
+): Record<string, string | number> {
+  const params: Record<string, string | number> = { ...envelope.params }
+  const measured = params["measured"]
+  if (
+    envelope.error === "content_too_large" &&
+    measured !== undefined &&
+    MEASURED_IN_BYTES.has(measured)
+  ) {
+    for (const name of ["actual", "limit"]) {
+      const bytes = params[name]
+      // A count is a whole number of bytes, 0 or more; anything else is
+      // shown as it came rather than as a size that would mislead.
+      if (
+        typeof bytes === "number" &&
+        Number.isSafeInteger(bytes) &&
+        bytes >= 0
+      ) {
+        params[name] = formatSize(bytes)
+      }
+    }
+  }
+  return params
+}
+
+/**
  * The message to show for an envelope: `errors.<code>` with the envelope's
- * `params`, or, for a code this build does not know, the server's
- * `description` (ADR 0021 §4).
+ * {@link displayParams}, or, for a code this build does not know, the
+ * server's `description` (ADR 0021 §4).
  *
  * @param envelope - a parsed envelope.
  * @returns the message.
  */
 export function envelopeMessage(envelope: ReceivedErrorEnvelope): UiMessage {
   if (isKnownErrorCode(envelope.error)) {
-    return keyMessage(errorCodeKey(envelope.error), envelope.params)
+    return keyMessage(errorCodeKey(envelope.error), displayParams(envelope))
   }
   return { kind: "text", text: envelope.description }
 }

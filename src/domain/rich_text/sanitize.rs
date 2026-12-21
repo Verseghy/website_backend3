@@ -122,6 +122,35 @@ pub const MAX_PASSES: usize = 3;
 pub struct SanitizedHtml(String);
 
 impl SanitizedHtml {
+    /// The empty body, `""`: what [`Sanitizer::sanitize`] makes of the empty
+    /// input under every policy, since it holds nothing to remove or
+    /// rewrite (the test `the_empty_body_is_the_sanitisers_own_output`).
+    ///
+    /// A new page's body (ADR 0018 §2.1): the create stores it through the
+    /// content write service, tagged for the new row like any other body, so
+    /// that the page's first read is verbatim and never a fallback
+    /// (`models::content::ContentSanitising::empty_body`, editor.md §8.2).
+    /// It needs no sanitiser run, and so no permit, for a constant.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(String::new())
+    }
+
+    /// Stored bytes whose integrity tag verifies under the current policy,
+    /// for `super::serve::verified_html` alone (editor.md §8.1, §8.2).
+    ///
+    /// - `html`: the verified bytes.
+    ///
+    /// Only the content write service tags a body, and only one that it
+    /// took as `SanitizedHtml`, so a tag that verifies under the current
+    /// policy stands for a run of this sanitiser that wrote these bytes:
+    /// they are its output, and its fixed point, without a second run. Not
+    /// public: only the check of the tag may vouch for bytes that did not
+    /// come out of [`Sanitizer::sanitize`] here.
+    pub(super) fn verified(html: &str) -> Self {
+        Self(html.to_owned())
+    }
+
     /// The HTML.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -520,6 +549,28 @@ mod tests {
     /// locked declarations, as the grammar writes them for an empty style.
     const IMAGE_STYLE: &str =
         r#" style="display: block; height: auto; margin: 0 auto; max-width: 100%""#;
+
+    #[test]
+    fn the_empty_body_is_the_sanitisers_own_output() {
+        // `SanitizedHtml::empty` stands for this run, which a new page's
+        // body skips (ADR 0018 §2.1): it must stay what the sanitiser makes
+        // of the empty input, with nothing reported.
+        let sanitized = sanitizer().sanitize("").expect("the empty input");
+        assert_eq!(sanitized.html, SanitizedHtml::empty());
+        assert_eq!(sanitized.report, RemovalReport::default());
+        assert_eq!(SanitizedHtml::empty().as_str(), "");
+        assert_eq!(SanitizedHtml::empty().into_string(), "");
+    }
+
+    #[test]
+    fn verified_bytes_are_kept_byte_for_byte() {
+        // The one constructor besides the sanitiser's own, for the check of
+        // a stored body's tag (`serve::verified_html`), copies the bytes as
+        // they are: it never sanitises them a second time.
+        let stored = "<p>Első&amp;második</p><p></p>";
+        assert_eq!(SanitizedHtml::verified(stored).as_str(), stored);
+        assert_eq!(SanitizedHtml::verified(""), SanitizedHtml::empty());
+    }
 
     // editor.md §13.6, "Pinned ammonia behaviour". An ammonia upgrade that
     // changes any of these fails here.

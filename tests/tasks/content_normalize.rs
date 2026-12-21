@@ -550,7 +550,13 @@ async fn assert_rewrite_history(ctx: &AppContext) {
             ("pages", 2, 1, "update", None)
         ]
     );
+    // Both revisions hold the new body, the page's too, since its snapshot
+    // gained the body (`PageRevision` version 2): the history shows what
+    // the run stored for either, and the replaced bytes stay in the run's
+    // report.
     assert_eq!(revisions[0].snapshot["content"], NORMALISED);
+    assert_eq!(revisions[1].snapshot["content"], NORMALISED);
+    assert_eq!(revisions[1].schema_version, 2);
     let entries = all_entries(ctx).await;
     assert_eq!(entries.len(), 2, "{entries:?}");
     let expected = [
@@ -583,14 +589,16 @@ async fn assert_rewrite_history(ctx: &AppContext) {
         assert_eq!(details["rules"], json!({"b_to_strong": 1}));
         assert_eq!(details["removals"], json!({"attribute_not_allowed": 1}));
     }
-    let changed = entries[0].details.as_ref().expect("details")["changed_fields"].clone();
-    assert!(
-        changed
-            .as_array()
-            .expect("names")
-            .contains(&json!("content")),
-        "{changed}"
-    );
+    for entry in &entries {
+        let changed = entry.details.as_ref().expect("details")["changed_fields"].clone();
+        assert!(
+            changed
+                .as_array()
+                .expect("names")
+                .contains(&json!("content")),
+            "{changed}"
+        );
+    }
 }
 
 /// Checks that no revision and no activity entry holds a byte of the
