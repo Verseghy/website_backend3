@@ -4,10 +4,13 @@
 //!
 //! Beside P7 (e): trashed rows are normalised like live ones and stay in
 //! the trash, a rewrite clears the last editor while a new tag alone keeps
-//! it, the run's entry for the new tags is written after an error stopped
-//! the run (and a failed entry is named beside that error), the summary
-//! lists the images without alt text and the wide ones, and a run stops
-//! before a row whose files would pass the report's budget.
+//! it, the run's entries for the new tags, one per table and found by the
+//! activity log's type filter (research: DECISIONS R71 (D339)), are written
+//! after an error stopped the run (and a failed entry is named beside that
+//! error, without keeping the other table's from being written), the
+//! summary lists the images without alt text and the wide ones, and a run
+//! without a `report` is refused before the lock and before any row is read
+//! (research: DECISIONS R71 (D337)).
 //!
 //! P7 (e) of editor.md §13.6: the task selects exactly the rows of (b) a
 //! stale tag, (c) a tag copied from another row, another entity or another
@@ -15,8 +18,8 @@
 //! rows without a tag or under an older policy, and never (a) a row whose
 //! tag verifies under the current key and policy over bytes at the fixed
 //! point, or a NULL body; it writes only the tag of a body at the fixed
-//! point, with one entry for the run, and a new body with its revision and
-//! entry otherwise. Its compare-and-set against a save that comes in between
+//! point, with one entry per table for the run, and a new body with its
+//! revision and entry otherwise. Its compare-and-set against a save that comes in between
 //! is `tests/models/content_normalize.rs`'s.
 //!
 //! Most tests call `tasks::content_normalize::normalize`, the run that the
@@ -35,10 +38,9 @@ use backend3::{
     app::App,
     controllers::admin::content_sanitising,
     domain::{
-        content_normalize::{
-            Mode, NormalizeOptions, SUMMARY_FILE, TASK_NAME, diff::unified_diff, diff_labels,
-            sha256_hex,
-        },
+        content_normalize::{Mode, NormalizeOptions, SUMMARY_FILE, TASK_NAME, sha256_hex},
+        history::LOG,
+        list_query,
         rich_text::{
             POLICY_VERSION,
             integrity::{
@@ -47,7 +49,10 @@ use backend3::{
             },
         },
     },
-    models::_entities::{activity_log, pages, posts, revisions},
+    models::{
+        _entities::{activity_log, pages, posts, revisions},
+        history::log_page,
+    },
     settings::Settings,
     tasks::content_normalize::normalize,
 };
@@ -95,26 +100,20 @@ async fn run(ctx: &AppContext, arguments: &[&str]) -> Result<()> {
 }
 
 /// Runs one run of the task as it runs under its lock, in `mode`, with its
-/// report in `report`, as a `report` argument names it (no budget), and
-/// returns its output and its result.
+/// report in `report`, as the `report` argument names it, and returns its
+/// output and its result.
 async fn normalize_into(ctx: &AppContext, mode: Mode, report: &Path) -> (String, Result<()>) {
     let options = NormalizeOptions {
         mode,
         report: report.to_path_buf(),
-        report_budget: None,
     };
-    normalize_with(ctx, &options).await
-}
-
-/// [`normalize_into`] with `options` as given.
-async fn normalize_with(ctx: &AppContext, options: &NormalizeOptions) -> (String, Result<()>) {
     let sanitising = content_sanitising(ctx).expect("App::after_context stores it");
     let settings = Settings::from_section(ctx.config.settings.as_ref()).expect("settings");
     let mut out = Vec::new();
     let result = normalize(
         &ctx.db,
         &sanitising,
-        options,
+        &options,
         started_at(),
         &settings.media.root,
         &mut out,
@@ -363,12 +362,14 @@ fn verdicts(ctx: &AppContext, posts: &[posts::Model]) -> Vec<Verdict> {
         .collect()
 }
 
-/// Checks that `entry` is the one entry of a run that wrote new tags alone:
-/// an `update` by the system about no record, which counts them.
+/// Checks that `entry` is a run's entry for the new tags alone of `table`:
+/// an `update` by the system about the whole table, without a record, a
+/// revision or a label, which counts them (research: DECISIONS R71 (D339)).
 ///
 /// - `entry`: the entry.
-/// - `posts`, `pages`: the new tags that it counts per table.
-fn assert_retag_entry(entry: &activity_log::Model, posts: usize, pages: usize) {
+/// - `table`: the table that it is about.
+/// - `count`: the new tags of that table that it counts.
+fn assert_retag_entry(entry: &activity_log::Model, table: &str, count: usize) {
     assert_eq!(
         (
             entry.actor_kind.as_str(),
@@ -383,17 +384,34 @@ fn assert_retag_entry(entry: &activity_log::Model, posts: usize, pages: usize) {
             entry.entity_id,
             entry.revision_id
         ),
-        (None, None, None)
+        (Some(table), None, None)
     );
     assert_eq!(entry.label, None);
     assert_eq!(
         entry.details,
         Some(json!({
             "task": "content_normalize",
-            "retagged": {"posts": posts, "pages": pages},
+            "retagged": count,
             "policy": POLICY_VERSION,
         }))
     );
+}
+
+/// The ids of the entries that the activity log lists, newest first, when
+/// its type filter asks for `table`, as `GET /api/admin/activity
+/// ?entity_type=<table>` reads them.
+///
+/// - `ctx`: the test app.
+/// - `table`: the filter's value.
+async fn filtered_by_type(ctx: &AppContext, table: &str) -> Vec<i64> {
+    let query =
+        list_query::parse(&LOG, Some(&format!("entity_type={table}"))).expect("a valid filter");
+    let page = log_page(&ctx.db, &query).await.expect("the log");
+    for listed in &page.rows {
+        assert_eq!(listed.entity_type.as_deref(), Some(table));
+    }
+    assert_eq!(page.total, u64::try_from(page.rows.len()).expect("small"));
+    page.rows.iter().map(|listed| listed.entry.id).collect()
 }
 
 #[tokio::test]
@@ -451,7 +469,10 @@ async fn the_task_selects_exactly_the_rows_whose_tag_needs_it_and_writes_only_th
         result.expect("an applying run");
         assert_eq!(named_rows(&output), p7_selected(), "{output}");
         assert!(
-            output.contains("one activity entry counts the new tags"),
+            output.contains(
+                "the activity entries that count the new tags, one per table: posts written; \
+                 pages written"
+            ),
             "{output}"
         );
         let after = all_posts(&ctx).await;
@@ -473,18 +494,34 @@ async fn the_task_selects_exactly_the_rows_whose_tag_needs_it_and_writes_only_th
             Verdict::Current
         );
         assert_eq!(page.updated_at, pages_before[0].updated_at);
-        assert_eq!(history(&ctx).await, (0, 1));
-        assert_retag_entry(&all_entries(&ctx).await[0], 6, 1);
-        assert_eq!(summary(applied.path())["retag_entry"], "written");
+        // One entry per table, each with that table's count, which the
+        // activity log's type filter finds (research: DECISIONS R71 (D339)).
+        assert_eq!(history(&ctx).await, (0, 2));
+        let entries = all_entries(&ctx).await;
+        assert_retag_entry(&entries[0], "posts", 6);
+        assert_retag_entry(&entries[1], "pages", 1);
+        assert_eq!(filtered_by_type(&ctx, "posts").await, [entries[0].id]);
+        assert_eq!(filtered_by_type(&ctx, "pages").await, [entries[1].id]);
+        assert_eq!(
+            summary(applied.path())["retag_entries"],
+            json!({"posts": "written", "pages": "written"})
+        );
 
         // A second run finds nothing to do and writes no entry.
         let again = ScratchDir::new("content-normalize-again");
         let (output, result) = normalize_into(&ctx, Mode::Apply, again.path()).await;
         result.expect("a second run");
         assert!(named_rows(&output).is_empty(), "{output}");
-        assert!(output.contains("no entry counts them"), "{output}");
+        assert!(
+            output.contains("no tag alone was rewritten, so no entry counts them"),
+            "{output}"
+        );
         assert_eq!(all_posts(&ctx).await, after);
-        assert_eq!(history(&ctx).await, (0, 1));
+        assert_eq!(history(&ctx).await, (0, 2));
+        assert_eq!(
+            summary(again.path())["retag_entries"],
+            json!({"posts": "not_needed", "pages": "not_needed"})
+        );
     })
     .await;
 }
@@ -721,7 +758,10 @@ async fn a_run_that_changes_nothing_writes_no_entry_and_no_revision() {
         assert_eq!(all_posts(&ctx).await, before);
         assert_eq!(history(&ctx).await, (0, 0));
         let written = summary(report.path());
-        assert_eq!(written["retag_entry"], "not_needed");
+        assert_eq!(
+            written["retag_entries"],
+            json!({"posts": "not_needed", "pages": "not_needed"})
+        );
         assert_eq!(written["complete"], true);
         assert_eq!(written["rows"], json!([]));
     })
@@ -776,17 +816,37 @@ async fn every_refused_argument_is_named_and_nothing_is_read_or_written() {
         let inside_root: PathBuf = std::path::absolute(&root)
             .expect("absolute")
             .join("content-normalize-report");
-        let cases = [
+        let fresh = scratch.path().join("fresh");
+        let fresh_report = format!("report:{}", fresh.display());
+        // The refusals of the arguments themselves, a missing `report`
+        // among them (research: DECISIONS R71 (D337)).
+        let argument_cases = [
             (vec!["apply:yes".to_owned()], "no argument \"apply\""),
             (
-                vec!["mode:apply".to_owned(), "mode:dry-run".to_owned()],
+                vec![
+                    "mode:apply".to_owned(),
+                    "mode:dry-run".to_owned(),
+                    fresh_report.clone(),
+                ],
                 "`mode` is given more than once",
             ),
-            (vec!["mode:write".to_owned()], "not \"write\""),
+            (
+                vec!["mode:write".to_owned(), fresh_report.clone()],
+                "not \"write\"",
+            ),
+            (Vec::new(), "the argument `report` is missing"),
+            (
+                vec!["mode:apply".to_owned()],
+                "the argument `report` is missing",
+            ),
             (
                 vec!["report:relative/dir".to_owned()],
                 "must be an absolute path",
             ),
+        ];
+        // The refusals of the directory, which the run checks once it holds
+        // its lock, before any row is read.
+        let directory_cases = [
             (
                 vec![format!("report:{}", full.display())],
                 "which is not empty",
@@ -796,7 +856,7 @@ async fn every_refused_argument_is_named_and_nothing_is_read_or_written() {
                 "inside settings.media.root",
             ),
         ];
-        for (arguments, words) in cases {
+        for (arguments, words) in argument_cases.iter().chain(&directory_cases) {
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
             let message = run(&ctx, &arguments)
                 .await
@@ -808,7 +868,31 @@ async fn every_refused_argument_is_named_and_nothing_is_read_or_written() {
                 "{arguments:?}: {message}"
             );
         }
+        let missing = run(&ctx, &["mode:apply"])
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            missing.contains("report:<directory>") && missing.contains("copy it off the pod"),
+            "{missing}"
+        );
+
+        // The argument refusals come before the lock, so before any row is
+        // read: while another run holds it, a run whose arguments are
+        // refused fails with its refusal rather than returning as skipped.
+        let other_run = hold_task_lock(&ctx.db, TASK_NAME).await;
+        for (arguments, words) in &argument_cases {
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            let message = run(&ctx, &arguments)
+                .await
+                .expect_err("refused before the lock")
+                .to_string();
+            assert!(message.contains(words), "{arguments:?}: {message}");
+        }
+        other_run.rollback().await.expect("release the other run");
+
         assert!(!inside_root.exists());
+        assert!(!fresh.exists(), "no report for a refused run");
         assert_eq!(
             report_files(&full),
             BTreeSet::from(["other-run.txt".to_owned()])
@@ -848,10 +932,7 @@ async fn a_refused_body_is_left_as_it_is_and_fails_the_run_after_the_others() {
         );
         let entries = all_entries(&ctx).await;
         assert_eq!(entries.len(), 1);
-        assert_eq!(
-            entries[0].details.as_ref().expect("details")["retagged"],
-            json!({"posts": 1, "pages": 0})
-        );
+        assert_retag_entry(&entries[0], "posts", 1);
         let written = summary(report.path());
         assert_eq!(written["totals"]["posts"]["refused"], 1);
         assert_eq!(written["rows"][0]["refusal"]["reason"], "content_too_deep");
@@ -945,10 +1026,10 @@ async fn assert_trash_history(ctx: &AppContext, report: &Path) {
             (Some("posts"), Some(2), "system"),
             (Some("posts"), Some(4), "system"),
             (Some("pages"), Some(3), "system"),
-            (None, None, "system"),
+            (Some("posts"), None, "system"),
         ]
     );
-    assert_retag_entry(&entries[3], 2, 0);
+    assert_retag_entry(&entries[3], "posts", 2);
     let listed: Vec<(String, i64)> = summary(report)["rows"]
         .as_array()
         .expect("an array")
@@ -1089,14 +1170,20 @@ async fn the_entry_for_the_new_tags_is_written_after_an_error_stops_the_run() {
         assert_eq!(all_pages(&ctx).await, pages_before);
         let entries = all_entries(&ctx).await;
         assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_retag_entry(&entries[0], 1, 0);
+        assert_retag_entry(&entries[0], "posts", 1);
         assert!(
-            output.contains("one activity entry counts the new tags"),
+            output.contains(
+                "the activity entries that count the new tags, one per table: posts written; \
+                 pages none needed"
+            ),
             "{output}"
         );
         let written = summary(report.path());
         assert_eq!(written["complete"], false);
-        assert_eq!(written["retag_entry"], "written");
+        assert_eq!(
+            written["retag_entries"],
+            json!({"posts": "written", "pages": "not_needed"})
+        );
 
         // When the entry fails too, the error names both, the one that
         // stopped the run first, and the output never says that no tag was
@@ -1113,13 +1200,16 @@ async fn the_entry_for_the_new_tags_is_written_after_an_error_stops_the_run() {
         );
         assert!(
             then.starts_with(
-                "content_normalize: the new tags were written, but the activity entry that \
-                 counts them was not"
+                "content_normalize: the new tags of posts were written, but the activity entry \
+                 that counts them was not"
             ),
             "{message}"
         );
         assert!(
-            output.contains("the activity entry that counts the new tags could not be written"),
+            output.contains(
+                "one per table: posts could not be written, the error below says why; pages \
+                 none needed"
+            ),
             "{output}"
         );
         assert!(output.contains("1 got a new tag"), "{output}");
@@ -1132,7 +1222,77 @@ async fn the_entry_for_the_new_tags_is_written_after_an_error_stops_the_run() {
         assert_eq!(all_entries(&ctx).await.len(), 1);
         let written = summary(again.path());
         assert_eq!(written["complete"], false);
-        assert_eq!(written["retag_entry"], "failed");
+        assert_eq!(
+            written["retag_entries"],
+            json!({"posts": "failed", "pages": "not_needed"})
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_entry_of_one_table_leaves_the_other_table_s_entry() {
+    with_app(|_router, ctx| async move {
+        // Only an entry about the posts table fails.
+        execute(
+            &ctx.db,
+            "CREATE FUNCTION content_normalize_test_refuse_posts() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN IF NEW.entity_type = 'posts' THEN \
+             RAISE EXCEPTION 'content-normalize-test: refused'; END IF; RETURN NEW; END $$",
+        )
+        .await;
+        execute(
+            &ctx.db,
+            "CREATE TRIGGER content_normalize_test_posts_entry BEFORE INSERT ON activity_log \
+             FOR EACH ROW EXECUTE FUNCTION content_normalize_test_refuse_posts()",
+        )
+        .await;
+        insert_post(&ctx, 1, Some(FIXED), None, None).await;
+        insert_page(&ctx, 2, FIXED, None, None).await;
+        let report = ScratchDir::new("content-normalize-one-entry");
+        let (output, result) = normalize_into(&ctx, Mode::Apply, report.path()).await;
+        let message = result.expect_err("the posts' entry fails").to_string();
+        assert!(
+            message.starts_with(
+                "content_normalize: the new tags of posts were written, but the activity entry \
+                 that counts them was not"
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("then also"), "{message}");
+        assert!(
+            output.contains(
+                "one per table: posts could not be written, the error below says why; pages \
+                 written"
+            ),
+            "{output}"
+        );
+        // Both tags stand, and the pages' entry was written all the same.
+        assert_eq!(
+            verify(
+                &all_posts(&ctx).await.remove(0).stored_body(),
+                &app_ring(&ctx)
+            ),
+            Verdict::Current
+        );
+        assert_eq!(
+            verify(
+                &all_pages(&ctx).await.remove(0).stored_body(),
+                &app_ring(&ctx)
+            ),
+            Verdict::Current
+        );
+        let entries = all_entries(&ctx).await;
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_retag_entry(&entries[0], "pages", 1);
+        assert_eq!(filtered_by_type(&ctx, "pages").await, [entries[0].id]);
+        assert_eq!(filtered_by_type(&ctx, "posts").await, Vec::<i64>::new());
+        let written = summary(report.path());
+        assert_eq!(written["complete"], true);
+        assert_eq!(
+            written["retag_entries"],
+            json!({"posts": "failed", "pages": "written"})
+        );
     })
     .await;
 }
@@ -1195,55 +1355,6 @@ async fn the_report_lists_the_images_without_alt_text_and_the_wide_ones() {
         assert_eq!(details["images_without_alt"], 0);
         assert_eq!(details["wide_images"], 1);
         assert!(!details.to_string().contains("panorama"), "{details}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_run_stops_before_the_row_whose_files_would_pass_the_report_budget() {
-    with_app(|_router, ctx| async move {
-        // A tag alone, then two rewrites, the second past the budget.
-        insert_post(&ctx, 1, Some(FIXED), None, None).await;
-        insert_post(&ctx, 2, Some(LEGACY), None, None).await;
-        insert_post(&ctx, 3, Some(LEGACY), None, None).await;
-        let (stored, normalised) = diff_labels(ContentEntity::Posts, 2);
-        let one_row = LEGACY.len() + unified_diff(&stored, &normalised, LEGACY, NORMALISED).len();
-        let scratch = ScratchDir::new("content-normalize-budget");
-        let options = NormalizeOptions {
-            mode: Mode::Apply,
-            report: scratch.path().join("run-1"),
-            report_budget: Some(u64::try_from(2 * one_row - 1).expect("small")),
-        };
-        let (output, result) = normalize_with(&ctx, &options).await;
-        let message = result.expect_err("past the budget").to_string();
-        assert!(
-            message.contains("content_normalize: posts 3: the report directory would pass"),
-            "{message}"
-        );
-        assert!(message.contains("argument `report`"), "{message}");
-        assert!(
-            output.contains("posts 2 (tag missing_tag): rewritten as revision 1"),
-            "{output}"
-        );
-        // Post 3 is as it was, with no file; the rows before it are done,
-        // and the run's entry counts the tag.
-        let posts = all_posts(&ctx).await;
-        assert_eq!(posts[1].content.as_deref(), Some(NORMALISED));
-        assert_eq!(posts[2].content.as_deref(), Some(LEGACY));
-        assert_eq!(posts[2].content_mac, None);
-        assert_eq!(
-            report_files(&options.report),
-            [
-                "posts-2.before.html".to_owned(),
-                "posts-2.diff".to_owned(),
-                SUMMARY_FILE.to_owned(),
-            ]
-            .into()
-        );
-        assert_eq!(history(&ctx).await, (1, 2));
-        let written = summary(&options.report);
-        assert_eq!(written["complete"], false);
-        assert_eq!(written["retag_entry"], "written");
     })
     .await;
 }

@@ -4,9 +4,10 @@
 //! needed (ADR 0013 §6, editor.md §8.3, data-migration.md §7.3).
 //!
 //! ```sh
-//! backend3-cli task content_normalize              # dry run: reports and writes the report, writes nothing to the database
-//! backend3-cli task content_normalize mode:apply   # writes the new tags and bodies
-//! backend3-cli task content_normalize mode:apply report:/tmp/content_normalize/after-rotation
+//! # dry run: reports and writes the report, writes nothing to the database
+//! backend3-cli task content_normalize report:/data/backend3/content_normalize/dry-run-1
+//! # writes the new tags and bodies
+//! backend3-cli task content_normalize mode:apply report:/data/backend3/content_normalize/apply-1
 //! ```
 //!
 //! An operator runs it after a change of `POLICY_VERSION`, after a key
@@ -21,14 +22,19 @@
 //!
 //! What a run does, all of it under the task lock (ADR 0016 §4):
 //!
-//! 1. **The report directory.** The `report` argument, or a new directory
-//!    below `/tmp/content_normalize` named after the run's start and mode,
+//! 1. **The report directory.** The `report` argument, which every run
+//!    names, as the import names its own (research: DECISIONS R71 (D337)),
 //!    is checked to lie outside `settings.media.root`, which the media
 //!    server publishes, on the canonical form of its nearest existing
 //!    ancestor, before anything is created; it is then created, with its
 //!    missing parents, readable by the owner only, or, when it exists, used
 //!    only while it is an empty directory, so a run never mixes with another
-//!    run's report.
+//!    run's report. A run without it is refused with the other arguments,
+//!    before the lock and before any row is read. The operator gives a
+//!    directory on a volume of the operator's choice that outlives the pod,
+//!    such as the uploads volume beside `settings.media.root`, copies the
+//!    report off the pod afterwards and then removes it from that volume
+//!    (editor.md §8.3).
 //! 2. **The rows.** It reads the posts, then the pages, with a body, live or
 //!    in the trash, in batches of at most 100 rows and 16 MiB
 //!    (`models::content_normalize::read_batch`), and for each one the verdict
@@ -42,29 +48,26 @@
 //!    body that it rewrites, or would rewrite, go into the report directory
 //!    first, as `<table>-<id>.before.html`, with the diff as
 //!    `<table>-<id>.diff`, so a failed file write stops the run before that
-//!    row is written. In the default directory, which lies in the pod's
-//!    small `/tmp`, the two files of a row are first counted against
-//!    `DEFAULT_REPORT_BUDGET`, and a row that would pass it stops the run
-//!    before its files and its write, naming the argument `report`. A dry
-//!    run writes nothing to the database. Each write is a compare-and-set on
-//!    what was read: a row that changed meanwhile is skipped, and the change
-//!    stands.
+//!    row is written. A dry run writes nothing to the database. Each write
+//!    is a compare-and-set on what was read: a row that changed meanwhile is
+//!    skipped, and the change stands.
 //! 4. **The end.** After the last row, or after an error stopped the run,
-//!    an applying run that wrote a tag alone writes the run's one entry that
-//!    counts those rows, and every run writes `summary.json` into the report
-//!    directory, last, then prints its counts and what became of that entry
-//!    (written, not needed, or failed). The run's error is the first of the
-//!    walk's, the summary's and the entry's, with the others' messages after
-//!    it. A run that refused a body fails after the other rows, naming the
-//!    summary. Every report file is created new (never overwriting one) and
-//!    readable by the owner only (mode `0600`), and synced to disk.
+//!    an applying run writes, for each table in which it wrote a tag alone,
+//!    the run's entry about that table that counts those rows (research:
+//!    DECISIONS R71 (D339)), and every run writes `summary.json` into the
+//!    report directory, last, then prints its counts and what became of each
+//!    entry (written, not needed, or failed). The run's error is the first of
+//!    the walk's, the summary's and the entries', with the others' messages
+//!    after it. A run that refused a body fails after the other rows, naming
+//!    the summary. Every report file is created new (never overwriting one)
+//!    and readable by the owner only (mode `0600`), and synced to disk.
 //!
 //! A run that finds the lock held prints one line and returns successfully.
 //! A second run after a successful `mode:apply` writes nothing: every row it
 //! selected is at the fixed point under the current tag by then. Each row is
 //! written on its own, so an interrupted run leaves every row either as it
 //! was or as the run wrote it, and the next run takes up the rest; only the
-//! run's one entry for the new tags is then missing, for the tags that it
+//! run's entries for the new tags are then missing, for the tags that it
 //! wrote before it stopped.
 
 use std::{
@@ -81,7 +84,7 @@ use crate::{
     app::clock,
     domain::{
         content_normalize::{
-            BEFORE_SUFFIX, DIFF_SUFFIX, Mode, NormalizeOptions, Outcome, Plan, ReportBudget,
+            BEFORE_SUFFIX, DIFF_SUFFIX, Mode, NormalizeOptions, Outcome, Plan, RetagEntries,
             RetagEntry, RowReport, RunSummary, SKIPPED_RUN, SUMMARY_FILE, Step, TASK_NAME, Totals,
             check_report_outside_media_root, plan, removal_counts, render_footer, render_header,
             render_row, retag_details, rewrite_details, row_file_stem, rule_counts, sha256_hex,
@@ -106,7 +109,7 @@ pub const REPORT_FILE_MODE: u32 = 0o600;
 pub const REPORT_DIR_MODE: u32 = 0o700;
 
 /// The task: `backend3-cli task content_normalize [mode:dry-run|mode:apply]
-/// [report:<directory>]`.
+/// report:<directory>`.
 pub struct ContentNormalize;
 
 #[async_trait]
@@ -116,7 +119,8 @@ impl Task for ContentNormalize {
             name: TASK_NAME.to_owned(),
             detail: "Brings every post and page body back to S(normalise(content)) under the \
                      current policy and key: reports it (mode:dry-run, the default), or writes \
-                     new tags, and new bodies with their revisions (mode:apply) (editor.md §8.3)"
+                     new tags, and new bodies with their revisions (mode:apply); needs report, \
+                     a new or empty directory for the run report (editor.md §8.3)"
                 .to_owned(),
         }
     }
@@ -133,14 +137,15 @@ impl Task for ContentNormalize {
     ///
     /// # Errors
     ///
-    /// Every refusal of `NormalizeOptions::from_arguments`, before the lock
-    /// is taken; settings that do not read and a context without the content
+    /// Every refusal of `NormalizeOptions::from_arguments`, a missing
+    /// `report` among them, before the lock is taken and before any row is
+    /// read; settings that do not read and a context without the content
     /// write service; the errors of [`with_task_lock`] and of [`normalize`];
     /// and a stdout that does not take [`SKIPPED_RUN`]. A run that finds the
     /// lock held returns `Ok(())`.
     async fn run(&self, ctx: &AppContext, vars: &task::Vars) -> Result<()> {
         let started_at = clock(ctx)?.now();
-        let options = NormalizeOptions::from_arguments(&vars.cli, vars.args(), started_at)
+        let options = NormalizeOptions::from_arguments(&vars.cli, vars.args())
             .map_err(|refusal| Error::Message(refusal.to_string()))?;
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let sanitising = ctx.shared_store.get::<ContentSanitising>().ok_or_else(|| {
@@ -178,8 +183,8 @@ impl Task for ContentNormalize {
 
 /// One run of the task, as [`ContentNormalize`] runs it under its lock: the
 /// report directory, every row of the posts and then the pages, the run's
-/// entry for the new tags, the summary and the counts (the module
-/// documentation).
+/// entries for the new tags, one per table, the summary and the counts (the
+/// module documentation).
 ///
 /// - `db`: the application's pool, on which every write is a transaction or
 ///   a statement of its own.
@@ -199,15 +204,14 @@ impl Task for ContentNormalize {
 /// Before anything is read: a report directory inside the media root, not
 /// a directory, not empty, or that cannot be created or listed, each naming
 /// the argument `report`. While the rows are read: a failed query or write,
-/// a report file that cannot be written, a report that would pass its
-/// budget (`options.report_budget`, naming the argument `report`) and a
-/// sanitiser that is busy or panicked; the rows done before it stay done,
-/// the run's entry for the new tags and the summary are still written, and
-/// a second run takes up the rest. Then a summary or an entry for the new
-/// tags that could not be written; when more than one of these failed, the
-/// error is the first, with the others' messages after it. At the end:
-/// `domain::content_normalize::Incomplete` when a body was refused. A failed
-/// write to `out` too.
+/// a report file that cannot be written and a sanitiser that is busy or
+/// panicked; the rows done before it stay done, the run's entries for the
+/// new tags and the summary are still written, and a second run takes up
+/// the rest. Then a summary or an entry for the new tags that could not be
+/// written, each entry's error naming its table; when more than one of
+/// these failed, the error is the first, with the others' messages after
+/// it. At the end: `domain::content_normalize::Incomplete` when a body was
+/// refused. A failed write to `out` too.
 pub async fn normalize(
     db: &DatabaseConnection,
     sanitising: &ContentSanitising,
@@ -223,46 +227,71 @@ pub async fn normalize(
     let mut run = RunState {
         totals: Totals::default(),
         rows: Vec::new(),
-        budget: options.report_budget.map(ReportBudget::new),
     };
     let walked = walk(db, sanitising, options, &mut run, out).await;
-    // The new tags of the rows done so far are committed, so their entry is
-    // written whatever stopped the run.
-    let entry = match (options.mode, retag_details(&run.totals)) {
-        (Mode::Apply, Some(details)) => Some(record_retags(db, details).await),
-        _ => None,
-    };
-    let retag_entry = match &entry {
-        None => RetagEntry::NotNeeded,
-        Some(Ok(_)) => RetagEntry::Written,
-        Some(Err(_)) => RetagEntry::Failed,
-    };
+    // The new tags of the rows done so far are committed, so their entries
+    // are written whatever stopped the run.
+    let (entries, entry_errors) = record_retag_entries(db, options.mode, &run.totals).await;
     let summary = summary_json(&RunSummary {
         mode: options.mode,
         started_at,
         complete: walked.is_ok(),
         totals: &run.totals,
-        retag_entry,
+        retag_entries: entries,
         rows: &run.rows,
     });
     let summary_written =
         write_report_file(&options.report, SUMMARY_FILE, summary.into_bytes()).await;
-    print(out, &render_footer(options.mode, &run.totals, retag_entry))?;
-    let entry_written = match entry {
-        Some(Err(error)) => Err(Error::Message(format!(
-            "{TASK_NAME}: the new tags were written, but the activity entry that counts them \
-             was not ({error})"
-        ))),
-        None | Some(Ok(_)) => Ok(()),
-    };
+    print(out, &render_footer(options.mode, &run.totals, entries))?;
+    let [posts_entry, pages_entry] = entry_errors;
     // The error that stopped the run first, since it is the cause of the
     // others; theirs follow it, so that a failed entry is never hidden
     // behind the walk's error.
-    first_of([walked, summary_written, entry_written])?;
+    first_of([walked, summary_written, posts_entry, pages_entry])?;
     run.totals
         .finished(&options.report)
         .map_err(|incomplete| Error::Message(incomplete.to_string()))?;
     Ok(run.totals)
+}
+
+/// Writes an applying run's entry for the new tags of each table in which
+/// it wrote a tag alone, an `update` by the system about that table
+/// (`models::content_normalize::record_retags`; research: DECISIONS R71
+/// (D339)), the posts' first, and tells what became of each. A failed entry
+/// does not keep the other from being written.
+///
+/// - `db`: the application's pool; each entry is a statement of its own.
+/// - `mode`: the run's mode; a dry run writes none.
+/// - `totals`: what the run did, whose new tags per table the entries count
+///   (`domain::content_normalize::retag_details`).
+///
+/// Returns the state of each entry, and the error of each table in the
+/// order of `ContentEntity::ALL`, `Ok(())` for an entry that was written or
+/// not needed.
+async fn record_retag_entries(
+    db: &DatabaseConnection,
+    mode: Mode,
+    totals: &Totals,
+) -> (RetagEntries, [Result<()>; 2]) {
+    let mut entries = RetagEntries::default();
+    let mut errors = [Ok(()), Ok(())];
+    for (entity, error) in ContentEntity::ALL.into_iter().zip(&mut errors) {
+        let Some(details) = retag_details(totals, entity).filter(|_| mode == Mode::Apply) else {
+            continue;
+        };
+        match record_retags(db, entity, details).await {
+            Ok(_) => entries.set(entity, RetagEntry::Written),
+            Err(failure) => {
+                entries.set(entity, RetagEntry::Failed);
+                *error = Err(Error::Message(format!(
+                    "{TASK_NAME}: the new tags of {} were written, but the activity entry that \
+                     counts them was not ({failure})",
+                    entity.as_str()
+                )));
+            }
+        }
+    }
+    (entries, errors)
 }
 
 /// The first error of `results`, with the messages of the later errors
@@ -297,9 +326,6 @@ struct RunState {
     totals: Totals,
     /// Every selected row, for the summary.
     rows: Vec<RowReport>,
-    /// The bytes of row files that the run may still write into its report
-    /// directory, `None` for no bound (`NormalizeOptions::report_budget`).
-    budget: Option<ReportBudget>,
 }
 
 /// Every row of the posts and then the pages, in batches, each through
@@ -406,7 +432,7 @@ async fn normalize_row(
                 verdict,
                 settled,
             };
-            rewrite_row(db, options, &mut run.budget, target).await?
+            rewrite_row(db, options, target).await?
         }
     };
     run.totals.count(entity, plan, step);
@@ -457,13 +483,10 @@ struct RowRewrite<'a> {
 }
 
 /// A row whose body is off the fixed point: its replaced bytes and its diff
-/// into the report directory first, once the budget has taken them, then,
-/// in an applying run, the new body with its revision and entry
-/// (`models::content_normalize::rewrite`).
+/// into the report directory first, then, in an applying run, the new body
+/// with its revision and entry (`models::content_normalize::rewrite`).
 ///
 /// - `db`, `options`: as for [`normalize`].
-/// - `budget`: the run's budget of row files, which takes this row's, or
-///   `None` for no bound.
 /// - `target`: the row, its body, the verdict on its tag and what the
 ///   normaliser made of it.
 ///
@@ -472,13 +495,10 @@ struct RowRewrite<'a> {
 ///
 /// # Errors
 ///
-/// A report whose budget this row's files would pass, before any file of
-/// the row is written; a report file that cannot be written; and a failed
-/// write.
+/// A report file that cannot be written, and a failed write.
 async fn rewrite_row(
     db: &DatabaseConnection,
     options: &NormalizeOptions,
-    budget: &mut Option<ReportBudget>,
     target: RowRewrite<'_>,
 ) -> Result<Step> {
     let RowRewrite {
@@ -490,18 +510,6 @@ async fn rewrite_row(
     } = target;
     let stem = row_file_stem(entity, row.id);
     let diff = settled.diff.clone().unwrap_or_default();
-    if let Some(budget) = budget {
-        // Both files or neither: the operator never finds a row's replaced
-        // bytes without its diff. A `usize` always fits a `u64` here.
-        let needed = u64::try_from(body.len() + diff.len()).unwrap_or(u64::MAX);
-        budget.take(needed).map_err(|full| {
-            Error::Message(format!(
-                "{TASK_NAME}: {} {}: {full}",
-                entity.as_str(),
-                row.id
-            ))
-        })?;
-    }
     // The replaced bytes reach the report before the row changes, so a run
     // that stops between the two has lost no byte.
     write_report_file(

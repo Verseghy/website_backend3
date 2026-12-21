@@ -17,13 +17,18 @@
 //!
 //! - **The arguments** ([`NormalizeOptions::from_arguments`]): `mode`,
 //!   [`DRY_RUN`] by default (ADR 0017), or [`APPLY`]; and `report`, the
-//!   directory of the run report, by default a new directory below
-//!   [`DEFAULT_REPORT_PARENT`] named after the run's start and mode
-//!   ([`default_report_dir`]). Every other argument, an argument given
-//!   twice, an empty value, another mode and a report path that is not
-//!   absolute and plain are refused with a message that names the argument.
-//!   The task checks the directory itself, and that it is not inside the
-//!   published media root ([`check_report_outside_media_root`]).
+//!   directory of the run report, which is required, as the import's is
+//!   (`domain::import_mysql::options`): the report is the only copy of the
+//!   replaced bytes of a body that no revision holds, such as one written
+//!   outside the write service by a manual SQL fix, or a page's whose newest
+//!   revision is a version 1 snapshot, which reads as the empty body
+//!   (research: DECISIONS R76 (D353)), so the operator names a place that
+//!   outlives the pod rather than the run choosing one (research: DECISIONS
+//!   R71 (D337), R76 (D356)). Every other argument, an argument given twice,
+//!   an empty value, another mode, a missing `report` and a report path that
+//!   is not absolute and plain are refused with a message that names the
+//!   argument. The task checks the directory itself, and that it is not
+//!   inside the published media root ([`check_report_outside_media_root`]).
 //! - **The selection** ([`renormalise`], [`plan`]): every row with a body,
 //!   live or in the trash, is read and its `c' = S(normalise(content))`
 //!   made, where `normalise` is the importer's normaliser and `S` the
@@ -44,9 +49,12 @@
 //!   comes in between wins ([`Step::Skipped`]).
 //! - **The activity log** (ADR 0011 §5): a rewrite's entry holds the
 //!   SHA-256 of the bytes it replaced and the rule counts of the normaliser
-//!   ([`rewrite_details`]); one entry per run counts the rows whose tag
-//!   alone was rewritten ([`retag_details`]); a run that changes nothing,
-//!   and every dry run, writes none.
+//!   ([`rewrite_details`]); one entry per table and run, about that table as
+//!   the import's entries are, counts the rows of the table whose tag alone
+//!   was rewritten ([`retag_details`]), so that the activity log's type
+//!   filter finds it (research: DECISIONS R71 (D339)); a table without such
+//!   a row gets none, and a run that changes nothing, and every dry run,
+//!   writes none.
 //! - **The report** ([`row_file_stem`], [`unified_diff`](diff::unified_diff),
 //!   [`summary_json`]): for each body that the run rewrites or would
 //!   rewrite, the replaced bytes and a readable diff go into the report
@@ -55,9 +63,7 @@
 //!   selected row is written last, with the findings that the importer
 //!   records too (editor.md §7.6, data-migration.md §7.2): the images without
 //!   alt text, which block the body's next admin save, and those wider than
-//!   the bound. A run in the default directory, in the pod's small `/tmp`,
-//!   stops before its row files pass [`DEFAULT_REPORT_BUDGET`]
-//!   ([`ReportBudget`]). The lines on stdout ([`render_header`],
+//!   the bound. The lines on stdout ([`render_header`],
 //!   [`render_row`], [`render_footer`]) name each selected row by its table
 //!   and id, never by its title or its bytes.
 //!
@@ -84,6 +90,7 @@ use super::{
         integrity::{ContentEntity, Verdict},
         serve::ReadRefusal,
     },
+    task_arguments::repeated_key,
 };
 
 /// The task's name, as `backend3-cli task content_normalize` calls it and
@@ -104,28 +111,13 @@ pub const DRY_RUN: &str = "dry-run";
 /// The value of [`MODE`] for a run that writes.
 pub const APPLY: &str = "apply";
 
-/// The directory below which a run without a [`REPORT`] argument makes its
-/// report directory. A backend3 pod's root file system is read-only, and the
-/// one writable place besides the uploads volume, whose public part the
-/// media server publishes, is its `emptyDir` at `/tmp` (ADR 0023 §8), from
-/// which `oc cp` copies the report out; it goes with the pod.
-pub const DEFAULT_REPORT_PARENT: &str = "/tmp/content_normalize";
+/// The task's arguments, in the order of its usage line ([`USAGE`]).
+pub const ARGUMENTS: [&str; 2] = [MODE, REPORT];
 
-/// The most bytes of row files (a body's replaced bytes and its diff) that a
-/// run without a [`REPORT`] argument writes into its report directory below
-/// [`DEFAULT_REPORT_PARENT`]. That `emptyDir` holds 64 MiB
-/// (website_k8s@f727496:verseghy-website/backend3/deployment.yaml), and the
-/// kubelet evicts the pod, which serves requests, once it holds more; half
-/// of it is left to the summary, written last, and to the pod's other uses
-/// of `/tmp` (ADR 0023 §8). A diff can hold both bodies whole, so a few of
-/// the largest bodies the write service stores fill it ([`ReportBudget`]).
-/// A run with a [`REPORT`] argument has no such bound: its operator chose a
-/// directory with room for the report.
-pub const DEFAULT_REPORT_BUDGET: u64 = 32 * 1024 * 1024;
-
-/// The usage line, which every refusal of an argument ends with.
+/// The usage line, which every refusal of an argument ends with. `report`
+/// has no default (research: DECISIONS R71 (D337)).
 pub const USAGE: &str = "backend3-cli task content_normalize [mode:dry-run|mode:apply] \
-                         [report:<absolute path of a new or empty directory>]";
+                         report:<absolute path of a new or empty directory>";
 
 /// The name of the summary that a run writes last into its report
 /// directory.
@@ -165,14 +157,10 @@ impl Mode {
 pub struct NormalizeOptions {
     /// A dry run or an applying run.
     pub mode: Mode,
-    /// The report directory: the [`REPORT`] argument, absolute, or
-    /// [`default_report_dir`]. The task creates it when it is missing, and
-    /// otherwise uses it only when it is an empty directory.
+    /// The report directory: the [`REPORT`] argument, an absolute path. The
+    /// task creates it when it is missing, and otherwise uses it only when
+    /// it is an empty directory.
     pub report: PathBuf,
-    /// The most bytes of row files that the run writes into `report`
-    /// ([`ReportBudget`]): [`DEFAULT_REPORT_BUDGET`] for the default
-    /// directory, and `None`, no bound, for a [`REPORT`] argument.
-    pub report_budget: Option<u64>,
 }
 
 /// An argument that the task refuses. The `Display` text is the message the
@@ -197,10 +185,11 @@ pub enum ArgumentError {
         /// The repeated key.
         name: &'static str,
     },
-    /// [`MODE`] or [`REPORT`] with an empty value.
+    /// [`MODE`] or [`REPORT`] with an empty value. The usage line says which
+    /// of them may be left out for its default.
     #[error(
-        "Refusing to run task `content_normalize`: the argument `{name}` has no value; give one, \
-         or leave the argument out for its default. Usage: {USAGE}. Nothing was read or written."
+        "Refusing to run task `content_normalize`: the argument `{name}` has no value; write its \
+         value after the colon. Usage: {USAGE}. Nothing was read or written."
     )]
     Empty {
         /// The key without a value.
@@ -215,14 +204,26 @@ pub enum ArgumentError {
         /// The refused value.
         value: String,
     },
+    /// No [`REPORT`]: the operator names where the report goes, as for the
+    /// import (research: DECISIONS R71 (D337)), because it is the only copy
+    /// of the replaced bytes of a body that no revision holds.
+    #[error(
+        "Refusing to run task `content_normalize`: the argument `report` is missing; give a new or \
+         an empty directory for the run report, as an absolute path outside settings.media.root \
+         on a volume that outlives the pod, such as the uploads volume, as in \
+         report:<directory>. The report keeps the replaced bytes of every body that the run \
+         changes, so copy it off the pod afterwards (editor.md §8.3). Usage: {USAGE}. Nothing was \
+         read or written."
+    )]
+    ReportMissing,
     /// A [`REPORT`] that is not an absolute path, or one with a `..`
     /// component, which would make the check that keeps the report out of
     /// the media root depend on where the command runs and on the links on
     /// the way.
     #[error(
         "Refusing to run task `content_normalize`: the argument `report` must be an absolute \
-         path without `..` components, such as report:/tmp/content_normalize/run-1, not \
-         {value:?}. Usage: {USAGE}. Nothing was read or written."
+         path without `..` components, such as report:/data/backend3/content_normalize/run-1, \
+         not {value:?}. Usage: {USAGE}. Nothing was read or written."
     )]
     ReportPath {
         /// The refused value.
@@ -250,38 +251,36 @@ impl NormalizeOptions {
     ///   (`Vars::cli`), in which only the last of two equal keys is kept.
     /// - `given`: the same arguments as they were typed (`Vars::args`), from
     ///   which an argument given twice is told.
-    /// - `started_at`: the run's start on the app clock, which names the
-    ///   default report directory ([`default_report_dir`]).
     ///
     /// # Errors
     ///
     /// The first problem, in this order: a key other than [`MODE`] and
     /// [`REPORT`] (the first in key order), either of them given more than
-    /// once, either with an empty value, a mode other than [`DRY_RUN`] and
-    /// [`APPLY`], and a report path that is not absolute or has a `..`
+    /// once ([`MODE`] named first when both are), either with an empty
+    /// value, a mode other than [`DRY_RUN`] and [`APPLY`], a missing
+    /// [`REPORT`], and a report path that is not absolute or has a `..`
     /// component.
     pub fn from_arguments(
         arguments: &BTreeMap<String, String>,
         given: &[String],
-        started_at: DateTime<Utc>,
     ) -> Result<Self, ArgumentError> {
         if let Some(name) = arguments
             .keys()
-            .find(|name| name.as_str() != MODE && name.as_str() != REPORT)
+            .find(|name| !ARGUMENTS.contains(&name.as_str()))
         {
             return Err(ArgumentError::Unknown { name: name.clone() });
         }
-        for name in [MODE, REPORT] {
-            // The key ends at the first colon, as Loco reads it.
-            let times = given
-                .iter()
-                .filter(|token| token.split_once(':').is_some_and(|(key, _)| key == name))
-                .count();
-            if times > 1 {
-                return Err(ArgumentError::Repeated { name });
-            }
+        // The rule that every task shares reads the keys as Loco reads them.
+        // It is asked one key at a time, in the order of `ARGUMENTS`, so that
+        // the refusal names `mode` when both keys are repeated, as it always
+        // has, rather than the key whose second occurrence comes first.
+        if let Some(name) = ARGUMENTS
+            .into_iter()
+            .find_map(|name| repeated_key(&[name], given))
+        {
+            return Err(ArgumentError::Repeated { name });
         }
-        for name in [MODE, REPORT] {
+        for name in ARGUMENTS {
             if arguments.get(name).is_some_and(String::is_empty) {
                 return Err(ArgumentError::Empty { name });
             }
@@ -295,26 +294,14 @@ impl NormalizeOptions {
                 });
             }
         };
-        let (report, report_budget) = match arguments.get(REPORT) {
-            None => (
-                default_report_dir(started_at, mode),
-                Some(DEFAULT_REPORT_BUDGET),
-            ),
-            Some(value) => {
-                let path = PathBuf::from(value);
-                if !is_plain_absolute(&path) {
-                    return Err(ArgumentError::ReportPath {
-                        value: value.clone(),
-                    });
-                }
-                (path, None)
-            }
-        };
-        Ok(Self {
-            mode,
-            report,
-            report_budget,
-        })
+        let value = arguments.get(REPORT).ok_or(ArgumentError::ReportMissing)?;
+        let report = PathBuf::from(value);
+        if !is_plain_absolute(&report) {
+            return Err(ArgumentError::ReportPath {
+                value: value.clone(),
+            });
+        }
+        Ok(Self { mode, report })
     }
 }
 
@@ -326,22 +313,6 @@ fn is_plain_absolute(path: &Path) -> bool {
         && path
             .components()
             .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
-}
-
-/// The report directory of a run without a [`REPORT`] argument:
-/// `<DEFAULT_REPORT_PARENT>/<start>-<mode>`, the start in UTC to the
-/// millisecond, such as `/tmp/content_normalize/20261220T210503.123Z-dry-run`,
-/// so that two runs never share one and `ls` lists them in order.
-///
-/// - `started_at`: the run's start on the app clock.
-/// - `mode`: the run's mode.
-#[must_use]
-pub fn default_report_dir(started_at: DateTime<Utc>, mode: Mode) -> PathBuf {
-    Path::new(DEFAULT_REPORT_PARENT).join(format!(
-        "{}-{}",
-        started_at.format("%Y%m%dT%H%M%S%.3fZ"),
-        mode.as_str()
-    ))
 }
 
 /// Refuses a report directory that is the media root or lies below it: the
@@ -672,13 +643,6 @@ impl Totals {
         }
     }
 
-    /// The rows of both tables whose tag alone the run rewrote: the count
-    /// that an applying run's one entry for them holds.
-    #[must_use]
-    pub const fn retagged(&self) -> u64 {
-        self.posts.retag + self.pages.retag
-    }
-
     /// Whether the run finished every row it selected: no body was refused.
     /// A row that changed after it was read is done: the change that came in
     /// between stored a body of its own, tagged by the write service.
@@ -715,91 +679,19 @@ pub struct Incomplete {
     pub summary: String,
 }
 
-/// The bytes of row files that a run may still write into its report
-/// directory ([`DEFAULT_REPORT_BUDGET`]), counted before each row's files
-/// are written, so that a run stops before its report fills the pod's
-/// `/tmp` rather than after.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReportBudget {
-    /// The most bytes.
-    limit: u64,
-    /// The bytes taken so far.
-    used: u64,
-}
-
-impl ReportBudget {
-    /// A budget of `limit` bytes, none of them taken.
-    ///
-    /// - `limit`: the most bytes of row files.
-    #[must_use]
-    pub const fn new(limit: u64) -> Self {
-        Self { limit, used: 0 }
-    }
-
-    /// The bytes taken so far.
-    #[must_use]
-    pub const fn used(&self) -> u64 {
-        self.used
-    }
-
-    /// Takes `bytes` for one row's files, or refuses them and takes nothing
-    /// when they would pass the limit. The files of one row are never split:
-    /// a row's replaced bytes and its diff are written together or not at
-    /// all.
-    ///
-    /// - `bytes`: the size of the row's files together.
-    ///
-    /// # Errors
-    ///
-    /// [`ReportFull`] when the bytes taken so far and `bytes` together are
-    /// more than the limit.
-    pub const fn take(&mut self, bytes: u64) -> Result<(), ReportFull> {
-        match self.used.checked_add(bytes) {
-            Some(total) if total <= self.limit => {
-                self.used = total;
-                Ok(())
-            }
-            _ => Err(ReportFull {
-                limit: self.limit,
-                used: self.used,
-                needed: bytes,
-            }),
-        }
-    }
-}
-
-/// The next row's files would pass the run's [`ReportBudget`]: the run
-/// stops before it, and before it writes that row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the report directory would pass its bound of {limit} bytes of row files ({used} written, \
-     {needed} more for this row's replaced bytes and diff), so the run stopped before this row. \
-     The default report directory is in the pod's /tmp, an emptyDir of 64 MiB whose overflow \
-     evicts the pod (ADR 0023 §8). Run it again with the argument `report` naming a new \
-     directory on a volume with room, outside settings.media.root; the rows before this one are \
-     as the run left them"
-)]
-pub struct ReportFull {
-    /// The bound.
-    pub limit: u64,
-    /// The bytes written before this row.
-    pub used: u64,
-    /// The bytes of this row's files.
-    pub needed: u64,
-}
-
-/// What became of an applying run's one entry for the rows whose tag alone
-/// it rewrote ([`retag_details`]), for the last lines of the output and the
-/// summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What became of an applying run's entry for the rows of one table whose
+/// tag alone it rewrote ([`retag_details`]), for the last lines of the output
+/// and the summary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RetagEntry {
     /// It was written.
     Written,
     /// None was needed: a dry run, or an applying run that rewrote no tag
-    /// alone.
+    /// alone in the table.
+    #[default]
     NotNeeded,
-    /// It was needed, but its write failed: the new tags stand without it,
-    /// and the run fails, naming the error.
+    /// It was needed, but its write failed: the table's new tags stand
+    /// without it, and the run fails, naming the error.
     Failed,
 }
 
@@ -816,27 +708,62 @@ impl RetagEntry {
     }
 }
 
-/// The `details` of an applying run's one entry for the rows whose tag
-/// alone it rewrote (editor.md §8.3: "One activity entry per run counts
-/// these rows"): the task, the count per table and the policy of the new
-/// tags. `None` when the run rewrote no tag alone, so that a run that
-/// changes nothing writes no entry.
+/// What became of an applying run's entries for the rows whose tag alone it
+/// rewrote, one per table (research: DECISIONS R71 (D339)); each starts as
+/// [`RetagEntry::NotNeeded`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetagEntries {
+    /// The entry of the posts.
+    pub posts: RetagEntry,
+    /// The entry of the pages.
+    pub pages: RetagEntry,
+}
+
+impl RetagEntries {
+    /// What became of the entry of `entity`.
+    ///
+    /// - `entity`: the table.
+    #[must_use]
+    pub const fn of(&self, entity: ContentEntity) -> RetagEntry {
+        match entity {
+            ContentEntity::Posts => self.posts,
+            ContentEntity::Pages => self.pages,
+        }
+    }
+
+    /// Records what became of the entry of `entity`.
+    ///
+    /// - `entity`: the table.
+    /// - `entry`: what became of its entry.
+    pub const fn set(&mut self, entity: ContentEntity, entry: RetagEntry) {
+        match entity {
+            ContentEntity::Posts => self.posts = entry,
+            ContentEntity::Pages => self.pages = entry,
+        }
+    }
+}
+
+/// The `details` of an applying run's entry for the rows of `entity` whose
+/// tag alone it rewrote, an `update` about that table (editor.md §8.3, as
+/// the maintainer answered D339, "One entry per table": research: DECISIONS
+/// R71): the task, the count of the table's new tags and their policy. The
+/// table is the entry's `entity_type`, as an import entry names its table
+/// (data-migration.md §5.4), so the activity log's type filter finds it.
+/// `None` when the run rewrote no tag alone in the table, so that a table
+/// that the run did not change gets no entry and a run that changes nothing
+/// writes none.
 ///
 /// - `totals`: what the run did.
+/// - `entity`: the table.
 #[must_use]
-pub fn retag_details(totals: &Totals) -> Option<Map<String, Value>> {
-    if totals.retagged() == 0 {
+pub fn retag_details(totals: &Totals, entity: ContentEntity) -> Option<Map<String, Value>> {
+    let retagged = totals.of(entity).retag;
+    if retagged == 0 {
         return None;
     }
     let mut details = Map::new();
     details.insert("task".to_owned(), TASK_NAME.into());
-    details.insert(
-        "retagged".to_owned(),
-        json!({
-            ContentEntity::Posts.as_str(): totals.posts.retag,
-            ContentEntity::Pages.as_str(): totals.pages.retag,
-        }),
-    );
+    details.insert("retagged".to_owned(), retagged.into());
     details.insert("policy".to_owned(), POLICY_VERSION.into());
     Some(details)
 }
@@ -978,14 +905,14 @@ pub fn render_row(row: &RowReport) -> String {
 }
 
 /// The last lines of a run's output: the counts of each table, and what
-/// became of the run's entry for the new tags.
+/// became of the run's entries for the new tags, one per table.
 ///
 /// - `mode`: the run's mode.
 /// - `totals`: what it did.
-/// - `retag_entry`: what became of the entry of [`retag_details`]; in a dry
-///   run, which writes none, it is not read.
+/// - `entries`: what became of the entries of [`retag_details`]; in a dry
+///   run, which writes none, they are not read.
 #[must_use]
-pub fn render_footer(mode: Mode, totals: &Totals, retag_entry: RetagEntry) -> String {
+pub fn render_footer(mode: Mode, totals: &Totals, entries: RetagEntries) -> String {
     let mut out = String::new();
     let (retag, rewrite) = match mode {
         Mode::DryRun => ("would get a new tag", "would be rewritten"),
@@ -1005,25 +932,41 @@ pub fn render_footer(mode: Mode, totals: &Totals, retag_entry: RetagEntry) -> St
             counts.skipped,
         );
     }
-    out.push_str(match (mode, retag_entry) {
-        (Mode::DryRun, _) => "nothing was written to the database\n",
-        (Mode::Apply, RetagEntry::Written) => "one activity entry counts the new tags\n",
-        (Mode::Apply, RetagEntry::NotNeeded) => {
-            "no tag alone was rewritten, so no entry counts them\n"
-        }
-        (Mode::Apply, RetagEntry::Failed) => {
-            "the activity entry that counts the new tags could not be written; the error below \
-             says why\n"
-        }
-    });
+    if mode == Mode::DryRun {
+        out.push_str("nothing was written to the database\n");
+        return out;
+    }
+    if entries == RetagEntries::default() {
+        out.push_str("no tag alone was rewritten, so no entry counts them\n");
+        return out;
+    }
+    // One line for both tables, each with what became of its entry, so that
+    // the footer is three lines whatever happened.
+    let states: Vec<String> = ContentEntity::ALL
+        .into_iter()
+        .map(|entity| {
+            let state = match entries.of(entity) {
+                RetagEntry::Written => "written",
+                RetagEntry::NotNeeded => "none needed",
+                RetagEntry::Failed => "could not be written, the error below says why",
+            };
+            format!("{} {state}", entity.as_str())
+        })
+        .collect();
+    let _ = writeln!(
+        out,
+        "the activity entries that count the new tags, one per table: {}",
+        states.join("; ")
+    );
     out
 }
 
 /// The summary that a run writes last into its report directory, as
 /// pretty-printed JSON with a final line feed: the task, the mode, the
 /// policy, the start, whether the run went through every row, the counts per
-/// table, what became of its entry for the new tags ([`RetagEntry::as_str`]),
-/// and every selected row with its verdict, plan, step, hashes, counts,
+/// table, what became of its entry for the new tags of each table
+/// ([`RetagEntry::as_str`]), and every selected row with its verdict, plan,
+/// step, hashes, counts,
 /// images without alt text and wide images (data-migration.md §7.2), and
 /// refusal.
 ///
@@ -1051,7 +994,10 @@ pub fn summary_json(run: &RunSummary<'_>) -> String {
             ContentEntity::Posts.as_str(): counts(&run.totals.posts),
             ContentEntity::Pages.as_str(): counts(&run.totals.pages),
         },
-        "retag_entry": run.retag_entry.as_str(),
+        "retag_entries": {
+            ContentEntity::Posts.as_str(): run.retag_entries.posts.as_str(),
+            ContentEntity::Pages.as_str(): run.retag_entries.pages.as_str(),
+        },
         "rows": rows,
     });
     let mut text = serde_json::to_string_pretty(&summary).unwrap_or_default();
@@ -1070,8 +1016,8 @@ pub struct RunSummary<'a> {
     pub complete: bool,
     /// What it did.
     pub totals: &'a Totals,
-    /// What became of its entry for the new tags.
-    pub retag_entry: RetagEntry,
+    /// What became of its entries for the new tags, one per table.
+    pub retag_entries: RetagEntries,
     /// Every selected row, in the order it read them.
     pub rows: &'a [RowReport],
 }
@@ -1194,10 +1140,10 @@ mod tests {
         (map, given)
     }
 
-    /// [`NormalizeOptions::from_arguments`] of `tokens` at [`start`].
+    /// [`NormalizeOptions::from_arguments`] of `tokens`.
     fn read(tokens: &[&str]) -> Result<NormalizeOptions, ArgumentError> {
         let (map, given) = arguments(tokens);
-        NormalizeOptions::from_arguments(&map, &given, start())
+        NormalizeOptions::from_arguments(&map, &given)
     }
 
     /// Every verdict that `verify` can give.
@@ -1313,6 +1259,11 @@ mod tests {
         ])
     }
 
+    fn any_retag_entries() -> impl Strategy<Value = RetagEntries> {
+        (any_retag_entry(), any_retag_entry())
+            .prop_map(|(posts, pages)| RetagEntries { posts, pages })
+    }
+
     /// A row of [`Plan::Rewrite`] written as revision 2, with no finding.
     fn rewritten_row(entity: ContentEntity, id: i64) -> RowReport {
         RowReport {
@@ -1340,40 +1291,39 @@ mod tests {
     }
 
     #[test]
-    fn without_arguments_a_run_is_a_dry_run_with_a_report_of_its_own() {
-        // The default directory, in the pod's small `/tmp`, has the budget;
-        // one that the operator names has none.
+    fn a_run_is_a_dry_run_by_default_and_always_names_its_report() {
         assert_eq!(
-            read(&[]),
-            Ok(NormalizeOptions {
-                mode: Mode::DryRun,
-                report: PathBuf::from("/tmp/content_normalize/20261220T210503.123Z-dry-run"),
-                report_budget: Some(DEFAULT_REPORT_BUDGET),
-            })
-        );
-        assert_eq!(
-            read(&["mode:apply"]),
-            Ok(NormalizeOptions {
-                mode: Mode::Apply,
-                report: PathBuf::from("/tmp/content_normalize/20261220T210503.123Z-apply"),
-                report_budget: Some(DEFAULT_REPORT_BUDGET),
-            })
-        );
-        assert_eq!(
-            read(&["mode:dry-run", "report:/srv/reports/run-1"]),
+            read(&["report:/srv/reports/run-1"]),
             Ok(NormalizeOptions {
                 mode: Mode::DryRun,
                 report: PathBuf::from("/srv/reports/run-1"),
-                report_budget: None,
             })
         );
-        // Half of the 64 MiB emptyDir.
-        assert_eq!(DEFAULT_REPORT_BUDGET, 32 * 1024 * 1024);
+        assert_eq!(
+            read(&[
+                "mode:apply",
+                "report:/data/backend3/content_normalize/run-2"
+            ]),
+            Ok(NormalizeOptions {
+                mode: Mode::Apply,
+                report: PathBuf::from("/data/backend3/content_normalize/run-2"),
+            })
+        );
+        // No report directory of its own: the operator names it (research:
+        // DECISIONS R71 (D337)), whatever the mode.
+        for tokens in [&[][..], &["mode:dry-run"], &["mode:apply"]] {
+            assert_eq!(
+                read(tokens),
+                Err(ArgumentError::ReportMissing),
+                "{tokens:?}"
+            );
+        }
+        assert_eq!(ARGUMENTS, [MODE, REPORT]);
     }
 
     #[test]
     fn every_refusal_names_its_argument_and_says_that_nothing_was_done() {
-        let cases: [(&[&str], ArgumentError, &str); 7] = [
+        let cases: [(&[&str], ArgumentError, &str); 9] = [
             (
                 &["mode:apply", "apply:yes"],
                 ArgumentError::Unknown {
@@ -1391,8 +1341,15 @@ mod tests {
                 ArgumentError::Repeated { name: REPORT },
                 "`report` is given more than once",
             ),
+            // Both repeated, `report` first: `mode` is named, the first key
+            // of the usage line.
             (
-                &["mode:"],
+                &["report:/a", "report:/b", "mode:apply", "mode:apply"],
+                ArgumentError::Repeated { name: MODE },
+                "`mode` is given more than once",
+            ),
+            (
+                &["mode:", "report:/a"],
                 ArgumentError::Empty { name: MODE },
                 "`mode` has no value",
             ),
@@ -1407,6 +1364,11 @@ mod tests {
                     value: "Apply".to_owned(),
                 },
                 "not \"Apply\"",
+            ),
+            (
+                &["mode:apply"],
+                ArgumentError::ReportMissing,
+                "the argument `report` is missing",
             ),
             (
                 &["report:reports/run-1"],
@@ -1440,9 +1402,7 @@ mod tests {
     #[test]
     fn a_report_inside_the_media_root_is_refused_and_a_sibling_is_not() {
         let root = Path::new("/data/app/public");
-        assert!(
-            check_report_outside_media_root(Path::new("/tmp/content_normalize/x"), root).is_ok()
-        );
+        assert!(check_report_outside_media_root(Path::new("/srv/reports/x"), root).is_ok());
         assert!(
             check_report_outside_media_root(Path::new("/data/app/public-reports"), root).is_ok()
         );
@@ -1617,7 +1577,7 @@ mod tests {
             started_at: start(),
             complete: true,
             totals: &Totals::default(),
-            retag_entry: RetagEntry::NotNeeded,
+            retag_entries: RetagEntries::default(),
             rows: std::slice::from_ref(&row),
         }))
         .expect("JSON");
@@ -1651,39 +1611,6 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_takes_a_row_s_files_whole_or_not_at_all() {
-        let mut budget = ReportBudget::new(100);
-        assert_eq!(budget.take(60), Ok(()));
-        assert_eq!(budget.take(40), Ok(()));
-        assert_eq!(budget.used(), 100);
-        assert_eq!(
-            budget.take(1),
-            Err(ReportFull {
-                limit: 100,
-                used: 100,
-                needed: 1
-            })
-        );
-        assert_eq!(budget.used(), 100, "a refused row takes nothing");
-        let mut empty = ReportBudget::new(10);
-        assert!(empty.take(11).is_err());
-        assert_eq!(empty.take(10), Ok(()));
-        assert!(ReportBudget::new(u64::MAX).take(u64::MAX).is_ok());
-        let mut full = ReportBudget::new(u64::MAX);
-        full.take(u64::MAX).expect("the whole bound");
-        assert!(full.take(1).is_err(), "no overflow");
-        let message = ReportFull {
-            limit: DEFAULT_REPORT_BUDGET,
-            used: 3,
-            needed: 4,
-        }
-        .to_string();
-        assert!(message.contains("argument `report`"), "{message}");
-        assert!(message.contains("33554432 bytes"), "{message}");
-        assert!(message.contains("settings.media.root"), "{message}");
-    }
-
-    #[test]
     fn the_retag_entry_states_have_their_names() {
         assert_eq!(
             [
@@ -1693,6 +1620,23 @@ mod tests {
             ]
             .map(RetagEntry::as_str),
             ["written", "not_needed", "failed"]
+        );
+        // Each table's entry starts as not needed and is set on its own.
+        let mut entries = RetagEntries::default();
+        assert_eq!(
+            ContentEntity::ALL.map(|entity| entries.of(entity)),
+            [RetagEntry::NotNeeded; 2]
+        );
+        entries.set(ContentEntity::Pages, RetagEntry::Failed);
+        assert_eq!(entries.of(ContentEntity::Pages), RetagEntry::Failed);
+        assert_eq!(entries.of(ContentEntity::Posts), RetagEntry::NotNeeded);
+        entries.set(ContentEntity::Posts, RetagEntry::Written);
+        assert_eq!(
+            entries,
+            RetagEntries {
+                posts: RetagEntry::Written,
+                pages: RetagEntry::Failed,
+            }
         );
     }
 
@@ -1793,8 +1737,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_run_with_new_tags_alone_has_details_for_their_entry() {
-        assert_eq!(retag_details(&Totals::default()), None);
+    fn only_a_table_with_new_tags_alone_has_details_for_its_entry() {
+        for entity in ContentEntity::ALL {
+            assert_eq!(retag_details(&Totals::default(), entity), None);
+        }
         let rewrites_only = Totals {
             posts: Counts {
                 read: 3,
@@ -1803,7 +1749,7 @@ mod tests {
             },
             ..Totals::default()
         };
-        assert_eq!(retag_details(&rewrites_only), None);
+        assert_eq!(retag_details(&rewrites_only, ContentEntity::Posts), None);
         let totals = Totals {
             posts: Counts {
                 read: 5,
@@ -1816,20 +1762,36 @@ mod tests {
                 ..Counts::default()
             },
         };
-        assert_eq!(totals.retagged(), 3);
+        // One entry per table, each with its own count (research: DECISIONS
+        // R71 (D339)); the table is the entry's type, not a member here.
         assert_eq!(
-            retag_details(&totals).map(Value::Object),
+            retag_details(&totals, ContentEntity::Posts).map(Value::Object),
             Some(json!({
                 "task": "content_normalize",
-                "retagged": {"posts": 2, "pages": 1},
+                "retagged": 2,
                 "policy": POLICY_VERSION,
             }))
         );
+        assert_eq!(
+            retag_details(&totals, ContentEntity::Pages).map(Value::Object),
+            Some(json!({
+                "task": "content_normalize",
+                "retagged": 1,
+                "policy": POLICY_VERSION,
+            }))
+        );
+        // A table without a new tag alone gets no entry beside one that has.
+        let posts_only = Totals {
+            pages: Counts::default(),
+            ..totals
+        };
+        assert!(retag_details(&posts_only, ContentEntity::Posts).is_some());
+        assert_eq!(retag_details(&posts_only, ContentEntity::Pages), None);
     }
 
     #[test]
     fn a_run_with_a_refused_body_is_incomplete_and_names_its_summary() {
-        let report = Path::new("/tmp/content_normalize/run-1");
+        let report = Path::new("/srv/reports/run-1");
         assert_eq!(Totals::default().finished(report), Ok(()));
         let skipped = Totals {
             pages: Counts {
@@ -1857,7 +1819,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("bodies refused: 2"), "{message}");
         assert!(
-            message.contains("\"/tmp/content_normalize/run-1/summary.json\""),
+            message.contains("\"/srv/reports/run-1/summary.json\""),
             "{message}"
         );
     }
@@ -1877,12 +1839,12 @@ mod tests {
 
     #[test]
     fn the_output_names_the_mode_the_rows_and_the_counts() {
-        let report = Path::new("/tmp/content_normalize/run-1");
+        let report = Path::new("/srv/reports/run-1");
         assert_eq!(
             render_header(Mode::Apply, report),
             format!(
                 "content_normalize apply: policy {POLICY_VERSION}; report directory \
-                 \"/tmp/content_normalize/run-1\"\n"
+                 \"/srv/reports/run-1\"\n"
             )
         );
         assert!(render_header(Mode::DryRun, report).contains("dry run: nothing is written"));
@@ -1951,7 +1913,7 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_counts_the_rows_and_says_what_became_of_the_entry() {
+    fn the_footer_counts_the_rows_and_says_what_became_of_each_entry() {
         let totals = Totals {
             posts: Counts {
                 read: 4,
@@ -1963,34 +1925,51 @@ mod tests {
             },
             ..Totals::default()
         };
+        let posts_written = RetagEntries {
+            posts: RetagEntry::Written,
+            pages: RetagEntry::NotNeeded,
+        };
         assert_eq!(
-            render_footer(Mode::Apply, &totals, RetagEntry::Written),
+            render_footer(Mode::Apply, &totals, posts_written),
             "posts: 4 read, 1 left alone, 1 got a new tag, 1 were rewritten, 0 refused, 1 \
              skipped\npages: 0 read, 0 left alone, 0 got a new tag, 0 were rewritten, 0 refused, \
-             0 skipped\none activity entry counts the new tags\n"
+             0 skipped\nthe activity entries that count the new tags, one per table: posts \
+             written; pages none needed\n"
         );
         assert!(
-            render_footer(Mode::Apply, &Totals::default(), RetagEntry::NotNeeded)
-                .ends_with("no entry counts them\n")
+            render_footer(Mode::Apply, &Totals::default(), RetagEntries::default())
+                .ends_with("no tag alone was rewritten, so no entry counts them\n")
         );
         // The tags written stand without their entry: the footer never says
-        // that none was rewritten.
-        let failed = render_footer(Mode::Apply, &totals, RetagEntry::Failed);
+        // that none was rewritten, and names the table whose entry failed.
+        let failed = render_footer(
+            Mode::Apply,
+            &totals,
+            RetagEntries {
+                posts: RetagEntry::Written,
+                pages: RetagEntry::Failed,
+            },
+        );
         assert!(
             failed.ends_with(
-                "the activity entry that counts the new tags could not be written; the error \
-                 below says why\n"
+                "one per table: posts written; pages could not be written, the error below says \
+                 why\n"
             ),
             "{failed}"
         );
         assert!(failed.contains("1 got a new tag"), "{failed}");
-        for entry in [
+        assert!(!failed.contains("no tag alone"), "{failed}");
+        for posts in [
             RetagEntry::Written,
             RetagEntry::NotNeeded,
             RetagEntry::Failed,
         ] {
+            let entries = RetagEntries {
+                posts,
+                pages: RetagEntry::NotNeeded,
+            };
             assert!(
-                render_footer(Mode::DryRun, &totals, entry)
+                render_footer(Mode::DryRun, &totals, entries)
                     .ends_with("nothing was written to the database\n")
             );
         }
@@ -2012,7 +1991,10 @@ mod tests {
             started_at: start(),
             complete: true,
             totals: &totals,
-            retag_entry: RetagEntry::NotNeeded,
+            retag_entries: RetagEntries {
+                posts: RetagEntry::NotNeeded,
+                pages: RetagEntry::Written,
+            },
             rows: &rows,
         });
         assert!(text.ends_with("}\n"));
@@ -2029,7 +2011,7 @@ mod tests {
                     "posts": {"read": 0, "left": 0, "retag": 0, "rewrite": 0, "refused": 0, "skipped": 0},
                     "pages": {"read": 1, "left": 0, "retag": 0, "rewrite": 1, "refused": 0, "skipped": 0},
                 },
-                "retag_entry": "not_needed",
+                "retag_entries": {"posts": "not_needed", "pages": "written"},
                 "rows": [{
                     "entity": "pages",
                     "id": 3,
@@ -2078,19 +2060,39 @@ mod tests {
         }
 
         #[test]
-        fn the_default_report_is_new_for_every_millisecond(
-            first in 0_i64..4_000_000_000_000,
-            second in 0_i64..4_000_000_000_000,
+        fn a_run_without_a_report_is_refused_whatever_its_mode(
+            mode in proptest::option::of(proptest::sample::select(vec![DRY_RUN, APPLY])),
         ) {
-            let at = |millis| DateTime::<Utc>::from_timestamp_millis(millis).expect("in range");
-            let dir = default_report_dir(at(first), Mode::DryRun);
-            prop_assert!(dir.starts_with(DEFAULT_REPORT_PARENT));
-            prop_assert!(is_plain_absolute(&dir));
-            prop_assert_eq!(
-                dir == default_report_dir(at(second), Mode::DryRun),
-                first == second
-            );
-            prop_assert_ne!(dir, default_report_dir(at(first), Mode::Apply));
+            let token = mode.map(|mode| format!("mode:{mode}"));
+            let tokens: Vec<&str> = token.iter().map(String::as_str).collect();
+            prop_assert_eq!(read(&tokens), Err(ArgumentError::ReportMissing));
+            let message = ArgumentError::ReportMissing.to_string();
+            prop_assert!(message.contains("`report` is missing"), "{}", message);
+            prop_assert!(message.contains("settings.media.root"), "{}", message);
+        }
+
+        #[test]
+        fn a_repeated_key_is_named_mode_first_wherever_it_comes(
+            order in Just(vec!["mode:apply", "mode:dry-run", "report:/a", "report:/b"])
+                .prop_shuffle(),
+            repeat_mode in any::<bool>(),
+        ) {
+            // Every order of the four tokens, or of the three without the
+            // second `mode`: the refusal names `mode` whenever it is
+            // repeated, and otherwise `report`.
+            let tokens: Vec<&str> = if repeat_mode {
+                order
+            } else {
+                let mut seen_mode = false;
+                order
+                    .into_iter()
+                    .filter(|token| {
+                        !token.starts_with("mode:") || !std::mem::replace(&mut seen_mode, true)
+                    })
+                    .collect()
+            };
+            let name = if repeat_mode { MODE } else { REPORT };
+            prop_assert_eq!(read(&tokens), Err(ArgumentError::Repeated { name }));
         }
 
         #[test]
@@ -2180,13 +2182,16 @@ mod tests {
         }
 
         #[test]
-        fn the_retag_entry_counts_exactly_the_new_tags(totals in any_totals()) {
-            prop_assert_eq!(totals.retagged(), totals.posts.retag + totals.pages.retag);
-            match retag_details(&totals) {
-                None => prop_assert_eq!(totals.retagged(), 0),
-                Some(details) => {
-                    prop_assert_eq!(&details["retagged"]["posts"], &json!(totals.posts.retag));
-                    prop_assert_eq!(&details["retagged"]["pages"], &json!(totals.pages.retag));
+        fn each_table_s_entry_counts_exactly_its_new_tags(totals in any_totals()) {
+            for entity in ContentEntity::ALL {
+                let retagged = totals.of(entity).retag;
+                match retag_details(&totals, entity) {
+                    None => prop_assert_eq!(retagged, 0),
+                    Some(details) => {
+                        prop_assert_eq!(&details["retagged"], &json!(retagged));
+                        prop_assert_eq!(&details["task"], &json!(TASK_NAME));
+                        prop_assert_eq!(details.len(), 3);
+                    }
                 }
             }
         }
@@ -2221,7 +2226,7 @@ mod tests {
             row in any_row(),
             dir in "/\\PC{1,20}",
             totals in any_totals(),
-            entry in any_retag_entry(),
+            entries in any_retag_entries(),
         ) {
             let line = render_row(&row);
             let start = format!("{} {} (tag ", row.entity.as_str(), row.id);
@@ -2240,8 +2245,22 @@ mod tests {
             for mode in [Mode::DryRun, Mode::Apply] {
                 let header = render_header(mode, Path::new(&dir));
                 prop_assert!(!header.lines().any(|line| line.chars().any(char::is_control)));
-                let footer = render_footer(mode, &totals, entry);
+                let footer = render_footer(mode, &totals, entries);
                 prop_assert_eq!(footer.lines().count(), 3);
+                // An applying run names each table whose entry failed, and
+                // says that none was needed only when no table needed one.
+                let last = footer.lines().last().unwrap_or_default();
+                for entity in ContentEntity::ALL {
+                    let failed = format!("{} could not be written", entity.as_str());
+                    prop_assert_eq!(
+                        last.contains(&failed),
+                        mode == Mode::Apply && entries.of(entity) == RetagEntry::Failed
+                    );
+                }
+                prop_assert_eq!(
+                    last.starts_with("no tag alone was rewritten"),
+                    mode == Mode::Apply && entries == RetagEntries::default()
+                );
             }
         }
 
@@ -2250,19 +2269,20 @@ mod tests {
             rows in proptest::collection::vec(any_row(), 0..5),
             totals in any_totals(),
             complete in any::<bool>(),
-            entry in any_retag_entry(),
+            entries in any_retag_entries(),
         ) {
             let text = summary_json(&RunSummary {
                 mode: Mode::DryRun,
                 started_at: start(),
                 complete,
                 totals: &totals,
-                retag_entry: entry,
+                retag_entries: entries,
                 rows: &rows,
             });
             let summary: Value = serde_json::from_str(&text).expect("JSON");
             prop_assert_eq!(&summary["complete"], &json!(complete));
-            prop_assert_eq!(&summary["retag_entry"], &json!(entry.as_str()));
+            prop_assert_eq!(&summary["retag_entries"]["posts"], &json!(entries.posts.as_str()));
+            prop_assert_eq!(&summary["retag_entries"]["pages"], &json!(entries.pages.as_str()));
             let listed = summary["rows"].as_array().expect("an array");
             prop_assert_eq!(listed.len(), rows.len());
             for (listed, row) in listed.iter().zip(&rows) {
@@ -2285,39 +2305,6 @@ mod tests {
                     prop_assert!((width - expected).abs() < 1e-9, "{} against {}", width, expected);
                 }
             }
-        }
-
-        #[test]
-        fn the_budget_never_lets_the_report_pass_its_bound(
-            limit in 0..10_000_u64,
-            rows in proptest::collection::vec(0..3_000_u64, 0..20),
-        ) {
-            let mut budget = ReportBudget::new(limit);
-            for bytes in rows {
-                let before = budget.used();
-                match budget.take(bytes) {
-                    Ok(()) => prop_assert_eq!(budget.used(), before + bytes),
-                    Err(full) => {
-                        prop_assert!(before + bytes > limit);
-                        prop_assert_eq!(full, ReportFull { limit, used: before, needed: bytes });
-                        prop_assert_eq!(budget.used(), before);
-                    }
-                }
-                prop_assert!(budget.used() <= limit);
-            }
-        }
-
-        #[test]
-        fn a_report_argument_lifts_the_budget_and_the_default_has_it(
-            parts in proptest::collection::vec("[a-z0-9]{1,8}", 1..4),
-            apply in any::<bool>(),
-        ) {
-            let mode = if apply { "mode:apply" } else { "mode:dry-run" };
-            let given = read(&[mode, &format!("report:/{}", parts.join("/"))]).expect("valid");
-            prop_assert_eq!(given.report_budget, None);
-            let default = read(&[mode]).expect("valid");
-            prop_assert_eq!(default.report_budget, Some(DEFAULT_REPORT_BUDGET));
-            prop_assert!(default.report.starts_with(DEFAULT_REPORT_PARENT));
         }
     }
 }

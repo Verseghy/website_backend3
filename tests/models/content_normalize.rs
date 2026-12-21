@@ -492,17 +492,28 @@ async fn a_write_refuses_a_tag_made_for_other_bytes_before_any_query() {
 }
 
 #[tokio::test]
-async fn the_run_s_entry_for_the_new_tags_is_the_system_s_about_no_record() {
+async fn each_table_s_entry_for_the_new_tags_is_the_system_s_about_that_table() {
     with_app(|_router, ctx| async move {
-        let mut details = Map::new();
-        details.insert("task".to_owned(), "content_normalize".into());
-        let entry = record_retags(&ctx.db, details.clone())
-            .await
-            .expect("written");
-        assert_eq!(entry.actor_kind, "system");
-        assert_eq!(entry.action, "update");
-        assert_eq!(entry.entity_type, None);
-        assert_eq!(entry.details, Some(serde_json::Value::Object(details)));
+        // One entry per table, about the whole table as the import's are, so
+        // that the activity log's type filter finds it (research: DECISIONS
+        // R71 (D339)).
+        for (entity, count) in [(ContentEntity::Posts, 2), (ContentEntity::Pages, 1)] {
+            let mut details = Map::new();
+            details.insert("task".to_owned(), "content_normalize".into());
+            details.insert("retagged".to_owned(), count.into());
+            let entry = record_retags(&ctx.db, entity, details.clone())
+                .await
+                .expect("written");
+            assert_eq!(entry.actor_kind, "system");
+            assert_eq!(entry.actor_id, None);
+            assert_eq!(entry.action, "update");
+            assert_eq!(entry.entity_type.as_deref(), Some(entity.as_str()));
+            assert_eq!(entry.entity_id, None);
+            assert_eq!(entry.revision_id, None);
+            assert_eq!(entry.label, None);
+            assert_eq!(entry.details, Some(serde_json::Value::Object(details)));
+        }
+        assert_eq!(history(&ctx.db).await, (0, 2));
     })
     .await;
 }

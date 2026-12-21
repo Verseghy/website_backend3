@@ -30,8 +30,9 @@
 //! - [`content_normalize`]: the reads and the compare-and-set writes of the
 //!   `content_normalize` task: every stored body of the posts and pages in
 //!   bounded batches, a new tag alone, or a new body with its revision and
-//!   entry by the system, and the run's one entry for the new tags (editor.md
-//!   §8.3); a model module without an entity.
+//!   entry by the system, and the run's entry for each table that counts its
+//!   new tags, an `update` by the system about that table (editor.md §8.3;
+//!   research: DECISIONS R71 (D339)); a model module without an entity.
 //! - [`content_serve`]: the read path of a stored rich-text body,
 //!   `serve_content`: the stored bytes when their integrity tag verifies,
 //!   otherwise the sanitiser's copy, cached, counted and logged once, and the
