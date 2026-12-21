@@ -19,11 +19,22 @@ import { describe, expect, it } from "vitest"
  */
 interface PackageJson {
   dependencies: Record<string, string>
-  overrides?: Record<string, string>
+  overrides?: Record<string, NpmOverride>
 }
 interface PackageLock {
   packages: Record<string, { version?: string }>
 }
+
+/**
+ * One entry of npm's `overrides`, in either of npm's two forms: the short
+ * form, a version string, or the object form, which maps the names of the
+ * packages beneath one package to their overrides, and may pin that package
+ * itself under the key `"."`. The licence checker's block of `package.json`
+ * uses the object form (`admin/CLAUDE.md`, "Dependencies"). npm nests it to
+ * any depth, so the type says so, and the tests check that a pin they read
+ * is a string before they compare it.
+ */
+type NpmOverride = string | { readonly [name: string]: NpmOverride }
 
 const read = <T>(file: string): T =>
   JSON.parse(
@@ -76,6 +87,10 @@ describe("the editor's package pins", () => {
 
   it.each(PINNED_PROSEMIRROR)("pins %s exactly through overrides", (name) => {
     const pinned = manifest.overrides?.[name]
+    // npm's object form could pin the package itself under ".", but these
+    // pins must use the short form, a version string, so that EXACT and the
+    // lockfile check below read them directly.
+    expect(typeof pinned, `${name} must be pinned by a version`).toBe("string")
     expect(pinned).toMatch(EXACT)
     expect(copiesOf(name)).toEqual([[`node_modules/${name}`, pinned]])
   })

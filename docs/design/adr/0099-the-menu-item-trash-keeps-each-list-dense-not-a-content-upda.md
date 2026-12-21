@@ -106,7 +106,7 @@ Everything else in ADR 0011 holds for the menu items: a create and an edit write
 ## References
 
 - research: DECISIONS R65 (D300)
-- Amends: [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §3, §4; [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3
+- Amends: [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §3, §4; [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3; [ADR 0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md), the depth check on a restore of its Follow-up work, which section 6 marks done
 - Reads: [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) §2 and [ADR 0082](0082-the-partner-banners-order-kept-dense-not-a-content-update.md) §3 for the delete of a menu item; [ADR 0090](0090-a-menu-move-to-another-parent-under-a-table-lock-not-a-conte.md) §1 and its Follow-up work for the locks of the trash
 - Related: [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0056](0056-deleting-several-records-at-once-from-a-list.md); [ADR 0064](0064-saves-refused-when-the-record-changed-meanwhile.md) §4; [parity.md](../parity.md) MENU-01
 - PostgreSQL 18 documentation, §13.2 "Transaction Isolation", §13.3 "Explicit Locking"

@@ -1099,6 +1099,10 @@ mod tests {
             // Inside the address: at its end, trimming would remove the
             // no-break space before the check.
             "https://example.org/a\u{a0}b",
+            // U+FEFF is neither white space nor a control character to
+            // Rust, and the URL parser percent-encodes it: only the admin's
+            // trim set (`input::is_trimmed`) refuses it.
+            "https://example.org/a\u{feff}b",
             "https://example.org/\u{7f}",
             "https://exa%mple.org",
             "https://[::1",
@@ -1667,7 +1671,16 @@ mod tests {
         }
 
         #[test]
-        fn an_accepted_internal_link_never_leaves_the_site(text in any::<String>()) {
+        fn an_accepted_internal_link_never_leaves_the_site(text in prop_oneof![
+            any::<String>(),
+            // Path-shaped text, which `any::<String>()` almost never makes:
+            // a leading `/`, then perhaps the `/` or `\` that would start
+            // another host, then a host or path with the characters that
+            // end or bend a path. So both sides of the rule are reached,
+            // and an accepted `/\host` would resolve to `host`, not the
+            // base's own host.
+            "/[/\\\\]?[a-z0-9./\\\\:@?#%-]{0,24}",
+        ]) {
             if is_internal_link(&text) {
                 // Resolved against the site, as a browser resolves the link,
                 // it stays on the site's host.

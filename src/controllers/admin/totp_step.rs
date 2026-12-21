@@ -61,10 +61,12 @@
 //!
 //! **A recovery code** stands in for the code once (ADR 0006 §4,
 //! `{recovery_code}`; §6, "Recovery codes"), with the same three database
-//! steps (ADR 0067 §1 covers the route whichever body it holds). The
-//! throttle check's step also reads the account's open codes, and the typed
-//! one is compared with them in a hashing permit between that step and the
-//! next ([`users::Model::find_recovery_code`]), as the password step hashes
+//! steps (ADR 0067 §1 covers the route whichever body it holds; ADR 0074,
+//! which amends it, records the steps of this body in its §1; research:
+//! DECISIONS R54 (D242, D243)). The throttle check's step also reads the
+//! account's open codes, and the typed one is compared with them in a
+//! hashing permit between that step and the next
+//! ([`users::Model::find_recovery_code`]), as the password step hashes
 //! between its own two; no permit free in time answers `503 server_busy`
 //! and counts nothing, as for a password that could not be hashed in time
 //! (research: DECISIONS R41 (D183)). The comparison always costs ten

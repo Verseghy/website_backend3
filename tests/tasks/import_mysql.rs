@@ -501,6 +501,42 @@ async fn the_arguments_are_checked_with_a_message_that_names_each_one() {
 }
 
 #[tokio::test]
+async fn an_argument_given_twice_is_refused_before_the_run() {
+    with_app_at(start(), |_router, ctx, _clock| async move {
+        let ctx = with_source(&ctx, &source_url());
+        let paths = Paths::new();
+        // As typed on the command line: Loco's map of the arguments keeps
+        // only the last `mode`, so without the check this dry run would
+        // commit.
+        let mut typed: Vec<String> = paths
+            .arguments()
+            .into_iter()
+            .map(|(key, value)| format!("{key}:{value}"))
+            .collect();
+        typed.insert(0, "mode:dry-run".to_owned());
+        typed.push("mode:apply".to_owned());
+        let vars = Vars::from_args(typed);
+        let message = run_task::<App>(&ctx, Some(&TASK.to_owned()), &vars)
+            .await
+            .expect_err("the task refuses the run")
+            .to_string();
+        assert!(
+            message.contains("the argument mode is given more than once"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("dry-run") && !message.contains("apply"),
+            "the refusal names no value: {message}"
+        );
+        assert!(
+            paths.report_files().is_empty(),
+            "a refused run wrote a report"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_paths_are_checked_before_the_run_with_a_message_that_names_each_one() {
     with_app_at(start(), |_router, ctx, _clock| async move {
         let ctx = with_source(&ctx, &source_url());

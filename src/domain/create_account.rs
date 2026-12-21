@@ -157,7 +157,9 @@ fn what(name: &'static str) -> &'static str {
 }
 
 /// The first of the task's own arguments ([`ARGUMENTS`]) that `given` holds
-/// more than once, or `None` when each comes at most once.
+/// more than once, or `None` when each comes at most once: the rule that
+/// every task shares, [`super::task_arguments::repeated_key`], over this
+/// task's keys.
 ///
 /// - `given`: the arguments as they were typed, in order (loco-rs 1.4.0
 ///   `Vars::args`). Each is read as Loco reads it: the key is the text before
@@ -169,17 +171,7 @@ fn what(name: &'static str) -> &'static str {
 /// refusal of an unknown key names it first.
 #[must_use]
 pub fn repeated_argument(given: &[String]) -> Option<&'static str> {
-    let mut seen = [false; ARGUMENTS.len()];
-    given.iter().find_map(|token| {
-        let (key, _) = token.split_once(':')?;
-        let index = ARGUMENTS.iter().position(|name| *name == key)?;
-        if seen[index] {
-            Some(ARGUMENTS[index])
-        } else {
-            seen[index] = true;
-            None
-        }
-    })
+    super::task_arguments::repeated_key(&ARGUMENTS, given)
 }
 
 impl AccountOptions {
