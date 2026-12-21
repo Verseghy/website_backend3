@@ -43,6 +43,14 @@
 //! record is a `404` there too (recipe 11 step 4 of the project skill).
 //! [`WeekError`] keeps the reason for the log and the tests.
 //!
+//! The public API reads the same two segments of
+//! `GET /api/v1/canteen/{isoYear}/{isoWeek}` with [`CanteenWeek::parse`]
+//! (`super::super::v1_params::iso_week`, public-api.md §7.8). It answers
+//! every refusal but one with `400 invalid_week`, and takes a week that
+//! only [`WeekError::AfterTzTable`] refuses all the same: §2.5 names every
+//! week of the years 1 to 9999, and such a week simply holds no stored day
+//! after the end of the table.
+//!
 //! Nothing here converts a day to an instant: the model reads the days whose
 //! Budapest calendar day, as PostgreSQL's one-live-day index reads it, lies
 //! between the week's Monday and Sunday (ADR 0010 point 10), and the wire

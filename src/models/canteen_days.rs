@@ -15,6 +15,11 @@
 //! history routes read a day's revisions and entries through its
 //! [`Trashable`] impl (recipe 14 of the project skill).
 //!
+//! **The public API** reads one ISO week of live days with
+//! [`Model::live_rows_with_live_dishes_between`] (public-api.md §7.8, parity
+//! CAN-05): the week view's days, each with its live dishes only, so that
+//! neither a day nor a dish in the trash reaches `/api/v1` (ADR 0011 §3).
+//!
 //! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
 //! [`ActiveModel::purge`]) follows `super::trash` (recipe 13 of the project
 //! skill; parity CAN-01, CAN-04; ADR 0011 §3, §6, ADR 0018 §4.1). Nothing
@@ -118,7 +123,8 @@
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): a day goes out only through
-//! `crate::dtos::admin::canteen_days::CanteenDayResponse`.
+//! `crate::dtos::admin::canteen_days::CanteenDayResponse`, and to the public
+//! API through `crate::dtos::v1::canteen::CanteenDay`.
 
 use chrono::NaiveDate;
 use loco_rs::prelude::*;
@@ -181,8 +187,33 @@ const DISH_COURSES_SQL: &str = "ARRAY(SELECT dishes.course FROM canteen_day_dish
      WHERE canteen_day_dishes.canteen_day_id = canteen_days.id \
      ORDER BY canteen_day_dishes.position)";
 
+/// The ids of a day's live dishes, those not in the trash, in slot order:
+/// what the public API lists of a day ([`Model::live_rows_with_live_dishes_between`],
+/// public-api.md §7.8). An empty array for a day without one, never NULL.
+const LIVE_DISH_IDS_SQL: &str = "ARRAY(SELECT dishes.id FROM canteen_day_dishes \
+     JOIN dishes ON dishes.id = canteen_day_dishes.dish_id \
+     WHERE canteen_day_dishes.canteen_day_id = canteen_days.id \
+     AND dishes.deleted_at IS NULL \
+     ORDER BY canteen_day_dishes.position)";
+
+/// The names of a day's live dishes, in the order of [`LIVE_DISH_IDS_SQL`].
+const LIVE_DISH_NAMES_SQL: &str = "ARRAY(SELECT dishes.name FROM canteen_day_dishes \
+     JOIN dishes ON dishes.id = canteen_day_dishes.dish_id \
+     WHERE canteen_day_dishes.canteen_day_id = canteen_days.id \
+     AND dishes.deleted_at IS NULL \
+     ORDER BY canteen_day_dishes.position)";
+
+/// The stored courses of a day's live dishes, in the order of
+/// [`LIVE_DISH_IDS_SQL`].
+const LIVE_DISH_COURSES_SQL: &str = "ARRAY(SELECT dishes.course FROM canteen_day_dishes \
+     JOIN dishes ON dishes.id = canteen_day_dishes.dish_id \
+     WHERE canteen_day_dishes.canteen_day_id = canteen_days.id \
+     AND dishes.deleted_at IS NULL \
+     ORDER BY canteen_day_dishes.position)";
+
 /// The days whose Budapest calendar day is from `$1` to `$2`, both bound as
-/// dates: the week view's read ([`Model::live_rows_between`]). The
+/// dates: the reads of one week, the week view's ([`Model::live_rows_between`])
+/// and the public API's ([`Model::live_rows_with_live_dishes_between`]). The
 /// expression is the one-live-day index's, [`LIVE_DATE_INDEX`], zone and
 /// all, so that PostgreSQL can read a week's live days from that index; a
 /// bound zone would be a different expression to the planner. Comparing the
@@ -597,6 +628,54 @@ impl Model {
         C: ConnectionTrait,
     {
         Ok(Self::find_live_rows()
+            .filter(Expr::cust_with_values(DAYS_BETWEEN_SQL, [first, last]))
+            .order_by_asc(Column::Date)
+            .into_model::<CanteenDayRow>()
+            .all(db)
+            .await?)
+    }
+
+    /// The live canteen days whose Budapest calendar day is from `first` to
+    /// `last`, both included, each with its live dishes only, by date: the
+    /// days of one ISO week of the public API,
+    /// `GET /api/v1/canteen/{isoYear}/{isoWeek}` (public-api.md §7.8).
+    ///
+    /// - `db`: the connection to read with; one statement reads every day
+    ///   with its dishes.
+    /// - `first`: the first calendar day, the week's Monday.
+    /// - `last`: the last calendar day, the week's Sunday. It may be after
+    ///   the last day that backend3 stores (ADR 0041 §2), up to 10000-01-02,
+    ///   the Sunday of 9999-W52: the comparison is of calendar days, so such
+    ///   a bound simply finds no day there.
+    ///
+    /// The rows are those of [`Model::live_rows_between`], the same days in
+    /// the same order, but for their dish arrays, which leave out every
+    /// dish in the trash (`dishes.deleted_at IS NULL`), keeping the slot
+    /// order of the others. The dish trash refuses to trash a dish that a
+    /// live day uses, and a restore refuses a day with a dish in the trash
+    /// (ADR 0011 §3), so only a link written directly holds one; the public
+    /// API never shows it all the same (§7.8, "a dish in the trash is
+    /// absent"). A day whose dishes are all in the trash, like a legacy day
+    /// without dishes, has empty arrays and is still listed. `updated_at` is
+    /// read as for the admin's rows, and the public answer does not send it.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_rows_with_live_dishes_between<C>(
+        db: &C,
+        first: NaiveDate,
+        last: NaiveDate,
+    ) -> ModelResult<Vec<CanteenDayRow>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live()
+            .select_only()
+            .columns([Column::Id, Column::Date, Column::UpdatedAt])
+            .expr_as(Expr::cust(LIVE_DISH_IDS_SQL), "dish_ids")
+            .expr_as(Expr::cust(LIVE_DISH_NAMES_SQL), "dish_names")
+            .expr_as(Expr::cust(LIVE_DISH_COURSES_SQL), "dish_courses")
             .filter(Expr::cust_with_values(DAYS_BETWEEN_SQL, [first, last]))
             .order_by_asc(Column::Date)
             .into_model::<CanteenDayRow>()

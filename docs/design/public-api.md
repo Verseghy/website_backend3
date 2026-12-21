@@ -148,7 +148,7 @@ axum's own `Path` and `Query` rejections answer `400 text/plain`, and Loco wraps
 
 Rust's integer parsing accepts a leading `+`, so the digit check is explicit. PostgreSQL `text` cannot hold U+0000, so such values never reach a query.
 
-The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. The rows for `{id}`, `limit` and `token` are there; each other row joins with the endpoint that reads it.
+The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. The rows for `{id}`, `{isoYear}`, `{isoWeek}`, `limit` and `token` are there; each other row joins with the endpoint that reads it.
 
 ## 3. Visibility rules
 

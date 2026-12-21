@@ -54,6 +54,8 @@
 //! - [`caching`]: the caching headers of public-api.md §9: the `200`
 //!   helpers with `no-cache` and the weak `ETag` (or `no-store` for a
 //!   preview), the error mapper and the `304` middleware.
+//! - [`canteen`]: `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of
+//!   the canteen's menus (public-api.md §7.8).
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
@@ -82,6 +84,7 @@ use tower_http::{
 use crate::dtos::v1::error::{Error, ErrorCode};
 
 pub mod caching;
+pub mod canteen;
 pub mod openapi;
 pub mod site_settings;
 
@@ -116,6 +119,7 @@ pub fn routes() -> Routes {
     Routes::new()
         .merge(openapi::routes())
         .merge(site_settings::routes())
+        .merge(canteen::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }
@@ -370,6 +374,12 @@ mod tests {
                 .iter()
                 .any(|handler| handler.uri == site_settings::ROUTE
                     && handler.actions == [Method::GET])
+        );
+        assert!(
+            routes
+                .handlers
+                .iter()
+                .any(|handler| handler.uri == canteen::ROUTE && handler.actions == [Method::GET])
         );
         assert_eq!(METHODS, [Method::GET, Method::HEAD]);
     }

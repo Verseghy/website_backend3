@@ -67,6 +67,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+pub mod canteen_days;
 pub mod site_settings;
 
 /// The first id of the twin range. Fixture rows keep their ids below it,
@@ -108,10 +109,44 @@ impl fmt::Debug for Fixture {
 
 /// Every registered fixture. An endpoint slice adds the §17.1 fixtures its
 /// tests read, each with the twins of its public rows.
-pub const FIXTURES: &[Fixture] = &[Fixture {
-    name: "Site settings",
-    load: site_settings::load,
-}];
+pub const FIXTURES: &[Fixture] = &[
+    Fixture {
+        name: "Site settings",
+        load: site_settings::load,
+    },
+    Fixture {
+        name: "New-year week",
+        load: canteen_days::load_new_year_week,
+    },
+    Fixture {
+        name: "Long year",
+        load: canteen_days::load_long_year,
+    },
+    Fixture {
+        name: "Day without dishes",
+        load: canteen_days::load_day_without_dishes,
+    },
+    Fixture {
+        name: "Day with one dish",
+        load: canteen_days::load_day_with_one_dish,
+    },
+    Fixture {
+        name: "Same course twice",
+        load: canteen_days::load_same_course_twice,
+    },
+    Fixture {
+        name: "Trashed dish",
+        load: canteen_days::load_trashed_dish,
+    },
+    Fixture {
+        name: "Trashed day",
+        load: canteen_days::load_trashed_day,
+    },
+    Fixture {
+        name: "Weekend row",
+        load: canteen_days::load_weekend_row,
+    },
+];
 
 /// The names of every registered fixture.
 #[must_use]

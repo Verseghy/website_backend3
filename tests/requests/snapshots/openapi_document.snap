@@ -11,9 +11,94 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "paths": {
+    "/api/v1/canteen/{isoYear}/{isoWeek}": {
+      "get": {
+        "tags": [
+          "canteen"
+        ],
+        "summary": "One ISO week of the canteen's menus.",
+        "description": "The canteen days of the week's Monday to Sunday, by date, each with its\ndishes by course (soup, main dish, dessert). Only the days that have a\nmenu are listed: a weekday without one is missing, and a week without any\nis `[]`. The week is an ISO week: ISO week 1 of 2026 runs from 2025-12-29\nto 2026-01-04, so its answer can hold days of two calendar years, and\n`isoYear` is the ISO week-numbering year, which in the last days of\nDecember or the first days of January can differ from the calendar year.\nA week that the year does not have, such as 2025-W53 or any week 0 or 54,\nis `400 invalid_week`. To show this week and the next, compute both with\nthe ISO week-numbering year; never the calendar year with the ISO week.",
+        "operationId": "getCanteenWeek",
+        "parameters": [
+          {
+            "name": "isoYear",
+            "in": "path",
+            "description": "The ISO week-numbering year, 1 to 9999. In the last days of December\nor the first days of January it can differ from the calendar year:\nISO week 1 of 2026 starts on 2025-12-29.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 9999,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "isoWeek",
+            "in": "path",
+            "description": "The ISO week of that year: 1 to 52, or 53 in a long ISO year. A week\nthat the year does not have, such as 53 in 2025, is\n`400 invalid_week`.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 53,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The week's canteen days that have a menu, by date; `[]` for a week without any.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CanteenDay"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`invalid_week`: `isoYear` is not 1 to 9999, or `isoWeek` is not a week of that ISO year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings": {
       "get": {
         "tags": [
@@ -65,6 +150,66 @@ expression: document
   },
   "components": {
     "schemas": {
+      "CalendarDate": {
+        "type": "string",
+        "description": "A day of the school's calendar (Europe/Budapest), written `YYYY-MM-DD`, such as `2026-09-01`, with no time and no offset. Read it as a date without a time zone: parsed as an instant, as JavaScript's Date constructor parses it, it is midnight UTC, which is the day before in a time zone west of Greenwich.",
+        "example": "2026-09-01",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+      },
+      "CanteenDay": {
+        "type": "object",
+        "description": "One day of the canteen's menu: its date and the dishes served on it.",
+        "required": [
+          "id",
+          "date",
+          "menus"
+        ],
+        "properties": {
+          "date": {
+            "$ref": "#/components/schemas/CalendarDate",
+            "description": "The day, in the school's calendar (Europe/Budapest). No two days of\nthe canteen have the same date."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The canteen day's id."
+          },
+          "menus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanteenMenu"
+            },
+            "description": "The dishes served on the day, by course (soup, main dish, dessert),\nand two dishes of one course in the order the editor gave them. Show\nthem in this order. Can be `[]`: some days of the old site have no\ndishes."
+          }
+        }
+      },
+      "CanteenMenu": {
+        "type": "object",
+        "description": "One dish of a canteen day.",
+        "required": [
+          "id",
+          "menu",
+          "type"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The dish's id. A dish served on several days has the same id on each."
+          },
+          "menu": {
+            "type": "string",
+            "description": "The dish's name, for example `Zöldségleves`."
+          },
+          "type": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The dish's course: 0 soup, 1 main dish, 2 dessert.",
+            "maximum": 2,
+            "minimum": 0
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "description": "The body of every error response, except `405`, which has no body.",

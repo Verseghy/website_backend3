@@ -4,7 +4,8 @@
 //! by id as the checked query asks; each day is read with its dishes in slot
 //! order, which `domain::canteen::listed_dishes` then orders by course; the
 //! days of a week of the week view are the live ones of its Budapest
-//! calendar days (ADR 0018 §4.4);
+//! calendar days (ADR 0018 §4.4), and those of the public API's week the
+//! same days with their live dishes only (public-api.md §7.8);
 //! `App::truncate` empties the days and their links; and the seed's days are
 //! created once each, at their Budapest midnights, with the dishes they
 //! name. Rows are written in SQL with explicit ids, as the importer will
@@ -255,6 +256,116 @@ async fn the_days_of_a_week_are_the_live_ones_of_its_budapest_calendar_days() {
                 "{first:?} {last:?}"
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_week_holds_the_same_days_without_the_dishes_in_the_trash() {
+    // public-api.md §7.8: the public API reads the days of a week as the
+    // week view does (the test above), but a dish in the trash is absent
+    // from its day, which stays listed, and the other dishes keep their slot
+    // order. The dish trash refuses to trash a dish that a live day uses
+    // (ADR 0011 §3), so the links to dish 13 are written in SQL. 2026-W43
+    // ends on Sunday 25 October, the day the clocks go back, whose midnight
+    // is still in summer time.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // A day in the trash on the date of a live one, day 6's, with a
+        // live dish of its own: neither reaches the week.
+        day(db, 7, "2026-10-22").await;
+        trash(db, 7).await;
+        for (id, date) in [
+            (1, "2026-10-18"),
+            (2, "2026-10-25"),
+            (3, "2026-10-19"),
+            (4, "2026-10-26"),
+            (5, "2026-10-21"),
+            (6, "2026-10-22"),
+        ] {
+            day(db, id, date).await;
+        }
+        trash(db, 5).await;
+        // Day 6 holds the dish in the trash between two live ones, in slots
+        // that run against the ids; day 3 holds only that dish.
+        run(
+            db,
+            "INSERT INTO dishes (id, name, course) VALUES (10, 'Gulyásleves', 0), \
+             (11, 'Rakott krumpli', 1), (12, 'Lencsefőzelék', 1), (13, 'Palacsinta', 2); \
+             INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES \
+             (6, 11, 0), (6, 13, 1), (6, 10, 2), (3, 13, 0), (2, 12, 0), (7, 10, 0), \
+             (4, 13, 0), (4, 11, 1); \
+             UPDATE dishes SET deleted_at = TIMESTAMPTZ '2026-12-11 08:00:00+00' WHERE id = 13",
+        )
+        .await;
+        let on = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).expect("a day");
+        let row = |id, date: &str, dishes: &[(i64, &str, i16)]| CanteenDayRow {
+            id,
+            date: utc(date).into(),
+            updated_at: utc(VERSION).into(),
+            dish_ids: dishes.iter().map(|dish| dish.0).collect(),
+            dish_names: dishes.iter().map(|dish| dish.1.to_owned()).collect(),
+            dish_courses: dishes.iter().map(|dish| dish.2).collect(),
+        };
+
+        let week =
+            Model::live_rows_with_live_dishes_between(db, on(2026, 10, 19), on(2026, 10, 25))
+                .await
+                .expect("the week's days");
+        assert_eq!(
+            week,
+            [
+                // Every dish of the day is in the trash: listed, with none.
+                row(3, "2026-10-18T22:00:00Z", &[]),
+                row(
+                    6,
+                    "2026-10-21T22:00:00Z",
+                    &[(11, "Rakott krumpli", 1), (10, "Gulyásleves", 0)]
+                ),
+                // The Sunday the clocks go back is in its own week.
+                row(2, "2026-10-24T22:00:00Z", &[(12, "Lencsefőzelék", 1)]),
+            ]
+        );
+        // The week view's read of the same days keeps the links as stored.
+        let admin = Model::live_rows_between(db, on(2026, 10, 19), on(2026, 10, 25))
+            .await
+            .expect("the week view's days");
+        assert_eq!(
+            admin.iter().map(|row| row.id).collect::<Vec<_>>(),
+            week.iter().map(|row| row.id).collect::<Vec<_>>()
+        );
+        assert_eq!(admin[0].dish_ids, [13]);
+        assert_eq!(admin[1].dish_ids, [11, 13, 10]);
+
+        for (first, last, ids) in [
+            ((2026, 10, 26), (2026, 10, 26), &[4][..]),
+            // The trashed day reads like none.
+            ((2026, 10, 21), (2026, 10, 21), &[]),
+            ((2026, 10, 22), (2026, 10, 22), &[6]),
+            ((2026, 10, 25), (2026, 10, 19), &[]),
+            // The Sunday of 9999-W52, the last that the public path names
+            // (§2.5): a calendar-day bound that no stored day reaches.
+            ((2026, 10, 19), (10000, 1, 2), &[3, 6, 2, 4]),
+        ] {
+            let rows = Model::live_rows_with_live_dishes_between(
+                db,
+                on(first.0, first.1, first.2),
+                on(last.0, last.1, last.2),
+            )
+            .await
+            .expect("the days");
+            assert_eq!(
+                rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+                ids,
+                "{first:?} {last:?}"
+            );
+        }
+        // Day 4's dish in the trash leaves its other dish in its slot.
+        let monday =
+            Model::live_rows_with_live_dishes_between(db, on(2026, 10, 26), on(2026, 10, 26))
+                .await
+                .expect("the Monday");
+        assert_eq!(monday[0].dish_ids, [11]);
     })
     .await;
 }

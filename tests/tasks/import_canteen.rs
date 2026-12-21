@@ -9,9 +9,11 @@
 //! the resolution list (one day per date kept, the others dropped with their
 //! links, their menus side by side on the sign-off sheet only), D7's days
 //! listed on the sign-off sheet with their dates and exempted in the report,
-//! the refused rows, the cut-off argument and the admin API, which shows an
+//! the refused rows, the cut-off argument, the admin API, which shows an
 //! imported day's date and dishes in slot order, and of D6 only the kept
-//! days.
+//! days, and the public API, which lists the imported days of a week with
+//! their dishes by course, D7's included, and of D6 only the kept days
+//! (public-api.md §7.8, §17.2).
 //!
 //! Every dish name is invented.
 
@@ -39,7 +41,7 @@ use super::{
 };
 use crate::support::{
     admin_probe::{account_with, session_token},
-    with_app_at, with_server,
+    public_get, with_app_at, with_server,
 };
 
 /// The legacy dishes: two soups with one name, which stay apart, a dish
@@ -1144,6 +1146,69 @@ async fn the_admin_api_shows_each_kept_d6_day_with_its_dishes_and_no_dropped_one
     .await;
 }
 
+/// The public API lists each kept D6 day in its ISO week with the dishes of
+/// its own legacy links, by course, and no dropped day: each week of a
+/// duplicate date holds one day, the kept one (public-api.md §7.8,
+/// data-migration.md §8.2). The one-dish day of 2023-01-24, which D7 lists,
+/// is listed too. The public API needs no account, so nothing stands in the
+/// import's way (§4.2).
+#[tokio::test]
+async fn the_public_api_lists_each_kept_d6_day_with_its_dishes_and_no_dropped_one() {
+    with_legacy_rows(DUPLICATE_ROWS, |url| async move {
+        with_server(|server, ctx| async move {
+            let source = with_source(&ctx, &url);
+            let run = import_with(&source, "apply", &signed_dates()).await;
+            assert_eq!(run.error, None);
+            let soup = json!({ "id": 1, "menu": "Húsleves", "type": 0 });
+            let main = json!({ "id": 2, "menu": "Rántott hús", "type": 1 });
+            let dessert = json!({ "id": 3, "menu": "Palacsinta", "type": 2 });
+            let beans = json!({ "id": 4, "menu": "Bableves", "type": 0 });
+            let layered = json!({ "id": 5, "menu": "Rakott | krumpli", "type": 1 });
+            for (iso_year, iso_week, days) in [
+                // 2021-11-24, a Wednesday: the identical pair kept day 21.
+                (
+                    2021,
+                    47,
+                    json!([{ "id": 21, "date": "2021-11-24", "menus": [&soup, &main] }]),
+                ),
+                // 2022-04-01, a Friday: the day with three dishes, not the
+                // other day's two.
+                (
+                    2022,
+                    13,
+                    json!([{ "id": 24, "date": "2022-04-01", "menus": [&soup, &main, &dessert] }]),
+                ),
+                // 2023-01-24, a Tuesday: the day with one dish.
+                (
+                    2023,
+                    4,
+                    json!([{ "id": 26, "date": "2023-01-24", "menus": [&beans] }]),
+                ),
+                // 2023-02-01, a Wednesday: the day with dishes, the soup
+                // first although its link came second.
+                (
+                    2023,
+                    5,
+                    json!([{ "id": 28, "date": "2023-02-01", "menus": [&beans, &layered] }]),
+                ),
+                // 2023-03-01, a date without a duplicate.
+                (
+                    2023,
+                    9,
+                    json!([{ "id": 29, "date": "2023-03-01", "menus": [&soup, &main] }]),
+                ),
+            ] {
+                let path = format!("/api/v1/canteen/{iso_year}/{iso_week}");
+                let response = public_get(&server, &path).await;
+                assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+                assert_eq!(response.json::<Value>(), days, "{path}");
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
 /// An entry whose `expect_ids` no longer name every day on its date stops
 /// `apply`: a day that was added to the date since the sign-off is not
 /// dropped by an entry that never saw it (data-migration.md §8.2).
@@ -1238,6 +1303,60 @@ async fn the_admin_api_shows_the_imported_days_with_their_dishes_in_slot_order()
                     "day {id}"
                 );
             }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The public API lists the imported days of a week by date, each with its
+/// dishes by course, the D7 days with one dish and with none included
+/// (`menus: []`, public-api.md §6.6, §7.8): 2019-W36 holds days 11, 15 and
+/// 16, and 2020-W03 the day whose two main dishes the import positioned by
+/// id, with the name whose spaces the import kept.
+#[tokio::test]
+async fn the_public_api_lists_the_imported_days_of_a_week_with_their_dishes_by_course() {
+    let rows = legacy_rows();
+    with_legacy_rows(&rows, |url| async move {
+        with_server(|server, ctx| async move {
+            let run = import(&with_source(&ctx, &url), "apply").await;
+            assert_eq!(run.error, None);
+            let response = public_get(&server, "/api/v1/canteen/2019/36").await;
+            assert_eq!(response.status_code(), StatusCode::OK);
+            assert_eq!(
+                response.json::<Value>(),
+                json!([
+                    {
+                        "id": 11,
+                        "date": "2019-09-02",
+                        "menus": [
+                            { "id": 1, "menu": "Gulyásleves", "type": 0 },
+                            { "id": 2, "menu": "Rántott sajt", "type": 1 },
+                            { "id": 4, "menu": "Palacsinta", "type": 2 },
+                        ],
+                    },
+                    {
+                        "id": 15,
+                        "date": "2019-09-03",
+                        "menus": [{ "id": 2, "menu": "Rántott sajt", "type": 1 }],
+                    },
+                    { "id": 16, "date": "2019-09-04", "menus": [] },
+                ])
+            );
+            let response = public_get(&server, "/api/v1/canteen/2020/3").await;
+            assert_eq!(response.status_code(), StatusCode::OK);
+            assert_eq!(
+                response.json::<Value>(),
+                json!([{
+                    "id": 12,
+                    "date": "2020-01-13",
+                    "menus": [
+                        { "id": 3, "menu": "Gulyásleves", "type": 0 },
+                        { "id": 2, "menu": "Rántott sajt", "type": 1 },
+                        { "id": 6, "menu": " Túrós csusza ", "type": 1 },
+                    ],
+                }])
+            );
         })
         .await;
     })
