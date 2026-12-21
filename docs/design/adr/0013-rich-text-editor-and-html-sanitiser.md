@@ -1,6 +1,6 @@
 # 0013. Rich-text editor and HTML sanitiser
 
-- Status: Amended by [0037](0037-nested-links-unwrapped-by-the-sanitiser-s-structural-pass.md) (2026-10-31), [0043](0043-youtube-embed-input-playlists-ids-minimum-height-and-referer.md) (2026-11-01) and [0093](0093-at-most-256-attributes-on-one-tag-of-a-rich-text-body.md) (2026-12-18)
+- Status: Amended by [0037](0037-nested-links-unwrapped-by-the-sanitiser-s-structural-pass.md) (2026-10-31), [0043](0043-youtube-embed-input-playlists-ids-minimum-height-and-referer.md) (2026-11-01), [0093](0093-at-most-256-attributes-on-one-tag-of-a-rich-text-body.md) (2026-12-18) and [0112](0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (2026-12-21)
 - Decision questions: Q15 and the follow-up answers 15a-15g
 
 ## Context
