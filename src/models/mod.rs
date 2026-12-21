@@ -77,6 +77,10 @@
 //! - [`media_library`]: the folders and files of `uploads/`, listed, a new
 //!   folder (ADR 0015 §5), and the first bytes of a file that a record names;
 //!   a model module without an entity.
+//! - [`notices`]: the home page's notices (parity NEW-01), with the live-row
+//!   finders every read of them goes through (ADR 0011 §3), the create and
+//!   edit that write a notice under the safety net (ADR 0011 §7), and their
+//!   trash.
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
@@ -157,6 +161,7 @@ pub mod login_throttle_addresses;
 pub mod media;
 pub mod media_library;
 pub mod menu_items;
+pub mod notices;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hashing;

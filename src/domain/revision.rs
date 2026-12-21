@@ -354,11 +354,14 @@ pub trait RevisionSnapshot: Serialize + DeserializeOwned {
 
     /// Those of [`RevisionSnapshot::FIELDS`] that hold an instant which the
     /// admin reads and writes as a Europe/Budapest wall time, such as an
-    /// event's start (ADR 0010, "Wire formats"). The snapshot stores the
-    /// instant, as the column does, an RFC 3339 text in UTC; the history
-    /// sends the wall time instead, as the record's own route does, so that
-    /// the panel compares like with like and a revert loads what the form's
-    /// input holds (`super::history::wall_time_value`).
+    /// event's start (ADR 0010, "Wire formats") or a notice's end of
+    /// visibility, which the admin API carries in the same form by the
+    /// maintainer's answer (ADR 0097 §3, which amends that table; research:
+    /// DECISIONS R62 (D279)). The snapshot stores the instant, as the column
+    /// does, an RFC 3339 text in UTC; the history sends the wall time
+    /// instead, as the record's own route does, so that the panel compares
+    /// like with like and a revert loads what the form's input holds
+    /// (`super::history::wall_time_value`).
     const WALL_TIME_FIELDS: &'static [&'static str] = &[];
 
     /// The upcaster registry: one step from each earlier version to the

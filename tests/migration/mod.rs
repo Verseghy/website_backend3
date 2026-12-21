@@ -11,6 +11,7 @@ mod dishes;
 mod events;
 mod labels;
 mod menu_items;
+mod notices;
 mod pages;
 mod posts;
 mod revisions;

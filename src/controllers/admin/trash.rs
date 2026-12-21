@@ -46,7 +46,7 @@ use sea_orm::sea_query::SelectStatement;
 
 use super::{
     authors, banners, canteen_days, colleagues, diaktoll, dishes, envelope_response, events,
-    history::deletion_response, json_rejection_response, labels, menu_items, pages, posts,
+    history::deletion_response, json_rejection_response, labels, menu_items, notices, pages, posts,
     request_id_of, session::AdminSession, users,
 };
 use crate::{
@@ -92,6 +92,7 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &colleagues::ColleagueTrash,
     &menu_items::MenuItemTrash,
     &canteen_days::CanteenDayTrash,
+    &notices::NoticeTrash,
 ];
 
 /// What a step did with one record: `T`, or the envelope that says why the

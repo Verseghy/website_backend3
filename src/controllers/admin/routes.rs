@@ -124,7 +124,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, canteen_weeks,
     colleagues, credentials, diaktoll, dishes, error_response, events, history, labels,
-    media_library, menu_items, origin, pages, post_links, posts,
+    media_library, menu_items, notices, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -677,6 +677,54 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::events::Entity>,
         )
         .serving("events", &[AccessAction::History]),
+        // The home page's notices (NEW-01): the list, the record, the create
+        // and the edit, the trash and the history, `edit notices` (ADR 0007
+        // §4), as the events' are, and the permanent delete with the `admin`
+        // role (ADR 0007 §2, ADR 0011 §6).
+        AdminRoute::get("/notices", notices::READ, notices::list)
+            .serving("notices", &[AccessAction::List]),
+        AdminRoute::get("/notices/{id}", notices::READ, notices::show)
+            .serving("notices", &[AccessAction::Show]),
+        AdminRoute::post("/notices", notices::WRITE, notices::create)
+            .serving("notices", &[AccessAction::Create]),
+        AdminRoute::put("/notices/{id}", notices::WRITE, notices::update)
+            .serving("notices", &[AccessAction::Edit]),
+        AdminRoute::delete("/notices/{id}", notices::WRITE, notices::delete)
+            .serving("notices", &[AccessAction::Delete]),
+        AdminRoute::post("/notices/{id}/restore", notices::WRITE, notices::restore)
+            .serving("notices", &[AccessAction::Restore]),
+        AdminRoute::post("/notices/{id}/purge", notices::PURGE, notices::purge)
+            .serving("notices", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/notices/delete",
+            notices::WRITE,
+            trash::delete_ids::<notices::NoticeTrash>,
+        )
+        .serving("notices", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/notices/restore",
+            notices::WRITE,
+            trash::restore_ids::<notices::NoticeTrash>,
+        )
+        .serving("notices", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/notices/{id}/revisions",
+            notices::HISTORY,
+            history::revisions::<models::notices::Entity>,
+        )
+        .serving("notices", &[AccessAction::History]),
+        AdminRoute::get(
+            "/notices/{id}/revisions/{no}",
+            notices::HISTORY,
+            history::revision::<models::notices::Entity>,
+        )
+        .serving("notices", &[AccessAction::History]),
+        AdminRoute::get(
+            "/notices/{id}/activity",
+            notices::HISTORY,
+            history::activity::<models::notices::Entity>,
+        )
+        .serving("notices", &[AccessAction::History]),
         // The canteen's dishes (DSH-01, DSH-02): every route `edit canteens`
         // (ADR 0007 §4), the history included (ADR 0011 §8).
         AdminRoute::get("/dishes", dishes::READ, dishes::list)
@@ -2079,6 +2127,76 @@ mod tests {
                 actions,
             }];
             (method, format!("/api/admin/events{path}"), asks, served)
+        });
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
+    fn notice_routes_ask_for_edit_notices_and_the_purge_for_admins() {
+        // ADR 0007 §4: the notices row asks `edit notices` for every
+        // operation, a permission of the `admin` role alone in release 1,
+        // but the permanent delete, which is the `admin` role's itself (ADR
+        // 0007 §2, ADR 0011 §6); no picker reads them.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/notices"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let edit = Requirement::Permission(Permission::EditNotices);
+        let expected = [
+            (Method::GET, "", edit, &[AccessAction::List]),
+            (Method::GET, "/{id}", edit, &[AccessAction::Show]),
+            (Method::POST, "", edit, &[AccessAction::Create]),
+            (Method::PUT, "/{id}", edit, &[AccessAction::Edit]),
+            (Method::DELETE, "/{id}", edit, &[AccessAction::Delete]),
+            (
+                Method::POST,
+                "/{id}/restore",
+                edit,
+                &[AccessAction::Restore],
+            ),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                &[AccessAction::Purge],
+            ),
+            (Method::POST, "/delete", edit, &[AccessAction::Delete]),
+            (Method::POST, "/restore", edit, &[AccessAction::Restore]),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                edit,
+                &[AccessAction::History],
+            ),
+        ]
+        .map(|(method, path, asks, actions)| {
+            let served = vec![ServedAccess {
+                resource: "notices",
+                actions,
+            }];
+            (method, format!("/api/admin/notices{path}"), asks, served)
         });
         assert_eq!(declared, expected);
     }

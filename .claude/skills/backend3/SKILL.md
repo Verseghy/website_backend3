@@ -2582,11 +2582,12 @@ one revision. The handlers are generic over the entity
    the columns of `FILE_OWNERS` into addresses, and the instants that the
    type names in `WALL_TIME_FIELDS` into the Budapest wall times that the
    record route sends (`EventWallTime`, ADR 0010; an event's `starts_at`
-   and `ends_at`), which the admin's `HistoryPanel.tsx` shows in ADR 0021
-   §5's form by the field's name (a new name joins its `WALL_TIME_FIELDS`
-   too); `check_snapshot_type` refuses a name in that list that
-   `FIELDS` lacks. A rich-text field (step 2) loads its display copy,
-   which the body's editor canonicalises before the save (editor.md
+   and `ends_at`, and a notice's `visible_until`, ADR 0097 §3, research:
+   DECISIONS R62 (D279)), which the admin's `HistoryPanel.tsx` shows in
+   ADR 0021 §5's form by the field's name (a new name joins its
+   `WALL_TIME_FIELDS` too); `check_snapshot_type` refuses a name in that
+   list that `FIELDS` lacks. A rich-text field (step 2) loads its display
+   copy, which the body's editor canonicalises before the save (editor.md
    §12.4); a form whose save does not send the field yet (the post form
    until its body editor comes) leaves the stored body as it is. An id
    that names no row any more is dropped, and the notice above the form
@@ -2599,8 +2600,11 @@ one revision. The handlers are generic over the entity
    Only the post form does, for `published` and `featured` (ADR 0063;
    research: DECISIONS R49 (D209)), the page form, for `published`
    (ADR 0073; research: DECISIONS R51 (D223)), the partner banner form, for
-   `visible`, and the Diáktoll issue form, for `published` with the label
-   „Közzétéve” (ADR 0092; research: DECISIONS R59 (D270)); keeping a field
+   `visible`, the Diáktoll issue form, for `published` with the label
+   „Közzétéve” (ADR 0092; research: DECISIONS R59 (D270)), and the notice
+   form, for `visible_until` with its input's label „Látható eddig”, the
+   end that decides until when the home page shows the notice (ADR 0097;
+   research: DECISIONS R62 (D280)); keeping a field
    of another resource out needs the maintainer's answer and an ADR, since
    ADR 0011 §4 loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
@@ -2615,4 +2619,4 @@ one revision. The handlers are generic over the entity
    and one with `keepOnRevert` tests that a revert leaves those fields as the
    form holds them and fills the others (`posts/PostForm.test.tsx`,
    `pages/PageForm.test.tsx`, `banners/BannerForm.test.tsx`,
-   `diaktoll/DiaktollIssueForm.test.tsx`).
+   `diaktoll/DiaktollIssueForm.test.tsx`, `notices/NoticeForm.test.tsx`).

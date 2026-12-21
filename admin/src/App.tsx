@@ -43,17 +43,17 @@
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
- * events („Események”), of the menu items („Információk menü”, a tree with
- * the forms beside it), of the canteen's dishes („Ételek”), of the
- * colleagues („Munkatársak”) and of the Diáktoll issues („Diáktoll-számok”),
- * the list and the create and edit forms of the partner banners
- * („Partnerbannerek”), with „Fel” and „Le” in the list, the list and the
- * single-day create and edit form of the canteen days („Menzanapok”), the
- * canteen's week view („Heti étlap”), one ISO week of days at a time, the
- * lists of the roles („Szerepkörök”) and the permissions („Jogosultságok”),
- * the media library („Médiatár”), the global trash („Lomtár”), the activity
- * log („Tevékenységnapló”), and the site settings („Oldalbeállítások”), one
- * record that its list page edits.
+ * events („Események”), of the home page's notices („Értesítések”), of the
+ * menu items („Információk menü”, a tree with the forms beside it), of the
+ * canteen's dishes („Ételek”), of the colleagues („Munkatársak”) and of the
+ * Diáktoll issues („Diáktoll-számok”), the list and the create and edit
+ * forms of the partner banners („Partnerbannerek”), with „Fel” and „Le” in
+ * the list, the list and the single-day create and edit form of the canteen
+ * days („Menzanapok”), the canteen's week view („Heti étlap”), one ISO week
+ * of days at a time, the lists of the roles („Szerepkörök”) and the
+ * permissions („Jogosultságok”), the media library („Médiatár”), the global
+ * trash („Lomtár”), the activity log („Tevékenységnapló”), and the site
+ * settings („Oldalbeállítások”), one record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -128,6 +128,9 @@ import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
 import { MenuTree } from "@/resources/menu-items/MenuTree"
+import { NOTICES_RESOURCE } from "@/resources/notices/notice-handlers"
+import { NoticeCreate, NoticeEdit } from "@/resources/notices/NoticeForm"
+import { NoticeList } from "@/resources/notices/NoticeList"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
@@ -343,6 +346,13 @@ export function AdminApp({
         create={EventCreate}
         edit={EventEdit}
         recordRepresentation="title"
+      />
+      <Resource
+        name={NOTICES_RESOURCE}
+        list={NoticeList}
+        create={NoticeCreate}
+        edit={NoticeEdit}
+        recordRepresentation="message"
       />
       <Resource
         name={DISHES_RESOURCE}

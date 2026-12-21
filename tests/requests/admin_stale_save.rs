@@ -5,7 +5,7 @@
 //!
 //! What every resource shares is checked for each of them in turn (labels,
 //! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
-//! Diáktoll issues, partner banners, canteen days):
+//! Diáktoll issues, partner banners, canteen days, notices):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -73,10 +73,11 @@ enum Resource {
     DiaktollIssues,
     Banners,
     CanteenDays,
+    Notices,
 }
 
 impl Resource {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -89,6 +90,7 @@ impl Resource {
         Self::DiaktollIssues,
         Self::Banners,
         Self::CanteenDays,
+        Self::Notices,
     ];
 
     /// The resource's table.
@@ -106,6 +108,7 @@ impl Resource {
             Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
             Self::CanteenDays => "canteen_days",
+            Self::Notices => "notices",
         }
     }
 
@@ -121,6 +124,7 @@ impl Resource {
             Self::Posts | Self::Pages | Self::Events | Self::DiaktollIssues => "title",
             Self::Banners => "alt",
             Self::CanteenDays => "date",
+            Self::Notices => "message",
             _ => "name",
         }
     }
@@ -186,6 +190,7 @@ impl Resource {
             Self::DiaktollIssues => &["title", "date", "pdf", "cover_image", "published"],
             Self::Banners => &["image", "alt", "link", "height", "visible"],
             Self::CanteenDays => &["date", "dish_ids"],
+            Self::Notices => &["message", "link", "priority", "visible_until"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
@@ -273,6 +278,11 @@ impl Resource {
                     json!({"date": date.format("%Y-%m-%d").to_string(), "dish_ids": dishes}),
                 )
             }
+            Self::Notices => (
+                "/api/admin/notices",
+                json!({"message": "Holnap zárva", "link": null, "priority": "low",
+                       "visible_until": null}),
+            ),
         };
         let response = send_raw(
             server,

@@ -17,7 +17,7 @@ use backend3::domain::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM, TRASH_PARAM,
     },
-    menu, pages, posts, users,
+    menu, notices, pages, posts, users,
 };
 
 use crate::support::repository_root;
@@ -50,6 +50,7 @@ const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ("colleagues", &colleagues::LIST, &["name", "jobs"]),
     ("events", &events::LIST, &["title", "description"]),
     ("dishes", &dishes::LIST, &["name"]),
+    ("notices", &notices::LIST, &["message", "link"]),
     // No search: a canteen day has no text column (recipe 11 step 1).
     ("canteen_days", &canteen::LIST, &[]),
     ("diaktoll_issues", &diaktoll::LIST, &["title"]),

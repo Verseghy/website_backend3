@@ -52,6 +52,7 @@ import { ActorName } from "@/resources/ActorName"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
+import { NOTICES_RESOURCE } from "@/resources/notices/notice-handlers"
 import { phoneTexts } from "@/resources/site-settings/phone-texts"
 import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
@@ -77,22 +78,28 @@ import { ParentChangeText } from "./ParentChangeText"
 const DAY_FIELD = "date"
 
 /**
- * The snapshot fields that hold an event's Europe/Budapest wall time,
+ * The snapshot fields that hold a Europe/Budapest wall time,
  * `YYYY-MM-DD HH:MM:SS`, which the server converts from the stored instant
- * (ADR 0010, `RevisionSnapshot::WALL_TIME_FIELDS`). They are shown as the
- * event form shows them, with the seconds when they are not zero, so that two
+ * (ADR 0010, `RevisionSnapshot::WALL_TIME_FIELDS`): an event's start and end
+ * and a notice's end of the visibility (ADR 0097 §3, which amends ADR 0010's
+ * "Wire formats" for it; research: DECISIONS R62 (D279)). They are shown as
+ * the forms show them, with the seconds when they are not zero, so that two
  * revisions that differ only in a legacy second do not read the same.
  */
-const WALL_TIME_FIELDS: ReadonlySet<string> = new Set(["starts_at", "ends_at"])
+const WALL_TIME_FIELDS: ReadonlySet<string> = new Set([
+  "starts_at",
+  "ends_at",
+  "visible_until",
+])
 
 /**
  * The snapshot fields that hold English identifiers, a list of them or one,
  * with the enum that `hu.ts` names them in (ADR 0021 §6), by resource: an
- * account's roles and extra permissions, a menu item's kind, a dish's course
- * and a colleague's category. The map goes by the resource and the field's
- * name, because two resources may give one name to different fields: a
- * colleague's `roles` is free text, which no enum names. An identifier that
- * the enum does not name is shown as stored.
+ * account's roles and extra permissions, a menu item's kind, a dish's
+ * course, a notice's priority and a colleague's category. The map goes by
+ * the resource and the field's name, because two resources may give one
+ * name to different fields: a colleague's `roles` is free text, which no
+ * enum names. An identifier that the enum does not name is shown as stored.
  */
 const IDENTIFIER_FIELDS: ReadonlyMap<
   string,
@@ -107,6 +114,7 @@ const IDENTIFIER_FIELDS: ReadonlyMap<
   ],
   [MENU_ITEMS_RESOURCE, new Map([["kind", "menu_item_kind"]])],
   [DISHES_RESOURCE, new Map([["course", "dish_course"]])],
+  [NOTICES_RESOURCE, new Map([["priority", "notice_priority"]])],
   [COLLEAGUES_RESOURCE, new Map([["category", "colleague_category"]])],
 ])
 
@@ -565,9 +573,9 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  *   name; `value`: the value.
  * @returns the cell; an empty value is named as such, a day has the Hungarian
  *   form (ADR 0021 §5), and a role, a permission, a menu item's kind, a
- *   dish's course or a colleague's category its Hungarian name, and the site
- *   settings' phones are each a number with its label. One that this build
- *   does not know any more stays as stored.
+ *   dish's course, a notice's priority or a colleague's category its
+ *   Hungarian name, and the site settings' phones are each a number with
+ *   its label. One that this build does not know any more stays as stored.
  */
 function ValueCell({
   resource,

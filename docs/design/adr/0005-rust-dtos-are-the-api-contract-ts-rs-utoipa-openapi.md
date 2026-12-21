@@ -1,6 +1,6 @@
 # 0005. Rust DTOs are the API contract (ts-rs + utoipa OpenAPI)
 
-- Status: Amended by [0025](0025-delivery-exceptions-for-the-backend3-slice-plan.md) (2026-10-25)
+- Status: Amended by [0025](0025-delivery-exceptions-for-the-backend3-slice-plan.md) (2026-10-25) and by [0097](0097-a-notice-s-end-of-visibility-kept-when-a-version-is-restored.md) (2026-12-19)
 - Decision questions: Q4
 
 ## Context

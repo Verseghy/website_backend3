@@ -58,6 +58,7 @@ import type { DishCourse } from "../bindings/DishCourse"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
 import type { MenuItemKind } from "../bindings/MenuItemKind"
+import type { NoticePriority } from "../bindings/NoticePriority"
 import type { Permission } from "../bindings/Permission"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
@@ -761,6 +762,33 @@ export const hu = {
           "Nem lehet a kezdés előtt. Egész napos eseménynél az utolsó nap 23:59: ezt kapja a naptárból választott nap, ha még nincs megadva idő.",
       },
     },
+    // The home page's notices (parity NEW-01, ADR 0019 §5), the release-1
+    // screen „Értesítések” (ADR 0021 §6). The end of the visibility is a
+    // Budapest wall time, as an event's times (ADR 0010, as ADR 0097 §3
+    // amends its "Wire formats"; research: DECISIONS R62 (D279)).
+    notices: {
+      name: "Értesítés |||| Értesítések",
+      fields: {
+        message: "Üzenet",
+        // An address on the site or elsewhere: the „link”, as on the menu
+        // item form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        // The priority, shown as `enums.notice_priority`.
+        priority: "Fontosság",
+        visible_until: "Látható eddig",
+      },
+      help: {
+        message:
+          "A honlap nyitóoldalán jelenik meg, egyszerű szövegként, formázás nélkül.",
+        link: "A honlap egy címe perjellel kezdve, például /pages/felveteli, vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel. Elhagyható.",
+        priority:
+          "A honlap a magasabb fontosságú értesítéseket mutatja elöl, egyező fontosságnál a legújabbat.",
+        visible_until:
+          "Magyarországi idő szerint, például 2026. 10. 24. 14:05: ettől kezdve a honlap nem mutatja az értesítést. Üresen hagyva nem jár le. A naptárból választott nap 23:59-et kap, ha még nincs megadva idő.",
+      },
+      // The list's cell of a notice without an end of the visibility.
+      never: "Nem jár le",
+    },
     // The canteen's dishes (ADR 0018 §4): an „étel”, never a „menü”, and
     // its course a „fogás” (ADR 0021 §6).
     dishes: {
@@ -1149,6 +1177,13 @@ export const hu = {
       main_dish: "Főétel",
       dessert: "Desszert",
     } satisfies Record<DishCourse, string>,
+    // A notice's priority (ADR 0019 §5: the values of the Angular enum), the
+    // lowest first, as the form offers them.
+    notice_priority: {
+      low: "Alacsony",
+      medium: "Közepes",
+      high: "Magas",
+    } satisfies Record<NoticePriority, string>,
     // The days of the week, Monday first (ADR 0021 §5), as the canteen day
     // list shows a day's.
     weekday: {
@@ -2149,7 +2184,8 @@ export const hu = {
       "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
     // An event time that the clocks skip when summer time starts: 02:00 to
     // 02:59 on the last Sunday of March never happens in Hungary (ADR 0010
-    // point 6).
+    // point 6), for an event's start or end and for a notice's end of the
+    // visibility alike.
     field_invalid_time:
       "Ez az időpont nem létezik: a nyári időszámítás kezdetekor az órák 02:00-ról 03:00-ra ugranak. Adj meg egy másik időpontot!",
     field_invalid_email: "Ez nem érvényes e-mail-cím.",
@@ -2165,9 +2201,11 @@ export const hu = {
     // in pixels; `min` and `max` are the bounds, both allowed.
     field_out_of_range: "%{min} és %{max} közötti egész szám legyen.",
     // A link that is neither a path of the public site nor a web address,
-    // such as a partner banner's.
+    // such as a partner banner's or a notice's. The slash is a „perjel”, as
+    // in the link help texts and `menu.internal_link_invalid` (ADR 0021 §6:
+    // one term per concept).
     field_invalid_link:
-      "A link a honlap egy címe legyen, „/” jellel kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
+      "A link a honlap egy címe legyen, perjellel (/) kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
     // A file of the media library that a record names by its path, such as
     // a Diáktoll issue's PDF and cover or a partner banner's image
     // (`LibraryFileInput`). The first two come only from a stale form or a

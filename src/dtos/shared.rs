@@ -1,8 +1,11 @@
 //! Wire types that both APIs share (ADR 0005 §2, the last row of its table):
-//! the calendar day and the event wall time of ADR 0010.
+//! the calendar day and the event wall time of ADR 0010. The event wall time
+//! also carries the one other time that an editor types as Budapest's, a
+//! notice's end of visibility, in the admin API only (ADR 0097 §3, which
+//! amends ADR 0010's "Wire formats" for it; research: DECISIONS R62 (D279)).
 //!
-//! Each is a JSON string in exactly one form (ADR 0010, "Wire formats";
-//! public-api.md §2.2 and §4):
+//! Each is a JSON string in exactly one form (ADR 0010, "Wire formats", as
+//! ADR 0097 §3 amends it; public-api.md §2.2 and §4):
 //!
 //! | Type | Form | Example | Stored as |
 //! |---|---|---|---|
@@ -16,7 +19,8 @@
 //!   an admin write of a day through `domain::input::stored_day`), always
 //!   through `domain::budapest`, the one conversion module (point 5).
 //!   Neither the admin nor the public site converts zones; the admin uses the
-//!   same types, so it never converts event times itself (ADR 0005 §3).
+//!   same types, so it never converts an event's times or a notice's end
+//!   itself (ADR 0005 §3 for the events, ADR 0097 §3 for a notice's end).
 //! - **Reading is strict** (`domain::date_text`). Any other form, such as an
 //!   RFC 3339 instant, a `T`, a fraction, an offset, a one-digit field or
 //!   padding, is refused, never reinterpreted; so is any JSON value that is
@@ -128,7 +132,8 @@ impl CalendarDate {
 }
 
 /// A Europe/Budapest wall time, written `YYYY-MM-DD HH:MM:SS`, such as
-/// `2026-09-28 08:00:00`: the start or the end of an event.
+/// `2026-09-28 08:00:00`: the start or the end of an event, or the end of a
+/// notice's visibility.
 ///
 /// The time that the school's clocks show, whatever the browser's time zone,
 /// in whole seconds, with no `T`, no fraction and no offset. Show it as it is
@@ -143,7 +148,10 @@ impl CalendarDate {
 // `CalendarDate`). No `PartialOrd` or `Ord` on purpose: in the repeated autumn
 // hour, wall-time order differs from time order (02:45 summer time comes
 // before 02:15 winter time), so lists sort by the stored instant, never by
-// this value. The field is private: every constructor checks the form.
+// this value. The field is private: every constructor checks the form. The
+// name stays `EventWallTime` although a notice's end uses it too: the
+// maintainer's answer names it (research: DECISIONS R62 (D279)), and a
+// rename would move the events' binding, which the admin imports by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[ts(export, export_to = "../admin/src/bindings/", type = "string")]
 pub struct EventWallTime(NaiveDateTime);
@@ -163,8 +171,10 @@ impl EventWallTime {
     }
 
     /// The Europe/Budapest wall time of a stored instant, for example
-    /// `events.starts_at` (ADR 0010, "Wire formats"). Both instants of the
-    /// repeated autumn hour show the same wall time.
+    /// `events.starts_at` (ADR 0010, "Wire formats") or, in the admin API,
+    /// `notices.visible_until` (ADR 0097 §3, which amends that table;
+    /// research: DECISIONS R62 (D279)). Both instants of the repeated autumn
+    /// hour show the same wall time.
     ///
     /// - `instant`: the stored instant.
     ///

@@ -447,10 +447,12 @@ pub async fn revisions_page(
 /// address back (`super::owned_files::kept_image`).
 ///
 /// A field that the admin reads as a Europe/Budapest wall time
-/// ([`RevisionSnapshot::WALL_TIME_FIELDS`], an event's start and end) holds
-/// that wall time, as the record's own route sends it, and not the instant
-/// that the snapshot stores ([`wall_time_value`]): the panel compares the
-/// two, and a revert loads it into the form's input as it is.
+/// ([`RevisionSnapshot::WALL_TIME_FIELDS`], an event's start and end and a
+/// notice's end of visibility) holds that wall time, as the record's own
+/// route sends it, and not the instant that the snapshot stores
+/// ([`wall_time_value`]): the panel compares the two, and a revert loads it
+/// into the form's input as it is, unless the form keeps the field (a
+/// notice's end, ADR 0097).
 ///
 /// - `db`: the connection or transaction to read with.
 /// - `entity_id`: the record's id.
