@@ -49,7 +49,10 @@
 
 use std::collections::BTreeSet;
 
-use backend3::controllers::v1::{openapi::DOCUMENT_ROUTE, site_settings::ROUTE as SETTINGS_ROUTE};
+use backend3::controllers::v1::{
+    canteen::ROUTE as CANTEEN_WEEK_ROUTE, openapi::DOCUMENT_ROUTE,
+    site_settings::ROUTE as SETTINGS_ROUTE,
+};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use url::form_urlencoded;
@@ -154,6 +157,16 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             "the site settings are one record without an id or a trash (public-api.md §3, \
              §6.13), so no twin exists; tests/requests/public_settings.rs asserts its fields",
         ),
+    },
+    // One ISO week of menus (public-api.md §7.8): ISO week 1 of 2026, whose
+    // days of two calendar years the `New-year week` writes, each day and
+    // dish with its twin. No query parameters.
+    RouteSamples {
+        route: CANTEEN_WEEK_ROUTE,
+        path: &[("isoYear", "2026"), ("isoWeek", "1")],
+        query: &[],
+        fixtures: &["New-year week"],
+        rows: Rows::Twinned,
     },
 ];
 

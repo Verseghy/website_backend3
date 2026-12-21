@@ -205,6 +205,7 @@ impl From<Rejection> for Error {
     fn from(rejection: Rejection) -> Self {
         Self::new(match rejection {
             Rejection::Id => ErrorCode::InvalidId,
+            Rejection::Week => ErrorCode::InvalidWeek,
             Rejection::Limit => ErrorCode::InvalidLimit,
             Rejection::Token => ErrorCode::NotFound,
         })
@@ -280,10 +281,12 @@ mod tests {
 
     #[test]
     fn every_parameter_rejection_has_the_code_of_section_8() {
-        // public-api.md §2.5: `{id}` and `limit` are `400`s with their own
-        // code; a token that no stored token can equal is a plain `404`.
+        // public-api.md §2.5: `{id}`, the week and `limit` are `400`s with
+        // their own code; a token that no stored token can equal is a plain
+        // `404`.
         for (rejection, code) in [
             (Rejection::Id, ErrorCode::InvalidId),
+            (Rejection::Week, ErrorCode::InvalidWeek),
             (Rejection::Limit, ErrorCode::InvalidLimit),
             (Rejection::Token, ErrorCode::NotFound),
         ] {
@@ -298,7 +301,11 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         // The table above covers every rejection there is.
-        assert_eq!(Rejection::CHECK_ORDER.len(), 3);
+        assert_eq!(Rejection::CHECK_ORDER.len(), 4);
+        assert_eq!(
+            Error::from(Rejection::Week).description,
+            "isoYear must be between 1 and 9999 and isoWeek must exist in that year"
+        );
     }
 
     /// The values of header `name` in `response`.

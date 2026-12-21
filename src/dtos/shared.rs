@@ -40,9 +40,12 @@
 //! (docs/design/openapi-spike.md §3, rule 3), are added together with the
 //! first public DTO that uses each type: that endpoint's response-shape test
 //! is what checks a schema against the JSON that serde writes (ADR 0005 §4).
-//! The derive also publishes the type's doc comment as the schema's
-//! description (rules 3 and 5). Today that comment is written for the admin,
-//! whose binding carries it, so the same slice rewords it for API users too.
+//! [`CalendarDate`]'s came with the canteen week, `CanteenDay.date`
+//! (public-api.md §6.6), [`EventWallTime`]'s comes with the events. The
+//! derive would publish the type's doc comment as the schema's description
+//! (rules 3 and 5), and that comment is written for the admin, whose binding
+//! carries it, so the schema has a description of its own, written for API
+//! users ([`CALENDAR_DATE_DESCRIPTION`]), and the binding stays as it is.
 
 use std::{fmt, marker::PhantomData, str::FromStr};
 
@@ -52,6 +55,7 @@ use serde::{
     de::{self, Visitor},
 };
 use ts_rs::TS;
+use utoipa::ToSchema;
 
 use crate::domain::{
     budapest::{self, BudapestTimeError},
@@ -66,15 +70,30 @@ use crate::domain::{
 /// into a JavaScript `Date`: `new Date("2026-09-01")` is midnight UTC, which
 /// is the day before in a browser west of Greenwich.
 // The doc comment above is exported into the TypeScript binding; Rust-only
-// notes go here. It is written for the admin. The `ToSchema` derive that the
-// first public DTO adds would publish it as the OpenAPI description too
-// (openapi-spike.md §3, rules 3 and 5), so that slice rewords it for API users
-// as well, or sets `#[schema(description = ...)]`. The field is private: a
-// value is built by `new`, `from_str`, serde or `from_midnight`, which all
-// check that the day has the form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, TS)]
+// notes go here. It is written for the admin, so the `ToSchema` derive does
+// not publish it: `description` sets the OpenAPI text for API users
+// (openapi-spike.md §3, rules 3 and 5). `value_type = String` because utoipa
+// would describe a chrono type as an RFC 3339 instant with its `chrono`
+// feature and not know it without (rule 3). The field is private: a value
+// is built by `new`, `from_str`, serde or `from_midnight`, which all check
+// that the day has the form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, TS, ToSchema)]
 #[ts(export, export_to = "../admin/src/bindings/", type = "string")]
+#[schema(
+    value_type = String,
+    pattern = r"^\d{4}-\d{2}-\d{2}$",
+    example = "2026-09-01",
+    description = CALENDAR_DATE_DESCRIPTION
+)]
 pub struct CalendarDate(NaiveDate);
+
+/// The OpenAPI description of [`CalendarDate`], written for API users: what
+/// the day is, its form, and how to read it without moving it to another
+/// day (public-api.md §2.2, §4).
+pub const CALENDAR_DATE_DESCRIPTION: &str = "A day of the school's calendar (Europe/Budapest), \
+     written `YYYY-MM-DD`, such as `2026-09-01`, with no time and no offset. Read it as a date \
+     without a time zone: parsed as an instant, as JavaScript's Date constructor parses it, it is \
+     midnight UTC, which is the day before in a time zone west of Greenwich.";
 
 impl CalendarDate {
     /// A calendar day as it goes on the wire.
@@ -660,6 +679,28 @@ mod tests {
         assert_eq!(EventWallTime::decl(&config), "type EventWallTime = string;");
         assert_eq!(CalendarDate::inline(&config), "string");
         assert_eq!(EventWallTime::inline(&config), "string");
+        // The binding keeps the admin's doc comment, not the OpenAPI text.
+        let docs = CalendarDate::docs().expect("the type's doc comment");
+        assert!(docs.contains("send it back in the same form"), "{docs}");
+    }
+
+    #[test]
+    fn the_openapi_schema_of_a_calendar_date_is_a_string_of_its_form() {
+        use utoipa::PartialSchema;
+
+        // openapi-spike.md §3, rule 3: a string with the form's pattern and
+        // an example, described for API users rather than the admin.
+        let schema = serde_json::to_value(CalendarDate::schema()).expect("serializes");
+        assert_eq!(schema["type"], json!("string"));
+        assert_eq!(schema["pattern"], json!(r"^\d{4}-\d{2}-\d{2}$"));
+        assert_eq!(schema["example"], json!("2026-09-01"));
+        assert_eq!(schema["description"], json!(CALENDAR_DATE_DESCRIPTION));
+        assert_eq!(<CalendarDate as utoipa::ToSchema>::name(), "CalendarDate");
+        // The example is a day that the type reads.
+        assert_eq!(
+            serde_json::from_value::<CalendarDate>(schema["example"].clone()).ok(),
+            Some(day("2026-09-01"))
+        );
     }
 
     /// Days of the years that the form writes.
@@ -694,6 +735,13 @@ mod tests {
             prop_assert_eq!(text.len(), 10);
             prop_assert_eq!(text, format!("{:04}-{:02}-{:02}", date.date().year(), date.date().month(), date.date().day()));
             prop_assert_eq!(serde_json::from_value::<CalendarDate>(value.clone()).ok(), Some(date));
+            // The OpenAPI pattern, `^\d{4}-\d{2}-\d{2}$`, holds for it.
+            let shape: Vec<bool> = text.chars().map(|c| c.is_ascii_digit()).collect();
+            prop_assert_eq!(
+                shape,
+                vec![true, true, true, true, false, true, true, false, true, true]
+            );
+            prop_assert_eq!((&text[4..5], &text[7..8]), ("-", "-"));
         }
 
         #[test]

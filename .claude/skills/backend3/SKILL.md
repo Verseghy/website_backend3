@@ -516,13 +516,16 @@ public DTOs and operations that steps 2 and 5 follow.
    path parameters with `utoipa::IntoParams`, camelCase through serde (ADR
    0005 sections 2-3). Instants, dates and event wall times use the forms of
    ADR 0010 and the shared newtypes of `src/dtos/shared.rs` (recipe 1 step
-   6); the first public DTO that uses `CalendarDate` or `EventWallTime` adds
-   its `ToSchema` derive with the pattern of the form. The derive publishes
-   the type's doc comment as the schema's `description` (rule 3), which is
-   written for API users (rule 5), while today's doc comment is written for
-   the admin, whose TypeScript binding carries it too: that slice rewords
-   the comment for both readers, or gives the schema its own text with
-   `#[schema(description = ...)]`. Every `Option` field
+   6). `CalendarDate` has its `ToSchema` derive, with the pattern of its
+   form and a description for API users of its own
+   (`CALENDAR_DATE_DESCRIPTION`), since the canteen week; the first public
+   DTO that uses `EventWallTime` adds its derive the same way. The derive
+   publishes the type's doc comment as the schema's `description` (rule 3),
+   which is written for API users (rule 5), while the type's doc comment is
+   written for the admin, whose TypeScript binding carries it too: that
+   slice rewords the comment for both readers, or gives the schema its own
+   text with `#[schema(description = ...)]`, as `CalendarDate` does. Every
+   `Option` field
    carries `#[schema(required = true)]`, documented ranges are stated with
    `minimum` and `maximum`, and a newtype states its pattern on the derive
    with `#[schema(value_type = String, pattern = ...)]` (openapi-spike.md

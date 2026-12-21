@@ -26,6 +26,21 @@
 //!   value 1 to [`MAX_ID`] (2^53 − 1, so that the id stays exact as a JSON
 //!   number, ADR 0005); leading zeros are accepted, `007` is 7. Otherwise
 //!   [`Rejection::Id`] (`400 invalid_id`).
+//! - **`{isoYear}` and `{isoWeek}`** ([`iso_week`]): ASCII digits each, an
+//!   ISO week-numbering year from 1 to 9999 and a week that the year has, 1
+//!   to 52, or 53 in a long ISO year (2026-W53 exists, 2025-W53 and
+//!   2027-W53 do not); leading zeros are accepted, as for `{id}`. Otherwise
+//!   [`Rejection::Week`] (`400 invalid_week`, public-api.md §7.8: never a
+//!   `500` and never `[]`). The rules are those of the canteen's week view
+//!   (`super::canteen::week::CanteenWeek::parse`), which reads these two
+//!   segments with the same text rules, but for one: the view also refuses
+//!   a week with a day after 31 December of
+//!   `super::budapest::CHRONO_TZ_LAST_CHANGE_YEAR`, which backend3 does not
+//!   store (ADR 0041 §2), while the public API reads every week of the years
+//!   1 to 9999 that §2.5 names. Such a week can hold no stored day after
+//!   that 31 December, so its answer lists the days before it (2099-W53's
+//!   Monday to Thursday) or none, as the public month bounds still take
+//!   every year up to 9999 (ADR 0041, D122).
 //! - **`limit`** ([`limit`]): absent means [`Limit::DEFAULT`]; present, it
 //!   must be ASCII digits with the value 1 to [`Limit::MAX`], the cap that
 //!   ADR 0023 §4 makes a hardening rule (parity PLT-38). `limit=` and
@@ -51,14 +66,16 @@
 //! `Result<Path<String>, PathRejection>` answers that refusal with the
 //! parameter's rejection, because such a value is not digits either.
 //!
-//! The other rows of §2.5 (`{year}`, `{month}`, `{isoYear}`, `{isoWeek}`,
-//! `{slug}`, `before`, `featured` and `q`) join this module with the endpoint
-//! slices that read them, each as a [`Rejection`] variant at its place in the
-//! check order.
+//! The other rows of §2.5 (`{year}`, `{month}`, `{slug}`, `before`,
+//! `featured` and `q`) join this module with the endpoint slices that read
+//! them, each as a [`Rejection`] variant at its place in the check order.
 
 use std::borrow::Cow;
 
+use chrono::{Datelike, Days, NaiveDate, Weekday};
 use url::form_urlencoded;
+
+use super::canteen::week::{CanteenWeek, WeekError};
 
 /// The largest `{id}`: 2^53 − 1, the largest integer that every JSON client
 /// reads exactly (public-api.md §2.5, ADR 0005 §3).
@@ -85,6 +102,13 @@ pub enum Rejection {
     /// A path `{id}` that is not digits or is outside 1 to [`MAX_ID`]:
     /// `400 invalid_id`.
     Id,
+    /// A path `{isoYear}` or `{isoWeek}` that is not digits, a year outside
+    /// 1 to 9999, or a week that the ISO year does not have:
+    /// `400 invalid_week`. One variant for the pair: §8 gives both one
+    /// code, and whether a week exists depends on both. No route has both
+    /// an `{id}` and a week, so their order among the path parameters
+    /// decides nothing yet.
+    Week,
     /// A `limit` that is not digits or is outside 1 to [`Limit::MAX`]:
     /// `400 invalid_limit`.
     Limit,
@@ -95,17 +119,63 @@ pub enum Rejection {
 
 impl Rejection {
     /// Every rejection, in the check order of public-api.md §8.
-    pub const CHECK_ORDER: [Self; 3] = [Self::Id, Self::Limit, Self::Token];
+    pub const CHECK_ORDER: [Self; 4] = [Self::Id, Self::Week, Self::Limit, Self::Token];
 
     /// The name of the parameter, as the path template or the query string
-    /// writes it, for log lines and error descriptions.
+    /// writes it, for log lines and error descriptions. The week's two
+    /// segments are named together, as the template writes them.
     #[must_use]
     pub const fn parameter(self) -> &'static str {
         match self {
             Self::Id => "id",
+            Self::Week => WEEK_PARAMS,
             Self::Limit => LIMIT_PARAM,
             Self::Token => TOKEN_PARAM,
         }
+    }
+}
+
+/// The two path parameters of a week, as [`Rejection::parameter`] names
+/// them.
+pub const WEEK_PARAMS: &str = "isoYear/isoWeek";
+
+/// One ISO week that a public path names with `{isoYear}` and `{isoWeek}`
+/// (public-api.md §2.5, §7.8): any week of the ISO years 1 to 9999 that its
+/// year has. Built only by [`iso_week`], so a value is always such a week;
+/// ordered by time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IsoWeek {
+    /// The week's Monday, which names it: its ISO year and week are the
+    /// Monday's.
+    monday: NaiveDate,
+}
+
+impl IsoWeek {
+    /// The week's Monday, its first day.
+    #[must_use]
+    pub const fn monday(self) -> NaiveDate {
+        self.monday
+    }
+
+    /// The week's Sunday, its last day. 9999-W52 ends on 10000-01-02, which
+    /// chrono holds (its range reaches far beyond the year 9999), so the sum
+    /// never fails; no stored day is that late (ADR 0041 §2), so the read
+    /// that takes it as its bound finds none there.
+    #[must_use]
+    pub fn sunday(self) -> NaiveDate {
+        self.monday + Days::new(6)
+    }
+
+    /// The week's ISO week-numbering year, 1 to 9999.
+    #[must_use]
+    pub fn iso_year(self) -> i32 {
+        self.monday.iso_week().year()
+    }
+
+    /// The week's number in its ISO year, 1 to 53.
+    #[must_use]
+    pub fn iso_week(self) -> u32 {
+        self.monday.iso_week().week()
     }
 }
 
@@ -180,6 +250,47 @@ pub fn id(raw: &str) -> Result<i64, Rejection> {
     decimal_in(raw, 1, MAX_ID.unsigned_abs())
         .and_then(|value| i64::try_from(value).ok())
         .ok_or(Rejection::Id)
+}
+
+/// Checks the path `{isoYear}` and `{isoWeek}` of
+/// `GET /api/v1/canteen/{isoYear}/{isoWeek}` (public-api.md §2.5, §7.8).
+///
+/// - `iso_year`: the year's path segment, as axum decoded it.
+/// - `iso_week`: the week's path segment, as axum decoded it.
+///
+/// Each is ASCII digits only (no sign, no space, no other digit of Unicode,
+/// not empty), leading zeros accepted; the year is an ISO week-numbering
+/// year from 1 to 9999, and the week one that the year has: 1 to 52, or 53
+/// in a long ISO year. The checks are the week view's
+/// (`CanteenWeek::parse`, ADR 0018 §4.7), in its order, so that both APIs
+/// read a week's path alike. The one rule of the view that the public
+/// API does not have is its last week, 2099-W52 (the module
+/// documentation): a week whose days reach past the tz table is still a
+/// week of the public API.
+///
+/// # Errors
+///
+/// [`Rejection::Week`] for either segment that is not digits, a year
+/// outside 1 to 9999 or a week that the year does not have (week 0, a week
+/// above 53, or 53 in a year with 52 weeks).
+pub fn iso_week(iso_year: &str, iso_week: &str) -> Result<IsoWeek, Rejection> {
+    match CanteenWeek::parse(iso_year, iso_week) {
+        Ok(week) => Ok(IsoWeek {
+            monday: week.monday(),
+        }),
+        // The view's own limit (ADR 0041 §2), checked after every rule of
+        // §2.5 passed: the year is 2099 to 9999 and has the week, so it has
+        // a Monday. `from_isoywd_opt` answers for it as the view does
+        // before this check.
+        Err(WeekError::AfterTzTable { iso_year, iso_week }) => {
+            NaiveDate::from_isoywd_opt(iso_year, iso_week, Weekday::Mon)
+                .map(|monday| IsoWeek { monday })
+                .ok_or(Rejection::Week)
+        }
+        Err(
+            WeekError::NotDigits | WeekError::YearOutOfRange { .. } | WeekError::NoSuchWeek { .. },
+        ) => Err(Rejection::Week),
+    }
 }
 
 /// Checks the `limit` query parameter.
@@ -437,7 +548,12 @@ mod tests {
         // `featured` and `q`; the `404` of a token comes after every `400`.
         assert_eq!(
             Rejection::CHECK_ORDER,
-            [Rejection::Id, Rejection::Limit, Rejection::Token]
+            [
+                Rejection::Id,
+                Rejection::Week,
+                Rejection::Limit,
+                Rejection::Token
+            ]
         );
         assert!(
             Rejection::CHECK_ORDER
@@ -449,8 +565,9 @@ mod tests {
         // it too.
         let place = |rejection: Rejection| match rejection {
             Rejection::Id => 0,
-            Rejection::Limit => 1,
-            Rejection::Token => 2,
+            Rejection::Week => 1,
+            Rejection::Limit => 2,
+            Rejection::Token => 3,
         };
         for (index, rejection) in Rejection::CHECK_ORDER.into_iter().enumerate() {
             assert_eq!(place(rejection), index, "{rejection:?}");
@@ -458,6 +575,127 @@ mod tests {
         // The smallest rejection is the one to answer.
         let all_wrong = [Rejection::Token, Rejection::Limit, Rejection::Id];
         assert_eq!(all_wrong.iter().min(), Some(&Rejection::Id));
+        // A week is a path parameter: it comes before every query check.
+        let week_and_query = [Rejection::Token, Rejection::Limit, Rejection::Week];
+        assert_eq!(week_and_query.iter().min(), Some(&Rejection::Week));
+    }
+
+    /// The day `text`, `YYYY-MM-DD`.
+    fn day(text: &str) -> NaiveDate {
+        text.parse().expect("a day")
+    }
+
+    #[test]
+    fn weeks_are_an_iso_year_from_1_to_9999_and_a_week_that_it_has() {
+        for (year, week, monday) in [
+            // public-api.md §7.8: ISO week 1 of 2026 runs from 2025-12-29 to
+            // 2026-01-04, and 2026 is a long year.
+            ("2026", "1", "2025-12-29"),
+            ("2025", "52", "2025-12-22"),
+            ("2026", "2", "2026-01-05"),
+            ("2026", "53", "2026-12-28"),
+            ("2027", "1", "2027-01-04"),
+            ("2027", "2", "2027-01-11"),
+            ("2027", "52", "2027-12-27"),
+            // Leading zeros are accepted, as for `{id}` (§2.5).
+            ("02026", "053", "2026-12-28"),
+            ("2026", "01", "2025-12-29"),
+            (
+                "0000000000000000002026",
+                "0000000000000000000001",
+                "2025-12-29",
+            ),
+            // The first and the last week of §2.5's years.
+            ("1", "1", "0001-01-01"),
+            ("0001", "01", "0001-01-01"),
+            ("9999", "52", "9999-12-27"),
+            // The weeks that the admin's week view does not show, because a
+            // day of them is after 2099-12-31 (ADR 0041 §2), are weeks of
+            // the public API all the same (the module documentation).
+            ("2099", "52", "2099-12-21"),
+            ("2099", "53", "2099-12-28"),
+            ("2100", "1", "2100-01-04"),
+            ("5000", "20", "5000-05-12"),
+        ] {
+            let checked = iso_week(year, week).unwrap_or_else(|rejection| {
+                panic!("{year}-W{week}: {rejection:?}");
+            });
+            assert_eq!(checked.monday(), day(monday), "{year}-W{week}");
+            assert_eq!(
+                checked.sunday(),
+                day(monday) + Days::new(6),
+                "{year}-W{week}"
+            );
+            assert_eq!(
+                (checked.iso_year(), checked.iso_week()),
+                (
+                    year.parse::<i32>().expect("digits"),
+                    week.parse::<u32>().expect("digits")
+                ),
+                "{year}-W{week}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_week_of_9999_ends_in_the_year_10000() {
+        let last = iso_week("9999", "52").expect("the last week of 9999");
+        assert_eq!(Some(last.sunday()), NaiveDate::from_ymd_opt(10_000, 1, 2));
+        assert_eq!(iso_week("9999", "53"), Err(Rejection::Week));
+    }
+
+    #[test]
+    fn other_weeks_are_invalid() {
+        for (year, week) in [
+            // public-api.md §7.8: 2025 has no week 53, 2027 neither, and
+            // weeks 0 and 54 exist nowhere. The Angular site asks for some
+            // of these in the last days of December.
+            ("2025", "53"),
+            ("2027", "53"),
+            ("2026", "54"),
+            ("2027", "54"),
+            ("2026", "0"),
+            ("2026", "00"),
+            ("2026", "100"),
+            ("2026", "4294967296"),
+            // Years outside 1 to 9999.
+            ("0", "1"),
+            ("0000", "1"),
+            ("10000", "1"),
+            ("99999999999999999999", "1"),
+            // Not digits.
+            ("", "1"),
+            ("2026", ""),
+            ("+2026", "1"),
+            ("2026", "+1"),
+            ("-2026", "1"),
+            (" 2026", "1"),
+            ("2026", "1 "),
+            ("2026.0", "1"),
+            ("2026", "1e1"),
+            ("2026", "W01"),
+            ("2026-W01", "1"),
+            ("\u{ff12}\u{ff10}\u{ff12}\u{ff16}", "1"),
+            ("2026", "\u{663}"),
+            ("2026", "1\0"),
+            ("%32026", "1"),
+            ("abc", "def"),
+        ] {
+            assert_eq!(
+                iso_week(year, week),
+                Err(Rejection::Week),
+                "{year:?}/{week:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_week_is_checked_before_the_query() {
+        // `/api/v1/canteen/2025/53?limit=0`: the week is the one reported,
+        // as every path parameter is (§8).
+        let query = Query::parse(Some("limit=0"));
+        let checked = iso_week("2025", "53").and_then(|_| limit(query.first(LIMIT_PARAM)));
+        assert_eq!(checked.map(|_| ()), Err(Rejection::Week));
     }
 
     #[test]
@@ -478,6 +716,7 @@ mod tests {
     #[test]
     fn rejections_name_their_parameter() {
         assert_eq!(Rejection::Id.parameter(), "id");
+        assert_eq!(Rejection::Week.parameter(), "isoYear/isoWeek");
         assert_eq!(Rejection::Limit.parameter(), "limit");
         assert_eq!(Rejection::Token.parameter(), "token");
     }
@@ -512,8 +751,57 @@ mod tests {
             let query = Query::parse(Some(&raw));
             let _ = query.first(&name);
             let _ = id(&raw);
+            let _ = iso_week(&raw, &name);
+            let _ = iso_week(&name, &raw);
             let _ = limit(Some(&raw));
             let _ = token(Some(&raw));
+        }
+
+        #[test]
+        fn a_week_is_accepted_exactly_when_its_iso_year_has_it(
+            year in -2_i32..=10_002,
+            week in 0_u32..=56,
+            zeros in 0_usize..4,
+        ) {
+            // The reference is chrono's ISO week calendar, with §2.5's
+            // years. A negative year is sent with its sign, which is no
+            // digit.
+            let expected = (1..=9999)
+                .contains(&year)
+                .then(|| NaiveDate::from_isoywd_opt(year, week, Weekday::Mon))
+                .flatten();
+            let padding = "0".repeat(zeros);
+            let result = iso_week(&format!("{padding}{year}"), &format!("{padding}{week}"));
+            prop_assert_eq!(result.ok().map(IsoWeek::monday), expected, "{}-W{}", year, week);
+            if expected.is_none() {
+                prop_assert_eq!(result, Err(Rejection::Week));
+            }
+            if let Ok(checked) = result {
+                prop_assert_eq!((checked.iso_year(), checked.iso_week()), (year, week));
+                prop_assert_eq!(checked.monday().weekday(), Weekday::Mon);
+                prop_assert_eq!(checked.sunday().weekday(), Weekday::Sun);
+                // All seven days are in the week that the path names.
+                let sunday = checked.sunday().iso_week();
+                prop_assert_eq!((sunday.year(), sunday.week()), (year, week));
+            }
+        }
+
+        #[test]
+        fn a_week_is_refused_unless_both_segments_are_digits(
+            year in parameter_values(),
+            week in parameter_values(),
+        ) {
+            let result = iso_week(&year, &week);
+            if reference_value(&year).is_none() || reference_value(&week).is_none() {
+                prop_assert_eq!(result, Err(Rejection::Week), "{:?}/{:?}", year, week);
+            } else if let Ok(checked) = result {
+                // Digits that are accepted name the week they read as.
+                prop_assert_eq!(
+                    u128::try_from(checked.iso_year()).ok(),
+                    reference_value(&year)
+                );
+                prop_assert_eq!(Some(u128::from(checked.iso_week())), reference_value(&week));
+            }
         }
 
         #[test]
