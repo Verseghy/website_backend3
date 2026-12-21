@@ -41,9 +41,12 @@
 //! which for midnights is the order of the days. One live day per date is the
 //! unique index `canteen_days_live_date`'s rule, which the model reads
 //! (`canteen.date_taken`), never a lookup here. The ISO-week arithmetic of
-//! the week view, „Heti étlap” (ADR 0018 §4.2, §4.7), is [`week`].
+//! the week view, „Heti étlap” (ADR 0018 §4.2, §4.7), is [`week`], and the
+//! rules of its week save, which writes the Monday to Friday rows of one
+//! week in one request (§4.4), are [`week_save`].
 
 pub mod week;
+pub mod week_save;
 
 use std::collections::BTreeSet;
 

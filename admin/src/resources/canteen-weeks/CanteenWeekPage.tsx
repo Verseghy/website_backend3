@@ -23,8 +23,13 @@
  * that the server refuses, such as 2027-W53, which does not exist, shows its
  * Hungarian message with a link to the opening week; a failed read, with
  * „Frissítés” besides. A failed read of the opening week itself offers only
- * „Frissítés”, since the link would lead to the address it is on. The grid
- * is `./CanteenWeekGrid.tsx`.
+ * „Frissítés”, since the link would lead to the address it is on. An account
+ * that may save the week (`edit` on `canteen_weeks`) gets its rows as the
+ * week editor (`./CanteenWeekEditor.tsx`, ADR 0018 §4.4), any other the
+ * read-only grid (`./CanteenWeekGrid.tsx`). The week is not read again
+ * while it is shown, since a new reading resets the editor's form: a save
+ * puts its answer in its place, and a save refused for a week that changed
+ * meanwhile reads it again.
  *
  * Who sees it: an account that may list `canteen_weeks`, `edit canteens`
  * (ADR 0018 §4.8). Before the access map says yes nothing is read; a no
@@ -49,6 +54,7 @@ import type { ReactNode } from "react"
 import { Navigate, Route, Routes, useParams } from "react-router-dom"
 
 import type { CanteenWeekRef } from "@/bindings/CanteenWeekRef"
+import type { CanteenWeekResponse } from "@/bindings/CanteenWeekResponse"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -61,25 +67,13 @@ import { useT } from "@/i18n/keys"
 import { rejectionValues } from "@/resources/notify-rejection"
 
 import { CANTEEN_WEEKS_RESOURCE } from "./canteen-week-handlers"
+import {
+  canteenWeekQueryKey,
+  OPENING_WEEK_QUERY_KEY,
+} from "./canteen-week-query"
+import { CanteenWeekEditor } from "./CanteenWeekEditor"
 import { CanteenWeekGrid } from "./CanteenWeekGrid"
 import { formatWeekLabel, readWeekPath, weekPath } from "./week-label"
-
-/**
- * The react-query key of one week.
- *
- * @param isoYear - the ISO year.
- * @param isoWeek - the week's number.
- * @returns the key, which a test or a screen may read or refresh.
- */
-export function canteenWeekQueryKey(isoYear: number, isoWeek: number) {
-  return [CANTEEN_WEEKS_RESOURCE, "getCanteenWeek", isoYear, isoWeek] as const
-}
-
-/** The react-query key of the opening week. */
-export const OPENING_WEEK_QUERY_KEY = [
-  CANTEEN_WEEKS_RESOURCE,
-  "getDefaults",
-] as const
 
 /**
  * The address of a week of the screen.
@@ -238,6 +232,37 @@ function StepButton({
 }
 
 /**
+ * The week's rows: the editor for an account that may save the week, the
+ * read-only grid for one that may only list it, and the loading line while
+ * the access map has not answered.
+ *
+ * @param props.week - the week, as the server answered it.
+ * @param props.label - the week's label, which names the weekdays' table.
+ * @returns the editor or the grid.
+ */
+function WeekGrid({
+  week,
+  label,
+}: {
+  readonly week: CanteenWeekResponse
+  readonly label: string
+}) {
+  const t = useT()
+  const { canAccess, isPending } = useCanAccess({
+    action: "edit",
+    resource: CANTEEN_WEEKS_RESOURCE,
+  })
+  if (isPending) {
+    return <p className="text-muted-foreground">{t("ra.message.loading")}</p>
+  }
+  return canAccess === true ? (
+    <CanteenWeekEditor week={week} label={label} />
+  ) : (
+    <CanteenWeekGrid week={week} label={label} />
+  )
+}
+
+/**
  * The week of the address: the picker and the grid.
  *
  * @returns the week once it is read, the loading line before, and the
@@ -265,6 +290,11 @@ function WeekView() {
     // Read again whenever the week is shown, so that a day saved on its
     // form meanwhile shows; never kept once it is left.
     gcTime: 0,
+    // Not read again while it is shown: a new reading resets the week
+    // editor's form, and would drop what the editor typed. A save's
+    // answer and the reading after a refused save replace it on purpose.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
     networkMode: "always",
   })
@@ -312,7 +342,11 @@ function WeekView() {
           <ChevronRight aria-hidden />
         </StepButton>
       </nav>
-      <CanteenWeekGrid week={data} label={label} />
+      <WeekGrid
+        key={`${String(data.iso_year)}-${String(data.iso_week)}`}
+        week={data}
+        label={label}
+      />
     </div>
   )
 }

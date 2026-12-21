@@ -121,7 +121,7 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
 /// - `db`: the test's database; the probe runs outside the save's session.
 /// - `id`: the dish.
 /// - `lock`: the locking clause, such as `FOR SHARE`.
-async fn lockable(db: &DatabaseConnection, id: i64, lock: &str) -> i64 {
+pub async fn lockable(db: &DatabaseConnection, id: i64, lock: &str) -> i64 {
     let sql = format!(
         "SELECT count(*) FROM (SELECT id FROM dishes WHERE id = {id} {lock} SKIP LOCKED) row"
     );
@@ -714,7 +714,7 @@ async fn a_dish_that_the_day_already_had_is_refused_at_its_slot_once_it_is_in_th
 /// How the first of two concurrent saves ends, in the tests of a save that
 /// meets it.
 #[derive(Debug, Clone, Copy)]
-enum FirstSave {
+pub enum FirstSave {
     /// The first save commits.
     Commits,
     /// The first save rolls back.

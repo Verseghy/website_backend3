@@ -13,8 +13,9 @@
 //! bring it back, and a new day on the date that a delete freed takes its
 //! place. A path that names no week that backend3 can hold, 2027-W53 and
 //! 2099-W53 among them, is `404 not_found`. The opening week is the one
-//! after today's by the app clock in Budapest. The week save comes with its
-//! own slice, so `PUT` is `405`. Every account, day and dish is invented.
+//! after today's by the app clock in Budapest. The week save, `PUT` on the
+//! week's path, is `admin_canteen_weeks_save.rs`'s; every other method is
+//! `405`. Every account, day and dish is invented.
 
 use axum::http::{
     Method, StatusCode,
@@ -228,7 +229,12 @@ async fn edit_canteens_may_read_the_week_view_and_nobody_else() {
             };
             assert_eq!(response.status_code(), status, "{email}");
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads { json!(["list"]) } else { Value::Null };
+            // `list` reads the weeks and `edit` saves one (ADR 0018 §4.4).
+            let offered = if reads {
+                json!(["list", "edit"])
+            } else {
+                Value::Null
+            };
             let access = &me.json::<Value>()["access"];
             assert_eq!(access["canteen_weeks"], offered, "{email}");
             // The access map names the screen, never the route's hyphen.
@@ -590,11 +596,13 @@ async fn a_path_that_names_no_week_of_the_view_is_not_found() {
 }
 
 #[tokio::test]
-async fn the_week_save_is_not_served_yet() {
-    // ADR 0018 §4.4's `PUT` comes with the week save's slice.
+async fn a_week_is_read_and_saved_and_nothing_else() {
+    // ADR 0018 §4.4: `GET` and `PUT` on the week's path, whose save
+    // `admin_canteen_weeks_save.rs` tests; a week is never created, deleted
+    // or patched.
     with_server(|server, ctx| async move {
         let user = editor(&ctx).await;
-        for method in [Method::PUT, Method::POST, Method::DELETE, Method::PATCH] {
+        for method in [Method::POST, Method::DELETE, Method::PATCH] {
             let response = call(
                 &server,
                 &ctx,

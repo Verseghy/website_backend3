@@ -798,23 +798,27 @@ pub struct ResourceAccess {
 ///   `history`, for `edit canteens` („Menza szerkesztése”), which covers the
 ///   dishes and the canteen days (ADR 0007 §4, ADR 0018 §4.8), the „Ételek”
 ///   screen, and `purge`, for the `admin` role (ADR 0011 §6).
-/// - `canteen_weeks`: `list` only, for `edit canteens` (ADR 0018 §4.8), the
-///   week view „Heti étlap” (§4.2), a screen of its own without a table,
-///   whose routes are under `/canteen-weeks`: `list` opens it from the
-///   sidebar and reads its weeks. Its links open the single-day form, which
-///   the `canteen_days` row covers. The week save adds its action with its
-///   route.
+/// - `canteen_weeks`: `list` and `edit`, for `edit canteens` (ADR 0018
+///   §4.8), the week view „Heti étlap” (§4.2), a screen of its own without
+///   a table, whose routes are under `/canteen-weeks`: `list` opens it from
+///   the sidebar and reads its weeks, and `edit` is the week save (§4.4),
+///   which writes several canteen days in one request. Each of those days
+///   is also checked against the `canteen_days` row's `create`, `edit` or
+///   `delete` (ADR 0007 §4: "each day is checked"; [`allows`]), which ask
+///   for the same permission. Its links open the single-day form, which
+///   the `canteen_days` row covers.
 /// - `banners`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
 ///   `history`, for `edit banners` („Partnerbannerek szerkesztése”, ADR 0007
 ///   §4), the „Partnerbannerek” screen, and `purge`, for the `admin` role.
 ///   „Fel” and „Le”, the move of a banner, come with `edit`, as a menu
 ///   item's move does. The form's image picker reads the media library,
 ///   whose `media` row asks for `manage media` of its own.
-/// - `canteen_days`: `list`, `show`, `create`, `edit` and `history`, for
-///   `edit canteens` (ADR 0018 §4.8), the „Menzanapok” screen and its
-///   single-day form, under the table's name while its routes are under
-///   `/canteen-days`. The week editor and the trash add their actions with
-///   their routes.
+/// - `canteen_days`: `list`, `show`, `create`, `edit`, `delete`, `restore`
+///   and `history`, for `edit canteens` (ADR 0018 §4.8), the „Menzanapok”
+///   screen, its single-day form and its trash, and `purge`, for the `admin`
+///   role (ADR 0011 §6), under the table's name while its routes are under
+///   `/canteen-days`. The week save asks this row about each day that it
+///   creates, changes or moves to the trash.
 /// - `site_settings`: `list`, `edit` and `history`, for `edit site
 ///   settings` (ADR 0007 §4, ADR 0019 §5), the „Oldalbeállítások” screen.
 ///   `list` opens it from the sidebar and reads the one record, `edit` saves
@@ -1241,10 +1245,16 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
     },
     ResourceAccess {
         resource: "canteen_weeks",
-        rules: &[ActionRule::new(
-            AccessAction::List,
-            &[Requirement::Permission(Permission::EditCanteens)],
-        )],
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
     },
     ResourceAccess {
         resource: "banners",
@@ -1906,6 +1916,37 @@ pub fn access_map(table: &[ResourceAccess], grants: &AccountGrants) -> AccessMap
         }
     }
     map
+}
+
+/// Whether an account with `grants` may take `action` on `resource` by
+/// `table`: one entry of its [`access_map`], asked without building the
+/// map.
+///
+/// - `table`: the access rows; [`RESOURCE_ACCESS`] in the application, a
+///   probe table in the tests.
+/// - `resource`: the ra-core resource, as the row names it.
+/// - `action`: the action.
+/// - `grants`: the account's roles and extra grants, as the route table's
+///   guard read them for the request.
+///
+/// A handler asks it when one request writes records of another resource
+/// than its route's: the week save checks each canteen day that it writes
+/// against the `canteen_days` row (ADR 0007 §4: "the week editor writes
+/// several days in one request; each day is checked"). A resource or an
+/// action that the table does not list is refused: deny by default
+/// (ADR 0007 §5).
+#[must_use]
+pub fn allows(
+    table: &[ResourceAccess],
+    resource: &str,
+    action: AccessAction,
+    grants: &AccountGrants,
+) -> bool {
+    table
+        .iter()
+        .filter(|row| row.resource == resource)
+        .flat_map(|row| row.rules)
+        .any(|rule| rule.action == action && rule.is_met_by(grants))
 }
 
 /// The access map that `/auth/me` sends a session of `scope`: the
@@ -3197,16 +3238,17 @@ mod tests {
     }
 
     #[test]
-    fn the_canteen_weeks_row_offers_the_week_view_to_edit_canteens_only() {
+    fn the_canteen_weeks_row_offers_the_week_view_and_its_save_to_edit_canteens_only() {
         // ADR 0018 §4.8: `edit canteens` covers the week editor, which the
         // secretary and the admin hold and the writer and the supervisor do
-        // not. The row names the screen, not its hyphenated routes.
-        let viewer: &[&str] = &["list"];
+        // not: `list` reads the weeks and `edit` saves one (§4.4). The row
+        // names the screen, not its hyphenated routes.
+        let editor: &[&str] = &["list", "edit"];
         for (grants, expected) in [
-            (account(&[Role::Secretary], &[]), viewer),
-            (account(&[Role::Admin], &[]), viewer),
-            (account(&[], &[Permission::EditCanteens]), viewer),
-            (account(&[], &Permission::ALL), viewer),
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), editor),
+            (account(&[], &[Permission::EditCanteens]), editor),
+            (account(&[], &Permission::ALL), editor),
             (account(&[Role::Writer], &[]), &[]),
             (account(&[Role::Supervisor], &[]), &[]),
             (
@@ -4220,6 +4262,51 @@ mod tests {
     }
 
     #[test]
+    fn allows_asks_one_rule_of_one_row_and_refuses_what_no_row_lists() {
+        let writer = account(&[Role::Writer], &[]);
+        assert!(allows(
+            PROBE_TABLE,
+            "probe_posts",
+            AccessAction::Edit,
+            &writer
+        ));
+        // ADR 0007 §2: publishing needs `publish posts` too.
+        assert!(!allows(
+            PROBE_TABLE,
+            "probe_posts",
+            AccessAction::Publish,
+            &writer
+        ));
+        // Deny by default: an action that the row does not list, and a
+        // resource that no row names, are refused even to the admin role.
+        let admin = account(&[Role::Admin], &Permission::ALL);
+        assert!(!allows(
+            PROBE_TABLE,
+            "probe_events",
+            AccessAction::Delete,
+            &admin
+        ));
+        assert!(!allows(
+            PROBE_TABLE,
+            "probe_labels",
+            AccessAction::List,
+            &admin
+        ));
+        assert!(allows(
+            PROBE_TABLE,
+            "probe_account",
+            AccessAction::Show,
+            &writer
+        ));
+        assert!(!allows(
+            PROBE_TABLE,
+            "probe_events",
+            AccessAction::Edit,
+            &writer
+        ));
+    }
+
+    #[test]
     fn the_access_map_lists_what_each_account_may_do() {
         // A writer: every post action but publish and purge, in the ADR's
         // order (not the row's), and the any-active-user resource.
@@ -4396,6 +4483,43 @@ mod tests {
                                 rule.action == *action && rule.is_met_by(&account)
                             })
                     }), "{}/{}", resource, action);
+                }
+            }
+        }
+
+        #[test]
+        fn allows_answers_what_the_access_map_holds(
+            table in table(),
+            roles in roles(),
+            grants in grants(),
+            resource in proptest::sample::select(vec!["alpha", "beta", "gamma", "delta"]),
+            action in access_action(),
+        ) {
+            // One entry of the map, asked without the map; `delta` is in no
+            // table, so it is always refused.
+            let account = account(&roles, &grants);
+            let map = access_map(table, &account);
+            let expected = map.get(resource).is_some_and(|actions| actions.contains(&action));
+            prop_assert_eq!(allows(table, resource, action, &account), expected);
+        }
+
+        #[test]
+        fn the_week_save_writes_only_days_that_its_account_may_write(
+            roles in roles(),
+            grants in grants(),
+        ) {
+            // ADR 0007 §4: the week editor writes several days in one
+            // request, and each day is checked against the `canteen_days`
+            // row. The week save's own rule must imply each of the actions
+            // that it takes there, so that an account that the route lets
+            // in is never refused a day.
+            let account = account(&roles, &grants);
+            if allows(RESOURCE_ACCESS, "canteen_weeks", AccessAction::Edit, &account) {
+                for action in [AccessAction::Create, AccessAction::Edit, AccessAction::Delete] {
+                    prop_assert!(
+                        allows(RESOURCE_ACCESS, "canteen_days", action, &account),
+                        "{:?}", action
+                    );
                 }
             }
         }

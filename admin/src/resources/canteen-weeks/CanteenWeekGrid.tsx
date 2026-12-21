@@ -5,13 +5,16 @@
  * it the Saturday and Sunday days that exist, read-only, each with a link to
  * its form.
  *
- * The grid only shows the week; the week save, with its three dish pickers
- * per row, comes with its own slice. Until then a day is created and edited
- * with the single-day form of the canteen days (`src/resources/canteen-days/`,
- * ADR 0018 §4.5): an empty weekday links its create form with the date
- * filled in (`?source=`, which ra-core's create form reads), and a day its
- * edit form. Each link stands behind the access gate of its action on
- * `canteen_days`, as every create and edit button does.
+ * This grid only shows the week: it is the screen of an account that may
+ * list the week but not save it. An account that may save it gets the week
+ * editor instead (`./CanteenWeekEditor.tsx`, ADR 0018 §4.4), which shares
+ * the row heading, the columns, the link to a day's form and the weekend's
+ * days with this grid. Here a day is created and edited with the single-day
+ * form of the canteen days (`src/resources/canteen-days/`, ADR 0018 §4.5):
+ * an empty weekday links its create form with the date filled in
+ * (`?source=`, which ra-core's create form reads), and a day its edit form.
+ * Each link stands behind the access gate of its action on `canteen_days`,
+ * as every create and edit button does.
  *
  * Every day is the server's: its date as the calendar day `YYYY-MM-DD`,
  * written as ADR 0021 §5's date, its day of the week, and its dishes by
@@ -90,7 +93,7 @@ function Dishes({ day }: { readonly day: CanteenDayResponse | null }) {
  * @returns the link, for an account that may take that step on canteen
  *   days; nothing otherwise.
  */
-function DayLink({
+export function DayLink({
   date,
   day,
 }: {
@@ -138,6 +141,35 @@ function DayLink({
 }
 
 /**
+ * The heading of a row: the day of the week over its date.
+ *
+ * @param props.date - the calendar day.
+ * @param props.weekday - its day of the week, as the server sends it.
+ * @param props.id - the id of the heading, which the week editor's slots
+ *   of the row are labelled by; none in the read-only grid.
+ * @returns the row's header cell.
+ */
+export function DayHeading({
+  date,
+  weekday,
+  id,
+}: {
+  readonly date: string
+  readonly weekday: Weekday
+  readonly id?: string
+}) {
+  const t = useT()
+  return (
+    <TableHead id={id} scope="row" className="align-top font-normal">
+      <span className="block font-medium">{t(`enums.weekday.${weekday}`)}</span>
+      <time dateTime={date} className="whitespace-nowrap">
+        {formatDay(date)}
+      </time>
+    </TableHead>
+  )
+}
+
+/**
  * One row of the grid: a day of the week with its date, its dishes and its
  * link.
  *
@@ -155,17 +187,9 @@ function DayRow({
   readonly weekday: Weekday
   readonly day: CanteenDayResponse | null
 }) {
-  const t = useT()
   return (
     <TableRow data-date={date}>
-      <TableHead scope="row" className="align-top font-normal">
-        <span className="block font-medium">
-          {t(`enums.weekday.${weekday}`)}
-        </span>
-        <time dateTime={date} className="whitespace-nowrap">
-          {formatDay(date)}
-        </time>
-      </TableHead>
+      <DayHeading date={date} weekday={weekday} />
       <TableCell className="align-top whitespace-normal">
         <Dishes day={day} />
       </TableCell>
@@ -181,7 +205,7 @@ function DayRow({
  *
  * @returns the header row.
  */
-function Header() {
+export function Header() {
   const t = useT()
   return (
     <TableHeader>
@@ -197,8 +221,46 @@ function Header() {
 }
 
 /**
- * The grid of one week: Monday to Friday, and the weekend's days that
- * exist.
+ * The Saturday and Sunday days of a week that exist, read-only, each with
+ * the link to its form: the single-day form enters them (ADR 0018 §4.2,
+ * §4.5), and a week save never touches them.
+ *
+ * @param props.week - the week, as the server answered it.
+ * @returns the section, or nothing for a week without such a day.
+ */
+export function WeekendDays({ week }: { readonly week: CanteenWeekResponse }) {
+  const t = useT()
+  if (week.weekend.length === 0) {
+    return null
+  }
+  return (
+    <section aria-labelledby="canteen-week-weekend" className="space-y-2">
+      <h3 id="canteen-week-weekend" className="text-lg font-semibold">
+        {t("canteen.week.weekend")}
+      </h3>
+      <p className="text-sm text-muted-foreground">
+        {t("canteen.week.weekend_help")}
+      </p>
+      <Table aria-labelledby="canteen-week-weekend">
+        <Header />
+        <TableBody>
+          {week.weekend.map((day) => (
+            <DayRow
+              key={day.id}
+              date={day.date}
+              weekday={day.weekday}
+              day={day}
+            />
+          ))}
+        </TableBody>
+      </Table>
+    </section>
+  )
+}
+
+/**
+ * The read-only grid of one week: Monday to Friday, and the weekend's days
+ * that exist.
  *
  * @param props.week - the week, as the server answered it.
  * @param props.label - the week's label, which names the weekdays' table.
@@ -211,7 +273,6 @@ export function CanteenWeekGrid({
   readonly week: CanteenWeekResponse
   readonly label: string
 }) {
-  const t = useT()
   return (
     <div className="flex flex-col gap-6">
       <Table aria-label={label}>
@@ -227,29 +288,7 @@ export function CanteenWeekGrid({
           ))}
         </TableBody>
       </Table>
-      {week.weekend.length === 0 ? null : (
-        <section aria-labelledby="canteen-week-weekend" className="space-y-2">
-          <h3 id="canteen-week-weekend" className="text-lg font-semibold">
-            {t("canteen.week.weekend")}
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            {t("canteen.week.weekend_help")}
-          </p>
-          <Table aria-labelledby="canteen-week-weekend">
-            <Header />
-            <TableBody>
-              {week.weekend.map((day) => (
-                <DayRow
-                  key={day.id}
-                  date={day.date}
-                  weekday={day.weekday}
-                  day={day}
-                />
-              ))}
-            </TableBody>
-          </Table>
-        </section>
-      )}
+      <WeekendDays week={week} />
     </div>
   )
 }

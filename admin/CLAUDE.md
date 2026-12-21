@@ -64,7 +64,9 @@ ADR 0005 (bindings) before changing anything here.
   resource: the post form's today and the week that „Heti étlap” opens on
   (`src/data-provider/defaults-methods.ts`), `getCanteenWeek`, one ISO week
   of canteen days with the weeks before and after it, each day as the
-  single-day form reads it (`src/data-provider/canteen-week-methods.ts`),
+  single-day form reads it, and `saveCanteenWeek`, the week editor's save of
+  its five rows, each with the day and the version that the page loaded,
+  which answers the saved week (`src/data-provider/canteen-week-methods.ts`),
   `issueResetLink` and
   `issueTemporaryPassword`, whose answers hold a credential and are never
   cached (`src/data-provider/credential-methods.ts`), `activate`,
@@ -298,12 +300,14 @@ ADR 0005 (bindings) before changing anything here.
   one `RecordPickerControl` of the same module per item under one input of
   the whole value: react-hook-form clears a refusal only when it checks an
   input that the refusal's path is under. The canteen day's three slots
-  (`src/resources/canteen-days/DishSlotsInput.tsx`) do the same with the
-  dish picker's `DishPickerControl` (`src/resources/dishes/DishPicker.tsx`,
-  ADR 0018 §4.3), which groups the dishes by course with the slot's first,
-  shows how many live days use each, and the last of them beside a repeated
-  name, and creates a dish of the slot's course inline unless a dish of
-  that course has the typed name, which the server marks (`exact`; research:
+  (`src/resources/canteen-days/DishSlotsInput.tsx`), and each row of the
+  week editor „Heti étlap” (`src/resources/canteen-weeks/CanteenWeekEditor.tsx`,
+  one input at `days.<row>.dish_ids`), do the same with the dish picker's
+  `DishPickerControl` (`src/resources/dishes/DishPicker.tsx`, ADR 0018
+  §4.3), which groups the dishes by course with the slot's first, shows how
+  many live days use each, and the last of them beside a repeated name, and
+  creates a dish of the slot's course inline unless a dish of that course
+  has the typed name, which the server marks (`exact`; research:
   DECISIONS R66 (D306)); it reads the server's order and marks and never
   sorts, filters or folds a name itself. An
   account's roles and extra permissions are the checklists of

@@ -1296,6 +1296,31 @@ export const hu = {
       // A week that the server refused or could not read: back to the week
       // that the page opens on.
       opening: "Ugrás a következő hétre",
+      // The week editor's rule above its rows (ADR 0018 §4.2, §4.4): what a
+      // row takes, what an empty row means, and what emptying a saved day's
+      // row does. The server's refusals say the same at their row.
+      help: "Egy napra 2 vagy 3 ételt válassz. Az üres sor azt jelenti, hogy aznap nincs étlap. Ha egy mentett nap sorát kiüríted, a mentés a lomtárba helyezi azt a napot.",
+      // The notice of a week save that the server stored.
+      saved: "A heti étlap mentve.",
+      // What the week editor adds below `errors.record_changed` when the
+      // server refused a save because a day of the week was saved, deleted
+      // or entered elsewhere since the page read it (`409 record_changed`,
+      // ADR 0018 §4.4, ADR 0064 §5): the week has no „Mentés így is”, the
+      // page has read the week again and shows it as it is stored now.
+      changed:
+        "A hét egyik napját máshol mentették, törölték vagy vették fel. Most a hét mentett állapota látszik: vidd fel újra a módosításaidat.",
+      // The question before a save that empties the row of a saved day
+      // (ADR 0018 §4.4): it lists the affected dates, each as
+      // `confirm_trash.day`, and moves those days to the trash only on
+      // „Mentés és törlés”.
+      confirm_trash: {
+        title: "Kiürített napok törlése",
+        content:
+          "Ezeknek a napoknak a sorát kiürítetted. A mentés a lomtárba helyezi őket, ahonnan visszaállíthatók:",
+        // One affected date: its day of the week and its date.
+        day: "%{weekday}, %{date}",
+        confirm: "Mentés és törlés",
+      },
     },
     // The months' abbreviations of ADR 0021 §5's Hungarian dates, as the
     // week picker's label writes a day („okt. 26.”).
@@ -2353,6 +2378,13 @@ export const hu = {
     "canteen.dish_repeated":
       "Ez az étel egy korábbi helyen már szerepel: egy étel egy napon egyszer lehet.",
     "canteen.date_taken": "Erre a napra már van étlap.",
+    // The rows of a week save (parity NEW-11, ADR 0018 §4.4), each at the
+    // row's date: a day outside the week's Monday to Friday, and a day that
+    // another row of the save has. The grid sends neither; they guard the
+    // server's contract.
+    "canteen.date_outside_week":
+      "Ez a nap nem a hét hétfője és péntekje közé esik.",
+    "canteen.date_repeated": "Ez a nap a hét egy másik sorában is szerepel.",
     // A dish on the menus of canteen days (parity DSH-04, ADR 0018 §4.1,
     // ADR 0011 §3, §6): the delete counts the live days, the permanent
     // delete every one, those in the trash included. `days` is the dates of

@@ -51,8 +51,11 @@ import { DISH_SLOTS, dishSlots } from "./canteen-day-handlers"
 /** The form's value and the request's member that the slots are. */
 export const DISH_SLOTS_SOURCE = "dish_ids"
 
-/** The label of each slot, in the order of the slots. */
-const SLOT_LABELS = [
+/**
+ * The label of each slot, in the order of the slots, which the week
+ * editor's rows share (`src/resources/canteen-weeks/CanteenWeekEditor.tsx`).
+ */
+export const SLOT_LABELS = [
   "resources.canteen_days.slots.first",
   "resources.canteen_days.slots.second",
   "resources.canteen_days.slots.third",

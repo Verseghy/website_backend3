@@ -5,20 +5,29 @@
  * `/api/admin/canteen-weeks/{isoYear}/{isoWeek}`. Which days a week holds is
  * the server's (`tests/requests/admin_canteen_weeks.rs`, and
  * `e2e/canteen-weeks.spec.ts` against backend3); these tests check what the
- * screen shows, where its buttons and links lead, and what it asks for. The
+ * screen shows, where its buttons and links lead, and what it asks for: the
+ * read-only grid of an account that may only list the weeks, and the week
+ * editor of one that may save them, whose saves the stub records (`PUT` on
+ * a week's path, ADR 0018 §4.4), with the dish pickers over
+ * `/api/admin/dishes` and `/api/admin/dishes/picker`. The
  * test setup fails a test on a missing Hungarian key. Every day is invented.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { CanteenDayResponse } from "@/bindings/CanteenDayResponse"
+import type { CanteenWeekRequest } from "@/bindings/CanteenWeekRequest"
 import type { CanteenWeekResponse } from "@/bindings/CanteenWeekResponse"
+import type { DishCourse } from "@/bindings/DishCourse"
+import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
+import type { DishResponse } from "@/bindings/DishResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
@@ -143,11 +152,74 @@ const WEEKS: Readonly<Record<string, CanteenWeekResponse>> = {
   "/api/admin/canteen-weeks/2099/52": LAST,
 }
 
-/** The secretary's access to the canteen's screens. */
+/**
+ * Access to the canteen's screens that lists the weeks without saving them,
+ * which shows the read-only grid. No role holds it today, since `edit
+ * canteens` gives both (ADR 0018 §4.8), but the screen follows the access
+ * map, not the roles.
+ */
 const CANTEEN_ACCESS: MeResponse["access"] = {
   canteen_weeks: ["list"],
   canteen_days: ["list", "show", "create", "edit", "history"],
   dishes: ["list", "show", "create", "edit", "history"],
+}
+
+/** The secretary's access to the canteen's screens, as the server sends it. */
+const EDITOR_ACCESS: MeResponse["access"] = {
+  ...CANTEEN_ACCESS,
+  canteen_weeks: ["list", "edit"],
+}
+
+/** The version of every invented dish. */
+const DISH_VERSION = "2026-12-01T08:00:00Z"
+
+/** The invented dishes that the weeks name, and one more main dish. */
+const DISHES: readonly DishResponse[] = [
+  {
+    id: 10,
+    name: "Rakott krumpli",
+    course: "main_dish",
+    version: DISH_VERSION,
+  },
+  { id: 11, name: "Zöldborsóleves", course: "soup", version: DISH_VERSION },
+  { id: 12, name: "Lencsefőzelék", course: "main_dish", version: DISH_VERSION },
+  { id: 13, name: "Palacsinta", course: "dessert", version: DISH_VERSION },
+  { id: 14, name: "Húsleves", course: "soup", version: DISH_VERSION },
+  { id: 15, name: "Túrós csusza", course: "main_dish", version: DISH_VERSION },
+]
+
+/**
+ * What the dish picker's stub answers: the dishes whose name contains the
+ * term, in one group of each course, the slot's course first, each used on
+ * as many days as its id.
+ *
+ * @param query - the picker's query, `q` and `course`.
+ * @returns the answer.
+ */
+function pickerAnswer(query: URLSearchParams): DishPickerResponse {
+  const term = (query.get("q") ?? "").trim().toLowerCase()
+  const slot = query.get("course")
+  const meal: readonly DishCourse[] = ["soup", "main_dish", "dessert"]
+  return {
+    groups: [
+      ...meal.filter((course) => course === slot),
+      ...meal.filter((course) => course !== slot),
+    ]
+      .map((course) => ({
+        course,
+        dishes: DISHES.filter(
+          (dish) =>
+            dish.course === course && dish.name.toLowerCase().includes(term)
+        ).map(({ id, name }) => ({
+          id,
+          name,
+          days: id,
+          last_used: null,
+          exact: term !== "" && name.toLowerCase() === term,
+        })),
+      }))
+      .filter(({ dishes }) => dishes.length > 0),
+  }
 }
 
 /**
@@ -189,26 +261,63 @@ interface MountOptions {
   readonly failures?: number
   /** Answers the opening week's path with a server failure this many times first. */
   readonly defaultsFailures?: number
+  /**
+   * Answers a week save, `PUT` on a week's path; by default the week that
+   * the stub holds for the path.
+   *
+   * @param body - the save's parsed request.
+   * @param count - how many saves came before it.
+   */
+  readonly save?: (body: unknown, count: number) => Response
+  /**
+   * The weeks that the stub answers, by their path, which a test may change
+   * between two reads; by default {@link WEEKS}.
+   */
+  readonly weeks?: Record<string, CanteenWeekResponse>
 }
 
 /**
  * Mounts the admin at `at`, signed in with `access`.
  *
  * @param options - see {@link MountOptions}.
- * @returns the week view's requests sent so far, and the memory router.
+ * @returns the week view's requests sent so far, the memory router, and
+ *   the parsed bodies of the week saves.
  */
 function mountWeeks({
   at = "/admin/canteen_weeks",
   access,
   failures = 0,
   defaultsFailures = 0,
+  save,
+  weeks = { ...WEEKS },
 }: MountOptions = {}) {
   let failing = failures
   let failingDefaults = defaultsFailures
-  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
-    const { pathname } = new URL(String(input), "https://backend3.example")
+  const saves: unknown[] = []
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const url = new URL(String(input), "https://backend3.example")
+    const { pathname } = url
     if (pathname === "/api/admin/auth/me") {
       return Response.json(me(access))
+    }
+    if (init?.method === "PUT") {
+      const body: unknown = JSON.parse(String(init.body))
+      saves.push(body)
+      const stored = weeks[pathname]
+      return save !== undefined
+        ? save(body, saves.length - 1)
+        : stored === undefined
+          ? Response.json(NOT_FOUND, { status: 404 })
+          : Response.json(stored)
+    }
+    if (pathname === "/api/admin/dishes/picker") {
+      return Response.json(pickerAnswer(url.searchParams))
+    }
+    if (pathname === "/api/admin/dishes") {
+      // The slots' names (`getMany`, by id).
+      const ids = url.searchParams.getAll("id").map(Number)
+      const data = DISHES.filter(({ id }) => ids.includes(id))
+      return Response.json({ data, total: data.length })
     }
     if (pathname === "/api/admin/canteen-weeks/defaults") {
       if (failingDefaults > 0) {
@@ -221,7 +330,7 @@ function mountWeeks({
       failing -= 1
       return new Response("upstream", { status: 503 })
     }
-    const week = WEEKS[pathname]
+    const week = weeks[pathname]
     if (week !== undefined) {
       return Response.json(week)
     }
@@ -261,7 +370,7 @@ function mountWeeks({
     fetch.mock.calls
       .map(([input]) => String(input))
       .filter((url) => url.startsWith("/api/admin/canteen-weeks"))
-  return { requests, router }
+  return { requests, router, saves }
 }
 
 /** The label of 2026-W53, as ADR 0018 §4.2 writes a week. */
@@ -549,5 +658,387 @@ describe("the „Heti étlap” screen", () => {
       expect(router.state.location.pathname).toBe("/admin/access-denied")
     })
     expect(requests()).toEqual([])
+  })
+})
+
+const { slots } = hu.resources.canteen_days
+const { picker } = hu.app.form
+
+/** The labels of a row's slots, in their order. */
+const SLOT_LABELS = [slots.first, slots.second, slots.third] as const
+
+/**
+ * The group of a weekday's slots in the week editor.
+ *
+ * @param shown - the weekday's date as the row shows it, `2026. 12. 29.`.
+ * @returns the group, which its row's heading names.
+ */
+function rowGroup(shown: string): Promise<HTMLElement> {
+  return screen.findByRole("group", {
+    name: (name) => name.includes(shown),
+  })
+}
+
+/**
+ * The button of a slot of a row.
+ *
+ * @param row - the row's group.
+ * @param slot - the slot's index, 0 to 2.
+ * @returns the button, which says „Kiválasztás” on an empty slot and
+ *   „Csere” on a filled one.
+ */
+function slotButton(row: HTMLElement, slot: 0 | 1 | 2): HTMLElement {
+  return within(row).getByRole("button", {
+    name: new RegExp(
+      `^${SLOT_LABELS[slot]} (${picker.choose}|${picker.replace})$`
+    ),
+  })
+}
+
+/**
+ * The dish that a slot of a row shows.
+ *
+ * @param row - the row's group.
+ * @param slot - the slot's index, 0 to 2.
+ * @returns its name, or `undefined` for an empty slot.
+ */
+function slotDish(row: HTMLElement, slot: 0 | 1 | 2): string | undefined {
+  const field = slotButton(row, slot).closest('[data-slot="form-item"]')
+  return field?.querySelector("li")?.textContent ?? undefined
+}
+
+/**
+ * Fills a slot of a row with a dish through its picker.
+ *
+ * @param row - the row's group.
+ * @param slot - the slot's index, 0 to 2.
+ * @param name - the dish's name.
+ */
+async function choose(
+  row: HTMLElement,
+  slot: 0 | 1 | 2,
+  name: string
+): Promise<void> {
+  await userEvent.click(slotButton(row, slot))
+  // The option names the dish and how often it is used.
+  await userEvent.click(
+    await screen.findByRole("option", { name: new RegExp(`^${name} `) })
+  )
+  await waitFor(() => {
+    expect(slotDish(row, slot)).toBe(name)
+  })
+}
+
+/**
+ * Takes a dish off its slot.
+ *
+ * @param row - the row's group.
+ * @param name - the dish's name.
+ */
+async function takeOff(row: HTMLElement, name: string): Promise<void> {
+  await userEvent.click(
+    within(row).getByRole("button", {
+      name: picker.remove.replace("%{name}", name),
+    })
+  )
+}
+
+/** The save of {@link W53} as loaded. */
+const W53_AS_LOADED: CanteenWeekRequest = {
+  days: [
+    {
+      date: "2026-12-28",
+      loaded: { id: 7, version: MONDAY.version },
+      dish_ids: [12, 11, 10],
+    },
+    { date: "2026-12-29", loaded: null, dish_ids: [null, null, null] },
+    { date: "2026-12-30", loaded: null, dish_ids: [null, null, null] },
+    { date: "2026-12-31", loaded: null, dish_ids: [null, null, null] },
+    {
+      date: "2027-01-01",
+      loaded: { id: 8, version: FRIDAY.version },
+      dish_ids: [14, 13, null],
+    },
+  ],
+}
+
+/** The path of {@link W53}. */
+const W53_PATH = "/api/admin/canteen-weeks/2026/53"
+
+/**
+ * An answer of the stub's server.
+ *
+ * @param status - its status.
+ * @param error - its error code.
+ * @param field - the field it names, or `null`.
+ * @returns the envelope.
+ */
+function refusal(status: number, error: string, field: string | null) {
+  return Response.json(
+    { error, description: "refused", field, params: {} },
+    { status }
+  )
+}
+
+describe("the week editor", () => {
+  beforeEach(() => {
+    toast.dismiss()
+  })
+
+  it("offers three dish pickers on each weekday, with the loaded dishes in their slots, and saves the week as loaded", async () => {
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+    })
+    await screen.findByRole("table", { name: W53_LABEL })
+    expect(screen.getByText(texts.help)).toBeInTheDocument()
+    const monday = await rowGroup("2026. 12. 28.")
+    // The slots keep the day's slot order, not the courses'.
+    await waitFor(() => {
+      expect([0, 1, 2].map((slot) => slotDish(monday, slot as 0))).toEqual([
+        "Lencsefőzelék",
+        "Zöldborsóleves",
+        "Rakott krumpli",
+      ])
+    })
+    const tuesday = await rowGroup("2026. 12. 29.")
+    for (const slot of [0, 1, 2] as const) {
+      expect(slotButton(tuesday, slot)).toHaveAccessibleName(
+        `${SLOT_LABELS[slot]} ${picker.choose}`
+      )
+    }
+    // A day keeps its link to its form, for its history and its trash; an
+    // empty weekday is entered here.
+    expect(
+      await screen.findByRole("link", {
+        name: "2026. 12. 28. étlapjának szerkesztése",
+      })
+    ).toHaveAttribute("href", "/admin/canteen_days/7")
+    expect(screen.queryByRole("link", { name: /Étlap felvétele/u })).toBeNull()
+    // The weekend stays read-only.
+    expect(
+      screen.getByRole("table", { name: texts.weekend })
+    ).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(saves).toEqual([W53_AS_LOADED])
+  })
+
+  it("enters a day with two main dishes, which the save's answer puts in the grid", async () => {
+    const tuesday: CanteenDayResponse = {
+      id: 20,
+      date: "2026-12-29",
+      weekday: "tuesday",
+      dishes: [
+        { id: 15, name: "Túrós csusza", course: "main_dish" },
+        { id: 12, name: "Lencsefőzelék", course: "main_dish" },
+      ],
+      dish_ids: [15, 12],
+      version: "2026-12-21T09:00:00Z",
+    }
+    const saved: CanteenWeekResponse = {
+      ...W53,
+      weekdays: W53.weekdays.with(1, {
+        date: "2026-12-29",
+        weekday: "tuesday",
+        day: tuesday,
+      }),
+    }
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      save: () => Response.json(saved),
+    })
+    const row = await rowGroup("2026. 12. 29.")
+    // The second slot offers main dishes first, the third desserts; a main
+    // dish is picked there all the same.
+    await choose(row, 1, "Túrós csusza")
+    await choose(row, 2, "Lencsefőzelék")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(saves).toEqual([
+      {
+        days: W53_AS_LOADED.days.with(1, {
+          date: "2026-12-29",
+          loaded: null,
+          dish_ids: [null, 15, 12],
+        }),
+      },
+    ])
+    // The new day is the answer's, with its id: its form is linked now.
+    expect(
+      await screen.findByRole("link", {
+        name: "2026. 12. 29. étlapjának szerkesztése",
+      })
+    ).toHaveAttribute("href", "/admin/canteen_days/20")
+    const after = await rowGroup("2026. 12. 29.")
+    await waitFor(() => {
+      expect(slotDish(after, 0)).toBe("Túrós csusza")
+    })
+    expect(slotDish(after, 1)).toBe("Lencsefőzelék")
+    expect(slotDish(after, 2)).toBeUndefined()
+    // A second save states the new day and its version.
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]).toEqual({
+      days: W53_AS_LOADED.days.with(1, {
+        date: "2026-12-29",
+        loaded: { id: 20, version: tuesday.version },
+        dish_ids: [15, 12, null],
+      }),
+    })
+  })
+
+  it("asks in the page before a save that empties a loaded day's row, and saves only after „Mentés és törlés”", async () => {
+    const confirm = vi.spyOn(window, "confirm")
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+    })
+    const friday = await rowGroup("2027. 01. 01.")
+    await waitFor(() => {
+      expect(slotDish(friday, 0)).toBe("Húsleves")
+    })
+    await takeOff(friday, "Húsleves")
+    await takeOff(friday, "Palacsinta")
+    const save = screen.getByRole("button", { name: "Mentés" })
+    await userEvent.click(save)
+    const question = await screen.findByRole("dialog", {
+      name: texts.confirm_trash.title,
+    })
+    expect(
+      within(question).getByText(texts.confirm_trash.content)
+    ).toBeInTheDocument()
+    expect(
+      within(question)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Péntek, 2027. 01. 01."])
+    await userEvent.click(
+      within(question).getByRole("button", { name: hu.ra.action.cancel })
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(saves).toEqual([])
+    // The question comes again with the next save, and its answer sends it.
+    await userEvent.click(save)
+    await userEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: texts.confirm_trash.title })
+      ).getByRole("button", { name: texts.confirm_trash.confirm })
+    )
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(saves).toEqual([
+      {
+        days: W53_AS_LOADED.days.with(4, {
+          date: "2027-01-01",
+          loaded: { id: 8, version: FRIDAY.version },
+          dish_ids: [null, null, null],
+        }),
+      },
+    ])
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("shows a refusal of a row's slots at the row, and one of a slot at its slot", async () => {
+    const logged = expectRejections(
+      "errors.canteen.dish_count",
+      "errors.field_unavailable_record"
+    )
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      save: (_, count) =>
+        count === 0
+          ? refusal(422, "canteen.dish_count", "days.1.dish_ids")
+          : refusal(422, "field_unavailable_record", "days.0.dish_ids.2"),
+    })
+    const tuesday = await rowGroup("2026. 12. 29.")
+    await choose(tuesday, 0, "Húsleves")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    expect(
+      await within(tuesday).findByText(hu.errors["canteen.dish_count"])
+    ).toBeInTheDocument()
+    expect(screen.queryByText(texts.saved)).toBeNull()
+    // The next save asks the server again, which refuses Monday's dish.
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    const monday = await rowGroup("2026. 12. 28.")
+    expect(
+      await within(monday).findByText(hu.errors.field_unavailable_record)
+    ).toBeInTheDocument()
+    expect(
+      within(tuesday).queryByText(hu.errors["canteen.dish_count"])
+    ).toBeNull()
+    expect(saves).toHaveLength(2)
+    logged()
+  })
+
+  it("reads the week again after a save that a changed week refused, and says why above the stored week", async () => {
+    const logged = expectRejections("errors.record_changed")
+    const weeks = { ...WEEKS }
+    const stored: CanteenWeekResponse = {
+      ...W53,
+      weekdays: W53.weekdays.with(0, {
+        date: "2026-12-28",
+        weekday: "monday",
+        day: {
+          ...MONDAY,
+          dishes: [
+            { id: 14, name: "Húsleves", course: "soup" },
+            { id: 15, name: "Túrós csusza", course: "main_dish" },
+          ],
+          dish_ids: [14, 15],
+          version: "2026-12-21T10:00:00Z",
+        },
+      }),
+    }
+    const { saves, requests } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      weeks,
+      save: (_, count) => {
+        if (count > 0) {
+          return Response.json(stored)
+        }
+        // Monday was saved elsewhere meanwhile.
+        weeks[W53_PATH] = stored
+        return refusal(409, "record_changed", null)
+      },
+    })
+    const tuesday = await rowGroup("2026. 12. 29.")
+    await choose(tuesday, 0, "Zöldborsóleves")
+    await choose(tuesday, 1, "Rakott krumpli")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    // The code's own message, then what the week adds (ADR 0064 §5).
+    const notice = await screen.findByRole("alert")
+    expect(notice).toHaveTextContent(hu.errors.record_changed)
+    expect(notice).toHaveTextContent(texts.changed)
+    // The stored week replaced what was typed.
+    const monday = await rowGroup("2026. 12. 28.")
+    await waitFor(() => {
+      expect(slotDish(monday, 0)).toBe("Húsleves")
+    })
+    expect(slotDish(monday, 1)).toBe("Túrós csusza")
+    const after = await rowGroup("2026. 12. 29.")
+    expect(slotDish(after, 0)).toBeUndefined()
+    // The first reading, the refused save and the reading after it.
+    expect(requests()).toEqual([W53_PATH, W53_PATH, W53_PATH])
+    // The next save states Monday's stored version, and the notice goes.
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(screen.queryByText(texts.changed)).toBeNull()
+    expect(screen.queryByText(hu.errors.record_changed)).toBeNull()
+    expect(saves[1]).toEqual({
+      days: W53_AS_LOADED.days.with(0, {
+        date: "2026-12-28",
+        loaded: { id: 7, version: "2026-12-21T10:00:00Z" },
+        dish_ids: [14, 15, null],
+      }),
+    })
+    logged()
   })
 })

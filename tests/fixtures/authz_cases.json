@@ -4764,7 +4764,7 @@
       "resource": "canteen_weeks",
       "action": "list",
       "record": null,
-      "access": ["list"],
+      "access": ["list", "edit"],
       "expected": true
     },
     {
@@ -4773,6 +4773,32 @@
       "is_admin": false,
       "resource": "canteen_weeks",
       "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit canteens alone saves a canteen week",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_weeks",
+      "action": "edit",
+      "record": null,
+      "access": ["list", "edit"],
+      "expected": true
+    },
+    {
+      "name": "a supervisor saves no canteen week",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "canteen_weeks",
+      "action": "edit",
       "record": null,
       "access": [],
       "expected": false

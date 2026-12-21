@@ -840,11 +840,12 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .serving("banners", &[AccessAction::History]),
         // The canteen's week view, „Heti étlap” (ADR 0018 §4.2, §4.4): one
-        // ISO week of days and the week that the page opens on, both `edit
-        // canteens` (ADR 0018 §4.8), under the screen's own resource
-        // `canteen_weeks`, which has no table, and the hyphenated
-        // `/canteen-weeks` here. The defaults' one segment is no week, which
-        // has two. The week save adds its `PUT` with its slice.
+        // ISO week of days, the week that the page opens on and the save of
+        // a week, all `edit canteens` (ADR 0018 §4.8), under the screen's
+        // own resource `canteen_weeks`, which has no table, and the
+        // hyphenated `/canteen-weeks` here. The defaults' one segment is no
+        // week, which has two. The save also checks each day that it writes
+        // against the `canteen_days` row (ADR 0007 §4).
         AdminRoute::get(
             "/canteen-weeks/defaults",
             canteen_weeks::READ,
@@ -857,6 +858,12 @@ pub fn table() -> Vec<AdminRoute> {
             canteen_weeks::show,
         )
         .serving("canteen_weeks", &[AccessAction::List]),
+        AdminRoute::put(
+            "/canteen-weeks/{iso_year}/{iso_week}",
+            canteen_weeks::WRITE,
+            canteen_weeks::update,
+        )
+        .serving("canteen_weeks", &[AccessAction::Edit]),
         // The canteen days (CAN-01, CAN-02): the list, the record, the
         // single-day form's create and edit and the history, every route
         // `edit canteens` (ADR 0007 §4, ADR 0018 §4.8), under the table's
@@ -2309,10 +2316,11 @@ mod tests {
     }
 
     #[test]
-    fn the_canteen_week_view_is_read_with_edit_canteens_under_its_screen_name() {
+    fn the_canteen_week_view_and_its_save_are_edit_canteens_under_its_screen_name() {
         // ADR 0018 §4.8: `edit canteens` covers the week editor, its reads
-        // included. The routes keep the hyphen; the access map names the
-        // screen, `canteen_weeks`, whose `list` opens it from the sidebar.
+        // and its save included. The routes keep the hyphen; the access map
+        // names the screen, `canteen_weeks`, whose `list` opens it from the
+        // sidebar and whose `edit` saves a week (§4.4).
         use crate::domain::authz::Permission;
         let canteens = Requirement::Permission(Permission::EditCanteens);
         let declared: Vec<_> = table()
@@ -2328,9 +2336,13 @@ mod tests {
                 )
             })
             .collect();
-        let served = vec![ServedAccess {
+        let read = vec![ServedAccess {
             resource: "canteen_weeks",
             actions: &[AccessAction::List],
+        }];
+        let save = vec![ServedAccess {
+            resource: "canteen_weeks",
+            actions: &[AccessAction::Edit],
         }];
         assert_eq!(
             declared,
@@ -2339,13 +2351,19 @@ mod tests {
                     Method::GET,
                     "/api/admin/canteen-weeks/defaults".to_owned(),
                     canteens,
-                    served.clone(),
+                    read.clone(),
                 ),
                 (
                     Method::GET,
                     "/api/admin/canteen-weeks/{iso_year}/{iso_week}".to_owned(),
                     canteens,
-                    served,
+                    read,
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/canteen-weeks/{iso_year}/{iso_week}".to_owned(),
+                    canteens,
+                    save,
                 ),
             ]
         );

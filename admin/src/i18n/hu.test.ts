@@ -125,6 +125,8 @@ const WRITE_REFUSAL_PARAMS = {
   "canteen.dish_count": [],
   "canteen.dish_repeated": [],
   "canteen.date_taken": [],
+  "canteen.date_outside_week": [],
+  "canteen.date_repeated": [],
   "dish.has_live_days": ["count", "days"],
   "dish.has_days": ["count", "days"],
   "canteen.restore_date_taken": ["date"],
