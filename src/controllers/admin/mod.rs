@@ -81,6 +81,7 @@ pub mod history;
 pub mod labels;
 pub mod media;
 pub mod media_library;
+pub mod media_trash;
 pub mod menu_items;
 pub mod notices;
 pub mod origin;

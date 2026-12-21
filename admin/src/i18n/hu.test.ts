@@ -146,6 +146,10 @@ const WRITE_REFUSAL_PARAMS = {
   "media.fixed_folder": [],
   "media.move_into_itself": [],
   "media.extension_changed": [],
+  // A restore from the media trash (src/dtos/admin/media.rs;
+  // tests/requests/admin_media_trash.rs).
+  "media.restore_taken": ["path"],
+  "media.restore_folder_missing": ["folder"],
   "password.too_short": ["min"],
   "password.too_long": ["max"],
   "password.unchanged": [],

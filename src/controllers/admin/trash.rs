@@ -46,8 +46,8 @@ use sea_orm::sea_query::SelectStatement;
 
 use super::{
     authors, banners, canteen_days, colleagues, diaktoll, dishes, envelope_response, events,
-    history::deletion_response, json_rejection_response, labels, menu_items, notices, pages, posts,
-    request_id_of, session::AdminSession, users,
+    history::deletion_response, json_rejection_response, labels, media_trash, menu_items, notices,
+    pages, posts, request_id_of, session::AdminSession, users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -93,6 +93,7 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &menu_items::MenuItemTrash,
     &canteen_days::CanteenDayTrash,
     &notices::NoticeTrash,
+    &media_trash::MediaTrash,
 ];
 
 /// What a step did with one record: `T`, or the envelope that says why the
@@ -138,6 +139,15 @@ pub trait TrashedType: Sync {
     ///
     /// As for [`global_trash::trashed_rows`].
     fn rows(&self) -> ModelResult<SelectStatement>;
+
+    /// Whether a live record of the type has an id that its delete names:
+    /// `true` for every type but the media trash, whose live files and
+    /// folders have paths, so that their delete names those
+    /// (`super::media_trash::delete`, ADR 0110) and the type has no
+    /// `/{id}` delete route and no [`delete_ids`].
+    fn deletes_by_id(&self) -> bool {
+        true
+    }
 
     /// Moves one live record to the trash in a transaction of its own, as the
     /// resource's own delete route does. The route has checked what a delete
@@ -446,19 +456,36 @@ mod tests {
         }
     }
 
-    /// The reads that serve a step of the trash without taking it: the
+    /// The reads that serve a step of the trash without taking it, each with
+    /// the resource whose delete asks first, in the table's order: the
     /// numbers of live posts that the questions of a label's delete and of
     /// the delete of several selected labels show (parity LBL-04, ADR 0011
-    /// §3). They ask what the delete asks, so they serve its action for the
-    /// access map; [`routes_of`] leaves them out, and
+    /// §3), and the posts and pages that name a media library entry, which
+    /// the delete's question shows as the rename's and the move's do (ADR
+    /// 0015 §5, References). They ask what the delete asks, so they serve its
+    /// action for the access map; [`routes_of`] leaves them out, and
     /// `only_the_known_reads_serve_a_step_without_taking_it` holds the list
     /// to the table.
-    const QUESTION_READS: [&str; 2] = ["/api/admin/labels/{id}/usage", "/api/admin/labels/usage"];
+    const QUESTION_READS: [(&str, &str); 3] = [
+        ("/api/admin/labels/{id}/usage", "labels"),
+        ("/api/admin/labels/usage", "labels"),
+        ("/api/admin/media/references", "media"),
+    ];
 
     /// Whether `route` is one of the [`QUESTION_READS`].
     fn is_question_read(route: &AdminRoute) -> bool {
         *route.method() == axum::http::Method::GET
-            && QUESTION_READS.contains(&route.path().as_str())
+            && QUESTION_READS
+                .iter()
+                .any(|(path, _)| *path == route.path().as_str())
+    }
+
+    /// The type with a trash called `resource`.
+    fn kind_of(resource: &str) -> &'static dyn TrashedType {
+        *REGISTRY
+            .iter()
+            .find(|kind| kind.resource() == resource)
+            .unwrap_or_else(|| panic!("{resource} has a trash"))
     }
 
     /// The path of `kind`'s routes: its resource name, the table's, with
@@ -506,35 +533,29 @@ mod tests {
             })
             .map(|route| (route.path(), route.requirement()))
             .collect();
-        let labels = REGISTRY
+        // Each asks what its type's delete asks, and serves the delete only.
+        let expected: Vec<(String, Requirement)> = QUESTION_READS
             .iter()
-            .find(|kind| kind.resource() == "labels")
-            .expect("labels have a trash");
-        let delete_requires = routes_of(*labels, AccessAction::Delete)
-            .first()
-            .map(|(_, requirement)| *requirement)
-            .expect("labels have a delete");
-        // Each asks what the delete asks, and serves the delete only.
-        assert_eq!(
-            reads,
-            QUESTION_READS.map(|path| (path.to_owned(), delete_requires))
-        );
-        for route in table().iter().filter(|route| is_question_read(route)) {
-            assert!(
-                serves(route, *labels, AccessAction::Delete),
-                "{}",
-                route.path()
-            );
-            assert!(
-                !serves(route, *labels, AccessAction::Restore),
-                "{}",
-                route.path()
-            );
-            assert!(
-                !serves(route, *labels, AccessAction::Purge),
-                "{}",
-                route.path()
-            );
+            .map(|(path, resource)| {
+                let delete_requires = routes_of(kind_of(resource), AccessAction::Delete)
+                    .first()
+                    .map_or_else(
+                        || panic!("{resource} has a delete"),
+                        |(_, requirement)| *requirement,
+                    );
+                ((*path).to_owned(), delete_requires)
+            })
+            .collect();
+        assert_eq!(reads, expected);
+        for (path, resource) in QUESTION_READS {
+            let kind = kind_of(resource);
+            let route = table()
+                .into_iter()
+                .find(|route| *route.method() == axum::http::Method::GET && route.path() == path)
+                .unwrap_or_else(|| panic!("{path} is in the table"));
+            assert!(serves(&route, kind, AccessAction::Delete), "{path}");
+            assert!(!serves(&route, kind, AccessAction::Restore), "{path}");
+            assert!(!serves(&route, kind, AccessAction::Purge), "{path}");
         }
     }
 
@@ -546,13 +567,19 @@ mod tests {
             let Some((_, delete_requires)) = delete.first().cloned() else {
                 panic!("{path} has no delete route");
             };
-            assert_eq!(
-                delete,
-                [
-                    (format!("{path}/{{id}}"), delete_requires),
-                    (format!("{path}/delete"), delete_requires),
-                ]
-            );
+            if kind.deletes_by_id() {
+                assert_eq!(
+                    delete,
+                    [
+                        (format!("{path}/{{id}}"), delete_requires),
+                        (format!("{path}/delete"), delete_requires),
+                    ]
+                );
+            } else {
+                // The media library's entries: one route, which takes their
+                // paths, for a row and for the ticked rows (ADR 0110).
+                assert_eq!(delete, [(format!("{path}/delete"), delete_requires)]);
+            }
             // The global trash asks for it too.
             assert_eq!(
                 routes_of(*kind, AccessAction::Restore),

@@ -9,7 +9,9 @@
  * rule is left to the server, which refuses each record on its own.
  *
  * The permanent delete asks first and names the records. For accounts it
- * says that they stay, anonymised (ADR 0011 §6; `purgeConsequence`). A
+ * says that they stay, anonymised (ADR 0011 §6; `purgeConsequence`), and for
+ * items of the media trash that the posts and pages that name them stay as
+ * they are (ADR 0111 §4). A
  * restore asks nothing, as in the resources' own lists (`TrashButtons.tsx`).
  */
 import { ArchiveRestore } from "lucide-react"
@@ -18,6 +20,7 @@ import type { ReactNode } from "react"
 import { ResourceAccessGate } from "@/auth/access-buttons"
 import { Button } from "@/components/ui/button"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import { TRASH_RESOURCE, type TrashRow } from "./global-trash-handlers"
@@ -158,6 +161,15 @@ export function purgeConsequence(rows: readonly TrashRow[]): {
 } {
   const accounts = rows.filter(({ resource }) => resource === USERS_RESOURCE)
   const isOne = rows.length === 1
+  // Items of the media trash have no earlier versions (ADR 0111 §4).
+  if (rows.every(({ resource }) => resource === MEDIA_RESOURCE)) {
+    return {
+      consequence: isOne
+        ? "trash.purge.media_consequence"
+        : "trash.purge.media_consequence_many",
+      accountsAmong: false,
+    }
+  }
   if (accounts.length > 0 && accounts.length === rows.length) {
     return {
       consequence: isOne

@@ -204,18 +204,19 @@ impl UploadsPath {
     }
 }
 
-/// Why an entry of the library cannot be renamed or moved, by its paths
-/// alone (ADR 0015 §5, "Rename, move: within `uploads/` only").
+/// Why an entry of the library cannot be renamed, moved or deleted, by its
+/// paths alone (ADR 0015 §5, "Rename, move: within `uploads/` only"; a
+/// delete keeps the same folders in place, ADR 0111).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RelocationError {
     /// The entry is `uploads` itself, the library's top folder, whose path
     /// every URL of the library starts with.
-    #[error("the media library's top folder cannot be renamed or moved")]
+    #[error("the media library's top folder cannot be renamed, moved or deleted")]
     TopFolder,
     /// The entry is one of the [`FIXED_FOLDERS`], or holds one.
     #[error(
         "a folder that backend3 names by its path, such as uploads/diaktoll of the Diáktoll \
-         issues' PDFs, cannot be renamed or moved"
+         issues' PDFs, cannot be renamed, moved or deleted"
     )]
     FixedFolder,
     /// The target folder is the entry itself or lies below it.
@@ -281,6 +282,22 @@ pub fn moved_path(
     }
     // The entry's name is a segment of a checked path, so the result is one.
     Ok(UploadsPath(format!("{}/{}", folder.0, entry.name())))
+}
+
+/// The folder of `entry`, which a delete moves to the media trash: the
+/// folders that a rename or a move must leave in place stay too
+/// (ADR 0111 §1), because a trashed folder is gone from its path just as a
+/// moved one is.
+///
+/// - `entry`: the file or folder to delete.
+///
+/// # Errors
+///
+/// [`RelocationError::TopFolder`] for `uploads` itself, and
+/// [`RelocationError::FixedFolder`] for one of the [`FIXED_FOLDERS`] or a
+/// folder that holds one.
+pub fn trashable_parent(entry: &UploadsPath) -> Result<UploadsPath, RelocationError> {
+    movable_parent(entry)
 }
 
 /// A file name's extension: what follows its last dot, or `None` when it has
@@ -850,6 +867,16 @@ mod tests {
             renamed_path(&UploadsPath::root(), &name),
             Err(RelocationError::TopFolder)
         );
+        // A delete keeps both in place too (ADR 0111 §1).
+        assert_eq!(trashable_parent(&pdfs), Err(RelocationError::FixedFolder));
+        assert_eq!(
+            trashable_parent(&UploadsPath::root()),
+            Err(RelocationError::TopFolder)
+        );
+        assert_eq!(
+            trashable_parent(&path("uploads/diaktoll/2021 ősz.pdf")),
+            Ok(pdfs.clone())
+        );
         // Its files and folders, and folders of a similar name, are free.
         let pdf = path("uploads/diaktoll/2021 ősz.pdf");
         assert_eq!(
@@ -1025,6 +1052,12 @@ mod tests {
             let fixed = FIXED_FOLDERS
                 .iter()
                 .any(|fixed| path(fixed).is_within(&entry));
+            // A delete keeps the same folders in place (ADR 0111 §1).
+            if fixed {
+                prop_assert_eq!(trashable_parent(&entry), Err(RelocationError::FixedFolder));
+            } else {
+                prop_assert_eq!(trashable_parent(&entry), Ok(parent.clone()));
+            }
             if let Ok(name) = FolderName::parse(entry.name()) {
                 match renamed_path(&entry, &name) {
                     Ok(renamed) => {

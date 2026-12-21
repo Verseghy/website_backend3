@@ -268,7 +268,7 @@ fn parent_of(path: &UploadsPath) -> Result<UploadsPath, RelocateError> {
 /// - `volume`: the volume, for the error of a failed call.
 /// - `dir`: the open folder of `path`.
 /// - `path`: the entry's path, whose last segment is opened in `dir`.
-fn open_entry(
+pub(super) fn open_entry(
     volume: &Volume,
     dir: &OwnedFd,
     path: &UploadsPath,
@@ -291,7 +291,7 @@ fn open_entry(
 /// - `dir`: the open folder.
 /// - `own`: the name of the entry being renamed, when it is in this folder.
 /// - `name`: the wanted name.
-fn has_other_name(
+pub(super) fn has_other_name(
     volume: &Volume,
     folder: &UploadsPath,
     dir: &OwnedFd,

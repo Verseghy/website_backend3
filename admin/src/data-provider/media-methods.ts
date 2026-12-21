@@ -11,7 +11,17 @@
  * The dialogs of „Átnevezés” and „Áthelyezés” read the references when they
  * open, so that they warn with the places of the moment: „Ez a fájl N helyen
  * szerepel.” Release 1 rewrites no link.
+ *
+ * The delete of entries is here too (ADR 0111, ADR 0110): ra-core's
+ * `delete` and `deleteMany` take a record's id and answer the record, while
+ * a deleted entry gets a trash id of its own, and a refused one leaves the
+ * others' delete as it is. The media trash, „Lomtár”, is the `media` list
+ * with the `trash` filter, and the steps of a trashed item are the generic
+ * trash methods of the `media` resource (`restore`, `purge`, `restoreMany`;
+ * `./trash-methods.ts`), which take that trash id.
  */
+import type { ReceivedErrorEnvelope } from "@/api/error-envelope"
+import type { MediaDeleteResult } from "@/bindings/MediaDeleteResult"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaMoveRequest } from "@/bindings/MediaMoveRequest"
 import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
@@ -22,7 +32,23 @@ export const MEDIA_METHODS = [
   "getMediaReferences",
   "renameMedia",
   "moveMedia",
+  "deleteMedia",
 ] as const
+
+/** What {@link MediaMethods.deleteMedia} takes. */
+export interface DeleteMediaParams {
+  /** The entries' paths, 1 to 100, deleted in this order. */
+  readonly paths: readonly string[]
+}
+
+/**
+ * What a delete did with one path: the `MediaDeleteResult` binding, whose
+ * refusal may have a code that this build does not know.
+ */
+export interface MediaDeleteOutcome extends Omit<MediaDeleteResult, "refusal"> {
+  /** Why the entry was left where it was, or `null` when it was deleted. */
+  readonly refusal: ReceivedErrorEnvelope | null
+}
 
 /** What {@link MediaMethods.getMediaReferences} takes. */
 export interface MediaReferencesParams {
@@ -72,4 +98,14 @@ export interface MediaMethods {
     resource: string,
     params: MoveMediaParams
   ) => Promise<{ data: MediaEntryResponse }>
+  /**
+   * Moves the files and folders into the media trash, a folder whole, each
+   * on its own, and answers what became of each, in their order: its trash
+   * id, or the refusal that left it where it was. Nothing checks or rewrites
+   * the posts and pages that name an entry; the dialog warns of them first.
+   */
+  deleteMedia: (
+    resource: string,
+    params: DeleteMediaParams
+  ) => Promise<{ data: MediaDeleteOutcome[] }>
 }

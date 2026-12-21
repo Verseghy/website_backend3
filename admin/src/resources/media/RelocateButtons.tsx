@@ -74,20 +74,22 @@ const RENAMED = "media.rename.done" satisfies MessageKey
 const MOVED = "media.move.done" satisfies MessageKey
 
 /**
- * Reads the folders again after a rename or a move.
+ * Reads the folders again after a rename, a move or a delete, and the media
+ * trash, whose list is a read of the same resource.
  *
  * @param queryClient - ra-core's query client.
- * @param oldPath - the entry's path before it.
+ * @param oldPaths - the entries' paths before it.
  */
 export function readFoldersAgain(
   queryClient: QueryClient,
-  oldPath: string
+  oldPaths: readonly string[]
 ): void {
   const queryKey = [MEDIA_RESOURCE]
   queryClient.removeQueries({ queryKey, type: "inactive" })
   void queryClient.invalidateQueries({
     queryKey,
-    predicate: ({ queryKey: key }) => !listsGoneFolder(key, oldPath),
+    predicate: ({ queryKey: key }) =>
+      !oldPaths.some((oldPath) => listsGoneFolder(key, oldPath)),
   })
 }
 
@@ -119,7 +121,7 @@ function useRelocation<Target>(
     onSuccess: () => {
       onDone()
       notify(done, { type: "success" })
-      readFoldersAgain(queryClient, entry.id)
+      readFoldersAgain(queryClient, [entry.id])
     },
   })
 }

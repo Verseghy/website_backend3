@@ -113,9 +113,13 @@ ADR 0005 (bindings) before changing anything here.
   `createListOrderHandlers`, and `getMediaReferences`, the posts and pages
   whose body names a file of the media library, or a file of a folder, which
   the dialogs of „Átnevezés” and „Áthelyezés” read when they open, and
-  `renameMedia` and `moveMedia`, which answer the entry under its new path
-  (`src/data-provider/media-methods.ts`), registered with the media
-  library's handlers. They are called through
+  `renameMedia` and `moveMedia`, which answer the entry under its new path,
+  and `deleteMedia`, which moves entries into the media trash and answers
+  each one's trash id or refusal (`src/data-provider/media-methods.ts`),
+  registered with the media library's handlers, which also give the
+  `media` resource the trash's `restore`, `purge` and `restoreMany` of its
+  items by trash id, and list the media trash as its `getList` with the
+  `trash` filter (ADR 0111, ADR 0110). They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -195,7 +199,13 @@ ADR 0005 (bindings) before changing anything here.
   the server lists the trash only to it. Recipe 13 of the project skill has
   the steps. The „Lomtár” screen lists the trash of every type
   (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
-  ask `canAccess` about the row's resource, without a record.
+  ask `canAccess` about the row's resource, without a record. The media
+  library has a trash of its own (ADR 0111): the „Törlés” of a row and of
+  the ticked rows (`src/resources/media/DeleteMediaButtons.tsx`, ADR 0110)
+  warns of the posts and pages that name an entry and shows the bulk
+  delete's notice (`showBulkDeleteOutcome`), and its „Lomtár” view
+  (`src/resources/media/MediaTrash.tsx`, the route `media/trash`) restores
+  through the library's own route and purges through the global trash's.
 - **Activity log.** „Tevékenységnapló” (`src/resources/activity/`, parity
   NEW-07) lists what was done to the records of every type, and where a menu
   item's move to another parent took it, as the item's „Előzmények” does
