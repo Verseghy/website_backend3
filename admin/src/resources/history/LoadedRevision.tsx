@@ -24,9 +24,21 @@
  * is not the revision's, by the label that their input shows; it follows the
  * form, so a switch that the editor sets as the revision had it leaves the
  * notice.
+ *
+ * A revision whose rich-text body the server refused, and so sent as `""`,
+ * is loaded only after the panel's question was confirmed. `ResourceEdit`
+ * keeps that answer in a {@link ConfirmedRefusalProvider}, and the body
+ * editor reads it with {@link useConfirmedRefusal}: it asks nothing more of
+ * that `""` before a save, as it does of a version whose body was empty
+ * (research: DECISIONS R70 (D327); editor.md §4.5).
  */
 import isEqual from "lodash/isEqual"
-import { useResourceContext, useTranslateLabel } from "ra-core"
+import {
+  useRecordContext,
+  useResourceContext,
+  useTranslateLabel,
+  type Identifier,
+} from "ra-core"
 import {
   createContext,
   use,
@@ -35,6 +47,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react"
 import { useFormContext, useFormState, useWatch } from "react-hook-form"
@@ -49,6 +62,7 @@ import {
 import { useT, type MessageKey } from "@/i18n/keys"
 
 import {
+  isRefusedField,
   keptChanges,
   revisionValues,
   type RevisionValues,
@@ -81,6 +95,95 @@ const NOTHING_KEPT: readonly KeptField[] = []
  */
 export const RevisionLoaderContext =
   createContext<RefObject<RevisionLoader | null> | null>(null)
+
+/**
+ * The editor's „Betöltés üres tartalommal” in the panel's question before a
+ * revision whose rich-text body the server refused is loaded (research:
+ * DECISIONS R70 (D327)). A new object for each answer, so that the body
+ * editor can tell one answer from the next even for the same revision.
+ */
+export interface ConfirmedRefusal {
+  /**
+   * The record whose revision it is: the edit page stays when the editor
+   * goes to another record, whose revisions have the same numbers.
+   */
+  readonly record: { readonly resource: string; readonly id: Identifier }
+  /** The revision as the server sent it, which the form then loaded. */
+  readonly revision: RevisionFieldsResponse
+}
+
+/** The answer that an edit page keeps, and how the panel gives it. */
+interface ConfirmedRefusalScope {
+  /** The last answer; `undefined` until the editor gives one. */
+  readonly confirmed: ConfirmedRefusal | undefined
+  /**
+   * Keeps an answer: called by the panel just before it loads the
+   * revision.
+   */
+  readonly confirm: (
+    record: ConfirmedRefusal["record"],
+    revision: RevisionFieldsResponse
+  ) => void
+}
+
+/** The scope of an edit page; `null` outside one, where nothing is kept. */
+export const ConfirmedRefusalContext =
+  createContext<ConfirmedRefusalScope | null>(null)
+
+/**
+ * Keeps the editor's last answer to the panel's question for the page's
+ * form (`ResourceEdit`): the panel, which gives it, is outside the form,
+ * and the body editor, which reads it, is inside.
+ *
+ * @param props - `children`: the page's form and its history panel.
+ * @returns the children in the scope.
+ */
+export function ConfirmedRefusalProvider({
+  children,
+}: {
+  readonly children: ReactNode
+}) {
+  const [confirmed, setConfirmed] = useState<ConfirmedRefusal>()
+  const scope = useMemo<ConfirmedRefusalScope>(
+    () => ({
+      confirmed,
+      confirm: (record, revision) => setConfirmed({ record, revision }),
+    }),
+    [confirmed]
+  )
+  return (
+    <ConfirmedRefusalContext value={scope}>{children}</ConfirmedRefusalContext>
+  )
+}
+
+/**
+ * The answer that covers the value of a rich-text field of the form: the
+ * editor confirmed loading the revision of the form's record that the form
+ * holds now (`LOADED_REVISION`), and the server refused that revision's
+ * body of the field, so the form's `""` for it was asked about already.
+ *
+ * Only the answer to the revision loaded last counts: another revision
+ * loaded over it, or the load undone, leaves the field's value without one.
+ * Must be called inside the form.
+ *
+ * @param source - the field's name, the `source` of its input.
+ * @returns the answer, or `undefined` when none covers the field's value.
+ */
+export function useConfirmedRefusal(
+  source: string
+): ConfirmedRefusal | undefined {
+  const confirmed = use(ConfirmedRefusalContext)?.confirmed
+  const resource = useResourceContext()
+  const id = useRecordContext()?.id
+  const loaded: number | undefined = useWatch({ name: LOADED_REVISION })
+  return confirmed !== undefined &&
+    confirmed.record.resource === resource &&
+    confirmed.record.id === id &&
+    confirmed.revision.revision_no === loaded &&
+    isRefusedField(confirmed.revision.fields, source)
+    ? confirmed
+    : undefined
+}
 
 /**
  * The notice above the inputs of an edit form, and the loader behind it.

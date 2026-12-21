@@ -15,7 +15,9 @@
  * research: DECISIONS R69 (D325)). „Visszaállítás erre a változatra” loads
  * the version's body too, in the editor's form (editor.md §12.4): a save of
  * it waits until the stored body is read, and a version whose body came as
- * `""` over a body that holds something asks before the save empties it.
+ * `""` over a body that holds something asks before the save empties it,
+ * unless the history panel asked already because the server refused that
+ * version's body (research: DECISIONS R70 (D327)).
  *
  * The create page has no editor, because the server's create takes no
  * body: the tab says that the body is written after the first save.

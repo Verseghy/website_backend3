@@ -34,6 +34,7 @@ use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
+use super::content::ContentRefusal;
 use crate::domain::{activity, history, revision};
 
 /// Why a revision was written (ADR 0011 §4).
@@ -255,6 +256,16 @@ pub struct RevisionFieldsResponse {
 }
 
 /// One field of a [`RevisionFieldsResponse`].
+///
+/// - `refusal`: only on a rich-text field whose stored body the sanitiser
+///   (or, for an `import_original` revision, the normaliser) refused, and
+///   then `value` is `""`: why it did. The panel marks such a version, and
+///   its revert asks before it loads the empty body into the form.
+// The doc comments here are exported into the TypeScript binding. `refusal`
+// is the maintainer's answer to D327 ("Mark it and warn before a revert",
+// research: DECISIONS R70): the same optional member as
+// `super::content::ContentResponse::refusal` (D325), left out when there is
+// none (ADR 0005 §3), so every other field keeps its three members.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct RevisionFieldResponse {
@@ -262,13 +273,18 @@ pub struct RevisionFieldResponse {
     pub name: String,
     /// Its value: any JSON value. For a rich-text field, such as a post's
     /// `content`, the display copy as text: `""` for a body that the
-    /// sanitiser refused, `null` for none.
+    /// sanitiser refused, with `refusal` beside it, and `null` for none.
     #[ts(type = "unknown")]
     pub value: Value,
     /// The ids in `value` whose rows were permanently deleted since, which a
     /// revert leaves out (ADR 0011 §4). Empty for a field that holds no ids.
     #[ts(type = "Array<number>")]
     pub purged_ids: Vec<i64>,
+    /// Why the sanitiser refused the stored body of a rich-text field; left
+    /// out when it did not, and on every other field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refusal: Option<ContentRefusal>,
 }
 
 /// An activity entry as a record's history lists it.
@@ -418,6 +434,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::domain::rich_text::serve::ReadRefusal;
 
     /// The instant of every example.
     fn at() -> DateTime<Utc> {
@@ -485,11 +502,13 @@ mod tests {
                     name: "name".to_owned(),
                     value: json!("Ünnepség"),
                     purged_ids: vec![],
+                    refusal: None,
                 },
                 RevisionFieldResponse {
                     name: "label_ids".to_owned(),
                     value: json!([3, 1]),
                     purged_ids: vec![1],
+                    refusal: None,
                 },
             ],
         };
@@ -502,6 +521,49 @@ mod tests {
                     {"name": "label_ids", "value": [3, 1], "purged_ids": [1]},
                 ],
             })
+        );
+    }
+
+    #[test]
+    fn a_refused_body_names_its_reason_and_any_other_field_has_no_refusal() {
+        // A rich-text field that the sanitiser refused: the empty copy with
+        // every reason by the name that the editor's read sends (D325),
+        // which the panel marks (research: DECISIONS R70 (D327)).
+        for reason in ReadRefusal::ALL {
+            let field = RevisionFieldResponse {
+                name: "content".to_owned(),
+                value: json!(""),
+                purged_ids: Vec::new(),
+                refusal: Some(reason.into()),
+            };
+            assert_eq!(
+                serde_json::to_value(field).expect("serializes"),
+                json!({
+                    "name": "content",
+                    "value": "",
+                    "purged_ids": [],
+                    "refusal": reason.as_str(),
+                }),
+                "{reason:?}"
+            );
+        }
+        // A copy that was made, an empty one and none keep three members.
+        for value in [json!("<p>Szöveg</p>"), json!(""), Value::Null] {
+            let field = RevisionFieldResponse {
+                name: "content".to_owned(),
+                value: value.clone(),
+                purged_ids: Vec::new(),
+                refusal: None,
+            };
+            assert_eq!(
+                serde_json::to_value(field).expect("serializes"),
+                json!({"name": "content", "value": value, "purged_ids": []})
+            );
+        }
+        let declaration = RevisionFieldResponse::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains("refusal?: ContentRefusal"),
+            "{declaration}"
         );
     }
 

@@ -6,12 +6,17 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 
 /**
- * Runs an `UPDATE` of exactly one row.
+ * Runs a statement that changes exactly one row.
  *
  * @param sql - the statement, from the test's own values only.
- * @throws {Error} when `psql` is missing or did not update one row.
+ * @param tag - the command tag that `psql` prints for one changed row.
+ * @throws {Error} when `psql` is missing or the statement did not change one
+ *   row.
  */
-export async function updateOneRow(sql: string): Promise<void> {
+async function changeOneRow(
+  sql: string,
+  tag: "UPDATE 1" | "INSERT 0 1"
+): Promise<void> {
   const { stdout } = await promisify(execFile)(
     "psql",
     [
@@ -28,7 +33,27 @@ export async function updateOneRow(sql: string): Promise<void> {
       { cause }
     )
   })
-  if (stdout.trim() !== "UPDATE 1") {
+  if (stdout.trim() !== tag) {
     throw new Error(`not one row: ${stdout.trim()} of ${sql}`)
   }
+}
+
+/**
+ * Runs an `UPDATE` of exactly one row.
+ *
+ * @param sql - the statement, from the test's own values only.
+ * @throws {Error} when `psql` is missing or did not update one row.
+ */
+export async function updateOneRow(sql: string): Promise<void> {
+  await changeOneRow(sql, "UPDATE 1")
+}
+
+/**
+ * Runs an `INSERT` of exactly one row.
+ *
+ * @param sql - the statement, from the test's own values only.
+ * @throws {Error} when `psql` is missing or did not insert one row.
+ */
+export async function insertOneRow(sql: string): Promise<void> {
+  await changeOneRow(sql, "INSERT 0 1")
 }

@@ -123,13 +123,25 @@ const PUBLISHER: MeResponse = {
   },
 }
 
+/**
+ * The post's revisions, newest first.
+ *
+ * @param newest - the number of the newest one.
+ * @returns the revisions from `newest` down to 1, the create.
+ */
+function revisionList(newest: number): readonly RevisionResponse[] {
+  return Array.from({ length: newest }, (_, index) => newest - index).map(
+    (revision_no) => ({
+      revision_no,
+      created_at: "2026-07-01T08:00:00Z",
+      reason: revision_no === 1 ? "create" : "update",
+      actor: { kind: "user", name: ME.name, active: true },
+    })
+  )
+}
+
 /** The post's two revisions, newest first. */
-const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
-  revision_no,
-  created_at: "2026-07-01T08:00:00Z",
-  reason: revision_no === 1 ? "create" : "update",
-  actor: { kind: "user", name: ME.name, active: true },
-}))
+const REVISIONS = revisionList(2)
 
 /** The post's stored body, as its body route serves it at first. */
 const STORED_BODY = "<p>A tárolt szöveg</p>"
@@ -223,8 +235,9 @@ function linkOf({ id, published, author_id }: PostResponse): PostLinkResponse {
  *   that gives it for each answer; `me`: the signed-in account, {@link ME} by
  *   default; `refuse`: the answer to the first save, if it is refused;
  *   `defaults`: the answer to the question for today's date, {@link TODAY} by
- *   default; `revision`: the fields of both revisions, {@link REVISION_FIELDS}
- *   by default; `body`: the answer of the post's body route for the stored
+ *   default; `revision`: the fields of every revision, {@link REVISION_FIELDS}
+ *   by default; `revisions`: the post's revisions, newest first,
+ *   {@link REVISIONS} by default; `body`: the answer of the post's body route for the stored
  *   body, which a save with `content` replaces, or a promise of it, which
  *   holds the read back until a test settles it; by default the
  *   `ContentResponse` of that body, which starts as {@link STORED_BODY}.
@@ -239,6 +252,7 @@ function mount(
     refuse,
     defaults = () => Response.json({ date: TODAY }),
     revision = REVISION_FIELDS,
+    revisions = REVISIONS,
     body = (content) => Response.json({ content }),
   }: {
     readonly post?: PostResponse | (() => PostResponse)
@@ -246,6 +260,7 @@ function mount(
     readonly refuse?: () => Response
     readonly defaults?: () => Response
     readonly revision?: RevisionFieldsResponse
+    readonly revisions?: readonly RevisionResponse[]
     readonly body?: (content: string | null) => Response | Promise<Response>
   } = {}
 ) {
@@ -299,10 +314,11 @@ function mount(
       case "/posts/7":
         return Response.json(current())
       case "/posts/7/revisions":
-        return Response.json({ data: REVISIONS, total: REVISIONS.length })
+        return Response.json({ data: revisions, total: revisions.length })
       case "/posts/7/revisions/1":
       case "/posts/7/revisions/2":
-        // The same fields for both: the comparison is the panel's own test's.
+      case "/posts/7/revisions/3":
+        // The same fields for each: the comparison is the panel's own test's.
         return Response.json({
           ...revision,
           revision_no: Number(path.at(-1)),
@@ -1362,7 +1378,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
   })
 
   it("warns of a version whose body came empty over the stored body, and asks before the save empties it", async () => {
-    // The history serves a refused copy as "" too (editor.md §12.4).
+    // A version whose body was empty comes as "" (editor.md §12.4).
     const revision: RevisionFieldsResponse = {
       ...REVISION_FIELDS,
       fields: REVISION_FIELDS.fields.map((field) =>
@@ -1391,6 +1407,108 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
         ],
       ])
     })
+  })
+
+  it("marks a version whose body the server refused, asks before its revert, loads it only when confirmed, and asks nothing more before the save", async () => {
+    // The title is on the closed first tab, which stays mounted.
+    const hiddenTitle = () =>
+      screen.getByRole("textbox", { name: /^Cím/, hidden: true })
+    // The revision answer names the reason beside the refused copy
+    // (research: DECISIONS R70 (D327)).
+    const revision: RevisionFieldsResponse = {
+      ...REVISION_FIELDS,
+      fields: REVISION_FIELDS.fields.map((field) =>
+        field.name === "content"
+          ? { ...field, value: "", refusal: "content_too_deep" }
+          : field
+      ),
+    }
+    // Three revisions, so that the one loaded is neither the first nor the
+    // newest, and the question must name its own number.
+    const { saves } = mount("/admin/posts/7", {
+      revision,
+      revisions: revisionList(3),
+    })
+    const surface = await openBody()
+    await click(hu.history.title)
+    // The comparison says so, in words, where it would say „üres”.
+    const reason = hu.editor.refused.content_too_deep
+    const compared = await screen.findByRole("table", {
+      name: hu.history.compare.title,
+    })
+    const bodyRow = within(compared).getByRole("row", {
+      name: new RegExp(`^${hu.resources.posts.fields.content} `),
+    })
+    const marked = hu.history.compare.refused.replace("%{reason}", reason)
+    expect(
+      within(bodyRow)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+    ).toEqual([marked, marked])
+
+    const { title, body, confirm } = hu.history.revert.refused
+    const loadSecond = "Visszaállítás erre a változatra: 2. változat"
+    /** Opens the question about revision 2. */
+    const ask = async () => {
+      await click(loadSecond)
+      return screen.findByRole("dialog", {
+        name: title.replace("%{number}", "2"),
+      })
+    }
+    /** Checks that the question closed and the form is as it was. */
+    const nothingLoaded = async () => {
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull()
+      })
+      expect(hiddenTitle()).toHaveValue(DRAFT.title)
+      expect(surface).toHaveTextContent("A tárolt szöveg")
+      expect(
+        screen.queryByText(hu.history.revert.loaded.replace("%{number}", "2"))
+      ).toBeNull()
+      expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    }
+
+    // The revert asks first; Escape loads nothing, and neither does „Mégse”.
+    let question = await ask()
+    expect(
+      within(question).getByText(body.replace("%{reasons}", reason))
+    ).toBeVisible()
+    await userEvent.keyboard("{Escape}")
+    await nothingLoaded()
+    question = await ask()
+    await userEvent.click(
+      within(question).getByRole("button", { name: hu.ra.action.cancel })
+    )
+    await nothingLoaded()
+
+    // Confirmed, the version is loaded with its empty body. That answer was
+    // the warning: the save asks no question of its own about the body.
+    question = await ask()
+    await userEvent.click(
+      within(question).getByRole("button", { name: confirm })
+    )
+    await waitFor(() => {
+      expect(hiddenTitle()).toHaveValue("2026-01-05")
+    })
+    expect(
+      await screen.findByText(
+        hu.history.revert.loaded.replace("%{number}", "2")
+      )
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(surface.textContent).toBe("")
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.title)).toBeNull()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ content: "<p></p>", revert_of: 2 }),
+        ],
+      ])
+    })
+    expect(screen.queryByText(hu.editor.empty_copy.confirm_required)).toBeNull()
   })
 })
 

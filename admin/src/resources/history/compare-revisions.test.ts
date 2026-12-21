@@ -51,6 +51,49 @@ describe("compareFields", () => {
     expect(changed([1, 2], [1, 2])).toBe(false)
     expect(changed([1, 2], [2, 1])).toBe(true)
   })
+
+  it('names the refusal of a body that the server sent as `""`, and counts a change of it', () => {
+    // The server sends a refused body as `""` with the reason beside it
+    // (research: DECISIONS R70 (D327)): a refused body is not an empty one.
+    const refused = {
+      name: "content",
+      value: "",
+      refusal: "content_too_deep",
+    } as const
+    expect(compareFields([{ name: "content", value: "" }], [refused])).toEqual([
+      {
+        name: "content",
+        before: "",
+        after: "",
+        beforeRefusal: undefined,
+        afterRefusal: "content_too_deep",
+        changed: true,
+      },
+    ])
+    expect(compareFields([refused], [refused])).toEqual([
+      {
+        name: "content",
+        before: "",
+        after: "",
+        beforeRefusal: "content_too_deep",
+        afterRefusal: "content_too_deep",
+        changed: false,
+      },
+    ])
+    expect(
+      compareFields(
+        [{ ...refused, refusal: "content_too_large" }],
+        [refused]
+      )[0].changed
+    ).toBe(true)
+    expect(
+      compareFields([refused], [{ name: "content", value: "<p>Hír</p>" }])[0]
+    ).toMatchObject({
+      beforeRefusal: "content_too_deep",
+      afterRefusal: undefined,
+      changed: true,
+    })
+  })
 })
 
 describe("fieldText", () => {

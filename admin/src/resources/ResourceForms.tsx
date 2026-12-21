@@ -39,7 +39,10 @@
  *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`). Its
  *   „Visszaállítás erre a változatra” loads a revision into the page's form,
  *   which says so above its inputs (`history/LoadedRevision.tsx`). A form may
- *   keep some fields as they are (`keepOnRevert`; ADR 0063).
+ *   keep some fields as they are (`keepOnRevert`; ADR 0063). The page keeps
+ *   the editor's answer to the panel's question before a revision with a
+ *   refused rich-text body is loaded, which the body editor reads
+ *   (`ConfirmedRefusalProvider`; research: DECISIONS R70 (D327)).
  * - A save of the edit page states the version of the record that the form's
  *   values are based on, and one that the server refuses because the record
  *   was saved again meanwhile keeps what was typed and offers to load the
@@ -79,6 +82,7 @@ import { cn } from "@/lib/utils"
 import { SaveToolbar } from "./SaveToolbar"
 import { HistoryPanel } from "./history/HistoryPanel"
 import {
+  ConfirmedRefusalProvider,
   LoadedRevisionNotice,
   RevisionLoaderContext,
   type KeptField,
@@ -265,10 +269,12 @@ export function ResourceEdit({
       }}
     >
       <RevisionLoaderContext value={revisionLoader}>
-        <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
-          {children}
-        </StaleSaveScope>
-        <HistoryPanel />
+        <ConfirmedRefusalProvider>
+          <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
+            {children}
+          </StaleSaveScope>
+          <HistoryPanel />
+        </ConfirmedRefusalProvider>
       </RevisionLoaderContext>
     </Edit>
   )

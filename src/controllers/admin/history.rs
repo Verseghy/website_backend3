@@ -38,7 +38,10 @@
 //! `S(content)`, or `S(normalise(raw))` for an `import_original` revision,
 //! made under the sanitiser's permits and cached as a row's copy is. A
 //! copy that gets no turn in time answers `503 server_busy`, and a body that
-//! the sanitiser refuses goes out empty (D97).
+//! the sanitiser refuses goes out empty (D97), with the refusal's reason
+//! beside it, as the editor's read sends it (D325), so that the panel marks
+//! the version and asks before a revert loads it ("Mark it and warn before
+//! a revert", research: DECISIONS R70 (D327)).
 //!
 //! The handlers have no `#[debug_handler]`, which takes no generic function.
 
@@ -156,9 +159,10 @@ pub async fn revisions<E: HistoryOwner>(
 /// a revision that the record does not have. A rich-text field goes out as
 /// its display copy (`models::content_serve::ContentServing::display_copy`):
 /// `S(content)`, or `S(normalise(raw))` for an `import_original` revision,
-/// `""` for a body that the sanitiser refuses and `null` for none; a copy
-/// that gets no turn at the sanitiser within `settings.rich_text.wait_secs`
-/// answers `503 server_busy` with `Retry-After`.
+/// `""` with the reason in `refusal` for a body that the sanitiser refuses,
+/// and `null` for none; a copy that gets no turn at the sanitiser within
+/// `settings.rich_text.wait_secs` answers `503 server_busy` with
+/// `Retry-After`.
 ///
 /// # Errors
 ///
@@ -193,6 +197,7 @@ pub async fn revision<E: HistoryOwner>(
                 name: field.name.to_owned(),
                 value: field.value,
                 purged_ids: field.purged_ids,
+                refusal: None,
             },
             RevisionField::RichText(rich) => {
                 let serving = match &serving {
@@ -210,8 +215,9 @@ pub async fn revision<E: HistoryOwner>(
                 match serving.display_copy(&ctx.cache, body).await? {
                     Ok(copy) => RevisionFieldResponse {
                         name: rich.name.to_owned(),
-                        value: copy.map_or(Value::Null, Value::String),
+                        value: copy.content.map_or(Value::Null, Value::String),
                         purged_ids: Vec::new(),
+                        refusal: copy.refusal.map(Into::into),
                     },
                     Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
                 }
