@@ -52,6 +52,7 @@ mod admin_notices_write;
 mod admin_origin;
 mod admin_pages;
 mod admin_pages_clone;
+mod admin_pages_content;
 mod admin_pages_trash;
 mod admin_pages_write;
 mod admin_posts;

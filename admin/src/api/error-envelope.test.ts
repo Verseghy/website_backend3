@@ -6,15 +6,18 @@ import type { ContentErrorEnvelope } from "@/bindings/ContentErrorEnvelope"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { ErrorEnvelope } from "@/bindings/ErrorEnvelope"
 import { hu } from "@/i18n/hu"
+import { formatSize } from "@/resources/media/media-format"
 
 import {
   REFUSED_WITHOUT_ENVELOPE_KEY,
+  displayParams,
   envelopeMessage,
   errorCodeKey,
   isKnownErrorCode,
   keyMessage,
   parseErrorEnvelope,
   refusalError,
+  type ReceivedErrorEnvelope,
 } from "./error-envelope"
 
 /** Every code of the binding, from the message file that must cover it. */
@@ -152,6 +155,24 @@ describe("envelopeMessage", () => {
     })
   })
 
+  it("shows the byte counts of a refused body as sizes at its input (ADR 0021 §5)", () => {
+    // The `422` of a post's or a page's save whose body is over the
+    // sanitiser's input limit: the form shows this message at the body
+    // editor (`saveRefusalError` of `src/data-provider/write-handlers.ts`).
+    expect(
+      envelopeMessage({
+        error: "content_too_large",
+        description: "The body is too large.",
+        field: "content",
+        params: { limit: 2_097_152, actual: 3_145_728, measured: "input" },
+      })
+    ).toEqual({
+      kind: "key",
+      key: "errors.content_too_large",
+      values: { limit: "2 MB", actual: "3 MB", measured: "input" },
+    })
+  })
+
   it("uses a hu.ts key for every known code and the description otherwise", () => {
     fc.assert(
       fc.property(
@@ -172,6 +193,113 @@ describe("envelopeMessage", () => {
         }
       )
     )
+  })
+})
+
+/**
+ * An envelope with `error` and `params`, as the server sends one.
+ *
+ * @param error - the code.
+ * @param params - its values.
+ * @returns the envelope, of the field `content`.
+ */
+function contentEnvelope(
+  error: string,
+  params: Record<string, string | number>
+): ReceivedErrorEnvelope {
+  return { error, description: "English text", field: "content", params }
+}
+
+/** A byte count as the server sends one. */
+const bytes = fc.nat({ max: Number.MAX_SAFE_INTEGER })
+
+describe("displayParams", () => {
+  it.each([
+    [
+      "input",
+      { limit: 2_097_152, actual: 2_097_153, measured: "input" },
+      { limit: "2 MB", actual: "2 MB", measured: "input" },
+    ],
+    [
+      "output",
+      { limit: 8_388_608, actual: 9_437_184, measured: "output" },
+      { limit: "8 MB", actual: "9 MB", measured: "output" },
+    ],
+  ])(
+    "shows the byte counts of a content_too_large of the %s as sizes",
+    (_measured, params, shown) => {
+      expect(
+        displayParams(contentEnvelope("content_too_large", params))
+      ).toEqual(shown)
+    }
+  )
+
+  it("keeps a count of attributes a plain number (ADR 0093)", () => {
+    const params = { limit: 64, actual: 65, measured: "attributes" }
+    expect(displayParams(contentEnvelope("content_too_large", params))).toEqual(
+      params
+    )
+  })
+
+  it("keeps the values of every other code as they came", () => {
+    const params = { limit: 256, line: 1 }
+    expect(displayParams(contentEnvelope("content_too_deep", params))).toEqual(
+      params
+    )
+    // A `measured` alone does not make another code's numbers sizes.
+    const other = { limit: 2_097_152, actual: 3, measured: "input" }
+    expect(displayParams(contentEnvelope("body_too_large", other))).toEqual(
+      other
+    )
+  })
+
+  it("keeps a value that is no byte count as it came", () => {
+    const params = { limit: "sok", actual: -1, measured: "input" }
+    expect(displayParams(contentEnvelope("content_too_large", params))).toEqual(
+      params
+    )
+  })
+
+  it("formats any byte counts of the input or the output, and nothing else", () => {
+    fc.assert(
+      fc.property(
+        bytes,
+        bytes,
+        fc.constantFrom("input", "output"),
+        (limit, actual, measured) => {
+          expect(
+            displayParams(
+              contentEnvelope("content_too_large", { limit, actual, measured })
+            )
+          ).toEqual({
+            limit: formatSize(limit),
+            actual: formatSize(actual),
+            measured,
+          })
+        }
+      )
+    )
+    fc.assert(
+      fc.property(
+        fc.string(),
+        fc.dictionary(fc.string(), fc.oneof(fc.string(), bytes)),
+        (error, params) => {
+          fc.pre(error !== "content_too_large")
+          expect(displayParams(contentEnvelope(error, params))).toEqual(params)
+        }
+      )
+    )
+  })
+
+  it("leaves the envelope as it was", () => {
+    const params = { limit: 2_097_152, actual: 2_097_153, measured: "input" }
+    const received = contentEnvelope("content_too_large", params)
+    displayParams(received)
+    expect(received.params).toEqual({
+      limit: 2_097_152,
+      actual: 2_097_153,
+      measured: "input",
+    })
   })
 })
 

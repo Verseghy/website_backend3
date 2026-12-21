@@ -12,27 +12,39 @@
 //! `begin_new_page`), and only a third save at the same moment makes it
 //! `SlugTaken`; an edit of a missing or trashed page is `EntityNotFound`; a
 //! save that changes nothing still writes its revision; and only the
-//! live-slug index counts as a conflict. Every title is invented.
+//! live-slug index counts as a conflict. A create stores the empty body,
+//! tagged for the new page, as an edit stores it. An edit with a body stores it,
+//! tagged for the page, with its revision, and one without keeps it; a
+//! revision of version 1 reads with the empty body. Every title is invented.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use backend3::{
+    controllers::admin::content_sanitising,
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::Permission,
-        pages::{PageInput, PageRevision, PageSave},
+        pages::{CONTENT_FIELD, PageInput, PageRevision, PageSave},
         revision::Reason,
+        rich_text::{
+            POLICY_VERSION,
+            integrity::{ContentEntity, Verdict, verify},
+        },
     },
     models::{
         activity_log,
+        content::{AdminContent, ContentSanitising, StoredContent},
         pages::{
-            ActiveModel, Column, EditPageError, Entity, LIVE_SLUG_INDEX, Model, SlugTaken,
-            begin_new_page, slug_taken,
+            ActiveModel, Column, EditPageError, Entity, LIVE_SLUG_INDEX, Model, PageEdit,
+            SlugTaken, begin_new_page, slug_taken,
         },
         revisions, unique_index,
     },
 };
-use loco_rs::model::{ModelError, ModelResult};
+use loco_rs::{
+    app::AppContext,
+    model::{ModelError, ModelResult},
+};
 use sea_orm::{
     ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
     EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Statement, TransactionTrait,
@@ -91,10 +103,17 @@ pub(super) async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
     )
 }
 
-/// Creates and commits a page as `actor`, and returns the stored row.
-pub(super) async fn create(db: &DatabaseConnection, actor: Actor, page: &PageInput) -> Model {
-    let txn = begin_new_page(db).await.expect("begin");
-    let saved = Model::create(&txn, actor, page, None)
+/// The app's content write service, which stores a new page's empty body,
+/// tagged for its row (`Model::create`).
+pub(super) fn sanitising(ctx: &AppContext) -> ContentSanitising {
+    content_sanitising(ctx).expect("App::after_context stores it")
+}
+
+/// Creates and commits a page as `actor` with the app's content write
+/// service, and returns the stored row.
+pub(super) async fn create(ctx: &AppContext, actor: Actor, page: &PageInput) -> Model {
+    let txn = begin_new_page(&ctx.db).await.expect("begin");
+    let saved = Model::create(&txn, &sanitising(ctx), actor, page, None)
         .await
         .unwrap_or_else(|error| panic!("create {page:?}: {error}"));
     txn.commit().await.expect("commit");
@@ -109,7 +128,7 @@ async fn edit(db: &DatabaseConnection, actor: Actor, id: i64, page: &PageInput) 
         .await
         .expect("live")
         .into_active_model()
-        .edit(&txn, actor, page, None, None)
+        .edit(&txn, actor, PageEdit::new(page), None, None)
         .await
         .unwrap_or_else(|error| panic!("edit {id} {page:?}: {error}"));
     txn.commit().await.expect("commit");
@@ -163,10 +182,22 @@ pub(super) async fn slugs(db: &DatabaseConnection) -> Vec<String> {
 /// The pages under the safety-net helper: each create a new title with the
 /// slug it gives, each update a longer title and the other state, with the
 /// stored slug sent back, as the form sends it.
-#[derive(Default)]
 pub struct PageSaves {
+    /// The app's content write service, which stores each new page's empty
+    /// body.
+    sanitising: ContentSanitising,
     /// How many pages this value has created, for the next title.
     created: AtomicU32,
+}
+
+impl PageSaves {
+    /// The saves of the app of `ctx`, none made yet.
+    pub(super) fn new(ctx: &AppContext) -> Self {
+        Self {
+            sanitising: sanitising(ctx),
+            created: AtomicU32::new(0),
+        }
+    }
 }
 
 impl SafetyNetEntity for PageSaves {
@@ -177,6 +208,7 @@ impl SafetyNetEntity for PageSaves {
         let title = format!("Próba oldal {number}");
         Model::create(
             txn,
+            &self.sanitising,
             actor,
             &input(&title, None, false),
             Some("pages-safety-net".to_owned()),
@@ -200,7 +232,7 @@ impl SafetyNetEntity for PageSaves {
         );
         current
             .into_active_model()
-            .edit(txn, actor, &next, revert_of, None)
+            .edit(txn, actor, PageEdit::new(&next), revert_of, None)
             .await
             .map(|_| ())
     }
@@ -240,10 +272,10 @@ pub(super) async fn editor(ctx: &loco_rs::app::AppContext) -> i64 {
 #[tokio::test]
 async fn the_page_writes_meet_every_safety_net_check_for_a_user_and_for_the_system() {
     with_app(|_router, ctx| async move {
-        let saves = PageSaves::default();
+        let saves = PageSaves::new(&ctx);
         for actor in [Actor::User(editor(&ctx).await), Actor::System] {
             let id = assert_safety_net(&ctx.db, &saves, actor).await;
-            // Create and two updates: revisions 1 to 3, each of version 1.
+            // Create and two updates: revisions 1 to 3, each of version 2.
             let stored = revisions::Model::for_record(&ctx.db, "pages", id)
                 .await
                 .expect("revisions");
@@ -252,7 +284,7 @@ async fn the_page_writes_meet_every_safety_net_check_for_a_user_and_for_the_syst
                     .iter()
                     .map(|revision| (revision.revision_no, revision.schema_version))
                     .collect::<Vec<_>>(),
-                [(1, 1), (2, 1), (3, 1)],
+                [(1, 2), (2, 2), (3, 2)],
                 "{actor:?}"
             );
         }
@@ -274,7 +306,7 @@ async fn a_create_stores_the_checked_input_and_its_snapshot() {
             true,
         )
         .expect("valid");
-        let page = create(db, Actor::User(user), &checked).await;
+        let page = create(&ctx, Actor::User(user), &checked).await;
         assert_eq!(
             (
                 page.title.as_str(),
@@ -315,6 +347,7 @@ async fn a_create_stores_the_checked_input_and_its_snapshot() {
                 "internal_note": "Régi név",
                 "seo_description": "Minden a felvételiről.",
                 "published": true,
+                "content": "",
             })
         );
         let entry = activity_log::Entity::find()
@@ -330,7 +363,7 @@ async fn a_create_stores_the_checked_input_and_its_snapshot() {
         assert_eq!(entry.client_address(), None);
 
         // A page that is not published starts hidden (ADR 0018 §2.2).
-        let hidden = create(db, Actor::System, &input("Terv", None, false)).await;
+        let hidden = create(&ctx, Actor::System, &input("Terv", None, false)).await;
         assert!(!hidden.published);
         assert_eq!((hidden.created_by, hidden.updated_by), (None, None));
     })
@@ -343,19 +376,19 @@ async fn a_made_slug_skips_the_live_and_trashed_slugs_and_a_typed_one_may_take_a
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
-        let menza = create(db, actor, &input("Menza", None, true)).await;
-        let second = create(db, actor, &input("Menza", None, true)).await;
+        let menza = create(&ctx, actor, &input("Menza", None, true)).await;
+        let second = create(&ctx, actor, &input("Menza", None, true)).await;
         trash(db, second.id).await;
         // The trashed `menza-1` is skipped too.
-        let third = create(db, actor, &input("Menza!", None, false)).await;
-        let fallback = create(db, actor, &input("??", None, false)).await;
+        let third = create(&ctx, actor, &input("Menza!", None, false)).await;
+        let fallback = create(&ctx, actor, &input("??", None, false)).await;
         assert_eq!(
             [&menza, &second, &third, &fallback].map(|page| page.slug.as_str()),
             ["menza", "menza-1", "menza-2", "oldal"]
         );
         // The index counts live pages only, so an editor may type the slug
         // of a trashed page; the restore is then refused (the trash slice).
-        let typed = create(db, actor, &input("Új menza", Some("menza-1"), true)).await;
+        let typed = create(&ctx, actor, &input("Új menza", Some("menza-1"), true)).await;
         assert_eq!(typed.slug, "menza-1");
     })
     .await;
@@ -365,12 +398,20 @@ async fn a_made_slug_skips_the_live_and_trashed_slugs_and_a_typed_one_may_take_a
 async fn a_typed_slug_that_a_live_page_has_is_taken_and_nothing_is_written() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
+        let saving = &sanitising(&ctx);
         let actor = Actor::User(editor(&ctx).await);
-        let menza = create(db, actor, &input("Menza", None, true)).await;
-        let other = create(db, actor, &input("Csengetés", None, true)).await;
+        let menza = create(&ctx, actor, &input("Menza", None, true)).await;
+        let other = create(&ctx, actor, &input("Csengetés", None, true)).await;
         let before = totals(db).await;
         let created = refused_save(db, async |txn| {
-            Model::create(txn, actor, &input("Ebéd", Some(" menza "), false), None).await
+            Model::create(
+                txn,
+                saving,
+                actor,
+                &input("Ebéd", Some(" menza "), false),
+                None,
+            )
+            .await
         })
         .await;
         assert_eq!(taken_slug(&created), "menza");
@@ -381,7 +422,7 @@ async fn a_typed_slug_that_a_live_page_has_is_taken_and_nothing_is_written() {
                 .edit(
                     txn,
                     actor,
-                    &edit_input("Csengetés", "menza", true),
+                    PageEdit::new(&edit_input("Csengetés", "menza", true)),
                     None,
                     None,
                 )
@@ -405,7 +446,7 @@ async fn a_title_edit_keeps_the_slug_and_an_edit_without_one_is_refused() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
-        let menza = create(db, actor, &input("Menza", None, true)).await;
+        let menza = create(&ctx, actor, &input("Menza", None, true)).await;
         let renamed = edit(db, actor, menza.id, &edit_input("Ebédlő", "menza", true)).await;
         assert_eq!(
             (renamed.title.as_str(), renamed.slug.as_str()),
@@ -420,7 +461,13 @@ async fn a_title_edit_keeps_the_slug_and_an_edit_without_one_is_refused() {
             Model::find_live_by_id(txn, menza.id)
                 .await?
                 .into_active_model()
-                .edit(txn, actor, &input("Ebédlő", None, true), None, None)
+                .edit(
+                    txn,
+                    actor,
+                    PageEdit::new(&input("Ebédlő", None, true)),
+                    None,
+                    None,
+                )
                 .await
         })
         .await;
@@ -455,6 +502,7 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
     // never see the first's slug: the second's own `READ COMMITTED` does.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
+        let saving = &sanitising(&ctx);
         let actor = Actor::System;
         let cases = [
             (FirstSave::Commits, "Közös", "kozos-1"),
@@ -465,12 +513,12 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
             for (first_save, title, expected) in cases {
                 let case = format!("{first_save:?}");
                 let first = pool.begin().await.expect("begin the first save");
-                Model::create(&first, actor, &input(title, None, true), None)
+                Model::create(&first, saving, actor, &input(title, None, true), None)
                     .await
                     .unwrap_or_else(|error| panic!("{case}: the first save: {error}"));
                 let second = async {
                     let txn = begin_new_page(&pool).await.expect("begin the second save");
-                    let saved = Model::create(&txn, actor, &input(title, None, true), None)
+                    let saved = Model::create(&txn, saving, actor, &input(title, None, true), None)
                         .await
                         .unwrap_or_else(|error| panic!("{case}: {error}"));
                     txn.commit().await.expect("commit the second save");
@@ -520,23 +568,31 @@ async fn a_made_slug_is_made_twice_at_most_and_a_third_save_at_the_same_moment_i
     // `READ COMMITTED` lets it see that slug.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
+        let saving = &sanitising(&ctx);
         let actor = Actor::System;
         let before = totals(db).await;
         default_isolation_level(db, "repeatable read").await;
         with_second_pool(ctx.config.database.uri.as_str(), 3, |pool| async move {
             // `menza`, uncommitted, and `menza-1`, typed and uncommitted.
             let first = pool.begin().await.expect("begin the first save");
-            Model::create(&first, actor, &input("Menza", None, true), None)
+            Model::create(&first, saving, actor, &input("Menza", None, true), None)
                 .await
                 .expect("the first save");
             let third = pool.begin().await.expect("begin the third save");
-            Model::create(&third, actor, &input("Menza", Some("menza-1"), true), None)
-                .await
-                .expect("the third save");
+            Model::create(
+                &third,
+                saving,
+                actor,
+                &input("Menza", Some("menza-1"), true),
+                None,
+            )
+            .await
+            .expect("the third save");
             let (first_pid, third_pid) = (backend_pid(&first).await, backend_pid(&third).await);
             let second = async {
                 let txn = begin_new_page(&pool).await.expect("begin the second save");
-                let outcome = Model::create(&txn, actor, &input("Menza", None, true), None).await;
+                let outcome =
+                    Model::create(&txn, saving, actor, &input("Menza", None, true), None).await;
                 txn.rollback().await.expect("roll the second save back");
                 outcome
             };
@@ -565,7 +621,7 @@ async fn an_edit_of_a_missing_or_trashed_page_is_not_found() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
-        let page = create(db, actor, &input("Lomtár", None, true)).await;
+        let page = create(&ctx, actor, &input("Lomtár", None, true)).await;
         trash(db, page.id).await;
         let before = totals(db).await;
         for id in [page.id, page.id + 1000] {
@@ -577,7 +633,7 @@ async fn an_edit_of_a_missing_or_trashed_page_is_not_found() {
                 .edit(
                     txn,
                     actor,
-                    &edit_input("Új cím", "uj-cim", true),
+                    PageEdit::new(&edit_input("Új cím", "uj-cim", true)),
                     None,
                     None,
                 )
@@ -595,7 +651,7 @@ async fn an_edit_of_a_missing_or_trashed_page_is_not_found() {
                 .edit(
                     txn,
                     actor,
-                    &edit_input("Új cím", "uj-cim", true),
+                    PageEdit::new(&edit_input("Új cím", "uj-cim", true)),
                     None,
                     None,
                 )
@@ -616,7 +672,7 @@ async fn an_edit_lists_exactly_the_fields_it_changed_and_one_that_changes_nothin
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
-        let page = create(db, actor, &input("Menza", None, false)).await;
+        let page = create(&ctx, actor, &input("Menza", None, false)).await;
         for (checked, changed) in [
             (edit_input(" Menza ", "menza", false), json!([])),
             (edit_input("Menza", "menza", true), json!(["published"])),
@@ -669,7 +725,7 @@ async fn an_edit_lists_exactly_the_fields_it_changed_and_one_that_changes_nothin
 async fn only_the_live_slug_index_is_a_conflict() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
-        let page = create(db, Actor::System, &input("Menza", None, true)).await;
+        let page = create(&ctx, Actor::System, &input("Menza", None, true)).await;
         let duplicate = db
             .execute_unprepared("INSERT INTO pages (title, slug) VALUES ('Másik', 'menza')")
             .await
@@ -692,6 +748,165 @@ async fn only_the_live_slug_index_is_a_conflict() {
         // Another model error is no taken slug.
         assert_eq!(slug_taken(&ModelError::EntityAlreadyExists), None);
         assert_eq!(slug_taken(&ModelError::EntityNotFound), None);
+    })
+    .await;
+}
+
+/// The body that the app's content write service accepts for page `id`;
+/// panics on a refusal or a busy sanitiser.
+async fn accepted_body(ctx: &AppContext, id: i64, body: &str) -> StoredContent {
+    let sanitising = content_sanitising(ctx).expect("the app's");
+    match sanitising
+        .check_admin_write(ContentEntity::Pages, id, body.to_owned())
+        .await
+        .expect("no defect")
+    {
+        Ok(AdminContent::Accepted(accepted)) => accepted.stored,
+        other => panic!("{body}: {other:?}"),
+    }
+}
+
+/// The `changed_fields` of the latest entry of page `id`.
+async fn latest_changed_fields(db: &DatabaseConnection, id: i64) -> serde_json::Value {
+    activity_log::Entity::find()
+        .filter(activity_log::Column::EntityType.eq("pages"))
+        .filter(activity_log::Column::EntityId.eq(id))
+        .order_by_desc(activity_log::Column::Id)
+        .one(db)
+        .await
+        .expect("read")
+        .expect("the latest entry")
+        .details
+        .and_then(|details| details.get(CHANGED_FIELDS_KEY).cloned())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_edit_with_a_body_stores_it_tagged_with_its_revision_and_one_without_keeps_it() {
+    // ADR 0013 §5, §6, ADR 0011 §4: the body, its policy and its tag in the
+    // edit's one `UPDATE`, and the revision holds the stored body.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let actor = Actor::System;
+        let page = create(&ctx, actor, &input("Menza", None, false)).await;
+        // A new page has the empty body, stored as the content write service
+        // stores any body: with the current policy and its tag for the page,
+        // so that its first read is verbatim (editor.md §8.2).
+        let sanitising = content_sanitising(&ctx).expect("the app's");
+        assert_eq!(
+            (page.content.as_str(), page.content_policy.as_deref()),
+            ("", Some(POLICY_VERSION))
+        );
+        assert_eq!(
+            verify(&page.stored_body(), sanitising.integrity()),
+            Verdict::Current
+        );
+        let stored = accepted_body(&ctx, page.id, "<p>Heti <strong>menü</strong></p>").await;
+        let checked = edit_input("Menza", &page.slug, false);
+        let txn = db.begin().await.expect("begin");
+        let saved = page
+            .clone()
+            .into_active_model()
+            .edit(
+                &txn,
+                actor,
+                PageEdit::new(&checked).with_content(&stored),
+                None,
+                None,
+            )
+            .await
+            .expect("saved");
+        txn.commit().await.expect("commit");
+        assert_eq!(saved.content, "<p>Heti <strong>menü</strong></p>");
+        assert_eq!(saved.content_policy.as_deref(), Some(POLICY_VERSION));
+        assert_eq!(
+            verify(&saved.stored_body(), sanitising.integrity()),
+            Verdict::Current
+        );
+        assert_eq!(latest_changed_fields(db, page.id).await, json!(["content"]));
+        let revisions = revisions::Model::for_record(db, "pages", page.id)
+            .await
+            .expect("revisions");
+        let latest = revisions.last().expect("a revision");
+        assert_eq!(latest.schema_version, 2);
+        assert_eq!(latest.snapshot["content"], json!(saved.content));
+        // Revision 1, the create's, holds the empty body.
+        assert_eq!(revisions[0].snapshot["content"], json!(""));
+
+        // An edit without a body keeps it, its policy and its tag.
+        let kept = edit(db, actor, page.id, &edit_input("Ebéd", &page.slug, false)).await;
+        assert_eq!(
+            (&kept.content, &kept.content_policy, &kept.content_mac),
+            (&saved.content, &saved.content_policy, &saved.content_mac)
+        );
+        assert_eq!(latest_changed_fields(db, page.id).await, json!(["title"]));
+
+        // The empty body is a body: stored empty, tagged like any other.
+        let empty = accepted_body(&ctx, page.id, "").await;
+        let checked = edit_input("Ebéd", &page.slug, false);
+        let txn = db.begin().await.expect("begin");
+        let emptied = kept
+            .into_active_model()
+            .edit(
+                &txn,
+                actor,
+                PageEdit::new(&checked).with_content(&empty),
+                None,
+                None,
+            )
+            .await
+            .expect("saved");
+        txn.commit().await.expect("commit");
+        assert_eq!(emptied.content, "");
+        assert_ne!(emptied.content_mac, saved.content_mac);
+        // The same bytes, policy and row as the create stored: the same tag.
+        assert_eq!(emptied.content_mac, page.content_mac);
+        assert_eq!(
+            verify(&emptied.stored_body(), sanitising.integrity()),
+            Verdict::Current
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_version_one_revision_reads_with_the_empty_body_and_a_save_over_it_changes_nothing() {
+    // A page saved before its snapshot held the body: its latest revision, of
+    // version 1, is read with `""`, so a save that keeps the empty body does
+    // not name `content` among its changed fields. The revisions are
+    // append-only (ADR 0011 §5), so the old revision is appended as the
+    // latest one, the create's snapshot without the body.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let actor = Actor::System;
+        let page = create(&ctx, actor, &input("Menza", None, false)).await;
+        db.execute_unprepared(&format!(
+            "INSERT INTO revisions (entity_type, entity_id, revision_no, reason, schema_version, \
+             snapshot) SELECT entity_type, entity_id, revision_no + 1, 'update', 1, \
+             snapshot - 'content' FROM revisions \
+             WHERE entity_type = 'pages' AND entity_id = {}",
+            page.id
+        ))
+        .await
+        .expect("append a revision of version 1");
+        let revisions = revisions::Model::for_record(db, "pages", page.id)
+            .await
+            .expect("revisions");
+        let old = revisions
+            .iter()
+            .find(|revision| revision.revision_no == 2)
+            .expect("revision 2");
+        assert_eq!(old.schema_version, 1);
+        assert_eq!(old.snapshot.get(CONTENT_FIELD), None);
+        assert_eq!(
+            old.read_snapshot::<PageRevision>(),
+            Ok(page.revision_snapshot())
+        );
+        edit(db, actor, page.id, &edit_input("Menza", &page.slug, true)).await;
+        assert_eq!(
+            latest_changed_fields(db, page.id).await,
+            json!(["published"])
+        );
     })
     .await;
 }

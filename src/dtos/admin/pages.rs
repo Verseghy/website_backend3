@@ -2,16 +2,26 @@
 //!
 //! `GET /api/admin/pages` answers a `ListResponse<PageResponse>`
 //! (`super::list`), and `GET /api/admin/pages/{id}` one [`PageResponse`].
-//! `POST /api/admin/pages` and `PUT /api/admin/pages/{id}` read a
-//! [`PageRequest`], which the write contract of `super::write` reads (only its
-//! declared members, from a JSON object only, parity SHR-10), and answer the
-//! saved page as a [`PageResponse`]. A refused field is answered with
-//! [`page_input_envelope`], and a slug that a live page already has with
-//! [`slug_taken_envelope`], the `409` of ADR 0021 §4.
+//! `POST /api/admin/pages` reads a [`PageRequest`] and `PUT
+//! /api/admin/pages/{id}` a [`PageEditRequest`], its members and,
+//! optionally, the page's body, both through the write contract of
+//! `super::write` (only their declared members, from a JSON object only,
+//! parity SHR-10), and answer the saved page as a [`PageResponse`]. A
+//! refused field is answered with [`page_input_envelope`], and a slug that a
+//! live page already has with [`slug_taken_envelope`], the `409` of ADR 0021
+//! §4. The body of an edit goes through the content write service
+//! (`crate::models::content`), as a post's does: a refused one answers
+//! `super::content::ContentErrorEnvelope`, and the answer to one that the
+//! sanitiser changed carries `normalized`
+//! (`super::content::ContentNormalized`). The page form's body editor reads
+//! the stored body from `GET /api/admin/pages/{id}/content`, a
+//! `super::content::ContentResponse`, as the post form's does.
 //!
 //! `POST /api/admin/pages/{id}/clone` (Clone, ADR 0018 §2.4) reads no body
 //! and answers the new copy as a [`PageResponse`]; a copy whose made slug
-//! other saves took meanwhile is answered with [`clone_slug_taken_envelope`].
+//! other saves took meanwhile is answered with [`clone_slug_taken_envelope`],
+//! and one whose source body the sanitiser refuses with the
+//! `super::content::ContentErrorEnvelope` of that refusal.
 //!
 //! The trash (ADR 0011 §3, §6, §8): the list of the trash (`trashed=true`)
 //! sends each page with `deleted`, when and by whom it was deleted
@@ -33,6 +43,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{
+    content::{ContentNormalized, present_body},
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
     trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
@@ -47,9 +58,11 @@ use crate::domain::{
 ///
 /// Its field names are the ones the page list sorts on (`sort=title`,
 /// `sort=updated_at`).
-// The doc comment above is exported into the TypeScript binding. The content
-// comes with the content slice; the other audit columns are left out, as the
-// history panel reads them from the revisions (ADR 0011 §8).
+// The doc comment above is exported into the TypeScript binding. The body
+// is left out, because it may be long and no list shows it: the page form's
+// body editor reads it on its own, `GET /api/admin/pages/{id}/content`
+// (editor.md §8.2). The other audit columns are left out, as the history
+// panel reads them from the revisions (ADR 0011 §8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PageResponse {
@@ -87,6 +100,12 @@ pub struct PageResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deleted: Option<DeletionResponse>,
+    /// What the server changed in the body that an edit sent, which it
+    /// stored as the sanitiser wrote it: only in the answer to such an edit
+    /// (the drift canary, ADR 0013 §5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub normalized: Option<ContentNormalized>,
 }
 
 /// The menu items that are not in the trash and leave the public menu while
@@ -131,8 +150,10 @@ impl PageMenuItemsResponse {
     }
 }
 
-/// The body of a page save, `POST /api/admin/pages` (create) and
-/// `PUT /api/admin/pages/{id}` (edit): the page's writable properties.
+/// The body of a page create, `POST /api/admin/pages`, and the properties of
+/// an edit, `PUT /api/admin/pages/{id}` (`PageEditRequest`): the page's
+/// writable properties. A create takes no body (`content`): a new page has
+/// the empty one, which the page form's editor writes after the first save.
 ///
 /// Read only from a JSON object with these members: any other member, such as
 /// the record's `id`, is refused, so send only these. The server trims the
@@ -206,6 +227,81 @@ impl<'de> Deserialize<'de> for PageRequest {
             internal_note,
             seo_description,
             published,
+        })
+    }
+}
+
+/// The body of a page edit, `PUT /api/admin/pages/{id}`: the members of
+/// `PageRequest`, under the same rules, and, optionally, the page's body.
+///
+/// The body, `content`, is the rich-text editor's HTML. Left out, the stored
+/// body stays as it is; it cannot be `null`, and an empty one is a body, the
+/// empty page. The server stores it as its sanitiser writes it (ADR 0013
+/// §5), with no limit of its own beyond the sanitiser's (ADR 0018 §2.1: "no
+/// 64 KiB cap"): a body that the sanitiser or the checks of an admin write
+/// refuse answers `422` with the field `content` and every finding in
+/// `problems` (`ContentErrorEnvelope`), and the answer to a body that the
+/// sanitiser changed carries `normalized`, with the stored body.
+// The doc comment above is exported into the TypeScript binding. The body is
+// optional because the body editor sends it only when it changed, so a save
+// of the other fields keeps the stored bytes, as for the posts
+// (`super::posts::PostEditRequest`; editor.md §4.5, "As built"; research:
+// DECISIONS R65 (D292)).
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PageEditRequest {
+    /// The other members.
+    #[ts(flatten)]
+    pub properties: PageRequest,
+    /// The page's body, HTML; left out to keep the stored one.
+    #[ts(optional)]
+    pub content: Option<String>,
+}
+
+/// The members of a [`PageEditRequest`], read as [`PageFields`] are, which
+/// says why each is required. Written out again, because serde's `flatten`
+/// does not work with `deny_unknown_fields`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageEditFields {
+    title: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    slug: Option<String>,
+    internal_note: Option<String>,
+    seo_description: Option<String>,
+    published: bool,
+    // Optional, and never `null` (`present_body`).
+    #[serde(default, deserialize_with = "present_body")]
+    content: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for PageEditRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let PageEditFields {
+            title,
+            slug,
+            internal_note,
+            seo_description,
+            published,
+            content,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members title, slug, internal_note, seo_description and \
+             published, and optionally content",
+        )?;
+        Ok(Self {
+            properties: PageRequest {
+                title,
+                slug,
+                internal_note,
+                seo_description,
+                published,
+            },
+            content,
         })
     }
 }
@@ -318,7 +414,10 @@ mod tests {
     use crate::{
         domain::{
             input::{FieldError, FieldRule},
-            pages::{INTERNAL_NOTE_FIELD, PUBLISHED_FIELD, SEO_DESCRIPTION_FIELD, TITLE_FIELD},
+            pages::{
+                CONTENT_FIELD, INTERNAL_NOTE_FIELD, PUBLISHED_FIELD, SEO_DESCRIPTION_FIELD,
+                TITLE_FIELD,
+            },
         },
         dtos::admin::history::ActorResponse,
     };
@@ -337,6 +436,7 @@ mod tests {
             updated_at: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
             has_menu_item: true,
             deleted: None,
+            normalized: None,
         };
         let mut json = json!({
             "id": 7,
@@ -569,6 +669,109 @@ mod tests {
         for body in [r#"["Menza"]"#, r#""Menza""#, "null", "{}", "5"] {
             assert!(serde_json::from_str::<PageRequest>(body).is_err(), "{body}");
         }
+    }
+
+    #[test]
+    fn an_edit_is_the_five_properties_and_an_optional_body_that_is_never_null() {
+        let body = json!({
+            TITLE_FIELD: "Felvételi",
+            SLUG_FIELD: "felveteli",
+            INTERNAL_NOTE_FIELD: null,
+            SEO_DESCRIPTION_FIELD: "Minden a felvételiről.",
+            PUBLISHED_FIELD: true,
+        });
+        let properties: PageRequest = serde_json::from_value(body.clone()).expect("valid");
+        assert_eq!(
+            serde_json::from_value::<PageEditRequest>(body.clone()).expect("valid"),
+            PageEditRequest {
+                properties,
+                content: None,
+            }
+        );
+        // The body is optional: sent, it is taken as it is, the empty one and
+        // one of any size included (no 64 KiB cap, ADR 0018 §2.1).
+        let long = format!("<p>{}</p>", "a".repeat(70_000));
+        for content in ["", "<p>Szöveg</p>", "<p onclick=\"x\">nyers</p>", &long] {
+            let mut body = body.clone();
+            body[CONTENT_FIELD] = json!(content);
+            assert_eq!(
+                serde_json::from_value::<PageEditRequest>(body)
+                    .expect("valid")
+                    .content
+                    .as_deref(),
+                Some(content)
+            );
+        }
+        // What the create refuses, the edit refuses too, and a body that is
+        // no text, `null` included.
+        for (member, value) in [
+            ("id", json!(1)),
+            ("content_policy", json!("content-v3")),
+            (SLUG_FIELD, json!(5)),
+            (CONTENT_FIELD, json!(null)),
+            (CONTENT_FIELD, json!(5)),
+            (CONTENT_FIELD, json!(["<p>x</p>"])),
+        ] {
+            let mut body = body.clone();
+            body[member] = value;
+            assert!(
+                serde_json::from_value::<PageEditRequest>(body).is_err(),
+                "{member}"
+            );
+        }
+        for member in [TITLE_FIELD, SLUG_FIELD, PUBLISHED_FIELD] {
+            let mut body = body.clone();
+            body.as_object_mut().expect("an object").remove(member);
+            let error = serde_json::from_value::<PageEditRequest>(body).expect_err(member);
+            let missing = format!("missing field `{member}`");
+            assert!(error.to_string().contains(&missing), "{error}");
+        }
+        for body in [json!([]), json!("Felvételi"), json!(null)] {
+            assert!(
+                serde_json::from_value::<PageEditRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
+        // The create keeps refusing a body: a new page has none.
+        let mut create = body;
+        create[CONTENT_FIELD] = json!("<p>x</p>");
+        assert!(serde_json::from_value::<PageRequest>(create).is_err());
+    }
+
+    #[test]
+    fn the_edit_binding_has_the_properties_and_an_optional_body() {
+        let declaration = PageEditRequest::decl(&ts_rs::Config::default());
+        for member in ["title: string", "slug: string | null", "content?: string"] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+        let answer = PageResponse::decl(&ts_rs::Config::default());
+        assert!(
+            answer.contains("normalized?: ContentNormalized"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn the_answer_to_an_edit_whose_body_the_sanitiser_changed_names_the_stored_body() {
+        let page = PageResponse {
+            id: 7,
+            title: "Felvételi".to_owned(),
+            slug: "felveteli".to_owned(),
+            internal_note: None,
+            seo_description: None,
+            published: false,
+            public_url: "https://example.org/information/felveteli".to_owned(),
+            version: "2026-12-09T08:15:30Z".parse().expect("RFC 3339"),
+            updated_at: "2026-12-09T08:15:30Z".parse().expect("RFC 3339"),
+            has_menu_item: false,
+            deleted: None,
+            normalized: Some(ContentNormalized::new(
+                "<p>Szöveg</p>",
+                &crate::domain::rich_text::RemovalReport::default(),
+            )),
+        };
+        let json = serde_json::to_value(&page).expect("serializes");
+        assert_eq!(json["normalized"]["content"], json!("<p>Szöveg</p>"));
     }
 
     #[test]

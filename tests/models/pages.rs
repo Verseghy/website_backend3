@@ -1,13 +1,23 @@
 //! The `pages` model (parity PAGE-01; ADR 0011 §3, ADR 0018 §2): the live
 //! finders keep hidden pages and leave trashed ones out, the admin list
 //! orders, searches and filters them, a new page's slug skips those of live
-//! and trashed pages, the seed's pages are created once each, and
+//! and trashed pages, the seed's pages are created once each, with the empty
+//! body tagged for each as a create stores it, and
 //! `App::truncate` empties the table. Rows are written in SQL with explicit
 //! ids, as the importer will write them. Every title is invented.
 
 use backend3::{
     app::App,
-    domain::{list_query::parse, pages::LIST, seed::SeedPage},
+    controllers::admin::content_sanitising,
+    domain::{
+        list_query::parse,
+        pages::LIST,
+        rich_text::{
+            POLICY_VERSION,
+            integrity::{Verdict, verify},
+        },
+        seed::SeedPage,
+    },
     models::pages::{Entity, Model},
 };
 use loco_rs::{app::Hooks, model::ModelError};
@@ -157,6 +167,7 @@ async fn the_seed_pages_are_created_once_with_the_slugs_their_titles_give() {
         db.execute_unprepared("ALTER TABLE pages ALTER COLUMN id RESTART WITH 100")
             .await
             .expect("the sequence");
+        let sanitising = content_sanitising(&ctx).expect("App::after_context stores it");
         let seeded = |title, internal_note| SeedPage {
             title,
             internal_note,
@@ -169,7 +180,12 @@ async fn the_seed_pages_are_created_once_with_the_slugs_their_titles_give() {
             seeded("Menza!", None),
         ];
         for created in [2, 0] {
-            assert_eq!(Model::seed_pages(db, &pages).await.expect("seed"), created);
+            assert_eq!(
+                Model::seed_pages(db, &sanitising, &pages)
+                    .await
+                    .expect("seed"),
+                created
+            );
         }
         let rows = Model::find_live()
             .order_by_asc(backend3::models::pages::Column::Id)
@@ -191,6 +207,24 @@ async fn the_seed_pages_are_created_once_with_the_slugs_their_titles_give() {
                 ("Menza!", "menza-3", None, true),
             ]
         );
+        // Each seed page has the empty body as a create stores it, tagged for
+        // its own id, so that a read of it is verbatim (editor.md §8.2). The
+        // ids come from the identity, past the explicit ones.
+        for page in &rows[5..] {
+            assert!(page.id >= 100, "{}", page.id);
+            assert_eq!(
+                (page.content.as_str(), page.content_policy.as_deref()),
+                ("", Some(POLICY_VERSION)),
+                "{}",
+                page.title
+            );
+            assert_eq!(
+                verify(&page.stored_body(), sanitising.integrity()),
+                Verdict::Current,
+                "{}",
+                page.title
+            );
+        }
     })
     .await;
 }

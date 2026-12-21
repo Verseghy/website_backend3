@@ -53,3 +53,25 @@ export async function purgePages(
     expect([204, 404]).toContain(purged.status())
   }
 }
+
+/**
+ * Waits until a page's edit page has read the page's body, which the body
+ * editor of the „Tartalom” tab opens for typing once it is read, also while
+ * the tab is closed (`src/resources/FormTabs.tsx` keeps closed tabs
+ * mounted). The body is read when the edit page opens or is reloaded, and
+ * for a newer version of the page. A test calls it before it ends on such a
+ * page, or before it moves the page to the trash there: its `afterEach`
+ * deletes the page, and a read still under way would then answer `404`,
+ * which the console guard reports (`fixtures.ts`).
+ *
+ * @param page - the test's page, on the edit page of a page.
+ */
+export async function expectPageFormRead(page: Page): Promise<void> {
+  await expect(
+    page.getByRole("textbox", {
+      name: "Tartalom",
+      exact: true,
+      includeHidden: true,
+    })
+  ).toHaveAttribute("contenteditable", "true")
+}

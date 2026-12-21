@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { noteSavedBody, savedBodyAt } from "@/data-provider/saved-bodies"
 import { withSaveBasis } from "@/data-provider/stale-save"
 
 import {
+  POSTS_RESOURCE,
   createPostHandlers,
-  parseContent,
   parsePost,
   parsePostDefaults,
   parsePostLink,
@@ -15,7 +16,6 @@ import {
   postEditRequest,
   postRequest,
 } from "./post-handlers"
-import { noteSavedBody, savedBodyAt } from "./saved-bodies"
 
 /** An invented post with every field. */
 const POST = {
@@ -171,39 +171,6 @@ describe("postEditRequest", () => {
       )
     }
   )
-})
-
-describe("parseContent", () => {
-  it.each([
-    { content: "<p>Szia</p>" },
-    { content: "" },
-    { content: null },
-    ...(
-      [
-        "content_too_large",
-        "content_too_deep",
-        "content_not_normalisable",
-        "invariant_violated",
-      ] as const
-    ).map((refusal) => ({ content: "", refusal })),
-  ])("reads %j", (answer) => {
-    expect(parseContent(answer)).toEqual(answer)
-  })
-
-  it.each([
-    null,
-    "<p>Szia</p>",
-    {},
-    { content: 7 },
-    { content: "<p>Szia</p>", extra: true },
-    // A refusal stands only beside the empty body that it explains.
-    { content: "<p>Szia</p>", refusal: "content_too_deep" },
-    { content: null, refusal: "content_too_deep" },
-    { content: "", refusal: "content_unknown" },
-    { content: "", refusal: null },
-  ])("refuses %j", (value) => {
-    expect(parseContent(value)).toBeUndefined()
-  })
 })
 
 describe("postRequest", () => {
@@ -589,7 +556,7 @@ describe("the update and the saved body", () => {
       data.update("posts", { id: 7, data: values, previousData: POST })
     ).resolves.toEqual({ data: SAVED_POST })
     expect(fetch).toHaveBeenCalledOnce()
-    expect(savedBodyAt(7, SAVED)).toEqual({
+    expect(savedBodyAt(POSTS_RESOURCE, 7, SAVED)).toEqual({
       kind: "written",
       content: "<p>Új</p>",
     })
@@ -606,7 +573,7 @@ describe("the update and the saved body", () => {
     })
     expect(saved).toEqual(SAVED_POST)
     expect(saved).not.toHaveProperty("storedContent")
-    expect(savedBodyAt(7, SAVED)).toEqual({
+    expect(savedBodyAt(POSTS_RESOURCE, 7, SAVED)).toEqual({
       kind: "written",
       content: "<p>Új</p>",
     })
@@ -619,18 +586,24 @@ describe("the update and the saved body", () => {
       data: { ...VALUES, content: "<p>Új</p>" },
       previousData: POST,
     })
-    expect(savedBodyAt(7, SAVED)).toBeUndefined()
+    expect(savedBodyAt(POSTS_RESOURCE, 7, SAVED)).toBeUndefined()
   })
 
   it("notes a kept body, which the form read for the save's basis", async () => {
     const { provider: data } = provider()
     await data.update("posts", { id: 7, data: VALUES, previousData: POST })
-    expect(savedBodyAt(7, SAVED)).toEqual({ kind: "kept", basis: POST.version })
+    expect(savedBodyAt(POSTS_RESOURCE, 7, SAVED)).toEqual({
+      kind: "kept",
+      basis: POST.version,
+    })
   })
 
   it("forgets the post's note after a save over another one that sent no body", async () => {
     // An earlier save of this page, whose note the new version replaces.
-    noteSavedBody(7, POST.version, { kind: "written", content: "<p>Régi</p>" })
+    noteSavedBody(POSTS_RESOURCE, 7, POST.version, {
+      kind: "written",
+      content: "<p>Régi</p>",
+    })
     const { provider: data, fetch } = provider()
     const values = withSaveBasis(
       { ...POST, images: [] },
@@ -640,14 +613,14 @@ describe("the update and the saved body", () => {
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
       overwrite: true,
     })
-    expect(savedBodyAt(7, SAVED)).toBeUndefined()
-    expect(savedBodyAt(7, POST.version)).toBeUndefined()
+    expect(savedBodyAt(POSTS_RESOURCE, 7, SAVED)).toBeUndefined()
+    expect(savedBodyAt(POSTS_RESOURCE, 7, POST.version)).toBeUndefined()
   })
 
   it("leaves the note of the page's last stored save as it was after a refused save", async () => {
     // The note of an earlier save, which the refusal stored nothing over.
     const earlier = { kind: "written", content: "<p>Régi</p>" } as const
-    noteSavedBody(7, POST.version, earlier)
+    noteSavedBody(POSTS_RESOURCE, 7, POST.version, earlier)
     const fetch = vi.fn<typeof globalThis.fetch>(() =>
       Promise.resolve(
         Response.json(
@@ -675,6 +648,6 @@ describe("the update and the saved body", () => {
       })
     ).rejects.toMatchObject({ status: 409 })
     expect(fetch).toHaveBeenCalledOnce()
-    expect(savedBodyAt(7, POST.version)).toBe(earlier)
+    expect(savedBodyAt(POSTS_RESOURCE, 7, POST.version)).toBe(earlier)
   })
 })

@@ -21,15 +21,17 @@
 //!   An edit states its slug ([`PageSave::Edit`]): an empty one is refused
 //!   as a required field. The slug is a field of its own, so a changed title
 //!   never changes a stored slug (parity PAGE-01).
-//! - The revision snapshot of a page ([`PageRevision`], version 1), which
-//!   every create and update writes (ADR 0011 §4).
+//! - The revision snapshot of a page ([`PageRevision`], version 2, with the
+//!   page's body), which every create and update writes (ADR 0011 §4), and
+//!   the reading of version 1, which had no body ([`add_empty_content`]).
 //! - What the `create` entry of a copy of a page (Clone, ADR 0018 §2.4)
 //!   holds beside its own: the source page's id under [`CLONE_SOURCE_KEY`]
 //!   ([`clone_entry_details`], ADR 0011 §5). The copy's slug is
 //!   `super::slug::clone_slug`'s.
 //!
-//! A save does not write the content yet: it comes with its own slice, as the
-//! posts' did.
+//! The body, [`CONTENT_FIELD`], is no property of [`PageInput`]: an edit
+//! brings it beside the properties, and the content write service checks
+//! and stores it (`models::content`, ADR 0013 §5), as for the posts.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -37,7 +39,7 @@ use serde_json::{Map, Value};
 use super::{
     input::{self, FieldError},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
-    revision::RevisionSnapshot,
+    revision::{RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError},
     slug::{self, SLUG_MAX_CHARS},
 };
 
@@ -58,6 +60,12 @@ pub const SEO_DESCRIPTION_FIELD: &str = "seo_description";
 /// The „Közzétéve” switch of a page save and its column; `false` is a hidden
 /// page (ADR 0018 §2.2).
 pub const PUBLISHED_FIELD: &str = "published";
+
+/// The body of a page, the rich-text editor's HTML, as an edit's request
+/// spells it (`dtos::admin::pages::PageEditRequest`), the column it is
+/// stored in and the member of its revision snapshot. A refused body is a
+/// `422` on this field (ADR 0094).
+pub const CONTENT_FIELD: &str = "content";
 
 /// The fewest characters a page's title has, once trimmed: backend1's rule
 /// (ADR 0018 §2.1).
@@ -234,13 +242,17 @@ impl PageInput {
     }
 }
 
-/// The revision snapshot of a page (ADR 0011 §4), version 1: the properties
-/// as stored after the save, in the order of the page form.
+/// The revision snapshot of a page (ADR 0011 §4), version 2: the properties
+/// as stored after the save, in the order of the page form, and the body.
 ///
-/// The content comes with the rich-text writes, in a later version with its
-/// upcaster, as for the posts. A revert gives the form every field back but
-/// `published`, which the form keeps as it is stored (ADR 0073, which extends
-/// ADR 0063 to the pages).
+/// The body is rich text, named in [`RevisionSnapshot::RICH_TEXT_FIELDS`],
+/// so the history does not send it as stored but as its display copy (ADR
+/// 0011 §4, "Display"; editor.md §12.3), as for the posts. A revert gives
+/// the form every field back but `published`, which the form keeps as it is
+/// stored (ADR 0073, which extends ADR 0063 to the pages); the body goes
+/// through the body editor's guards (editor.md §12.4).
+///
+/// Version 1 had no body; [`add_empty_content`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageRevision {
     /// The page's title.
@@ -253,18 +265,53 @@ pub struct PageRevision {
     pub seo_description: Option<String>,
     /// Whether the page is published; `false` for a hidden one.
     pub published: bool,
+    /// The page's body as stored: the sanitiser's output, or the empty body,
+    /// which the `NOT NULL` column holds for a page without one (ADR 0018
+    /// §2.1). Never `None`, unlike a post's.
+    pub content: String,
+}
+
+/// Upcasts version 1 of [`PageRevision`], which had no body, to version 2:
+/// `content` is the empty body.
+///
+/// - `v1`: the members of the stored snapshot.
+///
+/// The empty body and not `null`, unlike a post's version 1 (`super::posts`):
+/// the column is `NOT NULL` with the empty default, and no route wrote a
+/// page's body before version 2, so it is what nearly every page held then
+/// (the `content_normalize` task and a copy of a page whose body came in by
+/// SQL are the exceptions; their version 1 lost the body, which no reading
+/// can give back). With `null`, the first save of every page after version
+/// 2 would also name `content` among its changed fields, because the stored
+/// `""` differs from it, although the body did not change. A version 1
+/// loaded into the form („Visszaállítás erre a változatra”) is therefore an
+/// empty copy, which the body editor does not save over a stored body that
+/// holds something until the editor ticks that it may (editor.md §12.4).
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "an UpcastStep's apply returns a Result, and this step cannot fail"
+)]
+fn add_empty_content(mut v1: SnapshotObject) -> Result<SnapshotObject, UpcastStepError> {
+    v1.insert(CONTENT_FIELD.to_owned(), Value::String(String::new()));
+    Ok(v1)
 }
 
 impl RevisionSnapshot for PageRevision {
     const ENTITY_TYPE: &'static str = "pages";
-    const SCHEMA_VERSION: i32 = 1;
+    const SCHEMA_VERSION: i32 = 2;
     const FIELDS: &'static [&'static str] = &[
         TITLE_FIELD,
         SLUG_FIELD,
         INTERNAL_NOTE_FIELD,
         SEO_DESCRIPTION_FIELD,
         PUBLISHED_FIELD,
+        CONTENT_FIELD,
     ];
+    const RICH_TEXT_FIELDS: &'static [&'static str] = &[CONTENT_FIELD];
+    const UPCASTS: &'static [UpcastStep] = &[UpcastStep {
+        from: 1,
+        apply: add_empty_content,
+    }];
 }
 
 /// The member of a copy's `create` entry `details` that holds the id of the
@@ -652,15 +699,19 @@ mod tests {
             internal_note: Some("Régi név".to_owned()),
             seo_description: None,
             published: true,
+            content: "<p>Jelentkezés</p>".to_owned(),
         }
     }
 
     #[test]
-    fn the_revision_snapshot_is_version_one_of_the_form_without_content() {
+    fn the_revision_snapshot_is_version_two_of_the_form_and_the_body() {
         check_snapshot_type::<PageRevision>().expect("a valid snapshot type");
         assert_eq!(PageRevision::ENTITY_TYPE, "pages");
-        assert_eq!(PageRevision::SCHEMA_VERSION, 1);
-        // No value is a missing member; the content is not in it yet.
+        assert_eq!(PageRevision::SCHEMA_VERSION, 2);
+        // The body is rich text: the history sends its display copy.
+        assert_eq!(PageRevision::RICH_TEXT_FIELDS, [CONTENT_FIELD]);
+        assert_eq!(PageRevision::FIELDS.last(), Some(&CONTENT_FIELD));
+        // No value is a missing member.
         assert_eq!(
             Value::Object(snapshot_object(&revision()).expect("the allow-list")),
             json!({
@@ -669,8 +720,38 @@ mod tests {
                 "internal_note": "Régi név",
                 "seo_description": null,
                 "published": true,
+                "content": "<p>Jelentkezés</p>",
             })
         );
+    }
+
+    #[test]
+    fn a_version_one_snapshot_reads_with_the_empty_body() {
+        let v1 = json!({
+            "title": "Felvételi",
+            "slug": "felveteli",
+            "internal_note": "Régi név",
+            "seo_description": null,
+            "published": true,
+        });
+        let Value::Object(members) = v1.clone() else {
+            unreachable!("an object");
+        };
+        // The step adds only the body and leaves every other member alone.
+        let mut expected = members.clone();
+        expected.insert("content".to_owned(), json!(""));
+        assert_eq!(add_empty_content(members), Ok(expected));
+        assert_eq!(
+            read_snapshot::<PageRevision>(1, v1),
+            Ok(PageRevision {
+                content: String::new(),
+                ..revision()
+            })
+        );
+        // A version 2 snapshot must hold its body: `null` is no page body.
+        let mut no_body = snapshot_object(&revision()).expect("the allow-list");
+        no_body.insert(CONTENT_FIELD.to_owned(), Value::Null);
+        assert!(read_snapshot::<PageRevision>(2, Value::Object(no_body)).is_err());
     }
 
     #[test]
@@ -872,10 +953,32 @@ mod tests {
             internal_note in any::<Option<String>>(),
             seo_description in any::<Option<String>>(),
             published in any::<bool>(),
+            content in any::<String>(),
         ) {
-            let revision = PageRevision { title, slug, internal_note, seo_description, published };
+            let revision = PageRevision {
+                title,
+                slug,
+                internal_note,
+                seo_description,
+                published,
+                content,
+            };
             let stored = snapshot_object(&revision).expect("the allow-list");
-            prop_assert_eq!(read_snapshot::<PageRevision>(1, Value::Object(stored)), Ok(revision));
+            prop_assert_eq!(
+                read_snapshot::<PageRevision>(
+                    PageRevision::SCHEMA_VERSION,
+                    Value::Object(stored.clone()),
+                ),
+                Ok(revision.clone())
+            );
+            // The same page stored as version 1, without its body, reads back
+            // with the empty body and every other field as it was.
+            let mut v1 = stored;
+            v1.remove(CONTENT_FIELD);
+            prop_assert_eq!(
+                read_snapshot::<PageRevision>(1, Value::Object(v1)),
+                Ok(PageRevision { content: String::new(), ..revision })
+            );
         }
 
         #[test]

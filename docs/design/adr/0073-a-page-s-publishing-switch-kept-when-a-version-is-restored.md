@@ -46,7 +46,7 @@ Everything else in ADR 0011, ADR 0063 and ADR 0018 holds.
 
 - Positive: restoring a page's text never hides or publishes it, and never removes its menu items from the site by itself. Pages and posts behave alike.
 - Negative: an editor who wants a page's earlier state back sets the switch by hand. The notice says when the version had it otherwise.
-- Follow-up work: none. When the page's content joins its form, it is loaded with the other fields.
+- Follow-up work: none. When the page's content joins its form, it is loaded with the other fields (done: the page form's „Tartalom” tab, whose body a revert loads in the editor's form, editor.md §12.4, "As built"; `PageRevision` holds `content` since its schema version 2).
 - What must be true in code and tests:
   - a revert on a page's form loads every other field and leaves „Közzétéve” as the form holds it, whatever the revision has;
   - the notice names „Közzétéve” exactly when its value in the form is not the revision's;

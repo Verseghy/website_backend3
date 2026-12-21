@@ -4,7 +4,10 @@
 //!
 //! Every body that backend3 stores is the sanitiser's output, so the service
 //! takes only [`SanitizedHtml`], which only `Sanitizer::sanitize`
-//! constructs, wrapped in a [`StoredContent`] with its plain-text copy for
+//! constructs, but for two values that stand for its output without a run:
+//! the empty body (`SanitizedHtml::empty`) and stored bytes whose tag
+//! verifies (`crate::domain::rich_text::serve::verified_html`). It is
+//! wrapped in a [`StoredContent`] with its plain-text copy for
 //! search (ADR 0020 §2) and the deployment's key ring.
 //! [`StoredContent::post_columns`] sets the body, that copy, the policy
 //! version and the integrity tag together on the columns of the record's
@@ -55,6 +58,17 @@
 //! its tag does not verify, takes one of the same permits and waits as long
 //! ([`ContentSanitising::make_copy`], `super::content_serve`, editor.md §8.2).
 //!
+//! **A new page** stores the empty body through the same service, tagged
+//! for its row like any other body ([`ContentSanitising::empty_body`]), so
+//! that its first read is verbatim, never a fallback (editor.md §8.2).
+//!
+//! **A copy** of a page (Clone, ADR 0018 §2.4) writes its source's body
+//! through the same service, tagged for the copy's own row, whose id the
+//! copy reserves first, so that the source's tag, which binds the source's
+//! id, is never copied (editor.md §8.1): [`ContentSanitising::copy_body`]
+//! copies a body whose tag verifies as it is, without a permit, and makes
+//! `S(body)` of any other under the same permits as a write.
+//!
 //! **Re-normalisation** (editor.md §8.3): the `content_normalize` task makes
 //! `S(normalise(content))` of every stored body under the same permits
 //! ([`ContentSanitising::renormalise`]), and writes the result, or only its
@@ -100,9 +114,10 @@ use crate::domain::{
     rich_text::{
         AdminWrite, ContentError, POLICY_VERSION, RemovalReport, RemovalRule, SanitizePolicy,
         SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
-        integrity::{ContentEntity, ContentIntegrity},
+        integrity::{ContentEntity, ContentIntegrity, StoredBody},
+        refusal,
         search_text::posts_within_bytes,
-        serve::{CachedCopy, CopyKind, make_copy},
+        serve::{CachedCopy, CopyKind, make_copy, verified_html},
     },
 };
 
@@ -412,6 +427,53 @@ pub struct RenormalisedBody {
     pub diff: Option<String>,
 }
 
+/// The stored body of the record that a copy is made from, with what its
+/// tag binds: the columns of the source's row that
+/// `crate::domain::rich_text::integrity::verify` reads, owned, so that
+/// [`ContentSanitising::copy_body`] can hand them to a blocking thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceBody {
+    /// The table of the source, and of the copy.
+    pub entity: ContentEntity,
+    /// The source's id.
+    pub id: i64,
+    /// The source's `content`. A page always has a body, the empty one at
+    /// least (ADR 0018 §2.1), and only pages are copied.
+    pub content: String,
+    /// The source's `content_policy`; `None` for NULL.
+    pub policy: Option<String>,
+    /// The source's `content_mac`; `None` for NULL.
+    pub mac: Option<String>,
+}
+
+impl SourceBody {
+    /// The body with what its tag binds, for `integrity::verify`.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: self.entity,
+            id: self.id,
+            content: Some(&self.content),
+            policy: self.policy.as_deref(),
+            mac: self.mac.as_deref(),
+        }
+    }
+}
+
+/// What [`ContentSanitising::copy_body`] made of the stored body of the
+/// record that a copy is made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopiedContent {
+    /// The body that every read of the source serves, tagged for the copy's
+    /// row: its stored bytes when they verify, `S(body)` otherwise
+    /// (editor.md §8.2).
+    Copied(StoredContent),
+    /// The sanitiser refused the body, which every read of the source serves
+    /// empty: the copy is not made (the finding, for the `422` on
+    /// `content`).
+    Refused(ContentError),
+}
+
 /// No permit became free in time, so the body was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -590,6 +652,136 @@ impl ContentSanitising {
         .await
     }
 
+    /// The empty body as the service stores it in row `id` of `entity`: a
+    /// new page's body (ADR 0018 §2.1), with its policy and its tag for that
+    /// row, so that the page's first read serves it verbatim (editor.md
+    /// §8.2) and `content_normalize` has nothing to re-tag (§8.3).
+    ///
+    /// - `entity`: the table of the new row (`pages`).
+    /// - `id`: the new row's id, which the create reserved before its
+    ///   insert (`super::pages::Model::create`).
+    ///
+    /// No sanitiser runs, so no permit is taken and a create is never
+    /// [`Busy`]: the empty body is the sanitiser's output for the empty
+    /// input ([`SanitizedHtml::empty`]), and its tag is one HMAC pass over
+    /// no bytes, which the caller's thread makes.
+    #[must_use]
+    pub fn empty_body(&self, entity: ContentEntity, id: i64) -> StoredContent {
+        StoredContent::for_row(
+            SanitizedHtml::empty(),
+            Arc::clone(&self.integrity),
+            entity,
+            id,
+        )
+    }
+
+    /// The body of a copy of a record (Clone of a page, ADR 0018 §2.4): what
+    /// every read of the source serves (editor.md §8.2), tagged for the
+    /// copy's row ([`StoredContent::for_row`]).
+    ///
+    /// - `source`: the source's stored body, with its policy, its tag and
+    ///   its table and id, which the log lines name, so that an operator
+    ///   finds a body that was refused.
+    /// - `id`: the copy's id, reserved before its insert so that the tag can
+    ///   be made here (`super::pages::Model::prepare_copy`).
+    ///
+    /// Two cases, as a read has them:
+    ///
+    /// - **The source's tag verifies** under the current policy
+    ///   (`crate::domain::rich_text::serve::verified_html`): the stored
+    ///   bytes are the sanitiser's output already, and are copied as they
+    ///   are. The sanitiser does not run again, so no permit is taken and the
+    ///   copy is never [`Busy`] nor refused: a second run could refuse a body
+    ///   that this service stored, because the sanitiser bounds its input by
+    ///   `max_input_bytes` and only its output by the larger
+    ///   `max_output_bytes`. The check of the tag and the copy's own tag,
+    ///   two HMAC passes, run on a blocking thread ([`blocking`]): at about
+    ///   70 ms each for a body at the 8 MiB output cap (on a CPU without SHA
+    ///   instructions, [`StoredContent::for_row`]) they would hold up the
+    ///   async executor, but they are too short to need a permit, which
+    ///   bounds the runs of the sanitiser, that take seconds.
+    /// - **Any other body** (one that came in another way than this service,
+    ///   or one of an older policy or key): `S(body)`, on a blocking thread
+    ///   under a permit ([`Self::run`]), with its tag made on the same
+    ///   thread. The checks of an admin write ([`Self::check_admin_write`]),
+    ///   such as an image's alt text, are not asked: the body is the
+    ///   source's, which a copy does not change, and an imported body may
+    ///   lack what a new one must have (editor.md §7.6). A body that the
+    ///   sanitiser refuses, which every read of the source serves empty, is
+    ///   logged as an error, never with the body, as a read logs it.
+    ///
+    /// The drift canary is not counted in either case, because no client
+    /// sent the body.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with the `SanitizeError` when the sanitiser
+    ///   broke one of its own invariants, a bug;
+    /// - [`ModelError::Any`] when a blocking thread panicked. A run's permit
+    ///   is free again.
+    pub async fn copy_body(
+        &self,
+        source: SourceBody,
+        id: i64,
+    ) -> ModelResult<Result<CopiedContent, Busy>> {
+        let integrity = Arc::clone(&self.integrity);
+        let entity = source.entity;
+        let checked = blocking(move || {
+            // A `let` of its own: the borrow of `source` ends here, before
+            // the arm that hands it back.
+            let verified = verified_html(&source.stored_body(), &integrity);
+            match verified {
+                Some(html) => Ok(StoredContent::for_row(html, integrity, entity, id)),
+                None => Err(source),
+            }
+        })
+        .await?;
+        let SourceBody {
+            id: source_id,
+            content: body,
+            ..
+        } = match checked {
+            Ok(stored) => return Ok(Ok(CopiedContent::Copied(stored))),
+            Err(source) => source,
+        };
+        let sanitizer = Arc::clone(&self.sanitizer);
+        let integrity = Arc::clone(&self.integrity);
+        let ran = self
+            .run(move || match sanitizer.sanitize(&body) {
+                Ok(output) => Ok(CopiedContent::Copied(StoredContent::for_row(
+                    output.html,
+                    integrity,
+                    entity,
+                    id,
+                ))),
+                Err(error) => refusal(&error).map(CopiedContent::Refused).ok_or(error),
+            })
+            .await?;
+        let outcome = match ran {
+            Ok(outcome) => outcome,
+            Err(busy) => return Ok(Err(busy)),
+        };
+        let entity = entity.as_str();
+        match &outcome {
+            Ok(CopiedContent::Copied(_)) => {}
+            Ok(CopiedContent::Refused(finding)) => tracing::error!(
+                entity,
+                source_id,
+                copy_id = id,
+                code = finding.code(),
+                "the sanitiser refused the stored body of a copy's source; the copy is refused"
+            ),
+            Err(error) => tracing::error!(
+                entity,
+                source_id,
+                copy_id = id,
+                error = %error,
+                "the sanitiser broke one of its invariants on a copy's body; the copy is refused"
+            ),
+        }
+        outcome.map(Ok).map_err(ModelError::wrap)
+    }
+
     /// Sanitises and checks the body of an admin write, on a blocking
     /// thread under a permit ([`Self::run`]), and says whether it may be
     /// stored.
@@ -695,6 +887,30 @@ fn log_refused(entity: &'static str, findings: &[ContentError]) {
             );
         }
     }
+}
+
+/// Runs `work` on tokio's blocking pool, without a permit, and awaits it:
+/// for work over a body that is too long for the async executor's thread
+/// and too short to wait for one of the sanitiser's permits, such as the
+/// HMAC passes of [`ContentSanitising::copy_body`] over a verified body.
+///
+/// - `work`: the work. It owns what it needs.
+///
+/// `spawn_blocking` is the runtime's own pool for blocking work, not the
+/// `tokio::spawn` that ADR 0016 keeps background work away from: the caller
+/// awaits it, as [`ContentSanitising::run`] does.
+///
+/// # Errors
+///
+/// [`ModelError::Any`] when `work` panicked.
+async fn blocking<T, F>(work: F) -> ModelResult<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(ModelError::wrap)
 }
 
 /// How [`rebuild_post_search_text`] reads the posts: by id, in batches that
@@ -1167,6 +1383,144 @@ mod tests {
             .await
             .expect("no defect");
         assert!(matches!(accepted, Ok(AdminContent::Accepted(_))));
+    }
+
+    /// Whether `tag` verifies for `body` in page `id` under [`ring`].
+    fn verifies_for_page(tag: &str, body: &str, id: i64) -> bool {
+        let row = StoredBody {
+            entity: ContentEntity::Pages,
+            id,
+            content: Some(body),
+            policy: Some(POLICY_VERSION),
+            mac: Some(tag),
+        };
+        verify(&row, &ring()) == Verdict::Current
+    }
+
+    #[tokio::test]
+    async fn the_empty_body_is_tagged_for_its_row_without_a_permit() {
+        let sanitising = sanitising(1, Duration::from_millis(20));
+        // Hold the only permit: the empty body needs none.
+        let held = Arc::clone(&sanitising.free)
+            .acquire_owned()
+            .await
+            .expect("a permit");
+        let empty = sanitising.empty_body(ContentEntity::Pages, 7);
+        assert_eq!((empty.html(), empty.text()), ("", ""));
+        let tag = empty.tag(ContentEntity::Pages, 7);
+        assert!(verifies_for_page(&tag, "", 7));
+        assert!(!verifies_for_page(&tag, "", 8));
+        // The tag that a write of the empty body stores in the same row.
+        drop(held);
+        let Ok(AdminContent::Accepted(written)) = sanitising
+            .check_admin_write(ContentEntity::Pages, 7, String::new())
+            .await
+            .expect("no defect")
+        else {
+            panic!("the empty body is accepted");
+        };
+        assert_eq!(written.stored.tag(ContentEntity::Pages, 7), tag);
+    }
+
+    #[tokio::test]
+    async fn a_verified_source_body_is_copied_as_stored_without_the_sanitiser() {
+        let sanitising = sanitising(1, Duration::from_millis(20));
+        // A body that the service stored in page 3, larger than the
+        // sanitiser's input limit: every `&` that it was sent came out as
+        // `&amp;`, five bytes.
+        let limit = sanitising.policy().max_input_bytes;
+        let sent = format!("<p>{}</p>", "&".repeat(limit / 5 + 1));
+        let stored = StoredContent::new(
+            sanitising
+                .sanitizer
+                .sanitize(&sent)
+                .expect("within the input limit")
+                .html,
+            Arc::clone(sanitising.integrity()),
+        );
+        assert!(stored.html().len() > limit, "{}", stored.html().len());
+        let source = |mac: Option<String>| SourceBody {
+            entity: ContentEntity::Pages,
+            id: 3,
+            content: stored.html().to_owned(),
+            policy: Some(POLICY_VERSION.to_owned()),
+            mac,
+        };
+        let tagged = source(Some(stored.tag(ContentEntity::Pages, 3)));
+        // Hold the only permit: the verified body needs none.
+        let held = Arc::clone(&sanitising.free)
+            .acquire_owned()
+            .await
+            .expect("a permit");
+        let copied = sanitising.copy_body(tagged, 9).await.expect("no defect");
+        let Ok(CopiedContent::Copied(copy)) = copied else {
+            panic!("a verified body is copied: {copied:?}");
+        };
+        assert!(copy.html() == stored.html(), "byte for byte");
+        let tag = copy.tag(ContentEntity::Pages, 9);
+        assert!(verifies_for_page(&tag, copy.html(), 9));
+        assert!(!verifies_for_page(&tag, copy.html(), 3));
+        // The same bytes without their tag go through the sanitiser, which
+        // waits for a permit, and then refuses them as too large an input.
+        let untagged = sanitising
+            .copy_body(source(None), 9)
+            .await
+            .expect("no defect");
+        assert_eq!(
+            untagged,
+            Err(Busy {
+                retry_after_secs: 1
+            })
+        );
+        drop(held);
+        let refused = sanitising
+            .copy_body(source(None), 9)
+            .await
+            .expect("no defect");
+        let Ok(CopiedContent::Refused(finding)) = refused else {
+            panic!("an unverified body over the limit is refused: {refused:?}");
+        };
+        assert_eq!(finding.code(), "content_too_large");
+        // A tag of another row, or of an older policy, does not verify.
+        for (id, policy) in [(4, POLICY_VERSION), (3, "content-v1")] {
+            let other = SourceBody {
+                id,
+                policy: Some(policy.to_owned()),
+                ..source(Some(stored.tag(ContentEntity::Pages, 3)))
+            };
+            let outcome = sanitising.copy_body(other, 9).await.expect("no defect");
+            assert!(
+                matches!(&outcome, Ok(CopiedContent::Refused(_))),
+                "{id} {policy}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unverified_source_body_is_copied_as_the_sanitiser_writes_it() {
+        let sanitising = sanitising(1, HANG);
+        let copied = sanitising
+            .copy_body(
+                SourceBody {
+                    entity: ContentEntity::Pages,
+                    id: 3,
+                    content: "<p>Menü<script>alert(1)</script></p>".to_owned(),
+                    policy: None,
+                    mac: None,
+                },
+                9,
+            )
+            .await
+            .expect("no defect");
+        let Ok(CopiedContent::Copied(copy)) = copied else {
+            panic!("a clean body is copied: {copied:?}");
+        };
+        assert_eq!(copy.html(), "<p>Menü</p>");
+        assert!(verifies_for_page(
+            &copy.tag(ContentEntity::Pages, 9),
+            copy.html(),
+            9
+        ));
     }
 
     #[tokio::test]

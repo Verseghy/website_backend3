@@ -37,7 +37,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{
-    content::ContentNormalized,
+    content::{ContentNormalized, present_body},
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
     trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
@@ -361,14 +361,6 @@ struct PostEditFields {
     // could only mean to clear it, which no form asks for.
     #[serde(default, deserialize_with = "present_body")]
     content: Option<String>,
-}
-
-/// Reads a `content` that is present: a string, never `null`. Its absence is
-/// `None`, through `#[serde(default)]`.
-///
-/// - `deserializer`: the deserializer at the member.
-fn present_body<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
 }
 
 impl<'de> Deserialize<'de> for PostEditRequest {

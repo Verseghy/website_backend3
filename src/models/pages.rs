@@ -1,9 +1,9 @@
 //! Information pages, „oldalak” (ADR 0018 §2; parity PAGE-01, PAGE-02), on
 //! top of the generated `pages` entity: the live-row finders that every read
 //! of pages goes through (ADR 0011 §3), the slug of a new page, the create
-//! and the edit of a page's properties, and the copy of a page (Clone, ADR
-//! 0018 §2.4), which write a page under the safety net (ADR 0011 §7), and the
-//! three steps of the trash.
+//! and the edit of a page's properties and its body, and the copy of a page
+//! (Clone, ADR 0018 §2.4), which write a page under the safety net (ADR 0011
+//! §7), and the three steps of the trash.
 //!
 //! A page in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every live finder starts from it.
@@ -43,29 +43,39 @@
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
-//! [`crate::domain::pages::PageInput`], the only value they write, so a save
-//! sets the title, the slug, the internal note, the SEO description and the
-//! „Közzétéve” switch and nothing else (parity SHR-10); the content comes
-//! with its own slice. Each writes the row, then the page's next revision
-//! ([`PageRevision`], built from the stored row) and the `create` or `update`
-//! entry (`revert` for an edit that was loaded from an earlier revision)
-//! that names it and, for an edit, its changed fields, through
-//! `revisions::record_save`, in the caller's transaction (ADR 0011 §4, §5,
-//! §7). The entries carry the title: a page is content (ADR 0011 §5).
+//! [`crate::domain::pages::PageInput`], the only properties they write, so a
+//! save sets the title, the slug, the internal note, the SEO description and
+//! the „Közzétéve” switch and nothing else (parity SHR-10). An edit may also
+//! bring the page's body ([`PageEdit::with_content`]), a
+//! [`super::content::StoredContent`] that the content write service accepted
+//! before the transaction began (ADR 0013 §5, editor.md §7.7), which sets the
+//! body, its policy and its integrity tag for the page in the same `UPDATE`
+//! (`StoredContent::page_columns`); an edit without one keeps the stored
+//! body. A create takes no body, as a post's takes none: it writes the
+//! empty body through the same service, tagged for the new page
+//! (`ContentSanitising::empty_body`), whose id it reserves first, as a copy
+//! does ([`reserve_id`]), so that the new page's first read serves it
+//! verbatim and never counts as a fallback (editor.md §8.2).
+//! Each writes the row, then the page's next revision
+//! ([`PageRevision`], built from the stored row, the body included) and the
+//! `create` or `update` entry (`revert` for an edit that was loaded from an
+//! earlier revision) that names it and, for an edit, its changed fields,
+//! through `revisions::record_save`, in the caller's transaction (ADR 0011
+//! §4, §5, §7). The entries carry the title: a page is content (ADR 0011 §5).
 //!
-//! **A copy** ([`Model::create_copy`]) writes no input: it reads the live
-//! source page and inserts a new one with its title, internal note, content
-//! and SEO description, hidden (ADR 0018 §2.4), with the `create` revision
-//! and entry of any new page, whose `details` name the source page
-//! (`crate::domain::pages::clone_entry_details`, ADR 0011 §5). It is the one
-//! write here that sets the content: for now the source's stored bytes,
-//! copied as they are. That is interim. Every body is to be written by the
-//! content write service (ADR 0013 §5, editor.md §7.7), and once that service
-//! writes page bodies, a copy must write its body through it too, in the same
-//! transaction, sanitised and tagged for the copy's own id, or each copy
-//! would be an out-of-band write (editor.md §8.3). Until then no other write
-//! of a page sets a body, so every stored one, and every copy's, is the
-//! empty default, and none is tagged ([`RowValues::content`]).
+//! **A copy** ([`Model::create_copy`]) writes no input: it inserts a new page
+//! with its source's title, internal note, content and SEO description,
+//! hidden (ADR 0018 §2.4), with the `create` revision and entry of any new
+//! page, whose `details` name the source page
+//! (`crate::domain::pages::clone_entry_details`, ADR 0011 §5). Its body goes
+//! through the content write service too, or it would be an out-of-band
+//! write (editor.md §8.3): [`Model::prepare_copy`] reads the live source,
+//! reserves the copy's id and has the service make the copy's body for that
+//! id, before the copy's transaction, because the sanitiser may take seconds
+//! and the tag binds the row's id
+//! (`super::content::ContentSanitising::copy_body`): a source body whose
+//! tag verifies is copied as it is, any other as the sanitiser writes it.
+//! The source's own tag is never copied: it binds the source's id.
 //!
 //! **The transaction of a new page** comes from [`begin_new_page`]: a made
 //! slug's one retry needs `READ COMMITTED`, whatever the database's default.
@@ -105,20 +115,23 @@
 //!
 //! [`Model::seed_pages`], the invented pages of the development, test and E2E
 //! seed, is the one write outside the safety net, without a revision or an
-//! activity entry, as for the authors (ADR 0040).
+//! activity entry, as for the authors (ADR 0040); its pages get the empty
+//! body as a create stores it, tagged.
 
 use std::collections::BTreeSet;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, IsolationLevel,
-    JoinType, PaginatorTrait, QuerySelect, QueryTrait, Select, TransactionSession,
+    DatabaseConnection, DatabaseTransaction, DbBackend, FromQueryResult, IntoSimpleExpr,
+    IsolationLevel, JoinType, PaginatorTrait, QuerySelect, QueryTrait, Select, Statement,
+    TransactionSession,
     sea_query::{Alias, LockType},
 };
 use serde_json::{Map, Value};
 
 pub use super::_entities::pages::{ActiveModel, Column, Entity, Model};
 use super::{
+    content::{Busy, ContentSanitising, CopiedContent, SourceBody, StoredContent},
     list_page::{self, Page},
     menu_items::{self, PageLinkScope},
     revisions::{self, Save},
@@ -131,7 +144,10 @@ use crate::domain::{
     list_query::ListQuery,
     pages::{self, PageInput, PageRevision},
     revision::Reason,
-    rich_text::integrity::{ContentEntity, StoredBody},
+    rich_text::{
+        ContentError,
+        integrity::{ContentEntity, StoredBody},
+    },
     seed::SeedPage,
     slug,
     trash::Dependents,
@@ -263,6 +279,90 @@ impl Versioned for Entity {
     }
 }
 
+/// What an edit of a page saves ([`ActiveModel::edit`]): the properties and,
+/// when the request sent one, the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageEdit<'a> {
+    /// The properties, checked with `PageSave::Edit`.
+    pub input: &'a PageInput,
+    /// The body that the content write service accepted for this page
+    /// (`super::content::ContentSanitising::check_admin_write`), or `None`
+    /// to keep the stored one.
+    pub content: Option<&'a StoredContent>,
+}
+
+impl<'a> PageEdit<'a> {
+    /// An edit of the properties that keeps the stored body.
+    ///
+    /// - `input`: the checked properties.
+    #[must_use]
+    pub const fn new(input: &'a PageInput) -> Self {
+        Self {
+            input,
+            content: None,
+        }
+    }
+
+    /// This edit with `content` as the page's new body.
+    ///
+    /// - `content`: the body that the content write service accepted, with
+    ///   its tag made for the page that the edit saves.
+    #[must_use]
+    pub const fn with_content(self, content: &'a StoredContent) -> Self {
+        Self {
+            content: Some(content),
+            ..self
+        }
+    }
+}
+
+/// A copy of a page made ready before its transaction
+/// ([`Model::prepare_copy`]): the source page as read, the id reserved for
+/// the copy and the source's body as the content write service stores it
+/// for that id. Only [`Model::prepare_copy`] builds one, so the body always
+/// is the source's and its tag always binds the copy's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopySource {
+    /// The live source page, as read before the copy's transaction.
+    source: Model,
+    /// The id reserved for the copy from the table's identity.
+    id: i64,
+    /// `S(source.content)`, tagged for [`Self::id`].
+    body: StoredContent,
+}
+
+impl CopySource {
+    /// The source page as it was read.
+    #[must_use]
+    pub const fn source(&self) -> &Model {
+        &self.source
+    }
+
+    /// The id that the copy will have.
+    #[must_use]
+    pub const fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// The copy's body, as it will be stored.
+    #[must_use]
+    pub fn content(&self) -> &str {
+        self.body.html()
+    }
+}
+
+/// What [`Model::prepare_copy`] made of a live source page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedCopy {
+    /// The copy can be made ([`Model::create_copy`]). Boxed: it holds the
+    /// whole source row and its body (clippy's `large_enum_variant`).
+    Ready(Box<CopySource>),
+    /// The sanitiser refuses the source's body, which every read of the
+    /// source serves empty (editor.md §8.2), so no copy can hold it: the
+    /// finding, for the `422` on `content` (ADR 0094). Nothing was written.
+    Refused(ContentError),
+}
+
 /// Why [`ActiveModel::edit`], or a step of the trash, refused a page before
 /// it wrote anything. A programming error of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -378,17 +478,36 @@ fn slug_conflict_or_error(error: DbErr, slug: &str) -> ModelError {
 /// (the module documentation says why).
 const SLUG_ATTEMPTS: usize = 2;
 
-/// Which statement writes the row of a page save.
+/// The id and the body of a new page's row, a create's or a copy's: the id
+/// reserved from the table's identity before the insert ([`reserve_id`]),
+/// so that the body's integrity tag, which binds the row's id, could be made
+/// before it, and the body that the content write service stores for that
+/// id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RowWrite {
-    /// The `INSERT` of a new page.
-    Insert,
-    /// The `UPDATE` of the live page with this id.
-    Update(i64),
+struct NewRow<'a> {
+    /// The reserved id.
+    id: i64,
+    /// The body, tagged for [`Self::id`]: a create's empty one
+    /// (`ContentSanitising::empty_body`) or a copy's
+    /// ([`Model::prepare_copy`]).
+    body: &'a StoredContent,
 }
 
-/// The columns that a page save writes, but the slug: those of a checked
-/// input, or, for a copy, those of its source page.
+/// Which statement writes the row of a page save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowWrite<'a> {
+    /// The `INSERT` of a new page, a create or a copy, with its reserved id
+    /// and its body.
+    Insert(NewRow<'a>),
+    /// The `UPDATE` of the live page with this id, with the body that the
+    /// content write service accepted for it, or `None` to keep the stored
+    /// one.
+    Update(i64, Option<&'a StoredContent>),
+}
+
+/// The properties that a page save writes, but the slug: those of a checked
+/// input, or, for a copy, those of its source page. The body comes with the
+/// statement ([`RowWrite`]), which knows the row's id that its tag binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RowValues<'a> {
     /// `pages.title`.
@@ -399,23 +518,6 @@ struct RowValues<'a> {
     seo_description: Option<&'a str>,
     /// `pages.published`.
     published: bool,
-    /// `pages.content`; `None` leaves it alone: the column's default, the
-    /// empty body, on an insert, and the stored body on an update. Only a
-    /// copy writes one, its source's (ADR 0018 §2.4); the page form's saves
-    /// come without the content (the module documentation).
-    ///
-    /// No write here sets `content_policy` or `content_mac`: only the content
-    /// write service may (ADR 0013 §6, editor.md §8.1), and a tag binds its
-    /// row's id, so the source's would not verify on a copy. Writing the
-    /// source's bytes here, untagged, is interim: the content write service
-    /// (`super::content`) does not write page bodies yet, it has the posts'
-    /// columns only, no other write sets a page body, and none is served
-    /// yet. Once that service writes page bodies, a copy must write
-    /// its body through it, in the copy's transaction and tagged for the
-    /// copy's id; an untagged body written here would then be an out-of-band
-    /// write, which the read path counts and the planned monitoring alerts on
-    /// (editor.md §8.3).
-    content: Option<&'a str>,
 }
 
 impl<'a> RowValues<'a> {
@@ -428,14 +530,12 @@ impl<'a> RowValues<'a> {
             internal_note: input.internal_note(),
             seo_description: input.seo_description(),
             published: input.published(),
-            content: None,
         }
     }
 
     /// The columns of a copy of `source` (ADR 0018 §2.4): its title,
-    /// internal note, content and SEO description, and hidden, because
-    /// copies are archives or scratch work. The content's tag is not copied
-    /// ([`RowValues::content`] says why).
+    /// internal note and SEO description, and hidden, because copies are
+    /// archives or scratch work. The body is the [`CopySource`]'s.
     ///
     /// - `source`: the stored page that is copied. Its values are stored
     ///   ones, so they are written as they are, never checked again: an
@@ -447,7 +547,6 @@ impl<'a> RowValues<'a> {
             internal_note: source.internal_note.as_deref(),
             seo_description: source.seo_description.as_deref(),
             published: false,
-            content: Some(&source.content),
         }
     }
 }
@@ -459,7 +558,7 @@ enum MadeSlug<'a> {
     /// A create left the slug empty: the title gives it
     /// ([`slug::generate`], ADR 0018 §2.3).
     FromTitle(&'a str),
-    /// A copy: its source page's slug with the first free number
+    /// A copy: this slug of its source page with the first free number
     /// ([`slug::clone_slug`], ADR 0018 §2.4).
     CopyOf(&'a str),
 }
@@ -482,25 +581,26 @@ fn inserted(row: Option<Model>) -> ModelResult<Model> {
 /// `None` for an update that no live page matched.
 ///
 /// - `db`: the save's transaction, or the savepoint of a made slug.
-/// - `write`: the statement.
+/// - `write`: the statement, with the body that it writes, if any.
 /// - `actor`: who saves it; its user id becomes `updated_by`, and on a create
 ///   `created_by` too, NULL for [`Actor::System`].
-/// - `values`: the columns to write.
+/// - `values`: the properties to write.
 /// - `slug`: the slug to store.
 ///
-/// An insert leaves `id`, the instants and the trash columns to the
-/// database, and `content`, unless `values` has one, to its default, the
-/// empty body. An update is one `UPDATE ... WHERE id = $id AND deleted_at IS
-/// NULL RETURNING *` with `updated_at` set to `CURRENT_TIMESTAMP`;
-/// `created_at`, `created_by` and, unless `values` has one, the content stay
-/// as they are.
+/// An insert leaves the instants and the trash columns to the database, and
+/// states the reserved id, with the body, its policy and its tag that
+/// `StoredContent::page_columns` sets for that id. An update is one
+/// `UPDATE ... WHERE id = $id AND deleted_at IS NULL RETURNING *` with
+/// `updated_at` set to `CURRENT_TIMESTAMP`; `created_at`, `created_by` and,
+/// unless the write brings a body, which `page_columns` sets in the same
+/// statement, the body and its two columns stay as they are.
 ///
 /// # Errors
 ///
 /// The database's refusal of the statement.
 async fn write_row(
     db: &DatabaseTransaction,
-    write: RowWrite,
+    write: RowWrite<'_>,
     actor: Actor,
     values: &RowValues<'_>,
     slug: &str,
@@ -512,30 +612,39 @@ async fn write_row(
         internal_note: ActiveValue::Set(values.internal_note.map(str::to_owned)),
         seo_description: ActiveValue::Set(values.seo_description.map(str::to_owned)),
         published: ActiveValue::Set(values.published),
-        content: values.content.map_or(ActiveValue::NotSet, |content| {
-            ActiveValue::Set(content.to_owned())
-        }),
         updated_by: ActiveValue::Set(user_id),
         ..Default::default()
     };
     match write {
-        RowWrite::Insert => ActiveModel {
-            created_by: ActiveValue::Set(user_id),
-            ..properties
-        }
-        .insert(db)
-        .await
-        .map(Some),
+        RowWrite::Insert(new) => new
+            .body
+            .page_columns(
+                new.id,
+                ActiveModel {
+                    id: ActiveValue::Set(new.id),
+                    created_by: ActiveValue::Set(user_id),
+                    ..properties
+                },
+            )
+            .insert(db)
+            .await
+            .map(Some),
         // The id addresses the row and is never part of the `SET` list.
-        RowWrite::Update(id) => Ok(Entity::update_many()
-            .set(properties)
-            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
-            .filter(Column::Id.eq(id))
-            .filter(Column::DeletedAt.is_null())
-            .exec_with_returning(db)
-            .await?
-            .into_iter()
-            .next()),
+        RowWrite::Update(id, body) => {
+            let properties = match body {
+                Some(body) => body.page_columns(id, properties),
+                None => properties,
+            };
+            Ok(Entity::update_many()
+                .set(properties)
+                .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+                .filter(Column::Id.eq(id))
+                .filter(Column::DeletedAt.is_null())
+                .exec_with_returning(db)
+                .await?
+                .into_iter()
+                .next())
+        }
     }
 }
 
@@ -544,7 +653,9 @@ async fn write_row(
 /// again after a refusal of the index ([`insert_with_made_slug`]).
 ///
 /// - `txn`: the save's transaction.
-/// - `write`: the statement.
+/// - `write`: the statement: [`RowWrite::Insert`] for a create, or
+///   [`RowWrite::Update`] for an edit; a copy has its own path
+///   ([`Model::create_copy`]).
 /// - `actor`: who saves it.
 /// - `input`: the checked page. An update's states its slug: only a create
 ///   makes one from the title (ADR 0018 §2.3).
@@ -557,7 +668,7 @@ async fn write_row(
 /// database error of another statement.
 async fn save_row(
     txn: &DatabaseTransaction,
-    write: RowWrite,
+    write: RowWrite<'_>,
     actor: Actor,
     input: &PageInput,
 ) -> ModelResult<Option<Model>> {
@@ -567,12 +678,14 @@ async fn save_row(
             .await
             .map_err(|error| slug_conflict_or_error(error, slug));
     }
-    if write != RowWrite::Insert {
-        return Err(ModelError::wrap(EditPageError::NoSlug));
+    match write {
+        RowWrite::Insert(new) => {
+            insert_with_made_slug(txn, actor, &values, MadeSlug::FromTitle(input.title()), new)
+                .await
+                .map(Some)
+        }
+        RowWrite::Update(..) => Err(ModelError::wrap(EditPageError::NoSlug)),
     }
-    insert_with_made_slug(txn, actor, &values, MadeSlug::FromTitle(input.title()))
-        .await
-        .map(Some)
 }
 
 /// Inserts a new page with a slug that the server makes, made once more
@@ -581,8 +694,9 @@ async fn save_row(
 ///
 /// - `txn`: the save's transaction, begun with [`begin_new_page`].
 /// - `actor`: who saves it.
-/// - `values`: the columns to write.
+/// - `values`: the properties to write.
 /// - `made`: what the slug is made from.
+/// - `new`: the reserved id and the body that the insert writes.
 ///
 /// Each attempt reads the taken slugs again, so the second one sees the
 /// slug of the save that took the first, once that save committed: this is
@@ -590,7 +704,9 @@ async fn save_row(
 /// the endpoint retries once on a conflict" (the module documentation). The
 /// second read sees that slug only under `READ COMMITTED`, which
 /// [`begin_new_page`] sets; in a transaction under a stricter level, the
-/// retry makes the same slug again and the save is refused.
+/// retry makes the same slug again and the save is refused. The retry
+/// inserts with the same reserved id, which the rolled-back attempt left
+/// free.
 ///
 /// # Errors
 ///
@@ -603,6 +719,7 @@ async fn insert_with_made_slug(
     actor: Actor,
     values: &RowValues<'_>,
     made: MadeSlug<'_>,
+    new: NewRow<'_>,
 ) -> ModelResult<Model> {
     let mut attempt = 1;
     loop {
@@ -615,7 +732,7 @@ async fn insert_with_made_slug(
         // the index's refusal rolls back this statement alone, and the save
         // goes on.
         let savepoint = txn.begin().await?;
-        match write_row(&savepoint, RowWrite::Insert, actor, values, &slug).await {
+        match write_row(&savepoint, RowWrite::Insert(new), actor, values, &slug).await {
             Ok(row) => {
                 savepoint.commit().await?;
                 return inserted(row);
@@ -701,9 +818,11 @@ impl Model {
 
     /// The page's body as stored, with its policy, its integrity tag and
     /// what the tag binds, for `crate::domain::rich_text::integrity::verify`
-    /// (editor.md §8.1, §8.2). No write here tags a page's body yet
-    /// (`RowValues::content`), so every stored page body is unverified until
-    /// the content write service writes page bodies.
+    /// (editor.md §8.1, §8.2), and for the admin's read of the body for
+    /// editing, which serves it through
+    /// `super::content_serve::ContentServing::serve_content`. A page always
+    /// has a body, the empty one at least (ADR 0018 §2.1), so `content` is
+    /// never `None`.
     #[must_use]
     pub fn stored_body(&self) -> StoredBody<'_> {
         StoredBody {
@@ -1024,19 +1143,30 @@ impl Model {
     ///
     /// - `db`: the connection to write with; the pages are written in one
     ///   transaction of their own.
+    /// - `sanitising`: the content write service of the process, which tags
+    ///   each new page's empty body for its row
+    ///   ([`ContentSanitising::empty_body`]).
     /// - `pages`: the pages to create, in order, so their ids grow in that
     ///   order.
     ///
     /// A page whose title a live page already has is left out, as
     /// [`super::authors::Model::seed_authors`] leaves out a name. Each page
-    /// gets the slug that its title gives ([`Model::generate_slug`]).
+    /// gets the slug that its title gives ([`Model::generate_slug`]), and
+    /// the empty body as a create stores it, tagged for the page under the
+    /// id reserved for it ([`reserve_id`]), so that the E2E suite's reads of
+    /// a seed page's body are verbatim, as a created page's are, and never
+    /// count as a fallback (editor.md §8.2).
     ///
     /// Returns how many pages it created.
     ///
     /// # Errors
     ///
     /// [`ModelError::DbErr`] when a query fails. Nothing is written then.
-    pub async fn seed_pages<C>(db: &C, pages: &[SeedPage]) -> ModelResult<u64>
+    pub async fn seed_pages<C>(
+        db: &C,
+        sanitising: &ContentSanitising,
+        pages: &[SeedPage],
+    ) -> ModelResult<u64>
     where
         C: ConnectionTrait + TransactionTrait,
     {
@@ -1047,15 +1177,22 @@ impl Model {
             if same_title.count(&txn).await? > 0 {
                 continue;
             }
-            ActiveModel {
-                title: ActiveValue::Set(page.title.to_owned()),
-                slug: ActiveValue::Set(Self::generate_slug(&txn, page.title).await?),
-                internal_note: ActiveValue::Set(page.internal_note.map(str::to_owned)),
-                published: ActiveValue::Set(page.published),
-                ..Default::default()
-            }
-            .insert(&txn)
-            .await?;
+            let id = reserve_id(&txn).await?;
+            sanitising
+                .empty_body(ContentEntity::Pages, id)
+                .page_columns(
+                    id,
+                    ActiveModel {
+                        id: ActiveValue::Set(id),
+                        title: ActiveValue::Set(page.title.to_owned()),
+                        slug: ActiveValue::Set(Self::generate_slug(&txn, page.title).await?),
+                        internal_note: ActiveValue::Set(page.internal_note.map(str::to_owned)),
+                        published: ActiveValue::Set(page.published),
+                        ..Default::default()
+                    },
+                )
+                .insert(&txn)
+                .await?;
             created += 1;
         }
         txn.commit().await?;
@@ -1068,6 +1205,9 @@ impl Model {
     /// - `txn`: the save's transaction, begun with [`begin_new_page`], so
     ///   that a made slug's retry sees the save that took the slug; the
     ///   caller commits it, or rolls it back on any error.
+    /// - `sanitising`: the content write service of the process, which
+    ///   stores the new page's empty body, tagged for its row
+    ///   ([`ContentSanitising::empty_body`]).
     /// - `actor`: who creates it: the signed-in account
     ///   ([`Actor::User`]), whose id becomes `created_by` and `updated_by`,
     ///   or [`Actor::System`], which leaves both NULL (ADR 0011 §2).
@@ -1078,8 +1218,18 @@ impl Model {
     ///
     /// The slug is the typed one or, when `input` has none, the one that the
     /// title gives (ADR 0018 §2.3; the module documentation says how a made
-    /// slug that another save took is made again). `id`, `created_at` and `updated_at` come from the database:
-    /// the identity and the `CURRENT_TIMESTAMP` defaults, the start of `txn`.
+    /// slug that another save took is made again). The id is reserved from
+    /// the table's identity first ([`reserve_id`], in `txn`), so that the
+    /// body's tag can bind it; `created_at` and `updated_at` come from the
+    /// `CURRENT_TIMESTAMP` defaults, the start of `txn`. The body is the
+    /// empty one: a create takes none, as a post's does, and the page form's
+    /// editor comes with the first save (editor.md §4.5, "As built"). It is
+    /// stored as the content write service stores any body, with the
+    /// current policy and its tag for this page, so that the page's first
+    /// read, the edit form's right after the create, serves it verbatim and
+    /// never counts as a fallback (editor.md §8.2); no sanitiser runs, so a
+    /// create never waits for a permit. A create that is refused leaves its
+    /// reserved id unused, as a rolled-back insert leaves an identity value.
     ///
     /// # Errors
     ///
@@ -1091,17 +1241,81 @@ impl Model {
     /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn create(
         txn: &DatabaseTransaction,
+        sanitising: &ContentSanitising,
         actor: Actor,
         input: &PageInput,
         request_id: Option<String>,
     ) -> ModelResult<Self> {
-        let page = inserted(save_row(txn, RowWrite::Insert, actor, input).await?)?;
+        let id = reserve_id(txn).await?;
+        let body = sanitising.empty_body(ContentEntity::Pages, id);
+        let new = NewRow { id, body: &body };
+        let page = inserted(save_row(txn, RowWrite::Insert(new), actor, input).await?)?;
         record_save(txn, actor, &page, Reason::Create, None, None, request_id).await?;
         Ok(page)
     }
 
-    /// Copies the live page `source_id` as `actor` (Clone, ADR 0018 §2.4):
-    /// a new page with its title, internal note, content and SEO description,
+    /// Reads the live page `source_id` and makes its copy ready (Clone, ADR
+    /// 0018 §2.4), before the copy's transaction: reserves the copy's id
+    /// from the table's identity, then has the content write service make
+    /// the copy's body for that id ([`ContentSanitising::copy_body`]), so
+    /// that the copy's body goes in as the service stores it, tagged for the
+    /// copy's own row (editor.md §8.1, §8.3): the source's stored bytes when
+    /// their tag verifies, as every read of the source serves them, and the
+    /// sanitiser's output of any other body.
+    ///
+    /// - `db`: the pool. Nothing is held across the sanitiser, which may take
+    ///   seconds: the source is read and the id reserved first, each on a
+    ///   connection of its own that goes back to the pool at once.
+    /// - `sanitising`: the content write service of the process.
+    /// - `source_id`: the id of the page to copy, a published or a hidden
+    ///   one.
+    ///
+    /// The source is read without a lock and is not written: an edit of it,
+    /// or its move to the trash, that commits meanwhile leaves the copy with
+    /// the page as this read saw it, as if the copy came first. A reserved id
+    /// that no copy takes, for a refused or a busy copy or one whose
+    /// transaction rolled back, stays unused, as an identity value of a
+    /// rolled-back insert does.
+    ///
+    /// Answers [`Busy`] when the source's body must go through the sanitiser
+    /// and no permit became free in time; nothing was written then, as for
+    /// [`PreparedCopy::Refused`]. A source body whose tag verifies is never
+    /// either: it needs no sanitiser.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityNotFound`] when no live page has `source_id`, a
+    ///   trashed one included;
+    /// - every error of [`ContentSanitising::copy_body`];
+    /// - [`ModelError::DbErr`] when a statement fails.
+    pub async fn prepare_copy(
+        db: &DatabaseConnection,
+        sanitising: &ContentSanitising,
+        source_id: i64,
+    ) -> ModelResult<Result<PreparedCopy, Busy>> {
+        let source = Self::find_live_by_id(db, source_id).await?;
+        let id = reserve_id(db).await?;
+        let body = SourceBody {
+            entity: ContentEntity::Pages,
+            id: source.id,
+            content: source.content.clone(),
+            policy: source.content_policy.clone(),
+            mac: source.content_mac.clone(),
+        };
+        Ok(match sanitising.copy_body(body, id).await? {
+            Err(busy) => Err(busy),
+            Ok(CopiedContent::Refused(finding)) => Ok(PreparedCopy::Refused(finding)),
+            Ok(CopiedContent::Copied(body)) => Ok(PreparedCopy::Ready(Box::new(CopySource {
+                source,
+                id,
+                body,
+            }))),
+        })
+    }
+
+    /// Copies a page as `actor` (Clone, ADR 0018 §2.4) with what
+    /// [`Self::prepare_copy`] made ready: a new page with the reserved id
+    /// and the source's title, internal note, content and SEO description,
     /// hidden, then its revision 1 and its `create` entry, which names the
     /// source page ([`pages::clone_entry_details`]), in `txn` (ADR 0011 §5,
     /// §7). Returns the stored copy.
@@ -1113,60 +1327,61 @@ impl Model {
     ///   whose id becomes the copy's `created_by` and `updated_by`, or
     ///   [`Actor::System`], which leaves both NULL (ADR 0011 §2). The
     ///   source's audit columns are not copied.
-    /// - `source_id`: the id of the page to copy, a published or a hidden
-    ///   one.
+    /// - `copy`: the source page as read, the copy's reserved id and its
+    ///   body, tagged for that id.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
     /// The copy's slug is the source's with the first number that no page,
     /// live or trashed, has ([`slug::clone_slug`]); a slug that another save
     /// took meanwhile is made once more, as a create's made slug is (the
-    /// module documentation). The source page is read without a lock and is
-    /// not written: an edit of it that commits meanwhile leaves the copy with
-    /// the version that this read saw, as if the copy came first. The entry
-    /// is labelled with the copy's title, which is the source's. The copy's
-    /// content is, for now, the source's stored bytes, written as they are
-    /// and without a tag: this is interim, until the content write service
-    /// writes page bodies, which this copy must then go through
-    /// ([`RowValues::content`] says why).
+    /// module documentation). The entry is labelled with the copy's title,
+    /// which is the source's. The copy's body is the one that every read of
+    /// the source served when it was read, its stored bytes or
+    /// `S(source.content)`, with the current policy and its own tag
+    /// (`StoredContent::page_columns`), in the insert's one statement.
     ///
     /// # Errors
     ///
-    /// - [`ModelError::EntityNotFound`] when no live page has `source_id`, a
-    ///   trashed one included, before anything is written;
     /// - [`SlugTaken`] ([`slug_taken`]) when the index refused the made slug
     ///   twice; `txn` is aborted then, and only a rollback is left to do;
     /// - every error of `revisions::record_save`, among them a refused
     ///   activity entry;
-    /// - [`ModelError::DbErr`] when another statement fails.
+    /// - [`ModelError::DbErr`] when another statement fails, among them the
+    ///   primary key's refusal of an id that another copy took, which only a
+    ///   [`CopySource`] used twice can cause.
     pub async fn create_copy(
         txn: &DatabaseTransaction,
         actor: Actor,
-        source_id: i64,
+        copy: &CopySource,
         request_id: Option<String>,
     ) -> ModelResult<Self> {
-        let source = Self::find_live_by_id(txn, source_id).await?;
-        let copy = insert_with_made_slug(
+        let page = insert_with_made_slug(
             txn,
             actor,
-            &RowValues::copy_of(&source),
-            MadeSlug::CopyOf(&source.slug),
+            &RowValues::copy_of(&copy.source),
+            MadeSlug::CopyOf(&copy.source.slug),
+            NewRow {
+                id: copy.id,
+                body: &copy.body,
+            },
         )
         .await?;
         record_save(
             txn,
             actor,
-            &copy,
+            &page,
             Reason::Create,
             None,
-            Some(pages::clone_entry_details(source.id)),
+            Some(pages::clone_entry_details(copy.source.id)),
             request_id,
         )
         .await?;
-        Ok(copy)
+        Ok(page)
     }
 
-    /// The page's revision snapshot: its properties as stored (ADR 0011 §4).
+    /// The page's revision snapshot: its properties and its body as stored
+    /// (ADR 0011 §4).
     #[must_use]
     pub fn revision_snapshot(&self) -> PageRevision {
         PageRevision {
@@ -1175,28 +1390,59 @@ impl Model {
             internal_note: self.internal_note.clone(),
             seo_description: self.seo_description.clone(),
             published: self.published,
+            content: self.content.clone(),
         }
     }
 }
 
+/// Takes the next value of the identity of `pages.id` for a new page, whose
+/// body's tag binds the id before the insert: a copy's ([`Model::prepare_copy`])
+/// and a create's ([`Model::create`], [`Model::seed_pages`]).
+///
+/// - `db`: the pool, for a copy, whose body is made before its transaction,
+///   or the transaction of a create. `nextval` is never rolled back, so the
+///   value is the caller's whatever its transactions do.
+///
+/// The insert then states the id, which the column takes (`GENERATED BY
+/// DEFAULT AS IDENTITY`, ADR 0009): no other insert gets the same value from
+/// the identity.
+///
+/// # Errors
+///
+/// The database's error.
+async fn reserve_id<C>(db: &C) -> ModelResult<i64>
+where
+    C: ConnectionTrait,
+{
+    let sql = "SELECT nextval(pg_get_serial_sequence('pages', 'id'))";
+    let id = db
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(sql.to_owned()))?
+        .try_get_by_index(0)?;
+    Ok(id)
+}
+
 impl ActiveModel {
-    /// Saves `input` over this live page as `actor`: the row, then its next
+    /// Saves `edit` over this live page as `actor`: the row, then its next
     /// revision and the `update` entry (`revert` for a save that was loaded
     /// from an earlier revision) with the names of the fields that changed
-    /// since the latest revision, in `txn` (ADR 0011 §7), and returns the
-    /// stored row.
+    /// since the latest revision, the body among them, in `txn` (ADR 0011
+    /// §7), and returns the stored row.
     ///
     /// - `self`: the page, from a stored row (`into_active_model`). Only its
-    ///   `id` is read: the columns the edit writes come from `input`, so a
+    ///   `id` is read: the columns the edit writes come from `edit`, so a
     ///   column set on `self` is never written (parity SHR-10).
     /// - `txn`: the save's transaction; the caller commits it, or rolls it
     ///   back on any error.
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
-    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are,
-    ///   and so does the content.
-    /// - `input`: the properties, checked with `PageSave::Edit`, so it states
-    ///   the slug, which is stored as it is: an edit never makes one from the
-    ///   title (ADR 0018 §2.3), and a changed title keeps the slug.
+    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
+    /// - `edit`: the properties, checked with `PageSave::Edit`, so they
+    ///   state the slug, which is stored as it is: an edit never makes one
+    ///   from the title (ADR 0018 §2.3), and a changed title keeps the slug;
+    ///   and the body that the content write service accepted for this page,
+    ///   which sets the body, its policy and its tag in the same `UPDATE`, or
+    ///   none, which keeps the stored body and its two columns as they are.
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
@@ -1210,7 +1456,7 @@ impl ActiveModel {
     /// # Errors
     ///
     /// - [`ModelError::Any`] with [`EditPageError::NoId`] when `self` has no
-    ///   `id`, and with [`EditPageError::NoSlug`] when `input` has no slug,
+    ///   `id`, and with [`EditPageError::NoSlug`] when the input has no slug,
     ///   both before any query;
     /// - [`ModelError::EntityNotFound`] when no live page has the id;
     /// - [`SlugTaken`] ([`slug_taken`]) when another live page already has
@@ -1224,12 +1470,12 @@ impl ActiveModel {
         self,
         txn: &DatabaseTransaction,
         actor: Actor,
-        input: &PageInput,
+        edit: PageEdit<'_>,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
         let id = self.stored_id()?;
-        let page = save_row(txn, RowWrite::Update(id), actor, input)
+        let page = save_row(txn, RowWrite::Update(id, edit.content), actor, edit.input)
             .await?
             .ok_or(ModelError::EntityNotFound)?;
         record_save(

@@ -599,6 +599,10 @@ export const hu = {
         // Whether a live menu item links the page, as
         // `resources.pages.menu_item` says.
         has_menu_item: "Menüpont",
+        // The body editor's label; the history shows the server's sanitised
+        // display copy of the body under it, never the stored bytes
+        // (ADR 0011 §4).
+        content: "Tartalom",
       },
       // The help texts under the inputs (SHR-08): where the public site shows
       // the value. The page's address is its „link”, because „cím” is also
@@ -615,6 +619,28 @@ export const hu = {
           "A keresők a találatok között, a megosztott hivatkozások az előnézetükben mutatják az oldal leírásaként.",
         published:
           "Bekapcsolva az oldal a mentés után megjelenik a honlapon, kikapcsolva rejtett.",
+        // Under the body editor (PAGE-02): the body is saved only when it
+        // changed, so a save of the other tab keeps it as it is.
+        content:
+          "Az oldal szövege, ahogy a honlapon megjelenik. A mentés csak akkor küldi el, ha megváltoztattad.",
+      },
+      // The „Tartalom” tab around the body editor.
+      content: {
+        // On the create page: the server's create takes no body.
+        after_create:
+          "A tartalmat az első mentés után lehet megírni: a „Mentés és szerkesztés” az oldal szerkesztőoldalára visz, ahol a „Tartalom” lapon folytathatod.",
+        // While the body is read.
+        loading: "A tartalom betöltése…",
+        // When it could not be read; „Újra” reads it again.
+        unreadable:
+          "A tartalmat nem sikerült betölteni, ezért most nem szerkeszthető. Az oldal többi adata menthető.",
+        retry: "Újra",
+      },
+      tabs: {
+        // What a screen reader calls the row of tabs.
+        label: "Az oldal lapjai",
+        properties: "Tulajdonságok",
+        content: "Tartalom",
       },
       // Under the slug of a published page whose slug the form changes
       // (ADR 0018 §2.3).
@@ -2109,7 +2135,8 @@ export const hu = {
     //   happen by construction; the editor then shows the finding without a
     //   position instead of filling these with a null `index`.
     // - `content_too_large` gets `actual` and `limit` in bytes, which the
-    //   editor fills in as sizes („2 MB”, ADR 0021 §5), so the message has no
+    //   admin fills in as sizes („2 MB”, ADR 0021 §5; `displayParams` of
+    //   `src/api/error-envelope.ts`), so the message has no
     //   unit of its own. Both numbers measure the same thing (`measured`:
     //   the submitted body, or what the sanitiser wrote from it), so the
     //   message never sets a limit against a size it does not apply to.
@@ -2151,7 +2178,8 @@ export const hu = {
     // The server is checking or hashing as many passwords as it can (the
     // sign-ins, the password changes, the issue of a temporary password), its
     // database is too slow for another sign-in, or it is sanitising as many
-    // rich-text bodies as it may (a post saved with its body). It says nothing
+    // rich-text bodies as it may (a post or a page saved with its body, the
+    // copy of a page whose body came in another way). It says nothing
     // about what was typed or written, nothing was saved, and a few seconds
     // later it works again.
     server_busy:
