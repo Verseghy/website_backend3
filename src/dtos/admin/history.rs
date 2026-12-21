@@ -138,9 +138,9 @@ pub enum ActivityAction {
     MediaFolderCreate,
     /// A file was uploaded to the media library.
     MediaUpload,
-    /// A media file was renamed.
+    /// A file or a folder of the media library was renamed.
     MediaRename,
-    /// A media file was moved to another folder.
+    /// A file or a folder of the media library was moved to another folder.
     MediaMove,
     /// A media file was moved to the media trash.
     MediaDelete,

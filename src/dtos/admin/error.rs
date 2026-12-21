@@ -233,7 +233,10 @@
 //! `media.name_too_long` and the `409` `media.name_taken`
 //! (`dtos::admin::media`). Its upload adds `media.type_not_allowed` and the
 //! `409` `media.file_exists`, which asks the editor to choose: replace the
-//! file or keep both.
+//! file or keep both. A rename or a move adds `media.top_folder`,
+//! `media.fixed_folder`, `media.move_into_itself` and
+//! `media.extension_changed`, and answers a name that the target folder has
+//! with `media.name_taken`.
 //!
 //! The upload model adds the image refusals of ADR 0015 §6 and §7 and the
 //! four CPU limits of ADR 0033 §4 (`image_*`), and the free-space refusal
@@ -747,6 +750,29 @@ pub enum ErrorCode {
     /// `file`; `params`: `name`, the name of the file that is there.
     #[serde(rename = "media.file_exists")]
     MediaFileExists,
+    /// `422`: a rename or a move of `uploads` itself, the media library's
+    /// top folder, whose path every address of the library starts with.
+    /// `field`: `path`.
+    #[serde(rename = "media.top_folder")]
+    MediaTopFolder,
+    /// `422`: a rename or a move of a folder that backend3 names by its path,
+    /// or of one that holds such a folder: so far `uploads/diaktoll`, where
+    /// every Diáktoll issue's PDF lies (`domain::media_paths::FIXED_FOLDERS`).
+    /// `field`: `path`.
+    #[serde(rename = "media.fixed_folder")]
+    MediaFixedFolder,
+    /// `422`: a folder moved into itself or into a folder below it. `field`:
+    /// `folder`.
+    #[serde(rename = "media.move_into_itself")]
+    MediaMoveIntoItself,
+    /// `422`: a renamed file whose new name does not end in the extension of
+    /// its old one, compared without ASCII case: the media server types a
+    /// file by its extension, and a rename reads no content to check another
+    /// one (ADR 0015 §6). `field`: `name`; no `params`: the admin's dialog
+    /// names the extension before the rename, and the `description` names it
+    /// for a script.
+    #[serde(rename = "media.extension_changed")]
+    MediaExtensionChanged,
     /// `422`: a new password has fewer than 12 characters, counted as Unicode
     /// characters after NFC normalisation. `field`: the new password;
     /// `params`: `min`, the limit.
@@ -914,6 +940,10 @@ impl ErrorCode {
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
             | Self::MediaTypeNotAllowed
+            | Self::MediaTopFolder
+            | Self::MediaFixedFolder
+            | Self::MediaMoveIntoItself
+            | Self::MediaExtensionChanged
             // The password rule (ADR 0006 §6).
             | Self::PasswordTooShort
             | Self::PasswordTooLong
@@ -1220,6 +1250,17 @@ impl ErrorCode {
             Self::MediaFileExists => {
                 "The folder already has a file with this name; choose to replace it or to keep both"
             }
+            Self::MediaTopFolder => {
+                "The media library's top folder, uploads, cannot be renamed or moved"
+            }
+            Self::MediaFixedFolder => {
+                "A folder that backend3 names by its path, such as uploads/diaktoll of the Diáktoll \
+                 issues' PDFs, cannot be renamed or moved"
+            }
+            Self::MediaMoveIntoItself => {
+                "A folder cannot be moved into itself or into a folder below it"
+            }
+            Self::MediaExtensionChanged => "A renamed file keeps the extension of its old name",
             Self::PasswordTooShort => "The new password has fewer than 12 characters",
             Self::PasswordTooLong => "The new password has more than 128 characters",
             Self::PasswordUnchanged => "The new password is the same as the current one",
@@ -1545,6 +1586,18 @@ mod tests {
                 "media.type_not_allowed",
             ),
             (ErrorCode::MediaFileExists, 409, "media.file_exists"),
+            (ErrorCode::MediaTopFolder, 422, "media.top_folder"),
+            (ErrorCode::MediaFixedFolder, 422, "media.fixed_folder"),
+            (
+                ErrorCode::MediaMoveIntoItself,
+                422,
+                "media.move_into_itself",
+            ),
+            (
+                ErrorCode::MediaExtensionChanged,
+                422,
+                "media.extension_changed",
+            ),
             (ErrorCode::PasswordTooShort, 422, "password.too_short"),
             (ErrorCode::PasswordTooLong, 422, "password.too_long"),
             (ErrorCode::PasswordUnchanged, 422, "password.unchanged"),
@@ -1622,7 +1675,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "media.top_folder" | "media.fixed_folder" | "media.move_into_itself" | "media.extension_changed" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
