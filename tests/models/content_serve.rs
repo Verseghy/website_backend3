@@ -34,14 +34,10 @@
 
 use std::{
     num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        mpsc::{self, Sender},
-    },
+    sync::mpsc::{self, Sender},
     time::Duration,
 };
 
-use async_trait::async_trait;
 use backend3::{
     controllers::admin::content_serving,
     domain::{
@@ -65,19 +61,19 @@ use backend3::{
         posts::Model,
     },
 };
-use loco_rs::{
-    cache::{
-        Cache, CacheDriver, CacheError, CacheResult,
-        drivers::{inmem, null},
-    },
-    config::InMemCacheConfig,
-};
+use loco_rs::cache::Cache;
 use prometheus_client::{encoding::text::encode, registry::Registry};
 use sea_orm::ConnectionTrait;
 use tokio::sync::oneshot;
 
 use super::posts_write::{create, flagged};
-use crate::{requests::request_log::Log, support::with_app};
+use crate::{
+    requests::request_log::Log,
+    support::{
+        caches::{Recording, memory_cache, null_cache},
+        with_app,
+    },
+};
 
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
@@ -142,77 +138,6 @@ fn tag_under(policy: &str, byte: u8, content: &str) -> String {
         hex
     });
     format!("k{}:{hex}", key(byte).id())
-}
-
-/// An insert that [`Recording`] saw: its key, and its expiry, `None` for an
-/// insert without one.
-type Insert = (String, Option<Duration>);
-
-/// A cache driver that records every insert with its expiry, `None` for an
-/// insert without one, and whose reads fail when `failing_reads` says so.
-#[derive(Clone, Default)]
-struct Recording {
-    /// The key and the expiry of each insert, in order.
-    inserts: Arc<Mutex<Vec<Insert>>>,
-    /// Whether every read fails, as a cache that is down would.
-    failing_reads: bool,
-}
-
-impl Recording {
-    /// The inserts so far.
-    fn inserts(&self) -> Vec<Insert> {
-        self.inserts.lock().expect("the inserts").clone()
-    }
-
-    /// Records an insert.
-    fn record(&self, key: &str, expiry: Option<Duration>) {
-        self.inserts
-            .lock()
-            .expect("the inserts")
-            .push((key.to_owned(), expiry));
-    }
-}
-
-#[async_trait]
-impl CacheDriver for Recording {
-    async fn ping(&self) -> CacheResult<()> {
-        Ok(())
-    }
-
-    async fn contains_key(&self, _key: &str) -> CacheResult<bool> {
-        Ok(false)
-    }
-
-    async fn get(&self, _key: &str) -> CacheResult<Option<String>> {
-        if self.failing_reads {
-            Err(CacheError::Any("the cache is down".into()))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn insert(&self, key: &str, _value: &str) -> CacheResult<()> {
-        self.record(key, None);
-        Ok(())
-    }
-
-    async fn insert_with_expiry(
-        &self,
-        key: &str,
-        _value: &str,
-        duration: Duration,
-    ) -> CacheResult<()> {
-        self.record(key, Some(duration));
-        Ok(())
-    }
-
-    async fn remove(&self, _key: &str) -> CacheResult<()> {
-        Ok(())
-    }
-
-    async fn clear(&self) -> CacheResult<()> {
-        Ok(())
-    }
 }
 
 /// A read path of its own, with the registry that its metrics are on.
@@ -303,16 +228,6 @@ impl Reader {
             .expect("no panic")
             .expect("a turn")
     }
-}
-
-/// The `Null` cache, which keeps nothing: the test configuration's.
-fn null_cache() -> Cache {
-    Cache::new(null::new())
-}
-
-/// The in-memory cache of the other configurations.
-fn memory_cache() -> Cache {
-    inmem::new(&InMemCacheConfig { max_capacity: 1000 })
 }
 
 /// Post 7 with `content` and `mac` under the current policy.
@@ -872,10 +787,7 @@ async fn every_copy_is_kept_with_its_expiry_and_a_cache_that_fails_is_a_miss() {
 
     // A cache whose reads fail is a miss: the read makes its copy, answers
     // as ever, logs a warning and still offers the copy to the cache.
-    let failing = Recording {
-        failing_reads: true,
-        ..Recording::default()
-    };
+    let failing = Recording::failing();
     let cache = Cache::new(Box::new(failing.clone()));
     let (log, guard) = Log::capture();
     assert_eq!(

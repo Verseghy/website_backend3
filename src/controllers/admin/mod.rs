@@ -74,6 +74,7 @@ pub mod canteen_weeks;
 pub mod client_context;
 pub mod colleagues;
 pub mod credentials;
+pub mod dashboard;
 pub mod diaktoll;
 pub mod dishes;
 pub mod events;

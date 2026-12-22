@@ -48,36 +48,9 @@ import {
   shiftMonth,
   shiftMonths,
   weekdayOf,
-  type CalendarMonth,
 } from "./calendar-days"
 import { useCalendarToday } from "./CalendarClock"
-
-/** The months of the year as the keys of `app.form.calendar.months` name them. */
-const MONTH_NAMES = [
-  "january",
-  "february",
-  "march",
-  "april",
-  "may",
-  "june",
-  "july",
-  "august",
-  "september",
-  "october",
-  "november",
-  "december",
-] as const
-
-/**
- * The Hungarian name of a month.
- *
- * @param t - the typed translate function.
- * @param month - the month.
- * @returns the name, such as „október”.
- */
-function monthName(t: TypedTranslate, { month }: CalendarMonth): string {
-  return t(`app.form.calendar.months.${MONTH_NAMES[month - 1] ?? "january"}`)
-}
+import { monthName, yearMonthName } from "./month-name"
 
 /**
  * The name of a day that its button has: „2026. október 24., szombat”.
@@ -181,10 +154,7 @@ export function DayCalendar({
           <ChevronLeft />
         </Button>
         <div id={titleId} aria-live="polite" className="font-medium">
-          {t("app.form.calendar.month", {
-            year: shown.year,
-            month: monthName(t, shown),
-          })}
+          {yearMonthName(t, shown)}
         </div>
         <Button
           type="button"

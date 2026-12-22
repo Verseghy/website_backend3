@@ -15,7 +15,7 @@
  * @returns the query string, with its `?`.
  */
 export function filterSearch(
-  filter: Readonly<Record<string, string | number>>
+  filter: Readonly<Record<string, string | number | boolean>>
 ): string {
   const displayed = Object.keys(filter).map((name) => [name, true] as const)
   const params = new URLSearchParams({

@@ -73,8 +73,10 @@
  * list whose order the editors set by hand, `LIST_ORDER_METHODS`
  * (`./list-order-methods.ts`, `./list-order-handlers.ts`), one ISO week of
  * the canteen's days, `CANTEEN_WEEK_METHODS` (`./canteen-week-methods.ts`),
- * and the rename and the move of a media library entry with the posts and
- * pages that name it, `MEDIA_METHODS` (`./media-methods.ts`).
+ * the rename and the move of a media library entry with the posts and
+ * pages that name it, `MEDIA_METHODS` (`./media-methods.ts`), and the figures
+ * of the dashboard, `DASHBOARD_METHODS` (`./dashboard-methods.ts`), the one
+ * method of a name that is no resource.
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -103,6 +105,7 @@ import {
 } from "./canteen-week-methods"
 import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
 import { CONTENT_METHODS, type ContentMethods } from "./content-methods"
+import { DASHBOARD_METHODS, type DashboardMethods } from "./dashboard-methods"
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
 import {
   DISH_PICKER_METHODS,
@@ -176,6 +179,7 @@ export const ALL_METHODS = [
   ...LIST_ORDER_METHODS,
   ...CANTEEN_WEEK_METHODS,
   ...MEDIA_METHODS,
+  ...DASHBOARD_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -201,7 +205,8 @@ export type AdminDataProvider = DataProvider &
   TreeMethods &
   ListOrderMethods &
   CanteenWeekMethods &
-  MediaMethods
+  MediaMethods &
+  DashboardMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

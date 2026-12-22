@@ -15,6 +15,7 @@ pub mod canteen_weeks;
 pub mod colleagues;
 pub mod content;
 pub mod credentials;
+pub mod dashboard;
 pub mod diaktoll;
 pub mod dishes;
 pub mod error;

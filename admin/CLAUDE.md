@@ -121,7 +121,11 @@ ADR 0005 (bindings) before changing anything here.
   registered with the media library's handlers, which also give the
   `media` resource the trash's `restore`, `purge` and `restoreMany` of its
   items by trash id, and list the media trash as its `getList` with the
-  `trash` filter (ADR 0111, ADR 0110). They are called through
+  `trash` filter (ADR 0111, ADR 0110), and `getDashboard`, the
+  dashboard's sections that the account may see
+  (`src/data-provider/dashboard-methods.ts`), whose handler
+  `handlers.ts` lists under the name `dashboard`, which is no resource. They
+  are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource

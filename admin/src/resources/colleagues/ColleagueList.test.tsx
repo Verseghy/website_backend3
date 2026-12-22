@@ -55,6 +55,9 @@ const COLLEAGUES: readonly ColleagueResponse[] = [
   },
 ]
 
+/** What is not the list's: the session, and the figures of the landing page. */
+const SHELL_REQUESTS = new Set(["/api/admin/auth/me", "/api/admin/dashboard"])
+
 /**
  * An invented account with `edit colleagues`: every colleague action but the
  * permanent delete, which needs the `admin` role.
@@ -121,6 +124,8 @@ function mountAdmin(
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(me)
+      case "/api/admin/dashboard":
+        return Response.json({})
       case "/api/admin/colleagues":
         return Response.json({ data: colleagues, total: colleagues.length })
       // The edit form that a row opens.
@@ -164,7 +169,7 @@ function mountAdmin(
     listRequests: () =>
       fetch.mock.calls
         .map(([input]) => String(input))
-        .filter((url) => url !== "/api/admin/auth/me"),
+        .filter((url) => !SHELL_REQUESTS.has(url)),
   }
 }
 

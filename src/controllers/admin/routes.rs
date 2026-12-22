@@ -123,7 +123,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, canteen_weeks,
-    colleagues, credentials, diaktoll, dishes, error_response, events, history, labels,
+    colleagues, credentials, dashboard, diaktoll, dishes, error_response, events, history, labels,
     media_library, media_trash, menu_items, notices, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
@@ -217,6 +217,11 @@ pub fn table() -> Vec<AdminRoute> {
             Requirement::AnyActiveUser,
             two_factor::regenerate,
         ),
+        // The dashboard (NEW-12, NAV-02), where every account lands, so it asks
+        // for a session only. The handler puts a section into the answer only
+        // for an account that holds its permissions (ADR 0019 §6, ADR 0007
+        // §4), and an account that holds none gets an empty answer.
+        AdminRoute::get("/dashboard", dashboard::READ, dashboard::show),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
         // (ADR 0007 §4). The access map offers the screens to `edit labels`

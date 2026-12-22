@@ -60,7 +60,10 @@ test("a signed-in page refreshes its session on activity, at most every 10 minut
       calls.push(request.url())
     }
   })
-  const dashboard = page.getByTestId("dashboard")
+  // The greeting: a click on it leads nowhere, unlike one on a waiting draft.
+  const dashboard = page.getByRole("heading", {
+    name: "Üdv a Verseghy-adminban!",
+  })
 
   // The first activity after the page loads refreshes at once.
   const first = await refreshAfter(page, () => dashboard.click())

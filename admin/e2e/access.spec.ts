@@ -126,9 +126,13 @@ test.describe("the access map", () => {
       ).toHaveAttribute("href", `/admin/${resource}`)
     }
 
-    // The page load asked /auth/me and nothing else: the sidebar's access
-    // questions were answered from it.
-    expect(new Set(apiPaths)).toEqual(new Set(["/api/admin/auth/me"]))
+    // The page load asked /auth/me and what the dashboard itself shows, and
+    // nothing else: the sidebar's access questions were answered from the
+    // first.
+    await expect(page.getByTestId("post-statistics")).toBeVisible()
+    expect(new Set(apiPaths)).toEqual(
+      new Set(["/api/admin/auth/me", "/api/admin/dashboard"])
+    )
   })
 
   test("leaves the pages that are no resource open", async ({ page }) => {

@@ -38,6 +38,7 @@ pub mod content_normalize;
 pub mod create_account;
 pub mod credentials;
 pub mod cursor;
+pub mod dashboard;
 pub mod database_failure;
 pub mod database_target;
 pub mod date_text;

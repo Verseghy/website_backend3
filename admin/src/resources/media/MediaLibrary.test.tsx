@@ -97,6 +97,9 @@ function mountAdmin(
     if (url.pathname === "/api/admin/auth/me") {
       return json(200, me)
     }
+    if (url.pathname === "/api/admin/dashboard") {
+      return json(200, {})
+    }
     if (url.pathname === "/api/admin/media/folders") {
       const { parent, name } = JSON.parse(String(init?.body)) as {
         parent: string

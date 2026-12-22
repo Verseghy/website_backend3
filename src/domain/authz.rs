@@ -489,8 +489,10 @@ pub enum Requirement {
     /// §4), such as `POST /auth/login`.
     Public,
     /// Any account with a valid session, whatever it holds: the account's
-    /// own screens („Fiókom”, ADR 0007 §4). The session check already
-    /// refuses an inactive, trashed or anonymised account (ADR 0006 §1).
+    /// own screens („Fiókom”, ADR 0007 §4), and the dashboard, whose
+    /// sections ask for their own permissions (ADR 0019 §6). The session
+    /// check already refuses an inactive, trashed or anonymised account
+    /// (ADR 0006 §1).
     AnyActiveUser,
     /// The `admin` role itself, which no extra grant gives: permanent
     /// delete and figures about individual people (ADR 0007 §2).

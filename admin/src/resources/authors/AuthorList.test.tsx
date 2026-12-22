@@ -46,6 +46,9 @@ const AUTHORS: readonly AuthorResponse[] = [
   },
 ]
 
+/** What is not the list's: the session, and the figures of the landing page. */
+const SHELL_REQUESTS = new Set(["/api/admin/auth/me", "/api/admin/dashboard"])
+
 /** An invented account with every author action but the permanent delete. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
@@ -86,6 +89,8 @@ function mountAdmin(
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(me)
+      case "/api/admin/dashboard":
+        return Response.json({})
       case "/api/admin/authors":
         return Response.json({ data: authors, total: authors.length })
       case "/api/admin/authors/2":
@@ -130,7 +135,7 @@ function mountAdmin(
     listRequests: () =>
       fetch.mock.calls
         .map(([input]) => String(input))
-        .filter((url) => url !== "/api/admin/auth/me"),
+        .filter((url) => !SHELL_REQUESTS.has(url)),
   }
 }
 

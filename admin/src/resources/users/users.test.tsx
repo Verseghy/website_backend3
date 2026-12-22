@@ -162,6 +162,8 @@ function mountAdmin(entry: string, users = [ANNA, BELA], me = ME) {
     switch (`${method} ${pathname}`) {
       case "GET /api/admin/auth/me":
         return json(200, me)
+      case "GET /api/admin/dashboard":
+        return json(200, {})
       case "GET /api/admin/users": {
         const rows =
           searchParams.get("trashed") === "true" ? [TRASHED_ROW] : users

@@ -110,6 +110,10 @@
 //! uploads under `uploads/posts/<id>/` are no owned files: they stay, because
 //! other documents may link to them (ADR 0011 §6).
 //!
+//! **The dashboard's figures** (ADR 0019 §6, parity NEW-12) are counted in
+//! the submodule `dashboard`: [`Model::dashboard_statistics`] and
+//! [`Model::waiting_drafts`].
+//!
 //! [`Model::seed_posts`] is the one write outside the safety net: the
 //! invented posts of the development, test and E2E seed, without a revision
 //! or an activity entry, as for the authors (ADR 0040).
@@ -160,6 +164,8 @@ use crate::domain::{
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
     v1_params::Limit,
 };
+
+mod dashboard;
 
 /// The `posts` entity, under the name Loco's generated models use.
 pub type Posts = Entity;
