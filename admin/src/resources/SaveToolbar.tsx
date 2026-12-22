@@ -11,7 +11,11 @@
  *   change, unsaved. On a create form such a change is lost with the form.
  *   An open history panel shows the new revision. The number of a revision
  *   loaded into the form is a form value too, so the next save is an edit.
- * - „Mentés és új” opens an empty create form.
+ * - „Mentés és új” opens an empty create form: on an edit page it leads to
+ *   the create page, and on a create page that page mounts its form again
+ *   (`new-form.tsx`), so that the new form asks the server again for what it
+ *   fills in, such as the post form's today, which may be another day by
+ *   then (ADR 0018 §1.3).
  * - „Mégse” leads to the list. The kit's own goes one step back in the
  *   browser's history, which after a „Mentés és szerkesztés” is the create
  *   form, and in a newly opened tab is nothing.
@@ -50,6 +54,7 @@ import { CancelButton, FormToolbar, SaveButton } from "@/components/admin"
 import type { MessageKey } from "@/i18n/keys"
 
 import { useRefreshHistory } from "./history/history-queries"
+import { useOpenNewForm } from "./new-form"
 
 /** Props of the internal {@link SaveAndGoOnButton}. */
 interface SaveAndGoOnButtonProps {
@@ -151,6 +156,23 @@ function SaveAccessGate({ children }: { readonly children: ReactNode }) {
   )
 }
 
+/**
+ * „Mentés és új” of a create form: its page mounts a new form.
+ *
+ * A component of its own, because only a create form has a page that does
+ * this: `useOpenNewForm` throws without one, as soon as the button is shown,
+ * not once a record is saved. Leading to the create page, as the edit form's
+ * button does, would do nothing here: the router keeps the typed form.
+ *
+ * @returns the button.
+ */
+function SaveAndOpenNewFormButton() {
+  const openNewForm = useOpenNewForm()
+  return (
+    <SaveAndGoOnButton label="app.form.save_and_new" onSaved={openNewForm} />
+  )
+}
+
 /** Props of {@link SaveToolbar}. */
 export interface SaveToolbarProps {
   /**
@@ -171,7 +193,6 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
   const { hasCreate, hasEdit } = useResourceDefinition()
   const isEdit = useIsEditForm()
   const redirect = useRedirect()
-  const { reset } = useFormContext()
   const showSaved = useShowSaved()
   const refreshHistory = useRefreshHistory()
   /**
@@ -212,17 +233,14 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
         <SaveAccessGate>
           {hasCreate === true ? (
             <ResourceAccessGate action="create">
-              <SaveAndGoOnButton
-                label="app.form.save_and_new"
-                onSaved={() => {
-                  if (isEdit) {
-                    redirect("create", resource)
-                  } else {
-                    // Already there: the router would keep the typed form.
-                    reset()
-                  }
-                }}
-              />
+              {isEdit ? (
+                <SaveAndGoOnButton
+                  label="app.form.save_and_new"
+                  onSaved={() => redirect("create", resource)}
+                />
+              ) : (
+                <SaveAndOpenNewFormButton />
+              )}
             </ResourceAccessGate>
           ) : null}
           {hasEdit === true ? (

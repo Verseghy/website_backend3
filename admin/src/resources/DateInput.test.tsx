@@ -1,12 +1,21 @@
 /**
  * The date input in ra-core's form (ADR 0021 §5): it shows and reads the
  * Hungarian form, gives the form an ISO day, and never lets a text that names
- * no day be saved. As a list's filter it is tested in `users/users.test.tsx`. jsdom has no calendar popup, so `showPicker` is a stub.
+ * no day be saved, and its calendar button opens the admin's own calendar
+ * (`src/components/day-calendar/`, whose keyboard and words are tested
+ * there). As a list's filter it is tested in `users/users.test.tsx`.
  */
 import { readFileSync, readdirSync } from "node:fs"
 import { join, relative } from "node:path"
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -14,8 +23,9 @@ import {
   ResourceContextProvider,
   required,
 } from "ra-core"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
+import { CalendarClockProvider } from "@/components/day-calendar/CalendarClock"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 
@@ -24,8 +34,15 @@ import { DateInput, type DateInputProps } from "./DateInput"
 /** The label of the field under test, which its calendar button shares. */
 const LABEL = hu.resources.users.fields.last_login_before
 
+/** The words of the calendar. */
+const { calendar } = hu.app.form
+
+/** The browser's clock in every test: 2026-12-21 in Budapest. */
+const NOW = Date.parse("2026-12-21T10:00:00Z")
+
 /**
- * Mounts a form with one date input and a save button.
+ * Mounts a form with one date input and a save button, under the layout's
+ * calendar clock at {@link NOW}.
  *
  * @param day - the form's initial value.
  * @param props - further props of the input.
@@ -37,16 +54,18 @@ function mountForm(day: unknown, props: Partial<DateInputProps> = {}) {
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
     >
-      <ResourceContextProvider value="users">
-        <Form record={{ last_login_before: day }} onSubmit={onSubmit}>
-          <DateInput
-            source="last_login_before"
-            invalidMessage="errors.invalid_filter"
-            {...props}
-          />
-          <button type="submit">{hu.ra.action.save}</button>
-        </Form>
-      </ResourceContextProvider>
+      <CalendarClockProvider now={() => NOW}>
+        <ResourceContextProvider value="users">
+          <Form record={{ last_login_before: day }} onSubmit={onSubmit}>
+            <DateInput
+              source="last_login_before"
+              invalidMessage="errors.invalid_filter"
+              {...props}
+            />
+            <button type="submit">{hu.ra.action.save}</button>
+          </Form>
+        </ResourceContextProvider>
+      </CalendarClockProvider>
     </CoreAdminContext>
   )
   return onSubmit
@@ -72,11 +91,6 @@ async function saved(onSubmit: ReturnType<typeof mountForm>): Promise<unknown> {
   return (onSubmit.mock.calls[0]?.[0] as Record<string, unknown>)
     .last_login_before
 }
-
-afterEach(() => {
-  // The stub of the calendar test; jsdom has no `showPicker` of its own.
-  Reflect.deleteProperty(HTMLInputElement.prototype, "showPicker")
-})
 
 describe("DateInput", () => {
   it("shows the form's day in the Hungarian form, whatever the browser's language", () => {
@@ -203,33 +217,93 @@ describe("DateInput", () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
-  it("opens the browser's calendar from a button named like the field", async () => {
-    const showPicker = vi.fn()
-    Object.defineProperty(HTMLInputElement.prototype, "showPicker", {
-      configurable: true,
-      value: showPicker,
-    })
+  it("opens the admin's calendar on the field's day from a button named like the field, and puts the picked day into the form", async () => {
     const onSubmit = mountForm("2026-10-24")
-    const native =
-      document.querySelector<HTMLInputElement>('input[type="date"]')
-    expect(native).toHaveValue("2026-10-24")
-    expect(native).toHaveAttribute("tabindex", "-1")
+    // No hidden input of the browser's own date picker.
+    expect(document.querySelector('input[type="date"]')).toBeNull()
+    const button = screen.getByRole("button", { name: LABEL })
+    expect(button).toHaveAttribute("aria-haspopup", "dialog")
 
-    await userEvent.click(screen.getByRole("button", { name: LABEL }))
-    expect(showPicker).toHaveBeenCalledTimes(1)
-    expect(showPicker.mock.contexts[0]).toBe(native)
+    await userEvent.click(button)
+    const dialog = await screen.findByRole("dialog", { name: calendar.label })
+    expect(within(dialog).getByRole("grid")).toHaveAccessibleName(
+      "2026. október"
+    )
+    expect(
+      within(dialog)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent)
+    ).toEqual(["H", "K", "Sze", "Cs", "P", "Szo", "V"])
+    const day = within(dialog).getByRole("button", {
+      name: "2026. október 24., szombat",
+    })
+    expect(day.closest("td")).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => {
+      expect(day).toHaveFocus()
+    })
 
-    // The editor picks a day, in place of a text that names none.
+    // A week later, with the keyboard.
+    await userEvent.keyboard("{ArrowDown}{Enter}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(field()).toHaveValue("2026. 10. 31.")
+    expect(button).toHaveFocus()
+    await save()
+    expect(await saved(onSubmit)).toBe("2026-10-31")
+  })
+
+  it("puts a picked day in place of a text that names none, and opens on today's Budapest day then", async () => {
+    const onSubmit = mountForm("2026-10-24")
     await userEvent.type(field(), "x")
     await userEvent.tab()
     expect(screen.getByText(hu.errors.invalid_filter)).toBeVisible()
-    fireEvent.change(native as HTMLInputElement, {
-      target: { value: "2026-12-06" },
-    })
+
+    await userEvent.click(screen.getByRole("button", { name: LABEL }))
+    const dialog = await screen.findByRole("dialog", { name: calendar.label })
+    // The clock's day, 2026-12-21 in Budapest.
+    expect(within(dialog).getByRole("grid")).toHaveAccessibleName(
+      "2026. december"
+    )
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "2026. december 6., vasárnap",
+      })
+    )
     expect(field()).toHaveValue("2026. 12. 06.")
     expect(screen.queryByText(hu.errors.invalid_filter)).toBeNull()
     await save()
     expect(await saved(onSubmit)).toBe("2026-12-06")
+  })
+
+  it("opens the calendar on a day that is still being typed", async () => {
+    mountForm(null)
+    await userEvent.type(field(), "2027. 3. 5.")
+    await userEvent.click(screen.getByRole("button", { name: LABEL }))
+    const dialog = await screen.findByRole("dialog", { name: calendar.label })
+    expect(within(dialog).getByRole("grid")).toHaveAccessibleName(
+      "2027. március"
+    )
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "2027. március 5., péntek" })
+      ).toHaveFocus()
+    })
+  })
+
+  it("calls a text that names no day wrong with the shared message by default", async () => {
+    mountForm("2026-10-24", { invalidMessage: undefined })
+    await userEvent.type(field(), "x")
+    await userEvent.tab()
+    expect(screen.getByText(hu.app.form.invalid_day)).toBeVisible()
+  })
+
+  it("keeps the calendar closed while the field is disabled", async () => {
+    mountForm("2026-10-24", { disabled: true })
+    const button = screen.getByRole("button", { name: LABEL })
+    expect(button).toBeDisabled()
+    await userEvent.click(button)
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 
   it("shows a value that is no day as it is", () => {

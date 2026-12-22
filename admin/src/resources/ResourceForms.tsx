@@ -26,6 +26,10 @@
  *   chosen again. Its form is gone at once, so
  *   that it cannot create the record a second time: React may take seconds to
  *   show the next page on a busy computer.
+ * - „Mentés és új” on the create page mounts its form again, as a form
+ *   opened anew, which asks the server again what it fills in (`new-form.tsx`):
+ *   ra-core's page would only reset the saved form to the values it was
+ *   opened with.
  * - A record that cannot be read shows why, in the server's Hungarian
  *   message, and leads to the list. ra-core says that the element does not
  *   exist, also when the server cannot be reached. A copy from the list of
@@ -65,7 +69,7 @@ import {
   type RaRecord,
   type RedirectionSideEffect,
 } from "ra-core"
-import { useRef, useState } from "react"
+import { Fragment, useCallback, useRef, useState } from "react"
 
 import {
   Create,
@@ -88,6 +92,7 @@ import {
   type KeptField,
   type RevisionLoader,
 } from "./history/LoadedRevision"
+import { NewFormProvider } from "./new-form"
 import { rejectionValues, useNotifyRejection } from "./notify-rejection"
 import { StaleSaveNotice, StaleSaveScope } from "./stale-save/StaleSaveScope"
 import { MoveToTrashButton } from "./trash/TrashButtons"
@@ -151,7 +156,7 @@ const NAMED_FILES = 10
  *   `mutationOptions.onError` to the notification of the refusal, or, for a
  *   {@link SavedWithoutImageError}, to the way on to the edit page.
  * @returns the page; without the form once a record was saved without its
- *   images.
+ *   images. „Mentés és új” of its form mounts the form again (`new-form.tsx`).
  */
 export function ResourceCreate({
   redirect: to = "list",
@@ -167,6 +172,12 @@ export function ResourceCreate({
   const onSuccess = useSaved("ra.notification.created", to, resource)
   const saveRejected = useSaveRejected()
   const [isSaved, setIsSaved] = useState(false)
+  // Each form that the page opens has a number of its own: a new one
+  // mounts the form again.
+  const [opened, setOpened] = useState(0)
+  const openNewForm = useCallback(() => {
+    setOpened((count) => count + 1)
+  }, [])
 
   const onError = (error: Error) => {
     if (!(error instanceof SavedWithoutImageError)) {
@@ -200,7 +211,11 @@ export function ResourceCreate({
       mutationMode="pessimistic"
       mutationOptions={{ onSuccess, onError, ...mutationOptions }}
     >
-      {isSaved ? null : children}
+      {isSaved ? null : (
+        <NewFormProvider openNewForm={openNewForm}>
+          <Fragment key={opened}>{children}</Fragment>
+        </NewFormProvider>
+      )}
     </Create>
   )
 }

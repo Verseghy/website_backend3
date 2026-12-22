@@ -146,7 +146,7 @@ async function saveAndEdit(page: Page) {
       new URL(response.url()).pathname === ISSUES_PATH &&
       response.request().method() === "POST"
   )
-  // With the keyboard: the notice of a refused save lies over the buttons.
+  // With the keyboard, as in `post-forms.spec.ts`.
   await page
     .getByRole("button", { name: "Mentés és szerkesztés", exact: true })
     .press("Enter")

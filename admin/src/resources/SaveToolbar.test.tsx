@@ -1,7 +1,8 @@
 /**
  * The access gate around every save button of `SaveToolbar` (ADR 0007 §7),
  * and the one button of a form edited in place, on a `ResourceForm` of its
- * own. In the whole admin the page's own access check refuses such an
+ * own; and a create form outside a create page, which has no „Mentés és új”
+ * to offer and says so. In the whole admin the page's own access check refuses such an
  * account before the form renders; what the buttons do is tested there,
  * with the first forms (`labels/LabelForm.test.tsx`), and in place with the
  * site settings (`site-settings/SiteSettingsPage.test.tsx`).
@@ -17,13 +18,15 @@ import {
   testDataProvider,
   type RaRecord,
 } from "ra-core"
-import { describe, expect, it } from "vitest"
+import { Component, type ReactNode } from "react"
+import { describe, expect, it, vi } from "vitest"
 
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { accessChecksAnswered } from "@/test/access-checks"
 
 import { ResourceForm } from "./ResourceForms"
+import { NewFormProvider } from "./new-form"
 
 /** The probe resource; no screen of backend3 registers it. */
 const RESOURCE = "probes"
@@ -36,10 +39,16 @@ interface Question {
 
 const { save_and_back, save_and_edit, save_and_new } = hu.app.form
 
+/** The create page around a form, as far as its toolbar knows it. */
+const inCreatePage = (form: ReactNode) => (
+  <NewFormProvider openNewForm={() => undefined}>{form}</NewFormProvider>
+)
+
 /**
  * Renders an empty form for `record` and waits for the access answers.
  *
- * @param record - the record of an edit form; none for a create form.
+ * @param record - the record of an edit form; none for a create form, which
+ *   stands in a create page.
  * @param allows - the account's answer to each question.
  * @param inPlace - whether the form is edited in place (`ResourceForm`'s
  *   `inPlace`).
@@ -49,6 +58,26 @@ async function buttons(
   record: RaRecord | undefined,
   allows: (question: Question) => boolean,
   inPlace = false
+): Promise<(string | null)[]> {
+  const form = <ResourceForm inPlace={inPlace}>{null}</ResourceForm>
+  return buttonsOf(
+    <RecordContextProvider value={record}>
+      {record === undefined ? inCreatePage(form) : form}
+    </RecordContextProvider>,
+    allows
+  )
+}
+
+/**
+ * Renders a form and waits for the access answers.
+ *
+ * @param form - the form, in the contexts of its page.
+ * @param allows - the account's answer to each question.
+ * @returns the names of the buttons on screen, in order.
+ */
+async function buttonsOf(
+  form: ReactNode,
+  allows: (question: Question) => boolean
 ): Promise<(string | null)[]> {
   const queryClient = new QueryClient()
   render(
@@ -71,9 +100,7 @@ async function buttons(
           }}
         >
           <ResourceContextProvider value={RESOURCE}>
-            <RecordContextProvider value={record}>
-              <ResourceForm inPlace={inPlace}>{null}</ResourceForm>
-            </RecordContextProvider>
+            {form}
           </ResourceContextProvider>
         </ResourceDefinitionContextProvider>
       </CoreAdminContext>
@@ -110,6 +137,40 @@ describe("the save buttons", () => {
 
   it("are there on the create form of an account that may", async () => {
     expect(await buttons(undefined, () => true)).toEqual(all)
+  })
+})
+
+describe("a create form outside a create page", () => {
+  it("fails before anything is saved, naming ResourceCreate", async () => {
+    // React reports the error of a component to the console.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    let caught: unknown
+    /** Keeps the error that the form's render threw. */
+    class Boundary extends Component<{ readonly children: ReactNode }> {
+      override state = { failed: false }
+      static getDerivedStateFromError() {
+        return { failed: true }
+      }
+      override componentDidCatch(error: unknown) {
+        caught = error
+      }
+      override render() {
+        return this.state.failed ? null : this.props.children
+      }
+    }
+    expect(
+      await buttonsOf(
+        <Boundary>
+          <ResourceForm>{null}</ResourceForm>
+        </Boundary>,
+        () => true
+      )
+    ).toEqual([])
+    expect(caught).toEqual(
+      expect.objectContaining({
+        message: expect.stringMatching(/outside ResourceCreate/),
+      })
+    )
   })
 })
 

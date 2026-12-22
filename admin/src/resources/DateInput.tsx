@@ -9,12 +9,13 @@
  * every screen uses this one (a test in `DateInput.test.tsx` checks
  * `src/resources/`).
  *
- * The field is a text input. The calendar button opens the browser's own
- * calendar, through an invisible native date input behind the field. Only
- * that popup still follows the browser: its language, and also its first
- * weekday, which is Sunday in an American English browser although ADR 0021
- * §5 starts the week on Monday. A calendar of backend3's own can replace the
- * popup inside this component. The button has the field's label as its name.
+ * The field is a text input. The calendar button beside it opens the
+ * admin's own calendar (`src/components/day-calendar/`), in Hungarian with
+ * weeks from Monday (ADR 0021 §5), whatever the browser's language: the
+ * browser's own popup, which this field opened before, followed the browser,
+ * and an American English one started its weeks on Sunday. The calendar opens
+ * on the field's day, and a picked day goes into the field and the form as a
+ * typed one would. The button has the field's label as its name.
  *
  * The form only ever gets a day or nothing from here, never a text that names
  * no day, which a list's filter form would send to the server. While a day is
@@ -23,7 +24,6 @@
  * stays in the field with the error. A record form then refuses to save; a
  * list's filter (`filter`) counts as not set, and the other filters work on.
  */
-import { CalendarIcon } from "lucide-react"
 import {
   FieldTitle,
   ValidationError,
@@ -35,8 +35,8 @@ import {
 import { useId, useRef, useState } from "react"
 
 import { FormField, FormLabel } from "@/components/admin"
+import { DayCalendarButton } from "@/components/day-calendar/DayCalendar"
 import { InputHelperText } from "@/components/admin/input-helper-text"
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { formatDay, parseDay } from "@/i18n/dates"
 import type { MessageKey } from "@/i18n/keys"
@@ -46,8 +46,12 @@ export interface DateInputProps extends Pick<
   InputProps,
   "source" | "label" | "defaultValue" | "disabled" | "alwaysOn"
 > {
-  /** The `hu.ts` key of the error shown for a text that names no day. */
-  readonly invalidMessage: MessageKey
+  /**
+   * The `hu.ts` key of the error shown for a text that names no day; by
+   * default the one that every form shares, `app.form.invalid_day` (ADR
+   * 0048). A list's filter passes `errors.invalid_filter`.
+   */
+  readonly invalidMessage?: MessageKey
   /** The `hu.ts` key of the help text under the field. */
   readonly helperText?: MessageKey
   /** Further validators, such as ra-core's `required()`. */
@@ -107,14 +111,13 @@ export function DateInput({
   label,
   defaultValue,
   disabled,
-  invalidMessage,
+  invalidMessage = "app.form.invalid_day",
   helperText,
   validate = [],
   filter = false,
 }: DateInputProps) {
   const resource = useResourceContext()
   const labelId = useId()
-  const picker = useRef<HTMLInputElement>(null)
 
   // The typed text twice: the state is what the field shows, and the ref is
   // what the validator reads, because react-hook-form validates inside
@@ -203,28 +206,13 @@ export function DateInput({
         />
       </FormLabel>
       <div className="relative w-44">
-        {/* Behind the field, so the calendar opens under it. Out of the tab
-            order and hidden from a screen reader: the button opens it. */}
-        <input
-          ref={picker}
-          type="date"
-          aria-hidden="true"
-          tabIndex={-1}
-          className="pointer-events-none absolute inset-0 opacity-0"
-          value={parseDay(text) ?? ""}
-          onChange={(event) => {
-            keep(undefined)
-            give(event.target.value)
-          }}
-          disabled={isDisabled}
-        />
         {/* Not in the kit's FormControl, which knows only the form's own
             errors and would mark a filter's wrong text as valid. */}
         <Input
           ref={ref}
           id={id}
           name={name}
-          className="relative pr-9"
+          className="pr-9"
           autoComplete="off"
           aria-required={isRequired}
           aria-invalid={error !== undefined}
@@ -245,20 +233,17 @@ export function DateInput({
           }}
           disabled={isDisabled}
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
+        <DayCalendarButton
+          labelledBy={labelId}
           className="absolute inset-y-0 right-0"
-          aria-labelledby={labelId}
-          aria-haspopup="dialog"
+          // The day that the field shows, as typed or held.
+          selected={parseDay(text)}
           disabled={isDisabled}
-          onClick={() => {
-            picker.current?.showPicker()
+          onPick={(day) => {
+            keep(undefined)
+            give(day)
           }}
-        >
-          <CalendarIcon />
-        </Button>
+        />
       </div>
       <InputHelperText helperText={helperText} />
       {error !== undefined && (

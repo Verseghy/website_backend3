@@ -13,7 +13,8 @@
  * the course was switched, and an inline create refused because another
  * editor created the name meanwhile, which offers that dish; and the
  * server's rules at their inputs: one dish under the slots, and a day that
- * another live day has at the day.
+ * another live day has at the day; and the date's calendar in an English
+ * browser, in Hungarian with Monday first, used with the keyboard alone.
  *
  * The browser runs in another time zone than Budapest's, New York's, so a
  * form that turned the calendar day into a `Date` would save the day before.
@@ -246,8 +247,7 @@ function slotDish(page: Page, slot: 0 | 1 | 2) {
 
 /**
  * Presses a save button and waits for the server's answer. With the
- * keyboard, as in `menu-items.spec.ts`: the notice of a refused save lies
- * over the buttons. A created day joins {@link written}.
+ * keyboard, as in `post-forms.spec.ts`. A created day joins {@link written}.
  *
  * @param page - the test's page.
  * @param button - the button's label.
@@ -558,5 +558,102 @@ test.describe("the single-day canteen form", () => {
       )
       await expect(page).toHaveURL(new RegExp(`${LIST}/create$`))
     })
+  })
+})
+
+/** The months as the admin's calendar names them (ADR 0021 §5). */
+const MONTHS = [
+  "január",
+  "február",
+  "március",
+  "április",
+  "május",
+  "június",
+  "július",
+  "augusztus",
+  "szeptember",
+  "október",
+  "november",
+  "december",
+] as const
+
+test.describe("the date's calendar in an English browser", () => {
+  test.use({ locale: "en-US" })
+
+  test("picks the next day with the keyboard alone, in Hungarian with Monday first, and saves that day", async ({
+    page,
+  }) => {
+    const unique = randomUUID().slice(0, 8)
+    const soup = `E2E naptárleves ${unique}`
+    const main = `E2E naptárfőétel ${unique}`
+    const day = randomDay()
+    // Every random day is at most the 28th, so the next one is in its month.
+    const [year, month, date] = day.iso.split("-")
+    const next = `${year}-${month}-${String(Number(date) + 1).padStart(2, "0")}`
+    const shown = `${year}. ${month}. ${next.slice(8)}.`
+    await signIn(page)
+    const soupId = await createDish(page, soup, "soup")
+    const mainId = await createDish(page, main, "main_dish")
+
+    await openCreate(page)
+    const field = page.getByRole("textbox", { name: /^Dátum/ })
+    await field.fill(day.shown)
+    // The calendar button follows the field in the tab order.
+    await field.press("Tab")
+    const opener = page.getByRole("button", { name: /^Dátum/ })
+    await expect(opener).toBeFocused()
+    await opener.press("Enter")
+    const calendar = page.getByRole("dialog", { name: "Dátum kiválasztása" })
+    await expect(calendar.getByRole("grid")).toHaveAccessibleName(
+      `${String(Number(year))}. ${MONTHS[Number(month) - 1] ?? ""}`
+    )
+    await expect(calendar.getByRole("columnheader")).toHaveText([
+      "H",
+      "K",
+      "Sze",
+      "Cs",
+      "P",
+      "Szo",
+      "V",
+    ])
+    // The focus is on the field's day, which is marked.
+    const focused = calendar.locator("button:focus")
+    await expect(focused).toHaveText(String(Number(date)))
+    await expect(calendar.locator('td[aria-selected="true"]')).toHaveText(
+      String(Number(date))
+    )
+    await page.keyboard.press("ArrowRight")
+    await expect(focused).toHaveText(String(Number(date) + 1))
+    await page.keyboard.press("Enter")
+    await expect(calendar).toBeHidden()
+    await expect(opener).toBeFocused()
+    await expect(field).toHaveValue(shown)
+
+    await choose(page, 0, soup, "same")
+    await choose(page, 1, main, "same")
+    // The edit page shows the new day from the answer to the save, before its
+    // own read of it ends: the test waits for that read, since one that the
+    // cleanup overtakes would answer 404, which the guard fails.
+    const read = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        /^\/api\/admin\/canteen-days\/\d+$/.test(
+          new URL(response.url()).pathname
+        )
+    )
+    // The browser runs in New York's zone: the picked calendar day is saved
+    // as it is, never as the day before.
+    const created = await save(page, GO_ON, "POST")
+    expect(created).toMatchObject({
+      status: 201,
+      body: { date: next, dish_ids: [soupId, mainId] },
+    })
+    const { id } = created.body as { id: number }
+    await expect(page).toHaveURL(new RegExp(`${LIST}/${String(id)}$`))
+    await expect(
+      page.getByRole("heading", { name: `Menzanap szerkesztése: ${shown}` })
+    ).toBeVisible()
+    expect((await read).status()).toBe(200)
+    await expect(field).toHaveValue(shown)
   })
 })

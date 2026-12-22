@@ -23,8 +23,10 @@
  * finished, and the tests below run one after another.
  *
  * It needs the seed account: `LOCO_ENV=e2e cargo loco db seed` after the
- * server has migrated `backend3_e2e` (the E2E CI job does both). The forced
- * password change also needs `psql` on the PATH.
+ * server has migrated its database (the E2E CI job does both). The forced
+ * password change also needs `psql` on the PATH, and writes the database of
+ * the run's `DATABASE_URL`, or `backend3_e2e` while it is not set
+ * (`database.ts`).
  */
 import { createServer } from "node:http"
 

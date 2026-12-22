@@ -6,6 +6,7 @@ import { Form } from "ra-core";
 import { cn } from "@/lib/utils";
 import { CancelButton } from "@/components/admin/cancel-button";
 import { SaveButton } from "@/components/admin/form";
+import { useClearedStickyBar } from "@/components/notification-clearance/NotificationClearance";
 
 /**
  * A simple form layout with vertical stacking, validation, and default toolbar.
@@ -61,25 +62,31 @@ export const FormToolbar = ({
   children,
   className,
   ...rest
-}: FormToolbarProps) => (
-  <div
-    {...rest}
-    className={cn(
-      "sticky pt-4 pb-4 md:block md:pt-2 md:pb-0 bottom-0 bg-linear-to-b from-transparent to-background to-10%",
-      className,
-    )}
-    role="toolbar"
-  >
-    {Children.count(children) === 0 ? (
-      <div className="flex flex-row gap-2 justify-end">
-        <CancelButton />
-        <SaveButton />
-      </div>
-    ) : (
-      children
-    )}
-  </div>
-);
+}: FormToolbarProps) => {
+  // backend3: the notices at the bottom stand above the toolbar while it
+  // sticks to the bottom of the screen (LOCAL_CHANGES.md).
+  const clearedBar = useClearedStickyBar<HTMLDivElement>();
+  return (
+    <div
+      {...rest}
+      ref={clearedBar}
+      className={cn(
+        "sticky pt-4 pb-4 md:block md:pt-2 md:pb-0 bottom-0 bg-linear-to-b from-transparent to-background to-10%",
+        className,
+      )}
+      role="toolbar"
+    >
+      {Children.count(children) === 0 ? (
+        <div className="flex flex-row gap-2 justify-end">
+          <CancelButton />
+          <SaveButton />
+        </div>
+      ) : (
+        children
+      )}
+    </div>
+  );
+};
 
 export type SimpleFormProps = {
   children: ReactNode;

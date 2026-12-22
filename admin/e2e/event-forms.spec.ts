@@ -101,8 +101,7 @@ test.afterEach(async ({ page }) => {
 
 /**
  * Presses a save button and waits for the server's answer. With the keyboard,
- * as in `page-forms.spec.ts`: the notice of a refused save lies over the
- * buttons. A created event joins {@link written}.
+ * as in `post-forms.spec.ts`. A created event joins {@link written}.
  *
  * After a create with {@link GO_ON}, it also waits until the admin has opened
  * the new event's edit page and that page has read the event with a `200`.

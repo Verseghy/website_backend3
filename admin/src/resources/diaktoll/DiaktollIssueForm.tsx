@@ -115,7 +115,6 @@ function DiaktollIssueForm() {
       <DateInput
         source="date"
         validate={REQUIRED}
-        invalidMessage="app.form.invalid_day"
         helperText="resources.diaktoll_issues.help.date"
       />
       <LibraryFileInput
