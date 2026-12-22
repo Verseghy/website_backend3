@@ -19,6 +19,8 @@
 //! - [`authors`]: the `Author` of a post's detail and the `AuthorRef` of a
 //!   list item (public-api.md §6.1, §6.2, §6.4).
 //! - [`labels`]: the `Label` of a post's labels (public-api.md §6.1, §6.4).
+//! - [`pages`]: the `Page` of `GET /api/v1/pages/{slug}` with its constant
+//!   `PageTemplate` and `PageExtras` (public-api.md §6.9).
 //! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its
 //!   `Phone` (public-api.md §6.13).
 //!
@@ -29,5 +31,6 @@ pub mod authors;
 pub mod canteen;
 pub mod error;
 pub mod labels;
+pub mod pages;
 pub mod posts;
 pub mod site_settings;

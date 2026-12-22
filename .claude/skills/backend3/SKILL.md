@@ -549,8 +549,9 @@ public DTOs and operations that steps 2 and 5 follow.
 4. **Query on the model** using the live-row helper of recipe 2; every
    public read of posts starts from `posts::Model::find_live_visible`, which
    adds the one rule of a visible post (`domain::public_posts::VISIBLE`,
-   section 3). A paged post list (section 5) adds its filter as a variant of
-   `posts::VisibleList` and reads its page through
+   section 3). Pages have the same pair, `pages::Model::find_live_visible`
+   over `domain::public_pages::VISIBLE`. A paged post list (section 5) adds
+   its filter as a variant of `posts::VisibleList` and reads its page through
    `posts::Model::find_live_visible_page(db, list, before, limit)`, where
    `before` is the keyset of the checked cursor (`Cursor::keyset`); it has the
    order, the comparison with the keyset, the extra row of `hasPreviousPage`

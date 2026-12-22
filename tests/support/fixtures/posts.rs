@@ -25,32 +25,25 @@
 //! (the trashed label, the trashed posts) are written in the trash below
 //! the twin range, which `super::load` allows.
 //!
-//! **Bodies** are stored as the content write service stores them: the
-//! sanitiser's output with its search text, the current policy and the
-//! integrity tag of the row, under the public throwaway key of
-//! `config/test.yaml` (`PUBLISHED_LOCAL_KEY`), so that the read path serves
-//! them verbatim. Each body is one that the sanitiser leaves as it is, which
-//! [`tagged_body`] checks, so a test compares the answer with the constant.
+//! **Bodies** are stored as the content write service stores them, tagged
+//! for their row, so that the read path serves them verbatim
+//! (`super::bodies`). Each body is one that the sanitiser leaves as it is,
+//! which [`tagged_body`] checks, so a test compares the answer with the
+//! constant.
 //!
 //! **Dates** are Budapest midnights in summer and in winter time, stored as
 //! `CalendarDate::to_midnight` stores them (ADR 0010).
 //!
 //! Every name, text and file is invented (public-api.md §16.2).
 
-use std::sync::Arc;
-
 use backend3::{
-    domain::rich_text::{
-        SanitizePolicy, Sanitizer,
-        integrity::{ContentIntegrity, MacKey, PUBLISHED_LOCAL_KEY},
-    },
     dtos::shared::CalendarDate,
-    models::{authors, content::StoredContent, labels, post_labels, posts},
+    models::{authors, labels, post_labels, posts},
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, DbErr};
 use serde_json::{Value, json};
 
-use super::{FixtureWriter, LoadFuture, twin_deleted_at, twin_id};
+use super::{FixtureWriter, LoadFuture, bodies::tagged_body, twin_deleted_at, twin_id};
 
 /// The published post with a NULL body (`Empty body`).
 pub const NULL_BODY: i64 = 101;
@@ -270,36 +263,6 @@ impl Post {
             trashed: false,
         }
     }
-}
-
-/// `body` stored as the content write service stores it, for the row it
-/// goes to: sanitised, with its search text, and tagged under the key of
-/// `config/test.yaml`.
-///
-/// - `body`: a body that the sanitiser leaves as it is.
-///
-/// # Errors
-///
-/// A [`DbErr::Custom`] when the sanitiser refuses or changes `body`: the
-/// fixture would then compare its answers with a body that is not stored.
-fn tagged_body(body: &str) -> Result<StoredContent, DbErr> {
-    let fail = |what: String| DbErr::Custom(format!("the fixture body {body:?}: {what}"));
-    let sanitizer = Sanitizer::new(SanitizePolicy::content_v1())
-        .map_err(|error| fail(format!("no sanitiser: {error}")))?;
-    let output = sanitizer
-        .sanitize(body)
-        .map_err(|error| fail(format!("refused: {error}")))?;
-    if output.html.as_str() != body {
-        return Err(fail(format!(
-            "the sanitiser makes {:?} of it",
-            output.html.as_str()
-        )));
-    }
-    let key = MacKey::from_base64(PUBLISHED_LOCAL_KEY)
-        .map_err(|error| fail(format!("the test key: {error}")))?;
-    let ring = ContentIntegrity::new(vec![key])
-        .map_err(|error| fail(format!("the test ring: {error}")))?;
-    Ok(StoredContent::new(output.html, Arc::new(ring)))
 }
 
 /// Writes `post`, and its twin unless it is in the trash.

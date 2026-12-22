@@ -41,6 +41,13 @@
 //!   that 31 December, so its answer lists the days before it (2099-W53's
 //!   Monday to Thursday) or none, as the public month bounds still take
 //!   every year up to 9999 (ADR 0041, D122).
+//! - **`{slug}`** ([`slug`]): any text of at most [`SLUG_MAX_CHARS`]
+//!   characters without U+0000, as it is: never trimmed, lower-cased or
+//!   checked against the form of a stored slug, because a page is found by
+//!   the exact bytes of its slug (public-api.md §7.12, DEC-14). There is no
+//!   `400` for a slug: a longer one, or one with U+0000, can equal no stored
+//!   slug (ADR 0018 §2.1), so it is [`Rejection::Slug`] (`404 not_found`
+//!   without a database query).
 //! - **`limit`** ([`limit`]): absent means [`Limit::DEFAULT`]; present, it
 //!   must be ASCII digits with the value 1 to [`Limit::MAX`], the cap that
 //!   ADR 0023 §4 makes a hardening rule (parity PLT-38). `limit=` and
@@ -73,9 +80,10 @@
 //! A path value that axum cannot percent-decode into UTF-8 never reaches
 //! these functions: axum's `Path` refuses it first. A handler that takes
 //! `Result<Path<String>, PathRejection>` answers that refusal with the
-//! parameter's rejection, because such a value is not digits either.
+//! parameter's rejection, because such a value is not digits either, and no
+//! stored slug, which is ASCII (ADR 0018 §2.1).
 //!
-//! The other rows of §2.5 (`{year}`, `{month}`, `{slug}` and `q`) join this
+//! The other rows of §2.5 (`{year}`, `{month}` and `q`) join this
 //! module with the endpoint slices that read them, each as a [`Rejection`]
 //! variant at its place in the check order.
 
@@ -87,6 +95,7 @@ use url::form_urlencoded;
 use super::{
     canteen::week::{CanteenWeek, WeekError},
     cursor::{Cursor, CursorError},
+    slug::SLUG_MAX_CHARS,
 };
 
 /// The largest `{id}`: 2^53 − 1, the largest integer that every JSON client
@@ -127,6 +136,11 @@ pub enum Rejection {
     /// an `{id}` and a week, so their order among the path parameters
     /// decides nothing yet.
     Week,
+    /// A path `{slug}` longer than [`SLUG_MAX_CHARS`] or with U+0000, which
+    /// no stored slug can equal: `404 not_found`, without a database query.
+    /// A path parameter, so it comes before the query parameters; the one
+    /// route that has it reads none.
+    Slug,
     /// A `limit` that is not digits or is outside 1 to [`Limit::MAX`]:
     /// `400 invalid_limit`.
     Limit,
@@ -144,9 +158,10 @@ pub enum Rejection {
 impl Rejection {
     /// Every rejection, in the check order of public-api.md §8. The cursor's
     /// is listed with its first reason; its reasons share one place.
-    pub const CHECK_ORDER: [Self; 6] = [
+    pub const CHECK_ORDER: [Self; 7] = [
         Self::Id,
         Self::Week,
+        Self::Slug,
         Self::Limit,
         Self::Cursor(CursorError::WrongFormat),
         Self::Featured,
@@ -161,6 +176,7 @@ impl Rejection {
         match self {
             Self::Id => "id",
             Self::Week => WEEK_PARAMS,
+            Self::Slug => "slug",
             Self::Limit => LIMIT_PARAM,
             Self::Cursor(_) => BEFORE_PARAM,
             Self::Featured => FEATURED_PARAM,
@@ -327,6 +343,27 @@ pub fn iso_week(iso_year: &str, iso_week: &str) -> Result<IsoWeek, Rejection> {
     }
 }
 
+/// Checks the path `{slug}` of `GET /api/v1/pages/{slug}` (public-api.md
+/// §2.5, §7.12).
+///
+/// - `raw`: the path segment as axum decoded it.
+///
+/// Returns the slug as it is, to be compared with the stored slugs byte for
+/// byte (DEC-14): an upper-case or an accented form, or one with a space at
+/// its end, is another text, which no page has.
+///
+/// # Errors
+///
+/// [`Rejection::Slug`] when the slug has more than [`SLUG_MAX_CHARS`]
+/// characters or contains U+0000.
+pub fn slug(raw: &str) -> Result<&str, Rejection> {
+    if fits_text(raw, SLUG_MAX_CHARS) {
+        Ok(raw)
+    } else {
+        Err(Rejection::Slug)
+    }
+}
+
 /// Checks the `limit` query parameter.
 ///
 /// - `raw`: its first value ([`Query::first`] of [`LIMIT_PARAM`]), or `None`
@@ -403,13 +440,22 @@ pub fn featured(raw: Option<&str>) -> Result<bool, Rejection> {
 pub fn token(raw: Option<&str>) -> Result<Option<&str>, Rejection> {
     match raw {
         None => Ok(None),
-        // `nth` stops after the 256th character, so a long token is not
-        // counted to its end.
-        Some(raw) if raw.contains('\0') || raw.chars().nth(MAX_TOKEN_CHARS).is_some() => {
-            Err(Rejection::Token)
-        }
-        Some(raw) => Ok(Some(raw)),
+        Some(raw) if fits_text(raw, MAX_TOKEN_CHARS) => Ok(Some(raw)),
+        Some(_) => Err(Rejection::Token),
     }
+}
+
+/// Whether a stored text of at most `max_chars` characters could equal
+/// `raw`: it has no more characters, and no U+0000, which PostgreSQL's
+/// `text` cannot hold (public-api.md §2.5).
+///
+/// - `raw`: the value of a parameter that is compared with a stored text.
+/// - `max_chars`: the most characters (Unicode scalar values) that the
+///   stored text has.
+fn fits_text(raw: &str, max_chars: usize) -> bool {
+    // `nth` stops at the first character past the limit, so a long value is
+    // not counted to its end.
+    !raw.contains('\0') && raw.chars().nth(max_chars).is_none()
 }
 
 /// The value of `raw` when it is ASCII digits only and the value lies in
@@ -551,6 +597,46 @@ mod tests {
     }
 
     #[test]
+    fn slugs_up_to_191_characters_without_nul_are_kept_as_they_are() {
+        assert_eq!(SLUG_MAX_CHARS, 191, "public-api.md §2.5");
+        let longest = "a".repeat(SLUG_MAX_CHARS);
+        // Characters, not bytes: 191 two-byte characters are 382 bytes.
+        let accented = "é".repeat(SLUG_MAX_CHARS);
+        for raw in [
+            "beiskolazas",
+            longest.as_str(),
+            accented.as_str(),
+            // Texts that no page has as its slug are no error of the
+            // client's: they match nothing (§2.5, §7.12). Nothing is
+            // trimmed or lower-cased, so they cannot match one by accident.
+            "Beiskolazas",
+            "beiskolázás",
+            " beiskolazas",
+            "beiskolazas ",
+            "a/b",
+            "%00",
+            "",
+        ] {
+            assert_eq!(slug(raw), Ok(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn longer_slugs_and_slugs_with_nul_are_not_found() {
+        let too_long = "a".repeat(SLUG_MAX_CHARS + 1);
+        let accented = "é".repeat(SLUG_MAX_CHARS + 1);
+        for raw in [
+            too_long.as_str(),
+            accented.as_str(),
+            "\0",
+            "beiskolazas\0",
+            "\0beiskolazas",
+        ] {
+            assert_eq!(slug(raw), Err(Rejection::Slug), "{raw:?}");
+        }
+    }
+
+    #[test]
     fn plus_is_a_space_and_escapes_are_decoded() {
         // public-api.md §2.1: `+` is a space, `%2B` is `+`, `%23` is `#`.
         let query = Query::parse(Some("q=a+b&plus=%2B&hash=%23&mixed=1%2B1+%3D+2"));
@@ -627,6 +713,7 @@ mod tests {
             [
                 Rejection::Id,
                 Rejection::Week,
+                Rejection::Slug,
                 Rejection::Limit,
                 Rejection::Cursor(CursorError::WrongFormat),
                 Rejection::Featured,
@@ -644,10 +731,11 @@ mod tests {
         let place = |rejection: Rejection| match rejection {
             Rejection::Id => 0,
             Rejection::Week => 1,
-            Rejection::Limit => 2,
-            Rejection::Cursor(_) => 3,
-            Rejection::Featured => 4,
-            Rejection::Token => 5,
+            Rejection::Slug => 2,
+            Rejection::Limit => 3,
+            Rejection::Cursor(_) => 4,
+            Rejection::Featured => 5,
+            Rejection::Token => 6,
         };
         for (index, rejection) in Rejection::CHECK_ORDER.into_iter().enumerate() {
             assert_eq!(place(rejection), index, "{rejection:?}");
@@ -659,7 +747,7 @@ mod tests {
             CursorError::InvalidId,
         ] {
             let cursor = Rejection::Cursor(reason);
-            assert_eq!(place(cursor), 3, "{reason:?}");
+            assert_eq!(place(cursor), 4, "{reason:?}");
             assert!(Rejection::Limit < cursor && cursor < Rejection::Featured);
         }
         // The smallest rejection is the one to answer.
@@ -668,6 +756,9 @@ mod tests {
         // A week is a path parameter: it comes before every query check.
         let week_and_query = [Rejection::Token, Rejection::Limit, Rejection::Week];
         assert_eq!(week_and_query.iter().min(), Some(&Rejection::Week));
+        // So is a slug, although its refusal is a `404` like the token's.
+        let slug_and_query = [Rejection::Token, Rejection::Limit, Rejection::Slug];
+        assert_eq!(slug_and_query.iter().min(), Some(&Rejection::Slug));
         let query = [
             Rejection::Featured,
             Rejection::Cursor(CursorError::InvalidId),
@@ -897,6 +988,7 @@ mod tests {
     fn rejections_name_their_parameter() {
         assert_eq!(Rejection::Id.parameter(), "id");
         assert_eq!(Rejection::Week.parameter(), "isoYear/isoWeek");
+        assert_eq!(Rejection::Slug.parameter(), "slug");
         assert_eq!(Rejection::Limit.parameter(), "limit");
         assert_eq!(
             Rejection::Cursor(CursorError::WrongDate).parameter(),
@@ -938,10 +1030,27 @@ mod tests {
             let _ = id(&raw);
             let _ = iso_week(&raw, &name);
             let _ = iso_week(&name, &raw);
+            let _ = slug(&raw);
             let _ = limit(Some(&raw));
             let _ = before(Some(&raw));
             let _ = featured(Some(&raw));
             let _ = token(Some(&raw));
+        }
+
+        #[test]
+        fn a_slug_is_kept_exactly_when_a_stored_one_could_equal_it(
+            raw in prop_oneof![
+                any::<String>(),
+                "[a-zA-Z0-9 é-]{185,197}",
+                "[a-z-]{0,8}\0?[a-z-]{0,8}",
+            ],
+        ) {
+            let expected = if raw.chars().count() <= SLUG_MAX_CHARS && !raw.contains('\0') {
+                Ok(raw.as_str())
+            } else {
+                Err(Rejection::Slug)
+            };
+            prop_assert_eq!(slug(&raw), expected, "{:?}", raw);
         }
 
         #[test]

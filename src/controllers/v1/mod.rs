@@ -60,6 +60,8 @@
 //!   the handle that `App::after_context` stores.
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
+//! - [`pages`]: `GET /api/v1/pages/{slug}`, one published information page
+//!   (public-api.md §7.12).
 //! - [`posts`]: `GET /api/v1/posts`, the newest published posts a page at
 //!   a time, and `GET /api/v1/posts/{id}`, one published post (public-api.md
 //!   §7.1, §7.3).
@@ -96,6 +98,7 @@ pub mod caching;
 pub mod canteen;
 pub mod media;
 pub mod openapi;
+pub mod pages;
 pub mod posts;
 pub mod site_settings;
 
@@ -132,6 +135,7 @@ pub fn routes() -> Routes {
         .merge(posts::routes())
         .merge(site_settings::routes())
         .merge(canteen::routes())
+        .merge(pages::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }

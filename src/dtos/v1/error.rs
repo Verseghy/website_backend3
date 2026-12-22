@@ -240,7 +240,7 @@ pub const FEATURED_DESCRIPTION: &str = "featured must be true or false";
 
 /// A parameter that the rules of public-api.md §2.5 refused, as the error
 /// the client gets: the `400` code of the parameter, or `404 not_found` for
-/// a preview token that no stored token can equal (§2.5, §8). The
+/// a slug or a preview token that no stored one can equal (§2.5, §8). The
 /// description is the code's default, which already names the parameter's
 /// rule, but for two: a cursor's is backend2's text for its mistake (§5.2),
 /// and `featured`'s names it ([`FEATURED_DESCRIPTION`]).
@@ -256,7 +256,7 @@ impl From<Rejection> for Error {
             Rejection::Featured => {
                 Self::with_description(ErrorCode::InvalidQuery, FEATURED_DESCRIPTION)
             }
-            Rejection::Token => Self::new(ErrorCode::NotFound),
+            Rejection::Slug | Rejection::Token => Self::new(ErrorCode::NotFound),
         }
     }
 }
@@ -333,12 +333,13 @@ mod tests {
     #[test]
     fn every_parameter_rejection_has_the_code_of_section_8() {
         // public-api.md §2.5: `{id}`, the week and `limit` are `400`s with
-        // their own code; a token that no stored token can equal is a plain
-        // `404`.
+        // their own code; a slug or a token that no stored one can equal is
+        // a plain `404`.
         for (rejection, code) in [
             (Rejection::Id, ErrorCode::InvalidId),
             (Rejection::Week, ErrorCode::InvalidWeek),
             (Rejection::Limit, ErrorCode::InvalidLimit),
+            (Rejection::Slug, ErrorCode::NotFound),
             (Rejection::Token, ErrorCode::NotFound),
         ] {
             assert_eq!(Error::from(rejection), Error::new(code), "{rejection:?}");
@@ -372,7 +373,7 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         // The table above covers every rejection there is.
-        assert_eq!(Rejection::CHECK_ORDER.len(), 6);
+        assert_eq!(Rejection::CHECK_ORDER.len(), 7);
         assert_eq!(
             Error::from(Rejection::Week).description,
             "isoYear must be between 1 and 9999 and isoWeek must exist in that year"

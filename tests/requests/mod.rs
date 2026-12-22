@@ -109,6 +109,7 @@ mod public_canteen;
 mod public_fixtures;
 mod public_global;
 mod public_harness;
+mod public_pages;
 mod public_posts;
 mod public_posts_list;
 mod public_router;

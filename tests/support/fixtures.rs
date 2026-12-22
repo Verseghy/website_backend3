@@ -50,7 +50,8 @@
 //!
 //! Each fixture's load function lives in a module of its own below
 //! `fixtures/`, named after its table, with the values its tests compare
-//! with; [`FIXTURES`] registers it.
+//! with; [`FIXTURES`] registers it. `bodies` stores the rich text that the
+//! posts and the pages share.
 //!
 //! The ids and names a fixture uses are its own; [`load`] runs all of them
 //! in one transaction, and a test that loads every registered fixture
@@ -67,7 +68,9 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+mod bodies;
 pub mod canteen_days;
+pub mod pages;
 pub mod posts;
 pub mod site_settings;
 
@@ -186,6 +189,26 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Weekend row",
         load: canteen_days::load_weekend_row,
+    },
+    Fixture {
+        name: "Visible page",
+        load: pages::load_visible_page,
+    },
+    Fixture {
+        name: "Hidden page",
+        load: pages::load_hidden_page,
+    },
+    Fixture {
+        name: "Trashed page",
+        load: pages::load_trashed_page,
+    },
+    Fixture {
+        name: "Hard-coded slug",
+        load: pages::load_hard_coded_slug,
+    },
+    Fixture {
+        name: "Unlinked page",
+        load: pages::load_unlinked_page,
     },
 ];
 

@@ -7,13 +7,17 @@
 //!
 //! A page in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every live finder starts from it.
-//! Live is not public: a live page may be hidden, so a public read also asks
-//! for `published` (ADR 0018 §2.2). The admin list reads [`PageRow`], which
-//! leaves the body out and adds whether a live menu item links the page,
-//! „Menüpont” (§2.5): the rows left-join the `page_id`s of those items as
-//! [`MENU_LINKS_ALIAS`], whose column the list's „Nincs menüpontja” filter
-//! names (`crate::domain::pages::LIST`). The items come from the one query
-//! of the menu items that link a page, `super::menu_items::Model::page_links`.
+//! Live is not public: a live page may be hidden, so every public read starts
+//! from [`Model::find_live_visible`], which adds the visibility rule of
+//! `crate::domain::public_pages` (public-api.md §3, ADR 0018 §2.2) and reads
+//! one page's answer as a [`VisiblePageRow`], without the internal note.
+//!
+//! The admin list reads [`PageRow`], which leaves the body out and adds
+//! whether a live menu item links the page, „Menüpont” (§2.5): the rows
+//! left-join the `page_id`s of those items as [`MENU_LINKS_ALIAS`], whose
+//! column the list's „Nincs menüpontja” filter names
+//! (`crate::domain::pages::LIST`). The items come from the one query of the
+//! menu items that link a page, `super::menu_items::Model::page_links`.
 //!
 //! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
 //! [`ActiveModel::purge`]) follows `super::trash`, and refuses to take a page
@@ -143,6 +147,7 @@ use crate::domain::{
     activity::Actor,
     list_query::ListQuery,
     pages::{self, PageInput, PageRevision},
+    public_pages::VISIBLE,
     revision::Reason,
     rich_text::{
         ContentError,
@@ -190,6 +195,45 @@ pub struct PageRow {
     /// A write reads its answer's row again for it, since no column of the
     /// page holds it: there is no `From<Model>`.
     pub has_menu_item: bool,
+}
+
+/// A visible page as the public read API answers it (public-api.md §6.9,
+/// §7.12): the columns of `dtos::v1::pages::Page` and the body with its
+/// policy and integrity tag, for the read path of stored rich text
+/// (`super::content_serve`), and none of the others: above all not the
+/// internal note, which never leaves the admin API (ADR 0018 §2.6), nor the
+/// flag and the audit columns.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct VisiblePageRow {
+    /// `pages.id`.
+    pub id: i64,
+    /// `pages.title`.
+    pub title: String,
+    /// `pages.slug`.
+    pub slug: String,
+    /// `pages.seo_description`; `None` for none.
+    pub seo_description: Option<String>,
+    /// `pages.content`, never NULL; `""` for a page without a body.
+    pub content: String,
+    /// `pages.content_policy`.
+    pub content_policy: Option<String>,
+    /// `pages.content_mac`.
+    pub content_mac: Option<String>,
+}
+
+impl VisiblePageRow {
+    /// The body with what its tag binds, as [`Model::stored_body`] gives it
+    /// for the whole row.
+    #[must_use]
+    pub fn stored_body(&self) -> StoredBody<'_> {
+        StoredBody {
+            entity: ContentEntity::Pages,
+            id: self.id,
+            content: Some(&self.content),
+            policy: self.content_policy.as_deref(),
+            mac: self.content_mac.as_deref(),
+        }
+    }
 }
 
 /// A row of the list of the trash: the [`PageRow`] and who deleted it when.
@@ -946,6 +990,60 @@ impl Model {
         Self::find_live_rows()
             .filter(Column::Id.eq(id))
             .into_model::<PageRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The select of every page that the public read API shows: the live
+    /// pages in the state of `crate::domain::public_pages::VISIBLE`,
+    /// published and not in the trash (public-api.md §3). Every public read
+    /// of pages starts from it, so the page by slug, the menu's links and the
+    /// sitemap show the same pages.
+    #[must_use]
+    pub fn find_live_visible() -> Select<Entity> {
+        // `find_live` leaves the trash out, which the rule asks for; the
+        // assertion fails the build if the rule ever changes that.
+        const { assert!(!VISIBLE.in_trash) };
+        Self::find_live().filter(Column::Published.eq(VISIBLE.published))
+    }
+
+    /// The visible page whose slug is exactly `slug`, with the columns that
+    /// its public answer is made of (public-api.md §6.9, §7.12).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `slug`: the slug to look for, compared byte for byte (DEC-14):
+    ///   PostgreSQL's `=` on `text` is byte equality under the database's
+    ///   deterministic collation, so no other letter case, accent or trailing
+    ///   space finds the page. A text with U+0000 would make PostgreSQL
+    ///   refuse the query, so `crate::domain::v1_params::slug` keeps one out.
+    ///
+    /// At most one live page has a slug ([`LIVE_SLUG_INDEX`], which also
+    /// serves the query); pages in the trash may have it too, and are left
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no page has the slug, or only a
+    /// hidden one or one in the trash does, so that none of them can be told
+    /// apart; a database error otherwise.
+    pub async fn find_live_visible_by_slug<C>(db: &C, slug: &str) -> ModelResult<VisiblePageRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live_visible()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Title,
+                Column::Slug,
+                Column::SeoDescription,
+                Column::Content,
+                Column::ContentPolicy,
+                Column::ContentMac,
+            ])
+            .filter(Column::Slug.eq(slug))
+            .into_model::<VisiblePageRow>()
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)

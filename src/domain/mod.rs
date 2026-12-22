@@ -77,6 +77,7 @@ pub mod post_links;
 pub mod posts;
 pub mod proc_stat;
 pub mod public_media;
+pub mod public_pages;
 pub mod public_posts;
 pub mod public_urls;
 pub mod queue_setup;
