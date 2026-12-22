@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.6.0"
+    "version": "1.7.0"
   },
   "paths": {
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
@@ -88,6 +88,94 @@ expression: document
           },
           "500": {
             "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pages/{slug}": {
+      "get": {
+        "tags": [
+          "pages"
+        ],
+        "summary": "One published information page: everything that the page shows.",
+        "description": "The page is found by exactly its slug, the last part of its address on\nthe site: the letter case counts, and nothing is trimmed. Only a\npublished page is answered; any other slug, a hidden page's included,\nanswers `404`. The body is HTML that the server has sanitised, to be\nshown as it is.",
+        "operationId": "getPage",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "The page's slug, compared exactly: lower-case ASCII letters, digits and hyphens. Any other text finds no page (`404`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "beiskolazas"
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "404": {
+            "description": "No published page has exactly this slug (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not prepare the page's body in time (`server_busy`). Repeat the request after the seconds of `Retry-After`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The seconds to wait before the request is repeated."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -526,6 +614,67 @@ expression: document
           }
         }
       },
+      "Page": {
+        "type": "object",
+        "description": "An information page with everything the site shows of it.",
+        "required": [
+          "id",
+          "template",
+          "name",
+          "title",
+          "slug",
+          "content",
+          "extras",
+          "seoDescription"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The body, HTML that the server has sanitised: show it as it is. `\"\"`\nwhen the page has no body."
+          },
+          "extras": {
+            "$ref": "#/components/schemas/PageExtras",
+            "description": "The extra fields of the template, always `{}`."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The page's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "The page's title, the same text as `title`."
+          },
+          "seoDescription": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A short description of the page for search engines, plain text, or\n`null` when there is none."
+          },
+          "slug": {
+            "type": "string",
+            "description": "The last part of the page's address, `/information/<slug>`: lower-case\nASCII letters, digits and hyphens. The page is found by exactly this\ntext.",
+            "maxLength": 191,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "template": {
+            "$ref": "#/components/schemas/PageTemplate",
+            "description": "The page's template, always `page`."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title, never empty."
+          }
+        }
+      },
+      "PageExtras": {
+        "type": "object",
+        "description": "The extra fields of a page's template. The one template has none, so this\nis always `{}`."
+      },
       "PageInfo": {
         "type": "object",
         "description": "Where a page of a post list ends, and whether older posts follow.",
@@ -546,6 +695,13 @@ expression: document
             "description": "Whether at least one more post of the same list, older than the\npage's last post, exists: `true` until the last page. `false` when the\npage is empty."
           }
         }
+      },
+      "PageTemplate": {
+        "type": "string",
+        "description": "The template of a page. Every page has the one template `page`.",
+        "enum": [
+          "page"
+        ]
       },
       "Phone": {
         "type": "object",

@@ -148,7 +148,7 @@ axum's own `Path` and `Query` rejections answer `400 text/plain`, and Loco wraps
 
 Rust's integer parsing accepts a leading `+`, so the digit check is explicit. PostgreSQL `text` cannot hold U+0000, so such values never reach a query.
 
-The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. The rows for `{id}`, `{isoYear}`, `{isoWeek}`, `limit`, `before`, `featured` and `token` are there; each other row joins with the endpoint that reads it.
+The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. A `{slug}` whose bytes are not UTF-8 is `404` as well: no stored slug can be such a text. The rows for `{id}`, `{isoYear}`, `{isoWeek}`, `{slug}`, `limit`, `before`, `featured` and `token` are there; each other row joins with the endpoint that reads it.
 
 ## 3. Visibility rules
 
@@ -775,9 +775,10 @@ Response `200`: `Page`. `404 not_found` when no visible page has exactly this sl
 
 Rules:
 
-- Slugs are unique in the schema, so no "which row wins" rule is needed (DEC-14). The 39 legacy slugs are unique and all match `^[a-z0-9-]+$`.
+- Slugs are unique in the schema, so no "which row wins" rule is needed (DEC-14). The 39 legacy slugs are unique and all match `^[a-z0-9-]+$`. Unique means among the pages outside the trash: a page in the trash may have the slug of a visible one, and is never the one answered.
 - Matching is exact. backend2 matches through a case- and accent-insensitive collation, so `/pages/Beiskolazas` finds a page today and gets `404` here. Every slug the Angular templates hard-code is lower-case ASCII.
 - Behaviour change accepted: an unknown slug on `/information/:slug` renders a blank article today; with `404` the Angular page redirects to `/404`. `/pages/:slug` renders nothing today for an unknown slug (backend2 returns `null`); with `404` it also redirects to `/404`.
+- The body goes through the read path of [editor.md](editor.md) §8.2, as a post's does (7.3): `""` for a body that the sanitiser refuses, and `503 server_busy` with `Retry-After` when it gets no turn at the sanitiser in time (section 8).
 
 Tests: a published page; a hidden page and a trashed page give `404`; an upper-case variant of a slug gives `404`; `name` equals `title` and the internal note appears nowhere in the body; `extras` is `{}`; `template` is `page`.
 

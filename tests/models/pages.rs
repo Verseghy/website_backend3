@@ -1,10 +1,13 @@
 //! The `pages` model (parity PAGE-01; ADR 0011 §3, ADR 0018 §2): the live
-//! finders keep hidden pages and leave trashed ones out, the admin list
+//! finders keep hidden pages and leave trashed ones out, the visible finders
+//! of the public API leave out both (public-api.md §3), the admin list
 //! orders, searches and filters them, a new page's slug skips those of live
 //! and trashed pages, the seed's pages are created once each, with the empty
 //! body tagged for each as a create stores it, and
 //! `App::truncate` empties the table. Rows are written in SQL with explicit
 //! ids, as the importer will write them. Every title is invented.
+
+use std::collections::BTreeSet;
 
 use backend3::{
     app::App,
@@ -12,13 +15,14 @@ use backend3::{
     domain::{
         list_query::parse,
         pages::LIST,
+        public_pages::PageState,
         rich_text::{
             POLICY_VERSION,
             integrity::{Verdict, verify},
         },
         seed::SeedPage,
     },
-    models::pages::{Entity, Model},
+    models::pages::{Entity, Model, VisiblePageRow},
 };
 use loco_rs::{app::Hooks, model::ModelError};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryOrder};
@@ -49,6 +53,100 @@ async fn page(db: &DatabaseConnection, raw: &str) -> (Vec<i64>, u64) {
         .await
         .unwrap_or_else(|error| panic!("{raw}: {error}"));
     (page.rows.iter().map(|row| row.id).collect(), page.total)
+}
+
+#[tokio::test]
+async fn the_visible_finders_read_published_live_pages_only() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_pages(db).await;
+        // The fourth state, a hidden page in the trash; page 8 in the trash
+        // has the slug of page 1; and page 1 with a stale-tagged body.
+        db.execute_unprepared(
+            "INSERT INTO pages (id, title, slug, published, deleted_at) VALUES \
+             (7, 'Régi menza', 'menza-3', false, '2026-12-07 08:00+00'), \
+             (8, 'Csengetés régen', 'csengetes', true, '2026-12-07 08:00+00'); \
+             UPDATE pages SET internal_note = 'belső', seo_description = 'Leírás', \
+             content = '<p>Szöveg</p>', content_policy = 'v0', content_mac = 'tag' \
+             WHERE id = 1",
+        )
+        .await
+        .expect("the other pages");
+        // The finder agrees with the one rule of the visible state
+        // (public-api.md §3) over every state that a page can be in.
+        let states = [
+            (1, true, false),
+            (2, false, false),
+            (3, true, false),
+            (4, true, false),
+            (5, false, false),
+            (6, true, true),
+            (7, false, true),
+            (8, true, true),
+        ];
+        let visible: BTreeSet<i64> = Model::find_live_visible()
+            .all(db)
+            .await
+            .expect("visible pages")
+            .iter()
+            .map(|page| page.id)
+            .collect();
+        let by_rule: BTreeSet<i64> = states
+            .into_iter()
+            .filter(|&(_, published, in_trash)| {
+                PageState {
+                    published,
+                    in_trash,
+                }
+                .is_visible()
+            })
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(visible, by_rule);
+        assert_eq!(visible, BTreeSet::from([1, 3, 4]));
+
+        // One page's row holds the columns of its answer, as stored, and its
+        // body with what the tag binds: of the live page, not of the one in
+        // the trash with the same slug.
+        let row = Model::find_live_visible_by_slug(db, "csengetes")
+            .await
+            .expect("page 1");
+        assert_eq!(
+            row,
+            VisiblePageRow {
+                id: 1,
+                title: "Csengetés".to_owned(),
+                slug: "csengetes".to_owned(),
+                seo_description: Some("Leírás".to_owned()),
+                content: "<p>Szöveg</p>".to_owned(),
+                content_policy: Some("v0".to_owned()),
+                content_mac: Some("tag".to_owned()),
+            }
+        );
+        let whole = Model::find_live_by_id(db, 1).await.expect("page 1");
+        assert_eq!(row.stored_body(), whole.stored_body());
+
+        // A hidden page, one in the trash, another letter case and a missing
+        // slug are the same error.
+        for slug in [
+            "zarva",
+            "menza-1",
+            "menza-2",
+            "menza-3",
+            "Csengetes",
+            "csengetes ",
+            "",
+        ] {
+            let error = Model::find_live_visible_by_slug(db, slug)
+                .await
+                .expect_err(slug);
+            assert!(
+                matches!(error, ModelError::EntityNotFound),
+                "{slug}: {error}"
+            );
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

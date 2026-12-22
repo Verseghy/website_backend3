@@ -4,15 +4,16 @@
 //! because the posts' and the pages' reads and the history share it.
 //!
 //! Every handler that answers a stored body goes through
-//! [`ContentServing::serve_content`]: the admin's read of a post's body for
-//! editing now, the public post and page routes when they come. A body
-//! whose integrity tag verifies under the current policy leaves verbatim;
-//! any other is sanitised again, `S(content)`, so bytes that backend3 did
-//! not write never reach a renderer, the editor included; a NULL body stays
-//! NULL (`crate::domain::rich_text::serve`). The history never sends a
-//! stored body: [`ContentServing::display_copy`] makes the copy that it
-//! shows and that a revert loads, `S(content)`, or `S(normalise(raw))` for
-//! an `import_original` revision.
+//! [`ContentServing::serve_content`]: the admin's reads of a post's and a
+//! page's body for editing, and the public reads of a published post and a
+//! published page (`crate::controllers::v1`). A body whose integrity tag
+//! verifies under the current policy leaves verbatim; any other is sanitised
+//! again, `S(content)`, so bytes that backend3 did not write never reach a
+//! renderer, the editor included; a NULL body stays NULL
+//! (`crate::domain::rich_text::serve`). The history never sends a stored
+//! body: [`ContentServing::display_copy`] makes the copy that it shows and
+//! that a revert loads, `S(content)`, or `S(normalise(raw))` for an
+//! `import_original` revision.
 //!
 //! **The work and the wait.** Making a copy can keep a CPU busy for seconds,
 //! so it runs on a blocking thread under one of the sanitiser's permits,
@@ -29,9 +30,10 @@
 //! its cache key there. At the rate that `super::content::StoredContent::for_row`
 //! cites, about 70 ms for 8 MiB on a CPU without SHA instructions, that is
 //! about 1.3 ms a pass for a body of 150 KB and about 35 ms at the admin
-//! API's 4 MiB request limit. ADR 0108 records this bound; the public routes,
-//! which read on every request, decide with a measurement whether a large
-//! body is hashed on a blocking thread instead.
+//! API's 4 MiB request limit. ADR 0108 records this bound. The public routes,
+//! which read on every request, keep the check there too: editor.md §8.2 has
+//! their measurement, the reason, and what would move it to a blocking
+//! thread.
 //!
 //! **The cache.** A copy depends only on the bytes, its kind and the policy,
 //! so it is kept in Loco's cache (`ctx.cache`, ADR 0016 §2) under

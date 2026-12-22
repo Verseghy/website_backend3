@@ -52,6 +52,7 @@ use std::collections::BTreeSet;
 use backend3::controllers::v1::{
     canteen::ROUTE as CANTEEN_WEEK_ROUTE,
     openapi::DOCUMENT_ROUTE,
+    pages::ROUTE as PAGE_ROUTE,
     posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE},
     site_settings::ROUTE as SETTINGS_ROUTE,
 };
@@ -228,6 +229,16 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[("isoYear", "2026"), ("isoWeek", "1")],
         query: &[],
         fixtures: &["New-year week"],
+        rows: Rows::Twinned,
+    },
+    // One information page (public-api.md §7.12): the page of `Visible page`
+    // (`fixtures::pages::VISIBLE_SLUG`), whose trashed twin has the same slug.
+    // No query parameters.
+    RouteSamples {
+        route: PAGE_ROUTE,
+        path: &[("slug", "nyilt-napok")],
+        query: &[],
+        fixtures: &["Visible page"],
         rows: Rows::Twinned,
     },
 ];
