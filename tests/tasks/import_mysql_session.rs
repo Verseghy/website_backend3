@@ -457,12 +457,10 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
         lock < fingerprints[1],
         "a fingerprint under the lock:\n{text}"
     );
-    // The posts step reads every column of `posts_data` but the body, which
-    // its own step reads (data-migration.md §6.1).
-    let posts_read = "SELECT `id`, `title`, `color`, `description`, `index_image`, `author_id`, \
-                      `images`, `date`, `created_at`, `updated_at`, `featured`, `published`, \
-                      `previewToken` FROM `posts_data` ORDER BY `id`";
-    assert!(!text.contains("`content`"), "the body in the log:\n{text}");
+    // The posts step reads every column of `posts_data` (§6.1).
+    let posts_read = "SELECT `id`, `title`, `color`, `description`, `content`, `index_image`, \
+                      `author_id`, `images`, `date`, `created_at`, `updated_at`, `featured`, \
+                      `published`, `previewToken` FROM `posts_data` ORDER BY `id`";
     // The events step reads every column of `events_data` (§6.9).
     let events_read = "SELECT `id`, `date_from`, `date_to`, `title`, `description`, `color`, \
                        `created_at`, `updated_at` FROM `events_data` ORDER BY `id`";

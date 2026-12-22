@@ -28,8 +28,8 @@ use backend3::{
     models::{
         activity_log,
         revisions::{
-            self, MissingRecord, Model, ReadSnapshotError, Save, append, append_imported,
-            delete_for_record, record_save,
+            self, ImportedRecord, MissingRecord, Model, ReadSnapshotError, Save, append,
+            append_imported, delete_for_record, record_save,
         },
     },
 };
@@ -259,9 +259,15 @@ async fn append_imported_writes_revision_one_of_every_record() {
         append_imported::<ProbeNoteRevision>(&txn, &[])
             .await
             .expect("no record, no revision");
-        append_imported(&txn, &[(second, &two), (first, &one)])
-            .await
-            .expect("the import revisions");
+        append_imported(
+            &txn,
+            &[
+                ImportedRecord::new(second, &two),
+                ImportedRecord::new(first, &one),
+            ],
+        )
+        .await
+        .expect("the import revisions");
         txn.commit().await.expect("commit");
         for (id, note) in [(first, one), (second, two)] {
             let revisions = Model::for_record(db, "probe_notes", id)
@@ -284,6 +290,70 @@ async fn append_imported_writes_revision_one_of_every_record() {
 }
 
 #[tokio::test]
+async fn append_imported_writes_the_original_of_a_rewritten_record_first() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        probe_notes::create_table(db).await;
+        let rewritten = first_note();
+        let original = ProbeNoteRevision {
+            body: Some("<P>R&eacute;gi&nbsp;törzs</P>".to_owned()),
+            ..first_note()
+        };
+        let kept = next_note(&rewritten);
+        let txn = db.begin().await.expect("begin");
+        let first = insert_row(&txn, Actor::Import, &rewritten).await;
+        let second = insert_row(&txn, Actor::Import, &kept).await;
+        append_imported(
+            &txn,
+            &[
+                ImportedRecord {
+                    entity_id: first,
+                    original: Some(&original),
+                    imported: &rewritten,
+                },
+                ImportedRecord::new(second, &kept),
+            ],
+        )
+        .await
+        .expect("the first revisions");
+        txn.commit().await.expect("commit");
+        for (id, expected) in [
+            (
+                first,
+                vec![
+                    (1, Reason::ImportOriginal, original),
+                    (2, Reason::Import, rewritten),
+                ],
+            ),
+            (second, vec![(1, Reason::Import, kept)]),
+        ] {
+            let mut found = Model::for_record(db, "probe_notes", id)
+                .await
+                .expect("revisions");
+            found.sort_by_key(|revision| revision.revision_no);
+            let found: Vec<_> = found
+                .iter()
+                .map(|revision| {
+                    assert_eq!((revision.created_by, &revision.request_id), (None, &None));
+                    (
+                        revision.revision_no,
+                        revision.reason().expect("a known reason"),
+                        revision
+                            .read_snapshot::<ProbeNoteRevision>()
+                            .expect("a snapshot"),
+                    )
+                })
+                .collect();
+            assert_eq!(found, expected, "{id}");
+        }
+        // Saves follow the import as updates.
+        assert_eq!(append_committed(db, first).await.revision_no, 3);
+        assert_eq!(append_committed(db, second).await.revision_no, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn append_imported_refuses_a_missing_record_and_a_second_first_revision() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
@@ -291,9 +361,15 @@ async fn append_imported_refuses_a_missing_record_and_a_second_first_revision() 
         let note = first_note();
         let id = committed_note(db).await;
         let txn = db.begin().await.expect("begin");
-        let error = append_imported(&txn, &[(id, &note), (id + 1, &note)])
-            .await
-            .expect_err("no such note");
+        let error = append_imported(
+            &txn,
+            &[
+                ImportedRecord::new(id, &note),
+                ImportedRecord::new(id + 1, &note),
+            ],
+        )
+        .await
+        .expect_err("no such note");
         assert_eq!(
             inner::<MissingRecord>(&error),
             &MissingRecord {
@@ -302,10 +378,10 @@ async fn append_imported_refuses_a_missing_record_and_a_second_first_revision() 
             }
         );
         // Nothing was written, and the transaction goes on.
-        append_imported(&txn, &[(id, &note)])
+        append_imported(&txn, &[ImportedRecord::new(id, &note)])
             .await
             .expect("the note exists");
-        let error = append_imported(&txn, &[(id, &note)])
+        let error = append_imported(&txn, &[ImportedRecord::new(id, &note)])
             .await
             .expect_err("revision 1 exists");
         assert!(

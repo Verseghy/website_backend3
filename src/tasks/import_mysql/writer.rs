@@ -7,7 +7,10 @@
 //!    insert runs no model save hook, so no hook can replace a preserved
 //!    timestamp, and a column the step left unset is refused: the database's
 //!    default (`CURRENT_TIMESTAMP`, say) would otherwise fill it in;
-//! 2. an `import` revision per row, with the entity's revision snapshot type
+//! 2. an `import` revision per row, with the entity's revision snapshot type,
+//!    and in front of it an `import_original` one for a row whose step hands
+//!    over what the source held before the normaliser rewrote a rich-text
+//!    field ([`EntityTable::add_rewritten`]; §5.4)
 //!    (`models::revisions::append_imported`);
 //! 3. the table's one `import` activity entry;
 //! 4. the identity sequence, above every id that MySQL issued;
@@ -97,7 +100,7 @@ use crate::{
     },
     models::{
         activity_log::{self, EntityRef, Entry},
-        revisions,
+        revisions::{self, ImportedRecord},
     },
 };
 
@@ -130,6 +133,8 @@ pub struct EntityRow<A, S> {
 pub struct EntityTable<A, S> {
     read: SourceRows,
     rows: Vec<EntityRow<A, S>>,
+    /// The state before the normaliser, by the id of a row it rewrote.
+    originals: BTreeMap<i64, S>,
     refused: Vec<(NonZeroU32, TargetRule)>,
     dropped: BTreeMap<i64, DefectId>,
     merged: BTreeMap<i64, i64>,
@@ -152,6 +157,7 @@ impl<A, S> EntityTable<A, S> {
         Self {
             read,
             rows: Vec::new(),
+            originals: BTreeMap::new(),
             refused: Vec::new(),
             dropped: BTreeMap::new(),
             merged: BTreeMap::new(),
@@ -165,6 +171,19 @@ impl<A, S> EntityTable<A, S> {
     /// - `row`: the row; rows are written in the order they are added.
     pub fn add(&mut self, row: EntityRow<A, S>) {
         self.rows.push(row);
+    }
+
+    /// Adds a row whose rich text the normaliser rewrote: its history starts
+    /// with an `import_original` revision, which holds the source's bytes,
+    /// before its `import` one (data-migration.md §5.4, decision 19).
+    ///
+    /// - `row`: the row, as [`Self::add`] takes it.
+    /// - `original`: the row's snapshot with the rich text as the source
+    ///   holds it. Every other field equals `row.snapshot`'s, so that the
+    ///   history shows one change between the two revisions.
+    pub fn add_rewritten(&mut self, row: EntityRow<A, S>, original: S) {
+        self.originals.insert(row.id.get().into(), original);
+        self.add(row);
     }
 
     /// Records that a rule of the target refuses a legacy row before the
@@ -584,6 +603,7 @@ impl TableWriter<'_> {
         let EntityTable {
             read,
             rows,
+            originals,
             refused,
             dropped,
             merged,
@@ -617,7 +637,15 @@ impl TableWriter<'_> {
         let refused_keys: BTreeSet<&RowKey> = report.refused.iter().map(|row| &row.key).collect();
         exempted.retain(|row| !refused_keys.contains(&row.key));
         report.exempted = exempted;
-        for batch in written.chunks(BATCH_ROWS) {
+        let records: Vec<ImportedRecord<'_, S>> = written
+            .iter()
+            .map(|&(id, snapshot)| ImportedRecord {
+                entity_id: id,
+                original: originals.get(&id),
+                imported: snapshot,
+            })
+            .collect();
+        for batch in records.chunks(BATCH_ROWS) {
             revisions::append_imported(self.txn, batch).await?;
         }
 

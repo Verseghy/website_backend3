@@ -225,8 +225,15 @@ async fn a_dry_run_names_both_refused_labels_and_apply_stops_at_the_first() {
 
 /// Two groups of labels with equal names under the legacy collation, which
 /// ignores case, accents and trailing spaces, and a label of its own. Label 9
-/// has the most posts of its group; 5 and 31 tie in theirs, above 22.
-const DUPLICATES: &str = "INSERT INTO posts_labels (id, name, color) VALUES \
+/// has the most posts of its group; 5 and 31 tie in theirs, above 22. The
+/// posts are drafts with a body, which no rule of the posts lists.
+const DUPLICATES: &str = "INSERT INTO posts_data (id, title, color, content, images, created_at, \
+    updated_at, featured, published) VALUES \
+    (1, 'Egy', '#111111', '<p>Hír</p>', '[]', '2020-01-01', '2020-01-01', 0, 0), \
+    (2, 'Kettő', '#111111', '<p>Hír</p>', '[]', '2020-01-01', '2020-01-01', 0, 0), \
+    (3, 'Három', '#111111', '<p>Hír</p>', '[]', '2020-01-01', '2020-01-01', 0, 0), \
+    (4, 'Négy', '#111111', '<p>Hír</p>', '[]', '2020-01-01', '2020-01-01', 0, 0); \
+    INSERT INTO posts_labels (id, name, color) VALUES \
     (4, 'Filozófia', '#111111'), (9, 'filozofia ', '#222222'), \
     (5, 'környezetvédelem', '#333333'), (22, 'Környezetvédelem', '#444444'), \
     (31, 'KORNYEZETVEDELEM', '#555555'), (20, 'Sport', '#666666'); \
@@ -310,11 +317,11 @@ async fn apply_merges_the_duplicate_names_as_signed() {
             // The sheet shows the groups, the public page of each label (ADR
             // 0052) and the kept labels, never a name.
             assert!(
-                run.sheet.ends_with(
+                run.sheet.contains(
                     "\n## D8: Többször szereplő címkenevek\n\n\
                      | Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |\n\
                      |---|---|---|\n| 4, 9 | /search/label/4, /search/label/9 | 4 |\n\
-                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 22 |\n"
+                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 22 |\n\n"
                 ),
                 "{}",
                 run.sheet
@@ -371,9 +378,9 @@ async fn an_uncovered_and_a_changed_group_fail_a_dry_run_and_stop_apply() {
                 ])
             );
             assert!(
-                run.sheet.ends_with(
+                run.sheet.contains(
                     "\n| 4, 9 | /search/label/4, /search/label/9 | 9 |\n\
-                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 5 |\n"
+                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 5 |\n\n"
                 ),
                 "{}",
                 run.sheet

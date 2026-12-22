@@ -55,7 +55,7 @@ fn image(digit: char) -> String {
 }
 
 /// The legacy rows: the author 4 and the five posts of the module
-/// documentation.
+/// documentation, each with a body, so that D4 lists none.
 ///
 /// - 21: published, created 2021-10-01 10:00 UTC, dated 2021-09-30 (D1).
 /// - 24: published, created at D1's cut-off, 2022-01-21 00:00 UTC, which
@@ -68,17 +68,17 @@ fn rows() -> String {
     format!(
         "INSERT INTO posts_authors (id, name) VALUES (4, 'Próba Író'); \
          INSERT INTO posts_data (id, title, color, index_image, author_id, images, date, \
-         created_at, updated_at, featured, published) VALUES \
+         created_at, updated_at, featured, published, content) VALUES \
          (21, 'Őszi hír', '#111111', 'index/{e}', 4, '[]', '2021-09-30', \
-         '2021-10-01 10:00:00', '2021-10-01 10:00:00', 0, 1), \
+         '2021-10-01 10:00:00', '2021-10-01 10:00:00', 0, 1, '<p>Hír</p>'), \
          (24, 'Téli hír', '#111111', 'index/{e}', 4, '[]', '2022-01-21', \
-         '2022-01-21 00:00:00', '2022-01-21 00:00:00', 0, 1), \
+         '2022-01-21 00:00:00', '2022-01-21 00:00:00', 0, 1, '<p>Hír</p>'), \
          (65, 'Régi piszkozat', '#111111', 'index/{f}', NULL, '[]', '1970-01-01', \
-         '2023-05-01 08:00:00', '2023-05-01 08:00:00', 0, 0), \
+         '2023-05-01 08:00:00', '2023-05-01 08:00:00', 0, 0, '<p>Hír</p>'), \
          (66, 'Másik piszkozat', '#111111', NULL, NULL, '[]', NULL, \
-         '2020-05-01 08:00:00', '2020-05-01 08:00:00', 0, 0), \
+         '2020-05-01 08:00:00', '2020-05-01 08:00:00', 0, 0, '<p>Hír</p>'), \
          (80, 'Nyári hír', '#111111', 'index/{e}', 4, '[]', '1970-01-01', \
-         '2023-08-01 08:00:00', '2023-08-01 08:00:00', 0, 1);",
+         '2023-08-01 08:00:00', '2023-08-01 08:00:00', 0, 1, '<p>Hír</p>');",
         e = image('e'),
         f = image('f'),
     )
@@ -136,7 +136,7 @@ async fn assert_nothing_written(ctx: &AppContext, case: &str) {
     }
 }
 
-/// The D1 and D5 sections of the sign-off sheet of [`rows`], whose
+/// The D1 to D5 sections of the sign-off sheet of [`rows`], whose
 /// instances propose `d1` (post 21), `d5` (draft 65) and `published`
 /// (post 80), as the sheet words them.
 fn sheet_sections(d1: &str, d5: &str, published: &str) -> String {
@@ -144,6 +144,7 @@ fn sheet_sections(d1: &str, d5: &str, published: &str) -> String {
         "\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az élő \
          honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n\
          | 21 | /posts/21 | 2021-09-30 | {d1} |\n\n\
+         ## D4: Bejegyzések törzsszöveg nélkül\n\nAz import nem talált ilyen esetet.\n\n\
          ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n| Azonosítók | Megnyitás az élő \
          honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n\
          | 65 | - | 1970-01-01 | {d5} |\n\
@@ -310,7 +311,7 @@ async fn signed_entries_resolve_both_defects_and_the_next_save_of_a_draft_sets_i
             assert_nothing_written(&ctx, "the dry run").await;
             assert_eq!(
                 dry_run.summary["defects"]["checked"],
-                json!(["D8", "D1", "D5", "D6", "D7"])
+                json!(["D8", "D1", "D5", "D4", "N7", "D6", "D7"])
             );
             assert_eq!(
                 dry_run.summary["defects"]["records"],

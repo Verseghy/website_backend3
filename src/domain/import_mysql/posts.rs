@@ -1,6 +1,9 @@
 //! The pure part of the posts step (docs/design/data-migration.md §6.1):
-//! from a row of the legacy `posts_data` to a row of `posts`, without its
-//! body and its labels, which come with their own steps.
+//! from a row of the legacy `posts_data` to a row of `posts`. The body is
+//! the normaliser's (§7, [`super::post_bodies`]), and the labels come from
+//! `posts_pivot_labels_data` ([`super::labels::PostLinks`], §6.3); this
+//! module puts both into the revision snapshot
+//! ([`ImportedPost::revision_snapshot`]), beside the values it computes.
 //!
 //! `id`, `title`, `color`, `index_image`, `author_id`, `featured`,
 //! `published` and the two audit instants are copied verbatim (§5.2, §5.3).
@@ -44,8 +47,9 @@
 //! The copied values still have to meet the post rules of
 //! [`crate::domain::posts`], which every admin save meets, with the
 //! differences that the specification makes for an imported row (§4.3):
-//! nothing is trimmed, and five rules are only reported, each a named
-//! [`Exemption`]: a title or description over its length limit, a gallery
+//! nothing is trimmed, and five rules are only reported here, each a named
+//! [`Exemption`] (the images without alternative text are reported with
+//! the bodies): a title or description over its length limit, a gallery
 //! entry that is no image (the legacy non-image entries stay, parity
 //! POS-F02), and a draft without a date (POS-H14) or without an index image
 //! (POS-H13; a reading of §4.3 that the maintainer confirmed as built on
@@ -54,10 +58,17 @@
 //! image, POS-H12, POS-H13) is not exempted: the table's CHECKs refuse such
 //! a row, so a dry run lists it and `apply` stops at it (D2, D3).
 //!
+//! **A title that holds an HTML tag refuses its row** ([`holds_tag`],
+//! [`TargetRule::LegacyForm`]). A title is plain text everywhere: it is
+//! stored verbatim, searched as it stands (ADR 0020 §2) and shown escaped, so
+//! a tag in it would show as its characters, where the legacy sites may
+//! have rendered it. The research counted no entity in the titles but did
+//! not look for tags (ADR 0020, "Context"), so every run checks it.
+//!
 //! V4 ([`super::digests`]) compares every column of [`DIGEST_COLUMNS`] with
 //! what the step computed: the verbatim columns with the legacy row, and the
 //! description, the gallery and the date with their transforms. The bodies
-//! (`content`, `content_text`) are V5's, with their own step.
+//! (`content`, `content_text`) are V5's, which comes with its own slice.
 //!
 //! No message shows a stored value: the gallery's refusals and exemptions
 //! name the entry's place, never its file name.
@@ -99,6 +110,9 @@ pub const LEGACY_TOKEN_CHARS: usize = 80;
 /// it.
 pub const LEGACY_TOKEN_FORM: &str = "80 ASCII letters and digits";
 
+/// The form of a legacy title, as [`TargetRule::LegacyForm`] names it.
+pub const TITLE_FORM: &str = "plain text without an HTML tag";
+
 /// The target column of the instant the post was created.
 pub const CREATED_AT_COLUMN: &str = "created_at";
 
@@ -139,7 +153,7 @@ pub const DIGEST_COLUMNS: [DigestColumn; 12] = [
     source(UPDATED_AT_COLUMN),
 ];
 
-/// A row of the legacy `posts_data`, without its body.
+/// A row of the legacy `posts_data`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyPost {
     /// The post's id, which it keeps.
@@ -150,6 +164,9 @@ pub struct LegacyPost {
     pub color: String,
     /// The short description, as stored.
     pub description: Option<String>,
+    /// The body, the bytes as stored; `None` for NULL (D4). An empty body
+    /// is a body.
+    pub content: Option<String>,
     /// The index image, `index/<name>` in `posts_images/`, as stored.
     pub index_image: Option<String>,
     /// The author's id, as stored.
@@ -435,10 +452,11 @@ impl LegacyPost {
     ///
     /// The [`TargetRule`] of the first field that breaks a rule the import
     /// keeps: a [`TargetRule::Field`] for a title that is empty or only white
-    /// space, a colour that is not `#rrggbb` as it stands, then a day (after
-    /// D1) without a Budapest midnight that can be stored; then a
-    /// [`TargetRule::LegacyForm`] for a legacy preview token that is not
-    /// [`LEGACY_TOKEN_CHARS`] ASCII letters and digits.
+    /// space, a [`TargetRule::LegacyForm`] for one that [`holds_tag`], a
+    /// [`TargetRule::Field`] for a colour that is not `#rrggbb` as it stands,
+    /// then for a day (after D1) without a Budapest midnight that can be
+    /// stored; then a [`TargetRule::LegacyForm`] for a legacy preview token
+    /// that is not [`LEGACY_TOKEN_CHARS`] ASCII letters and digits.
     pub fn import(
         &self,
         gallery: Gallery,
@@ -447,6 +465,12 @@ impl LegacyPost {
     ) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
         // No limits here: the lengths are only reported.
         input::required_text(TITLE_FIELD, &self.title, usize::MAX).map_err(TargetRule::Field)?;
+        if holds_tag(&self.title) {
+            return Err(TargetRule::LegacyForm {
+                column: TITLE_FIELD,
+                form: TITLE_FORM,
+            });
+        }
         let description = self.description.as_deref();
         input::optional_text(DESCRIPTION_FIELD, description, usize::MAX)
             .map_err(TargetRule::Field)?;
@@ -582,13 +606,19 @@ impl LegacyPost {
 }
 
 impl ImportedPost {
-    /// The snapshot of the post's `import` revision: the imported state
-    /// (data-migration.md §5.4).
+    /// The snapshot of a revision of the imported post (data-migration.md
+    /// §5.4): of its `import` revision, with the body that the row stores,
+    /// or of its `import_original` one, with the legacy body, when the
+    /// normaliser changed it. The two differ in the body alone.
     ///
-    /// - `label_ids`: the ids of the post's labels after D8, ascending. The
-    ///   labels are the `post_labels` step's, which comes after this one.
+    /// - `label_ids`: the ids of the post's labels after D8, ascending
+    ///   ([`super::labels::PostLinks::label_ids`]).
+    /// - `content`: the body, or `None` for a post without one (D4).
+    ///
+    /// A revision cannot be amended, so both arguments are the row's final
+    /// values, although `post_labels` is written after `posts`.
     #[must_use]
-    pub fn revision_snapshot(&self, label_ids: Vec<i64>) -> PostRevision {
+    pub fn revision_snapshot(&self, label_ids: Vec<i64>, content: Option<String>) -> PostRevision {
         PostRevision {
             title: self.title.clone(),
             description: self.description.clone(),
@@ -600,13 +630,27 @@ impl ImportedPost {
             images: self.gallery.to_json(),
             featured: self.featured,
             published: self.published,
-            // No body yet: the bodies come with their own step
-            // (data-migration.md §7). The revision cannot be amended later,
-            // so that step must hand the body in here, as the labels step
-            // hands in the label ids.
-            content: None,
+            content,
         }
     }
+}
+
+/// Whether `text` holds something that a browser would read as markup: a
+/// `<` with a tag name, `/`, `!` or `?` right after it, and a `>` after
+/// that, such as `<b>`, `</b>`, `<br />` or `<!-- x -->`.
+///
+/// - `text`: a plain-text value, such as a legacy title.
+///
+/// A `<` before anything else (`3 < 4`, `<3`), and one that no `>` closes,
+/// is text.
+#[must_use]
+pub fn holds_tag(text: &str) -> bool {
+    text.match_indices('<').any(|(at, _)| {
+        let after = &text[at + 1..];
+        after
+            .starts_with(|next: char| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'))
+            && after.contains('>')
+    })
 }
 
 /// Whether `key` is a whole number written without leading zeros: `0`,
@@ -686,6 +730,7 @@ mod tests {
             title: " Ballagás  2019 ".to_owned(),
             color: "#A0b1C2".to_owned(),
             description: Some("Első sor\r\n &amp; második ".to_owned()),
+            content: Some("<p>Els&#337; sor</p>".to_owned()),
             index_image: Some(format!("index/{}", name('e', "JPG"))),
             author_id: Some(4),
             images: json!([name('a', "jpg"), name('b', "png")]),
@@ -744,22 +789,68 @@ mod tests {
             (imported.created_at, imported.updated_at),
             (legacy.created_at, legacy.updated_at)
         );
-        assert_eq!(
-            imported.revision_snapshot(vec![3, 9]),
-            PostRevision {
-                title: " Ballagás  2019 ".to_owned(),
-                description: Some("Első sor\r\n &amp; második ".to_owned()),
-                date: Some(day(2019, 5, 3)),
-                label_ids: vec![3, 9],
-                author_id: Some(4),
-                color: "#A0b1C2".to_owned(),
-                index_image: legacy.index_image.clone(),
-                images: legacy.images.clone(),
-                featured: true,
-                published: true,
-                content: None,
-            }
-        );
+        // The two revisions of a post whose body changed differ in the body
+        // alone (data-migration.md §5.4).
+        for content in [
+            legacy.content.clone(),
+            Some("<p>Első sor</p>".to_owned()),
+            None,
+        ] {
+            assert_eq!(
+                imported.revision_snapshot(vec![3, 9], content.clone()),
+                PostRevision {
+                    title: " Ballagás  2019 ".to_owned(),
+                    description: Some("Első sor\r\n &amp; második ".to_owned()),
+                    date: Some(day(2019, 5, 3)),
+                    label_ids: vec![3, 9],
+                    author_id: Some(4),
+                    color: "#A0b1C2".to_owned(),
+                    index_image: legacy.index_image.clone(),
+                    images: legacy.images.clone(),
+                    featured: true,
+                    published: true,
+                    content,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_with_a_tag_is_refused_without_showing_it() {
+        for title in [
+            "<b>Ballagás</b>",
+            "Ballagás<br />",
+            "Ballagás</p>",
+            "<!-- 2019 --> Ballagás",
+            "<?xml?> Ballagás",
+            "Ballagás <a\nhref=\"/x\">itt</a>",
+        ] {
+            let legacy = LegacyPost {
+                title: title.to_owned(),
+                ..post()
+            };
+            let refused = imported(&legacy).expect_err(title);
+            assert_eq!(
+                refused.to_string(),
+                "legacy form rule: title is not plain text without an HTML tag",
+                "{title}"
+            );
+        }
+        for title in [
+            "3 < 4 > 2",
+            "Szeretjük <3 > 2",
+            "a <b",
+            "Ballagás > 2019",
+            "<",
+            "a<é>",
+        ] {
+            let legacy = LegacyPost {
+                title: title.to_owned(),
+                ..post()
+            };
+            let (imported, _) = imported(&legacy).expect(title);
+            assert_eq!(imported.title, title);
+        }
     }
 
     #[test]
@@ -821,7 +912,7 @@ mod tests {
         let midnight = instant("2021-09-30T22:00:00Z");
         assert_eq!(imported.midnight, Some(midnight));
         assert_eq!(
-            imported.revision_snapshot(Vec::new()).date,
+            imported.revision_snapshot(Vec::new(), None).date,
             Some(day(2021, 10, 1))
         );
         assert_eq!(
@@ -848,7 +939,7 @@ mod tests {
             .import(gallery, &dates, || panic!("no token is generated"))
             .expect("imported");
         assert_eq!((imported.date, imported.midnight), (None, None));
-        assert_eq!(imported.revision_snapshot(Vec::new()).date, None);
+        assert_eq!(imported.revision_snapshot(Vec::new(), None).date, None);
         assert_eq!(
             date_cell(&legacy, &imported),
             ExpectedCell::Value(DigestValue::Null)
@@ -917,7 +1008,7 @@ mod tests {
         let midnight = instant("2023-05-01T22:00:00Z");
         assert_eq!(imported.midnight, Some(midnight));
         assert_eq!(
-            imported.revision_snapshot(Vec::new()).date,
+            imported.revision_snapshot(Vec::new(), None).date,
             Some(day(2023, 5, 2))
         );
         assert_eq!(
@@ -1149,7 +1240,10 @@ mod tests {
         };
         let (imported_draft, exemptions) = imported(&draft).expect("imported");
         assert_eq!((imported_draft.date, imported_draft.midnight), (None, None));
-        assert_eq!(imported_draft.revision_snapshot(Vec::new()).date, None);
+        assert_eq!(
+            imported_draft.revision_snapshot(Vec::new(), None).date,
+            None
+        );
         assert_eq!(
             exemptions,
             [

@@ -46,7 +46,11 @@ use super::{
     defects::DefectId, digests::TableDigests, files::TableFiles, options::format_instant,
     resolutions::FileDigest, source_tables::SourceTable, values::RowKey,
 };
-use crate::domain::input::{FieldError, char_count, trim};
+use crate::domain::{
+    content_normalize::Refusal,
+    input::{FieldError, char_count, trim},
+    posts::CONTENT_FIELD,
+};
 
 /// How many ids a failed check names; the rest are counted.
 const SHOWN_IDS: usize = 10;
@@ -91,6 +95,14 @@ pub enum TargetRule {
         /// "is not": `80 ASCII letters and digits`.
         form: &'static str,
     },
+    /// The normaliser and the sanitiser refuse a legacy body
+    /// (`domain::content_normalize::renormalise`): it is over their size or
+    /// depth limit, it breaks an invariant of the sanitiser, such as the
+    /// bound of the attribute scan (editor.md §14, R27), or it is not at a
+    /// fixed point after the last pass (data-migration.md §7.4, D140). Only
+    /// their output may be stored (ADR 0013 §5), so the row has no body to
+    /// write.
+    Body(Refusal),
 }
 
 impl TargetRule {
@@ -147,7 +159,9 @@ impl TargetRule {
 impl fmt::Display for TargetRule {
     /// `CHECK labels_color_format`, `NOT NULL name`, `field rule: name is
     /// required, ...`, `legacy form rule: preview_token is not 80 ASCII
-    /// letters and digits`.
+    /// letters and digits`, `body rule: content cannot be normalised
+    /// (content_too_deep): ...`, whose detail names limits and offsets and
+    /// never quotes the body ([`Refusal::detail`]).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNull { column } => write!(f, "NOT NULL {column}"),
@@ -158,6 +172,11 @@ impl fmt::Display for TargetRule {
             Self::LegacyForm { column, form } => {
                 write!(f, "legacy form rule: {column} is not {form}")
             }
+            Self::Body(Refusal { reason, detail }) => write!(
+                f,
+                "body rule: {CONTENT_FIELD} cannot be normalised ({}): {detail}",
+                reason.as_str()
+            ),
         }
     }
 }
@@ -228,6 +247,13 @@ pub enum Exemption {
         /// How many dishes the day has: 0 or 1.
         dishes: usize,
     },
+    /// A body with images that have no usable alternative text, missing or
+    /// blank. The importer never invents one (data-migration.md §7.1), and
+    /// ADR 0013 §2 asks for it at the next save.
+    ImageAltRequired {
+        /// How many of the body's images it is, at least one.
+        images: usize,
+    },
 }
 
 impl Exemption {
@@ -240,6 +266,7 @@ impl Exemption {
             Self::DateRequired => "date_required",
             Self::IndexImageRequired => "index_image_required",
             Self::DishCount { .. } => "dish_count",
+            Self::ImageAltRequired { .. } => "image_alt_required",
         }
     }
 }
@@ -268,6 +295,11 @@ impl fmt::Display for Exemption {
                     "a canteen day with {dishes} dishes; its next save asks for 2 or 3"
                 )
             }
+            Self::ImageAltRequired { images } => write!(
+                f,
+                "{images} image{} without alternative text; the next save asks for it",
+                if *images == 1 { "" } else { "s" }
+            ),
         }
     }
 }
@@ -945,7 +977,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::input::FieldRule;
+    use crate::domain::{input::FieldRule, rich_text::serve::ReadRefusal};
 
     fn labels() -> SourceTable {
         SourceTable::from_name("posts_labels").expect("allow-listed")
@@ -1211,6 +1243,48 @@ mod tests {
             "`posts` id 92 is refused by legacy form rule: preview_token is not 80 ASCII letters \
              and digits"
         );
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_normalised_is_refused_with_its_code_and_limits() {
+        // Every reason has its code in the message, with the normaliser's
+        // own detail, which names limits and offsets only.
+        for reason in ReadRefusal::ALL {
+            let refusal = RowRefusal {
+                table: "posts",
+                key: RowKey::id(92),
+                rule: TargetRule::Body(Refusal {
+                    reason,
+                    detail: "nested 101 deep, over the limit of 100".to_owned(),
+                }),
+            };
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "`posts` id 92 is refused by body rule: content cannot be normalised ({}): \
+                     nested 101 deep, over the limit of 100",
+                    reason.as_str()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_alt_text_exemption_has_a_name_and_counts_the_images() {
+        for (images, detail) in [
+            (
+                1,
+                "1 image without alternative text; the next save asks for it",
+            ),
+            (
+                3,
+                "3 images without alternative text; the next save asks for it",
+            ),
+        ] {
+            let exemption = Exemption::ImageAltRequired { images };
+            assert_eq!(exemption.as_str(), "image_alt_required");
+            assert_eq!(exemption.to_string(), detail);
+        }
     }
 
     #[test]

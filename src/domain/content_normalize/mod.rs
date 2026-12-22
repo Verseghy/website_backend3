@@ -1089,7 +1089,8 @@ fn row_json(row: &RowReport) -> Value {
 /// at most that N5b read: `2400` or `2400.5`.
 ///
 /// - `image`: the image.
-fn width_px(image: &WideImage) -> Value {
+#[must_use]
+pub fn width_px(image: &WideImage) -> Value {
     let hundredths = image.width.hundredths();
     if hundredths.is_multiple_of(100) {
         json!(hundredths / 100)

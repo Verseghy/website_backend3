@@ -108,14 +108,23 @@ fn main_rows() -> String {
     )
 }
 
-/// What every imported post shares: no audit user and no trash, no body yet,
-/// and the one `import` revision, which holds the post's state.
+/// What every imported post shares: no audit user and no trash, its body
+/// (only post 5 has one, which is at its fixed point; `import_post_bodies.rs`
+/// has the others), and the one `import` revision, which holds the post's
+/// state.
 async fn assert_import_state(ctx: &AppContext, post: &posts::Model) {
     assert_eq!((post.created_by, post.updated_by), (None, None));
     assert_eq!((post.deleted_at, post.deleted_by), (None, None));
+    let body = if post.id == 5 {
+        (Some("<p>Szöveg</p>"), "Szöveg")
+    } else {
+        (None, "")
+    };
     assert_eq!(
         (post.content.as_deref(), post.content_text.as_str()),
-        (None, "")
+        body,
+        "post {}",
+        post.id
     );
     let history = revisions::Model::for_record(&ctx.db, "posts", post.id)
         .await

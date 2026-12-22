@@ -19,7 +19,7 @@
 //! and, on a tie, the lowest id. The kept label is imported like any other,
 //! its name and colour as they are; the others are dropped, and
 //! [`LabelMerges`] says which label the `post_labels` step links their posts
-//! to (§6.3).
+//! to (§6.3). [`PostLinks`] applies it to the legacy links.
 //!
 //! Which names are equal is MySQL's answer, read with the rows
 //! (`super::source_session::label_groups_statement`). `utf8mb4_unicode_ci`
@@ -109,6 +109,77 @@ pub struct LegacyPostLabel {
     pub label_id: i64,
     /// The post (`posts_id`).
     pub post_id: i64,
+}
+
+/// The labels of the legacy posts after D8 (data-migration.md §6.3): every
+/// link of `posts_pivot_labels_data`, re-pointed through the merge map. The
+/// posts step takes each post's label ids from it for the revision
+/// snapshots, which cannot be amended later, and the `post_labels` step its
+/// rows, so the two cannot differ.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostLinks {
+    /// Each post's labels after the merges.
+    labels: BTreeMap<i64, BTreeSet<i64>>,
+    /// How many legacy links there are.
+    source_rows: usize,
+}
+
+impl PostLinks {
+    /// The links of `links` with every merged label replaced by the kept
+    /// one.
+    ///
+    /// - `links`: every row of `posts_pivot_labels_data`.
+    /// - `merges`: what D8 decided ([`LabelMerges`]).
+    #[must_use]
+    pub fn new(links: &[LegacyPostLabel], merges: &LabelMerges) -> Self {
+        let mut labels: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        for link in links {
+            labels
+                .entry(link.post_id)
+                .or_default()
+                .insert(merges.label_for(link.label_id));
+        }
+        Self {
+            labels,
+            source_rows: links.len(),
+        }
+    }
+
+    /// The ids of a post's labels, ascending, as its revision snapshot holds
+    /// them; none for a post without labels.
+    ///
+    /// - `post`: the post's id.
+    #[must_use]
+    pub fn label_ids(&self, post: i64) -> Vec<i64> {
+        self.labels
+            .get(&post)
+            .map(|labels| labels.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Every link to write, each pair once, by post, then label.
+    pub fn iter(&self) -> impl Iterator<Item = LegacyPostLabel> + '_ {
+        self.labels.iter().flat_map(|(&post_id, labels)| {
+            labels
+                .iter()
+                .map(move |&label_id| LegacyPostLabel { label_id, post_id })
+        })
+    }
+
+    /// How many rows the legacy table has.
+    #[must_use]
+    pub const fn source_rows(&self) -> usize {
+        self.source_rows
+    }
+
+    /// How many legacy links became equal to another one: a post that
+    /// carried two labels of one D8 group keeps one link to the kept label.
+    /// Only a merge makes two links equal, because the pair is the legacy
+    /// table's primary key.
+    #[must_use]
+    pub fn collapsed(&self) -> usize {
+        self.source_rows - self.labels.values().map(BTreeSet::len).sum::<usize>()
+    }
 }
 
 /// What the D8 rule reads of a label: the group its name belongs to and how
@@ -292,6 +363,58 @@ mod tests {
         },
         labels::LabelInput,
     };
+
+    fn link(post_id: i64, label_id: i64) -> LegacyPostLabel {
+        LegacyPostLabel { label_id, post_id }
+    }
+
+    #[test]
+    fn the_links_of_merged_labels_go_to_the_kept_one_and_equal_pairs_collapse() {
+        // 4 and 40 became 9. Post 1 carried two of the three, post 2 only a
+        // dropped one, post 3 none of them.
+        let merges = LabelMerges([(4, 9), (40, 9)].into());
+        let links = [link(1, 40), link(1, 9), link(1, 2), link(2, 4), link(3, 7)];
+        let after = PostLinks::new(&links, &merges);
+        assert_eq!(after.label_ids(1), [2, 9]);
+        assert_eq!(after.label_ids(2), [9]);
+        assert_eq!(after.label_ids(3), [7]);
+        assert_eq!(after.label_ids(4), Vec::<i64>::new());
+        assert_eq!(
+            after.iter().collect::<Vec<_>>(),
+            [link(1, 2), link(1, 9), link(2, 9), link(3, 7)]
+        );
+        assert_eq!((after.source_rows(), after.collapsed()), (5, 1));
+        assert_eq!(PostLinks::new(&[], &merges), PostLinks::default());
+    }
+
+    proptest! {
+        // Every legacy link is written or counted as collapsed, whatever
+        // the merges; no written link names a merged label; and without a
+        // merge the links are the legacy ones.
+        #[test]
+        fn every_legacy_link_is_written_or_collapsed(
+            links in prop::collection::btree_set((1_i64..8, 1_i64..12), 0..40),
+            merged in prop::collection::btree_map(6_i64..12, 1_i64..6, 0..5),
+        ) {
+            let links: Vec<LegacyPostLabel> =
+                links.into_iter().map(|(post, label)| link(post, label)).collect();
+            let merges = LabelMerges(merged);
+            let after = PostLinks::new(&links, &merges);
+            let written: Vec<LegacyPostLabel> = after.iter().collect();
+            prop_assert_eq!(after.source_rows(), links.len());
+            prop_assert_eq!(written.len() + after.collapsed(), links.len());
+            for legacy in &links {
+                prop_assert!(written.contains(&link(legacy.post_id, merges.label_for(legacy.label_id))));
+            }
+            for link in &written {
+                prop_assert!(!merges.0.contains_key(&link.label_id));
+                prop_assert!(after.label_ids(link.post_id).contains(&link.label_id));
+            }
+            let unmerged = PostLinks::new(&links, &LabelMerges::default());
+            prop_assert_eq!(unmerged.iter().collect::<Vec<_>>(), links);
+            prop_assert_eq!(unmerged.collapsed(), 0);
+        }
+    }
 
     fn label(name: &str, color: &str) -> LegacyLabel {
         LegacyLabel {

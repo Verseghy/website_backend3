@@ -28,6 +28,8 @@ mod import_mysql_source;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_target;
 #[cfg(feature = "import-mysql")]
+mod import_post_bodies;
+#[cfg(feature = "import-mysql")]
 mod import_post_dates;
 #[cfg(feature = "import-mysql")]
 mod import_posts;

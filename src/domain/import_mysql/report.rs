@@ -53,6 +53,12 @@
 //! of accounts, roles and grants, the skipped links of the retired permission
 //! and the outcome of V10 ([`super::accounts`]), never a person.
 //!
+//! The fifth is the bodies' (data-migration.md §7.2): how many the normaliser
+//! changed, N7's review, and per body the rules that hit, the unplanned
+//! removals, the dead-host occurrences, the images without alternative text
+//! and the wide ones ([`super::post_bodies`]). It is in the Rule hits section
+//! with the exempted rows.
+//!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in either part (ADR 0047), and any run whose rows name
 //! a missing file (V7, data-migration.md §10).
@@ -67,22 +73,33 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::{
     accounts::AccountsPart,
     defects::{
-        DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef, SHOWN_PROBLEMS, id_list,
+        DefectId, DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef,
+        SHOWN_PROBLEMS, id_list,
     },
     digests::ColumnDigest,
     files::{MissingFile, TableFiles},
+    n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
+    post_bodies::{BodiesPart, BodyFindings},
+    resolutions::BodyRow,
     signoff::{self, DuplicateMenus},
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
     tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
 };
-use crate::domain::authz::Role;
+use crate::domain::{
+    authz::Role,
+    content_normalize::{alt_state_name, rule_counts, width_px},
+    normalise::{NormaliseReport, Place},
+    posts::PostRevision,
+    revision::RevisionSnapshot as _,
+};
 
 /// The version of the `summary.json` layout.
 pub const REPORT_FORMAT: u32 = 1;
@@ -142,8 +159,10 @@ const ACCOUNTS: &str = "Accounts";
 pub const STEP_SECTIONS: [(&str, &str); 4] = [
     (
         RULE_HITS,
-        "Per row, the hits of N1-N7 (N5b included), the images without alt, the rows exempted \
-         from a save-time rule and the values over a validation limit.",
+        "Per row, the hits of N1-N7 (N5b included), the unplanned removals of N7, the occurrences \
+         of the dead host, the images without alt, the images wider than 2000 px, the bodies that \
+         the normaliser refuses, the rows exempted from a save-time rule and the values over a \
+         validation limit.",
     ),
     (
         "Diffs",
@@ -223,6 +242,9 @@ pub struct ReportParts {
     /// `summary.json` shows them, because dish names are content (ADR 0047
     /// §3, [`signoff::DuplicateMenus`]).
     pub duplicate_menus: DuplicateMenus,
+    /// What became of the bodies, one part per table that has any, in the
+    /// order the steps ran: so far the posts' ([`super::post_bodies`]).
+    pub bodies: Vec<BodiesPart>,
 }
 
 impl ReportParts {
@@ -359,7 +381,239 @@ struct SummaryJson<'a> {
     defects: DefectsJson,
     tables: Vec<TableJson>,
     accounts: Option<AccountsJson>,
+    bodies: Vec<BodiesJson>,
     not_migrated: Vec<NotMigratedJson>,
+}
+
+/// One table's entry in `summary.json`'s `bodies` array.
+#[derive(Serialize)]
+struct BodiesJson {
+    table: &'static str,
+    /// The rows without a body (D4).
+    without_body: usize,
+    unchanged: usize,
+    changed: usize,
+    refused: usize,
+    /// N7's review, or `null` when the run stopped in it.
+    n7: Option<N7Json>,
+    /// Every body with something to report, by id.
+    rows: Vec<BodyJson>,
+}
+
+/// N7's review of one table's bodies.
+#[derive(Serialize)]
+struct N7Json {
+    /// N7's planned changes, by rule, over every body.
+    planned: BTreeMap<&'static str, usize>,
+    /// The ids of the rows whose unplanned removals an entry accepts.
+    accepted: Vec<u32>,
+    /// The ids of the rows whose entry is no longer needed.
+    unused_entries: Vec<u32>,
+    /// Every refusal of a dry run, as the messages name them.
+    refusals: Vec<String>,
+}
+
+/// One body with something to report.
+#[derive(Serialize)]
+struct BodyJson {
+    id: u32,
+    /// The rules that changed the body, with their hits.
+    rules: BTreeMap<&'static str, usize>,
+    /// What N7 removed and no step planned, `rule element[attribute]`.
+    unplanned: BTreeMap<String, usize>,
+    dead_host: Vec<DeadHostJson>,
+    images_without_alt: Vec<ImageWithoutAltJson>,
+    wide_images: Vec<WideImageJson>,
+    /// Why the normaliser refused the body, or `null`.
+    refusal: Option<BodyRefusalJson>,
+}
+
+/// One occurrence of the dead host that N6 left.
+#[derive(Serialize)]
+struct DeadHostJson {
+    place: String,
+    count: usize,
+    excerpt: String,
+}
+
+/// One image without usable alternative text.
+#[derive(Serialize)]
+struct ImageWithoutAltJson {
+    position: usize,
+    src: Option<String>,
+    alt: &'static str,
+}
+
+/// One image wider than content-v1's bound.
+#[derive(Serialize)]
+struct WideImageJson {
+    position: usize,
+    src: String,
+    width_px: Value,
+}
+
+/// Why the normaliser refused a body.
+#[derive(Serialize)]
+struct BodyRefusalJson {
+    reason: &'static str,
+    detail: String,
+}
+
+impl BodiesJson {
+    fn new(part: &BodiesPart) -> Self {
+        Self {
+            table: part.table,
+            without_body: part.without_body,
+            unchanged: part.unchanged,
+            changed: part.changed,
+            refused: part.refused,
+            n7: part.n7.as_ref().map(N7Json::new),
+            rows: part.findings.iter().map(BodyJson::new).collect(),
+        }
+    }
+}
+
+impl N7Json {
+    fn new(summary: &N7Summary) -> Self {
+        let ids = |rows: &[BodyRow]| {
+            rows.iter()
+                .map(|row| match row {
+                    BodyRow::Post(id) | BodyRow::Page(id) => id.get(),
+                })
+                .collect()
+        };
+        Self {
+            planned: summary
+                .planned
+                .iter()
+                .map(|(rule, count)| (rule.as_str(), *count))
+                .collect(),
+            accepted: ids(&summary.accepted),
+            unused_entries: ids(&summary.unused_entries),
+            refusals: summary.refusals.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+impl BodyJson {
+    fn new(body: &BodyFindings) -> Self {
+        // A refused body was not normalised, so it has nothing but its
+        // refusal.
+        let nothing = NormaliseReport::default();
+        let report = body.result.as_ref().unwrap_or(&nothing);
+        Self {
+            id: body.id.get(),
+            rules: rule_counts(report),
+            unplanned: report
+                .unplanned_removals()
+                .map(|(removal, count)| (removal.to_string(), count))
+                .collect(),
+            dead_host: report
+                .dead_host_kept()
+                .iter()
+                .map(|seen| DeadHostJson {
+                    place: place_text(&seen.place),
+                    count: seen.count,
+                    excerpt: seen.excerpt.clone(),
+                })
+                .collect(),
+            images_without_alt: report
+                .images_without_alt()
+                .iter()
+                .map(|image| ImageWithoutAltJson {
+                    position: image.position,
+                    src: image.src.clone(),
+                    alt: alt_state_name(image.alt),
+                })
+                .collect(),
+            wide_images: report
+                .wide_images()
+                .iter()
+                .map(|image| WideImageJson {
+                    position: image.position,
+                    src: image.src.clone(),
+                    width_px: width_px(image),
+                })
+                .collect(),
+            refusal: body.result.as_ref().err().map(|refusal| BodyRefusalJson {
+                reason: refusal.reason.as_str(),
+                detail: refusal.detail.clone(),
+            }),
+        }
+    }
+}
+
+/// Where the dead host stands in a body, for the report: `a[href]`, `text in
+/// p`, or `text` at the top level.
+fn place_text(place: &Place) -> String {
+    match place {
+        Place::Attribute { element, attribute } => format!("{element}[{attribute}]"),
+        Place::Text {
+            element: Some(element),
+        } => format!("text in {element}"),
+        Place::Text { element: None } => "text".to_owned(),
+    }
+}
+
+/// `rule ×count`, joined with commas: the counts of one body in the
+/// Markdown report.
+fn counts_text<'a>(counts: impl IntoIterator<Item = (&'a str, usize)>) -> String {
+    counts
+        .into_iter()
+        .map(|(name, count)| format!("{name} ×{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The rows of one body in the Markdown report, each what was seen and its
+/// details: the rules that changed it, N7's unplanned removals, each
+/// occurrence of the dead host, each image without alternative text, each
+/// wide image, and the refusal.
+fn body_findings(body: &BodyFindings) -> Vec<(&'static str, String)> {
+    let json = BodyJson::new(body);
+    let mut rows = Vec::new();
+    if !json.rules.is_empty() {
+        let rules = json.rules.iter().map(|(rule, count)| (*rule, *count));
+        rows.push(("rules", counts_text(rules)));
+    }
+    if !json.unplanned.is_empty() {
+        let removals = json
+            .unplanned
+            .iter()
+            .map(|(removal, count)| (removal.as_str(), *count));
+        rows.push(("unplanned removals", counts_text(removals)));
+    }
+    rows.extend(json.dead_host.iter().map(|seen| {
+        (
+            "dead host",
+            format!("{} ×{}: {}", seen.place, seen.count, seen.excerpt),
+        )
+    }));
+    rows.extend(json.images_without_alt.iter().map(|image| {
+        (
+            "image without alt",
+            format!(
+                "image {}, alt {}: {}",
+                image.position,
+                image.alt,
+                image.src.as_deref().unwrap_or("no src")
+            ),
+        )
+    }));
+    rows.extend(json.wide_images.iter().map(|image| {
+        (
+            "wide image",
+            format!(
+                "image {}, {} px: {}",
+                image.position, image.width_px, image.src
+            ),
+        )
+    }));
+    rows.extend(
+        json.refusal
+            .map(|refusal| ("refused", format!("{}: {}", refusal.reason, refusal.detail))),
+    );
+    rows
 }
 
 /// `summary.json`'s `defects` object: the defect detectors' part.
@@ -775,12 +1029,21 @@ impl RunSummary {
     /// before it: the counts `source_users`, `users`, `users_without_role`,
     /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
     /// the counts `source`, `dropped_orphans` and `imported`),
-    /// `skipped_role_permissions` (`role` and `permission`) and `v10`. Equal
+    /// `skipped_role_permissions` (`role` and `permission`) and `v10`.
+    /// `bodies` is the bodies' part, one object per table whose bodies the
+    /// run normalised: `table`, the counts `without_body`, `unchanged`,
+    /// `changed` and `refused`, `n7` (`planned`, by rule, `accepted` and
+    /// `unused_entries`, as ids, and `refusals`, as messages; `null` when the
+    /// run stopped in N7's review) and `rows`, one per body with something
+    /// to report: its `id`, `rules` and `unplanned` (counts by name),
+    /// `dead_host` (`place`, `count` and `excerpt`), `images_without_alt`
+    /// (`position`, `src` and `alt`), `wide_images` (`position`, `src` and
+    /// `width_px`) and `refusal` (`reason` and `detail`, or `null`). Equal
     /// summaries give equal bytes.
     ///
     /// # Panics
     ///
-    /// Never: the layout holds only strings, integers, a map with string keys
+    /// Never: the layout holds only strings, numbers, maps with string keys
     /// and lists of them, which `serde_json` always writes.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -801,6 +1064,7 @@ impl RunSummary {
             defects: DefectsJson::new(&self.parts.defects),
             tables: self.parts.tables.iter().map(TableJson::new).collect(),
             accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
+            bodies: self.parts.bodies.iter().map(BodiesJson::new).collect(),
             not_migrated: NOT_MIGRATED_TABLES
                 .iter()
                 .map(|row| NotMigratedJson {
@@ -855,7 +1119,9 @@ impl RunSummary {
         markdown.push_str(&self.tables_section());
         for (title, holds) in STEP_SECTIONS {
             let reported = match title {
-                RULE_HITS if !self.parts.tables.is_empty() => self.exempted_rows(),
+                RULE_HITS if !self.parts.tables.is_empty() || !self.parts.bodies.is_empty() => {
+                    [self.exempted_rows(), self.bodies()].concat()
+                }
                 ACCOUNTS => self.accounts(),
                 _ => [NO_STEP_YET, "\n"].concat(),
             };
@@ -1091,8 +1357,7 @@ impl RunSummary {
     }
 
     /// The rows exempted from a save-time rule, for the Rule hits section of
-    /// a run that wrote a table, and a line that says what the section does
-    /// not hold yet, so that its silence is never read as "nothing found".
+    /// a run that wrote a table.
     fn exempted_rows(&self) -> String {
         let exempted: Vec<(&str, &ExemptedRow)> = self
             .parts
@@ -1100,11 +1365,7 @@ impl RunSummary {
             .iter()
             .flat_map(|table| table.exempted.iter().map(|row| (table.table, row)))
             .collect();
-        let mut text = format!(
-            "Rows exempted from a save-time rule: {}. The hits of N1-N7 and the images without alt \
-             come with the import steps of the bodies.\n",
-            exempted.len()
-        );
+        let mut text = format!("Rows exempted from a save-time rule: {}.\n", exempted.len());
         if !exempted.is_empty() {
             text.push_str("\n| Table | Row | Field | Exempted |\n|---|---|---|---|\n");
         }
@@ -1115,6 +1376,59 @@ impl RunSummary {
                 row.field,
                 &row.exemption.to_string(),
             ]));
+        }
+        text
+    }
+
+    /// The bodies of each table, for the Rule hits section: the counts, N7's
+    /// planned changes and refusals, and one table row per finding of a body.
+    /// A run without them says so, so that its silence is never read as
+    /// "nothing found".
+    fn bodies(&self) -> String {
+        if self.parts.bodies.is_empty() {
+            return "\nThe run stopped before it had normalised the bodies.\n".to_owned();
+        }
+        let mut text = String::new();
+        for part in &self.parts.bodies {
+            // Writing into a `String` cannot fail.
+            let _ = write!(
+                text,
+                "\nBodies of {}: {} unchanged, {} changed, {} refused. Rows without a body: {}. ",
+                escape_cell(part.table),
+                part.unchanged,
+                part.changed,
+                part.refused,
+                part.without_body
+            );
+            let Some(n7) = &part.n7 else {
+                text.push_str("The run stopped in N7's review; the error above names the body.\n");
+                text.push_str(&findings_table(part));
+                continue;
+            };
+            let planned = n7
+                .planned
+                .iter()
+                .map(|(rule, count)| (rule.as_str(), *count));
+            let _ = writeln!(
+                text,
+                "N7's planned changes: {}. Bodies whose unplanned removals an entry accepts: {}. \
+                 Entries no longer needed: {}. N7 refusals: {}.",
+                if n7.planned.is_empty() {
+                    "none".to_owned()
+                } else {
+                    escape_cell(&counts_text(planned))
+                },
+                n7.accepted.len(),
+                n7.unused_entries.len(),
+                n7.refusals.len()
+            );
+            if !n7.refusals.is_empty() {
+                text.push('\n');
+            }
+            for refusal in &n7.refusals {
+                let _ = writeln!(text, "- {}", escape_cell(&refusal.to_string()));
+            }
+            text.push_str(&findings_table(part));
         }
         text
     }
@@ -1160,25 +1474,67 @@ impl RunSummary {
 
     /// The contents of `signoff.md`, the editors' sign-off sheet
     /// ([`signoff::render`]): the run's `snapshot_at`, every instance of its
-    /// Defects part and the menus of its D6 dates, with nothing else.
+    /// Defects part, the menus of its D6 dates and, for a run that
+    /// normalised the posts' bodies, their two lists, with nothing else.
     #[must_use]
     pub fn to_signoff(&self) -> String {
         signoff::render(
             self.options.snapshot_at,
             &self.parts.defects,
             &self.parts.duplicate_menus,
+            self.parts
+                .bodies
+                .iter()
+                .find(|part| part.table == PostRevision::ENTITY_TYPE)
+                .map(BodiesPart::sign_off_lists)
+                .as_ref(),
         )
     }
 }
 
+/// The findings of the bodies of `part` as a Markdown table, one row each,
+/// or nothing when no body has any.
+fn findings_table(part: &BodiesPart) -> String {
+    if part.findings.is_empty() {
+        return String::new();
+    }
+    let mut text = "\n| Table | Row | Finding | Details |\n|---|---|---|---|\n".to_owned();
+    for body in &part.findings {
+        for (finding, details) in body_findings(body) {
+            text.push_str(&cells_row(&[
+                part.table,
+                &format!("id {}", body.id),
+                finding,
+                &details,
+            ]));
+        }
+    }
+    text
+}
+
+/// What the Defects table shows for an N7 record without a proposed
+/// resolution. Every other defect keeps the source value then, but a body
+/// column takes only what the sanitiser returned (ADR 0013 §5): a dry run
+/// puts the normalised body into the row that it rolls back, and a refused
+/// body or a stopped `apply` writes none (data-migration.md §7.4). The
+/// wording holds for all of them, so the part never says that the run
+/// applied anything.
+const BODY_NEVER_AS_IS: &str = "none; a body is only ever stored normalised";
+
 /// One row of the Defects table of `report.md`, every cell escaped. A
 /// missing entry shows as `-`, a found value without its row as `no such
-/// row`, and no proposed resolution as `source value kept`.
+/// row`, and no proposed resolution as `source value kept`, or as
+/// [`BODY_NEVER_AS_IS`] for N7.
 fn defect_row(record: &DefectRecord) -> String {
     let rows = if record.rows.is_empty() {
         "-".to_owned()
     } else {
         id_list(&record.rows)
+    };
+    let unresolved = if record.defect == DefectId::N7 {
+        BODY_NEVER_AS_IS
+    } else {
+        "source value kept"
     };
     let cells = [
         record.defect.as_str().to_owned(),
@@ -1200,7 +1556,7 @@ fn defect_row(record: &DefectRecord) -> String {
         record
             .proposed
             .as_ref()
-            .map_or_else(|| "source value kept".to_owned(), ToString::to_string),
+            .map_or_else(|| unresolved.to_owned(), ToString::to_string),
     ];
     cells_row(&cells)
 }
@@ -1249,8 +1605,8 @@ pub fn format_duration(duration: TimeDelta) -> String {
 /// Makes `text` safe inside one cell of a Markdown table: backslashes,
 /// pipes, backticks, `*`, `_`, `~`, `<`, `&`, `$`, `[` and `]` are escaped
 /// with a backslash, and line breaks become spaces, so the text cannot end
-/// the cell, the row or the table, and shows as written apart from the line
-/// breaks.
+/// the cell, the row or the table, and shows as written apart from its
+/// control characters.
 ///
 /// Those are the characters that start an inline construct inside a table
 /// cell in Markdown, GitHub's dialect included: code spans, emphasis,
@@ -1260,6 +1616,13 @@ pub fn format_duration(duration: TimeDelta) -> String {
 /// punctuation, so each escape shows as the character alone. Other
 /// punctuation is left as it is, so that paths stay readable in the
 /// Markdown source.
+///
+/// A cell may quote a legacy body, and an operator reads the report with
+/// `cat` or `less` after copying it out of the pod, so no control character
+/// (`char::is_control`: C0, DEL and C1) reaches the terminal, as in the
+/// diffs of `content_normalize`. One that is white space, such as a line
+/// break or a tab, becomes a space, and every other one is written as
+/// `\u{<hex>}`: an escape character shows as `\u{1b}`.
 ///
 /// - `text`: the cell's text.
 #[must_use]
@@ -1271,7 +1634,12 @@ pub fn escape_cell(text: &str) -> String {
                 escaped.push('\\');
                 escaped.push(character);
             }
-            '\r' | '\n' => escaped.push(' '),
+            control if control.is_control() && control.is_whitespace() => escaped.push(' '),
+            control if control.is_control() => {
+                // The backslash of `\u{…}` is itself escaped for Markdown.
+                escaped.push('\\');
+                escaped.extend(control.escape_unicode());
+            }
             other => escaped.push(other),
         }
     }
@@ -1307,7 +1675,7 @@ mod tests {
         },
         defects::{
             DefectDetector, IndexImage, Instance, NoEntry, Proposal, Subject, Value, Word,
-            testing::{Given, any_part},
+            testing::{Given, N7Body, UnplannedRemovals, any_part},
         },
         digests::{ColumnSource, TableDigests},
         files::FileProblem,
@@ -1318,7 +1686,15 @@ mod tests {
         tables::{CheckOutcome, Exemption, JoinDrops, TargetRule},
         values::RowKey,
     };
-    use crate::domain::owned_files::FILE_OWNERS;
+    use crate::domain::{
+        content_normalize::{Refusal, renormalise},
+        import_mysql::{
+            post_bodies::{BodyOutcome, PostBody, review},
+            resolutions::ResolutionFile,
+        },
+        owned_files::FILE_OWNERS,
+        rich_text::{SanitizePolicy, Sanitizer, serve::ReadRefusal},
+    };
     use proptest::prelude::*;
     use std::num::NonZeroU32;
 
@@ -1650,7 +2026,7 @@ mod tests {
             "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
              \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
-            "\nRows exempted from a save-time rule: 1. The hits of N1-N7",
+            "\nRows exempted from a save-time rule: 1.\n",
             "| labels | id 9 | name | 65 characters, over the limit of 64 |\n",
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
@@ -1659,6 +2035,267 @@ mod tests {
             markdown.matches(NO_STEP_YET).count(),
             STEP_SECTIONS.len() - 2
         );
+    }
+
+    /// The posts' bodies: 11 with N7's unplanned removal of a `div` and an
+    /// image without alt whose `src` holds a pipe, 12 with the dead host and
+    /// an image whose width over 2000 px N7 drops, unplanned too, 13 refused,
+    /// 14 clean and 15 without a body.
+    fn bodies_part() -> BodiesPart {
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let normalised = |source: &'static str| {
+            let settled = renormalise(source, &sanitizer).expect("a small body settles");
+            (
+                Some(source),
+                BodyOutcome::Normalised {
+                    changed: settled.html.as_str() != source,
+                    report: settled.report,
+                },
+            )
+        };
+        let refused = (
+            Some("<p>mély</p>"),
+            BodyOutcome::Refused(Refusal {
+                reason: ReadRefusal::ContentTooDeep,
+                detail: "nested 301 deep".to_owned(),
+            }),
+        );
+        let rows = [
+            normalised(r#"<p><img src="/storage/uploads/a|b.jpg"></p><div><p>Szöveg</p></div>"#),
+            normalised(
+                r#"<p><a href="https://backend.verseghy-gimnazium.net/admin">belépés</a></p><p><img src="/storage/uploads/c.jpg" alt="Kép" width="2400"></p>"#,
+            ),
+            refused,
+            normalised("<p>Szöveg</p>"),
+            (None, BodyOutcome::NoBody),
+        ];
+        let bodies: Vec<PostBody<'_>> = (11..)
+            .zip(rows)
+            .map(|(id, (source, outcome))| PostBody {
+                id: NonZeroU32::new(id).expect("a row id"),
+                published: true,
+                source,
+                outcome,
+            })
+            .collect();
+        let mut part = BodiesPart::new("posts", &bodies);
+        part.n7 = review(
+            &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
+            &bodies,
+            &mut DefectsPart::default(),
+        )
+        .ok();
+        part
+    }
+
+    #[test]
+    fn a_control_character_of_a_body_never_reaches_the_markdown_report() {
+        // An operator reads the report in a terminal, and the text around a
+        // dead host, a wide image's `src` and an attribute's name are the
+        // legacy body's own. (The `src` of an image without alt comes from
+        // the sanitised body, where it is percent-encoded.)
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let source = "<p \u{1b}c=\"\">\u{1b}[2J\u{9b}31m backend.verseghy-gimnazium.net</p>\
+                      <p><img src=\"/storage/uploads/a\u{9b}\u{7f}.jpg\" width=\"2400\"></p>";
+        let settled = renormalise(source, &sanitizer).expect("a small body settles");
+        let bodies = [PostBody {
+            id: NonZeroU32::new(5).expect("a row id"),
+            published: true,
+            source: Some(source),
+            outcome: BodyOutcome::Normalised {
+                changed: settled.html.as_str() != source,
+                report: settled.report,
+            },
+        }];
+        let mut run = summary(Outcome::Completed);
+        let mut part = BodiesPart::new("posts", &bodies);
+        part.n7 = review(
+            &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
+            &bodies,
+            &mut run.parts.defects,
+        )
+        .ok();
+        run.parts.bodies = vec![part];
+        // The refusal of N7 is also the text of the error that stops
+        // `apply`, which the report quotes verbatim and the log shows.
+        let refusal = run.parts.bodies[0]
+            .n7
+            .as_ref()
+            .and_then(|n7| n7.refusals.first())
+            .expect("the attribute is an unplanned removal")
+            .to_string();
+        assert!(
+            refusal.contains(r"attribute_not_allowed p[\u{1b}c]"),
+            "{refusal}"
+        );
+        run.outcome = Outcome::Failed { message: refusal };
+        let markdown = run.to_markdown();
+        for shown in [
+            "| posts | id 5 | dead host | text in p ×1: \\\\u{1b}\\[2J\\\\u{9b}31m \
+             backend.verseghy-gimnazium.net |\n",
+            "| posts | id 5 | image without alt | image 1, alt missing: \
+             /storage/uploads/a%C2%9B%7F.jpg |\n",
+            "| posts | id 5 | wide image | image 1, 2400 px: \
+             /storage/uploads/a\\\\u{9b}\\\\u{7f}.jpg |\n",
+            "| posts | id 5 | unplanned removals | attribute\\_not\\_allowed \
+             p\\[\\\\u{1b}c\\] ×1, ",
+        ] {
+            assert!(markdown.contains(shown), "{shown} in {markdown}");
+        }
+        assert!(
+            !markdown.contains(|character: char| character.is_control() && character != '\n'),
+            "{markdown:?}"
+        );
+    }
+
+    #[test]
+    fn an_n7_record_without_a_resolution_does_not_say_that_the_source_is_kept() {
+        // The body of an uncovered instance is written normalised and
+        // rolled back, or not at all; an entry that is no longer needed
+        // leaves its body to the normaliser too.
+        let list = parse(&format!(
+            "version = 1\n[[N7-accept]]\npost_id = 8\nexpect_content_sha256 = \"{}\"\n",
+            FileDigest::of(b"<p>x</p>")
+        ))
+        .expect("a valid file");
+        let mut run = summary(Outcome::Completed);
+        DefectDetector::new(Mode::DryRun, &list)
+            .run(
+                &UnplannedRemovals,
+                &[
+                    N7Body {
+                        row: BodyRow::Post(NonZeroU32::new(7).expect("a row id")),
+                        source: "<div>x</div>",
+                        unplanned: true,
+                    },
+                    N7Body {
+                        row: BodyRow::Post(NonZeroU32::new(8).expect("a row id")),
+                        source: "<p>x</p>",
+                        unplanned: false,
+                    },
+                ],
+                &mut run.parts.defects,
+            )
+            .expect("a dry run goes on");
+        let markdown = run.to_markdown();
+        for start in [
+            "| N7 | post 7 | uncovered | 7 | - | - | ",
+            "| N7 | post 8 | entry\\_unused | 8 | N7-accept\\[1\\] | ",
+        ] {
+            let row = markdown
+                .lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} in {markdown}"));
+            assert!(
+                row.ends_with(" | none; a body is only ever stored normalised |"),
+                "{row}"
+            );
+        }
+        assert!(!markdown.contains("source value kept"), "{markdown}");
+    }
+
+    #[test]
+    fn the_bodies_part_lists_each_body_s_rules_removals_images_and_refusal() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.tables = vec![labels_report()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["bodies"], serde_json::json!([]));
+        assert!(
+            run.to_markdown()
+                .contains("\nThe run stopped before it had normalised the bodies.\n")
+        );
+        assert!(!run.to_signoff().contains(signoff::DEAD_HOST_HEADING));
+
+        run.parts.bodies = vec![bodies_part()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        let part = &json["bodies"][0];
+        assert_eq!(
+            (
+                &part["table"],
+                &part["without_body"],
+                &part["unchanged"],
+                &part["changed"],
+                &part["refused"]
+            ),
+            (
+                &serde_json::json!("posts"),
+                &serde_json::json!(1),
+                &serde_json::json!(1),
+                &serde_json::json!(2),
+                &serde_json::json!(1)
+            )
+        );
+        assert_eq!(part["n7"]["accepted"], serde_json::json!([]));
+        assert_eq!(part["n7"]["unused_entries"], serde_json::json!([]));
+        let refusals = part["n7"]["refusals"].as_array().expect("a list");
+        assert_eq!(refusals.len(), 2);
+        for (refusal, start) in refusals.iter().zip(["N7, post 11: ", "N7, post 12: "]) {
+            assert!(
+                refusal.as_str().is_some_and(|text| text.starts_with(start)),
+                "{refusals:?}"
+            );
+        }
+        let rows = part["rows"].as_array().expect("a list");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["id"], 11);
+        assert_eq!(
+            rows[0]["unplanned"],
+            serde_json::json!({ "element_unwrapped div": 1 })
+        );
+        assert_eq!(
+            rows[0]["images_without_alt"],
+            serde_json::json!([{ "position": 1, "src": "/storage/uploads/a|b.jpg", "alt": "missing" }])
+        );
+        assert_eq!(rows[0]["refusal"], serde_json::Value::Null);
+        assert_eq!(
+            rows[1]["wide_images"],
+            serde_json::json!([{ "position": 1, "src": "/storage/uploads/c.jpg", "width_px": 2400 }])
+        );
+        assert_eq!(rows[1]["dead_host"][0]["place"], "a[href]");
+        assert_eq!(rows[1]["dead_host"][0]["count"], 1);
+        assert_eq!(
+            rows[2],
+            serde_json::json!({
+                "id": 13,
+                "rules": {},
+                "unplanned": {},
+                "dead_host": [],
+                "images_without_alt": [],
+                "wide_images": [],
+                "refusal": { "reason": "content_too_deep", "detail": "nested 301 deep" },
+            })
+        );
+
+        let markdown = run.to_markdown();
+        for part in [
+            "\nBodies of posts: 1 unchanged, 2 changed, 1 refused. Rows without a body: 1. ",
+            "\n\n- N7, post 11: ",
+            "\n| Table | Row | Finding | Details |\n|---|---|---|---|\n| posts | id 11 | ",
+            "| posts | id 11 | unplanned removals | element\\_unwrapped div ×1 |\n",
+            "| posts | id 11 | image without alt | image 1, alt missing: /storage/uploads/a\\|b.jpg |\n",
+            "| posts | id 12 | wide image | image 1, 2400 px: /storage/uploads/c.jpg |\n",
+            "| posts | id 13 | refused | content\\_too\\_deep: nested 301 deep |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+        // The sheet leaves staging: ids and numbers, no address and no text.
+        let sheet = run.to_signoff();
+        assert!(sheet.contains("| 12 | /posts/12 | 1 |\n"), "{sheet}");
+        assert!(sheet.contains("| 11 | /posts/11 | 1 |\n"), "{sheet}");
+        for private in ["uploads", "belépés", "Szöveg"] {
+            assert!(!sheet.contains(private), "{private} in {sheet}");
+        }
+
+        // Stopped in N7's review: its counts are missing, the findings stay.
+        run.parts.bodies[0].n7 = None;
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["bodies"][0]["n7"], serde_json::Value::Null);
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains("The run stopped in N7's review; the error above names the body.\n"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("| posts | id 13 | refused | "));
     }
 
     /// The report of `user_roles`, a join table: one row refused, 2 dropped.
@@ -2257,8 +2894,8 @@ mod tests {
         );
         assert!(
             markdown.contains(&format!(
-                "| N7 | page 9 | entry\\_unused | 9 | N7-accept\\[1\\] | {} | {} | source value \
-                 kept |\n",
+                "| N7 | page 9 | entry\\_unused | 9 | N7-accept\\[1\\] | {} | {} | none; a body \
+                 is only ever stored normalised |\n",
                 FileDigest(digest),
                 FileDigest(digest)
             )),
@@ -2487,6 +3124,12 @@ mod tests {
         );
         // Other punctuation stays readable.
         assert_eq!(escape_cell("/srv/run-1/a.toml#x!"), "/srv/run-1/a.toml#x!");
+        // No control character reaches a terminal: ESC, DEL and the C1
+        // characters CSI and NEL, the last of which is white space.
+        assert_eq!(
+            escape_cell("\u{1b}[2J\u{1b}c\tx\u{7f}\u{9b}31m\u{85}é"),
+            "\\\\u{1b}\\[2J\\\\u{1b}c x\\\\u{7f}\\\\u{9b}31m é"
+        );
         assert_eq!(fenced("plain"), "```text\nplain\n```\n");
         assert_eq!(fenced("ends\n"), "```text\nends\n```\n");
         assert_eq!(fenced("has ``` inside"), "````text\nhas ``` inside\n````\n");
@@ -2528,6 +3171,7 @@ mod tests {
                 any_part(),
                 proptest::collection::vec(any_table(), 0..3),
                 proptest::option::of(Just(accounts_part())),
+                proptest::option::of(Just(bodies_part())),
             ),
         )
             .prop_map(
@@ -2538,7 +3182,7 @@ mod tests {
                     cutoff,
                     (started_at, finished_at),
                     message,
-                    (source, defects, tables, accounts),
+                    (source, defects, tables, accounts, bodies),
                 )| {
                     RunSummary {
                         options: ImportOptions {
@@ -2559,6 +3203,7 @@ mod tests {
                             tables,
                             accounts,
                             duplicate_menus: DuplicateMenus::default(),
+                            bodies: bodies.into_iter().collect(),
                         },
                     }
                 },
@@ -2699,7 +3344,9 @@ mod tests {
             prop_assert_eq!(headings, expected);
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
-                STEP_SECTIONS.len() - 1 - usize::from(!run.parts.tables.is_empty())
+                STEP_SECTIONS.len()
+                    - 1
+                    - usize::from(!run.parts.tables.is_empty() || !run.parts.bodies.is_empty())
             );
 
             // The error, verbatim, in the only fenced block.
@@ -2731,8 +3378,9 @@ mod tests {
 
             // The wider tables, each there only when it has a row: the
             // Defects table, the target tables, the merged rows, the refused
-            // rows, the missing files, the exempted rows and the roles. Every
-            // row is one line with all of its cells.
+            // rows, the missing files, the exempted rows, the findings of the
+            // bodies and the roles. Every row is one line with all of its
+            // cells.
             let tables = &run.parts.tables;
             for (head, rows) in [
                 (
@@ -2769,6 +3417,15 @@ mod tests {
                     tables.iter().map(|table| table.exempted.len()).sum(),
                 ),
                 (
+                    "| Table | Row | Finding | Details |",
+                    run.parts
+                        .bodies
+                        .iter()
+                        .flat_map(|part| &part.findings)
+                        .map(|body| body_findings(body).len())
+                        .sum(),
+                ),
+                (
                     "| Role | Source | Dropped orphans | Imported |",
                     run.parts.accounts.iter().map(|_| Role::ALL.len()).sum(),
                 ),
@@ -2793,9 +3450,10 @@ mod tests {
         }
 
         #[test]
-        fn an_escaped_cell_never_ends_its_cell_or_row(text in ".{0,60}") {
+        fn an_escaped_cell_never_ends_its_cell_or_row(text in "(?s)[.\\x00-\\x1f\\x7f-\\u{9f}|]{0,60}|.{0,60}") {
             let cell = escape_cell(&text);
-            prop_assert!(!cell.contains(['\n', '\r']));
+            // No line break, and nothing that a terminal acts on.
+            prop_assert!(!cell.chars().any(char::is_control), "{:?}", cell);
             // Every pipe is preceded by an odd number of backslashes, so it
             // is a literal pipe.
             let characters: Vec<char> = cell.chars().collect();
