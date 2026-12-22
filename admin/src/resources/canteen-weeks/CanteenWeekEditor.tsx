@@ -26,7 +26,10 @@
  * the row of a day that the page loaded moves that day to the trash, so it
  * first asks in the page, in a dialog that lists the affected dates
  * (ADR 0018 §4.4; never `window.confirm`), and only „Mentés és törlés”
- * sends it. A save sends every row, also one that the editor left alone:
+ * sends it. A row that was loaded empty with its day, as the one imported
+ * day without a dish is, is no emptied row: the save leaves its day alone
+ * and asks nothing about it (`emptiedDates`; research: DECISIONS R78
+ * (D359)). A save sends every row, also one that the editor left alone:
  * the server compares each loaded day's version with the stored one and
  * refuses the whole save when one differs (`409 record_changed`). The page
  * then reads the week again, which puts the stored week into the form in
@@ -263,7 +266,7 @@ function useWeekSave(week: CanteenWeekResponse) {
     values: FieldValues
   ): Promise<Record<string, unknown> | undefined> => {
     const request: CanteenWeekRequest = weekSaveRequest(values)
-    const emptied = emptiedDates(request)
+    const emptied = emptiedDates(request, week)
     const answer = confirmed.current
     confirmed.current = undefined
     if (emptied.length > 0 && !sameDates(answer, emptied)) {

@@ -10,6 +10,8 @@ import { HttpError } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { CanteenWeekRequest } from "@/bindings/CanteenWeekRequest"
+import type { CanteenWeekResponse } from "@/bindings/CanteenWeekResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 
@@ -389,22 +391,121 @@ describe("weekSaveRequest", () => {
   })
 })
 
+/**
+ * {@link WEEK} with a day on its Wednesday and one on its Friday too, as the
+ * handlers read it.
+ *
+ * @param wednesday - the dishes of Wednesday's day, id 40, of {@link
+ *   MONDAY_DAY}'s; none for the imported day without a dish.
+ * @returns the week, whose Friday's day, id 41, has one dish.
+ */
+function weekOfThreeDays(wednesday: readonly number[]): CanteenWeekResponse {
+  const dishIds: Readonly<Record<string, [number, readonly number[]]>> = {
+    wednesday: [40, wednesday],
+    friday: [41, [8]],
+  }
+  const week = parseCanteenWeek(
+    weekWith({
+      weekdays: WEEK.weekdays.map((row) => {
+        const stored = dishIds[row.weekday]
+        if (stored === undefined) {
+          return row
+        }
+        const [id, dish_ids] = stored
+        return {
+          ...row,
+          day: {
+            id,
+            date: row.date,
+            weekday: row.weekday,
+            dishes: MONDAY_DAY.dishes.filter((dish) =>
+              dish_ids.includes(dish.id)
+            ),
+            dish_ids,
+            version: "2026-12-11T08:00:00Z",
+          },
+        }
+      }),
+    })
+  )
+  if (week === undefined) {
+    throw new Error("the week is a week")
+  }
+  return week
+}
+
+/**
+ * The save of a week with some of its rows emptied.
+ *
+ * @param week - the loaded week.
+ * @param emptied - the dates of the rows whose slots are all empty now.
+ * @returns the request.
+ */
+function saveWithEmptied(
+  week: CanteenWeekResponse,
+  ...emptied: readonly string[]
+): CanteenWeekRequest {
+  return {
+    days: weekFormValues(week).days.map((row) =>
+      emptied.includes(row.date)
+        ? { ...row, dish_ids: [null, null, null] }
+        : row
+    ),
+  }
+}
+
 describe("emptiedDates", () => {
-  it("names the loaded days whose slots are all empty, in the rows' order", () => {
-    const loaded = { id: 1, version: "2026-12-11T08:00:00Z" }
-    expect(
-      emptiedDates({
-        days: [
-          { date: "2027-01-01", loaded, dish_ids: [null, null, null] },
-          { date: "2026-12-28", loaded, dish_ids: [8, null, null] },
-          { date: "2026-12-30", loaded, dish_ids: [] },
-          // An empty row without a loaded day saves nothing.
-          { date: "2026-12-29", loaded: null, dish_ids: [null, null, null] },
-        ],
-      })
-    ).toEqual(["2027-01-01", "2026-12-30"])
-    expect(emptiedDates(AS_LOADED)).toEqual([])
+  it("names the days that had dishes at load and whose slots are all empty now, in the rows' order", () => {
+    const week = weekOfThreeDays([3, 8])
+    expect(emptiedDates(weekFormValues(week), week)).toEqual([])
+    // Friday's legacy day had one dish. Tuesday and Thursday are empty rows
+    // without a loaded day, which save nothing.
+    const request = saveWithEmptied(week, "2026-12-28", "2027-01-01")
+    expect(emptiedDates(request, week)).toEqual(["2026-12-28", "2027-01-01"])
+    expect(emptiedDates({ days: [...request.days].reverse() }, week)).toEqual([
+      "2027-01-01",
+      "2026-12-28",
+    ])
+    // A row without a slot is empty too.
+    const slotless = request.days.map((row) => ({ ...row, dish_ids: [] }))
+    expect(emptiedDates({ days: slotless }, week)).toEqual([
+      "2026-12-28",
+      "2026-12-30",
+      "2027-01-01",
+    ])
   })
+
+  it("leaves out a day that was loaded without a dish (DECISIONS R78 (D359))", () => {
+    const week = weekOfThreeDays([])
+    const loaded = weekFormValues(week)
+    expect(loaded.days[2]).toEqual({
+      date: "2026-12-30",
+      loaded: { id: 40, version: "2026-12-11T08:00:00Z" },
+      dish_ids: [null, null, null],
+    })
+    expect(emptiedDates(loaded, week)).toEqual([])
+    // An emptied row beside it is still asked about, alone.
+    expect(emptiedDates(saveWithEmptied(week, "2027-01-01"), week)).toEqual([
+      "2027-01-01",
+    ])
+  })
+
+  it.each([
+    ["at another version", { id: 40, version: "2026-12-12T08:00:00Z" }],
+    ["at all", { id: 42, version: "2026-12-11T08:00:00Z" }],
+  ])(
+    "asks about an empty row whose loaded day the week does not hold %s",
+    (_, loaded) => {
+      const row = {
+        date: "2026-12-30",
+        loaded,
+        dish_ids: [null, null, null],
+      }
+      expect(emptiedDates({ days: [row] }, weekOfThreeDays([]))).toEqual([
+        "2026-12-30",
+      ])
+    }
+  )
 })
 
 describe("saveCanteenWeek", () => {

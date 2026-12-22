@@ -23,7 +23,8 @@
 //! its loaded day's stored dishes is held to no rule of the dishes, only to
 //! its version (research: DECISIONS R73 (D343)): an imported day with one
 //! dish, or a day whose dish is in the trash now, does not stop a save of
-//! the other weekdays.
+//! the other weekdays, and the empty row of an imported day without a dish
+//! leaves that day alone instead of moving it to the trash (R78 (D359)).
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's
 //! does (ADR 0044). Every account, day and dish is invented.
@@ -887,15 +888,24 @@ async fn a_day_entered_meanwhile_or_another_loaded_day_refuses_the_whole_save() 
     .await;
 }
 
-/// Writes the imported day 40 of Wednesday 2026-12-30 with one dish, 11, as
-/// the legacy import keeps a D7 day (data-migration.md §8): straight into
-/// the tables, with no revision and no activity entry of its own.
-async fn insert_legacy_day(ctx: &AppContext) {
+/// Writes the imported day 40 of Wednesday 2026-12-30 without a dish, as the
+/// legacy import keeps the one such D7 day (data-migration.md §8): straight
+/// into the table, with no revision and no activity entry of its own.
+async fn insert_legacy_day_without_a_dish(ctx: &AppContext) {
     write(
         ctx,
-        "INSERT INTO canteen_days (id, date) VALUES (40, '2026-12-29 23:00:00+00'); \
-         INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) \
-         VALUES (40, 11, 0)",
+        "INSERT INTO canteen_days (id, date) VALUES (40, '2026-12-29 23:00:00+00')",
+    )
+    .await;
+}
+
+/// Writes the imported day 40 of [`insert_legacy_day_without_a_dish`] with
+/// one dish, 11, as the import keeps the other D7 days.
+async fn insert_legacy_day(ctx: &AppContext) {
+    insert_legacy_day_without_a_dish(ctx).await;
+    write(
+        ctx,
+        "INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES (40, 11, 0)",
     )
     .await;
 }
@@ -1063,6 +1073,133 @@ async fn a_legacy_day_with_one_dish_meets_the_rule_when_its_row_changes() {
         let body = json!({"days": [row(&saved, 2, [None; 3])]});
         let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
+        assert!(stored(&ctx, 40).await.deleted_at.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_week_with_an_untouched_legacy_day_without_a_dish_leaves_that_day_alone() {
+    // research: DECISIONS R78 (D359), data-migration.md §8 (D7): the row of
+    // the imported day without a dish was loaded with every slot empty, so
+    // the save of another weekday does not take it for an emptied row: the
+    // day is not written and does not go to the trash.
+    with_server(|server, ctx| async move {
+        insert_dishes(&ctx).await;
+        insert_legacy_day_without_a_dish(&ctx).await;
+        let user = editor(&ctx).await;
+        let week = load(&server, &ctx, &user).await;
+        assert_eq!(day_id(&week, 2), 40);
+        assert_eq!(week["weekdays"][2]["day"]["dish_ids"], json!([]));
+        let legacy_version = stored(&ctx, 40).await.updated_at;
+        let body = save(
+            &week,
+            [
+                [Some(10), Some(14), None],
+                [None; 3],
+                [None; 3],
+                [None; 3],
+                [None; 3],
+            ],
+        );
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        let saved = response.json::<Value>();
+        assert_eq!(saved, load(&server, &ctx, &user).await);
+        assert_eq!(saved["weekdays"][0]["day"]["dish_ids"], json!([10, 14]));
+        assert_eq!(saved["weekdays"][2]["day"], week["weekdays"][2]["day"]);
+        let day = stored(&ctx, 40).await;
+        assert_eq!((day.deleted_at, day.updated_at), (None, legacy_version));
+        let (revisions, entries) = history(&ctx, 40).await;
+        assert!(
+            revisions.is_empty() && entries.is_empty(),
+            "the legacy day was not written: {revisions:?} {entries:?}"
+        );
+        // Monday's create is the save's one write.
+        let (revisions, entries) = history(&ctx, day_id(&saved, 0)).await;
+        assert_eq!((revisions.len(), entries.len()), (1, 1));
+        assert_eq!(entries[0].action(), Ok(Action::Create));
+
+        // A save of its row alone writes nothing, also as an empty list.
+        let before = totals(&ctx).await;
+        let mut listed = row(&saved, 2, [None; 3]);
+        listed["dish_ids"] = json!([]);
+        for body in [
+            json!({"days": [row(&saved, 2, [None; 3])]}),
+            json!({"days": [listed]}),
+        ] {
+            let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+            assert_eq!(response.json::<Value>(), saved);
+            assert_eq!(totals(&ctx).await, before);
+        }
+
+        // It is still held to its version, which refuses the whole save.
+        let mut stale = row(&saved, 2, [None; 3]);
+        stale["loaded"]["version"] = json!("2026-12-11T08:00:00Z");
+        let body = json!({"days": [row(&saved, 1, [Some(12), Some(13), None]), stale]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_week_changed(&response, "the untouched day at another version");
+        assert!(
+            names_date(&response, DATES[2]),
+            "the description names Wednesday"
+        );
+        assert_eq!(totals(&ctx).await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_legacy_day_without_a_dish_is_a_changed_row_once_dishes_are_entered() {
+    // research: DECISIONS R78 (D359), R73 (D343): a filled row meets the
+    // single-day form's rule and edits the imported day, which a later save
+    // that empties the row moves to the trash like any other.
+    with_server(|server, ctx| async move {
+        insert_dishes(&ctx).await;
+        insert_legacy_day_without_a_dish(&ctx).await;
+        let user = editor(&ctx).await;
+        let week = load(&server, &ctx, &user).await;
+        let before = totals(&ctx).await;
+        for (slots, code, field) in [
+            (
+                [Some(11), None, None],
+                "canteen.dish_count",
+                "days.0.dish_ids",
+            ),
+            // Dish 15 is in the trash.
+            (
+                [Some(10), Some(15), None],
+                "field_unavailable_record",
+                "days.0.dish_ids.1",
+            ),
+        ] {
+            let body = json!({"days": [row(&week, 2, slots)]});
+            let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+            assert_envelope(
+                &response,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                code,
+                &json!(field),
+                &json!({}),
+                &body.to_string(),
+            );
+            assert_eq!(totals(&ctx).await, before, "{body}");
+        }
+        let body = json!({"days": [row(&week, 2, [Some(10), Some(11), None])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        let saved = response.json::<Value>();
+        assert_eq!(day_id(&saved, 2), 40);
+        assert_eq!(saved["weekdays"][2]["day"]["dish_ids"], json!([10, 11]));
+        let (revisions, entries) = history(&ctx, 40).await;
+        assert_eq!((revisions.len(), entries.len()), (1, 1));
+        assert_eq!(entries[0].action(), Ok(Action::Update));
+        // Emptied now, the row had dishes at load, so the day goes to the
+        // trash.
+        let body = json!({"days": [row(&saved, 2, [None; 3])]});
+        let response = call(&server, &ctx, &Method::PUT, W53, Some(&user), &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+        assert_eq!(response.json::<Value>()["weekdays"][2]["day"], Value::Null);
         assert!(stored(&ctx, 40).await.deleted_at.is_some());
     })
     .await;

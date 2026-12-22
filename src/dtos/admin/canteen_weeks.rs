@@ -179,12 +179,14 @@ impl<'de> Deserialize<'de> for CanteenWeekRequest {
 ///
 /// Read only from a JSON object with exactly these three members. A row
 /// whose slots are all `null` has no menu: its loaded day moves to the
-/// trash, and a row without one writes nothing. A row whose slots hold the
-/// dishes that its loaded day stores, in their order, writes nothing either
-/// and is held to no rule of the dishes, so a day stored with one dish, or
-/// with a dish that is in the trash now, may stay as it is. Any other row
-/// holds 2 or 3 dishes in at most three slots, each dish once, as the
-/// single-day form's `CanteenDayRequest`, and every dish is live.
+/// trash when it stores a dish, and a row without one writes nothing. A row
+/// whose slots hold the dishes that its loaded day stores, in their order,
+/// writes nothing either and is held to no rule of the dishes, so a day
+/// stored with one dish, or with a dish that is in the trash now, may stay
+/// as it is, and so does a day stored without a dish whose slots are all
+/// `null`. Any other row holds 2 or 3 dishes in at most three slots, each
+/// dish once, as the single-day form's `CanteenDayRequest`, and every dish
+/// is live.
 // The doc comment above is exported into the TypeScript binding. The members
 // `date` and `dish_ids` are spelt as `domain::canteen::DATE_FIELD` and
 // `DISH_IDS_FIELD`, the `field` of a refusal; the tests below hold them
