@@ -344,6 +344,25 @@ describe("the „Tevékenységnapló” screen", () => {
     })
   })
 
+  it("names an item of the media trash by its trash id when its permanent delete tells no path", async () => {
+    // The 30-day clean-up deletes such an item, whose delete was cut off
+    // before its entry (ADR 0111).
+    mount(ADMIN, [
+      {
+        ...UPDATED,
+        ...MEDIA,
+        action: "media_purge",
+        actor: { kind: "system" },
+        entity_type: "media",
+        entity_id: 71,
+        record_state: "purged",
+      },
+    ])
+    const [row] = await rows()
+    expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/^#71$/)
+    expect(within(row).queryAllByRole("link")).toEqual([])
+  })
+
   it("says where a menu item's move to another parent took it, and nothing for a move among the siblings", async () => {
     const moved: LogEntryResponse = {
       ...UPDATED,

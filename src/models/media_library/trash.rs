@@ -23,9 +23,11 @@
 //! ADR 0111 §1, §4). An entry that a Diáktoll issue or a partner banner
 //! names, or a folder that holds such a file, is not deleted, and an item
 //! that holds a file which one of them names is not purged while the library
-//! has no file at that path. That last condition is a reading of D332
-//! (awaiting the maintainer); `super::references`, "A permanent delete", says
-//! why. A post, a page or a menu item that links to it refuses neither (D331).
+//! has no file at that path ("As built: only while the record still needs
+//! it", research: DECISIONS R81 (D365)); `super::references`, "A permanent
+//! delete", says why. The 30-day clean-up keeps such an item by the same rule
+//! (D367). A post, a page or a menu item that links to it refuses neither
+//! (D331).
 //!
 //! The records are asked last, once the entry or the item is found and held
 //! open, so that one that is gone is answered as gone. A database query then
@@ -52,8 +54,8 @@
 //! which no view lists; a restored item is back at its former path while its
 //! `media_delete` entry still lists it; and an item whose purge began keeps
 //! its purging name while that entry still lists it. A restore or a purge of
-//! such a listed item answers that it is not in the trash; the 30-day purge,
-//! a later slice, is to clear those rows (ADR 0111 §2).
+//! such a listed item answers that it is not in the trash; [`clean_up`], the
+//! 30-day clean-up, settles all three (ADR 0111 §2).
 //!
 //! **A step's checks know its item by a descriptor that it holds** (ADR
 //! 0111 §2; `super`'s documentation, "An undo knows its entry"). A delete,
@@ -88,12 +90,14 @@
 //! stays. A removal that fails after the commit leaves the item under its
 //! purging name, which no view lists, and is logged for the operator; the
 //! entry stands, as the files of an entity's purge stay orphans when their
-//! job fails (ADR 0011 §6).
+//! job fails (ADR 0011 §6), and the next run of [`clean_up`] removes the rest.
 //!
 //! **Work under way in a deleted folder.** An upload or a new folder that
 //! holds the folder open lands in it in the trash, as it would land in a
 //! moved folder (`super::relocate`, "Work under way in a moved folder"), and
 //! comes back with it.
+
+pub mod clean_up;
 
 use std::{
     collections::BTreeSet,
@@ -114,6 +118,7 @@ use sea_orm::{
     QueryFilter as _, QueryOrder as _, QuerySelect as _, QueryTrait as _,
     sea_query::{Alias, Expr, Query, SelectStatement},
 };
+use serde_json::{Map, Value};
 
 use super::{
     Entry, LibraryError, Volume, blocking, commit_entry, holds_entry_at, pin_entry,
@@ -419,37 +424,140 @@ pub async fn purge(
     media: &MediaSettings,
     id: i64,
 ) -> Result<(), TrashError> {
+    // A removal that fails is logged there, for the operator.
+    purge_listed(db, actor, request_id, media, id)
+        .await
+        .map(drop)
+}
+
+/// [`purge`], with what became of the item once its entry had committed,
+/// which the 30-day clean-up reports ([`clean_up`]).
+///
+/// - `db`, `actor`, `request_id`, `media`, `id`: as for [`purge`].
+///
+/// # Errors
+///
+/// As for [`purge`].
+async fn purge_listed(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    media: &MediaSettings,
+    id: i64,
+) -> Result<Removal, TrashError> {
     let Some(item) = find_trashed_path(db, id).await? else {
         return Err(LibraryError::NotFound.into());
     };
     let trash_dir = media.trash_dir.clone();
     let held = blocking_trash(move || HeldItem::open(trash_dir, id)).await?;
-    let named_by = holders(db, &item.path).await.map_err(TrashError::Query)?;
+    let mut purging = take_unneeded(db, media, held, id, Some(&item.path), Undo::Renames).await?;
+    let details = media_details(Some(item.path.as_str()), None, item.size);
+    let entry = purge_entry(id, details, request_id);
+    commit_entry(db, actor, entry, &mut purging.kept).await?;
+    Ok(remove_purged(media, purging).await)
+}
+
+/// What becomes of an item under its purging name when its purge stops
+/// before its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Undo {
+    /// It goes back to its trash name: it is listed there, and can be
+    /// restored again.
+    Renames,
+    /// It stays: no entry lists it, so there is nothing to go back to, and
+    /// the clean-up takes the purge up where it stopped ([`clean_up`]).
+    Leaves,
+}
+
+/// What became of an item whose purge has its entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Removal {
+    /// It is gone, whole.
+    Done,
+    /// It could not be removed whole, for this reason; what is left keeps
+    /// its purging name.
+    Failed(String),
+}
+
+/// The first half of every purge, by hand and by the 30-day clean-up: asks
+/// the records that may need the item, and takes it out of a restore's reach.
+/// Its entry comes next, and then [`remove_purged`].
+///
+/// - `db`: the database, for the records.
+/// - `media`: the media settings; `root` is used, to look for a live file at
+///   a path that a record names.
+/// - `item`: the item, held open.
+/// - `id`: its trash id.
+/// - `former`: where the item was; `None` when no entry tells it. A record
+///   names a file by its path, so no record can be asked for it then.
+/// - `undo`: what becomes of the item when the purge stops before its entry.
+///
+/// # Errors
+///
+/// [`LibraryError::NotFound`] when the item has left its name meanwhile,
+/// [`TrashError::InUse`] while a record needs a file of it, and the storage
+/// and query errors of [`purge`].
+async fn take_unneeded(
+    db: &DatabaseConnection,
+    media: &MediaSettings,
+    item: HeldItem,
+    id: i64,
+    former: Option<&UploadsPath>,
+    undo: Undo,
+) -> Result<Renamed, TrashError> {
+    let named_by = match former {
+        Some(path) => holders(db, path).await.map_err(TrashError::Query)?,
+        None => Vec::new(),
+    };
     let volume = Volume {
         root: media.root.clone(),
     };
-    let former = item.path.clone();
-    let mut purging = blocking_trash(move || {
+    let former = former.cloned();
+    blocking_trash(move || {
         // First, so that an item that is gone by now is answered as gone,
         // never with a record that would have to change for it.
-        still_in_trash(&held.trash, &held.name, &held.held, &held.trash_dir)?;
-        check_item_unneeded(&volume, &held, &former, &named_by)?;
-        held.take_out_of_reach(id)
+        still_in_trash(&item.trash, &item.name, &item.held, &item.trash_dir)?;
+        if let Some(former) = &former {
+            check_item_unneeded(&volume, &item, former, &named_by)?;
+        }
+        item.take_out_of_reach(id, undo)
     })
-    .await?;
-    let entry = activity_log::Entry {
+    .await
+}
+
+/// The `media_purge` entry of an item.
+///
+/// - `id`: its trash id.
+/// - `details`: its former path and its size (`activity::media_details`).
+/// - `request_id`: the request's id, if a request purges it.
+fn purge_entry(
+    id: i64,
+    details: Map<String, Value>,
+    request_id: Option<String>,
+) -> activity_log::Entry {
+    activity_log::Entry {
         entity: Some(EntityRef::record(TRASH_ENTITY_TYPE, id)),
-        details: Some(media_details(Some(item.path.as_str()), None, item.size)),
+        details: Some(details),
         request_id,
         ..activity_log::Entry::new(Action::MediaPurge)
-    };
-    commit_entry(db, actor, entry, &mut purging.kept).await?;
-    // The entry stands; what is left of the item, should the removal fail,
-    // keeps its purging name, which no view lists.
+    }
+}
+
+/// The second half of every purge, once the item's `media_purge` entry has
+/// committed: removes the item. The entry stands whatever happens here; what
+/// is left of the item, should the removal fail, keeps its purging name,
+/// which no view lists, and is logged for the operator.
+///
+/// - `media`: the media settings; `trash_dir` is used, for the log line.
+/// - `purging`: the item under its purging name, kept.
+async fn remove_purged(media: &MediaSettings, purging: Renamed) -> Removal {
     let path = media.trash_dir.join(&purging.to_name);
-    let removed = blocking(move || Ok(remove_purged(&purging).map_err(io::Error::from))).await;
+    let removed = blocking(move || {
+        Ok(remove_held(&purging.held, &purging.to_dir, &purging.to_name).map_err(io::Error::from))
+    })
+    .await;
     let failure = match removed {
-        Ok(Ok(())) => return Ok(()),
+        Ok(Ok(())) => return Removal::Done,
         Ok(Err(error)) => error.to_string(),
         Err(error) => error.to_string(),
     };
@@ -459,7 +567,7 @@ pub async fn purge(
         "a purged media trash item could not be removed whole, or its purging name holds \
          another entry, which stays; what is there keeps the purging name ({TRASH_DIR_KEY})"
     );
-    Ok(())
+    Removal::Failed(failure)
 }
 
 /// An item of the media trash that a purge holds open, in the open trash
@@ -470,7 +578,7 @@ pub(super) struct HeldItem {
     trash: OwnedFd,
     /// `media.trash_dir`, for messages.
     trash_dir: PathBuf,
-    /// The item's trash name.
+    /// The item's trash name, or, for the clean-up, its purging name.
     name: String,
     /// The item itself ([`open_item`]).
     held: OwnedFd,
@@ -538,16 +646,20 @@ impl HeldItem {
 
     /// Renames the item to its purging name, out of a restore's reach, and
     /// flushes the trash folder: the guard that renames it back, unless it is
-    /// kept.
+    /// kept. An item that already has that name, from a purge that stopped,
+    /// needs no rename.
     ///
     /// - `id`: the item's trash id.
+    /// - `undo`: whether the guard renames it back; under [`Undo::Leaves`] it
+    ///   is kept from the start.
     ///
     /// # Errors
     ///
     /// [`LibraryError::NotFound`] when another request took the item out of
     /// the trash meanwhile, and [`TrashError::Storage`] when the file system
-    /// fails; the item is in the trash then.
-    fn take_out_of_reach(self, id: i64) -> Result<Renamed, TrashError> {
+    /// fails; the item is in the trash then, under its trash name unless
+    /// `undo` leaves it.
+    fn take_out_of_reach(self, id: i64, undo: Undo) -> Result<Renamed, TrashError> {
         let Self {
             trash,
             trash_dir,
@@ -563,17 +675,19 @@ impl HeldItem {
                 errno,
             )
         };
-        match at::renameat_with(
-            &trash,
-            name.as_str(),
-            &trash,
-            purging.as_str(),
-            RenameFlags::NOREPLACE,
-        ) {
-            Ok(()) => {}
-            // Restored or purged by another request meanwhile.
-            Err(Errno::NOENT) => return Err(LibraryError::NotFound.into()),
-            Err(errno) => return Err(failed(errno)),
+        if name != purging {
+            match at::renameat_with(
+                &trash,
+                name.as_str(),
+                &trash,
+                purging.as_str(),
+                RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => {}
+                // Restored or purged by another request meanwhile.
+                Err(Errno::NOENT) => return Err(LibraryError::NotFound.into()),
+                Err(errno) => return Err(failed(errno)),
+            }
         }
         let purging = Renamed {
             from_dir: trash.try_clone().map_err(|source| TrashError::Storage {
@@ -585,7 +699,7 @@ impl HeldItem {
             to_dir: trash,
             to_name: purging,
             held,
-            kept: false,
+            kept: undo == Undo::Leaves,
         };
         purging.flush().map_err(failed)?;
         Ok(purging)
@@ -594,21 +708,22 @@ impl HeldItem {
 
 /// Removes the item that a purge took out of a restore's reach, once its
 /// `media_purge` entry has committed: only while its purging name still
-/// holds the entry that the purge has held open since its first look at the
-/// item (`super::holds_entry_at`), so that an entry that something else put
-/// under that name meanwhile stays. An item that is gone already is no
-/// error: the purge wanted it gone.
+/// holds the entry that the caller holds open (`super::holds_entry_at`), so
+/// that an entry that something else put under that name meanwhile stays. An
+/// item that is gone already is no error: the purge wanted it gone.
 ///
-/// - `purging`: the purge's guard, kept, whose `to_dir` and `to_name` are
-///   the trash folder and the purging name.
+/// - `held`: the item, held open: by a purge since its first look at it, by
+///   the clean-up since it read how old the leftover is.
+/// - `trash`: the open trash folder.
+/// - `name`: the item's purging name.
 ///
 /// # Errors
 ///
 /// `ESTALE` when the purging name holds another entry, and the operating
 /// system's error of a failed removal; what is left keeps the purging name.
-fn remove_purged(purging: &Renamed) -> Result<(), Errno> {
-    match holds_entry_at(&purging.held, &purging.to_dir, &purging.to_name) {
-        Ok(true) => remove_entry(&purging.to_dir, &purging.to_name),
+fn remove_held(held: &OwnedFd, trash: &OwnedFd, name: &str) -> Result<(), Errno> {
+    match holds_entry_at(held, trash, name) {
+        Ok(true) => remove_entry(trash, name),
         Ok(false) => Err(Errno::STALE),
         Err(Errno::NOENT) => Ok(()),
         Err(errno) => Err(errno),
@@ -675,15 +790,7 @@ pub async fn list(db: &DatabaseConnection) -> ModelResult<Vec<TrashedItem>> {
     let accounts = history::shown_accounts(db, &ids).await?;
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
-        let trashed = Action::from_str(&entry.action)
-            .ok()
-            .and_then(|action| trashed_path(action, entry.details.as_ref()));
-        // Every `media_delete` entry that backend3 writes has both.
-        let (Some(id), Some(trashed)) = (entry.entity_id, trashed) else {
-            tracing::warn!(
-                entry = entry.id,
-                "a media_delete entry without a trash id or a former path is not listed"
-            );
+        let Some((id, trashed)) = listed_item(&entry) else {
             continue;
         };
         items.push(TrashedItem {
@@ -699,6 +806,25 @@ pub async fn list(db: &DatabaseConnection) -> ModelResult<Vec<TrashedItem>> {
         });
     }
     Ok(items)
+}
+
+/// The trash id, the former path and the size that a `media_delete` entry
+/// gives its item, or `None`, with a warning in the log, for an entry without
+/// a trash id or a former path, which backend3 never writes.
+///
+/// - `entry`: the entry.
+fn listed_item(entry: &log::Model) -> Option<(i64, TrashedPath)> {
+    let trashed = Action::from_str(&entry.action)
+        .ok()
+        .and_then(|action| trashed_path(action, entry.details.as_ref()));
+    let item = entry.entity_id.zip(trashed);
+    if item.is_none() {
+        tracing::warn!(
+            entry = entry.id,
+            "a media_delete entry without a trash id or a former path is not listed"
+        );
+    }
+    item
 }
 
 /// The select of the items in the media trash with the columns that the
@@ -889,14 +1015,14 @@ fn unopened(trash_dir: &Path, errno: Errno) -> TrashError {
 /// answers at once and never waits for a writer. A step that renames the
 /// item holds it from this first look until the step is kept or undone, and
 /// knows it by that descriptor ([`still_in_trash`], [`Renamed::undo`],
-/// [`remove_purged`]).
+/// [`remove_held`]).
 ///
 /// - `trash`: the open trash folder.
 /// - `name`: the item's trash name.
 /// - `trash_dir`: `media.trash_dir`, for messages.
 fn open_item(trash: &OwnedFd, name: &str, trash_dir: &Path) -> Result<(OwnedFd, Stat), TrashError> {
     match pin_entry(trash, name) {
-        Ok((held, stat)) if size_of(&stat).is_some() || is_folder(&stat) => Ok((held, stat)),
+        Ok((held, stat)) if is_item(&stat) => Ok((held, stat)),
         Ok(_) | Err(Errno::NOENT) => Err(LibraryError::NotFound.into()),
         Err(errno) => Err(trash_failed(
             "cannot read an item of the media trash",
@@ -976,11 +1102,15 @@ pub(super) fn size_of(stat: &Stat) -> Option<u64> {
         .then(|| u64::try_from(stat.st_size).unwrap_or(0))
 }
 
-/// Whether `stat` is a folder's.
+/// Whether `stat` is that of an item of the trash: a folder or a regular
+/// file.
 ///
 /// - `stat`: a status, read without following a link.
-fn is_folder(stat: &Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+fn is_item(stat: &Stat) -> bool {
+    matches!(
+        FileType::from_raw_mode(stat.st_mode),
+        FileType::Directory | FileType::RegularFile
+    )
 }
 
 /// The [`TrashError::Storage`] of a failed call.
@@ -1074,7 +1204,8 @@ impl Drop for Renamed {
 /// Removes the entry `name` of the open folder `parent`: a file or a symbolic
 /// link with `unlinkat`, which never follows a link, and a folder with
 /// everything in it, opened without following a link. An entry that is gone
-/// already is no error.
+/// already is no error, nor is one in it that goes meanwhile: two runs of the
+/// clean-up may remove one leftover together.
 ///
 /// - `parent`: the open folder.
 /// - `name`: the entry's name.
@@ -1094,7 +1225,11 @@ fn remove_named(parent: &OwnedFd, name: &CStr) -> Result<(), Errno> {
         Err(Errno::ISDIR | Errno::PERM) => {}
         Err(errno) => return Err(errno),
     }
-    let folder = at::openat(parent, name, FOLDER_FLAGS, Mode::empty())?;
+    let folder = match at::openat(parent, name, FOLDER_FLAGS, Mode::empty()) {
+        Ok(folder) => folder,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(errno) => return Err(errno),
+    };
     let mut children = Vec::new();
     for item in Dir::read_from(&folder)? {
         let item = item?;
@@ -1106,7 +1241,10 @@ fn remove_named(parent: &OwnedFd, name: &CStr) -> Result<(), Errno> {
     for child in &children {
         remove_named(&folder, child)?;
     }
-    at::unlinkat(parent, name, AtFlags::REMOVEDIR)
+    match at::unlinkat(parent, name, AtFlags::REMOVEDIR) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(errno) => Err(errno),
+    }
 }
 
 #[cfg(test)]
@@ -1350,11 +1488,13 @@ mod tests {
                 kept: true,
             }
         };
-        assert_eq!(remove_purged(&purging("nothing")), Ok(()));
+        let removed =
+            |purging: &Renamed| remove_held(&purging.held, &purging.to_dir, &purging.to_name);
+        assert_eq!(removed(&purging("nothing")), Ok(()));
         assert_eq!(fs::read_dir(&trash_dir).expect("read").count(), 0);
-        assert_eq!(remove_purged(&purging("gone")), Ok(()));
+        assert_eq!(removed(&purging("gone")), Ok(()));
         assert_eq!(fs::read_dir(&trash_dir).expect("read").count(), 0);
-        assert_eq!(remove_purged(&purging("replaced")), Err(Errno::STALE));
+        assert_eq!(removed(&purging("replaced")), Err(Errno::STALE));
         assert_eq!(
             fs::read_to_string(trash_dir.join("8.purge")).expect("read"),
             "más"

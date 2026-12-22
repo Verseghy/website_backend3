@@ -406,7 +406,9 @@ pub struct LogEntryResponse {
     pub label: Option<String>,
     /// Where the record is now; `null` without an `entity_id`.
     pub record_state: Option<RecordState>,
-    /// Where the file of a media entry was; `null` for a new one.
+    /// Where the file of a media entry was; `null` for a new one, and for the
+    /// permanent delete of an item of the media trash whose former path no
+    /// entry tells (ADR 0111).
     pub old_path: Option<String>,
     /// Where the file of a media entry was put; `null` when it is gone.
     pub new_path: Option<String>,
