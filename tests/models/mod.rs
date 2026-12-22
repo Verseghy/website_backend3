@@ -18,6 +18,7 @@ mod content_integrity;
 mod content_normalize;
 mod content_serve;
 mod credentials;
+mod dashboard;
 mod database_failure;
 mod diaktoll_issues;
 mod diaktoll_issues_trash;

@@ -250,6 +250,9 @@ class FakeApi {
         return new Response(null, { status: 204 })
       case ME_REQUEST:
         return json(200, this.account)
+      // The landing page, for an account without a section to see.
+      case "GET /api/admin/dashboard":
+        return json(200, {})
       case "GET /api/admin/labels":
         return json(200, { data: [this.label], total: 1 })
       case "GET /api/admin/labels/1":

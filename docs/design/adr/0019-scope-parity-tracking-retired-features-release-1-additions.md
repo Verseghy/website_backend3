@@ -161,6 +161,13 @@ The static "Képek" card is not ported. Uploaded images are optimised automatica
 
 - **How it is served.** The statistics come from aggregate SQL over existing tables, and the in-memory cache (ADR 0016) holds them for a few minutes. One admin endpoint returns the dashboard, with each section filtered by the viewer's permissions.
 
+Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6), the first two widgets as built. `GET /api/admin/dashboard` answers one optional member per section and is open to every signed-in account, because every account lands there: an account that may see no section gets `{}` and a page with the greeting. `Section` of `src/domain/dashboard.rs` says who sees each, and a section that the account may not see is not read either. A later widget is one more section there.
+
+- **Which posts.** The table leaves the period open. The statistics count the published posts outside the trash whose date is in the current calendar month in Budapest or in one of the eleven before it, for the three figures alike; an author or a label beyond the first ten is only counted, and a label in the trash is left out, as on the public website (awaiting the maintainer).
+- **Who sees the waiting drafts.** An account with `edit posts` and `publish posts`: the dashboard's figures need the list permission of their data ([ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md) §4), and each draft links to its edit page. Every draft outside the trash waits, the first created first; the page names ten and links the rest.
+- **The cache.** Three minutes for each section, under a key of the section, and for the statistics also of the month, never of an account; the page says that its figures may be a few minutes old. This section's own rule is the reason that [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2 asks for before a use of the cache.
+- **No chart library.** The charts are HTML tables whose rows carry a bar, so the numbers are there for a screen reader and nothing new has to pass the licence check.
+
 **The self-hosted read counter**
 
 - **What counts as a read.** backend3 counts a read for each successful public `GET` of one post (no preview token) or one page. Both 200 and 304 responses count, because a conditional `GET` is still a view. These are not counted: previews, admin reads, `HEAD` requests, errors, and list or search endpoints.

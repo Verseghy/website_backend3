@@ -224,6 +224,9 @@ export class FakeLabelsApi {
     if (path === "/auth/me") {
       return json(200, this.me)
     }
+    if (path === "/dashboard") {
+      return json(200, {})
+    }
     if (path === "/labels" && method === "GET") {
       const page = Number(url.searchParams.get("page") ?? "1")
       const perPage = Number(url.searchParams.get("perPage") ?? "25")

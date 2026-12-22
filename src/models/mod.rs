@@ -41,6 +41,8 @@
 //! - [`credentials`]: the operating system's random source of the credentials
 //!   that backend3 issues, a reset link's token and a temporary password
 //!   (ADR 0006 §5); a model module without an entity.
+//! - [`dashboard`]: the dashboard's figures through the process's cache (ADR
+//!   0019 §6, ADR 0016 §2); a model module without an entity.
 //! - [`database_failure`]: what a failed database statement was, read from
 //!   its error without the values of its rows, for the log line of a failed
 //!   request (ADR 0023 §9); a model module without an entity.
@@ -147,6 +149,7 @@ pub mod content;
 pub mod content_normalize;
 pub mod content_serve;
 pub mod credentials;
+pub mod dashboard;
 pub mod database_failure;
 pub mod diaktoll_issues;
 pub mod dishes;

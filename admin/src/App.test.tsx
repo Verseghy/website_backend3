@@ -14,6 +14,10 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { MeResponse } from "@/bindings/MeResponse"
+import {
+  DASHBOARD,
+  createDashboardHandlers,
+} from "@/dashboard/dashboard-handlers"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { adminRoutes } from "@/router"
@@ -59,8 +63,9 @@ function json(status: number, body: unknown): Response {
 }
 
 /**
- * A stand-in for the admin API's `/auth` routes: `/auth/me` answers
- * `account` while `signedIn` is true and `401 unauthorized` otherwise,
+ * A stand-in for the admin API's `/auth` routes and its `/dashboard`:
+ * `/auth/me` answers `account` while `signedIn` is true and `401
+ * unauthorized` otherwise, `/dashboard` an account without a section alike,
  * `/auth/login` signs `loginAs` in with `password`, `/auth/logout` ends the
  * session (`204`), or answers `401` when there is none, and `/auth/refresh`
  * renews it (`204`), or answers `401` when there is none.
@@ -78,9 +83,10 @@ class FakeAuthApi {
   /** The `fetch` stub to hand to the auth provider. */
   readonly fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = String(input)
-    if (url === "/api/admin/auth/me") {
+    if (url === "/api/admin/auth/me" || url === "/api/admin/dashboard") {
+      // The dashboard is that of an account without a section to see.
       return this.signedIn
-        ? json(200, this.account)
+        ? json(200, url.endsWith("/me") ? this.account : {})
         : json(401, {
             error: "unauthorized",
             description: "d",
@@ -171,7 +177,7 @@ function mountAdmin(
       <AdminApp
         dataProvider={createDataProvider({
           apiBaseUrl: "/api/admin",
-          resources: {},
+          resources: { [DASHBOARD]: createDashboardHandlers() },
           fetch: api.fetch,
           sessionExpiry,
         })}

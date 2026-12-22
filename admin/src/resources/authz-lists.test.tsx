@@ -22,6 +22,9 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 
+/** What is not the lists': the session, and the figures of the landing page. */
+const SHELL_REQUESTS = new Set(["/api/admin/auth/me", "/api/admin/dashboard"])
+
 /** An invented account that may list the roles and the permissions. */
 const ME: MeResponse = {
   pid: "3c9e7a10-52b4-4d0e-8f61-7a2b9c4d5e6f",
@@ -79,6 +82,8 @@ function mountAdmin(entry: string, me: MeResponse = ME) {
     switch (pathname) {
       case "/api/admin/auth/me":
         return json(200, me)
+      case "/api/admin/dashboard":
+        return json(200, {})
       case "/api/admin/roles":
         return json(200, { data: ROLES, total: ROLES.length })
       case "/api/admin/permissions":
@@ -123,7 +128,7 @@ function mountAdmin(entry: string, me: MeResponse = ME) {
     listRequests: () =>
       fetch.mock.calls
         .map(([input]) => String(input))
-        .filter((url) => url !== "/api/admin/auth/me"),
+        .filter((url) => !SHELL_REQUESTS.has(url)),
   }
 }
 

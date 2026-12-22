@@ -1848,8 +1848,37 @@ export const hu = {
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",
-    placeholder:
-      "Az irányítópult a statisztikákkal és a teendőkkel egy későbbi kiadásban érkezik.",
+    // For every account, also for one that sees no figure below it.
+    intro: "A menüben azt találod, amihez jogosultságod van.",
+    // Under the figures, which the server keeps for a few minutes.
+    age: "Az adatok néhány percesek is lehetnek.",
+    // The drafts that wait for somebody who may publish them.
+    drafts: {
+      title: "Közzétételre váró piszkozatok",
+      count: "%{smart_count} piszkozat, a legrégebbi elöl",
+      none: "Most egy piszkozat sem vár közzétételre.",
+      created: "Létrehozva: %{date}",
+      // `created` is the text above.
+      author_and_created: "%{author} · %{created}",
+      all: "Az összes piszkozat",
+    },
+    // The published posts, counted. `smart_count` of `window` and `none` is
+    // the number of months, the current one included.
+    posts: {
+      title: "Közzétett bejegyzések",
+      window: "Az utolsó %{smart_count} hónapban, a bejegyzések dátuma szerint",
+      none: "Az utolsó %{smart_count} hónapban nem volt közzétett bejegyzés.",
+      count: "Bejegyzések száma",
+      month: "Hónap",
+      label: "Címke",
+      by_month: "Havonta",
+      by_author: "Szerzőnként",
+      by_label: "Címkénként",
+      no_labels: "Ezeken a bejegyzéseken nincs címke.",
+      // How many more have a post beside the ones that the table names.
+      other_authors: "És még %{smart_count} szerző",
+      other_labels: "És még %{smart_count} címke",
+    },
   },
   // The sign-in screens and the sign-out of ADR 0006 (ADR 0021 §2's `auth.*`
   // row). A wrong address or password shows `errors.invalid_credentials`, the

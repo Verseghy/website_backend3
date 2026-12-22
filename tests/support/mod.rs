@@ -30,6 +30,9 @@
 //!   a route table as each role, as no role, as each single grant and as
 //!   each all-but-one set, against what the route's requirement says
 //!   (ADR 0007 §5).
+//! - [`caches`]: the `Null` and the in-memory cache, and one that records its
+//!   inserts or fails, for the tests of what is kept in Loco's cache (ADR 0016
+//!   §2).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
 //! - [`hashing_cost`]: the checks of the password hashing that a path spends,
@@ -45,6 +48,7 @@
 
 pub mod admin_probe;
 pub mod authz_matrix;
+pub mod caches;
 pub mod concurrent;
 pub mod fixtures;
 pub mod hashing_cost;

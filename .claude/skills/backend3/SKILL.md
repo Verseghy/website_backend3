@@ -1443,7 +1443,11 @@ outside the table; its documentation lists what a text check cannot see.
 1. **Write the handler** in `src/controllers/admin/<name>.rs` (recipe 1
    step 7). It takes `AdminSession` when it needs the account, and never
    checks a permission itself: the table's guard has done that before the
-   handler runs. The one exception is a handler whose one request writes
+   handler runs. There are two exceptions. The dashboard's handler
+   (`controllers/admin/dashboard.rs`), whose route every signed-in account
+   may call, asks `domain::dashboard::Section` which sections of its one
+   answer the account may see, and neither reads nor names the others (ADR
+   0019 §6). The other is a handler whose one request writes
    records of another resource than its route's: it also asks
    `domain::authz::allows` with `session.grants`, against that resource's
    row of the access table, for each action that its writes take, before
@@ -1532,7 +1536,8 @@ outside the table; its documentation lists what a text check cannot see.
    - `Requirement::AdminRole`: what only the `admin` role may do
      (permanent delete, figures about individual people, ADR 0007 section
      2); never a permission;
-   - `Requirement::AnyActiveUser`: the account's own screens („Fiókom”);
+   - `Requirement::AnyActiveUser`: the account's own screens („Fiókom”), and
+     the dashboard, whose sections ask for their own permissions (step 1);
    - `Requirement::Public`: only the sign-in steps of ADR 0006, which issue
      a session, and the use of a one-time reset link (section 5), by someone
      who cannot sign in. A new one goes into `PUBLIC_ROUTES` of

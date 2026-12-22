@@ -10,10 +10,15 @@
  * provider's `request`, which calls the `fetch` that `main.tsx` gives the
  * provider and holds a `401` for the in-place sign-in (admin/CLAUDE.md,
  * "Data provider"). A slice that adds a resource adds its line here, next
- * to its `<Resource>` in `src/App.tsx`.
+ * to its `<Resource>` in `src/App.tsx`. The dashboard is the one name here that
+ * is no resource: it has a handler and no `<Resource>`.
  */
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 
+import {
+  DASHBOARD,
+  createDashboardHandlers,
+} from "@/dashboard/dashboard-handlers"
 import {
   ACTIVITY_RESOURCE,
   createActivityHandlers,
@@ -100,5 +105,6 @@ export function createResourceHandlers(): Readonly<
     [TRASH_RESOURCE]: createGlobalTrashHandlers(),
     [ACTIVITY_RESOURCE]: createActivityHandlers(),
     [SITE_SETTINGS_RESOURCE]: createSiteSettingsHandlers(),
+    [DASHBOARD]: createDashboardHandlers(),
   }
 }

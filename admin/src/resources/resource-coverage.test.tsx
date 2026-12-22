@@ -25,6 +25,7 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { MeResponse } from "@/bindings/MeResponse"
+import { DASHBOARD } from "@/dashboard/dashboard-handlers"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { lookupMessage } from "@/i18n/messages"
@@ -158,11 +159,14 @@ describe("the registered resources", () => {
     ).toEqual([])
   })
 
-  it("are exactly the resources that src/resources/handlers.ts serves", async () => {
+  it("are exactly the resources that src/resources/handlers.ts serves beside the dashboard", async () => {
     const registered = (await registeredResources()).map(({ name }) => name)
-    const served = Object.keys(createResourceHandlers()).sort((a, b) =>
-      a.localeCompare(b)
-    )
+    const handled = Object.keys(createResourceHandlers())
+    // The one name that is no resource (`src/dashboard/dashboard-handlers.ts`).
+    expect(handled).toContain(DASHBOARD)
+    const served = handled
+      .filter((name) => name !== DASHBOARD)
+      .sort((a, b) => a.localeCompare(b))
     expect(
       served,
       "Each <Resource> of src/App.tsx needs its handlers in src/resources/handlers.ts, and each handler set its <Resource>."
