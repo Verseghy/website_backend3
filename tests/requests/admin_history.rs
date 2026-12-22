@@ -269,7 +269,7 @@ async fn a_history_names_the_importer_and_marks_the_accounts_no_longer_in_use() 
             name: "Régi".to_owned(),
             color: "#AAAAAA".to_owned(),
         };
-        revisions::append_imported(&txn, &[(70, &snapshot)])
+        revisions::append_imported(&txn, &[revisions::ImportedRecord::new(70, &snapshot)])
             .await
             .expect("imported");
         txn.commit().await.expect("commit");

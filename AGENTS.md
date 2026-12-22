@@ -212,18 +212,25 @@ The steps write their tables through one writer
 (`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
 `user_permissions` from the legacy accounts, `authors` from `posts_authors`,
 `labels` from `posts_labels`, whose duplicate names D8 merges as the
-resolution list says, `posts` from `posts_data` without the bodies and
-labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
+resolution list says, `posts` from `posts_data`
+(`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
 numeric key order, legacy preview tokens stay byte for byte, one of another
-form than data-migration.md §6.1's refuses its row, and a missing one is
-generated; D1 and D5, the post dates one day early and the 1970 sentinel
-(which a draft loses, while a published post gets the date that its entry
-gives), are resolved first by `src/domain/import_mysql/post_dates.rs`; the
-posts' `import` revisions are written with the table and cannot be amended
-later, so the step that adds the labels must hand their label ids in
-first), `dishes`, `canteen_days` and `canteen_day_dishes` from `canteen_menus`,
-`canteen_data` and `canteen_pivot_menus_data`
-(`src/tasks/import_mysql/canteen.rs`: a day's date becomes its Budapest
+form than data-migration.md §6.1's refuses its row, as a title with an HTML
+tag does, and a missing one is generated; D1 and D5, the post dates one day
+early and the 1970 sentinel (which a draft loses, while a published post
+gets the date that its entry gives), are resolved first by
+`src/domain/import_mysql/post_dates.rs`; every body goes through the content
+write service, `ContentSanitising`, which normalises, sanitises and tags it,
+a NULL one stays NULL (D4), and `src/domain/import_mysql/post_bodies.rs`
+judges them before a row is written: a body with an unplanned removal needs
+an `[[N7-accept]]` entry, and one that the normaliser refuses refuses its
+row; a changed body gets an `import_original` revision before its `import`
+one, and neither can be amended later, so the label ids after D8 are handed
+in first), `post_labels` from `posts_pivot_labels_data`
+(`src/tasks/import_mysql/post_labels.rs`), `dishes`, `canteen_days` and
+`canteen_day_dishes` from `canteen_menus`, `canteen_data` and
+`canteen_pivot_menus_data` (`src/tasks/import_mysql/canteen.rs`: a day's
+date becomes its Budapest
 midnight, its audit values are Budapest wall time before the run's
 `canteen_audit_local_before` and UTC from it on, a day's dishes take the
 positions 0 to 2 by course, then dish id, D6's duplicate dates keep the
@@ -267,7 +274,9 @@ and a post's gallery of a shape that §6.1 does not know, stop both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
 (in Hungarian; ids, live-site paths and proposed resolutions only, for
 D1 and D5 the post's current date, for D7 the day's date, and D6's menus
-side by side, the dish names that the live site shows;
+side by side, the dish names that the live site shows; then, by post id and
+number only, the posts whose body still names the dead host and those with
+images without alternative text (ADR 0114);
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 

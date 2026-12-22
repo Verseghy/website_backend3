@@ -59,13 +59,30 @@
 //! [`escape_cell`] like every other cell, so it cannot add a line or a cell
 //! of its own, and the line check accepts exactly the menu lines of the
 //! dates that the D6 table lists.
+//!
+//! After the defects come two lists that are no defects ([`BodyLists`], ADR
+//! 0114, data-migration.md §7.1, §13 item 4): the posts whose body still
+//! names the host that no longer exists, and the posts with images that have
+//! no alternative text. The import changes neither, so there is nothing to
+//! approve; the editors choose which of them they fix in the current admin
+//! before the final dump, and the rest is imported as it is (research:
+//! DECISIONS R9 (D61)). Each row holds the post's id, its page and, as its
+//! only other cell, a number of occurrences or the images' places: never a
+//! link, a file name or a word of the body. A place counts the images that
+//! the import keeps, which is what the normaliser sees at its end, so the
+//! list's text says that an image can stand further back in the current
+//! admin. A run that stopped before it had read the bodies has no such list,
+//! and its sheet says that it stopped.
 
 use std::{collections::BTreeMap, fmt::Write as _, num::NonZeroU32};
 
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::{
-    defects::{DefectId, DefectOutcome, DefectRecord, DefectsPart, Subject, Value, Word, id_list},
+    defects::{
+        DefectId, DefectOutcome, DefectRecord, DefectsPart, PublicPath, Subject, Value, Word,
+        id_list,
+    },
     options::format_instant,
     report::escape_cell,
 };
@@ -153,6 +170,47 @@ pub const STOPPED_FIRST: &str = "Az import leállt, mielőtt akár egyetlen adat
                                  volna, ezért a lapon nincs eset; a leállás okát a futás \
                                  jelentése írja le.";
 
+/// The heading of the first list of the bodies: the occurrences of the host
+/// that no longer exists, which N6 leaves (data-migration.md §7.1).
+pub const DEAD_HOST_HEADING: &str = "Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre";
+
+/// What the editors can do about the first list.
+pub const DEAD_HOST_TEXT: &str = "Ezeknek a bejegyzéseknek a törzsszövegében szerepel a \
+                                  backend.verseghy-gimnazium.net cím, amely már nem működik. Az \
+                                  import csak a feltöltött fájlokra mutató hivatkozásokat javítja, \
+                                  az itt megszámolt előfordulásokat nem. A szerkesztők döntik el, \
+                                  hogy ezek közül melyeket javítják az átállás előtt a jelenlegi \
+                                  adminisztrációs felületen; a többi változatlanul kerül át.";
+
+/// The heading row of the first list and its separator.
+pub const DEAD_HOST_TABLE_HEAD: &str =
+    "| Azonosító | Megnyitás az élő honlapon | Előfordulások száma |\n|---|---|---|\n";
+
+/// The heading of the second list of the bodies: the images without
+/// alternative text (data-migration.md §7.1).
+pub const WITHOUT_ALT_HEADING: &str = "Képek alternatív szöveg nélkül";
+
+/// What the editors can do about the second list, and which images its
+/// places count ([`ImagesPost::positions`]). The new editor asks for the text
+/// at the next save of the post (ADR 0013 §2).
+pub const WITHOUT_ALT_TEXT: &str = "Ezeknek a bejegyzéseknek a törzsszövegében olyan kép van, \
+                                    amelynek nincs alternatív szövege. A táblázat utolsó oszlopa \
+                                    azt mutatja, hányadik képről van szó azok közül, amelyeket az \
+                                    import megtart. Az elhagyott képek (például a más honlapról \
+                                    betöltöttek) nem számítanak bele, ezért a jelenlegi \
+                                    adminisztrációs felületen a kép hátrébb is állhat. A \
+                                    szerkesztők döntik el, hogy ezek közül melyeket pótolják az \
+                                    átállás előtt a jelenlegi adminisztrációs felületen; a többi \
+                                    kép alternatív szöveg nélkül kerül át, és az új felület a \
+                                    bejegyzés következő mentésekor kéri azt.";
+
+/// The heading row of the second list and its separator.
+pub const WITHOUT_ALT_TABLE_HEAD: &str =
+    "| Azonosító | Megnyitás az élő honlapon | Képek sorszáma |\n|---|---|---|\n";
+
+/// What a list of the bodies says when it is empty.
+pub const NO_POST: &str = "Az import nem talált ilyen bejegyzést.";
+
 /// The introduction before the snapshot instant. No Hungarian suffix may
 /// follow the instant, since the right one depends on how it is read aloud,
 /// so [`INTRO_END`] goes on with a word of its own.
@@ -183,7 +241,10 @@ const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél 
                          egymás mellett állnak: oszloponként egy menzanap az azonosítójával, \
                          soronként az ételek nevei. A lapon nincsenek személynevek, és a D6 \
                          menzanapjainak ételnevein kívül nincs rajta tartalom. A szerkesztők \
-                         minden esetet jóváhagynak, vagy megírják, min kell változtatni. Azt, \
+                         minden esetet jóváhagynak, vagy megírják, min kell változtatni. Ha az \
+                         import már feldolgozta a bejegyzések törzsszövegét, az adathibák után \
+                         két további lista áll; ezekről a szerkesztők döntik el, mit javítanak \
+                         az átállás előtt. Azt, \
                          hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a nem \
                          nyilvános üzemeltetési leírásban rögzíti.";
 
@@ -244,6 +305,42 @@ impl DuplicateMenus {
     }
 }
 
+/// A post whose body still names the host that no longer exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadHostPost {
+    /// The post's id.
+    pub post: NonZeroU32,
+    /// Whether the post is published, so that the live site has a page to
+    /// open.
+    pub published: bool,
+    /// How many times the body names the host, in links and in text.
+    pub occurrences: usize,
+}
+
+/// A post with images that have no usable alternative text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagesPost {
+    /// The post's id.
+    pub post: NonZeroU32,
+    /// Whether the post is published, as in [`DeadHostPost::published`].
+    pub published: bool,
+    /// The images' places among the images of the body that the import
+    /// keeps, from 1. One that it drops does not count, so an image can
+    /// stand further back in the current admin; the sheet says so.
+    pub positions: Vec<usize>,
+}
+
+/// The two lists of the posts' bodies on the sheet (ADR 0114; the module
+/// documentation). Their types hold ids and numbers only, so no text of a
+/// body can reach the sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BodyLists {
+    /// The posts that name the dead host, by id.
+    pub dead_host: Vec<DeadHostPost>,
+    /// The posts with images without alternative text, by id.
+    pub without_alt: Vec<ImagesPost>,
+}
+
 /// Writes the sign-off sheet of a run.
 ///
 /// - `snapshot_at`: the run's `snapshot_at`, the moment of the source the
@@ -252,6 +349,8 @@ impl DuplicateMenus {
 /// - `menus`: the menus of the canteen days that share a date, which the
 ///   canteen step handed over beside the part; the sheet shows those of the
 ///   dates that its D6 table lists, and no other.
+/// - `bodies`: the two lists of the bodies, or `None` for a run that stopped
+///   before it had normalised them.
 ///
 /// The defects come in the order of data-migration.md §8.1, each with one
 /// table row per instance and per row fixed in the source as signed, in
@@ -260,9 +359,15 @@ impl DuplicateMenus {
 /// has the defect, or holds another fix than the one signed) is the
 /// maintainer's to fix, and an N7 entry that is no longer needed the
 /// maintainer's to remove, so only the report lists them. The D6 table is
-/// followed by the menus of each of its dates ([`menus_block`]).
+/// followed by the menus of each of its dates ([`menus_block`]). The two
+/// lists of the bodies come last ([`bodies_block`]).
 #[must_use]
-pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart, menus: &DuplicateMenus) -> String {
+pub fn render(
+    snapshot_at: DateTime<Utc>,
+    defects: &DefectsPart,
+    menus: &DuplicateMenus,
+    bodies: Option<&BodyLists>,
+) -> String {
     let mut sheet = format!(
         "{TITLE}\n\n{INTRO_START}{}{INTRO_END}\n\n",
         format_instant(snapshot_at)
@@ -312,7 +417,69 @@ pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart, menus: &Duplica
             }
         }
     }
+    if let Some(lists) = bodies {
+        sheet.push_str(&bodies_block(lists));
+    }
     sheet
+}
+
+/// The two lists of the bodies, each with its heading, what the editors can
+/// do about it, and a table with one row per post, or [`NO_POST`].
+///
+/// - `lists`: the lists.
+#[must_use]
+pub fn bodies_block(lists: &BodyLists) -> String {
+    let dead_host = lists
+        .dead_host
+        .iter()
+        .map(|row| body_row(row.post, row.published, &row.occurrences.to_string()))
+        .collect();
+    let without_alt = lists
+        .without_alt
+        .iter()
+        .map(|row| {
+            let positions: Vec<String> = row.positions.iter().map(ToString::to_string).collect();
+            body_row(row.post, row.published, &positions.join(", "))
+        })
+        .collect();
+    [
+        (
+            DEAD_HOST_HEADING,
+            DEAD_HOST_TEXT,
+            DEAD_HOST_TABLE_HEAD,
+            dead_host,
+        ),
+        (
+            WITHOUT_ALT_HEADING,
+            WITHOUT_ALT_TEXT,
+            WITHOUT_ALT_TABLE_HEAD,
+            without_alt,
+        ),
+    ]
+    .into_iter()
+    .map(|(heading, text, head, rows): (_, _, _, Vec<String>)| {
+        if rows.is_empty() {
+            format!("\n## {heading}\n\n{NO_POST}\n")
+        } else {
+            format!("\n## {heading}\n\n{text}\n\n{head}{}", rows.concat())
+        }
+    })
+    .collect()
+}
+
+/// A row of a list of the bodies: the post's id, its page on the live site,
+/// or [`NOTHING`] for a draft, and the list's own cell.
+fn body_row(post: NonZeroU32, published: bool, cell: &str) -> String {
+    let page = if published {
+        PublicPath::Post(post).to_string()
+    } else {
+        NOTHING.to_owned()
+    };
+    format!(
+        "| {post} | {} | {} |\n",
+        escape_cell(&page),
+        escape_cell(cell)
+    )
 }
 
 /// The menus of the canteen days on one D6 date, side by side: a heading
@@ -638,7 +805,7 @@ mod tests {
             .run(&MissingAuthor, &rows(), &mut part)
             .expect("a dry run goes on");
         let _ = part.conclude();
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert_eq!(
             sheet,
             "# Adathibák jóváhagyó lapja\n\nEz a lap azokat az adathibákat sorolja fel, amelyeket \
@@ -656,7 +823,9 @@ mod tests {
              menzanapjainak ételei egymás mellett állnak: oszloponként egy menzanap az \
              azonosítójával, soronként az ételek nevei. A lapon nincsenek személynevek, és a D6 \
              menzanapjainak ételnevein kívül nincs rajta tartalom. A szerkesztők minden esetet \
-             jóváhagynak, vagy megírják, min kell változtatni. Azt, hogy ki és mikor hagyta jóvá \
+             jóváhagynak, vagy megírják, min kell változtatni. Ha az import már feldolgozta a \
+             bejegyzések törzsszövegét, az adathibák után két további lista áll; ezekről a \
+             szerkesztők döntik el, mit javítanak az átállás előtt. Azt, hogy ki és mikor hagyta jóvá \
              a lapot, a honlap üzemeltetője csak a nem nyilvános üzemeltetési leírásban \
              rögzíti.\n\nAz \
              import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója \
@@ -677,12 +846,12 @@ mod tests {
         let empty = ResolutionFile::default();
         let mut part = DefectsPart::default();
         assert!(
-            render(snapshot(), &part, &DuplicateMenus::default())
+            render(snapshot(), &part, &DuplicateMenus::default(), None)
                 .ends_with(&format!("\n\n{STOPPED_FIRST}\n"))
         );
         part.conclude().expect("no problem");
         assert!(
-            render(snapshot(), &part, &DuplicateMenus::default())
+            render(snapshot(), &part, &DuplicateMenus::default(), None)
                 .ends_with(&format!("\n\n{NO_DETECTOR}\n"))
         );
 
@@ -690,7 +859,7 @@ mod tests {
         DefectDetector::new(Mode::Apply, &empty)
             .run(&MissingAuthor, &[], &mut part)
             .expect("no instance");
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
                 "\n\n{INCOMPLETE}\n\n## D2: Közzétett bejegyzések szerző nélkül\n\n{NO_INSTANCE}\n"
@@ -699,7 +868,7 @@ mod tests {
         );
         part.conclude().expect("no problem");
         assert!(
-            render(snapshot(), &part, &DuplicateMenus::default())
+            render(snapshot(), &part, &DuplicateMenus::default(), None)
                 .contains(&format!("\n\n{COMPLETE}\n\n## D2: "))
         );
     }
@@ -735,7 +904,7 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
             .run(&NoDefault, &rows(), &mut part)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.contains(&format!("| 61 | /posts/61 | {EDITORS_DECIDE} |\n")),
             "{sheet}"
@@ -785,7 +954,7 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &signed)
             .run(&MissingIndexImage, &rows, &mut part)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
                 "## D3: Közzétett bejegyzések indexkép nélkül\n\n{TABLE_HEAD}| 70 | /posts/70 | \
@@ -833,7 +1002,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [DefectOutcome::EntryUnused, DefectOutcome::Covered]
         );
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
                 "## N7: Nem tervezett törlések a törzsszöveg \
@@ -882,7 +1051,7 @@ mod tests {
             .run(&SentinelDates, &rows, &mut part)
             .expect("a dry run goes on");
         let _ = part.conclude();
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
                 "\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az \
@@ -1123,7 +1292,7 @@ mod tests {
             .run(&DuplicateDates, &rows, &mut part)
             .expect("a dry run goes on");
         assert!(part.conclude().is_err(), "2023-01-24 has no entry");
-        let sheet = render(snapshot(), &part, &menus);
+        let sheet = render(snapshot(), &part, &menus, None);
         assert!(
             sheet.ends_with(
                 "\n\n## D6: Többször szereplő menzanapok\n\n| Azonosítók | Megnyitás az élő \
@@ -1152,7 +1321,7 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &signed)
             .run(&DuplicateDates, &rows[..2], &mut alone)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &alone, &menus);
+        let sheet = render(snapshot(), &alone, &menus, None);
         assert!(sheet.contains("### 2021-11-24: "), "{sheet}");
         assert!(!sheet.contains("### 2022-04-01: "), "{sheet}");
         assert!(!sheet.contains("Húsleves"), "{sheet}");
@@ -1200,6 +1369,13 @@ mod tests {
             STOPPED_FIRST,
             INTRO_START,
             INTRO_END,
+            DEAD_HOST_HEADING,
+            DEAD_HOST_TEXT,
+            DEAD_HOST_TABLE_HEAD,
+            WITHOUT_ALT_HEADING,
+            WITHOUT_ALT_TEXT,
+            WITHOUT_ALT_TABLE_HEAD,
+            NO_POST,
         ];
         phrases.extend(DefectId::ALL.map(DefectId::title));
         phrases.extend(DefectId::ALL.map(table_head));
@@ -1214,9 +1390,82 @@ mod tests {
         DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
             .run(&DuplicateDates, &rows, &mut part)
             .expect("a dry run goes on");
-        let sheet = render(snapshot(), &part, &menus);
+        let sheet = render(snapshot(), &part, &menus, None);
         assert!(sheet.contains("### 2021-11-24: "), "{sheet}");
         assert_eq!(menu_words(&sheet), Vec::<String>::new(), "{sheet}");
+    }
+
+    /// Two posts in each list, a published one and a draft.
+    fn body_lists() -> BodyLists {
+        BodyLists {
+            dead_host: vec![
+                DeadHostPost {
+                    post: id(12),
+                    published: true,
+                    occurrences: 3,
+                },
+                DeadHostPost {
+                    post: id(14),
+                    published: false,
+                    occurrences: 1,
+                },
+            ],
+            without_alt: vec![
+                ImagesPost {
+                    post: id(12),
+                    published: true,
+                    positions: vec![1, 3],
+                },
+                ImagesPost {
+                    post: id(20),
+                    published: false,
+                    positions: vec![2],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_two_lists_of_the_bodies_come_last_with_ids_pages_and_numbers_only() {
+        let part = DefectsPart::default();
+        let menus = DuplicateMenus::default();
+        let before = render(snapshot(), &part, &menus, None);
+        assert!(
+            !before.contains("\n## "),
+            "no list before the bodies are read"
+        );
+        let sheet = render(snapshot(), &part, &menus, Some(&body_lists()));
+        // The literals keep the lists Hungarian (research: DECISIONS R38
+        // (D163)).
+        assert_eq!(
+            sheet.strip_prefix(&before),
+            Some(
+                "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\nEzeknek a \
+                 bejegyzéseknek a törzsszövegében szerepel a backend.verseghy-gimnazium.net cím, \
+                 amely már nem működik. Az import csak a feltöltött fájlokra mutató \
+                 hivatkozásokat javítja, az itt megszámolt előfordulásokat nem. A szerkesztők \
+                 döntik el, hogy ezek közül melyeket javítják az átállás előtt a jelenlegi \
+                 adminisztrációs felületen; a többi változatlanul kerül át.\n\n| Azonosító | \
+                 Megnyitás az élő honlapon | Előfordulások száma |\n|---|---|---|\n| 12 | \
+                 /posts/12 | 3 |\n| 14 | - | 1 |\n\n## Képek alternatív szöveg \
+                 nélkül\n\nEzeknek a bejegyzéseknek a törzsszövegében olyan kép van, amelynek \
+                 nincs alternatív szövege. A táblázat utolsó oszlopa azt mutatja, hányadik \
+                 képről van szó azok közül, amelyeket az import megtart. Az elhagyott képek \
+                 (például a más honlapról betöltöttek) nem számítanak bele, ezért a jelenlegi \
+                 adminisztrációs felületen a kép hátrébb is állhat. A szerkesztők döntik el, \
+                 hogy ezek közül melyeket pótolják az átállás előtt a jelenlegi adminisztrációs felületen; a \
+                 többi kép alternatív szöveg nélkül kerül át, és az új felület a bejegyzés \
+                 következő mentésekor kéri azt.\n\n| Azonosító | Megnyitás az élő honlapon | \
+                 Képek sorszáma |\n|---|---|---|\n| 12 | /posts/12 | 1, 3 |\n| 20 | - | 2 |\n"
+            )
+        );
+        // The run read the bodies and found nothing to list.
+        assert_eq!(
+            bodies_block(&BodyLists::default()),
+            "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\nAz import nem \
+             talált ilyen bejegyzést.\n\n## Képek alternatív szöveg nélkül\n\nAz import nem \
+             talált ilyen bejegyzést.\n"
+        );
     }
 
     #[test]
@@ -1281,7 +1530,7 @@ mod tests {
             .run(&FewDishes, &rows, &mut part)
             .expect("D7 has no entries");
         part.conclude().expect("no problem");
-        let sheet = render(snapshot(), &part, &DuplicateMenus::default());
+        let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
                 "\n\n## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{DATE_TABLE_HEAD}| 15 | - \
@@ -1547,7 +1796,7 @@ mod tests {
     /// would read: pipes, backslashes, emphasis, brackets, line breaks,
     /// headings and white space.
     fn any_dish_name() -> impl Strategy<Value = String> {
-        "[a-zA-Z0-9 áéőű|\\\\*_`~<>&$#\\[\\]\n\r\t-]{0,16}"
+        "[a-zA-Z0-9 áéőű|\\\\*_`~<>&$#\\[\\]\n\r\t\u{1b}-]{0,16}"
     }
 
     /// Any menus of the dates that the shared strategy's D6 instances use
@@ -1594,7 +1843,7 @@ mod tests {
             seconds in 0_i64..4_000_000_000,
         ) {
             let snapshot_at = DateTime::from_timestamp(seconds, 0).expect("in range");
-            let sheet = render(snapshot_at, &part, &menus);
+            let sheet = render(snapshot_at, &part, &menus, None);
             prop_assert!(sheet.ends_with('\n'));
             prop_assert!(!sheet.contains('\r'));
             let refused = first_refused(&sheet, &menus);
@@ -1637,9 +1886,69 @@ mod tests {
             }
         }
 
+        /// The lists of the bodies follow the defects without changing them,
+        /// with one row per post, whose cells are its id, its page or `-`
+        /// and numbers, and otherwise only the fixed text.
+        #[test]
+        fn the_lists_of_the_bodies_hold_ids_and_numbers_only(
+            part in any_part(),
+            dead_host in proptest::collection::vec((1_u32..10_000, any::<bool>(), 1_usize..99), 0..6),
+            without_alt in proptest::collection::vec(
+                (1_u32..10_000, any::<bool>(), proptest::collection::vec(1_usize..99, 1..5)),
+                0..6,
+            ),
+        ) {
+            let lists = BodyLists {
+                dead_host: dead_host
+                    .iter()
+                    .map(|&(post, published, occurrences)| DeadHostPost { post: id(post), published, occurrences })
+                    .collect(),
+                without_alt: without_alt
+                    .iter()
+                    .map(|(post, published, positions)| ImagesPost {
+                        post: id(*post),
+                        published: *published,
+                        positions: positions.clone(),
+                    })
+                    .collect(),
+            };
+            let menus = DuplicateMenus::default();
+            let before = render(snapshot(), &part, &menus, None);
+            let sheet = render(snapshot(), &part, &menus, Some(&lists));
+            let block = sheet.strip_prefix(before.as_str()).expect("the lists come last");
+            let heads = [DEAD_HOST_TABLE_HEAD, WITHOUT_ALT_TABLE_HEAD].concat();
+            let mut rows = 0;
+            for line in block.lines() {
+                let fixed = line.is_empty()
+                    || [DEAD_HOST_HEADING, WITHOUT_ALT_HEADING]
+                        .iter()
+                        .any(|heading| line == format!("## {heading}"))
+                    || [DEAD_HOST_TEXT, WITHOUT_ALT_TEXT, NO_POST].contains(&line)
+                    || heads.lines().any(|head| head == line);
+                if fixed {
+                    continue;
+                }
+                rows += 1;
+                let cells: Vec<&str> = line
+                    .strip_prefix("| ")
+                    .and_then(|rest| rest.strip_suffix(" |"))
+                    .expect("a table row")
+                    .split(" | ")
+                    .collect();
+                let [post, page, numbers] = cells.as_slice() else {
+                    return Err(TestCaseError::fail(line.to_owned()));
+                };
+                prop_assert!(is_id_list(post) && !post.contains(','), "{}", line);
+                prop_assert!(*page == NOTHING || *page == format!("/posts/{post}"), "{}", line);
+                prop_assert!(is_id_list(numbers), "{}", line);
+            }
+            prop_assert_eq!(rows, dead_host.len() + without_alt.len());
+        }
+
         /// A dish name stays in its own cell of the D6 menus, whatever it
         /// holds: every menu row has one cell per day, and a cell gives
-        /// back the name, its line breaks as spaces, once unescaped.
+        /// back the name, its control characters as [`escape_cell`] shows
+        /// them, once unescaped.
         #[test]
         fn a_dish_name_stays_in_its_cell(
             days in proptest::collection::btree_map(
@@ -1673,10 +1982,10 @@ mod tests {
                     let expected = match menu.dishes.get(slot) {
                         None => NO_DISH.to_owned(),
                         Some(None) => MISSING_DISH.to_owned(),
-                        Some(Some(name)) if name.replace(['\r', '\n'], " ").trim().is_empty() => {
-                            BLANK_DISH.to_owned()
-                        }
-                        Some(Some(name)) => name.replace(['\r', '\n'], " "),
+                        Some(Some(name)) if name.trim().is_empty() => BLANK_DISH.to_owned(),
+                        Some(Some(name)) => name
+                            .replace(['\r', '\n', '\t'], " ")
+                            .replace('\u{1b}', "\\u{1b}"),
                     };
                     prop_assert_eq!(unescape(cell), expected);
                 }

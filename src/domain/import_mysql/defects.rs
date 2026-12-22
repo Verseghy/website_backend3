@@ -62,7 +62,8 @@
 //!
 //! A dry run goes on instead (ADR 0047, which records the maintainer's
 //! answer D49): an uncovered or changed instance takes the defect's proposed
-//! default where the rule has one, and otherwise keeps its source value; a
+//! default where the rule has one, and otherwise keeps its source value (a
+//! body, N7's, is written normalised instead: `super::post_bodies`); a
 //! stale entry changes nothing. At the end of the run,
 //! [`DefectsPart::conclude`] fails it, naming every problem, so the run
 //! still exits non-zero, and one nightly report shows every defect at once
@@ -1241,15 +1242,18 @@ impl DefectRecord {
             // An entry that accepts its instance, for a row that is still
             // there but that the rule no longer finds: had the row kept the
             // signed value, the entry would only be no longer needed, so the
-            // row changed since the sign-off and lost its defect with it.
+            // row changed since the sign-off. Either it lost its defect with
+            // that, or the normaliser refuses the changed body, so that N7
+            // never judged it (`super::post_bodies::PostRemovals`).
             (DefectOutcome::Stale, Some(entry))
                 if defect.entry_policy() == EntryPolicy::Acceptance && self.found.is_some() =>
             {
                 Some(format!(
                     "{defect} {subject}: the precondition of {} does not hold: {} is {}, but the \
                      source has {found}, and the {defect} rule no longer finds the row. The row \
-                     changed since the sign-off and no longer has the defect: remove the entry \
-                     (data-migration.md §7.4, §8.2)",
+                     changed since the sign-off: remove the entry, or, if the normaliser refuses \
+                     the body now, fix the body and sign the entry again (data-migration.md §7.4, \
+                     §8.2)",
                     entry.name(),
                     precondition_field(entry.section),
                     entry.expected
@@ -1512,6 +1516,20 @@ impl<'a> DefectDetector<'a> {
     #[must_use]
     pub const fn new(mode: Mode, file: &'a ResolutionFile) -> Self {
         Self { mode, file }
+    }
+
+    /// The run's mode.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The run's validated resolution file, for a step whose own check
+    /// reads a section beside the detector, such as N7's review of the
+    /// bodies (`super::post_bodies`).
+    #[must_use]
+    pub const fn file(&self) -> &'a ResolutionFile {
+        self.file
     }
 
     /// Detects the instances of `rule`'s defect in `rows`, pairs them with
@@ -2639,8 +2657,9 @@ set_author = 7
                 format!(
                     "N7 post 91: the precondition of N7-accept[1] does not hold: \
                      expect_content_sha256 is {expected}, but the source has {edited_digest}, and \
-                     the N7 rule no longer finds the row. The row changed since the sign-off and \
-                     no longer has the defect: remove the entry (data-migration.md §7.4, §8.2)"
+                     the N7 rule no longer finds the row. The row changed since the sign-off: \
+                     remove the entry, or, if the normaliser refuses the body now, fix the body \
+                     and sign the entry again (data-migration.md §7.4, §8.2)"
                 ),
             ),
             // No body for the row: no such row, or a NULL content.

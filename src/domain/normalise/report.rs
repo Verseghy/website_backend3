@@ -34,7 +34,7 @@
 //! fixes them.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use crate::domain::rich_text::RemovalRule;
 use crate::domain::rich_text::css::values::Hundredths;
@@ -468,14 +468,19 @@ pub struct UnplannedRemoval {
 /// `element_unwrapped div`: the rule, the element with the attribute in
 /// brackets, and the property when there is one; a lost `style`
 /// declaration without one shows `(unreadable)`.
+///
+/// The names are the body's own, and HTML lets a tag or attribute name hold
+/// almost any character. The text goes into the import's error and log,
+/// which an operator reads in a terminal, so a control character shows as
+/// `\u{<hex>}`.
 impl fmt::Display for UnplannedRemoval {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.rule.as_str(), self.element)?;
+        write!(f, "{} {}", self.rule.as_str(), Name(&self.element))?;
         if let Some(attribute) = &self.attribute {
-            write!(f, "[{attribute}]")?;
+            write!(f, "[{}]", Name(attribute))?;
         }
         match &self.property {
-            Some(property) => write!(f, " {property}")?,
+            Some(property) => write!(f, " {}", Name(property))?,
             None if matches!(
                 self.rule,
                 RemovalRule::StyleRejected | RemovalRule::StyleDeclarationRejected
@@ -486,6 +491,22 @@ impl fmt::Display for UnplannedRemoval {
             None => {}
         }
         Ok(())
+    }
+}
+
+/// A name from a legacy body, shown with every control character
+/// (`char::is_control`: C0, DEL and C1) as `\u{<hex>}`, such as `\u{1b}`.
+struct Name<'a>(&'a str);
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.chars().try_for_each(|character| {
+            if character.is_control() {
+                write!(f, "{}", character.escape_unicode())
+            } else {
+                f.write_char(character)
+            }
+        })
     }
 }
 
@@ -840,6 +861,29 @@ mod tests {
     }
 
     #[test]
+    fn a_control_character_in_a_name_is_shown_escaped() {
+        // An attribute name of a body may hold an escape character, and the
+        // text of a removal reaches an operator's terminal.
+        use crate::domain::rich_text::{SanitizePolicy, Sanitizer};
+        let sanitizer = Sanitizer::new(SanitizePolicy::content_v1()).expect("a valid policy");
+        let out = crate::domain::normalise::normalise(
+            "<p \u{1b}[2j=\"1\">x</p><q\u{9b}31m>y</q\u{9b}31m>",
+            &sanitizer,
+        )
+        .expect("a body that settles");
+        assert_eq!(
+            out.report
+                .unplanned_removals()
+                .map(|(removal, _)| removal.to_string())
+                .collect::<Vec<_>>(),
+            [
+                r"element_unwrapped q\u{9b}31m",
+                r"attribute_not_allowed p[\u{1b}[2j]",
+            ]
+        );
+    }
+
+    #[test]
     fn unplanned_removals_are_counted_apart_from_the_hits() {
         let div = removal(RemovalRule::ElementUnwrapped, "div", None, None);
         let class = removal(RemovalRule::AttributeNotAllowed, "p", Some("class"), None);
@@ -866,7 +910,8 @@ mod tests {
     proptest::proptest! {
         // An unplanned removal is shown as its rule and element first, the
         // attribute in brackets, and the property when there is one; a lost
-        // `style` declaration without one shows `(unreadable)`.
+        // `style` declaration without one shows `(unreadable)`. No control
+        // character of a name is shown as it is.
         #[test]
         fn an_unplanned_removal_is_shown_whole(
             rule in proptest::sample::select(&[
@@ -877,14 +922,19 @@ mod tests {
                 RemovalRule::ValueCanonicalised,
             ][..]),
             element in "[a-z][a-z0-9]{0,8}",
-            attribute in proptest::option::of("[a-z][a-z-]{0,10}"),
+            attribute in proptest::option::of("[a-zá\u{1b}\u{7f}\u{9b}-]{1,10}"),
             property in proptest::option::of("[a-z][a-z-]{0,12}"),
         ) {
             let shown = removal(rule, &element, attribute.as_deref(), property.as_deref()).to_string();
             let mut expected = format!("{} {element}", rule.as_str());
             if let Some(attribute) = &attribute {
+                let attribute = attribute
+                    .replace('\u{1b}', "\\u{1b}")
+                    .replace('\u{7f}', "\\u{7f}")
+                    .replace('\u{9b}', "\\u{9b}");
                 expected = format!("{expected}[{attribute}]");
             }
+            proptest::prop_assert!(!shown.chars().any(char::is_control), "{:?}", shown);
             let lost = matches!(rule, RemovalRule::StyleRejected | RemovalRule::StyleDeclarationRejected);
             match property.as_deref() {
                 Some(property) => expected = format!("{expected} {property}"),

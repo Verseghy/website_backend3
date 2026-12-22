@@ -436,7 +436,10 @@ fn assert_table_reports(run: &Run) {
 /// and no dish name reaches the sheet.
 fn assert_d7_listed(run: &Run) {
     let defects = &run.summary["defects"];
-    assert_eq!(defects["checked"], json!(["D8", "D1", "D5", "D6", "D7"]));
+    assert_eq!(
+        defects["checked"],
+        json!(["D8", "D1", "D5", "D4", "N7", "D6", "D7"])
+    );
     assert_eq!(defects["uncovered"], 0);
     assert_eq!(
         defects["records"],
@@ -813,7 +816,7 @@ async fn an_unresolved_duplicate_date_stops_apply_and_fails_the_dry_run_at_its_e
             assert!(!message.contains("refuses"), "no row refused: {message}");
             assert_eq!(
                 run.summary["defects"]["checked"],
-                json!(["D8", "D1", "D5", "D6", "D7"])
+                json!(["D8", "D1", "D5", "D4", "N7", "D6", "D7"])
             );
             assert_eq!(
                 d6_records(&run),

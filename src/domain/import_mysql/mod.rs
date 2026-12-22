@@ -72,9 +72,14 @@
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
 //! - [`events`]: the events step's row: the start and the end converted
 //!   from Budapest wall time to instants, and the source's side of V11 (§6.9);
-//! - [`labels`]: the labels step's row (§6.2);
+//! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
+//!   posts after its merges (§6.3);
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
-//!   token and the exemptions of a legacy post (§6.1);
+//!   token, the title without a tag and the exemptions of a legacy post
+//!   (§6.1);
+//! - [`post_bodies`]: the bodies of the posts (§7): D4 and N7 as rules of
+//!   the detector, the refusal and the exemption of a body, and what the
+//!   report and the sign-off sheet say about each;
 //! - [`post_dates`]: D1 and D5, the defects of a legacy post's date (§8.1),
 //!   as rules of the detector, and the day that the posts step writes once
 //!   they are decided;
@@ -83,7 +88,8 @@
 //!   clock, with the source session's, the defect detectors' and the table
 //!   steps' parts, and the end of a run that collected problems;
 //! - [`signoff`]: the editors' sign-off sheet, `signoff.md`, an extract of
-//!   the Defects part with ids, public paths and proposed resolutions only
+//!   the Defects part with ids, public paths and proposed resolutions only,
+//!   and the two lists of the bodies, with ids and numbers
 //!   (data-migration.md §8.2);
 //! - [`not_migrated`]: the legacy tables that are not migrated, with their
 //!   reasons (data-migration.md §9.1).
@@ -107,6 +113,7 @@ pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;
+pub mod post_bodies;
 pub mod post_dates;
 pub mod posts;
 pub mod report;

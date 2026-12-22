@@ -298,6 +298,7 @@ fn empty_tables() -> Value {
             },
             "files": { "checked": 0, "missing": [] }, "digests": digests,
         },
+        join("post_labels", "posts_pivot_labels_data"),
         {
             "table": "dishes", "source_table": "canteen_menus", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
@@ -392,21 +393,22 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // D8, then D1 and D5, then D6 and D7 ran over the empty tables,
+            // D8, then the posts' four, then D6 and D7 ran over the empty tables,
             // in the order of their steps, so the Defects part is complete
             // without a record, and the sheet says for each, in the order of
-            // §8.1, that no case was found.
+            // §8.1, that no case was found. The two lists of the bodies follow,
+            // empty too.
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": ["D8", "D1", "D5", "D6", "D7"], "uncovered": 0,
+                    "complete": true, "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7"], "uncovered": 0,
                     "refused": 0,
                     "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("\nChecked: D8, D1, D5, D6, D7. Instances: 0 ("),
+                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -418,12 +420,18 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             assert!(
                 sheet.ends_with(&format!(
                     "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
+                     ## D4: Bejegyzések törzsszöveg nélkül\n\n{none}\n\n\
                      ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
                      ## D6: Többször szereplő menzanapok\n\n{none}\n\n\
                      ## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{none}\n\n\
-                     ## D8: Többször szereplő címkenevek\n\n{none}\n",
+                     ## D8: Többször szereplő címkenevek\n\n{none}\n\n\
+                     ## N7: Nem tervezett törlések a törzsszöveg HTML-tisztításakor\n\n{none}\n\n\
+                     ## {dead_host}\n\n{no_post}\n\n## {without_alt}\n\n{no_post}\n",
                     complete = signoff::COMPLETE,
-                    none = signoff::NO_INSTANCE
+                    none = signoff::NO_INSTANCE,
+                    dead_host = signoff::DEAD_HOST_HEADING,
+                    without_alt = signoff::WITHOUT_ALT_HEADING,
+                    no_post = signoff::NO_POST
                 )),
                 "{sheet}"
             );
@@ -1003,7 +1011,7 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
         let owners = owner_tables(FILE_OWNERS);
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 11)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 12)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());

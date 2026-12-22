@@ -169,21 +169,54 @@ pub async fn append<S: RevisionSnapshot>(
     insert_next::<S>(txn, actor, entity_id, reason, object, latest, request_id).await
 }
 
-/// Writes the `import` revision of records that the legacy import has just
-/// inserted in `txn`, in one statement: revision 1 of each, by the importer
-/// (ADR 0011 §4, "Import"; data-migration.md §5.4).
+/// A record that the legacy import has just inserted, with the states that
+/// its first revisions record ([`append_imported`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ImportedRecord<'a, S> {
+    /// The record's id in the table that `S::ENTITY_TYPE` names.
+    pub entity_id: i64,
+    /// The record as it was before the import rewrote a rich-text field, for
+    /// its `import_original` revision; `None` when the import rewrote none.
+    /// Apart from that field it equals `imported`, so the history shows one
+    /// change between the two revisions.
+    pub original: Option<&'a S>,
+    /// The record as the import wrote it, for its `import` revision.
+    pub imported: &'a S,
+}
+
+impl<'a, S> ImportedRecord<'a, S> {
+    /// A record that the import wrote as the source held it, with the one
+    /// `import` revision.
+    ///
+    /// - `entity_id`: the record's id.
+    /// - `imported`: the record as the import wrote it.
+    #[must_use]
+    pub const fn new(entity_id: i64, imported: &'a S) -> Self {
+        Self {
+            entity_id,
+            original: None,
+            imported,
+        }
+    }
+}
+
+/// Writes the first revisions of records that the legacy import has just
+/// inserted in `txn`, in one statement, by the importer (ADR 0011 §4,
+/// "Import"; data-migration.md §5.4): an `import` revision of each, and in
+/// front of it an `import_original` one for a record with an
+/// [`ImportedRecord::original`].
 ///
 /// - `txn`: the import's transaction, which inserted the records.
-/// - `imported`: each record's id in the table that `S::ENTITY_TYPE` names,
-///   with its imported state. At most some thousands at a time: a statement
-///   takes 65,535 bound values, and a revision has seven.
+/// - `records`: the records. At most some thousands at a time: a statement
+///   takes 65,535 bound values, a revision has seven, and a record has one
+///   or two revisions.
 ///
 /// The bulk form of [`append`], for the thousands of rows of an import. It
 /// keeps the same rules: every snapshot goes through [`snapshot_object`] and
-/// the revision through [`check_revision`], and the records' rows are locked,
-/// which proves that each exists. It does not read a latest number, because
-/// a record that was just inserted has none; one that has a revision already
-/// is refused by the unique index on the number.
+/// every revision through [`check_revision`], and the records' rows are
+/// locked, which proves that each exists. It does not read a latest number,
+/// because a record that was just inserted has none; one that has a revision
+/// already is refused by the unique index on the number.
 ///
 /// # Errors
 ///
@@ -199,36 +232,47 @@ pub async fn append<S: RevisionSnapshot>(
 /// roll back.
 pub async fn append_imported<S: RevisionSnapshot>(
     txn: &DatabaseTransaction,
-    imported: &[(i64, &S)],
+    records: &[ImportedRecord<'_, S>],
 ) -> ModelResult<()> {
-    let (actor, reason) = (Actor::Import, Reason::Import);
-    check_revision(actor, reason, None, None).map_err(ModelError::wrap)?;
-    let revision_no = next_revision_no(None).map_err(ModelError::wrap)?;
-    let rows = imported
-        .iter()
-        .map(|(entity_id, snapshot)| {
-            Ok(ActiveModel {
+    let actor = Actor::Import;
+    let mut rows = Vec::with_capacity(records.len());
+    for record in records {
+        let states = [
+            record
+                .original
+                .map(|original| (Reason::ImportOriginal, original)),
+            Some((Reason::Import, record.imported)),
+        ];
+        // The record's latest revision so far: none, it was just inserted.
+        let mut previous: Option<(i32, Reason)> = None;
+        for (reason, snapshot) in states.into_iter().flatten() {
+            check_revision(actor, reason, previous.map(|(_, reason)| reason), None)
+                .map_err(ModelError::wrap)?;
+            let revision_no =
+                next_revision_no(previous.map(|(number, _)| number)).map_err(ModelError::wrap)?;
+            rows.push(ActiveModel {
                 entity_type: ActiveValue::Set(S::ENTITY_TYPE.to_owned()),
-                entity_id: ActiveValue::Set(*entity_id),
+                entity_id: ActiveValue::Set(record.entity_id),
                 revision_no: ActiveValue::Set(revision_no),
                 reason: ActiveValue::Set(reason.as_str().to_owned()),
                 schema_version: ActiveValue::Set(S::SCHEMA_VERSION),
                 snapshot: ActiveValue::Set(Value::Object(
-                    snapshot_object(*snapshot).map_err(ModelError::wrap)?,
+                    snapshot_object(snapshot).map_err(ModelError::wrap)?,
                 )),
                 created_by: ActiveValue::Set(actor.user_id()),
                 // `id` and `created_at` come from the database, and there is
                 // no request.
                 ..Default::default()
-            })
-        })
-        .collect::<ModelResult<Vec<_>>>()?;
+            });
+            previous = Some((revision_no, reason));
+        }
+    }
     if rows.is_empty() {
         return Ok(());
     }
     // The snapshots passed their check, so the table name is `snake_case`
     // (see `lock_row`).
-    let ids: Vec<i64> = imported.iter().map(|(entity_id, _)| *entity_id).collect();
+    let ids: Vec<i64> = records.iter().map(|record| record.entity_id).collect();
     let locked = txn
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,

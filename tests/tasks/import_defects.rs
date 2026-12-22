@@ -20,6 +20,7 @@
 use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use backend3::{
+    controllers::admin::content_sanitising,
     domain::import_mysql::{
         defects::{
             Decision, DefectDetector, DefectId, DefectOutcome, DefectRule, DefectsPart, Instance,
@@ -400,7 +401,8 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
             .run(&EarlyDates, &rows()[..1], &mut parts.defects)
             .expect("a dry run goes on");
 
-        let error = run(&source, &ctx.db, &options, &loaded, &mut parts)
+        let content = content_sanitising(&ctx).expect("App::after_context stores it");
+        let error = run(&source, &ctx.db, &options, &loaded, &content, &mut parts)
             .await
             .expect_err("the dry run fails at its end")
             .to_string();
@@ -433,10 +435,11 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
 #[tokio::test]
 async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
     // A draft, so that no CHECK of a published post asks for an author or
-    // an index image.
+    // an index image, with a body, so that D4 does not list it.
     let rows = "INSERT INTO posts_data (id, title, color, images, date, created_at, updated_at, \
-                featured, published) VALUES (12, 'Szintetikus', '#111111', '[]', '2019-05-02', \
-                '2019-05-02 08:00:00', '2019-05-02 08:00:00', 0, 0);";
+                featured, published, content) VALUES (12, 'Szintetikus', '#111111', '[]', \
+                '2019-05-02', '2019-05-02 08:00:00', '2019-05-02 08:00:00', 0, 0, \
+                '<p>Szintetikus</p>');";
     with_importable_source(rows, |ctx, url| async move {
         let source = task_pool(&url);
         let scratch = ScratchDir::new("import-defects-task-apply");
@@ -447,7 +450,8 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
         let options = options(Mode::Apply, scratch.path().join("report"));
         let mut parts = ReportParts::default();
 
-        run(&source, &ctx.db, &options, &loaded, &mut parts)
+        let content = content_sanitising(&ctx).expect("App::after_context stores it");
+        run(&source, &ctx.db, &options, &loaded, &content, &mut parts)
             .await
             .expect("nothing to refuse");
         assert!(parts.defects.is_complete());

@@ -704,17 +704,24 @@ is its specification; each slice adds the step for its own tables.
    `DefectDetector::new(options.mode, &file).run(&rule, &rows, &mut
    parts.defects)` and applies the returned `Decisions`: the entry's
    resolution, the default, or the source value. Never compare a
-   precondition or stop on a defect in the step itself. Rich-text bodies
-   go through the shared normaliser,
-   `domain::normalise::normalise(raw, &sanitizer)`, with the sanitiser that
-   every write uses; it ends with N7 and the N9 checks, so a body it
-   returns is content-v1 (`data-migration.md` section 7, its readings in
-   7.4). Its report lists N7's unplanned removals: pass every body, and
-   its source `content`, to `domain::import_mysql::n7_review::N7Review`
-   (`body`, or `refused` for a body the normaliser refused, which the step
-   reports itself), which refuses a body with one unless an `N7-accept`
-   entry accepts the row (a dry run collects every refusal, `apply` stops
-   at the first), and which adds up N7's planned changes for the report.
+   precondition or stop on a defect in the step itself. A rich-text body
+   goes through the content write service,
+   `models::content::ContentSanitising::renormalise` (ADR 0013 section 6),
+   never through `domain::normalise::normalise` alone: it runs the
+   normaliser with the sanitiser that every write uses, up to N7 and the N9
+   checks (`data-migration.md` section 7, its readings in 7.4), and returns
+   the refusal, or a `StoredContent` with the body, its search text, its
+   policy and its integrity tag, which `post_columns` or `page_columns` puts
+   into the active model; without the policy and the tag, every read would
+   sanitise the body again. A NULL body stays NULL and is not passed.
+   Bring every body to its fixed point before the first row is written, and
+   judge them all together: `domain::import_mysql::post_bodies` is the
+   model. Its `PostBody` is a row's source with what became of it, its `review` runs
+   D4 and N7 through the detector and through `n7_review::N7Review`, which
+   refuses a body with an unplanned removal unless an `N7-accept` entry
+   accepts the row (a dry run collects every refusal, `apply` stops at the
+   first), and its `BodiesPart` is the bodies' part of the report. A body
+   that the normaliser refuses refuses its row, by `TargetRule::Body`.
    A new normaliser rule adds its step to the pass in
    `src/domain/normalise/mod.rs`, its `Rule` variants, and a
    before-and-after pair to `tests/fixtures/normalise/` (a new N7 rule a
@@ -844,8 +851,9 @@ is its specification; each slice adds the step for its own tables.
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
    columns are registered needs no code for it; a missing file fails the run
    in both modes, after its last table (section 10). A body that the
-   normaliser changed also needs its `import_original` revision first: the
-   first step that needs one extends the writer. `revisions` is append-only
+   normaliser changed also needs its `import_original` revision first:
+   `add_rewritten` the row with the snapshot that holds the legacy body, as
+   `posts.rs` does, instead of `add`ing it. `revisions` is append-only
    (ADR 0011 section 5), and the writer appends a row's `import` revision
    with its table, so its snapshot is complete then: a value that a later
    table holds and the snapshot names (a post's label ids after D8) is
@@ -902,10 +910,17 @@ is its specification; each slice adds the step for its own tables.
    `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
    stay English. Nothing but legacy ids, calendar days, instants, SHA-256
    digests, index image paths, the words of `Word` and live-site paths may
-   go on the sheet, and D6's menus side by side (dish names, never a
-   person's name; ADR 0047 §3), which the canteen step hands over in
-   `ReportParts::duplicate_menus`, beside the Defects part and never in it,
-   and which only `signoff::render` shows. A step that fills a Markdown section
+   go on the sheet, and two things that the Defects part never holds and
+   only `signoff::render` shows: D6's menus side by side (dish names, never
+   a person's name; ADR 0047 §3), which the canteen step hands over in
+   `ReportParts::duplicate_menus`, and, after the defects, the two lists of
+   the posts' bodies (the dead host and the images without alternative
+   text: post ids, public paths and numbers, never a text of a body; ADR
+   0114), which `BodiesPart::sign_off_lists` takes from the bodies' part,
+   `ReportParts::bodies`. Anything else on the sheet needs an
+   ADR that amends ADR 0047 §3. In `report.md`, `escape_cell` keeps the
+   control characters of a legacy value out of the operator's terminal, so
+   every cell goes through it. A step that fills a Markdown section
    replaces its "No import step of this build reports here yet." line. Add
    new `summary.json` fields without changing `REPORT_FORMAT`; rename or
    remove one only with a `REPORT_FORMAT` bump.

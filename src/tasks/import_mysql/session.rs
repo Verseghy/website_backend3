@@ -278,8 +278,7 @@ pub struct SourceRead {
     pub label_groups: Vec<MySqlRow>,
     /// `posts_pivot_labels_data`, with the columns of `labels::LINK_COLUMNS`.
     pub post_labels: Vec<MySqlRow>,
-    /// `posts_data`, with the columns of `posts::COLUMNS`: every column but
-    /// the body, which its own step reads.
+    /// `posts_data`, with the columns of `posts::COLUMNS`: every column.
     pub posts: Vec<MySqlRow>,
     /// `canteen_menus`, with the columns of `canteen::DISH_COLUMNS`.
     pub dishes: Vec<MySqlRow>,

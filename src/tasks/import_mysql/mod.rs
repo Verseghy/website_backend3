@@ -51,9 +51,11 @@
 //!    steps in the insert order of data-migration.md §4.3, so far the accounts
 //!    with their roles and grants ([`accounts`], with V10), the authors
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
-//!    names), the posts without their bodies and labels ([`posts`], with
-//!    the gallery, date and preview-token rules of §6.1, after D1 and D5
-//!    resolve the dates that are one day early or the 1970 sentinel), the
+//!    names), the posts ([`posts`], with the gallery, date and
+//!    preview-token rules of §6.1, after D1 and D5 resolve the dates that
+//!    are one day early or the 1970 sentinel, and with the bodies
+//!    normalised by the content write service, §7, which D4 and N7 judge),
+//!    the labels on the posts ([`post_labels`], re-pointed by D8), the
 //!    dishes, canteen days and their dishes ([`canteen`], whose dates become
 //!    Budapest midnights and whose audit values `canteen_audit_local_before`
 //!    reads, with D7, the days with fewer than two dishes, listed and
@@ -73,8 +75,8 @@
 //!    (§10).
 //!
 //! The other table steps follow. Each brings the defect rules of its tables,
-//! as the labels step brings D8, the posts step D1 and D5 and the canteen
-//! step D7, and runs them through the run's one `DefectDetector`, built from
+//! as the labels step brings D8, the posts step D1, D4, D5 and N7 and the
+//! canteen step D6 and D7, and runs them through the run's one `DefectDetector`, built from
 //! its mode and the validated resolution file
 //! (`domain::import_mysql::defects`). Until they arrive their tables stay
 //! empty. The rows of a legacy table are read with
@@ -97,6 +99,7 @@ pub mod expected_schema;
 pub mod files;
 pub mod labels;
 mod paths;
+pub mod post_labels;
 pub mod posts;
 pub mod report;
 pub mod resolutions;
@@ -120,10 +123,11 @@ use crate::{
     app,
     domain::import_mysql::{
         defects::DefectDetector,
+        labels::PostLinks,
         options::{ImportOptions, format_instant},
         report::{ReportParts, TASK_NAME},
     },
-    models::{posts::new_preview_token, task_lock::with_task_lock},
+    models::{content::ContentSanitising, posts::new_preview_token, task_lock::with_task_lock},
     settings::Settings,
 };
 
@@ -166,6 +170,15 @@ impl Task for ImportMysql {
             &ctx.environment.to_string(),
         )?;
         paths::check(&options)?;
+        // The service that every admin save uses, with the deployment's
+        // sanitiser and MAC key, so that an imported body is stored and
+        // served as a saved one is (ADR 0013 §6).
+        let content = ctx.shared_store.get::<ContentSanitising>().ok_or_else(|| {
+            Error::string(
+                "the content write service is missing from the shared store; App::after_context \
+                 registers it",
+            )
+        })?;
         // Validated before the lock and before the source is read
         // (data-migration.md §4.3), so a broken list fails the nightly at
         // once, even while another run holds the lock. The defect detectors
@@ -189,7 +202,7 @@ impl Task for ImportMysql {
             );
             let source_db = source::pool(source_options);
             let mut parts = ReportParts::default();
-            let result = run(&source_db, &ctx.db, &options, &loaded, &mut parts).await;
+            let result = run(&source_db, &ctx.db, &options, &loaded, &content, &mut parts).await;
             source_db.close().await;
             // The end is read after the source is closed, so the run time
             // covers the whole run; `finish` writes the report, also for a
@@ -212,6 +225,8 @@ impl Task for ImportMysql {
 /// - `resolutions`: the resolution file that [`ImportMysql::run`] validated
 ///   before the task lock, with its digest, which every activity entry of
 ///   the import records.
+/// - `content`: the content write service, which normalises, sanitises and
+///   tags every body (§7, ADR 0013 §6).
 /// - `parts`: the report's parts, which each step fills as it ends, so the
 ///   report of a run that fails later still shows them.
 ///
@@ -232,8 +247,8 @@ impl Task for ImportMysql {
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
 /// source, a legacy value that breaks a global rule (§5.3), legacy accounts,
-/// roles or permissions that break a rule of §6.12-§6.15, a defect problem
-/// or a row that a rule of the target refuses (`apply`), a failed check of
+/// roles or permissions that break a rule of §6.12-§6.15, a defect problem,
+/// N7's among them, or a row that a rule of the target refuses (`apply`), a failed check of
 /// §10, and the problems that the run collected (`RunProblems`); and any
 /// failed exchange with either database.
 pub async fn run(
@@ -241,6 +256,7 @@ pub async fn run(
     target_db: &DatabaseConnection,
     options: &ImportOptions,
     resolutions: &LoadedResolutions,
+    content: &ContentSanitising,
     parts: &mut ReportParts,
 ) -> Result<()> {
     target::in_import_transaction(target_db, options.mode, async |txn| {
@@ -264,16 +280,31 @@ pub async fn run(
         let legacy_accounts = accounts::decode(&read)?;
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
+        let legacy_links = labels::decode_links(&read.post_labels)?;
         let legacy_posts = posts::decode(&read)?;
         let legacy_canteen = canteen::decode(&read)?;
         let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
-        // In the insert order of data-migration.md §4.3. The labels step
-        // returns D8's merge map, which the `post_labels` step will take.
+        // In the insert order of data-migration.md §4.3.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
-        labels::import(&writer, &detector, &legacy_labels, parts).await?;
-        posts::import(&writer, &detector, &legacy_posts, new_preview_token, parts).await?;
+        let merges = labels::import(&writer, &detector, &legacy_labels, parts).await?;
+        // The labels of the posts after D8, for the snapshots of the posts
+        // and for `post_labels` alike.
+        let links = PostLinks::new(&legacy_links, &merges);
+        // Boxed: the state of the bodies' normalisation is most of this
+        // future, which every caller would otherwise hold on its stack.
+        Box::pin(posts::import(
+            &writer,
+            &detector,
+            &legacy_posts,
+            &links,
+            content,
+            new_preview_token,
+            parts,
+        ))
+        .await?;
+        post_labels::import(&writer, &links, parts).await?;
         canteen::import(
             &writer,
             &detector,

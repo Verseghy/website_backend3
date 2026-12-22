@@ -24,12 +24,13 @@ use std::{fs, num::NonZeroU32, path::Path};
 use backend3::{
     domain::import_mysql::{
         defects::DefectDetector,
+        labels::PostLinks,
         options::{CanteenAuditLocalBefore, ImportOptions, Mode},
         report::ReportParts,
         resolutions::{FileDigest, parse},
         tables::{CheckOutcome, TableReport},
     },
-    models::posts::new_preview_token,
+    models::{content::ContentSanitising, posts::new_preview_token},
     tasks::import_mysql::{
         accounts, authors, canteen, colleagues, events, labels, posts, report,
         session::{self, SourceRead},
@@ -150,7 +151,21 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
             Step::Posts => {
                 let mut source = posts::decode(read)?;
                 source.rows.retain(|row| kept(row.post.id));
-                posts::import(&writer, &detector, &source, new_preview_token, &mut parts).await
+                let links = PostLinks::default();
+                let content = ctx
+                    .shared_store
+                    .get::<ContentSanitising>()
+                    .expect("App::after_context registers it");
+                posts::import(
+                    &writer,
+                    &detector,
+                    &source,
+                    &links,
+                    &content,
+                    new_preview_token,
+                    &mut parts,
+                )
+                .await
             }
             Step::Dishes => {
                 let mut source = canteen::decode(read)?;

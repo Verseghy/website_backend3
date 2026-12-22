@@ -373,6 +373,60 @@ async fn a_dry_run_collects_every_refused_row_and_apply_stops_at_the_first() {
     .await;
 }
 
+/// data-migration.md §5.4: a row that the step rewrote gets the legacy
+/// values as revision 1, `import_original`, and the written ones as revision
+/// 2, `import`; the rows beside it get `import` alone. A rewritten row that
+/// the database refuses gets neither.
+#[tokio::test]
+async fn a_rewritten_row_gets_its_original_as_its_first_revision() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let rows = || {
+            let mut table = table_reading(&[2, 3], [label(1, "Hírek")]);
+            table.add_rewritten(label(2, "Sport"), label(2, "Sp&ouml;rt").snapshot);
+            table.add_rewritten(label(3, "SPORT"), label(3, "Sp&ouml;rt").snapshot);
+            table
+        };
+        let (result, report) = write(db, Mode::DryRun, Some(4), rows()).await;
+        result.expect("a dry run goes on");
+        assert_eq!(
+            refused(&report),
+            ["`labels` id 3 is refused by UNIQUE labels_live_lower_name_key"]
+        );
+
+        let mut table = table_reading(&[2], [label(1, "Hírek")]);
+        table.add_rewritten(label(2, "Sport"), label(2, "Sp&ouml;rt").snapshot);
+        let (result, report) = write(db, Mode::Apply, Some(3), table).await;
+        result.expect("apply");
+        assert_eq!((report.rows, report.checks), (2, PASSED));
+        let mut written: Vec<(i64, i32, String, serde_json::Value)> = revisions::Entity::find()
+            .all(db)
+            .await
+            .expect("the revisions")
+            .into_iter()
+            .map(|revision| {
+                let name = revision.snapshot["name"].clone();
+                (
+                    revision.entity_id,
+                    revision.revision_no,
+                    revision.reason,
+                    name,
+                )
+            })
+            .collect();
+        written.sort_by_key(|(entity, number, ..)| (*entity, *number));
+        assert_eq!(
+            written,
+            [
+                (1, 1, "import".to_owned(), json!("Hírek")),
+                (2, 1, "import_original".to_owned(), json!("Sp&ouml;rt")),
+                (2, 2, "import".to_owned(), json!("Sport")),
+            ]
+        );
+    })
+    .await;
+}
+
 /// The report lists an exempted row only when it was written: one that the
 /// database refuses was not imported, and a run that stopped imported none.
 #[tokio::test]
