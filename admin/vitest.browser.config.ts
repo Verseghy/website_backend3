@@ -1,11 +1,13 @@
 import { resolve } from "node:path"
+import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { playwright } from "@vitest/browser-playwright"
 import { defineConfig } from "vitest/config"
 
 /**
- * The paste tests in real browsers (`npm run test:browser`, run by the
- * `Admin test` CI job after `npm test`; editor.md §13.5).
+ * The paste tests and the editing surface's tests in real browsers
+ * (`npm run test:browser`, run by the `Admin test` CI job after `npm test`;
+ * editor.md §13.5).
  *
  * The paste filter reads the styles of clipboard HTML through each engine's
  * CSSOM (`src/rich-text/paste/inline-styles.ts`), and prosemirror-view reads
@@ -21,9 +23,22 @@ import { defineConfig } from "vitest/config"
  * Every engine builds the `<style>` sheets of a `DOMParser` document, and
  * jsdom does not; the filter reads a constructed sheet there instead, so
  * both runs exercise the same step 6.
+ *
+ * A `*.browser.test.tsx` file runs only here: it measures what jsdom does not
+ * compute, the layout and the cascade of the admin's real stylesheets, so the
+ * Tailwind plugin compiles them as in `vite.config.ts`. The paste tests load
+ * no stylesheet.
  */
 export default defineConfig({
-  plugins: [react()],
+  // Vitest serves its own pages; Vite must serve none. Its default, "spa",
+  // answers a request for a missing file, such as the `/storage/...` images of
+  // the editing surface's tests, with `index.html`, and starts to load the
+  // whole admin behind it. With an empty Vite cache, as in CI, that finds
+  // packages which no test imports (Vitest has the imports of every test file
+  // scanned before the run), so Vite optimised them during the run, reloaded
+  // the tests' pages, and some never became ready. Now the file is a 404.
+  appType: "custom",
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
@@ -33,6 +48,7 @@ export default defineConfig({
     include: [
       "src/rich-text/paste/*.test.ts",
       "src/rich-text/extensions/office-paste.test.ts",
+      "src/**/*.browser.test.tsx",
     ],
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,

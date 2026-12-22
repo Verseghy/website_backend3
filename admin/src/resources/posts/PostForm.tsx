@@ -367,6 +367,7 @@ const POST_TABS: FormTabsProps["tabs"] = [
     name: "content",
     label: "resources.posts.tabs.content",
     content: <PostContent />,
+    wide: true,
   },
   {
     name: "images",

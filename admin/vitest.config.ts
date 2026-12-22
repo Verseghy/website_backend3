@@ -9,7 +9,8 @@ import { defineConfig } from "vitest/config"
  * settings (base path, dev proxy, source-commit validation). Playwright's
  * end-to-end tests in `e2e/` are not unit tests and are excluded. Every
  * test here runs under jsdom; `vitest.browser.config.ts` runs the paste
- * tests again in Chromium, Firefox and WebKit (`npm run test:browser`).
+ * tests again in Chromium, Firefox and WebKit (`npm run test:browser`), and
+ * the `*.browser.test.tsx` files, which measure a layout, only there.
  */
 export default defineConfig({
   plugins: [react()],
@@ -45,7 +46,12 @@ export default defineConfig({
       "scripts/**/*.test.mjs",
       "eslint-rules/**/*.test.mjs",
     ],
-    exclude: ["node_modules/**", "e2e/**", "dist/**"],
+    exclude: [
+      "node_modules/**",
+      "e2e/**",
+      "dist/**",
+      "src/**/*.browser.test.tsx",
+    ],
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
     unstubGlobals: true,

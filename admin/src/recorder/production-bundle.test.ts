@@ -18,6 +18,10 @@
  * Vite 8.4 the CLI refuses a second `vite build` of the same root, config
  * and mode while one is running (its lock lives in `node_modules/.vite`, so
  * separate output directories do not help).
+ *
+ * The build of the image is also where `build.assetsInlineLimit` shows
+ * (`vite.config.ts`): no font or picture may be written into the bundle as a
+ * `data:` address, which the admin's CSP refuses (ADR 0023 §6).
  */
 import { execFile } from "node:child_process"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
@@ -142,6 +146,18 @@ describe("the image build", () => {
   it("registers no recorder route and holds none of its capture code", () => {
     expect(filesWith(production, ROUTE_PATH)).toEqual([])
     expect(filesWith(production, CAPTURE_FORMAT)).toEqual([])
+  })
+
+  it("serves every font as a file, the small ones too", () => {
+    expect(
+      [...production.keys()].filter((name) =>
+        /^assets\/roboto-[\w-]+\.woff2?$/.test(name)
+      )
+    ).not.toEqual([])
+    for (const [name, text] of production) {
+      expect(text, name).not.toMatch(/url\(["']?data:/)
+      expect(text, name).not.toMatch(/data:(font|application\/font)/)
+    }
   })
 })
 

@@ -58,6 +58,21 @@ output of every line of `css-vectors.jsonl` (`css/canonical-style.test.ts`).
 | `css/named-colours.ts`   | the 148 named colours of CSS Color 4                                                                         |
 | `css/canonical-style.ts` | the grammar from the policy, the cascade of §3.1 rule 1, the writer of rules 2 and 5, the alphabet guard     |
 
+## The stylesheet
+
+`vfg-content.css` shows a body as website_frontend2 does (editor.md §11): the
+reset of the admin's own styles, then website_frontend2's content rules and
+those of modern-normalize that reach content-v1 (`LICENSE.modern-normalize`;
+`THIRD_PARTY.md` has a row for each source). It works on any element with the
+class `vfg-content`, in the editor or not, and says nothing of that element's
+width. `data-vfg-viewport="phone"` on the element or around it gives the
+sizes of a phone. HTML that is shown without the editor needs two things that
+the reset takes off: `data-vfg-list-type` on each typed `ol`, which the editor
+sets as a decoration (`extensions/site-lists.ts`), and an inline
+`aspect-ratio` on each image with a `width` and a `height`, which the image's
+view sets (`views/SiteImageView.tsx`). What only the editor adds is in
+`../components/site-rich-text/editing-surface.css`.
+
 ## The stored-HTML serialiser
 
 `serialize/` is `toStoredHtml(doc, { policy, document })`, the only way a

@@ -11,9 +11,10 @@
  * strike, sub and superscript; the text colour, the highlight and the font
  * size from fixed values; the four alignments (in a cell, the cell is
  * aligned); the two lists with their marker and start; quote, rule and link;
- * image, video and Padlet; the table menu; and clear formatting. Every
- * button is closed where its command cannot run (`editor.can()`), and all of
- * them while the input is read-only.
+ * image, video and Padlet; the table menu; and clear formatting. Every one of
+ * these is closed where its command cannot run (`editor.can()`), and all of
+ * them while the input is read-only. The input adds the buttons of the
+ * surface's view after them (`EditingSurface.tsx`).
  */
 import type { Editor } from "@tiptap/core"
 import {
@@ -64,6 +65,11 @@ export interface SiteToolbarProps {
   readonly measureImage?: MeasureImage
   /** Shows a notice of a toolbar action by its `editor.*` key. */
   readonly onNotice: NotifyEditor
+  /**
+   * The buttons that change how the body is seen (`SurfaceButtons`), the last
+   * group; they stay open on a read-only input.
+   */
+  readonly view?: ReactNode
 }
 
 /** One toggle or action of the toolbar. */
@@ -116,6 +122,7 @@ export function SiteToolbar({
   disabled,
   measureImage,
   onNotice,
+  view,
 }: SiteToolbarProps) {
   const t = useT()
   const chain = () => editor.chain().focus()
@@ -331,6 +338,7 @@ export function SiteToolbar({
           run: () => chain().unsetAllMarks().run(),
         })}
       </Group>
+      {view === undefined ? null : <Group>{view}</Group>}
     </div>
   )
 }

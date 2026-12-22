@@ -50,6 +50,10 @@ import { parseSourceCommit } from "./src/source-link/source-commit.ts"
  *   `@import` or as an asset, then the licence files of the code copied into
  *   `src/`, and every chunk starts with a comment that names the file
  *   (`scripts/licence-notices.mjs`).
+ * - `build.assetsInlineLimit` is 0: Vite would put an asset below 4 KB into
+ *   the stylesheet as a `data:` address, such as Roboto's smallest font file,
+ *   and the admin's CSP takes fonts and images only from backend3's own origin
+ *   (`font-src 'self'`, ADR 0023 §6), so the browser would refuse it.
  * - The `precompress` plugin writes a Brotli and a gzip copy beside each text
  *   file of the build, so that backend3 compresses none of them while a
  *   request waits (`scripts/precompress.mjs`, ADR 0055).
@@ -77,6 +81,7 @@ export default defineConfig(({ command, mode }) => {
       // Vite's default is `.vite/license.md`; the dist root keeps the URL
       // plain, and `.txt` makes every browser show the file (ADR 0038).
       license: { fileName: LICENCE_NOTICES_FILE },
+      assetsInlineLimit: 0,
       rolldownOptions: {
         // Added after minification, so the comment survives it.
         output: { postBanner: LICENCE_NOTICES_BANNER },

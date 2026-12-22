@@ -287,9 +287,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     `tests/fixtures/images/`) in `tests/domain/`, because `src/domain/` may
     not read files; model tests in `tests/models/`; request tests in
     `tests/requests/`; admin unit tests next to the components (`npm test`),
-    and for paste code also in Chromium, Firefox and WebKit
-    (`npm run test:browser`, `admin/vitest.browser.config.ts`, editor.md
-    §13.5);
+    and for paste code and the body editor's look also in Chromium, Firefox
+    and WebKit (`npm run test:browser`, `admin/vitest.browser.config.ts`,
+    editor.md §13.5);
     one Playwright test of the main flow
     (`npm run e2e`), which signs the seed account in first with `signIn(page)`
     of `admin/e2e/fixtures.ts` and lists any HTTP error answer it expects in

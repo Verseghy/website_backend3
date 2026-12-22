@@ -10,16 +10,21 @@
  * until the body is read again (research: DECISIONS R70 (D327)), a loaded
  * version over a refused body, the refusal of a loaded body while
  * the stored body is read and the guard that stands in for the input until
- * then, the hint of an empty editor (§4.3 row 14), and the read-only input.
+ * then, the hint of an empty editor (§4.3 row 14), the read-only input, the
+ * surface's two view buttons (§4.5, §11.3), whose layout
+ * `EditingSurface.browser.test.tsx` measures, and Ctrl+B, which is bold in
+ * the body and the sidebar's shortcut elsewhere.
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { TiptapEditorHTMLElement } from "@tiptap/core"
 import { CoreAdminContext, Form, ResourceContextProvider } from "ra-core"
 import { useEffect, useState } from "react"
 import { useFormContext, type UseFormReturn } from "react-hook-form"
 import { describe, expect, it, vi } from "vitest"
 
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
+import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { LOADED_REVISION } from "@/data-provider/loaded-revision"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -57,6 +62,11 @@ function FormHandle({
   return null
 }
 
+/** Shows the state of the layout's sidebar, which the kit's own part shows. */
+function SidebarState() {
+  return <p data-testid="sidebar-state">{useSidebar().state}</p>
+}
+
 /**
  * Loads a revision's body into the form after it was mounted, as
  * „Visszaállítás erre a változatra” does (`LoadedRevision.tsx`: a dirty
@@ -80,7 +90,8 @@ function loadRevisionBody(value: string | null | undefined): void {
  *
  * @param options - `stored`: the served body; `refusal`: why it was refused;
  *   `readOnly`: the input's prop. The record is a post without a body
- *   member, as `PostResponse` is.
+ *   member, as `PostResponse` is. The input stands in the layout's sidebar
+ *   provider, as every screen does.
  * @returns the form's `onSubmit` stub.
  */
 function mountInput({
@@ -97,24 +108,27 @@ function mountInput({
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
     >
-      <ResourceContextProvider value="posts">
-        <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
-          <SiteRichTextInput
-            source="content"
-            label="resources.posts.fields.content"
-            helperText="resources.posts.help.content"
-            stored={stored}
-            refusal={refusal}
-            readOnly={readOnly}
-          />
-          <FormHandle
-            onForm={(context) => {
-              form = context
-            }}
-          />
-          <button type="submit">{hu.ra.action.save}</button>
-        </Form>
-      </ResourceContextProvider>
+      <SidebarProvider>
+        <SidebarState />
+        <ResourceContextProvider value="posts">
+          <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
+            <SiteRichTextInput
+              source="content"
+              label="resources.posts.fields.content"
+              helperText="resources.posts.help.content"
+              stored={stored}
+              refusal={refusal}
+              readOnly={readOnly}
+            />
+            <FormHandle
+              onForm={(context) => {
+                form = context
+              }}
+            />
+            <button type="submit">{hu.ra.action.save}</button>
+          </Form>
+        </ResourceContextProvider>
+      </SidebarProvider>
     </CoreAdminContext>
   )
   return onSubmit
@@ -207,21 +221,23 @@ function mountConfirmed(stored: string) {
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
     >
-      <ResourceContextProvider value="posts">
-        <ConfirmedRefusalContext
-          value={{ confirmed: CONFIRMED, confirm: () => undefined }}
-        >
-          <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
-            <ServedInput initial={stored} />
-            <FormHandle
-              onForm={(context) => {
-                form = context
-              }}
-            />
-            <button type="submit">{hu.ra.action.save}</button>
-          </Form>
-        </ConfirmedRefusalContext>
-      </ResourceContextProvider>
+      <SidebarProvider>
+        <ResourceContextProvider value="posts">
+          <ConfirmedRefusalContext
+            value={{ confirmed: CONFIRMED, confirm: () => undefined }}
+          >
+            <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
+              <ServedInput initial={stored} />
+              <FormHandle
+                onForm={(context) => {
+                  form = context
+                }}
+              />
+              <button type="submit">{hu.ra.action.save}</button>
+            </Form>
+          </ConfirmedRefusalContext>
+        </ResourceContextProvider>
+      </SidebarProvider>
     </CoreAdminContext>
   )
   return onSubmit
@@ -671,5 +687,69 @@ describe("SiteRichTextInput", () => {
     expect(
       screen.getByRole("button", { name: hu.editor.toolbar.bold })
     ).toBeDisabled()
+  })
+
+  it("carries the class of the site's stylesheet on the content alone", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    expect(await surface()).toHaveClass("vfg-content")
+    expect(document.querySelectorAll(".vfg-content")).toHaveLength(1)
+  })
+
+  it("collapses the sidebar with „Teljes szélesség” and brings it back", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    const sidebar = document.querySelector("[data-testid=sidebar-state]")
+    const button = screen.getByRole("button", {
+      name: hu.editor.toolbar.full_width,
+    })
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    expect(sidebar).toHaveTextContent("expanded")
+    await userEvent.click(button)
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    expect(sidebar).toHaveTextContent("collapsed")
+    await userEvent.click(button)
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    expect(sidebar).toHaveTextContent("expanded")
+  })
+
+  it("makes the text bold with Ctrl+B and leaves the sidebar alone, which the key switches outside the editor", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    const content = await surface()
+    const sidebar = screen.getByTestId("sidebar-state")
+    act(() => {
+      content.focus()
+      ;(content as TiptapEditorHTMLElement).editor?.commands.selectAll()
+    })
+    await userEvent.keyboard("{Control>}b{/Control}")
+    expect(content.querySelector("strong")).toHaveTextContent("Régi hír")
+    expect(sidebar).toHaveTextContent("expanded")
+
+    act(() => {
+      screen.getByRole("button", { name: hu.ra.action.save }).focus()
+    })
+    await userEvent.keyboard("{Control>}b{/Control}")
+    expect(sidebar).toHaveTextContent("collapsed")
+
+    await save()
+    expect((await saved(onSubmit)).content).toBe(
+      "<p><strong>Régi hír</strong></p>"
+    )
+  })
+
+  it("marks the surface as a phone's with „Telefonnézet”, also read only, and saves no body", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>", readOnly: true })
+    const content = await surface()
+    const viewport = () =>
+      content.closest("[data-vfg-viewport]")?.getAttribute("data-vfg-viewport")
+    expect(viewport()).toBe("desktop")
+    const button = screen.getByRole("button", {
+      name: hu.editor.toolbar.phone,
+    })
+    expect(button).toBeEnabled()
+    await userEvent.click(button)
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    expect(viewport()).toBe("phone")
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
   })
 })

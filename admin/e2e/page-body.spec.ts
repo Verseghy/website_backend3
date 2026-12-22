@@ -15,8 +15,13 @@
  */
 import type { Page, Request } from "@playwright/test"
 
+import { openBody } from "./body-editor.ts"
 import { expect, signIn, test } from "./fixtures.ts"
-import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
+import {
+  createHiddenPage,
+  expectPageFormRead,
+  purgePages,
+} from "./written-pages.ts"
 
 /** What the editor stores for the body that the test writes. */
 const BODY = "<h2>Nyitvatartás</h2><p>Hétköznap 12 és 15 óra között.</p>"
@@ -29,40 +34,6 @@ test.afterEach(async ({ page }) => {
   written = []
   await purgePages(page, ids)
 })
-
-/**
- * Creates a hidden page without a body through the API, as the page form's
- * create does (the server's create takes no body).
- *
- * @param page - the signed-in page.
- * @returns the page's id.
- */
-async function createPage(page: Page): Promise<number> {
-  const { title } = writtenPage("E2E oldaltörzs")
-  const response = await page.request.post("/api/admin/pages", {
-    // A write with the session cookie needs the admin's origin (ADR 0044).
-    headers: { Origin: new URL(page.url()).origin },
-    data: { title, slug: null, published: false },
-  })
-  expect(response.status()).toBe(201)
-  const { id } = (await response.json()) as { readonly id: number }
-  written.push(id)
-  return id
-}
-
-/**
- * Opens the „Tartalom” tab of the page form on screen.
- *
- * @param page - the test's page.
- * @returns the body editor's editing surface, once the body is read and the
- *   surface may be changed.
- */
-async function openBody(page: Page) {
-  await page.getByRole("tab", { name: "Tartalom", exact: true }).click()
-  const body = page.getByRole("textbox", { name: "Tartalom", exact: true })
-  await expect(body).toHaveAttribute("contenteditable", "true")
-  return body
-}
 
 /**
  * Presses „Mentés és szerkesztés” and waits for the page's `PUT`.
@@ -102,7 +73,8 @@ test.describe("the body of a page", () => {
     page,
   }) => {
     await signIn(page)
-    const id = await createPage(page)
+    const id = await createHiddenPage(page, "E2E oldaltörzs")
+    written.push(id)
     // The methods of the page's own requests for the page's body (those of
     // `page.request` are not the page's).
     const bodyReads: string[] = []

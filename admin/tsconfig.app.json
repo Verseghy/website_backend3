@@ -28,5 +28,7 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src"],
+  /* Checked by tsconfig.browser.json. */
+  "exclude": ["src/**/*.browser.test.tsx"]
 }

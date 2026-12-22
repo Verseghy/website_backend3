@@ -25,7 +25,7 @@ const { title, description } = hu.resources.posts.fields
 
 /**
  * Mounts a form with a title on its first tab and a description on its
- * second, both required.
+ * second, a wide one, both required.
  *
  * @param record - the form's initial values.
  * @param onSubmit - the form's save: what it answers are the refusals by
@@ -57,6 +57,7 @@ function mountForm(
                 content: (
                   <TextInput source="description" validate={isRequired} />
                 ),
+                wide: true,
               },
             ]}
           />
@@ -100,6 +101,16 @@ describe("FormTabs", () => {
       expect(screen.queryByRole("textbox", { name: title })).toBeNull()
     })
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("asks for a wider form while a wide tab is open, and only then", async () => {
+    mountForm({})
+    const wide = () => document.querySelector("form [data-wide-tab]")
+    expect(wide()).toBeNull()
+    await userEvent.click(tab(content))
+    expect(wide()).toContainElement(tab(content))
+    await userEvent.click(tab(properties))
+    expect(wide()).toBeNull()
   })
 
   it("moves between the tabs with the arrow keys", async () => {

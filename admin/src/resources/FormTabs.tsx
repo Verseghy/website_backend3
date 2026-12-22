@@ -15,6 +15,9 @@
  *   does nothing.
  * - The tabs are buttons that do not submit the form; the arrow keys move
  *   between them (Base UI's `Tabs`).
+ * - While a tab marked `wide` is open, the tabs carry `data-wide-tab`, which
+ *   `ResourceForm` widens the form for: the body editor's surface needs more
+ *   than a column of inputs (editor.md §4.5, "Surface width").
  */
 import { Tabs } from "@base-ui/react/tabs"
 import { CircleAlertIcon } from "lucide-react"
@@ -32,6 +35,8 @@ export interface FormTab {
   readonly label: MessageKey
   /** The inputs of the panel. */
   readonly content: ReactNode
+  /** Whether the form is wider while this tab is open; off by default. */
+  readonly wide?: boolean
 }
 
 /** Props of {@link FormTabs}. */
@@ -98,6 +103,11 @@ export function FormTabs({ label, tabs }: FormTabsProps) {
         setOpen(name)
       }}
       className="flex flex-col gap-4"
+      data-wide-tab={
+        tabs.some(({ name, wide }) => name === open && wide === true)
+          ? ""
+          : undefined
+      }
     >
       <Tabs.List
         aria-label={t(label)}

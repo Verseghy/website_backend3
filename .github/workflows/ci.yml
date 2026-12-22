@@ -380,15 +380,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Install the Playwright browsers
-        # The paste tests run in Chromium, Firefox and WebKit too
-        # (editor.md §13.5): Vitest's browser mode drives Playwright's
-        # browsers, the same three that the E2E job installs for
-        # admin/e2e/storage.spec.ts.
+        # The paste tests run in Chromium, Firefox and WebKit too, and the
+        # editing surface's tests only there (editor.md §13.5): Vitest's
+        # browser mode drives Playwright's browsers, the same three that the
+        # E2E job installs for admin/e2e/storage.spec.ts.
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
-      - name: The paste tests in Chromium, Firefox and WebKit
+      - name: The paste and editing surface tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
         # degrade-safely suite among them, and the paste extension's tests,
-        # in each engine's CSSOM and HTML parser.
+        # in each engine's CSSOM and HTML parser; and the look of the body
+        # editor (*.browser.test.tsx), in each engine's cascade and layout.
         run: npm run test:browser
 
   admin-licenses:
@@ -517,8 +518,8 @@ jobs:
         # serves with the fallback router (config/e2e.yaml), opened in
         # Chromium, Firefox and WebKit (editor.md §13 P9). `chromium` installs
         # both the headless shell and the full build that spec runs in. The
-        # Admin test job installs the same three for the paste tests
-        # (editor.md §13.5).
+        # Admin test job installs the same three for the paste and the
+        # editing surface tests (editor.md §13.5).
         working-directory: admin
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Playwright

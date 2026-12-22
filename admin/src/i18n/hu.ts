@@ -2133,6 +2133,11 @@ export const hu = {
       padlet: "Padlet",
       table: "Táblázat",
       clear: "Formázás törlése",
+      // How the body is seen (editor.md §4.5, §11.3): the first makes room
+      // for the surface by collapsing the sidebar, the second shows the body
+      // as the website does on a phone.
+      full_width: "Teljes szélesség",
+      phone: "Telefonnézet",
     },
     // The palettes of the colour, highlight and cell fill menus (literal hex
     // values, editor.md §4.5) and the font sizes (15c): each entry's name.

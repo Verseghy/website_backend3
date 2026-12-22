@@ -1,0 +1,288 @@
+/*
+ * vfg-content.css: how website_frontend2 shows a stored body, for the body
+ * editor (ADR 0013 §9; docs/design/editor.md §11).
+ *
+ * Why it exists: editors must see what a reader of website_frontend2 sees.
+ * Everything here is scoped to `.vfg-content`, which the editor's own element
+ * carries (`src/components/site-rich-text/SiteRichTextInput.tsx`). It says
+ * nothing of the box the content stands in, neither its width nor its
+ * padding: those are the editor's (`EditingSurface.tsx` there), so another
+ * surface of the admin that shows content-v1 can use this file as it is.
+ *
+ * Derived from website_frontend2 (https://github.com/Verseghy/website_frontend2)
+ * at commit 8108c88ee4bf2a9474e7d542a6a8a46b667ddca1, AGPL-3.0-only, the
+ * licence of this repository (../../../LICENSE):
+ *   - src/components/PageRenderer.module.scss, the content rules;
+ *   - src/scss/global.scss, the universal reset, the colour scheme and the
+ *     tokens that those rules use.
+ * MODIFIED for website_backend3 on 2026-12-22: `.content` became
+ * `.vfg-content`; the SCSS is plain CSS with the tokens and the rem lengths
+ * (10 px there) as literal values; the viewport breakpoint at 993 px became
+ * the `data-vfg-viewport="phone"` marker; the page's own `.title` and the
+ * elements that content-v1 does not store (h5, h6, figcaption) are left out;
+ * the reset, the list types and the tight paragraphs are backend3's.
+ *
+ * The rules of `sub` and `sup` are modern-normalize's, whose licence notice
+ * stands above them. THIRD_PARTY.md at the repository root has a row for
+ * each source.
+ *
+ * Rules for a change here:
+ *   - Keep it unlayered: an unlayered rule beats every Tailwind layer.
+ *   - Name no element without `.vfg-content` before it.
+ *   - Keep Roboto to these two upright faces. A declared italic face of
+ *     Roboto, anywhere in the admin, would replace the slanted 400 that
+ *     website_frontend2 shows (§11.3, "Fonts").
+ */
+@import "@fontsource/roboto/400.css";
+@import "@fontsource/roboto/700.css";
+
+/*
+ * 1. The reset (editor.md §11.2). It takes the admin's own styles, Tailwind's
+ * preflight first, off the content: they would make the editor look better
+ * than the site and hide real problems. Its specificity is zero, so the
+ * editing engine's own `.ProseMirror-*` rules still win. The chrome of a node
+ * view (buttons, badges) carries `data-vfg-ui` and is left alone. The last
+ * four declarations are global.scss's rule for `*`.
+ */
+:where(.vfg-content)
+  :where(*):not(
+    :where(.vfg-content [data-vfg-ui], .vfg-content [data-vfg-ui] *)
+  ) {
+  all: revert;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/*
+ * `all: revert` also takes back what `<ol type="a">` means, and a selector on
+ * `[type="a"]` matches `A` too, so the editor names each typed list's style
+ * in an attribute of its view (`extensions/site-lists.ts`). A surface that
+ * shows stored HTML without the editor sets the same attribute.
+ */
+.vfg-content ol[data-vfg-list-type="lower-alpha"] {
+  list-style-type: lower-alpha;
+}
+
+.vfg-content ol[data-vfg-list-type="upper-alpha"] {
+  list-style-type: upper-alpha;
+}
+
+.vfg-content ol[data-vfg-list-type="lower-roman"] {
+  list-style-type: lower-roman;
+}
+
+.vfg-content ol[data-vfg-list-type="upper-roman"] {
+  list-style-type: upper-roman;
+}
+
+/*
+ * 2. modern-normalize 3.0.1, the rules that reach content-v1. Its other rules
+ * for content elements (`strong`, the border colour of a table) say what the
+ * reset above leaves anyway.
+ *
+ * MIT License
+ *
+ * Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+ * Copyright (c) Jonathan Neal
+ * Copyright (c) Nicolas Gallagher
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+.vfg-content sub,
+.vfg-content sup {
+  font-size: 75%;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.vfg-content sub {
+  bottom: -0.25em;
+}
+
+.vfg-content sup {
+  top: -0.5em;
+}
+
+/*
+ * 3. The content rules of website_frontend2 (editor.md §11.3), at its desktop
+ * sizes. White and light under the admin's dark theme too: the site has no
+ * dark mode, and a pasted black text would disappear on a dark surface.
+ */
+.vfg-content {
+  background: #fff;
+  color-scheme: light;
+  font-size: 18px;
+  font-weight: 400;
+  color: #202124;
+  line-height: 1.55;
+  word-break: break-word;
+  font-family: -apple-system, BlinkMacSystemFont, "Roboto", sans-serif;
+}
+
+.vfg-content p {
+  width: min(700px, 100%);
+  margin: 0 auto 21px;
+}
+
+.vfg-content p,
+.vfg-content li {
+  text-wrap: pretty;
+}
+
+.vfg-content h1,
+.vfg-content h2,
+.vfg-content h3,
+.vfg-content h4 {
+  margin: 2em auto 15px;
+  max-width: 700px;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.vfg-content h1 {
+  font-size: 26px;
+}
+
+.vfg-content h2 {
+  font-size: 22px;
+}
+
+.vfg-content h3 {
+  font-size: 20px;
+}
+
+.vfg-content h4 {
+  font-size: 19px;
+}
+
+.vfg-content blockquote {
+  background: #f5f5f5;
+  border-radius: 8px;
+  max-width: 700px;
+  padding: 20px;
+  margin: 0 auto 21px;
+  font-style: italic;
+  color: #525252;
+  border-left: 2px solid #525252;
+}
+
+.vfg-content table {
+  display: block;
+  overflow-x: auto;
+  white-space: nowrap;
+  max-width: fit-content;
+  margin: 0 auto 21px;
+  background: #f5f5f5;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 16px;
+  border-collapse: collapse;
+}
+
+.vfg-content table :is(th, td) {
+  padding: 5px;
+  border-right: 1px solid #e5e5e5;
+}
+
+.vfg-content table :is(th, td):last-child {
+  border-right: 0;
+}
+
+.vfg-content table tr {
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.vfg-content table tr:last-child {
+  border-bottom: 0;
+}
+
+.vfg-content table p {
+  margin: 0;
+}
+
+.vfg-content :is(ol, ul) {
+  max-width: 700px;
+  margin: 0 auto 21px;
+  list-style-position: outside;
+  padding-left: 24px;
+}
+
+.vfg-content :is(ol, ul) :is(ol, ul) {
+  margin-bottom: 0;
+}
+
+.vfg-content a {
+  text-decoration: underline;
+  color: inherit;
+}
+
+.vfg-content hr {
+  max-width: 700px;
+  margin: 0 auto;
+  background: #e5e5e5;
+  height: 2px;
+}
+
+.vfg-content img {
+  width: 100%;
+  border-radius: 8px;
+}
+
+/*
+ * 4. Tight paragraphs (editor.md §11.3). The editor's document always wraps
+ * the text of a cell, a list item or a quote in a `p`, and the serialiser
+ * stores a single one without it (§3.7). These rules undo the `p` rules above
+ * exactly there; a paragraph that is stored keeps them.
+ */
+.vfg-content :is(td, th) > p:only-child,
+.vfg-content :is(li, blockquote) > p:only-child:not([style]),
+.vfg-content li > p:first-child:not([style]):not(:has(~ :not(ul, ol))) {
+  width: auto;
+  margin: 0;
+  text-wrap: inherit;
+}
+
+/*
+ * 5. The sizes of website_frontend2 below 993 px. It switches on the width of
+ * the window, which an editor's pane cannot reproduce, so the surface says
+ * which it shows: `data-vfg-viewport="phone"` on the content's element or
+ * around it.
+ */
+.vfg-content:is([data-vfg-viewport="phone"], [data-vfg-viewport="phone"] *) {
+  font-size: 16px;
+}
+
+.vfg-content:is([data-vfg-viewport="phone"], [data-vfg-viewport="phone"] *) h1 {
+  font-size: 21px;
+}
+
+.vfg-content:is([data-vfg-viewport="phone"], [data-vfg-viewport="phone"] *) h2 {
+  font-size: 17px;
+}
+
+.vfg-content:is([data-vfg-viewport="phone"], [data-vfg-viewport="phone"] *) h3 {
+  font-size: 15px;
+}
+
+.vfg-content:is([data-vfg-viewport="phone"], [data-vfg-viewport="phone"] *) h4 {
+  font-size: 14px;
+}
