@@ -45,6 +45,7 @@ mod media_library;
 mod media_library_references;
 mod media_library_relocate;
 mod media_library_trash;
+mod media_library_trash_clean_up;
 mod media_library_upload;
 pub(crate) mod menu_items;
 mod menu_items_move;

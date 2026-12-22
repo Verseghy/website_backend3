@@ -2,4 +2,5 @@
 
 pub mod delete_owned_files;
 pub mod migration_locks;
+pub mod purge_media_trash;
 pub mod queue_table;

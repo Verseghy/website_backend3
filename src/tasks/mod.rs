@@ -32,6 +32,9 @@
 //! `DeleteOwnedFiles`, whose own check decides what goes, so a second run
 //! removes nothing more.
 //!
+//! `enqueue_media_trash_purge` runs in a daily `CronJob` (ADR 0016 §4). It
+//! only queues the `PurgeMediaTrash` job, whose worker has the volume.
+//!
 //! `content_normalize` runs by hand, after a policy change, a key rotation, a
 //! lost key or a restored backup (editor.md §8.3): a dry run, its default,
 //! reports and writes its report and nothing else, and `mode:apply` writes
@@ -40,6 +43,7 @@
 
 pub mod content_normalize;
 pub mod create_account;
+pub mod enqueue_media_trash_purge;
 pub mod events_tz_report;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;

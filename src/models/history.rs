@@ -381,7 +381,7 @@ struct LogRow {
 }
 
 /// A record by its type and its id.
-type RecordKey = (String, i64);
+pub(super) type RecordKey = (String, i64);
 
 /// One page of a record's revisions and their total.
 ///
@@ -640,7 +640,7 @@ pub async fn log_page(db: &DatabaseConnection, query: &ListQuery) -> ModelResult
 /// The last step is the one with the highest id, not the latest
 /// `occurred_at`: that is the start of its transaction, and a step that
 /// waited for another one on the same record may have begun before it.
-async fn record_states(
+pub(super) async fn record_states(
     db: &impl ConnectionTrait,
     records: BTreeSet<RecordKey>,
 ) -> ModelResult<BTreeMap<RecordKey, RecordState>> {

@@ -29,7 +29,9 @@ label: string | null,
  */
 record_state: RecordState | null, 
 /**
- * Where the file of a media entry was; `null` for a new one.
+ * Where the file of a media entry was; `null` for a new one, and for the
+ * permanent delete of an item of the media trash whose former path no
+ * entry tells (ADR 0111).
  */
 old_path: string | null, 
 /**

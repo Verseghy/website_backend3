@@ -314,7 +314,9 @@ pub async fn with_permanent_delete_flag(txn: &DatabaseTransaction) -> ModelResul
 /// answer never turns back to `false`. The account-creation task asks it
 /// before it creates an account where its pre-import guard is on
 /// (`crate::domain::create_account::ImportGuard`; `AGENTS.md`, "The
-/// pre-import invariant"), and any `import` entry answers `true` for it.
+/// pre-import invariant"), and any `import` entry answers `true` for it. So
+/// does the 30-day clean-up of the media trash, before it deletes an item
+/// that no entry lists (`crate::domain::media_trash::leftover_step`).
 /// The `orphan_sweep` task guards its folders per table instead
 /// ([`imported_tables`]; research: DECISIONS R65 (D298)), and asks this
 /// only for what its error advises: an import that has committed will not

@@ -61,10 +61,10 @@ fn path(text: &str) -> UploadsPath {
 /// An entry of the activity log about the media trash: action, entity type,
 /// trash id and details, oldest first. None has a label or a client address
 /// (ADR 0011 §5: paths and size only).
-type Logged = (String, Option<String>, Option<i64>, Value);
+pub(super) type Logged = (String, Option<String>, Option<i64>, Value);
 
 /// Every entry of the activity log, as [`Logged`].
-async fn entries(ctx: &AppContext) -> Vec<Logged> {
+pub(super) async fn entries(ctx: &AppContext) -> Vec<Logged> {
     activity_log::Entity::find()
         .order_by_asc(activity_log::Column::Id)
         .all(&ctx.db)
@@ -84,7 +84,7 @@ async fn entries(ctx: &AppContext) -> Vec<Logged> {
 }
 
 /// The entry of one step about the trash id `id`.
-fn logged(action: &str, id: i64, details: Value) -> Logged {
+pub(super) fn logged(action: &str, id: i64, details: Value) -> Logged {
     (
         action.to_owned(),
         Some("media".to_owned()),
@@ -94,7 +94,7 @@ fn logged(action: &str, id: i64, details: Value) -> Logged {
 }
 
 /// The items of the trash folder, by their names, as [`tree`] shows them.
-fn trash(volume: &TempMedia) -> BTreeMap<String, String> {
+pub(super) fn trash(volume: &TempMedia) -> BTreeMap<String, String> {
     let dir = &volume.settings().trash_dir;
     if dir.exists() {
         tree(dir)
@@ -548,7 +548,7 @@ async fn a_dropped_request_leaves_the_item_where_it_was() {
 /// under this lock it waits for its own entry after the rename. `SHARE`
 /// conflicts with an insert's `ROW EXCLUSIVE` and not with a read's
 /// `ACCESS SHARE`.
-async fn lock_inserts(db: &DatabaseConnection) -> DatabaseTransaction {
+pub(super) async fn lock_inserts(db: &DatabaseConnection) -> DatabaseTransaction {
     let lock = db.begin().await.expect("begin");
     lock.execute_unprepared("LOCK TABLE activity_log IN SHARE MODE")
         .await
@@ -557,7 +557,7 @@ async fn lock_inserts(db: &DatabaseConnection) -> DatabaseTransaction {
 }
 
 /// The top-level items of the trash folder, by their names.
-fn trash_items(volume: &TempMedia) -> Vec<String> {
+pub(super) fn trash_items(volume: &TempMedia) -> Vec<String> {
     trash(volume)
         .into_keys()
         .filter(|name| !name.contains('/'))
