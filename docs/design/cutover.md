@@ -125,8 +125,8 @@ A scheduled job on staging (a Kubernetes CronJob, as in [ADR 0016](adr/0016-no-r
 
 1. Load the newest dump into the throwaway MySQL. The dump is taken with `--lock-all-tables`. The copy of the uploads must be at least as new as the dump (section 5.1), or the import fails on V7. How both reach staging is in the private runbook.
 2. Drop and recreate staging's PostgreSQL database, then run the migrations with `backend3-cli db migrate`, which also sets up Loco's job queue table, so staging's running backend3 becomes ready again without a restart ([ADR 0075](adr/0075-loco-s-job-queue-table-set-up-after-the-migrations.md)).
-3. Run the import task against the throwaway MySQL, then the release-1 seed (P14).
-4. Save the import report.
+3. Run the import task against the throwaway MySQL, then the release-1 seed (P14), then the `content_normalize` dry run as phase 4 of the window runs it (section 6), with its check G15 (section 7).
+4. Save the import report and the `content_normalize` report.
 5. Run the smoke suite against staging's `/api/v1`.
 6. Record the result.
 
@@ -176,7 +176,7 @@ flowchart TD
     RC -->|no| RS["Restore previous values and stop"]
     RC -->|yes| F["Phase 2 - freeze the old admin"]
     F --> D["Phase 3 - final dump with lock-all-tables"]
-    D --> I["Phase 4 - import, seed, then PostgreSQL backup"]
+    D --> I["Phase 4 - import, seed, content_normalize dry run, then PostgreSQL backup"]
     I --> U["Phase 5 - promote the Angular REST build"]
     U --> G{"Phase 6 - go or no-go"}
     G -->|no-go| RB["Free rollback, section 9.1"]
@@ -191,7 +191,7 @@ flowchart TD
 | 1. Rotation | T-30 min | Rotate the credentials (section 11) and restart their consumers. | old admin login works; public site serves; backend3 `/_readiness` returns 200; each of the hub's three edge scrape targets is up again with the rotated token (P18; [ADR 0112](adr/0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) §1) | restore the previous values and stop; no freeze is set yet |
 | 2. Freeze | T0 | On MySQL: `SET PERSIST super_read_only = ON;`. Merge the held PR that mounts the uploads volume read-only in backend1 (or removes it in the fallback) and moves its sessions, cache, compiled views and logs to an `emptyDir`. In the fallback media variant, that PR also gives the volume and the two `/storage` Routes to backend3. Tell the editors. | `SELECT @@GLOBAL.super_read_only;` returns 1; old admin login still works; a test save in the old admin fails; the public site serves; `/storage` works on both hosts | revert the PR; unfreeze with `SET PERSIST super_read_only = OFF; SET PERSIST read_only = OFF;` and check that `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;` returns `0 0`; stop |
 | 3. Final dump | T+1 min | `mysqldump --lock-all-tables` | gzip test passes; the dump ends with the `-- Dump completed` trailer | retry once, otherwise roll back |
-| 4. Import | T+2 min | Run the import task in `apply` mode with `oc exec` in the running backend3 Deployment, with the explicit arguments of [data-migration.md](data-migration.md) §4.1. The source connection string reaches the task through `IMPORT_SOURCE_DATABASE_URL`, never as a command-line argument; the private runbook has the exact commands. The task reads the frozen MySQL with read-only access and writes the empty, migrated PostgreSQL. Then run the release-1 seed (P14). Then take a PostgreSQL backup with the runbook tooling. The dress rehearsal uses the same mechanism. | G1-G7 in section 7 | no hand fixes: re-run from scratch once, otherwise roll back |
+| 4. Import | T+2 min | Run the import task in `apply` mode with `oc exec` in the running backend3 Deployment, with the explicit arguments of [data-migration.md](data-migration.md) §4.1. The source connection string reaches the task through `IMPORT_SOURCE_DATABASE_URL`, never as a command-line argument; the private runbook has the exact commands. The task reads the frozen MySQL with read-only access and writes the empty, migrated PostgreSQL. Then run the release-1 seed (P14). Then run `content_normalize` in the same Deployment ([editor.md](editor.md) §8.3) as a dry run, its default mode, which writes nothing to the database, with `report:` naming a new, empty directory outside `settings.media.root`; copy the report off the pod, then remove that directory, so that no report stays behind (research: DECISIONS R71 (D337)). The run must select no row: every body that the import wrote verifies under the production key before the public flip (G15, notes below). Then take a PostgreSQL backup with the runbook tooling. The dress rehearsal uses the same mechanism. | G1-G7 and G15 in section 7 | no hand fixes: re-run from scratch once, otherwise roll back |
 | 5. Public flip | T+10 min | Release the hold, approve and merge the frontend Image Updater PR; Argo CD syncs. | G8-G11 | revert the tag; roll back |
 | 6. Gate | T+20 min | The maintainer decides go or no-go. | all of section 7 | free rollback, section 9.1 |
 | 7. Admin opens | T+20 min | Editors are told the new admin is open. The on-call editor logs in at `https://backend3.microshift.verseghy-gimnazium.net/admin` and makes a small test content change, which marks the point of no return (section 8). | the change shows on the public site; the activity log records it | before that change: free rollback; after it: section 9.2 |
@@ -202,10 +202,11 @@ The import runs inside the backend3 pod because that pod mounts the uploads volu
 Notes:
 
 - **Every manifest change goes through Git.** Argo CD runs with prune and self-heal off. A live `oc scale` or `oc edit` of a GitOps-managed object would be undone by the next sync, or would silently drift. The window lead may trigger an Argo CD sync instead of waiting for its poll.
-- **Live actions that change no manifest.** These are the only steps outside Git: the MySQL `SET PERSIST` statements; the rollout restarts after rotation; the forced ExternalSecret refresh; the import run and the release-1 seed; the PostgreSQL backup; in a rollback, the backend3 database reset; in a reverse move, the PostgreSQL read-only setting and the backend3 restart.
+- **Live actions that change no manifest.** These are the only steps outside Git: the MySQL `SET PERSIST` statements; the rollout restarts after rotation; the forced ExternalSecret refresh; the import run, the release-1 seed and the `content_normalize` dry run; the PostgreSQL backup; in a rollback, the backend3 database reset; in a reverse move, the PostgreSQL read-only setting and the backend3 restart.
 - **The import reads the frozen production MySQL directly.** It never writes to MySQL. The final dump is the reference copy of the same frozen state.
 - **The import's only files** are the inline images it extracts to `/storage/uploads/posts/<id>/` (ADR 0017). They are new files and never overwrite existing ones. After a rollback they are unused and harmless.
 - **No hand edits to imported data.** A data problem is a no-go. It gets fixed in the importer or the resolution list and rehearsed again.
+- **Every body verifies before the flip.** The importer stores each body with its tag under the production key ([ADR 0013](adr/0013-rich-text-editor-and-html-sanitiser.md) §6, [editor.md](editor.md) §9), so right after the import `content_normalize` selects no row (V13, [data-migration.md](data-migration.md) §10). The dry run of phase 4 checks this before the backup and before phase 5 sends public traffic (G15). A body that does not verify would be sanitised again on each public read of its post or page unless the cache holds its copy, under the two permits that the editors' saves use, and a copy over 32 KiB is never cached ([ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §1, §2), so a burst of reads could make reads and saves answer `503 server_busy`. The run changes no body. A row that it selects is a fault of the importer or of the key's configuration, which is fixed in the importer or the configuration and rehearsed again, never by re-tagging or rewriting imported bodies in the window (the note above): G15 fails, and phase 4 runs again from scratch once, otherwise the window rolls back. Until the importer's step for the bodies exists, it writes every post without a body, which the run does not read, so the run reads no row and G15 passes.
 
 ## 7. Go/no-go checks
 
@@ -227,6 +228,7 @@ All checks must pass. Any failure means no-go.
 | G12 | Admin | The maintainer and the on-call editor log in | existing passwords work; each sees the menus their role allows |
 | G13 | Rollback | Readiness | the revert PRs are open; backend2 is still running |
 | G14 | Monitoring | The hub's monitoring of P18 ([ADR 0112](adr/0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) §6), a precondition of the go decision (research: DECISIONS R74 (D346)) | every probe target and each of the three edge scrape targets is up; every rule is loaded and no `critical` alert fires; the receiver passed P18 in the pre-flight |
+| G15 | Import | The `content_normalize` dry run after the import and the seed, before the backup and the public flip (phase 4; [editor.md](editor.md) §8.3; [ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §2) | exit 0; its `summary.json` has `complete: true` and counts 0 `retag`, 0 `rewrite`, 0 `refused` and 0 `skipped` for both posts and pages, so it selected no row and every body verifies under the production key at the fixed point ([data-migration.md](data-migration.md) V13) |
 
 Public page list for G9:
 
@@ -346,13 +348,13 @@ Messages to editors are in Hungarian, like the admin UI ([ADR 0021](adr/0021-hun
 
 ## 14. References
 
-- [ADR 0003](adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md) as amended by [ADR 0026](adr/0026-backend2-unchanged-and-running-until-decommissioning.md) and by ADR 0112, and ADRs 0002, 0006, 0007, 0011, 0014, 0015, 0016, 0017, 0019, 0021, 0023, 0024, 0040; [ADR 0043](adr/0043-youtube-embed-input-playlists-ids-minimum-height-and-referer.md) (the G9 playback check); [ADR 0112](adr/0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (the monitoring of P18, G14 and the phase 1 check, which amends ADR 0003 §4 and §6)
-- [data-migration.md](data-migration.md) §3.3, §4.1, §6.11, §13; checks V3 and V10
+- [ADR 0003](adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md) as amended by [ADR 0026](adr/0026-backend2-unchanged-and-running-until-decommissioning.md) and by ADR 0112, and ADRs 0002, 0006, 0007, 0011, 0014, 0015, 0016, 0017, 0019, 0021, 0023, 0024, 0040; [ADR 0043](adr/0043-youtube-embed-input-playlists-ids-minimum-height-and-referer.md) (the G9 playback check); [ADR 0112](adr/0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (the monitoring of P18, G14 and the phase 1 check, which amends ADR 0003 §4 and §6); [ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) (why every body verifies before the flip, G15)
+- [data-migration.md](data-migration.md) §3.3, §4.1, §6.11, §7.3, §13; checks V3, V10 and V13; [editor.md](editor.md) §8.3, §9
 - research: SYNTHESIS §1.1, §1.4, §1.5.1, §1.8.4, §1.8.5, §1.10, §1.11, §1.16.7
 - research: SYNTHESIS §4.11.1, §4.11.3, §4.12.3, §4.12.7, §4.12.8
 - research: SYNTHESIS §5.5.3, §5.13, §5.17.1, §5.17.3, §5.17.5; §8 (O13, O15, O16, O18, O25)
 - research: gap-01 §3.2; gap-02 §1.3, §4.2, §4.5; gap-07 §4; frontend-contract §3, §7; side-projects-iam §1.6
-- research: QUESTIONS Q2, Q17, Q25, Q29, Q31, Q32, Q33, Q41, Q42; decisions of 2026-10-24 (2, 17, 20, 25a, 31, 35, 37, 41, R2), of 2026-10-25 (R6, R7, R9 (D10, D54)), of 2026-11-01 (R28, item D137) and of 2026-12-21 (R74 (D346 to D350), R75 (D351))
+- research: QUESTIONS Q2, Q17, Q25, Q29, Q31, Q32, Q33, Q41, Q42; decisions of 2026-10-24 (2, 17, 20, 25a, 31, 35, 37, 41, R2), of 2026-10-25 (R6, R7, R9 (D10, D54)), of 2026-11-01 (R28, item D137) and of 2026-12-21 (R71 (D337), R74 (D346 to D350), R75 (D351))
 - website_frontend@f74c765:apps/frontend/src/environments/environment.prod.ts, apps/frontend/ngsw-config.json
 - website_k8s@34b8b55:verseghy-website/frontend/kustomization.yaml, verseghy-website/backend/serviceaccount.yaml, verseghy-website/image-updater/imageupdater.yaml
 - MySQL 8.4 Reference Manual: [`read_only`](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_read_only), [`super_read_only`](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_super_read_only), [persisted system variables](https://dev.mysql.com/doc/refman/8.4/en/persisted-system-variables.html), [mysqldump `--lock-all-tables`](https://dev.mysql.com/doc/refman/8.4/en/mysqldump.html#option_mysqldump_lock-all-tables)

@@ -1,7 +1,7 @@
 # 0108. Sanitised copies of unverified rich-text bodies cached in memory
 
-- Status: Proposed (2026-12-19)
-- Decision questions: Q1 to Q6 (end of the Context), on the first use of Loco's cache, which [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2 allows only with a measurement that shows the need, and on five answers of the read path that [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §6 and [editor.md](../editor.md) §8.2 leave open. Until the maintainer answers, it stays Proposed ([ADR 0001](0001-record-architecture-decisions.md) §6). It amends nothing: ADR 0013 §6 already names the cache and its key, and this ADR gives the reason, the bounds and the measurement that ADR 0016 §2 asks for. It also records how the slice that builds `serve_content` (parity POS-C10) reads ADR 0013 §6, editor.md §7.5, §8.2 and §12.4 where they ask nothing new (§6).
+- Status: Accepted (2026-12-21; research: DECISIONS R69)
+- Decision questions: Q1 to Q6 (end of the Context), on the first use of Loco's cache, which [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2 allows only with a measurement that shows the need, and on five answers of the read path that [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §6 and [editor.md](../editor.md) §8.2 leave open. The slice that built `serve_content` (parity POS-C10) built it as proposed here while the questions were open. The maintainer answered all six on 2026-12-20, each with the recommended option, as items D320 to D325 of the third decision register (research: DECISIONS R69 (D320 to D325)); each answer stands under its question. It amends nothing: ADR 0013 §6 already names the cache and its key, and this ADR gives the reason, the bounds and the measurement that ADR 0016 §2 asks for. It also records how that slice reads ADR 0013 §6, editor.md §7.5, §8.2 and §12.4 where they ask nothing new (§6).
 
 ## Context
 
@@ -30,14 +30,25 @@ A hit costs about a thirtieth of `S` and takes no permit. With the two permits, 
 
 Without a cache, every read of a body that does not verify runs the sanitiser again and takes one of the two permits that the writes use. In the cases of editor.md §8.3, that is every read of every post on the public site, the admin's edit reads and the history's display copies, until an operator has run `content_normalize`. A cache hit takes no permit and costs the SHA-256 of the body and the reading of a JSON string.
 
-The slice that builds `serve_content` builds it with the cache, as ADR 0013 §6 says, and asks the maintainer:
+The slice that built `serve_content` built it with the cache, as ADR 0013 §6 says, and asked the maintainer:
 
 - **Q1, the cache.** "The read path keeps the sanitised copy of a body that does not verify in Loco's in-memory cache, as ADR 0013 §6 says: under the kind of copy, the policy and the SHA-256 of the stored body, for 60 seconds, and only when the stored value is at most 32 KiB, so the 1,000 entries take at most about 32 MiB. With the `Null` cache it answers the same. Accept this as the first use of the cache, with the measurement above?"
+  - Answered on 2026-12-20: "Confirm as built" (research: DECISIONS R69 (D320)).
 - **Q2, a busy read.** "A read whose body needs the sanitiser takes one of the two permits that the editors' saves use, so a burst of such reads, for example after a lost key, can make a save wait and answer `503` as well. A read that gets no permit within `wait_secs` answers `503 server_busy` with `Retry-After`, as a write does: never the stored bytes, which did not verify, and never an empty body, which an editor could save over the real one. Keep both?"
+  - Answered on 2026-12-20: "Keep as built" (research: DECISIONS R69 (D321)).
 - **Q3, the admin's edit read.** "The post's record answer holds no body, so the admin loads the body from its own route, `GET /api/admin/posts/{id}/content`, answering `{content}` with `edit posts`, rather than from a new member of the record answer, which every list row would carry too. Keep it?"
+  - Answered on 2026-12-20: "Keep as built" (research: DECISIONS R69 (D322)).
 - **Q4, the once-log's bound.** "editor.md §8.2 logs a row once per process. The process remembers at most 16,384 rows and revisions (about 1.6 MB); after that it logs no further one, says so once in a warning, and the metrics go on counting. Keep the bound, rather than forgetting the oldest rows and logging them again?"
+  - Answered on 2026-12-20: "Keep as built" (research: DECISIONS R69 (D323)).
 - **Q5, what counts.** "Every read of a row that does not verify counts once in `backend3_rich_text_read_resanitized_total`, also when its copy comes from the cache and when the read then answers `503`. A revision's display copy does not count there, since a revision has no tag; only its refusal counts, in `backend3_rich_text_sanitize_failed_total`. Keep it?"
+  - Answered on 2026-12-20: "Keep as built" (research: DECISIONS R69 (D324)).
 - **Q6, a refused body in the editor.** "D97 has a read serve `""` for a body that the sanitiser refuses. On the admin's edit read, `{"content": ""}` cannot be told from an empty body, so once the body editor exists, a save from it would replace the stored body with nothing (the revision keeps the old one). Should `ContentResponse` also say that the body was refused, with its reason, so that the body editor warns before such a save? As built: it does not; the body editor's slice would add it."
+  - Answered on 2026-12-20: "Tell the editor and warn before saving" (research: DECISIONS R69 (D325)), which the body editor's slice built (§5).
+
+Editorial note (2026-12-21, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): this ADR was written as Proposed (2026-12-19), with Q1 to Q6 open. The maintainer answered all six on 2026-12-20, each with the recommended option (research: DECISIONS R69 (D320 to D325)), and this note records the ADR's acceptance. The answers to Q1 to Q5 confirm what was built and change nothing; the answer to Q6 is the `refusal` member and the body editor's warning of §5. R69's seventh answer, which removes an iframe whose address the sanitiser refused (D326), is a rule of the sanitiser, recorded in ADR 0013 §5 and editor.md §7.5, not of this ADR. Two later sets of answers refine this ADR without changing what it decides:
+
+- **R70 (D327), 2026-12-20.** Asked whether a version of the history whose body the sanitiser refuses should be marked as D325 marks the current body, and what a revert to it should do, the maintainer answered "Mark it and warn before a revert" (research: DECISIONS R70 (D327)). The slice that followed that answer built it: a refused display copy of §1 and §6 carries its reason in the revision's answer too, and §5's editorial note and editor.md §4.5 and §12.4 ("As built") record how.
+- **R76 (D352 to D355), 2026-12-21.** The page body reads through the same `ContentServing` as the post body (§3), and the maintainer confirmed four choices of it as built (research: DECISIONS R76 (D352 to D355)): a page's create takes no body, so a new page starts with the empty body and its editor appears after the first save (D352); a page version saved before page versions kept the body reads as the empty body (D353); the copy of a page whose unverified body the sanitiser refuses is refused, rather than made with an empty body (D354); and only `edit pages` reads a page's body through the admin API, not the menu form's `edit menu` (D355).
 
 ## Decision
 
@@ -112,7 +123,7 @@ Editorial note (2026-12-21): the revision answer marks such a version too. Asked
 
 ## References
 
-- research: DECISIONS R15 (D97), R43 (D195), R69 (D325), R70 (D327), R76 (D353)
-- [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §6, §8; [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2; [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §4; [ADR 0023](0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §9
+- research: DECISIONS R15 (D97), R43 (D195), R69 (D320 to D325), R70 (D327), R76 (D352 to D355)
+- [ADR 0001](0001-record-architecture-decisions.md) §5, §6; [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5, §6, §8; [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2; [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §4; [ADR 0023](0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §9
 - [editor.md](../editor.md) §4.5, §7.5, §7.7, §8.2, §8.3, §12.3, §12.4, §13.6 (P7); [public-api.md](../public-api.md) DEC-5a
 - loco-rs 1.4.0, `src/cache/mod.rs` and `src/cache/drivers/inmem.rs`
