@@ -239,7 +239,13 @@ ADR 0005 (bindings) before changing anything here.
   that much (`useNoticeOffsets`, under the `NotificationClearanceProvider`
   of `src/layout/AppLayout.tsx`). A list needs nothing for it, and a notice
   at the top (`LASTING_NOTICE`) does not move. Another bar fixed to the
-  bottom of the screen passes the same `ref`.
+  bottom of the screen passes the same `ref`. A form's toolbar, which
+  sticks to the bottom of the screen while the form is longer than the window,
+  is such a bar too: the kit's `FormToolbar` passes `useClearedStickyBar()`,
+  which also measures it as the page scrolls or the form around it grows (the
+  messages of a refused save push it down) and counts it only while its
+  bottom edge is near the notices, so a save's notice never covers „Mentés és
+  új”, „Mentés és szerkesztés” or „Mentés és vissza”.
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -376,7 +382,10 @@ ADR 0005 (bindings) before changing anything here.
   steps; `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
 - **Dates.** Today is the server's Budapest day (ADR 0018 §1.3, ADR 0010
-  point 7), which `getDefaults` reads when the post form opens, and so is
+  point 7), which `getDefaults` reads each time a post form opens, also the
+  new one that „Mentés és új” opens on the create page, which mounts its form
+  again (`src/resources/new-form.tsx`), so a form opened after midnight gets
+  the new day; and so is
   the week after it, which the week view „Heti étlap” opens on, never the
   browser's clock: a PC may have a wrong one, or another zone. The ISO week
   arithmetic is the server's too (`domain::canteen::week`): a week comes with
@@ -389,8 +398,16 @@ ADR 0005 (bindings) before changing anything here.
   a screen under `src/resources/` that imports one. The form holds
   `YYYY-MM-DD` or nothing, never a text that names no day. In a list's
   `filters` it takes the `filter` prop, so that such a text does not hold
-  back the other filters. Its calendar popup is still the browser's: the
-  popup's language and its first weekday follow the browser, not §5's Monday.
+  back the other filters. Its calendar button opens the admin's own calendar
+  (`src/components/day-calendar/`), never the browser's, whose language and
+  first weekday follow the browser: a month in Hungarian, its weeks from
+  Monday to Sunday (§5), the words of `app.form.calendar`, and the keyboard of
+  the WAI-ARIA date picker (the arrows, Home and End within the week, Page Up
+  and Page Down by month, with Shift by year, Enter or Space to pick, Escape to
+  close). It opens on the field's day, or over an empty field on today's
+  Budapest day by the browser's clock, which `main.tsx` passes through the
+  layout's `CalendarClockProvider`: the month it shows is only where it
+  opens, never a value that a form fills in, which the server's day is.
   A day or an instant that a screen shows goes through
   `formatDay` or `formatInstant` of `src/i18n/dates.ts`, and an event's
   start or end or a notice's end of the visibility, which the server sends
@@ -406,7 +423,8 @@ ADR 0005 (bindings) before changing anything here.
   when they are not zero (`formatWallTimeInput`, so a legacy second survives
   a save), holds `YYYY-MM-DD HH:MM:SS` or nothing, and gives a day picked in
   the calendar the time that the field holds, or its `pickedTime` (00:00 for
-  a start, 23:59 for an end: a whole-day event, parity EVT-03). Whether
+  a start, 23:59 for an end: a whole-day event, parity EVT-03); that calendar
+  is still the browser's own, in its language and with its first weekday. Whether
   Budapest's clocks show a time is the server's question
   (`field_invalid_time`).
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
@@ -468,8 +486,9 @@ ADR 0005 (bindings) before changing anything here.
   editor, screen, enum or error namespace; `app.*` is only the shell that no
   screen owns (title, footer, about page, update prompt, data-provider
   notice) and, under `app.form`, the controls that every resource form shares
-  (the save buttons, the colour picker's label, the record picker); ADR 0030
-  §3 and ADR 0048 have the details. A new top-level namespace needs an
+  (the save buttons, the colour picker's label, the date inputs with their
+  calendar, `app.form.calendar`, and the record picker); ADR 0030 §3 and
+  ADR 0048 have the details. A new top-level namespace needs an
   amending ADR and an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`,
   which a test there checks (ADR 0030 §4).
 - **Authentication (ADR 0006).** The auth provider in
@@ -988,8 +1007,12 @@ that file in its own `sign-out` project, after every other admin test has passed
 one test at a time. Its forced password change sets the account's
 `must_change_password` with `psql`, which must be on the PATH; so does a
 state that no admin route makes, such as the refused version of
-`e2e/revision-refusal.spec.ts` (`e2e/database.ts`, which writes
-`backend3_e2e` on `localhost:5432` whatever `DATABASE_URL` says).
+`e2e/revision-refusal.spec.ts`. Both go through `e2e/database.ts`, which
+writes the `DATABASE_URL` of the run's environment, which must be the
+server's, or, while that is not set, `config/e2e.yaml`'s default,
+`backend3_e2e` on `localhost:5432`, and refuses one that is not local. A run
+on a database of its own sets the same `DATABASE_URL` for the server and for
+`npm run e2e`.
 `e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not

@@ -3,11 +3,14 @@ import { describe, expect, it } from "vitest"
 
 import {
   MOBILE_NOTICE_OFFSET,
+  NOTICE_BAND,
   NOTICE_OFFSET,
   clearanceOf,
   fixedScreenHeight,
   highestClearance,
   noticeOffsets,
+  stickyClearanceOf,
+  stickyScreenHeight,
 } from "./clearance"
 
 /** A measurement: any number, those that are not finite included. */
@@ -281,6 +284,102 @@ describe("noticeOffsets", () => {
         expect(offset.bottom).toBe(NOTICE_OFFSET + clearance)
         expect(mobileOffset.bottom).toBe(MOBILE_NOTICE_OFFSET + clearance)
       })
+    )
+  })
+})
+
+describe("stickyScreenHeight", () => {
+  it.each([
+    // A desktop window: the root element and the window agree.
+    [720, 720, 720],
+    // A phone whose address bar is hidden: the window has grown.
+    [664, 812, 812],
+    // No window, as in a test: the root element's height.
+    [720, Number.NaN, 720],
+    [720, 0, 720],
+    [720, -5, 720],
+    [Number.NaN, 700, 700],
+  ])("gives a root of %d and a window of %d %d", (root, window, height) => {
+    expect(stickyScreenHeight(root, window)).toBe(height)
+  })
+
+  it("is never lower than the root element, nor than a window that has a height", () => {
+    fc.assert(
+      fc.property(viewportHeight, anyNumber, (root, window) => {
+        const height = stickyScreenHeight(root, window)
+        expect(height).toBeGreaterThanOrEqual(root)
+        if (Number.isFinite(window) && window > 0) {
+          expect(height).toBeGreaterThanOrEqual(window)
+          expect([root, window]).toContain(height)
+        } else {
+          expect(height).toBe(root)
+        }
+      })
+    )
+  })
+})
+
+describe("stickyClearanceOf", () => {
+  it.each([
+    // A form's toolbar stuck to the bottom of a 1280 × 720 window: its
+    // buttons from 684 to 720, under a notice from 642 to 696.
+    [{ top: 676, bottom: 720, height: 44 }, 720, 44],
+    // Its phone form, with padding above and below the buttons.
+    [{ top: 776, bottom: 844, height: 68 }, 844, 68],
+    // Scrolled past the end of the form: in the page, but in the band.
+    [{ top: 552, bottom: 596, height: 44 }, 720, 168],
+    // Its bottom edge on the band's upper edge is out of it.
+    [{ top: 532, bottom: 576, height: 44 }, 720, 0],
+    // Higher up the page, and below the screen.
+    [{ top: 300, bottom: 344, height: 44 }, 720, 0],
+    [{ top: 730, bottom: 774, height: 44 }, 720, 0],
+  ])("gives the bar %j in a screen of %d pixels %d", (box, height, cleared) => {
+    expect(stickyClearanceOf(box, height)).toBe(cleared)
+  })
+
+  it.each([
+    ["a NaN bottom", { top: 676, bottom: Number.NaN, height: 44 }],
+    ["an infinite bottom", { top: 676, bottom: Infinity, height: 44 }],
+    ["no height", { top: 720, bottom: 720, height: 0 }],
+    ["a NaN top", { top: Number.NaN, bottom: 720, height: 44 }],
+  ])("gives a bar with %s 0", (_, box) => {
+    expect(stickyClearanceOf(box, 720)).toBe(0)
+  })
+
+  it("is the fixed bar's clearance in the band, and 0 above it", () => {
+    fc.assert(
+      fc.property(
+        viewportHeight,
+        fc.double({ min: -4000, max: 8000, noNaN: true }),
+        fc.double({ min: 0, max: 400, noNaN: true }),
+        (screen, top, height) => {
+          const box = { top, bottom: top + height, height }
+          const cleared = stickyClearanceOf(box, screen)
+          if (box.bottom > screen - NOTICE_OFFSET - NOTICE_BAND) {
+            expect(cleared).toBe(clearanceOf(box, screen))
+          } else {
+            expect(cleared).toBe(0)
+          }
+        }
+      )
+    )
+  })
+
+  it("never leaves a bar in the band under the notices, unless it takes more than half of the screen", () => {
+    fc.assert(
+      fc.property(
+        viewportHeight,
+        fc.integer({ min: -100, max: 4000 }),
+        fc.integer({ min: 1, max: 400 }),
+        (screen, top, height) => {
+          const bottom = top + height
+          fc.pre(top < screen && height <= screen / 2 && top >= screen / 2)
+          fc.pre(bottom > screen - NOTICE_OFFSET - NOTICE_BAND)
+          const cleared = stickyClearanceOf({ top, bottom, height }, screen)
+          // The notices' bottom edge stands at or above the bar's top edge.
+          expect(screen - NOTICE_OFFSET - cleared).toBeLessThanOrEqual(top)
+        }
+      )
     )
   })
 })

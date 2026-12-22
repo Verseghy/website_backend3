@@ -65,9 +65,7 @@ test.afterEach(async ({ page }) => {
 
 /**
  * Presses a save button and waits for the server's answer. With the keyboard,
- * as in `post-forms.spec.ts`: the notice of a refused save lies over the
- * buttons, and stays while the mouse is on it. A created page joins
- * {@link written}.
+ * as in `post-forms.spec.ts`. A created page joins {@link written}.
  *
  * @param page - the test's page.
  * @param button - the button's label.

@@ -23,10 +23,17 @@
  * (`useConfirmedSignOut`), which needs ra-core's context, so the layout
  * builds that one at render.
  *
+ * The page content also stands inside `CalendarClockProvider`
+ * (`src/components/day-calendar/`), with the clock of the activity tracker,
+ * the browser's, which `main.tsx` passes: a date input's calendar reads it
+ * to choose the month that it opens on over an empty field, and for nothing
+ * else.
+ *
  * The kit's layout stands inside `NotificationClearanceProvider`
  * (`src/components/notification-clearance/`), which its notices and the
- * toolbar of a list's selected rows share: while a page shows that toolbar
- * at the bottom centre, the notices stand above it.
+ * bars at the bottom of the screen share: while a page shows the toolbar of
+ * a list's selected rows at the bottom centre, or a form's toolbar sticks to
+ * the bottom or comes close to it, the notices stand above that bar.
  *
  * When the signed-in pages are left, the layout closes every open notice.
  * sonner keeps them in its module and shows them again in the next
@@ -48,6 +55,7 @@ import {
 } from "@/auth/SessionKeepAlive"
 import { useConfirmedSignOut } from "@/auth/use-sign-out"
 import { Layout } from "@/components/admin/layout"
+import { CalendarClockProvider } from "@/components/day-calendar/CalendarClock"
 import { NotificationClearanceProvider } from "@/components/notification-clearance/NotificationClearance"
 
 import { AccountMenuItem } from "./AccountMenuItem"
@@ -63,9 +71,10 @@ import { ChangePasswordMenuItem } from "./ChangePasswordMenuItem"
  * once at start-up instead of being read from the environment inside.
  *
  * @param sourceCommit - the build's raw `VITE_SOURCE_COMMIT`.
- * @param keepAlive - where the activity tracker listens, its clock and the
- *   refresh it calls. The same values are passed to every render, so the
- *   tracker is not restarted while the layout stays mounted.
+ * @param keepAlive - where the activity tracker listens, its clock, which a
+ *   date input's calendar reads too, and the refresh it calls. The same
+ *   values are passed to every render, so the tracker is not restarted
+ *   while the layout stays mounted.
  * @param signInAgain - the retry queue and the auth provider's two calls
  *   that the in-place sign-in uses; the same values on every render, so the
  *   dialog stays registered with the queue while the layout is mounted. Its
@@ -110,7 +119,9 @@ export function createAppLayout(
               </AppUserMenu>
             }
           >
-            {children}
+            <CalendarClockProvider now={keepAlive.now}>
+              {children}
+            </CalendarClockProvider>
           </Layout>
         </NotificationClearanceProvider>
       </>

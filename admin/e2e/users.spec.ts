@@ -165,15 +165,43 @@ test.describe("in an English browser", () => {
     await field.blur()
     await expect(field).toHaveValue("2020. 01. 05.")
 
-    // The calendar button opens the browser's own calendar, which has no
-    // part in the page, so its choice is played through the input behind.
-    await page.getByRole("button", { name: label }).click()
-    await page.keyboard.press("Escape")
     expect(
-      await listed(page, "last_login_before", "9999-12-31", () =>
-        page.locator('input[type="date"]').fill("9999-12-31")
+      await listed(page, "last_login_before", "9999-12-01", () =>
+        field.fill("9999. 12. 1.")
       )
     ).toContain(SEED_ACCOUNT.email)
+
+    // The calendar button opens the admin's own calendar, in Hungarian with
+    // Monday first whatever the browser's language, on the field's day.
+    await page.getByRole("button", { name: label }).click()
+    const calendar = page.getByRole("dialog", { name: "Dátum kiválasztása" })
+    await expect(calendar.getByRole("grid")).toHaveAccessibleName(
+      "9999. december"
+    )
+    await expect(calendar.getByRole("columnheader")).toHaveText([
+      "H",
+      "K",
+      "Sze",
+      "Cs",
+      "P",
+      "Szo",
+      "V",
+    ])
+    await expect(
+      calendar.getByRole("button", { name: "9999. december 1., szerda" })
+    ).toBeFocused()
+    // The last month of the calendar has no next one.
+    await expect(
+      calendar.getByRole("button", { name: "Következő hónap" })
+    ).toBeDisabled()
+    expect(
+      await listed(page, "last_login_before", "9999-12-31", () =>
+        calendar
+          .getByRole("button", { name: "9999. december 31., péntek" })
+          .click()
+      )
+    ).toContain(SEED_ACCOUNT.email)
+    await expect(calendar).toBeHidden()
     await expect(field).toHaveValue("9999. 12. 31.")
   })
 })

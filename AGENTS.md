@@ -318,10 +318,14 @@ on boot, and `LOCO_ENV=e2e cargo loco db seed`, which creates the seed account,
 the seed labels, authors, posts, pages, colleagues, events and canteen days below). Every admin page
 but the sign-in screen needs a session, so the E2E tests sign in with that
 account (`signIn` in `admin/e2e/fixtures.ts`). The password tests of `admin/e2e/sign-out.spec.ts`
-and the refused version of `admin/e2e/revision-refusal.spec.ts` also need the
-PostgreSQL client (`psql`) on the PATH and `backend3_e2e` at
-its default address, `localhost:5432`, whatever `DATABASE_URL` says
-(`admin/e2e/database.ts`): they write a state that no admin route makes.
+and the refused version of `admin/e2e/revision-refusal.spec.ts` write a state
+that no admin route makes, so they also need the PostgreSQL client (`psql`)
+on the PATH. They write the database that the server runs on: the
+`DATABASE_URL` of the environment that `npm run e2e` runs in, which must then
+be the server's, or, while it is not set, `config/e2e.yaml`'s default,
+`backend3_e2e` on `localhost:5432` (`admin/e2e/database.ts`, which refuses a
+`DATABASE_URL` that is not local, as the server does). So a run on a database
+of its own sets the same `DATABASE_URL` for the server and for `npm run e2e`.
 
 The E2E server also serves `/storage`, from `target/media/e2e/public`, with
 the fallback router (`config/e2e.yaml`): it stands in for the backend3 host,

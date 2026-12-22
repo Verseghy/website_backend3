@@ -15,6 +15,12 @@
  * notices at the top (the lasting notices of `refusal-notice.tsx`) do not
  * move at all.
  *
+ * A form's toolbar is such a bar too, though it is not fixed: it stands
+ * below the form and sticks to the bottom of the screen while the form is
+ * longer than the window (the kit's `FormToolbar`), so in a window 720
+ * pixels high a notice stood over its save buttons. It counts only while
+ * its bottom edge is in the notices' band (`stickyClearanceOf`).
+ *
  * These are the pure rules. `NotificationClearance.tsx` measures the bars
  * and hands the offsets to the kit's `Notification`.
  */
@@ -164,4 +170,82 @@ export function noticeOffsets(clearance: number): NoticeOffsets {
     offset: { bottom: NOTICE_OFFSET + lift },
     mobileOffset: { bottom: MOBILE_NOTICE_OFFSET + lift },
   }
+}
+
+/**
+ * How high above sonner's bottom offset the notices may reach, in CSS
+ * pixels: a notice of two lines with a button, and the edges of the notices
+ * stacked behind it. A bar that stands in the page and sticks to the bottom
+ * of the screen only while the page is scrolled past it, as a form's toolbar
+ * does, is under the notices only when its bottom edge comes this close to
+ * their bottom offset ({@link stickyClearanceOf}).
+ */
+export const NOTICE_BAND = 120
+
+/** The part of a sticky bar's box that its clearance depends on. */
+export interface StickyBarBox extends BarBox {
+  /** The distance of the bar's bottom edge from the top of the screen. */
+  readonly bottom: number
+}
+
+/**
+ * The height of the screen that sonner's notices are fixed in, beside a
+ * sticky bar.
+ *
+ * A sticky bar gives no height of its own, as a fixed one does
+ * ({@link fixedScreenHeight}): it stands in the page wherever the page puts
+ * it, and only while it is stuck is its bottom edge the screen's. So the
+ * window's `innerHeight` gives it, the height of the screen that fixed
+ * elements stand in also on a phone whose browser hides its address bar,
+ * and the root element's `clientHeight` stands in when the window gives no
+ * height. `innerHeight` counts a horizontal scroll bar too, which the admin
+ * does not show; with one, the notices would stand that much higher.
+ *
+ * @param rootHeight - the root element's `clientHeight`.
+ * @param windowHeight - the window's `innerHeight`; not a finite, positive
+ *   number when it gives none, as in a test without a window.
+ * @returns the height in CSS pixels: the larger of the two, or
+ *   `rootHeight` alone.
+ */
+export function stickyScreenHeight(
+  rootHeight: number,
+  windowHeight: number
+): number {
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0) {
+    return rootHeight
+  }
+  return Number.isFinite(rootHeight)
+    ? Math.max(rootHeight, windowHeight)
+    : windowHeight
+}
+
+/**
+ * How far the notices must stand above the bottom of the screen to clear a
+ * sticky bar.
+ *
+ * Stuck to the bottom, the bar needs its height, as a fixed bar does. Higher
+ * up the page, the notices stand below it and need nothing, until its bottom
+ * edge comes into their band ({@link NOTICE_BAND} above their bottom
+ * offset): then they stand above its top edge, and move up with it while
+ * the page is scrolled, so that they never cover its buttons. A bar below
+ * the screen needs nothing either.
+ *
+ * @param box - the bar's box, as `getBoundingClientRect` gives it.
+ * @param viewportHeight - the height of the screen that the notices are
+ *   fixed in ({@link stickyScreenHeight}).
+ * @returns as {@link clearanceOf} for a bar whose bottom edge is in the
+ *   band or below it; 0 for one above it, and for a bottom edge that is not
+ *   a finite number.
+ */
+export function stickyClearanceOf(
+  box: StickyBarBox,
+  viewportHeight: number
+): number {
+  if (
+    !Number.isFinite(box.bottom) ||
+    box.bottom <= viewportHeight - NOTICE_OFFSET - NOTICE_BAND
+  ) {
+    return 0
+  }
+  return clearanceOf(box, viewportHeight)
 }

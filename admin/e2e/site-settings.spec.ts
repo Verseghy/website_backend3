@@ -107,7 +107,7 @@ async function addPhone(page: Page, number: string, label?: string) {
 
 /**
  * Presses „Mentés” and waits for the server's answer. With the keyboard, as
- * in `dishes.spec.ts`: the notice of a refused save lies over the button.
+ * in `post-forms.spec.ts`.
  *
  * @param page - the test's page.
  * @returns the answer's status and body.

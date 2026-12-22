@@ -2,7 +2,9 @@
  * The history panel, „Előzmények”, in a real browser against backend3
  * (parity NEW-06, NEW-07; ADR 0011 §8), on a label: each save of the edit
  * page adds a revision and an activity entry, any two revisions can be
- * compared, and an earlier one can be loaded into the form and saved.
+ * compared, also in a narrow window, where the comparison stays in place
+ * while a newly picked revision loads and its table scrolls in its own box,
+ * and an earlier one can be loaded into the form and saved.
  *
  * The tests need the seed account, and each writes a label of its own
  * (`written-labels.ts`).
@@ -78,8 +80,58 @@ test("the history of a label lists its revisions and compares any two", async ({
   const nameRow = rows(page, "Összehasonlítás").first()
   await expect(nameRow).toContainText("módosult")
   await expect(nameRow.getByRole("cell")).toHaveText([names[1], names[2]])
+
+  // In a narrow window the comparison stays in place while a newly picked
+  // revision loads, and its table scrolls in a box of its own, so nothing of
+  // the page scrolls sideways. The page is opened again, so that it holds
+  // only the newest pair: it had read revision 1 already, for the first
+  // comparison, and a revision is read once.
+  await page.setViewportSize({ width: 420, height: 900 })
+  await page.reload()
+  await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+  await expect(nameRow.getByRole("cell")).toHaveText([names[1], names[2]])
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const firstRevision = /\/api\/admin\/labels\/\d+\/revisions\/1$/
+  await page.route(firstRevision, async (route) => {
+    await held
+    await route.continue()
+  })
+  const asked = page.waitForRequest(firstRevision)
   await page.getByRole("radio", { name: "Előtte: 1. változat" }).check()
+  // From here on the panel waits for revision 1.
+  await asked
+  const comparison = page.getByRole("table", {
+    name: "Összehasonlítás",
+    exact: true,
+  })
+  await expect(
+    comparison.getByRole("columnheader", { name: "Előtte: 2. változat" })
+  ).toBeVisible()
+  await expect(nameRow.getByRole("cell")).toHaveText([names[1], names[2]])
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth
+    )
+  ).toBe(0)
+  expect(
+    await comparison
+      .locator("..")
+      .evaluate((box) => [
+        getComputedStyle(box).overflowX,
+        box.clientWidth <= document.documentElement.clientWidth,
+      ])
+  ).toEqual(["auto", true])
+  release()
   await expect(nameRow.getByRole("cell")).toHaveText([names[0], names[2]])
+  await expect(
+    comparison.getByRole("columnheader", { name: "Előtte: 1. változat" })
+  ).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 720 })
   await page.getByRole("radio", { name: "Utána: 2. változat" }).check()
   await expect(nameRow.getByRole("cell")).toHaveText([names[0], names[1]])
 

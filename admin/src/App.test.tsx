@@ -151,8 +151,8 @@ class FakeAuthApi {
  * @param api - the fake `/auth` routes; signed in unless the test says
  *   otherwise.
  * @param activity - where the session's activity tracker listens and its
- *   clock; by default a target that no test dispatches on, so the tracker
- *   stays quiet.
+ *   clock, which the date inputs' calendar reads too; by default a target
+ *   that no test dispatches on, so the tracker stays quiet.
  * @returns the memory router, to inspect its location.
  */
 function mountAdmin(
@@ -434,6 +434,34 @@ describe("AdminApp with a session", () => {
     await waitFor(() => expect(refreshes()).toBe(2))
     // Nothing but the refresh was posted, and the page stays.
     expect(screen.getByTestId("dashboard")).toBeInTheDocument()
+  })
+
+  it("opens the calendar of an empty date input on the clock's day in Budapest", async () => {
+    const api = new FakeAuthApi(true)
+    api.account = { ...ME, access: { diaktoll_issues: ["list", "create"] } }
+    mountAdmin("/admin/diaktoll_issues/create", undefined, api, {
+      target: new EventTarget(),
+      // Half past midnight on 1 April in Budapest, still 31 March in UTC;
+      // neither the calendar's day without a clock nor the computer's own.
+      now: () => Date.parse("2027-03-31T22:30:00Z"),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: /^Dátum/ }))
+    const calendar = await screen.findByRole("dialog", {
+      name: "Dátum kiválasztása",
+    })
+    expect(within(calendar).getByRole("grid")).toHaveAccessibleName(
+      "2027. április"
+    )
+    await waitFor(() => {
+      expect(
+        within(calendar).getByRole("button", {
+          name: "2027. április 1., csütörtök",
+        })
+      ).toHaveFocus()
+    })
+    // The clock only chooses the view: the field stays empty.
+    expect(screen.getByRole("textbox", { name: /^Dátum/ })).toHaveValue("")
   })
 
   it("asks /auth/me before it renders a page", async () => {

@@ -326,8 +326,8 @@ export const hu = {
       not_available: "Ez a funkció még nem érhető el.",
     },
     // The controls that the resource forms share (SHR-06, LBL-02): the save
-    // toolbar, the colour picker and the record picker. ADR 0048 adds them to
-    // `app.*`.
+    // toolbar, the colour picker, the date inputs and their calendar, and the
+    // record picker. ADR 0048 adds them to `app.*`.
     form: {
       save_and_back: "Mentés és vissza",
       save_and_edit: "Mentés és szerkesztés",
@@ -337,6 +337,55 @@ export const hu = {
       invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
       // A text in a date-and-time input that names no time of a day.
       invalid_wall_time: "Ez nem időpont. Így add meg: 2026. 10. 24. 14:05",
+      // The calendar that a date input's button opens, in place of the
+      // browser's own (`src/components/day-calendar/`): its weeks start on
+      // Monday (ADR 0021 §5), and its words are these, never the browser's.
+      calendar: {
+        // The name of the popup.
+        label: "Dátum kiválasztása",
+        previous_month: "Előző hónap",
+        next_month: "Következő hónap",
+        // The month shown: „2026. október”.
+        month: "%{year}. %{month}",
+        // A day's button: „2026. október 24., szombat”; `weekday` is from
+        // `weekdays`.
+        day: "%{year}. %{month} %{day}., %{weekday}",
+        months: {
+          january: "január",
+          february: "február",
+          march: "március",
+          april: "április",
+          may: "május",
+          june: "június",
+          july: "július",
+          august: "augusztus",
+          september: "szeptember",
+          october: "október",
+          november: "november",
+          december: "december",
+        },
+        // The days of the week inside a sentence, and the full names of the
+        // columns.
+        weekdays: {
+          monday: "hétfő",
+          tuesday: "kedd",
+          wednesday: "szerda",
+          thursday: "csütörtök",
+          friday: "péntek",
+          saturday: "szombat",
+          sunday: "vasárnap",
+        } satisfies Record<Weekday, string>,
+        // The columns' headings, Monday first.
+        weekdays_short: {
+          monday: "H",
+          tuesday: "K",
+          wednesday: "Sze",
+          thursday: "Cs",
+          friday: "P",
+          saturday: "Szo",
+          sunday: "V",
+        } satisfies Record<Weekday, string>,
+      },
       // The mark on the tab of a form whose panel has a refused input.
       tab_has_error: "hibás mezővel",
       // The image of a record: its current one, or a chosen file.
@@ -2158,7 +2207,7 @@ export const hu = {
       // a body as `""` too (marked, with these reason words: research:
       // DECISIONS R70 (D327)), and only the site's operator can read it
       // back.
-      body: "A szerver nem tudta biztonságosan beolvasni a bejegyzés tárolt tartalmát (%{reason}), ezért a szerkesztő üresen mutatja. A tárolt tartalom addig megmarad, amíg egy mentés felül nem írja; ha vissza szeretnéd kapni, kérd a honlap üzemeltetőjének segítségét. Ha most új tartalmat írsz és elmented, az felülírja a tárolt tartalmat.",
+      body: "A szerver nem tudta biztonságosan beolvasni a tárolt tartalmat (%{reason}), ezért a szerkesztő üresen mutatja. A tárolt tartalom addig megmarad, amíg egy mentés felül nem írja; ha vissza szeretnéd kapni, kérd a honlap üzemeltetőjének segítségét. Ha most új tartalmat írsz és elmented, az felülírja a tárolt tartalmat.",
       confirm: "Tudom, hogy a mentés felülírja a tárolt tartalmat",
       confirm_required:
         "A tartalom mentése felülírná a tárolt tartalmat. Ha ezt szeretnéd, jelöld be a figyelmeztetés alatti négyzetet.",
@@ -2196,7 +2245,7 @@ export const hu = {
     // to (editor.md §4.5, "As built").
     loss: {
       title: "A szerkesztő nem tudja megtartani a tartalom egy részét",
-      body: "A betöltött tartalom olyan részeket is tartalmaz, amelyeket a szerkesztő nem tud megjeleníteni, így mentéskor elvesznének: %{facts}. Ezért a tartalom módosítása nem menthető. A bejegyzés többi adata menthető; a tartalomhoz kérd a honlap üzemeltetőjének segítségét.",
+      body: "A betöltött tartalom olyan részeket is tartalmaz, amelyeket a szerkesztő nem tud megjeleníteni, így mentéskor elvesznének: %{facts}. Ezért a tartalom módosítása nem menthető. A többi adat menthető; a tartalomhoz kérd a honlap üzemeltetőjének segítségét.",
       blocked:
         "A tartalom nem menthető, mert a mentés elhagyná a betöltött tartalom egy részét (lásd a figyelmeztetést a szerkesztő fölött).",
     },

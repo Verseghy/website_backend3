@@ -234,10 +234,10 @@ function linkOf({ id, published, author_id }: PostResponse): PostLinkResponse {
  * @param options - `post`: the post, {@link DRAFT} by default, or a function
  *   that gives it for each answer; `me`: the signed-in account, {@link ME} by
  *   default; `refuse`: the answer to the first save, if it is refused;
- *   `defaults`: the answer to the question for today's date, {@link TODAY} by
- *   default; `revision`: the fields of every revision, {@link REVISION_FIELDS}
- *   by default; `revisions`: the post's revisions, newest first,
- *   {@link REVISIONS} by default; `body`: the answer of the post's body route for the stored
+ *   `defaults`: the answer to the question for today's date, or a promise of
+ *   it, {@link TODAY} by default; `revision`: the fields of every revision,
+ *   {@link REVISION_FIELDS} by default; `revisions`: the post's revisions,
+ *   newest first, {@link REVISIONS} by default; `body`: the answer of the post's body route for the stored
  *   body, which a save with `content` replaces, or a promise of it, which
  *   holds the read back until a test settles it; by default the
  *   `ContentResponse` of that body, which starts as {@link STORED_BODY}.
@@ -258,7 +258,7 @@ function mount(
     readonly post?: PostResponse | (() => PostResponse)
     readonly me?: MeResponse
     readonly refuse?: () => Response
-    readonly defaults?: () => Response
+    readonly defaults?: () => Response | Promise<Response>
     readonly revision?: RevisionFieldsResponse
     readonly revisions?: readonly RevisionResponse[]
     readonly body?: (content: string | null) => Response | Promise<Response>
@@ -606,8 +606,15 @@ describe("creating a post", () => {
     }
   )
 
-  it("fills the date in again for the next post of „Mentés és új”", async () => {
-    const { saves } = mount("/admin/posts/create")
+  it("fills in the server's today again for the next post of „Mentés és új”, which may be another day by then", async () => {
+    // The server's Budapest day: midnight passes while the first post is
+    // typed (ADR 0018 §1.3).
+    const days = [TODAY, "2026-07-16"]
+    const { saves, reads } = mount("/admin/posts/create", {
+      defaults: () => Response.json({ date: days.shift() ?? "2026-07-17" }),
+    })
+    expect(await titleInput()).toHaveValue("")
+    expect(dateInput()).toHaveValue("2026. 07. 15.")
     await userEvent.type(await titleInput(), "Nyári hír")
     await userEvent.clear(dateInput())
     await userEvent.type(dateInput(), "2026. 8. 1.")
@@ -633,8 +640,34 @@ describe("creating a post", () => {
     ])
     // The next post needs an image of its own.
     expect(imageButton(choose)).toBeInTheDocument()
-    expect(dateInput()).toHaveValue("2026. 07. 15.")
+    expect(dateInput()).toHaveValue("2026. 07. 16.")
+    expect(reads.filter((path) => path === "/posts/defaults")).toHaveLength(2)
     expect(screen.queryByRole("list", { name: "Címkék" })).toBeNull()
+  })
+
+  it("opens the next post's form of „Mentés és új” only once the server has said which day it is", async () => {
+    let answer: (response: Response) => void = () => undefined
+    const answers = [
+      Promise.resolve(Response.json({ date: TODAY })),
+      new Promise<Response>((resolve) => {
+        answer = resolve
+      }),
+    ]
+    mount("/admin/posts/create", {
+      defaults: () =>
+        answers.shift() ?? Promise.reject(new Error("asked again")),
+    })
+    await userEvent.type(await titleInput(), "Nyári hír")
+    await userEvent.type(colorInput(), "#1E88E5")
+    await chooseImage()
+    await click(save_and_new)
+    // The saved form's day is no answer for the new one.
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: /^Cím/ })).toBeNull()
+    })
+    answer(Response.json({ date: "2026-07-16" }))
+    expect(await titleInput()).toHaveValue("")
+    expect(dateInput()).toHaveValue("2026. 07. 16.")
   })
 
   it("opens the „Képek” tab when only the image is missing", async () => {

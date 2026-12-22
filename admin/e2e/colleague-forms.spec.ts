@@ -69,8 +69,7 @@ function inputs(page: Page) {
 
 /**
  * Presses a save button and waits for the server's answer. With the keyboard,
- * as in `page-forms.spec.ts`: the notice of a refused save lies over the
- * buttons. A created colleague joins {@link written}.
+ * as in `post-forms.spec.ts`. A created colleague joins {@link written}.
  *
  * @param page - the test's page.
  * @param button - the button's label.

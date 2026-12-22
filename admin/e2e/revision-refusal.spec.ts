@@ -10,7 +10,8 @@
  *
  * No admin route stores a body that the sanitiser refuses, so the test writes
  * the refused version itself, a copy of the draft's first revision whose body
- * nests deeper than the sanitiser's limit, with `psql` into `backend3_e2e`
+ * nests deeper than the sanitiser's limit, with `psql` into the database of
+ * the run's `DATABASE_URL`, or `backend3_e2e` while it is not set
  * (`database.ts`). It needs the seed account. The post is created
  * through the API, with the index image that a create needs (POS-H13), and
  * deleted for good after the test with its revisions (`written-posts.ts`); its

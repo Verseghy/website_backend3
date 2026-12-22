@@ -409,6 +409,18 @@ describe("hu.ts", () => {
     expect(placeholders(hu.errors.content_too_deep)).toEqual(["limit", "line"])
   })
 
+  it("names neither the post nor the page in the body editor's words, which both forms show", () => {
+    // „a honlap egy oldala” is any page of the site, which a link may name.
+    const named = hungarianKeys.filter(
+      (key) =>
+        key.startsWith("editor.") &&
+        /bejegyzés|(^|[^\p{L}])az oldal/iu.test(lookupMessage(hu, key) ?? "")
+    )
+    expect(named).toEqual([])
+    expect(placeholders(hu.editor.refused.body)).toEqual(["reason"])
+    expect(placeholders(hu.editor.loss.body)).toEqual(["facts"])
+  })
+
   it("asks for a re-saved or smaller file for every image refusal (ADR 0033 §4)", () => {
     // The CPU limits and the corrupt image ask to save the file again; the
     // pixel budget and the animation totals ask for a smaller one.

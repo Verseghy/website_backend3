@@ -243,7 +243,6 @@ function PostProperties() {
       <DateInput
         source="date"
         validate={REQUIRED}
-        invalidMessage="app.form.invalid_day"
         helperText="resources.posts.help.date"
       />
       <RecordPicker
@@ -382,7 +381,10 @@ const POST_TABS: FormTabsProps["tabs"] = [
 ]
 
 /**
- * Today's date in Budapest, by the server's clock.
+ * Today's date in Budapest, by the server's clock (ADR 0018 §1.3), never the
+ * browser's: asked each time a form opens, also when „Mentés és új” opens a
+ * new one on the create page (`new-form.tsx`), so that a form opened after
+ * midnight gets the new day.
  *
  * @param needed - whether the form fills the date in; without it nothing is
  *   asked.
@@ -394,7 +396,7 @@ function useToday(needed: boolean): {
   readonly date: string | undefined
 } {
   const dataProvider = useDataProvider<AdminDataProvider>()
-  const { data, isLoading } = useQuery({
+  const { data, isFetchedAfterMount } = useQuery({
     queryKey: [POSTS_RESOURCE, "defaults"],
     queryFn: async ({ signal }) => {
       try {
@@ -413,14 +415,22 @@ function useToday(needed: boolean): {
       }
     },
     enabled: needed,
-    // Asked when a form opens, and kept only as long as it is open.
+    // Asked when a form opens, also when the answer of the form before it is
+    // still kept, and then kept only as long as the form is open: no focus or
+    // reconnect asks again.
     staleTime: Infinity,
     gcTime: 0,
+    refetchOnMount: "always",
     // Without a network it fails at once, as any other request, instead of
     // waiting for one.
     networkMode: "always",
   })
-  return { isPending: isLoading, date: data ?? undefined }
+  // An answer kept from the form before (a „Mentés és új” on the create
+  // page) waits for this form's own.
+  return {
+    isPending: needed && !isFetchedAfterMount,
+    date: isFetchedAfterMount ? (data ?? undefined) : undefined,
+  }
 }
 
 /**

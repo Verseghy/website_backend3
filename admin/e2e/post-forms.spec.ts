@@ -159,9 +159,10 @@ function todayInBudapest(): string {
 }
 
 /**
- * Presses a save button and waits for the server's answer. With the keyboard:
- * the notice of a refused save lies over the buttons of this long form for a
- * few seconds.
+ * Presses a save button and waits for the server's answer. With the keyboard,
+ * so that no test depends on where the notice of a refused save stands: that
+ * the pointer reaches every button beside it is
+ * `notices-above-form-toolbar.spec.ts`'s test.
  *
  * @param page - the test's page.
  * @param button - the button's label.
