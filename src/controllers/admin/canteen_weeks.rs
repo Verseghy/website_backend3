@@ -41,11 +41,13 @@
 //! to no rule of the dishes (research: DECISIONS R73 (D343)), so an
 //! imported day with one dish, or one whose dish went to the trash, does
 //! not stop a save of the other weekdays. An emptied row moves its day to
-//! the trash through the canteen days' trash step, a changed or new row
-//! writes its day with the single-day form's own writes, each with its
-//! revision, and every written day gets its activity entry, all with the
-//! request's id. The answer is the saved week, as `GET` sends it, read in
-//! the save's transaction.
+//! the trash through the canteen days' trash step, while the empty row of a
+//! day that is stored without a dish, as one imported day is, was loaded
+//! empty and leaves its day alone (R78 (D359)). A changed or new row writes
+//! its day with the single-day form's own writes, each with its revision,
+//! and every written day gets its activity entry, all with the request's
+//! id. The answer is the saved week, as `GET` sends it, read in the save's
+//! transaction.
 //!
 //! **The week's path** is checked before the database is asked anything
 //! ([`CanteenWeek::parse`](crate::domain::canteen::week::CanteenWeek::parse)):
@@ -276,7 +278,8 @@ pub async fn show(
 /// 4. a day that the account may not write by the `canteen_days` row of the
 ///    access table (`create`, `edit` or `delete`): `403 forbidden`. A row
 ///    with a loaded day that holds dishes asks for `edit` whether or not
-///    they change (research: DECISIONS R73 (D343)). The route asks for the
+///    they change (research: DECISIONS R73 (D343)), and an empty one for
+///    `delete` whether or not its day stores a dish. The route asks for the
 ///    same permission today, so an account that the route lets in passes,
 ///    and a test of the access table holds the two together;
 /// 5. a week that changed since it was loaded, a loaded day saved, moved

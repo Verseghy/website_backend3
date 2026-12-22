@@ -1118,6 +1118,65 @@ describe("the week editor", () => {
     expect(confirm).not.toHaveBeenCalled()
   })
 
+  it("asks nothing about a day that was loaded without a dish, also when another row is emptied", async () => {
+    // research: DECISIONS R78 (D359): the one imported day without a dish.
+    const wednesday: CanteenDayResponse = {
+      id: 40,
+      date: "2026-12-30",
+      weekday: "wednesday",
+      dishes: [],
+      dish_ids: [],
+      version: "2026-12-11T08:00:03Z",
+    }
+    const week: CanteenWeekResponse = {
+      ...W53,
+      weekdays: W53.weekdays.with(2, {
+        date: "2026-12-30",
+        weekday: "wednesday",
+        day: wednesday,
+      }),
+    }
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      weeks: { ...WEEKS, [W53_PATH]: week },
+    })
+    const loaded = W53_AS_LOADED.days.with(2, {
+      date: "2026-12-30",
+      loaded: { id: 40, version: wednesday.version },
+      dish_ids: [null, null, null],
+    })
+    // Another weekday changes; the untouched day goes as it was loaded.
+    const tuesday = await rowGroup("2026. 12. 29.")
+    await choose(tuesday, 0, "Húsleves")
+    await choose(tuesday, 1, "Túrós csusza")
+    const save = screen.getByRole("button", { name: "Mentés" })
+    await userEvent.click(save)
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    const changed = loaded.with(1, {
+      date: "2026-12-29",
+      loaded: null,
+      dish_ids: [14, 15, null],
+    })
+    expect(saves).toEqual([{ days: changed }])
+    // The stub answers the week as loaded, without Tuesday's day. Emptying
+    // Friday's row asks about Friday alone.
+    const friday = await rowGroup("2027. 01. 01.")
+    await takeOff(friday, "Húsleves")
+    await takeOff(friday, "Palacsinta")
+    await userEvent.click(save)
+    const question = await screen.findByRole("dialog", {
+      name: texts.confirm_trash.title,
+    })
+    expect(
+      within(question)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Péntek, 2027. 01. 01."])
+    expect(saves).toHaveLength(1)
+  })
+
   it("shows a refusal of a row's slots at the row, and one of a slot at its slot", async () => {
     const logged = expectRejections(
       "errors.canteen.dish_count",

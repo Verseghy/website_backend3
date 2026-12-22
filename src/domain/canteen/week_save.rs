@@ -19,20 +19,20 @@
 //!   the request's path, `days.2.dish_ids.1` ([`WeekSaveError::field`]), so
 //!   the grid shows it at that slot.
 //! - **The rows that the save leaves** (research: DECISIONS R73 (D343),
-//!   which amends §4.4's "every non-empty row"): a row of a loaded day that
-//!   holds the dishes that the day stores, in the same order, is not held
-//!   to the dish rules, since the save writes nothing for it and so cannot
-//!   make the day worse. A legacy day that the import kept with one dish
-//!   (data-migration.md §8, D7), or a day one of whose dishes went to the
-//!   trash since it was saved, therefore does not stop a save of the other
-//!   weekdays; its row meets the rules when it changes, as the day's next
-//!   save at its single-day form does (research: DECISIONS R66 (D305)).
-//!   Such a row is still held to its version (below) and still asks for the
-//!   day's `edit` ([`CheckedRow::day_action`]). The day stores its dishes at
-//!   positions 0 to n-1 in the order of the slots that held them, the empty
-//!   ones skipped ([`CanteenDayInput::check`]), so a row keeps the stored
-//!   dishes when its own, in the order of its slots and with the empty ones
-//!   skipped, are the stored ones in position order: the same dishes in
+//!   which amends §4.4's "every non-empty row", and R78 (D359)): a row of a
+//!   loaded day that holds the dishes that the day stores, in the same
+//!   order, is not held to the dish rules, since the save writes nothing for
+//!   it and so cannot make the day worse. A legacy day that the import kept
+//!   with one dish (data-migration.md §8, D7), or a day one of whose dishes
+//!   went to the trash since it was saved, therefore does not stop a save of
+//!   the other weekdays; its row meets the rules when it changes, as the
+//!   day's next save at its single-day form does (research: DECISIONS R66
+//!   (D305)). Such a row is still held to its version (below) and still asks
+//!   for the day's `edit` ([`CheckedRow::day_action`]). The day stores its
+//!   dishes at positions 0 to n-1 in the order of the slots that held them,
+//!   the empty ones skipped ([`CanteenDayInput::check`]), so a row keeps the
+//!   stored dishes when its own, in the order of its slots and with the empty
+//!   ones skipped, are the stored ones in position order: the same dishes in
 //!   another order are a change. Whether they are is known only once the
 //!   model has read the stored day under its lock, so the check leaves to
 //!   the plan the one rule that a kept row can break, as an imported day
@@ -41,15 +41,20 @@
 //!   before the database is asked, a loaded day's row included: a stored day
 //!   holds each dish once (the primary key of `canteen_day_dishes`) in at
 //!   most three positions, so a row with a dish twice or with more than
-//!   three slots never keeps the stored dishes. A loaded day's row whose
-//!   slots are all empty is an emptied row whatever the day stores, and
-//!   moves the day to the trash as before (D343: "a row you change, add or
-//!   empty is checked as now"). The one imported day without a dish (D7)
-//!   loads with all its slots empty, so a save of its week, once the editor
-//!   confirms the dialog that lists its date, moves it to the trash too,
-//!   even when its row was not touched. Whether such a row should be left
-//!   alone instead is awaiting the maintainer; leaving it would change the
-//!   admin's dialog as well.
+//!   three slots never keeps the stored dishes.
+//! - **The empty rows of loaded days** (research: DECISIONS R78 (D359)): a
+//!   loaded day's row whose slots are all empty is an emptied row when the
+//!   day stores a dish, and moves the day to the trash (§4.4; D343: "a row
+//!   you change, add or empty is checked as now"). When the day stores none,
+//!   as the one imported day without a dish (D7), the row was loaded with
+//!   every slot empty and is untouched, so the save leaves the day alone
+//!   like any other row that keeps its stored dishes. The plan tells the two
+//!   apart by the stored day, and the admin's dialog, which lists the days
+//!   that a save empties, by the week that it loaded (`emptiedDates` of
+//!   `admin/src/resources/canteen-weeks/canteen-week-handlers.ts`). The two
+//!   agree, since a day that changed after the load refuses the save by its
+//!   version. A row that gets dishes on such a day is a changed row like any
+//!   other, held to the dish rules.
 //! - **The dishes** ([`WeekPlan::unavailable_dish`]): every dish of a row
 //!   that the save writes is live, which only the database can tell; the
 //!   model locks them and this module names the first row and slot, in
@@ -58,9 +63,9 @@
 //! - **Who may write each day** ([`CheckedRow::day_action`], ADR 0007 §4:
 //!   "the week editor writes several days in one request; each day is
 //!   checked"): a row that creates a day asks for the `canteen_days` row's
-//!   `create`, one that changes a loaded day for its `edit`, and an emptied
-//!   row that had a day for its `delete`, as the single-day form and its
-//!   trash would.
+//!   `create`, one that holds dishes on a loaded day for its `edit`, and an
+//!   empty row that had a day for its `delete`, as the single-day form and
+//!   its trash would.
 //! - **The plan** ([`CheckedWeek::plan`], ADR 0018 §4.4, ADR 0064 §6): every
 //!   row that had a day at load must find that day live, on the same date
 //!   and still at the version that the editor loaded, or the whole save is
@@ -68,10 +73,11 @@
 //!   its stored dishes included. Then the first row, in request order, that
 //!   changes its loaded day to a single dish is refused at its dishes. Then
 //!   an emptied row moves its day to the trash, a row with the dishes that
-//!   its day stores, in their order, writes nothing, a changed row edits its
-//!   day, and a row without a loaded day that holds dishes creates one. A
-//!   row that had no day and stays empty writes nothing either. The writes
-//!   run in date order ([`WeekPlan`]).
+//!   its day stores, in their order, or without a dish on a day that stores
+//!   none, writes nothing, a changed row edits its day, and a row without a
+//!   loaded day that holds dishes creates one. A row that had no day and
+//!   stays empty writes nothing either. The writes run in date order
+//!   ([`WeekPlan`]).
 //!
 //! The version is the day's `updated_at`, compared by equality only (ADR
 //! 0064 §1); the week has no "save anyway": its `409` reloads the week
@@ -314,14 +320,16 @@ impl CheckedRow {
     /// What the row may do to the canteen days, as the `canteen_days` row of
     /// the access table names it (ADR 0007 §4): `create` for a row without a
     /// loaded day that holds dishes, `edit` for one with a loaded day that
-    /// holds dishes, `delete` for an emptied row that had a day, and `None`
+    /// holds dishes, `delete` for an empty row that had a day, and `None`
     /// for a row that had no day and stays empty, which writes nothing.
     ///
     /// A row with a loaded day whose dishes did not change asks for `edit`
     /// too, as the maintainer's answer keeps it (research: DECISIONS R73
     /// (D343)): whether they changed is known only once the model has read
     /// the stored day, while the check of the account comes before the
-    /// database is asked.
+    /// database is asked. An empty row whose day stores no dish, which the
+    /// plan leaves alone (R78 (D359)), asks for `delete` for the same
+    /// reason.
     #[must_use]
     pub const fn day_action(&self) -> Option<AccessAction> {
         let holds_dishes = !matches!(self.dishes, RowDishes::Empty);
@@ -395,8 +403,9 @@ pub enum DayStep {
         /// Its new fields.
         input: CanteenDayInput,
     },
-    /// The loaded day of an emptied row, which goes to the trash (ADR 0011
-    /// §1): the row now means no menu.
+    /// The loaded day of an emptied row, one that stores a dish while the
+    /// row holds none, which goes to the trash (ADR 0011 §1): the row now
+    /// means no menu.
     Trash {
         /// The day's id.
         id: i64,
@@ -567,8 +576,8 @@ impl CheckedWeek {
             .collect()
     }
 
-    /// What the save asks of the canteen days, one action per row that
-    /// writes ([`CheckedRow::day_action`]), each action once, in
+    /// What the save asks of the canteen days, one action per row that may
+    /// write ([`CheckedRow::day_action`]), each action once, in
     /// [`AccessAction`] order.
     #[must_use]
     pub fn day_actions(&self) -> BTreeSet<AccessAction> {
@@ -586,7 +595,8 @@ impl CheckedWeek {
     ///   is in the trash or gone.
     ///
     /// A row with a loaded day writes nothing when the day stores the row's
-    /// dishes in the row's order: it gets no revision and no activity entry
+    /// dishes in the row's order, an empty row's none included (research:
+    /// DECISIONS R78 (D359)): it gets no revision and no activity entry
     /// (ADR 0018 §4.4 gives them to the days that the save creates, changes
     /// or moves to the trash), and its version stays. Such a row is not held
     /// to the dish rules either, a single dish included, and its dishes are
@@ -640,10 +650,14 @@ impl CheckedWeek {
         let mut steps = Vec::new();
         for row in by_date {
             match (days.get(&row.row), &row.dishes) {
-                (Some(day), RowDishes::Empty) => steps.push(DayStep::Trash {
-                    id: day.id,
-                    date: day.date,
-                }),
+                // Emptied: the day stores a dish that the row no longer
+                // holds.
+                (Some(day), RowDishes::Empty) if !day.dish_ids.is_empty() => {
+                    steps.push(DayStep::Trash {
+                        id: day.id,
+                        date: day.date,
+                    });
+                }
                 (Some(day), RowDishes::Checked(input)) if input.dish_ids() != day.dish_ids => {
                     steps.push(DayStep::Edit {
                         id: day.id,
@@ -655,12 +669,12 @@ impl CheckedWeek {
                     row: row.row,
                     input: input.clone(),
                 }),
-                // The stored dishes as they are, two or three or the one
-                // that the loop above let through, and an empty row that
-                // had no day: nothing to write.
+                // The stored dishes as they are, two or three, the one that
+                // the loop above let through, or none on a day that stores
+                // none (D359), and an empty row that had no day: nothing to
+                // write.
                 (Some(_), RowDishes::Checked(_))
-                | (_, RowDishes::Single { .. })
-                | (None, RowDishes::Empty) => {}
+                | (_, RowDishes::Single { .. } | RowDishes::Empty) => {}
             }
         }
         Ok(WeekPlan { steps })
@@ -1287,22 +1301,100 @@ mod tests {
     fn an_emptied_legacy_day_moves_to_the_trash_as_any_other() {
         // research: DECISIONS R73 (D343): "a row you change, add or empty is
         // checked as now", so an emptied row moves its day to the trash,
-        // whatever the day stores: one dish, or none. The one imported day
-        // without a dish (D7) loads as such a row, so a save of its week
-        // trashes it even when its row was not touched; whether it should be
-        // left alone instead is awaiting the maintainer, and this test pins
-        // the behaviour until the answer.
-        let rows = [row(weekday(2), Some((40, 0)), &[None, None, None])];
-        for dish_ids in [&[11][..], &[]] {
+        // also a day that the import kept with one dish (D7).
+        for dish_ids in [&[11][..], &[11, 12], &[11, 12, 13]] {
+            for slots in [&[None, None, None][..], &[]] {
+                let rows = [row(weekday(2), Some((40, 0)), slots)];
+                assert_eq!(
+                    planned(&checked(&rows), &[stored(40, weekday(2), 0, dish_ids)]),
+                    Ok(vec![DayStep::Trash {
+                        id: 40,
+                        date: weekday(2),
+                    }]),
+                    "{dish_ids:?} {slots:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_untouched_legacy_day_without_a_dish_is_left_alone() {
+        // research: DECISIONS R78 (D359), data-migration.md §8 (D7): the one
+        // imported day without a dish was loaded with every slot empty, so
+        // its empty row is untouched while the save changes Monday: no write
+        // and no move to the trash.
+        for slots in [&[None, None, None][..], &[]] {
+            let rows = [
+                row(weekday(0), None, &[Some(10), Some(13), None]),
+                row(weekday(2), Some((40, 0)), slots),
+            ];
+            let plan = checked(&rows)
+                .plan(&[stored(40, weekday(2), 0, &[])])
+                .expect("a plan");
             assert_eq!(
-                planned(&checked(&rows), &[stored(40, weekday(2), 0, dish_ids)]),
-                Ok(vec![DayStep::Trash {
-                    id: 40,
-                    date: weekday(2),
-                }]),
+                plan.steps(),
+                [DayStep::Create {
+                    row: 0,
+                    input: input(weekday(0), &[Some(10), Some(13), None]),
+                }],
+                "{slots:?}"
+            );
+            assert_eq!(plan.dish_id_set(), BTreeSet::from([10, 13]));
+        }
+    }
+
+    #[test]
+    fn an_untouched_legacy_day_without_a_dish_is_still_held_to_its_version() {
+        // ADR 0018 §4.4: every row that existed at load, the rows that the
+        // save leaves alone included (research: DECISIONS R78 (D359)).
+        let rows = [row(weekday(2), Some((40, 0)), &[None, None, None])];
+        let week = checked(&rows);
+        // Saved again meanwhile, with dishes or, whatever wrote it, without.
+        for dish_ids in [&[11, 13][..], &[]] {
+            assert_eq!(
+                planned(&week, &[stored(40, weekday(2), 4, dish_ids)]),
+                changed(weekday(2)),
                 "{dish_ids:?}"
             );
         }
+        // In the trash or gone, and on another date.
+        assert_eq!(planned(&week, &[]), changed(weekday(2)));
+        assert_eq!(
+            planned(&week, &[stored(40, weekday(3), 0, &[])]),
+            changed(weekday(2))
+        );
+    }
+
+    #[test]
+    fn a_legacy_day_without_a_dish_that_gets_dishes_is_a_changed_row() {
+        // research: DECISIONS R78 (D359), R73 (D343): once dishes are entered
+        // on it, the row meets the rule like any other changed row.
+        let legacy = [stored(40, weekday(2), 0, &[])];
+        let rows = [
+            row(weekday(0), None, &[Some(10), Some(13), None]),
+            row(weekday(2), Some((40, 0)), &[None, Some(11), None]),
+        ];
+        assert_eq!(planned(&checked(&rows), &legacy), single_dish_refused(1));
+        let rows = [row(
+            weekday(2),
+            Some((40, 0)),
+            &[Some(10), Some(11), Some(12)],
+        )];
+        let plan = checked(&rows).plan(&legacy).expect("a plan");
+        assert_eq!(
+            plan.steps(),
+            [DayStep::Edit {
+                id: 40,
+                row: 0,
+                input: input(weekday(2), &[Some(10), Some(11), Some(12)]),
+            }]
+        );
+        // Its dishes are asked about like any written row's.
+        assert_eq!(plan.dish_id_set(), BTreeSet::from([10, 11, 12]));
+        assert_eq!(
+            plan.unavailable_dish(&BTreeSet::from([10, 12])),
+            Some(UnavailableDish { row: 0, slot: 1 })
+        );
     }
 
     #[test]
@@ -1662,16 +1754,17 @@ mod tests {
         #[test]
         fn the_plan_holds_only_the_rows_that_change_to_the_dish_rules(
             days in proptest::collection::vec(
-                (dishes_in_slots(1..=3), 0_u8..=3, dishes_in_slots(1..=1), valid_slots()),
+                (dishes_in_slots(0..=3), 0_u8..=3, dishes_in_slots(1..=1), valid_slots()),
                 5,
             ),
             order in Just(vec![0_usize, 1, 2, 3, 4]).prop_shuffle(),
             live in proptest::collection::btree_set(1_i64..=12, 0..=12),
         ) {
-            // research: DECISIONS R73 (D343). Each weekday has a stored day
-            // of 1 to 3 dishes (one dish, as an imported D7 day has), and its
-            // row keeps them (0), changes them to a single dish (1) or to 2
-            // or 3 dishes (2), or empties them (3); the rows go in `order`.
+            // research: DECISIONS R73 (D343), R78 (D359). Each weekday has a
+            // stored day of 0 to 3 dishes (one or none, as an imported D7 day
+            // has), and its row keeps them (0), changes them to a single dish
+            // (1) or to 2 or 3 dishes (2), or is empty (3), which empties a
+            // day with dishes and keeps one without; the rows go in `order`.
             let mut rows = Vec::new();
             let mut stored_days = Vec::new();
             for (request_row, &index) in order.iter().enumerate() {
@@ -1696,8 +1789,9 @@ mod tests {
             let week = checked(&request);
             // A model: the first row, in request order, whose single dish is
             // not its day's stored one dish is refused; otherwise every row
-            // whose dishes are not the stored ones is written, and only their
-            // dishes are locked and asked about.
+            // whose dishes are not the stored ones is written, to the trash
+            // when it holds none, and only the dishes of the other written
+            // rows are locked and asked about.
             let refused = rows.iter().find_map(|(request_row, _, stored_ids, sent)| {
                 let now: Vec<i64> = sent.iter().flatten().copied().collect();
                 (now.len() == 1 && now != *stored_ids).then_some(*request_row)
@@ -1718,9 +1812,12 @@ mod tests {
             for (request_row, index, stored_ids, sent) in &by_date {
                 let id = i64::try_from(*index).expect("an index") + 100;
                 let now: Vec<i64> = sent.iter().flatten().copied().collect();
+                if now == *stored_ids {
+                    continue;
+                }
                 if now.is_empty() {
                     expected_steps.push(DayStep::Trash { id, date: weekday(*index) });
-                } else if now != *stored_ids {
+                } else {
                     expected_steps.push(DayStep::Edit {
                         id,
                         row: *request_row,

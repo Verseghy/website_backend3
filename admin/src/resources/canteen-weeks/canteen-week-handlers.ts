@@ -343,18 +343,41 @@ export function weekSaveRequest(values: unknown): CanteenWeekRequest {
 }
 
 /**
- * The rows whose day a save moves to the trash: those that had a day when
- * the week was loaded and whose slots are all empty now (ADR 0018 §4.4: the
- * editor confirms the affected dates first).
+ * The rows whose day a save moves to the trash: those whose day held a dish
+ * when the week was loaded and whose slots are all empty now (ADR 0018 §4.4:
+ * the editor confirms the affected dates first).
+ *
+ * The row of a day that was loaded without a dish, as the one such imported
+ * day is, is untouched while its slots are empty: the server leaves that day
+ * alone (`src/domain/canteen/week_save.rs`), so the question does not list
+ * it (research: DECISIONS R78 (D359)). The server compares the row with the
+ * day that it stores, and this function with the day that the page loaded;
+ * a day that changed in between refuses the save, so the two agree on every
+ * save that goes through.
  *
  * @param request - the save's request.
+ * @param week - the week that the form was filled with, whose days tell
+ *   which rows were empty at load. A loaded day that it does not hold at the
+ *   row's version counts as one with dishes, so that the editor is asked
+ *   once too often rather than not at all.
  * @returns their dates, `YYYY-MM-DD`, in the rows' order.
  */
-export function emptiedDates(request: CanteenWeekRequest): string[] {
+export function emptiedDates(
+  request: CanteenWeekRequest,
+  week: CanteenWeekResponse
+): string[] {
   return request.days
     .filter(
-      (row) =>
-        row.loaded !== null && row.dish_ids.every((slot) => slot === null)
+      ({ loaded, dish_ids }) =>
+        loaded !== null &&
+        dish_ids.every((slot) => slot === null) &&
+        !week.weekdays.some(
+          ({ day }) =>
+            day !== null &&
+            day.id === loaded.id &&
+            day.version === loaded.version &&
+            day.dish_ids.length === 0
+        )
     )
     .map((row) => row.date)
 }

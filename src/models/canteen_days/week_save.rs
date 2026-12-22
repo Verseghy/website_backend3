@@ -21,7 +21,8 @@
 //!    between. Comparing each row with the day read here, and nothing read
 //!    again, the plan also refuses a loaded day's row whose single dish is
 //!    not the day's stored one (`422 canteen.dish_count`), and leaves out
-//!    every row that keeps its stored dishes.
+//!    every row that keeps its stored dishes, the empty row of a day that
+//!    stores none included (research: DECISIONS R78 (D359)).
 //! 2. **The dishes are locked**, every dish of a row that the plan writes,
 //!    a created or a changed day's, `FOR SHARE`
 //!    (`super::super::dishes::Model::lock_live_ids`), as a single-day save
@@ -35,12 +36,12 @@
 //!    form's own write, so a week writes nothing that the form would not:
 //!    a changed row through [`super::ActiveModel::edit`], with its next
 //!    revision and its `update` entry; a new row through [`Model::create`],
-//!    with its revision 1 and its `create` entry; and an emptied row that
-//!    had a day through [`super::ActiveModel::move_to_trash`], the canteen
-//!    days' trash step, with its `delete` entry and no revision (ADR 0011
-//!    §4). A row that keeps its dishes writes nothing. Every entry carries
-//!    the request's id, so the activity log shows the save as one request.
-//!    A row that had no day at load but got one from another editor
+//!    with its revision 1 and its `create` entry; and an emptied row, whose
+//!    day stores a dish, through [`super::ActiveModel::move_to_trash`], the
+//!    canteen days' trash step, with its `delete` entry and no revision (ADR
+//!    0011 §4). A row that keeps its dishes writes nothing. Every entry
+//!    carries the request's id, so the activity log shows the save as one
+//!    request. A row that had no day at load but got one from another editor
 //!    meanwhile is refused by the one-live-day index at its create,
 //!    [`super::LIVE_DATE_INDEX`], which aborts the transaction: the save
 //!    answers `409 record_changed` for it too.
