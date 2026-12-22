@@ -98,6 +98,12 @@
 //! The public site address (`settings.public_site_url`) is checked by the
 //! same rule as the media base URL, because links are built on it by plain
 //! concatenation too (`crate::domain::public_urls`).
+//!
+//! The switch of the `staging_seed` task (`settings.staging_seed.enabled`,
+//! ADR 0113) is a boolean that every file writes out, like
+//! `settings.media.serve_storage`. Whether the task may run is not decided
+//! here: the task asks `crate::domain::staging_seed`, of which the switch is
+//! only the first guard.
 
 use std::{
     net::IpAddr,
@@ -131,6 +137,7 @@ use crate::domain::{
         ExpirationError, JwtSecret, LocationsError, TokenLocation, check_expiration,
         check_locations,
     },
+    staging_seed::ENABLED_KEY,
     throttle::{AccountThrottle, AddressThrottle},
     totp_secret::TotpEncryptionKey,
 };
@@ -182,7 +189,29 @@ pub struct Settings {
     /// default.
     #[serde(deserialize_with = "public_site_url")]
     pub public_site_url: BaseUrl,
+    /// Whether the `staging_seed` task may run (ADR 0113).
+    pub staging_seed: StagingSeedSettings,
 }
+
+/// The switch of the `staging_seed` task, which fills an empty staging
+/// database with invented content (ADR 0113 §2). Only that task reads it,
+/// and it is one of four guards: with the switch on, the task still refuses
+/// production's addresses, an unconfirmed run and a database that holds a
+/// row (`crate::domain::staging_seed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StagingSeedSettings {
+    /// `false` in every committed configuration. Production's file reads
+    /// `STAGING_SEED_ENABLED`, whose default is `false` too, and only
+    /// staging's manifests set it to `true`. A boolean and nothing else: any
+    /// other word stops every command, so a misspelt value never counts as
+    /// either answer.
+    pub enabled: bool,
+}
+
+/// The full key of [`StagingSeedSettings::enabled`], for error messages; the
+/// same key that the task's refusal names.
+pub const STAGING_SEED_ENABLED_KEY: &str = ENABLED_KEY;
 
 /// The full key of [`Settings::public_site_url`], for error messages.
 pub const PUBLIC_SITE_URL_KEY: &str = "settings.public_site_url";
@@ -1044,8 +1073,8 @@ pub enum SettingsError {
          {MIGRATION_LOCK_TIMEOUT_MS_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
-         (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage) and \
-         {PUBLIC_SITE_URL_KEY}; see config/test.yaml for an example"
+         (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage), \
+         {PUBLIC_SITE_URL_KEY} and {STAGING_SEED_ENABLED_KEY}; see config/test.yaml for an example"
     )]
     Missing,
     /// A key is missing, unknown or has the wrong type.
@@ -2098,6 +2127,11 @@ mod tests {
     /// The `public_site_url` of the committed test configuration.
     const SITE_URL: &str = "http://localhost";
 
+    /// The `staging_seed` value of the committed configuration files: off.
+    fn staging_seed() -> Value {
+        json!({ "enabled": false })
+    }
+
     /// The `image_optimisation` value of the committed configuration files.
     fn image_optimisation() -> Value {
         json!({ "pixel_budget": 50_000_000, "png": png() })
@@ -2131,6 +2165,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "media": media,
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
             "import": import(),
         })
     }
@@ -2168,6 +2203,7 @@ mod tests {
             "import": { "source_database_url": source },
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
         })
     }
 
@@ -2195,6 +2231,7 @@ mod tests {
             "import": import(),
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
         })
     }
 
@@ -2214,6 +2251,7 @@ mod tests {
             "import": import(),
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
         })
     }
 
@@ -2233,6 +2271,7 @@ mod tests {
             "import": import(),
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
         })
     }
 
@@ -2362,6 +2401,7 @@ mod tests {
                     serve_storage: false,
                 },
                 public_site_url: BaseUrl::parse(SITE_URL).expect("valid"),
+                staging_seed: StagingSeedSettings { enabled: false },
             }
         );
     }
@@ -2389,6 +2429,7 @@ mod tests {
             "import": import(),
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
         })
     }
 
@@ -2571,6 +2612,7 @@ mod tests {
                 "import": {},
                 "media": media(),
                 "public_site_url": SITE_URL,
+                "staging_seed": staging_seed(),
             }))
             .0,
             "settings.import"
@@ -2590,6 +2632,7 @@ mod tests {
                 "import": { "source_database_url": "", "source_url": "" },
                 "media": media(),
                 "public_site_url": SITE_URL,
+                "staging_seed": staging_seed(),
             }))
             .0,
             "settings.import.source_url"
@@ -2755,6 +2798,51 @@ mod tests {
     }
 
     #[test]
+    fn the_staging_seeds_switch_is_a_boolean_that_every_file_writes_out() {
+        let mut section = with_media(&media());
+        for enabled in [false, true] {
+            section["staging_seed"] = json!({ "enabled": enabled });
+            let settings = Settings::from_section(Some(&section)).expect("valid");
+            assert_eq!(settings.staging_seed.enabled, enabled);
+        }
+        // Nothing but a boolean is an answer: not a word that some reader
+        // takes for one, not a number and not an empty value.
+        for value in [
+            json!("true"),
+            json!("yes"),
+            json!(1),
+            json!(null),
+            json!(""),
+        ] {
+            section["staging_seed"] = json!({ "enabled": value });
+            assert_eq!(invalid(&section).0, STAGING_SEED_ENABLED_KEY, "{value}");
+        }
+        section["staging_seed"] = json!({ "enabled": false, "force": true });
+        assert_eq!(invalid(&section).0, "settings.staging_seed.force");
+        // No default in the code: a file without the switch is refused, so
+        // each one says in writing that it is off.
+        section["staging_seed"] = json!({});
+        assert_eq!(
+            invalid(&section),
+            (
+                "settings.staging_seed".to_owned(),
+                "missing field `enabled`".to_owned()
+            )
+        );
+        section
+            .as_object_mut()
+            .expect("an object")
+            .remove("staging_seed");
+        assert_eq!(
+            invalid(&section),
+            (
+                SETTINGS_KEY.to_owned(),
+                "missing field `staging_seed`".to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn nested_or_empty_media_directories_are_refused_at_their_key() {
         for (key, value, expected_path, expected_message) in [
             ("root", "", "settings.media.root", "root is empty"),
@@ -2810,6 +2898,7 @@ mod tests {
                 "image_optimisation": { "pixel_budget": value, "png": png() },
                 "media": media(),
                 "public_site_url": SITE_URL,
+                "staging_seed": staging_seed(),
                 "import": import(),
             })
         };
@@ -2831,6 +2920,7 @@ mod tests {
             "image_optimisation": { "png": png() },
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
             "import": import(),
         }));
         assert_eq!(path, "settings.image_optimisation");
@@ -2874,6 +2964,7 @@ mod tests {
                     "import": import(),
                     "media": media(),
                     "public_site_url": SITE_URL,
+                    "staging_seed": staging_seed(),
                 }),
                 "settings",
             ),
@@ -2904,6 +2995,7 @@ mod tests {
                     "import": import(),
                     "media": media(),
                     "public_site_url": SITE_URL,
+                    "staging_seed": staging_seed(),
                 }),
                 "settings",
             ),
@@ -3001,6 +3093,7 @@ mod tests {
                     "import": import(),
                     "media": media(),
                     "public_site_url": SITE_URL,
+                    "staging_seed": staging_seed(),
                 }),
                 "settings",
             ),
@@ -3372,6 +3465,7 @@ mod tests {
             "import": import(),
             "media": media(),
             "public_site_url": SITE_URL,
+            "staging_seed": staging_seed(),
             "admin_uii": {},
         });
         let message = Settings::from_section(Some(&section))

@@ -959,6 +959,7 @@ impl Hooks for App {
         tasks.register(tasks::orphan_sweep::OrphanSweep);
         tasks.register(tasks::content_normalize::ContentNormalize);
         tasks.register(tasks::enqueue_media_trash_purge::EnqueueMediaTrashPurge);
+        tasks.register(tasks::staging_seed::StagingSeed);
         // tasks-inject (do not remove)
     }
 

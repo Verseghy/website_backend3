@@ -1,6 +1,6 @@
 # 0040. Local seed account, and every `db seed` refused in production
 
-- Status: Accepted (2026-11-01)
+- Status: Amended by [0113](0113-a-staging-seed-task-with-four-guards-against-production.md) (2026-12-22)
 - Decision questions: none: records the maintainer's answer of 2026-10-25 to the decision-register item D10 (research: DECISIONS R9), the pre-import production invariant, and the answer of 2026-11-01 to the third register's item D120 (research: DECISIONS R24), which allows the seed account's published password. One of the guards that the answer to D10 accepted refuses `db seed` in production, so the CLI pre-check of [ADR 0024](0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md) §4, layer 3, refuses more than that bullet lists, and the seed creates accounts in a way that [ADR 0006](0006-admin-authentication-and-account-lifecycle.md) §4 does not list. This ADR amends both. D23 set the precedent that a guard stricter than its ADR is recorded in an amending ADR ([ADR 0028](0028-guardrails-as-built-wider-checks-and-a-fail-closed-hook.md)). The answer to D120 adds a fourth item to the values that public-safety rule 1 allows, so this ADR also amends [ADR 0034](0034-test-hashes-and-throwaway-keys-refused-in-production.md) §2.
 
 ## Context

@@ -241,3 +241,8 @@ settings:
   # media library's copied URLs start with it (ADR 0015 §5), here the test
   # server.
   public_site_url: "http://localhost"
+  # The staging_seed task (ADR 0113), which fills an empty staging database
+  # with invented content. Off everywhere but on staging: `db seed` fills this
+  # environment's database (ADR 0040).
+  staging_seed:
+    enabled: false

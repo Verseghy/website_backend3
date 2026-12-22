@@ -1,6 +1,6 @@
 # 0014. One host: backend3.microshift.verseghy-gimnazium.net
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0113](0113-a-staging-seed-task-with-four-guards-against-production.md) (2026-12-22)
 - Decision questions: Q16
 
 ## Context
