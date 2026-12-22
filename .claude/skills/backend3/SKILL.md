@@ -1075,7 +1075,8 @@ apart (ADR 0016 §4).
    under them.
 3. **Idempotent**: two runs give the same result as one, because the
    `CronJob` retries a failed run. A task that needs the uploads volume only
-   enqueues a job for the worker (ADR 0015 §3). The one task that reads the
+   enqueues a job for the worker (ADR 0015 §3), as
+   `enqueue_media_trash_purge` does. The one task that reads the
    volume itself, `orphan_sweep`, runs by hand in a backend3 pod, which
    mounts it, never as a `CronJob`, and it too only lists the files and
    leaves their removal to the `DeleteOwnedFiles` job (research: DECISIONS
@@ -1394,8 +1395,8 @@ this recipe follows.
    does not fail (ADR 0016, "What must be true").
 5. **Outcome**: a job that works on a row records its outcome there
    (ADR 0016 §3), and a reconciliation task re-enqueues the rows still
-   marked as not done. A job whose work is files (`DeleteOwnedFiles`, the
-   media trash purge, the sitemap) has no row to mark: its outcome is the
+   marked as not done. A job whose work is files (`DeleteOwnedFiles`,
+   `PurgeMediaTrash`, the sitemap) has no row to mark: its outcome is the
    state of the files, a failure leaves only orphans that nothing refers to
    (ADR 0011 §6), and its recovery is an operator's `jobs retry` once the
    cause is fixed (`AGENTS.md`, "Queue workers"). The owned files of a job
@@ -1926,7 +1927,8 @@ ADR 0111), is answered whole as well, after `list_query::refuse_parameters`,
 and the admin reads it as the `media` list with the `trash` filter. Code that
 takes a file or a folder out of `uploads/` calls
 `models::media_library::trash::delete`, which moves it into the media trash
-with its `media_delete` entry, and never removes it itself; the media trash
+with its `media_delete` entry, and never removes it itself (the 30-day
+clean-up does, `models::media_library::trash::clean_up`); the media trash
 has no table, so a type with a trash of its own is not the way to add one
 (its `MediaTrash` joins `REGISTRY` with `deletes_by_id` false).
 A column that holds the path of a library file, as `banners.image` does, joins

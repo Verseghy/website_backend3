@@ -9,6 +9,8 @@
 //!
 //! - [`delete_owned_files`]: `DeleteOwnedFiles`, which removes the owned
 //!   files that a purge left unreferenced (ADR 0011 §6).
+//! - [`purge_media_trash`]: `PurgeMediaTrash`, which deletes for good what
+//!   has been in the media trash for more than 30 days (ADR 0015 §5).
 //! - [`read_only_queue`]: not a worker, but the queue of a server that starts
 //!   on a read-only database (ADR 0003).
 //! - [`queue_table`]: not a worker either, but the set-up of the queue's
@@ -21,5 +23,6 @@
 
 pub mod delete_owned_files;
 pub mod migration_locks;
+pub mod purge_media_trash;
 pub mod queue_table;
 pub mod read_only_queue;

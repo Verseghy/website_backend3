@@ -470,7 +470,9 @@ pub fn changed_fields_details(names: &[String]) -> Map<String, Value> {
 /// path twice; any other upload and a new folder have no old one.
 ///
 /// - `old_path`: where the file was, below `media.root`; `None` (`null`) for
-///   a new file or folder.
+///   a new file or folder, and for an item of the media trash whose former
+///   path no entry tells, which the 30-day clean-up deletes for good with
+///   both paths `null` (`media_trash::leftover_step`).
 /// - `new_path`: where it is now; `None` for a file that is gone.
 /// - `size`: its size in bytes; `None` for a folder, which has none
 ///   (ADR 0053).

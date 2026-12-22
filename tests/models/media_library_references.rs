@@ -78,7 +78,13 @@ const fn deleted_at(trashed: bool) -> &'static str {
 }
 
 /// Stores an invented issue of 2026-12-14 and returns its id.
-async fn issue(ctx: &AppContext, title: &str, pdf: &str, cover: &str, trashed: bool) -> i64 {
+pub(super) async fn issue(
+    ctx: &AppContext,
+    title: &str,
+    pdf: &str,
+    cover: &str,
+    trashed: bool,
+) -> i64 {
     let deleted = deleted_at(trashed);
     insert(
         ctx,
@@ -92,7 +98,13 @@ async fn issue(ctx: &AppContext, title: &str, pdf: &str, cover: &str, trashed: b
 }
 
 /// Stores an invented banner at the 0-based `position` and returns its id.
-async fn banner(ctx: &AppContext, alt: &str, image: &str, position: i32, trashed: bool) -> i64 {
+pub(super) async fn banner(
+    ctx: &AppContext,
+    alt: &str,
+    image: &str,
+    position: i32,
+    trashed: bool,
+) -> i64 {
     let deleted = deleted_at(trashed);
     insert(
         ctx,

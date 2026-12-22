@@ -31,9 +31,11 @@
 //! the item holds the file that the record names, and the library has none at
 //! that path now. After „Csere” (ADR 0109), or an upload under the old name,
 //! the record shows the live file and needs none of the item, and neither
-//! does a record whose file a trashed folder never held. This reading of
-//! D332, whose words are "while a Diáktoll issue or a partner banner uses the
-//! file", is as built (awaiting the maintainer).
+//! does a record whose file a trashed folder never held. The maintainer
+//! confirmed this reading of D332 ("As built: only while the record still
+//! needs it", research: DECISIONS R81 (D365)). The 30-day clean-up
+//! (`super::trash::clean_up`) deletes an item by the same rule and keeps one
+//! that a record still needs until none does (D367).
 //!
 //! **The check and a save at the same time.** The check is the last one
 //! before the rename, and no lock joins it with a record's save. For an image

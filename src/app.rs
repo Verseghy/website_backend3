@@ -20,7 +20,9 @@
 //!   admin's post, colleague or author answer, cannot send as stored is
 //!   logged once per row and process; research: DECISIONS R77 (D358)), the
 //!   handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]: the media
-//!   settings and the file-owner registry, ADR 0011 §6), the
+//!   settings and the file-owner registry, ADR 0011 §6), the handle of the
+//!   `PurgeMediaTrash` worker ([`MediaTrash`]: the media settings, ADR 0015
+//!   §5), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
@@ -205,7 +207,7 @@ use crate::{
     settings::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
-    workers::{delete_owned_files::OwnedFiles, read_only_queue},
+    workers::{delete_owned_files::OwnedFiles, purge_media_trash::MediaTrash, read_only_queue},
 };
 
 /// The Loco application.
@@ -609,7 +611,8 @@ impl Hooks for App {
     /// [`PostLinks`]), the public API's media base ([`PublicMedia`]), the
     /// once-log of both APIs' row warnings ([`RowWarnings`]), the handles of the
     /// `DeleteOwnedFiles` worker
-    /// ([`OwnedFiles`]), whose file-owner registry it checks, the session
+    /// ([`OwnedFiles`]), whose file-owner registry it checks, the handle of
+    /// the `PurgeMediaTrash` worker ([`MediaTrash`]), the session
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
     /// ([`SignInRules`]),
@@ -684,6 +687,8 @@ impl Hooks for App {
         // plain identifier, because the worker writes the names into SQL.
         ctx.shared_store
             .insert(OwnedFiles::new(&settings).map_err(Error::wrap)?);
+        // The PurgeMediaTrash worker's volume (ADR 0015 §5).
+        ctx.shared_store.insert(MediaTrash::new(&settings));
         // The session refresh's absolute limit (ADR 0006 §1, §8), from the
         // same validated settings.
         ctx.shared_store.insert(SessionLimits::new(&settings));
@@ -936,6 +941,9 @@ impl Hooks for App {
         queue
             .register(crate::workers::delete_owned_files::Worker::build(ctx))
             .await?;
+        queue
+            .register(crate::workers::purge_media_trash::Worker::build(ctx))
+            .await?;
         Ok(())
     }
 
@@ -950,6 +958,7 @@ impl Hooks for App {
         tasks.register(tasks::rebuild_search_text::RebuildSearchText);
         tasks.register(tasks::orphan_sweep::OrphanSweep);
         tasks.register(tasks::content_normalize::ContentNormalize);
+        tasks.register(tasks::enqueue_media_trash_purge::EnqueueMediaTrashPurge);
         // tasks-inject (do not remove)
     }
 
