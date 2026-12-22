@@ -4,30 +4,32 @@
 //!
 //! An answer never fails on a stored value that backend3 would not have
 //! written: it answers `null` or `[]`, or leaves the value out, and logs a
-//! warning that names the row. The public post does so for a gallery that is
-//! no array of strings, an image value that names no file and a post whose
-//! author is in the trash (`v1::posts`; public-api.md §2.3, §6.2, DEC-5d,
-//! DEC-5f), and the admin's colleague and author answers for an image value
-//! that names no file (`admin::colleagues`, `admin::authors`). Such a row
-//! stays as it is until someone fixes it, so a warning on every answer would
-//! repeat one line for as long: `/api/v1` needs no session, so any client
-//! could fill the log with copies of it, and every load of an admin list or
-//! record that shows the row would log it again. The copies cost log volume
-//! on the small edge node and take the place of other lines in the log
-//! writer's bounded queue, which drops what does not fit (AGENTS.md, "The log
-//! writer"). So a handler asks [`RowWarnings::first`] before it logs, and
-//! logs only the first sighting of each [`RowWarning`] in the process, as
-//! the read path of a stored body logs each fallback once
+//! warning that names the row. The public post and the public list of posts
+//! do so for an image value that names no file and for a post without a live
+//! author, and the post also for a gallery that is no array of strings
+//! (`v1::posts`; public-api.md §2.3, §6.2, DEC-5d, DEC-5f). The admin's post,
+//! colleague and author answers do so for an image value that names no file
+//! (`admin::posts`, whose gallery may hold several, `admin::colleagues`,
+//! `admin::authors`). Such a row stays as it is until someone fixes it, so a
+//! warning on every answer would repeat one line for as long: `/api/v1` needs
+//! no session, so any client could fill the log with copies of it, and every
+//! load of an admin list or record that shows the row would log it again. The
+//! copies cost log volume on the small edge node and take the place of other
+//! lines in the log writer's bounded queue, which drops what does not fit
+//! (AGENTS.md, "The log writer"). So a handler asks [`RowWarnings::first`]
+//! before it logs, and logs only the first sighting of each [`RowWarning`] in
+//! the process, as the read path of a stored body logs each fallback once
 //! (`models::content_serve`, editor.md §8.2, ADR 0108 §4). For the admin's
-//! two, the maintainer chose once per row and process over one warning per
-//! answer on 2026-12-21 (research: DECISIONS R77 (D358)).
+//! colleagues and authors, the maintainer chose once per row and process over
+//! one warning per answer on 2026-12-21 (research: DECISIONS R77 (D358)); the
+//! admin's posts follow the same rule.
 //!
 //! Both APIs share one registry, which is why this module sits beside their
 //! modules rather than in either. Each handler names the kinds of its own
 //! warnings ([`RowWarning::kind`]). The admin's image warning has a kind of
-//! its own, [`ADMIN_IMAGE`], apart from the `image` that the public post logs
-//! on its author's row, so that each API logs its own line, with its own
-//! context, once.
+//! its own, [`ADMIN_IMAGE`], apart from the kinds that the public post and
+//! list log on a post's row and their `image` on its author's, so that each
+//! API logs its own lines, with their own context, once.
 //!
 //! What has been logged is kept in a bounded set (`OnceLog`, the read path's
 //! own, with [`ROW_WARNING_CAPACITY`] keys): once it is full it says so once
@@ -43,21 +45,25 @@ use crate::domain::rich_text::serve::{OnceLog, Sighting};
 
 /// How many row warnings a process remembers, so that a restored backup
 /// whose every row needed every warning still logs each once. A post's
-/// public answer logs at most three on the post's row (its index image, one
-/// of its gallery's two kinds and one of its author's two) and one on its
-/// author's row (the author's picture); the admin logs one on each author's
-/// and each colleague's row ([`ADMIN_IMAGE`]). The legacy site holds 576
-/// posts, 49 authors and 70 colleagues (data-migration.md §6.1, §6.4, §6.5),
-/// about 1,900 keys: the bound holds a site several times that size. A key is
-/// 40 bytes on a 64-bit target, and a hash set of 16,384 of them has 32,768
-/// slots of 41 bytes, about 1.3 MB.
+/// public answers, its own and the list's, which share their kinds, log at
+/// most three on the post's row (its index image, one of its gallery's two
+/// kinds and one of its author's two) and one on its author's row (the
+/// author's picture); the admin takes one key on each post's, author's and
+/// colleague's row ([`ADMIN_IMAGE`]), whatever the number of a post's bad
+/// images. The legacy site holds 576 posts, 49 authors and 70 colleagues
+/// (data-migration.md §6.1, §6.4, §6.5): four keys a post, two an author and
+/// one a colleague are about 2,500, so the bound holds a site more than six
+/// times that size. A key is 40 bytes on a 64-bit target, and a hash set of
+/// 16,384 of them has 32,768 slots of 41 bytes, about 1.3 MB.
 pub const ROW_WARNING_CAPACITY: usize = 16_384;
 
-/// The kind of the admin's warning about an author's or a colleague's
-/// stored image that names no file, on that row (`admin::authors`,
-/// `admin::colleagues`; research: DECISIONS R77 (D358)). It is not the
-/// public post's `image`, which names the same author's row: each API logs
-/// its own line once.
+/// The kind of the admin's warning about a post's, an author's or a
+/// colleague's stored image that names no file, on that row
+/// (`admin::posts`, `admin::authors`, `admin::colleagues`; research:
+/// DECISIONS R77 (D358)). It is none of the public API's kinds, which name
+/// the same posts' and authors' rows: each API logs its own lines once. A
+/// post has several images, its index image and its gallery's, under this one
+/// kind: the first answer that meets the row logs a line for each bad one.
 pub const ADMIN_IMAGE: &str = "admin_image";
 
 /// One warning about one stored row: the key of the once-log.
@@ -173,7 +179,7 @@ mod tests {
     fn the_admins_image_warning_is_apart_from_the_public_posts() {
         // The public post logs `image` on its author's row; the admin's own
         // kind on the same row is logged once more, and then never again,
-        // and a colleague with the same id is another row.
+        // and a colleague or a post with the same id is another row.
         let warnings = RowWarnings::new(ROW_WARNING_CAPACITY);
         let public = RowWarning {
             table: "authors",
@@ -188,10 +194,13 @@ mod tests {
         assert!(warnings.first(admin));
         assert!(!warnings.first(admin));
         assert!(!warnings.first(public));
-        assert!(warnings.first(RowWarning {
-            table: "colleagues",
-            ..admin
-        }));
+        for table in ["colleagues", "posts"] {
+            assert!(warnings.first(RowWarning { table, ..admin }), "{table}");
+        }
+        // The public post's own kinds are on the post's row, and the admin's
+        // one key there leaves them apart too.
+        assert!(warnings.first(warning(5, "index_image")));
+        assert!(!warnings.first(warning(5, ADMIN_IMAGE)));
     }
 
     #[test]
@@ -208,11 +217,12 @@ mod tests {
 
     #[test]
     fn the_capacity_holds_every_warning_of_a_site_several_times_the_legacy_one() {
-        // 3,000 posts with three keys on each and one on its author's row,
-        // and 1,000 authors and 1,000 colleagues with the admin's one: about
-        // five times the legacy site's 576 posts and more than ten times its
-        // 49 authors and 70 colleagues (data-migration.md §6.1, §6.4, §6.5).
-        const { assert!(ROW_WARNING_CAPACITY >= 3_000 * 3 + 1_000 * 2 + 1_000) };
+        // 3,000 posts with the public answer's three keys and the admin's
+        // one on each, 1,000 authors with one of each API, and 1,000
+        // colleagues with the admin's: about five times the legacy site's 576
+        // posts and more than ten times its 49 authors and 70 colleagues
+        // (data-migration.md §6.1, §6.4, §6.5).
+        const { assert!(ROW_WARNING_CAPACITY >= 3_000 * 4 + 1_000 * 2 + 1_000) };
     }
 
     #[cfg(target_pointer_width = "64")]

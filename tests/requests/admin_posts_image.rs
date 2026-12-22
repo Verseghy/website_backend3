@@ -9,7 +9,12 @@
 //! the file is read, so that no file is stored for it. The upload: the writer
 //! lock, also for a post that is published while the file arrives. The edit: it
 //! keeps the image or brings an earlier one back, names no other and cannot
-//! clear it. No step removes a file. What the index image's upload shares with
+//! clear it. A stored value that names no file, the index image or an entry of
+//! the gallery, is answered as no image, with warnings logged once per post
+//! and process within the once-log's bound (research: DECISIONS R77 (D358)),
+//! apart from the public post's own about the same row, and a context without
+//! that log answers `500` on every route that answers a post and writes
+//! nothing. No step removes a file. What the index image's upload shares with
 //! the gallery's, `POST /api/admin/posts/{id}/images`, runs here over both
 //! routes (`UPLOAD_ROUTES`): a full volume, a refusal before the file, a post
 //! that the path cannot name, and a save that fails after its file is stored;
@@ -40,7 +45,11 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::admin::{JSON_BODY_LIMIT, media::media_uploads},
+    controllers::{
+        admin::{JSON_BODY_LIMIT, media::media_uploads},
+        row_warnings::{ROW_WARNING_CAPACITY, RowWarnings},
+        v1::posts::ROUTE as POST_ROUTE,
+    },
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::{Permission, Role},
@@ -55,7 +64,10 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::{
-    admin_authors_image::{assert_uploads, files},
+    admin_authors_image::{
+        PUBLIC_TARGET, assert_internal_error, assert_no_uploads, assert_uploads, files, warnings_of,
+    },
+    admin_colleagues_image::WARNINGS_TARGET,
     admin_media_upload::{assert_refused, part, post_parts, session_cookie, use_volume},
     admin_posts_write::{
         LINKS, LIST, PUBLISH, create, fields, flagged, granted, history, post, request_id, send,
@@ -65,9 +77,16 @@ use super::{
     request_log::Log,
 };
 use crate::support::{
-    ADMIN_ORIGIN, TempMedia, admin_probe::account_with, image_fixture, time_limit, with_app,
-    with_server,
+    ADMIN_ORIGIN, TempMedia,
+    admin_probe::account_with,
+    fixtures::{self, posts::GALLERY},
+    image_fixture, public_get, time_limit,
+    trash::{bulk_step, call, post_json},
+    with_app, with_server,
 };
+
+/// The module whose log lines the admin's warnings are.
+const TARGET: &str = "backend3::controllers::admin::posts";
 
 /// The folder of the posts' images on the volume and in their addresses.
 const FOLDER: &str = "posts_images";
@@ -587,7 +606,7 @@ async fn a_save_that_fails_after_the_file_is_stored_is_500_and_changes_no_row() 
         let warnings: Vec<_> = log
             .take()
             .into_iter()
-            .filter(|(_, line)| line["target"] == "backend3::controllers::admin::posts")
+            .filter(|(_, line)| line["target"] == TARGET)
             .collect();
         let posts: Vec<_> = warnings
             .iter()
@@ -708,6 +727,312 @@ async fn a_draft_that_came_without_an_image_needs_one_at_its_next_save() {
         let response = send(&server, &ctx, &Method::PUT, &path, &user, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.json::<Value>()["title"], json!("Más"));
+    })
+    .await;
+}
+
+/// Stores `index_image` and the JSON array `images` as post `id`'s images in
+/// SQL, as a row changed outside backend3 holds them.
+async fn store_images(ctx: &AppContext, id: i64, index_image: &str, images: &str) {
+    write(
+        ctx,
+        &format!(
+            "UPDATE posts SET index_image = '{index_image}', images = '{images}' WHERE id = {id}"
+        ),
+    )
+    .await;
+}
+
+/// `GET path` as `user`.
+async fn read(server: &TestServer, ctx: &AppContext, user: &User, path: &str) -> TestResponse {
+    send_raw(server, ctx, &Method::GET, path, Some(user), String::new()).await
+}
+
+/// Reads each of `paths` as `user`, each answered `200`, and returns the
+/// warnings of the admin's post handlers that the reads logged.
+async fn warnings_of_reads(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    paths: &[&str],
+) -> Vec<(String, Value)> {
+    let (log, guard) = Log::capture();
+    for path in paths {
+        let response = read(server, ctx, user, path).await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+    }
+    drop(guard);
+    warnings_of(&log, TARGET)
+}
+
+#[tokio::test]
+async fn a_stored_image_that_names_no_file_warns_once_per_post_and_process() {
+    // A legacy value that no address can name (ADR 0015 §3) is answered as no
+    // image, with a warning that names the post and no value of the row, logged
+    // the first time that the process answers the row and never again until it
+    // restarts, however often a list or a record shows it (research: DECISIONS
+    // R77 (D358)). A post has several images under its one key: the answer that
+    // is the first to meet the row logs a line for each bad one.
+    with_server(|server, ctx| async move {
+        let _volume = use_volume(&ctx, 0);
+        let app = (&server, &ctx);
+        let user = writer(&ctx).await;
+        let id = create(&server, &ctx, &user, "Alma hír").await;
+        let other = create(&server, &ctx, &user, "Körte hír").await;
+        store_images(&ctx, id, "../uploads/kep.png", "[]").await;
+        let path = format!("{LIST}/{id}");
+        let other_path = format!("{LIST}/{other}");
+
+        // The record, then the list twice and the record again: one warning.
+        let paths = [path.as_str(), LIST, LIST, path.as_str()];
+        let lines = warnings_of_reads(&server, &ctx, &user, &paths).await;
+        let [(text, line)] = &lines[..] else {
+            panic!("one warning for the row: {lines:?}");
+        };
+        assert_eq!(line["fields"]["post_id"], json!(id), "{text}");
+        assert_eq!(line["fields"]["folder"], "posts_images/index", "{text}");
+        assert!(text.contains("names no file"), "{text}");
+        assert!(!text.contains("Alma"), "{text}");
+        assert!(!text.contains("kep.png"), "{text}");
+
+        // The other row, answered without a warning so far, gets several bad
+        // values: each has its line in the list that shows them first, and
+        // neither row is logged again, whatever the route.
+        let index = stored(&ctx, other).await.index_image.expect("an image");
+        let gallery = r#"["a.png", "/kep.png", 7, ""]"#;
+        store_images(&ctx, other, &index, gallery).await;
+        let lines = warnings_of_reads(&server, &ctx, &user, &[LIST]).await;
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for (text, line) in &lines {
+            assert_eq!(line["fields"]["post_id"], json!(other), "{text}");
+            assert!(!text.contains("Körte"), "{text}");
+            assert!(!text.contains("kep.png"), "{text}");
+        }
+        let entries = lines
+            .iter()
+            .filter(|(_, line)| line["fields"]["folder"] == "posts_images");
+        assert_eq!(entries.count(), 2, "{lines:?}");
+        let items: Vec<_> = lines
+            .iter()
+            .filter_map(|(_, line)| line["fields"]["items"].as_u64())
+            .collect();
+        assert_eq!(items, [1], "{lines:?}");
+        let (log, guard) = Log::capture();
+        for (method, path) in [
+            (Method::GET, other_path.clone()),
+            (Method::GET, LIST.to_owned()),
+            (Method::GET, path.clone()),
+            (Method::DELETE, other_path.clone()),
+            (Method::GET, format!("{LIST}?trashed=true")),
+            (Method::POST, format!("{other_path}/restore")),
+        ] {
+            let response = call(&server, &ctx, method, &path, Some(&user)).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+        }
+        // An upload to the gallery saves the first row and answers it with its
+        // index image still bad, so it asks the same once-log as the reads.
+        let gallery = format!("{path}/images");
+        let response = post_parts(app, Some(&user), &gallery, &[still_gif()]).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let answered = response.json::<Value>();
+        assert_eq!(answered["index_image"], Value::Null, "{answered}");
+        drop(guard);
+        assert_eq!(warnings_of(&log, TARGET), [], "logged once already");
+
+        // A new index image fixes the first row and an edit the other's
+        // gallery; after a restart, which forgets what was logged, neither
+        // fixed row logs anything.
+        assert_eq!(upload(app, Some(&user), id).await.status_code(), 200);
+        let body = post("Körte hír");
+        let response = send(&server, &ctx, &Method::PUT, &other_path, &user, &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>()["images"],
+            json!(["/storage/posts_images/a.png"])
+        );
+        ctx.shared_store
+            .insert(RowWarnings::new(ROW_WARNING_CAPACITY));
+        let paths = [LIST, path.as_str(), other_path.as_str()];
+        let lines = warnings_of_reads(&server, &ctx, &user, &paths).await;
+        assert_eq!(lines, [], "the rows are fixed");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bulk_and_a_global_step_log_a_posts_bad_image_once_too() {
+    // They take the same step as the post's own routes, which makes the
+    // post's answer before its commit, and drop that answer. The global trash
+    // asks for `view logs` besides the post's own permission.
+    with_server(|server, ctx| async move {
+        let permissions = [Permission::EditPosts, Permission::ViewLogs];
+        let user = granted(&ctx, "lomtaros@example.test", &permissions).await;
+        write(&ctx, IMAGELESS_DRAFT).await;
+        store_images(&ctx, 900, "../uploads/kep.png", "[]").await;
+        let bulk = json!({"ids": [900]});
+        let global = json!({"records": [{"resource": "posts", "id": 900}]});
+        for expected in [1, 0] {
+            let (log, guard) = Log::capture();
+            let path = format!("{LIST}/delete");
+            for response in [
+                post_json(&server, &ctx, &path, &user, &bulk).await,
+                bulk_step(&server, &ctx, "restore", &user, &global).await,
+            ] {
+                assert_eq!(response.status_code(), StatusCode::OK);
+                let done = json!([{"resource": "posts", "id": 900, "refusal": null}]);
+                assert_eq!(response.json::<Value>()["results"], done);
+            }
+            drop(guard);
+            let lines = warnings_of(&log, TARGET);
+            assert_eq!(lines.len(), expected, "{lines:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_image_warnings_are_bounded_on_the_record_the_list_and_the_trash() {
+    // The once-log remembers at most its capacity of rows: here one, so the
+    // first row's warning is logged, the next row finds the log full, which
+    // the log says once in place of that warning, and nothing more is logged
+    // until the process restarts. The trash filter's list answers through
+    // the same log. The server's own capacity is the unit tests'
+    // (`controllers::row_warnings`).
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        write(
+            &ctx,
+            "INSERT INTO posts (id, title, color, content_text, preview_token, published, \
+             featured, index_image, deleted_at) VALUES \
+             (901, 'Alma', '#1E88E5', '', 'a', false, false, '../a.png', NULL), \
+             (902, 'Körte', '#1E88E5', '', 'b', false, false, '../a.png', NULL), \
+             (903, 'Szilva', '#1E88E5', '', 'c', false, false, '../a.png', CURRENT_TIMESTAMP)",
+        )
+        .await;
+        ctx.shared_store.insert(RowWarnings::new(1));
+        let (log, guard) = Log::capture();
+        for path in [
+            format!("{LIST}/901"),
+            format!("{LIST}/902"),
+            LIST.to_owned(),
+            format!("{LIST}?trashed=true"),
+        ] {
+            let response = read(&server, &ctx, &user, &path).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+        }
+        drop(guard);
+        let lines: Vec<_> = log
+            .take()
+            .into_iter()
+            .filter(|(_, line)| line["level"] == "WARN")
+            .collect();
+        let [(row, row_line), (full, full_line)] = &lines[..] else {
+            panic!("the first row's warning and the full log's: {lines:?}");
+        };
+        assert_eq!(row_line["target"], TARGET, "{row}");
+        assert_eq!(row_line["fields"]["post_id"], json!(901), "{row}");
+        assert_eq!(full_line["target"], WARNINGS_TARGET, "{full}");
+        assert_eq!(full_line["fields"]["capacity"], json!(1), "{full}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_context_without_the_once_log_answers_500_and_writes_nothing() {
+    // Every context that Loco builds has the once-log (`App::after_context`).
+    // One without it answers the admin's 500 on every route that answers a
+    // post and on the trash's bulk steps, rather than an answer that might log
+    // without a bound. Each handler takes the log before it writes anything or
+    // reads an upload's body, so no row, revision, activity entry, file or
+    // upload count changes.
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let app = (&server, &ctx);
+        let user = writer(&ctx).await;
+        write(&ctx, IMAGELESS_DRAFT).await;
+        write(
+            &ctx,
+            "INSERT INTO posts (id, title, color, content_text, preview_token, published, \
+             featured, deleted_at) \
+             VALUES (901, 'Lomtár', '#1E88E5', '', 'b', false, false, CURRENT_TIMESTAMP)",
+        )
+        .await;
+        let before = totals(&ctx).await;
+        let rows = [stored(&ctx, 900).await, stored(&ctx, 901).await];
+        assert!(ctx.shared_store.remove::<RowWarnings>().is_some());
+
+        let record = format!("{LIST}/900");
+        for path in [
+            LIST.to_owned(),
+            format!("{LIST}?trashed=true"),
+            record.clone(),
+        ] {
+            assert_internal_error(&read(&server, &ctx, &user, &path).await, &path);
+        }
+        let body = post("Új hír");
+        for (method, path) in [(Method::POST, LIST), (Method::PUT, record.as_str())] {
+            let response = send(&server, &ctx, &method, path, &user, &body).await;
+            assert_internal_error(&response, path);
+        }
+        for (route, _) in UPLOAD_ROUTES {
+            let path = format!("{record}/{route}");
+            let response = post_parts(app, Some(&user), &path, &[still_gif()]).await;
+            assert_internal_error(&response, &path);
+        }
+        for (method, path) in [
+            (Method::DELETE, record.clone()),
+            (Method::POST, format!("{LIST}/901/restore")),
+        ] {
+            let response = call(&server, &ctx, method, &path, Some(&user)).await;
+            assert_internal_error(&response, &path);
+        }
+        for (step, id) in [("delete", 900), ("restore", 901)] {
+            let path = format!("{LIST}/{step}");
+            let body = json!({ "ids": [id] });
+            let response = post_json(&server, &ctx, &path, &user, &body).await;
+            assert_internal_error(&response, &path);
+        }
+
+        assert_eq!(totals(&ctx).await, before);
+        let after = [stored(&ctx, 900).await, stored(&ctx, 901).await];
+        assert_eq!(after, rows);
+        assert_eq!(files(&volume), Vec::<PathBuf>::new());
+        assert_nothing_staged(&volume);
+        assert_no_uploads(&ctx);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_post_and_the_admin_each_log_a_posts_bad_image_once() {
+    // The public post logs its own warning about its index image, under a kind
+    // of its own, and the admin's answer its own about the same row: each line
+    // once per process, whichever comes first.
+    with_server(|server, ctx| async move {
+        fixtures::load(&ctx.db, &["Gallery"]).await;
+        store_images(&ctx, GALLERY, "../uploads/kep.png", "[]").await;
+        let user = writer(&ctx).await;
+        let public = POST_ROUTE.replace("{id}", &GALLERY.to_string());
+        let record = format!("{LIST}/{GALLERY}");
+        for expected in [1, 0] {
+            let (log, guard) = Log::capture();
+            let response = public_get(&server, &public).await;
+            assert_eq!(response.status_code(), StatusCode::OK);
+            assert_eq!(response.json::<Value>()["index_image"], Value::Null);
+            for path in [record.as_str(), LIST] {
+                let response = read(&server, &ctx, &user, path).await;
+                assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+            }
+            drop(guard);
+            let lines = log.take();
+            for target in [PUBLIC_TARGET, TARGET] {
+                let warned = lines
+                    .iter()
+                    .filter(|(_, line)| line["target"] == target && line["level"] == "WARN")
+                    .count();
+                assert_eq!(warned, expected, "{target}: {lines:?}");
+            }
+        }
     })
     .await;
 }

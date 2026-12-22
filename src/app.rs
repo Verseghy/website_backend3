@@ -17,10 +17,10 @@
 //!   API's media base ([`PublicMedia`]: `media.public_base_url`,
 //!   public-api.md §2.3), the once-log of the row warnings
 //!   ([`RowWarnings`]: each stored value that a public answer, or the
-//!   admin's colleague or author answer, cannot send as stored is logged once
-//!   per row and process; research: DECISIONS R77 (D358)), the handles
-//!   of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
-//!   the media settings and the file-owner registry, ADR 0011 §6), the
+//!   admin's post, colleague or author answer, cannot send as stored is
+//!   logged once per row and process; research: DECISIONS R77 (D358)), the
+//!   handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]: the media
+//!   settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
@@ -673,10 +673,10 @@ impl Hooks for App {
         // §2.3).
         ctx.shared_store.insert(PublicMedia::new(&settings));
         // The once-log of the warnings that public answers (public-api.md
-        // §6.2, DEC-5d, DEC-5f) and the admin's colleague and author answers
-        // (research: DECISIONS R77 (D358)) log about stored values they cannot
-        // send as stored, one per row and kind, so that a request loop or a
-        // list that is loaded again and again cannot flood the log.
+        // §6.2, DEC-5d, DEC-5f) and the admin's post, colleague and author
+        // answers (research: DECISIONS R77 (D358)) log about stored values
+        // they cannot send as stored, one per row and kind, so that a request
+        // loop or a list that is loaded again and again cannot flood the log.
         ctx.shared_store
             .insert(RowWarnings::new(ROW_WARNING_CAPACITY));
         // The handles of the DeleteOwnedFiles worker: the media settings and
