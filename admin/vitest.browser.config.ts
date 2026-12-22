@@ -30,6 +30,14 @@ import { defineConfig } from "vitest/config"
  * no stylesheet.
  */
 export default defineConfig({
+  // Vitest serves its own pages; Vite must serve none. Its default, "spa",
+  // answers a request for a missing file, such as the `/storage/...` images of
+  // the editing surface's tests, with `index.html`, and starts to load the
+  // whole admin behind it. With an empty Vite cache, as in CI, that finds
+  // packages which no test imports (Vitest has the imports of every test file
+  // scanned before the run), so Vite optimised them during the run, reloaded
+  // the tests' pages, and some never became ready. Now the file is a 404.
+  appType: "custom",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
