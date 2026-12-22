@@ -9,12 +9,14 @@
  * read-only grid of an account that may only list the weeks, and the week
  * editor of one that may save them, whose saves the stub records (`PUT` on
  * a week's path, ADR 0018 §4.4), with the dish pickers over
- * `/api/admin/dishes` and `/api/admin/dishes/picker`. The
- * test setup fails a test on a missing Hungarian key. Every day is invented.
+ * `/api/admin/dishes` and `/api/admin/dishes/picker`, and the grid's
+ * keyboard (§4.2), which `e2e/canteen-week-keyboard.spec.ts` enters a whole
+ * week with in a browser. The test setup fails a test on a missing Hungarian
+ * key. Every day is invented.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -743,6 +745,27 @@ async function takeOff(row: HTMLElement, name: string): Promise<void> {
   )
 }
 
+/**
+ * Picks the highlighted dish of the open search with Enter, once the search
+ * has answered what was typed.
+ *
+ * @param user - the test's user, whose keys go to the search box.
+ * @param name - the dish that the answer lists first.
+ */
+async function pickHighlighted(user: UserEvent, name: string): Promise<void> {
+  const search = await screen.findByRole("combobox", { name: picker.search })
+  await waitFor(() => {
+    expect(
+      screen.getByRole("listbox", { name: picker.offered })
+    ).toHaveAttribute("aria-busy", "false")
+  })
+  const highlighted = document.getElementById(
+    search.getAttribute("aria-activedescendant") ?? ""
+  )
+  expect(highlighted).toHaveTextContent(new RegExp(`^${name} `))
+  await user.keyboard("{Enter}")
+}
+
 /** The save of {@link W53} as loaded. */
 const W53_AS_LOADED: CanteenWeekRequest = {
   days: [
@@ -890,6 +913,157 @@ describe("the week editor", () => {
         dish_ids: [15, 12, null],
       }),
     })
+  })
+
+  it("moves with Tab from slot to slot, row by row, with a day's link after its slots, and to „Mentés” after the last row", async () => {
+    mountWeeks({ at: "/admin/canteen_weeks/2026/53", access: EDITOR_ACCESS })
+    const monday = await rowGroup("2026. 12. 28.")
+    await waitFor(() => {
+      expect(slotDish(monday, 2)).toBe("Rakott krumpli")
+    })
+    // The links stand behind the access gates, which answer a moment later.
+    await screen.findByRole("link", {
+      name: "2027. 01. 01. étlapjának szerkesztése",
+    })
+    expect(screen.getByText(texts.keyboard)).toBeInTheDocument()
+    const steps: HTMLElement[] = []
+    for (const { date, day } of W53.weekdays) {
+      const shown = `${date.replaceAll("-", ". ")}.`
+      const row = await rowGroup(shown)
+      steps.push(...([0, 1, 2] as const).map((slot) => slotButton(row, slot)))
+      if (day !== null) {
+        steps.push(
+          screen.getByRole("link", { name: `${shown} étlapjának szerkesztése` })
+        )
+      }
+    }
+    steps.push(screen.getByRole("button", { name: "Mentés" }))
+    expect(steps).toHaveLength(18)
+    steps[0]?.focus()
+    for (const step of steps.slice(1)) {
+      await userEvent.tab()
+      expect(step).toHaveFocus()
+    }
+    // And back, row by row.
+    for (const step of steps.slice(0, -1).reverse()) {
+      await userEvent.tab({ shift: true })
+      expect(step).toHaveFocus()
+    }
+  })
+
+  it("shows the course of each slot, soup, main dish and dessert on an empty row and the dishes' own on a filled one", async () => {
+    mountWeeks({ at: "/admin/canteen_weeks/2026/53", access: EDITOR_ACCESS })
+    /**
+     * What a row's slots say of their courses.
+     *
+     * @param row - the row's group.
+     * @returns the slots' descriptions, in their order.
+     */
+    const described = (row: HTMLElement) =>
+      ([0, 1, 2] as const).map((slot) => {
+        const ids = slotButton(row, slot).getAttribute("aria-describedby") ?? ""
+        return document.getElementById(ids)?.textContent
+      })
+    expect(described(await rowGroup("2026. 12. 29."))).toEqual([
+      "Fogás: Leves",
+      "Fogás: Főétel",
+      "Fogás: Desszert",
+    ])
+    const monday = await rowGroup("2026. 12. 28.")
+    await waitFor(() => {
+      expect(described(monday)).toEqual([
+        "Fogás: Főétel",
+        "Fogás: Leves",
+        "Fogás: Főétel",
+      ])
+    })
+  })
+
+  it("enters a row by keyboard alone, two main dishes included, leaves an empty row out, and saves", async () => {
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2027/1",
+      access: EDITOR_ACCESS,
+    })
+    const user = userEvent.setup()
+    const monday = await rowGroup("2027. 01. 04.")
+    /**
+     * Types a part of a dish's name on the focused slot, waits for the
+     * answer, picks the highlighted dish with Enter and goes on with Tab.
+     *
+     * @param row - the slot's row.
+     * @param slot - the slot's index.
+     * @param typed - what is typed.
+     * @param name - the dish that the search highlights first.
+     */
+    const enter = async (
+      row: HTMLElement,
+      slot: 0 | 1 | 2,
+      typed: string,
+      name: string
+    ) => {
+      await waitFor(() => {
+        expect(slotButton(row, slot)).toHaveFocus()
+      })
+      await user.keyboard(typed)
+      await pickHighlighted(user, name)
+      await waitFor(() => {
+        expect(slotDish(row, slot)).toBe(name)
+      })
+      await waitFor(() => {
+        expect(slotButton(row, slot)).toHaveFocus()
+      })
+      await user.tab()
+    }
+    slotButton(monday, 0).focus()
+    await enter(monday, 0, "hús", "Húsleves")
+    await enter(monday, 1, "túrós", "Túrós csusza")
+    // The third slot offers desserts first: its course is switched with the
+    // arrow keys, one Tab after the search box, and the slot shows it.
+    await user.keyboard("{Enter}")
+    const search = await screen.findByRole("combobox", { name: picker.search })
+    await waitFor(() => {
+      expect(search).toHaveFocus()
+    })
+    await user.tab()
+    expect(
+      screen.getByRole("radio", { name: hu.enums.dish_course.dessert })
+    ).toHaveFocus()
+    await user.keyboard("{ArrowUp}")
+    expect(
+      screen.getByRole("radio", { name: hu.enums.dish_course.main_dish })
+    ).toBeChecked()
+    expect(within(monday).getAllByText("Fogás: Főétel")).toHaveLength(2)
+    await user.tab({ shift: true })
+    expect(search).toHaveFocus()
+    await user.keyboard("krumpli")
+    await pickHighlighted(user, "Rakott krumpli")
+    await waitFor(() => {
+      expect(slotButton(monday, 2)).toHaveFocus()
+    })
+    // A wrong dish goes with Backspace, and another one is typed in its place.
+    await user.keyboard("{Backspace}")
+    expect(slotDish(monday, 2)).toBeUndefined()
+    await user.keyboard("lencse")
+    await pickHighlighted(user, "Lencsefőzelék")
+    await waitFor(() => {
+      expect(slotButton(monday, 2)).toHaveFocus()
+    })
+    // Tuesday to Friday stay empty: twelve slots, then „Mentés”.
+    for (let step = 0; step < 13; step += 1) {
+      await user.tab()
+    }
+    expect(screen.getByRole("button", { name: "Mentés" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(saves).toEqual([
+      {
+        days: W01.weekdays.map(({ date }, index) => ({
+          date,
+          loaded: null,
+          dish_ids: index === 0 ? [14, 15, 12] : [null, null, null],
+        })),
+      },
+    ])
   })
 
   it("asks in the page before a save that empties a loaded day's row, and saves only after „Mentés és törlés”", async () => {

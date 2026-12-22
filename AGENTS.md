@@ -399,8 +399,10 @@ course when there is one. The week view's test,
 `admin/e2e/canteen-weeks.spec.ts`, reads three weeks of them: 2026-W53
 holds no seeded day, 2027-W01 only its Monday, 2027-01-04, and 2026-W43
 the Saturday 2026-10-24 with exactly its soup and main dish, and its save
-writes its own days only in a random week of 2030 to 2039. A seed day
-added in one of those weeks changes what that test expects.
+writes its own days only in a random week of 2030 to 2039. The week
+editor's keyboard test, `admin/e2e/canteen-week-keyboard.spec.ts`, writes
+its days in a random week of 2028 or 2029. A seed day added in one of those
+weeks changes what these tests expect.
 
 Public-safety rule 1 allows the password in three files only: this one,
 `src/domain/seed.rs` and `admin/e2e/seed-account.ts` (ADR 0040 §5, which

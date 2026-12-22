@@ -4,13 +4,22 @@
  * course and the typed term, how it shows the answer's groups with each
  * dish's usage count and, for a repeated name, the last day, what it gives
  * its holder, the inline create „Új étel” with its refusals, and how it shows
- * a dish in the trash; and its pure helpers. In the single-day form it is
- * tested in `canteen-days/CanteenDayForm.test.tsx`, and in a browser in
- * `e2e/canteen-day-form.spec.ts`. The rules are the server's
- * (`tests/requests/admin_dish_picker.rs`).
+ * a dish in the trash; what the week editor's grid adds to a slot, its
+ * keyboard (whose pure rules `slot-keys.test.ts` tests) and its course under
+ * the label; and its pure helpers. In the single-day form it is tested in
+ * `canteen-days/CanteenDayForm.test.tsx`, in the week editor in
+ * `canteen-weeks/CanteenWeekPage.test.tsx`, and in a browser in
+ * `e2e/canteen-day-form.spec.ts` and `e2e/canteen-week-keyboard.spec.ts`.
+ * The rules are the server's (`tests/requests/admin_dish_picker.rs`).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -21,7 +30,7 @@ import {
   type GetManyParams,
 } from "ra-core"
 import { useState } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { keyMessage, refusalError } from "@/api/error-envelope"
 import type { DishCourse } from "@/bindings/DishCourse"
@@ -43,6 +52,7 @@ import {
   hasExactName,
   shownGroups,
   slotCourse,
+  type DishPickerControlProps,
 } from "./DishPicker"
 
 const { picker } = hu.app.form
@@ -138,6 +148,8 @@ interface PickerStubs {
  *   read, a create that the test does not expect, and {@link DISHES} as the
  *   live dishes, which the slot's read answers at once.
  * @param defaultCourse - the slot's own course.
+ * @param grid - what the week editor's grid asks of its slots; by default
+ *   nothing, as the single-day form.
  * @returns the stubs that the control called, and its callbacks' stubs.
  */
 function mount(
@@ -149,7 +161,8 @@ function mount(
     getMany = (ids) =>
       Promise.resolve({ data: dishes.filter(({ id }) => ids.includes(id)) }),
   }: PickerStubs = {},
-  defaultCourse: DishCourse = "main_dish"
+  defaultCourse: DishCourse = "main_dish",
+  grid: Pick<DishPickerControlProps, "keyboardEntry" | "showCourse"> = {}
 ) {
   const read = vi.fn((_resource: string, params: DishPickerParams) =>
     getDishPicker(params)
@@ -175,6 +188,7 @@ function mount(
           setValue(next)
         }}
         buttonRef={buttonRef}
+        {...grid}
       />
     )
   }
@@ -222,6 +236,23 @@ const optionNames = () =>
 /** The name of the dish that the slot shows. */
 const shown = () =>
   screen.queryAllByRole("listitem").map((item) => item.textContent)
+
+/** Waits until the open search has answered what the search box holds. */
+const answered = () =>
+  waitFor(() => {
+    expect(
+      screen.getByRole("listbox", { name: picker.offered })
+    ).toHaveAttribute("aria-busy", "false")
+  })
+
+/** The props with which the week editor's grid mounts its slots. */
+const GRID = { keyboardEntry: true, showCourse: true } as const
+
+/** The two ways in which a slot is mounted: the grid's, and the form's. */
+const SLOTS = [
+  { where: "the week editor's grid", grid: GRID },
+  { where: "the single-day form", grid: {} },
+] as const
 
 describe("the dish picker's answer", () => {
   it("asks for the slot's course with an empty term, and shows each group under its course with the usage counts", async () => {
@@ -335,6 +366,46 @@ describe("choosing a dish", () => {
     ).toHaveAttribute("aria-selected", "true")
   })
 
+  it.each(SLOTS)(
+    "picks once in $where however long Enter is held, and does not open the search again",
+    async ({ grid }) => {
+      const user = userEvent.setup()
+      const { onChange } = mount(null, {}, "main_dish", grid)
+      await user.click(opener(picker.choose))
+      await searchBox()
+      await answered()
+      // The second entry, so that a second pick, of the first one, shows.
+      await user.keyboard("{ArrowDown}{Enter>8/}")
+      expect(onChange.mock.calls).toEqual([[9]])
+      expect(opener(picker.replace)).toHaveFocus()
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    }
+  )
+
+  it.each(SLOTS)(
+    "only opens the search in $where when Enter is held on the slot's button",
+    async ({ grid }) => {
+      const user = userEvent.setup()
+      const { onChange } = mount(null, {}, "main_dish", grid)
+      opener(picker.choose).focus()
+      await user.keyboard("{Enter>8}")
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).toHaveFocus()
+      })
+      await answered()
+      // Still held down, now in the search box. By hand: user-event starts
+      // each of its calls with a press that is no repeat.
+      const search = screen.getByRole("combobox")
+      fireEvent.keyDown(search, { key: "Enter", repeat: true })
+      fireEvent.keyDown(search, { key: "Enter", repeat: true })
+      expect(onChange).not.toHaveBeenCalled()
+      expect(search).toHaveFocus()
+      // The next press of its own picks.
+      await user.keyboard("{/Enter}{Enter}")
+      expect(onChange.mock.calls).toEqual([[8]])
+    }
+  )
+
   it("chooses nothing from the answer to an earlier term", async () => {
     const { onChange } = mount(null)
     await userEvent.click(opener(picker.choose))
@@ -364,6 +435,327 @@ describe("choosing a dish", () => {
     await waitFor(() => {
       expect(shown()).toEqual([fill(picker.unavailable, { name: "#42" })])
     })
+  })
+})
+
+describe("a popup that fades out", () => {
+  // jsdom runs no animation, so Base UI would take the popup away at once.
+  // Here its fading never ends, and the popup stays as it is in a browser
+  // for the first moments after it closed.
+  const { prototype } = Element
+  const original = Object.getOwnPropertyDescriptor(prototype, "getAnimations")
+
+  /** Lets every element's animation run without an end. */
+  const fadeForever = () => {
+    Object.defineProperty(prototype, "getAnimations", {
+      configurable: true,
+      value: () => [
+        {
+          finished: new Promise<never>(() => undefined),
+          effect: null,
+        },
+      ],
+    })
+  }
+
+  afterEach(() => {
+    if (original === undefined) {
+      Reflect.deleteProperty(prototype, "getAnimations")
+    } else {
+      Object.defineProperty(prototype, "getAnimations", original)
+    }
+  })
+
+  it.each(SLOTS)(
+    "has given the focus back to the button of $where already, after Enter, a click and Escape",
+    async ({ grid }) => {
+      fadeForever()
+      const user = userEvent.setup()
+      const { onChange } = mount(null, {}, "main_dish", grid)
+      await user.click(opener(picker.choose))
+      await searchBox()
+      await answered()
+      await user.keyboard("{Enter}")
+      expect(onChange).toHaveBeenLastCalledWith(8)
+      // The popup is still there, and no longer holds the focus.
+      expect(screen.getByRole("combobox")).toBeInTheDocument()
+      expect(opener(picker.replace)).toHaveFocus()
+
+      await user.click(opener(picker.replace))
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).toHaveFocus()
+      })
+      await answered()
+      await user.click(
+        screen.getByRole("option", { name: /^Palacsinta .*2026\./ })
+      )
+      expect(onChange).toHaveBeenLastCalledWith(9)
+      expect(screen.getByRole("combobox")).toBeInTheDocument()
+      expect(opener(picker.replace)).toHaveFocus()
+
+      await user.keyboard("{Enter}")
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).toHaveFocus()
+      })
+      await user.keyboard("{Escape}")
+      expect(screen.getByRole("combobox")).toBeInTheDocument()
+      expect(opener(picker.replace)).toHaveFocus()
+      expect(onChange).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it("leaves the focus where the editor has moved it when an inline create is answered later", async () => {
+    fadeForever()
+    const user = userEvent.setup()
+    let answer: () => void = () => undefined
+    const { onChange } = mount(
+      null,
+      {
+        getDishPicker: ({ term }) =>
+          Promise.resolve({ data: term === "" ? ANSWER : NOTHING }),
+        createDishInPicker: ({ name, course }) =>
+          new Promise((resolve) => {
+            answer = () => {
+              resolve({ data: { id: 34, name, course, version: V } })
+            }
+          }),
+      },
+      "main_dish",
+      GRID
+    )
+    const elsewhere = document.createElement("button")
+    document.body.append(elsewhere)
+    try {
+      opener(picker.choose).focus()
+      await user.keyboard("Lecsó")
+      await screen.findByRole("option", {
+        name: fill(own.create, { name: "Lecsó" }),
+      })
+      await user.keyboard("{Enter}")
+      elsewhere.focus()
+      answer()
+      await waitFor(() => {
+        expect(onChange).toHaveBeenLastCalledWith(34)
+      })
+      expect(elsewhere).toHaveFocus()
+    } finally {
+      elsewhere.remove()
+    }
+  })
+})
+
+describe("a slot of the week editor's grid (ADR 0018 §4.2)", () => {
+  it.each([
+    { keys: "typed without a pause between the keys", delay: null },
+    { keys: "typed one after another", delay: 20 },
+  ])(
+    "opens the search with the characters on the slot's button, $keys, and picks with Enter",
+    async ({ delay }) => {
+      const user = userEvent.setup({ delay })
+      const { read, onChange } = mount(null, {}, "main_dish", GRID)
+      await user.tab()
+      expect(opener(picker.choose)).toHaveFocus()
+      // With a space, which would press the button of a closed slot.
+      await user.keyboard("r sajt")
+      const search = await searchBox()
+      await waitFor(() => {
+        expect(search).toHaveFocus()
+      })
+      expect(search).toHaveValue("r sajt")
+      // The caret stands after them, so that the typing goes on.
+      expect((search as HTMLInputElement).selectionStart).toBe(6)
+      await waitFor(() => {
+        expect(read).toHaveBeenLastCalledWith(
+          "dishes",
+          expect.objectContaining({ term: "r sajt", course: "main_dish" })
+        )
+      })
+      await waitFor(() => {
+        expect(
+          screen.getByRole("listbox", { name: picker.offered })
+        ).toHaveAttribute("aria-busy", "false")
+      })
+      await user.keyboard("{Enter}")
+      expect(onChange).toHaveBeenLastCalledWith(8)
+      // The focus is back on the slot, from which Tab goes on.
+      await waitFor(() => {
+        expect(opener(picker.replace)).toHaveFocus()
+      })
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    }
+  )
+
+  it("starts each opening afresh: empty with Enter, with the character alone when typed", async () => {
+    const user = userEvent.setup()
+    mount(null, {}, "main_dish", GRID)
+    await user.tab()
+    await user.keyboard("sajt")
+    expect(await searchBox()).toHaveValue("sajt")
+    await user.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    })
+    expect(opener(picker.choose)).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(await searchBox()).toHaveValue("")
+    await user.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    })
+    await user.keyboard("p")
+    expect(await searchBox()).toHaveValue("p")
+  })
+
+  it("asks the server for the typed characters at once, never for all dishes first", async () => {
+    const user = userEvent.setup()
+    const { read } = mount(null, {}, "main_dish", GRID)
+    await user.tab()
+    await user.keyboard("s")
+    await waitFor(() => {
+      expect(read).toHaveBeenCalled()
+    })
+    await answered()
+    expect(read.mock.calls.map(([, { term }]) => term)).toEqual(["s"])
+  })
+
+  it("goes on with the open search when a character is typed on its button, and gives the search box the focus at once", async () => {
+    const user = userEvent.setup()
+    mount(null, {}, "main_dish", GRID)
+    await user.tab()
+    await user.keyboard("r")
+    const search = await searchBox()
+    await waitFor(() => {
+      expect(search).toHaveFocus()
+    })
+    // Back on the button, with the popup still open.
+    opener(picker.choose).focus()
+    await user.keyboard(" ")
+    expect(search).toHaveFocus()
+    await user.keyboard("s")
+    expect(search).toHaveValue("r s")
+  })
+
+  it.each([
+    { shortcut: "Ctrl+S", keys: "{Control>}s{/Control}" },
+    { shortcut: "Alt+S", keys: "{Alt>}s{/Alt}" },
+    { shortcut: "Command+S", keys: "{Meta>}s{/Meta}" },
+  ])("leaves $shortcut to the browser", async ({ keys }) => {
+    const user = userEvent.setup()
+    mount(null, {}, "main_dish", GRID)
+    await user.tab()
+    // Heard after the slot's own handler: what it left of the key's default.
+    const prevented: boolean[] = []
+    const listen = (event: Event) => {
+      prevented.push(event.defaultPrevented)
+    }
+    window.addEventListener("keydown", listen)
+    try {
+      await user.keyboard(keys)
+    } finally {
+      window.removeEventListener("keydown", listen)
+    }
+    // The modifier's own press and the letter's.
+    expect(prevented).toEqual([false, false])
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+  })
+
+  it("types a character of AltGr, which Windows reports with Ctrl and Alt", async () => {
+    const user = userEvent.setup()
+    mount(null, {}, "main_dish", GRID)
+    await user.tab()
+    await user.keyboard("{Control>}{Alt>}{AltGraph>}@")
+    expect(await searchBox()).toHaveValue("@")
+  })
+
+  it("opens nothing for a key that an input method composes with", async () => {
+    mount(null, {}, "main_dish", GRID)
+    const button = opener(picker.choose)
+    button.focus()
+    fireEvent.keyDown(button, { key: "a", isComposing: true })
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    // The same press without the composition opens the search.
+    fireEvent.keyDown(button, { key: "a" })
+    expect(await searchBox()).toHaveValue("a")
+  })
+
+  it.each(["Delete", "Backspace"])(
+    "takes its dish off with %s, whose „×” is no Tab stop, and keeps the focus",
+    async (key) => {
+      const user = userEvent.setup()
+      const { onChange } = mount(8, {}, "main_dish", GRID)
+      await waitFor(() => {
+        expect(shown()).toEqual(["Rántott sajt"])
+      })
+      await user.tab()
+      expect(opener(picker.replace)).toHaveFocus()
+      expect(opener(picker.replace)).toHaveAttribute(
+        "aria-keyshortcuts",
+        "Delete Backspace"
+      )
+      await user.keyboard(`{${key}}`)
+      expect(onChange).toHaveBeenLastCalledWith(null)
+      expect(shown()).toEqual([])
+      expect(opener(picker.choose)).toHaveFocus()
+      // An empty slot has nothing to take off.
+      expect(opener(picker.choose)).not.toHaveAttribute("aria-keyshortcuts")
+      await user.keyboard(`{${key}}`)
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    }
+  )
+
+  it("shows its course, which follows the switch in the search and the chosen dish, and is its own again once empty", async () => {
+    const user = userEvent.setup()
+    mount(null, {}, "soup", GRID)
+    const course = (name: string) => fill(own.slot_course, { course: name })
+    expect(opener(picker.choose)).toHaveAccessibleDescription(
+      course(courses.soup)
+    )
+    // Two steps to another course: open the slot, choose the course.
+    await user.click(opener(picker.choose))
+    await user.click(
+      await screen.findByRole("radio", { name: courses.main_dish })
+    )
+    expect(opener(picker.choose)).toHaveAccessibleDescription(
+      course(courses.main_dish)
+    )
+    await user.click(
+      await screen.findByRole("option", { name: /^Palacsinta .*2026\./ })
+    )
+    await waitFor(() => {
+      expect(opener(picker.replace)).toHaveAccessibleDescription(
+        course(courses.dessert)
+      )
+    })
+    await waitFor(() => {
+      expect(opener(picker.replace)).toHaveFocus()
+    })
+    await user.keyboard("{Delete}")
+    expect(opener(picker.choose)).toHaveAccessibleDescription(
+      course(courses.soup)
+    )
+  })
+
+  it("leaves the single-day form's slot as it is: no typing on its button, „×” in the Tab order, no course under its label", async () => {
+    const user = userEvent.setup()
+    const { onChange } = mount(8)
+    await waitFor(() => {
+      expect(shown()).toEqual(["Rántott sajt"])
+    })
+    await user.tab()
+    expect(
+      screen.getByRole("button", {
+        name: fill(picker.remove, { name: "Rántott sajt" }),
+      })
+    ).toHaveFocus()
+    await user.tab()
+    const button = opener(picker.replace)
+    expect(button).toHaveFocus()
+    await user.keyboard("s{Delete}")
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(button).not.toHaveAttribute("aria-keyshortcuts")
+    expect(button).not.toHaveAccessibleDescription()
   })
 })
 

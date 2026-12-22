@@ -327,7 +327,18 @@ ADR 0005 (bindings) before changing anything here.
   creates a dish of the slot's course inline unless a dish of that course
   has the typed name, which the server marks (`exact`; research:
   DECISIONS R66 (D306)); it reads the server's order and marks and never
-  sorts, filters or folds a name itself. An
+  sorts, filters or folds a name itself. In the week editor Tab moves
+  through the slots row by row and Enter picks the highlighted dish
+  (ADR 0018 §4.2), so its slots ask the picker for `keyboardEntry`, which
+  makes a slot's button its one Tab stop, and for `showCourse`, which shows
+  the slot's course under its label. Another control in a row goes after its
+  slots, never between them. The slot's other keys (typing opens the search,
+  Delete or Backspace take the dish off, whose „×” is no Tab stop there) are
+  choices that the ADR does not state; they and the pure rules are in
+  `src/resources/dishes/slot-keys.ts`. The dish picker gives the focus back to
+  its button itself when a dish is chosen or Escape closes the popup: Base UI
+  does so only once the popup has faded out, and a Tab pressed before that is
+  lost. A browser test of it must not wait between the two keys. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long
