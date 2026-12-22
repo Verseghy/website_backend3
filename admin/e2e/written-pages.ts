@@ -31,6 +31,29 @@ export function writtenPage(start = "E2E oldal"): {
 }
 
 /**
+ * Creates a hidden page without a body through the API, as the page form's
+ * create does (the server's create takes no body).
+ *
+ * @param page - the signed-in page.
+ * @param start - the title's first words, as {@link writtenPage} takes them.
+ * @returns the page's id, which the test deletes ({@link purgePages}).
+ */
+export async function createHiddenPage(
+  page: Page,
+  start: string
+): Promise<number> {
+  const { title } = writtenPage(start)
+  const response = await page.request.post("/api/admin/pages", {
+    // A write with the session cookie needs the admin's origin (ADR 0044).
+    headers: { Origin: new URL(page.url()).origin },
+    data: { title, slug: null, published: false },
+  })
+  expect(response.status()).toBe(201)
+  const { id } = (await response.json()) as { readonly id: number }
+  return id
+}
+
+/**
  * Deletes pages for good, whether they are live, in the trash or already
  * gone. No menu item may refer to one of them.
  *

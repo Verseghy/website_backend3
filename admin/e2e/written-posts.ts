@@ -15,8 +15,11 @@
  *   answers `404`.
  */
 import { randomUUID } from "node:crypto"
+import { readFile } from "node:fs/promises"
 
 import { expect, type Page } from "@playwright/test"
+
+import { imageFixture } from "./image-field.ts"
 
 /**
  * A unique title for a written post.
@@ -25,6 +28,39 @@ import { expect, type Page } from "@playwright/test"
  */
 export function writtenPostTitle(): string {
   return `E2E lomtárbejegyzés ${randomUUID().slice(0, 8)}`
+}
+
+/**
+ * Creates a draft without a body through the API, as the post form's create
+ * does (the server's create takes no body). It writes an index image, so the
+ * spec runs `createMediaRoot` first (`image-field.ts`).
+ *
+ * @param page - the signed-in page.
+ * @returns the draft's id, which the test deletes ({@link purgePosts}).
+ */
+export async function createDraft(page: Page): Promise<number> {
+  const buffer = await readFile(imageFixture("gif/still.gif"))
+  const fields = JSON.stringify({
+    title: writtenPostTitle(),
+    description: null,
+    date: "2026-12-01",
+    label_ids: [],
+    author_id: null,
+    color: "#8E24AA",
+    featured: false,
+    published: false,
+  })
+  const response = await page.request.post("/api/admin/posts", {
+    // A write with the session cookie needs the admin's origin (ADR 0044).
+    headers: { Origin: new URL(page.url()).origin },
+    multipart: {
+      fields,
+      file: { name: "kep.gif", mimeType: "image/gif", buffer },
+    },
+  })
+  expect(response.status()).toBe(201)
+  const { id } = (await response.json()) as { readonly id: number }
+  return id
 }
 
 /**

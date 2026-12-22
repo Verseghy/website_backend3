@@ -353,7 +353,9 @@ ADR 0005 (bindings) before changing anything here.
   account may not give or take away (ADR 0007 §6). A long
   form puts its inputs into the tabs of `src/resources/FormTabs.tsx`, whose
   closed panels stay mounted, so every save sends all of them, and a refused
-  save opens the tab of the refused input. A help text is the `helperText` of
+  save opens the tab of the refused input. A tab marked `wide` widens the form
+  while it is open, as „Tartalom” does for the body editor's 960 px surface.
+  A help text is the `helperText` of
   an input, a `resources.<resource>.help.*` key. A record's own image is an
   `ImageInput` (`src/resources/ImageInput.tsx`), never the kit's: it shows,
   replaces and clears the image, and refuses a wrong type or size at once.
@@ -898,6 +900,18 @@ ADR 0005 (bindings) before changing anything here.
   `window` or the constants `vite.config.ts` defines
   (`__CLIPBOARD_RECORDER__`); everything else gets its configuration as
   arguments or props.
+- **The look of a body (editor.md §11).** `src/rich-text/vfg-content.css`
+  styles stored content as website_frontend2 does, below `.vfg-content` only.
+  It is unlayered, so inside that element it beats every Tailwind utility: a
+  node view styles its content inline, and marks its chrome (buttons, badges)
+  with `data-vfg-ui`, where the utilities work. A style that only the editor
+  needs goes into `src/components/site-rich-text/editing-surface.css`.
+  `vfg-content.css` declares Roboto in 400 and 700; declare no other Roboto
+  face anywhere, least of all an italic one, which would replace the slant
+  that the site shows.
+- **Fonts and images are files.** `build.assetsInlineLimit` is 0, because the
+  CSP refuses the `data:` addresses that Vite writes for small ones;
+  `src/recorder/production-bundle.test.ts` checks the build.
 - **Development-only code stays out of production.** The clipboard recorder
   (`src/recorder/`, editor.md §13.1) is reachable only through the dynamic
   import that `src/main.tsx` guards with `__CLIPBOARD_RECORDER__`: always on
@@ -920,7 +934,7 @@ npm ci
 npm run lint        # ESLint, including the local/ rules of eslint-rules/
 npm run typecheck   # tsc -b --noEmit over the app, the scripts and the E2E suite
 npm test            # Vitest: unit tests, i18n completeness checks, licence-policy tests
-npm run test:browser  # the paste tests in Chromium, Firefox and WebKit (below)
+npm run test:browser  # the paste and editing surface tests in Chromium, Firefox and WebKit (below)
 npm run licenses    # the production-dependency licence check
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
@@ -1031,6 +1045,10 @@ WebKit through Vitest's browser mode (`vitest.browser.config.ts`,
 each engine's CSSOM (editor.md §13.5). It needs the same browsers as the
 E2E suite (`npx playwright install --with-deps chromium firefox webkit`) but
 no running backend3; the `Admin test` CI job runs it after `npm test`. The
-same files also run under jsdom with `npm test`. `vitest` and
+same files also run under jsdom with `npm test`. A `*.browser.test.tsx` file
+runs only in the browsers: it measures the layout and the cascade of the
+admin's real stylesheets, which jsdom does not compute
+(`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
+the body editor's surface). Its tests import `@/index.css` themselves. `vitest` and
 `@vitest/browser-playwright` move together: vitest names the plugin's exact
 version as its peer (one Dependabot group).

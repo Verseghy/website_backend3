@@ -57,7 +57,9 @@ if (hasWindow && typeof window.ResizeObserver !== "function") {
 // jsdom's `scrollTo` only reports "Not implemented" on its virtual console.
 // ra-core scrolls to the top when a list changes its page or sort, which
 // the list screens' tests do, so it gets an inert stand-in: nothing scrolls.
-if (hasWindow) {
+// A real browser (`vitest.browser.config.ts`) lays out and scrolls, and keeps
+// its own functions.
+if (hasWindow && navigator.userAgent.includes("jsdom")) {
   window.scrollTo = () => {}
   // jsdom has no `scrollIntoView`, which the history panel calls.
   Element.prototype.scrollIntoView = () => {}

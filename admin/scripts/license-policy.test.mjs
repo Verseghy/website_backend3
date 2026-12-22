@@ -323,6 +323,7 @@ describe("the committed license-policy.json (ADR 0027)", () => {
         "minimatch@11.0.12": "BlueOak-1.0.0",
         "@isaacs/nonrecursive-glob-match@1.1.0": "BlueOak-1.0.0",
         "@fontsource-variable/inter@5.3.2": "OFL-1.1",
+        "@fontsource/roboto@5.3.1": "OFL-1.1",
         "caniuse-lite@1.0.30001819": "CC-BY-4.0",
         // glob 14 is BlueOak-1.0.0 and already in the installed tree as a
         // development dependency; it must not reach production unreviewed.

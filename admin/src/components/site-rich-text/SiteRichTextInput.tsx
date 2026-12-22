@@ -42,15 +42,17 @@
  *     loaded version can put a body into the form then, and the editor
  *     compares it with the stored body only once that is known.
  *
+ * The body stands on the editing surface (`EditingSurface.tsx`), 960 px wide
+ * and styled as website_frontend2 shows it, whatever the admin's theme and
+ * window are (editor.md §11).
+ *
  * `requireImageAlt` and `noPendingUploads` (§4.5) come with the alt blocker
- * and the uploads, later units; the editing surface's styling and its
- * 960 px width too.
+ * and the uploads, later units.
  *
  * {@link UnreadRichTextGuard} stands in for the input while its page has
  * not read the stored body yet, so that a version loaded meanwhile is not
  * saved past the editor either.
  */
-import { EditorContent } from "@tiptap/react"
 import { AlertTriangle } from "lucide-react"
 import { FieldTitle, useInput, useNotify, type Validator } from "ra-core"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
@@ -69,10 +71,12 @@ import {
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
 
+import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
 import type { MeasureImage } from "./MediaButtons"
 import { REFUSAL_REASONS } from "./refusal-reasons"
 import { SiteToolbar } from "./SiteToolbar"
 import { useSiteEditor } from "./use-site-editor"
+import { useSurfaceRoom } from "./use-surface-room"
 
 /** The props of {@link SiteRichTextInput}. */
 export interface SiteRichTextInputProps {
@@ -240,6 +244,7 @@ export function SiteRichTextInput({
     editable: !readOnly,
     refused: refusal !== undefined,
     attributes: {
+      class: CONTENT_CLASS,
       role: "textbox",
       "aria-multiline": "true",
       "aria-labelledby": labelId,
@@ -248,6 +253,10 @@ export function SiteRichTextInput({
     notify: onNotice,
     placeholder: t("editor.placeholder"),
   })
+
+  // How the body is seen, not what it is: neither goes into the form.
+  const room = useSurfaceRoom()
+  const [phone, setPhone] = useState(false)
 
   // Asked only while the document is empty (once something is typed, the
   // save no longer empties the body), and only over a stored body that
@@ -340,8 +349,10 @@ export function SiteRichTextInput({
           </AlertDescription>
         </Alert>
       )}
+      {/* `min-w-0`: the field is a grid, whose items are otherwise at least
+          as wide as their content, and so the page as the surface. */}
       <div
-        className="rounded-md border border-input"
+        className="min-w-0 rounded-md border border-input"
         onBlur={(event) => {
           // Leaving the toolbar for the editing surface is no blur of the
           // input.
@@ -357,14 +368,19 @@ export function SiteRichTextInput({
             disabled={readOnly}
             measureImage={measureImage}
             onNotice={onNotice}
+            view={
+              <SurfaceButtons
+                room={room}
+                phone={phone}
+                onPhoneChange={setPhone}
+              />
+            }
           />
         )}
-        {/* The hint of an empty editor is the stock Placeholder's
-            `data-placeholder` on its first block, which the site
-            schema's CSS does not style (editor.md §4.3 row 14). */}
-        <EditorContent
+        <EditingSurface
           editor={editor}
-          className="min-h-48 p-3 [&_.ProseMirror]:min-h-44 [&_.ProseMirror]:outline-none [&_.is-editor-empty:first-child]:before:pointer-events-none [&_.is-editor-empty:first-child]:before:float-left [&_.is-editor-empty:first-child]:before:h-0 [&_.is-editor-empty:first-child]:before:text-muted-foreground [&_.is-editor-empty:first-child]:before:content-[attr(data-placeholder)]"
+          containerRef={room.containerRef}
+          phone={phone}
         />
       </div>
       <InputHelperText helperText={helperText} />

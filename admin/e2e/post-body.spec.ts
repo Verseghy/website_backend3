@@ -14,17 +14,12 @@
  * test (`written-posts.ts`); its title holds none of the terms that
  * `posts.spec.ts` searches for. The list is never opened.
  */
-import { readFile } from "node:fs/promises"
-
 import type { Page, Request } from "@playwright/test"
 
+import { openBody } from "./body-editor.ts"
 import { expect, signIn, test } from "./fixtures.ts"
-import { createMediaRoot, imageFixture } from "./image-field.ts"
-import {
-  expectPostFormRead,
-  purgePosts,
-  writtenPostTitle,
-} from "./written-posts.ts"
+import { createMediaRoot } from "./image-field.ts"
+import { createDraft, expectPostFormRead, purgePosts } from "./written-posts.ts"
 
 /** The table's own style and its body's, as the editor writes them. */
 const TABLE =
@@ -51,53 +46,6 @@ test.afterEach(async ({ page }) => {
   written = []
   await purgePosts(page, ids)
 })
-
-/**
- * Creates a draft without a body through the API, as the post form's create
- * does (the server's create takes no body).
- *
- * @param page - the signed-in page.
- * @returns the draft's id.
- */
-async function createDraft(page: Page): Promise<number> {
-  const buffer = await readFile(imageFixture("gif/still.gif"))
-  const fields = JSON.stringify({
-    title: writtenPostTitle(),
-    description: null,
-    date: "2026-12-01",
-    label_ids: [],
-    author_id: null,
-    color: "#8E24AA",
-    featured: false,
-    published: false,
-  })
-  const response = await page.request.post("/api/admin/posts", {
-    // A write with the session cookie needs the admin's origin (ADR 0044).
-    headers: { Origin: new URL(page.url()).origin },
-    multipart: {
-      fields,
-      file: { name: "kep.gif", mimeType: "image/gif", buffer },
-    },
-  })
-  expect(response.status()).toBe(201)
-  const { id } = (await response.json()) as { readonly id: number }
-  written.push(id)
-  return id
-}
-
-/**
- * Opens the „Tartalom” tab of the post form on screen.
- *
- * @param page - the test's page.
- * @returns the body editor's editing surface, once the body is read and the
- *   surface may be changed.
- */
-async function openBody(page: Page) {
-  await page.getByRole("tab", { name: "Tartalom", exact: true }).click()
-  const body = page.getByRole("textbox", { name: "Tartalom", exact: true })
-  await expect(body).toHaveAttribute("contenteditable", "true")
-  return body
-}
 
 /**
  * Presses „Mentés és szerkesztés” and waits for the post's `PUT`.
@@ -138,6 +86,7 @@ test.describe("the body of a post", () => {
   }) => {
     await signIn(page)
     const id = await createDraft(page)
+    written.push(id)
     // The methods of the page's own requests for the post's body (those of
     // `page.request` are not the page's).
     const bodyReads: string[] = []

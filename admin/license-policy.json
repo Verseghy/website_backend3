@@ -53,6 +53,11 @@
       "reason": "The Inter variable font that the shadcn base-vega preset imports; its font files ship in admin/dist. FSF lists the SIL Open Font License 1.1 as a free licence for fonts. The font files are separate works served beside the program, an aggregate under AGPL-3.0 §5, not combined with it. Scoped to this package so that no code can arrive under a font licence (ADR 0027)."
     },
     {
+      "package": "@fontsource/roboto",
+      "license": "OFL-1.1",
+      "reason": "The Roboto font, 400 and 700, which the body editor shows a body with, as website_frontend2 does (ADR 0013 §9); its font files ship in admin/dist. OFL-1.1 and the aggregate for the reasons given for @fontsource-variable/inter. Accepted by the maintainer for this package (research: DECISIONS R9 (D16)); scoped to it (ADR 0027)."
+    },
+    {
       "package": "caniuse-lite",
       "license": "CC-BY-4.0",
       "reason": "Browser-support data that browserslist reads at build time (through the shadcn package's tooling); none of it is bundled. FSF: CC BY 4.0 is compatible with all versions of the GNU GPL. It is a licence for data, not software, so it is scoped to this package (ADR 0027)."

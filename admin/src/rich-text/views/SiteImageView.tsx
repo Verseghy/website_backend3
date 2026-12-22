@@ -6,8 +6,10 @@
  * "p" })`), so it renders phrasing content only: a `span` wrapper, the
  * image, and the chrome of spans and buttons; the alt dialog is portalled
  * out. The chrome carries `data-vfg-ui`, which the editor stylesheet keeps
- * apart from the content's styles (§11.2), and is not editable text. It
- * shows:
+ * apart from the content's styles (§11.2), and is not editable text. The
+ * content around it stays white under the admin's dark theme, so the chrome
+ * has the theme's own ground, text and font, for which its buttons are made.
+ * It shows:
  *
  * - the red „Alt szöveg hiányzik” badge while the alt text is missing or
  *   blank (POS-C03); the badge and the alt button open the alt dialog;
@@ -16,7 +18,11 @@
  * - the state of an upload that is still running or failed (§4.3 row 13).
  *
  * The image itself is shown with the stored shape's box: block, centred,
- * at most the column's width, at its display width.
+ * at most the column's width, at its display width, and with the height of its
+ * ratio before the file has loaded, as a browser gives it from the stored
+ * `width` and `height`. It and the wrapper are content to the editor
+ * stylesheet, whose reset takes the utility classes and those two attributes'
+ * effect off them, so both are styled inline.
  */
 import { useState } from "react"
 import type { ReactNodeViewProps } from "@tiptap/react"
@@ -42,7 +48,7 @@ export function SiteImageView({ node, updateAttributes }: ReactNodeViewProps) {
   const attributes = node.attrs as SiteImageAttributes
   const missingAlt = isAltMissing(attributes.alt)
   return (
-    <NodeViewWrapper as="span" className="relative block">
+    <NodeViewWrapper as="span" style={{ display: "block" }}>
       <img
         src={attributes.src ?? undefined}
         alt={attributes.alt ?? ""}
@@ -56,12 +62,16 @@ export function SiteImageView({ node, updateAttributes }: ReactNodeViewProps) {
             attributes.displayWidth === null
               ? undefined
               : `${attributes.displayWidth}px`,
+          aspectRatio:
+            attributes.ratio === null
+              ? undefined
+              : `auto 1 / ${attributes.ratio}`,
         }}
       />
       <span
         data-vfg-ui=""
         contentEditable={false}
-        className="flex flex-wrap items-center justify-center gap-1 pt-1"
+        className="mt-1 flex flex-wrap items-center justify-center gap-1 rounded-md bg-background p-1 font-sans text-sm text-foreground not-italic"
       >
         {missingAlt ? (
           <Button

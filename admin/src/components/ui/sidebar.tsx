@@ -95,6 +95,11 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // A key that something in the page has handled is not the sidebar's:
+      // Ctrl+B in the body editor makes the text bold.
+      if (event.defaultPrevented) {
+        return
+      }
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
         (event.metaKey || event.ctrlKey)

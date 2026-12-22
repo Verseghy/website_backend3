@@ -8,9 +8,9 @@ primitives in the `base-vega` style, installed by shadcn CLI 4.22.1 on
 `LICENSE` here and the repository's `THIRD_PARTY.md`.
 
 backend3 changed the files below; every other file is byte-for-byte what the
-CLI installed. Each change routes a hard-coded English string through
-`src/i18n/hu.ts` (ADR 0021 §3, the "No literals" check of §7), using ra-core's
-`useTranslate` or `<Translate>`.
+CLI installed. Each change of the table routes a hard-coded English string
+through `src/i18n/hu.ts` (ADR 0021 §3, the "No literals" check of §7), using
+ra-core's `useTranslate` or `<Translate>`.
 
 | File | Strings now translated |
 |---|---|
@@ -19,3 +19,8 @@ CLI installed. Each change routes a hard-coded English string through
 | `pagination.tsx` | `aria-label` "pagination" (`kit.pagination.label`), "Go to previous/next page" (`ra.navigation.previous`, `ra.navigation.next`), the default "Previous"/"Next" texts (`kit.pagination.previous`, `kit.pagination.next`), screen-reader "More pages" (`kit.pagination.more`) |
 | `sheet.tsx` | screen-reader "Close" (`ra.action.close`) |
 | `sidebar.tsx` | the mobile sheet's title and description (`kit.sidebar.title`, `kit.sidebar.description`), "Toggle Sidebar" on the trigger and the rail (`kit.sidebar.toggle`) |
+
+One file has a change of behaviour too. `sidebar.tsx` leaves a key alone whose
+default something else has prevented: its shortcut, Ctrl+B or Cmd+B, is also
+the body editor's bold, and one key press did both
+(`src/components/site-rich-text/SiteRichTextInput.test.tsx`).

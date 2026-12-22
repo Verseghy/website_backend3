@@ -1,0 +1,12 @@
+{
+  /* The tests that run only in real browsers (vitest.browser.config.ts). They
+     import `vitest/browser`, whose matcher types replace jest-dom's for every
+     file of the project that holds the import (its `toHaveTextContent` takes
+     no regular expression), so they are a project of their own. */
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.browser.tsbuildinfo"
+  },
+  "include": ["src/**/*.browser.test.tsx"],
+  "exclude": []
+}

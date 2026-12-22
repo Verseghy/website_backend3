@@ -296,6 +296,7 @@ function pageTabs(edit: boolean): FormTabsProps["tabs"] {
       content: (
         <RecordContent resource={PAGES_RESOURCE} texts={PAGE_BODY_TEXTS} />
       ),
+      wide: true,
     },
   ]
 }

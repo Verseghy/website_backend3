@@ -1,0 +1,83 @@
+/*
+ * What the body editor adds to the content's look while it is edited
+ * (editor.md §11.3, "The box"; `EditingSurface.tsx`). backend3's own.
+ *
+ * Kept apart from `src/rich-text/vfg-content.css`, which is the site's look
+ * and nothing else: nothing here is on the site, so another surface that shows
+ * a body must not get it. Unlayered like that file, whose reset would beat a
+ * Tailwind utility on the content's elements. The colours are literal, because
+ * the surface stays white under the admin's dark theme, whose variables are
+ * made for a dark ground.
+ */
+
+/*
+ * The white page around the content. Without the padding the first heading's
+ * margin would show the ground above the page. At the phone's width the sides
+ * are website_frontend2's page padding below 741 px.
+ */
+.vfg-content.ProseMirror {
+  min-height: 12rem;
+  padding-block: 12px;
+  outline: none;
+}
+
+[data-vfg-viewport="phone"] .vfg-content.ProseMirror {
+  padding-inline: 10px;
+}
+
+/*
+ * Lines break where the site breaks them (editor.md §11.5). An editable root
+ * has text styles of its own, which the content inherits:
+ *   - TipTap's `.ProseMirror` rule says `break-spaces`, where the space after
+ *     a word must fit on the line too, and turns the ligatures off, which
+ *     makes each fi, fl and ff wider. `pre-wrap` still keeps the typed
+ *     spaces, as the engine needs, and lets a space hang at the end of a line,
+ *     as it does on the site.
+ *   - WebKit gives `contenteditable` a `line-break`, with which its
+ *     `text-wrap: pretty` chooses other lines, and breaks at U+00A0.
+ */
+.vfg-content.ProseMirror {
+  white-space: pre-wrap;
+  font-variant-ligatures: normal;
+  font-feature-settings: normal;
+  line-break: auto;
+  -webkit-nbsp-mode: normal;
+}
+
+/*
+ * A table's `nowrap` also collapses spaces, and where they collapse, every
+ * engine types U+00A0 for a space at the end of a cell, which a save would
+ * store. Here a typed space stays one, and the serialiser drops it at the end
+ * of a cell (editor.md §3.8). `!important`, because the `white-space` that a
+ * cell stores in its `style` sets this property too.
+ */
+.vfg-content.ProseMirror :is(table, td, th) {
+  white-space-collapse: preserve !important;
+}
+
+/* The hint of an empty editor, TipTap's Placeholder (editor.md §4.3 row 14). */
+.vfg-content.ProseMirror > .is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: #737373;
+  pointer-events: none;
+}
+
+/*
+ * The cells of a cell selection, which prosemirror-tables marks with a class
+ * and shows in no other way. An inner shadow, because a background would hide
+ * the cell's own fill and a border would move the text.
+ */
+.vfg-content.ProseMirror .selectedCell {
+  box-shadow: inset 0 0 0 100vmax rgb(37 99 235 / 20%);
+}
+
+/*
+ * An image, an embed or a rule that is selected as a whole, shown like the
+ * browser's own selection only while the editor has the focus.
+ */
+.vfg-content.ProseMirror-focused .ProseMirror-selectednode {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}

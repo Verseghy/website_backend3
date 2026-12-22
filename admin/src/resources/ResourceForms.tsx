@@ -328,9 +328,12 @@ export interface ResourceFormProps extends Omit<
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
  *   `resetOptions`, and `keepOnRevert` and `inPlace`.
- * @returns the form, wide enough for the toolbar's four buttons in a row; on
- *   an edit page it starts with the notice of a save refused for a newer
- *   version and the notice of a loaded revision.
+ * @returns the form, wide enough for the toolbar's four buttons in a row, and
+ *   up to 992 px (62 rem) while a `wide` tab of `FormTabs` is open: the body
+ *   editor's 960 px surface with a little ground on both sides, which is what
+ *   a 1280 px window leaves beside the open sidebar (editor.md §4.5). On an
+ *   edit page it starts with the notice of a save refused for a newer version
+ *   and the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
@@ -341,7 +344,7 @@ export function ResourceForm({
 }: ResourceFormProps) {
   return (
     <SimpleForm
-      className={cn("max-w-xl", className)}
+      className={cn("max-w-xl has-data-wide-tab:max-w-248", className)}
       {...props}
       resetOptions={KEEP_TYPED_VALUES}
       toolbar={<SaveToolbar inPlace={inPlace} />}
