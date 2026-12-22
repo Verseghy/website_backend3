@@ -143,10 +143,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    and grid bounds, which are never stored, use `budapest::date_to_midnight`,
    which converts every year.
    Never format or parse these forms in a handler. `src/domain/date_text.rs`
-   holds the strict text forms, which other pure code may reuse; whether the
-   date part of the public keyset cursor reads them, or backend2's
-   `%Y-%m-%d` that public-api.md §5.2 names, is for `public-posts-list` to
-   decide with its cursor.
+   holds the strict text forms, which other pure code may reuse, as the day of
+   the public keyset cursor does (`src/domain/cursor.rs`, public-api.md
+   §5.2).
 7. **Admin API**: thin handlers in `src/controllers/admin/<name>.rs`, each
    mounted by one entry of the admin route table with its requirement
    (deny by default, ADR 0007 sections 4-5): recipe 10; a list and its
@@ -545,11 +544,17 @@ public DTOs and operations that steps 2 and 5 follow.
    (the first value wins), then checks them in the order of section 8, path
    parameters first, returning the first `Rejection`. A new parameter adds
    its check there and its `Rejection` variant at its place in that order.
-4. **Query on the model** (`posts::Model::list_live_published(db, filter, cursor, limit)`
-   style) using the live-row helper of recipe 2; every public read of posts
-   starts from `posts::Model::find_live_visible`, which adds the one rule of
-   a visible post (`domain::public_posts::VISIBLE`, section 3). The handler reads rows only
-   through such live-row finders, whose names have the word `live`; it calls
+4. **Query on the model** using the live-row helper of recipe 2; every
+   public read of posts starts from `posts::Model::find_live_visible`, which
+   adds the one rule of a visible post (`domain::public_posts::VISIBLE`,
+   section 3). A paged post list (section 5) adds its filter as a variant of
+   `posts::VisibleList` and reads its page through
+   `posts::Model::find_live_visible_page(db, list, before, limit)`, where
+   `before` is the keyset of the checked cursor (`Cursor::keyset`); it has the
+   order, the comparison with the keyset, the extra row of `hasPreviousPage`
+   and the batch reads of the authors and labels, and its handler answers
+   `dtos::v1::posts::PostList`. The handler reads rows only through such
+   live-row finders, whose names have the word `live`; it calls
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`

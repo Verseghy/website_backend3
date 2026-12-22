@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.5.0"
+    "version": "1.6.0"
   },
   "paths": {
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
@@ -78,6 +78,96 @@ expression: document
           },
           "400": {
             "description": "`invalid_week`: `isoYear` is not 1 to 9999, or `isoWeek` is not a week of that ISO year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/posts": {
+      "get": {
+        "tags": [
+          "posts"
+        ],
+        "summary": "The newest published posts, a page at a time.",
+        "description": "The published posts, the newest first: by date, and on one date the\npost with the higher id first, each with the fields of its card. A page\nholds at most `limit` posts. For the next, older page, send the page's\n`pageInfo.endCursor` back as `before`, percent-encoded (`#` is `%23`),\nwith the same `limit` and `featured`: `pageInfo.hasPreviousPage` is\n`true` while older posts follow and `false` on the last page. With\n`featured=true` only the featured posts are listed, and the page info is\nthat of their list. When no post is left, the answer is\n`{\"items\": [], \"pageInfo\": {\"endCursor\": null, \"hasPreviousPage\": false}}`.\nMedia URLs are absolute and percent-encoded.",
+        "operationId": "listPosts",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many posts the page holds at most: 1 to 100; 20 when it is not\ngiven. Anything else is `400 invalid_limit`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `pageInfo.endCursor` of the page before, to get the next, older\npage: only posts older than that page's last post are listed. Leave it\nout for the first page. A value that cannot be read as a cursor is\n`400 invalid_cursor`; a cursor stays usable after its post has\nchanged or gone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "featured",
+            "in": "query",
+            "description": "`true` lists only the featured posts, with the page info of that\nlist; `false`, or no value, lists every post. Anything else is\n`400 invalid_query`.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the posts.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostList"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`limit` is not an integer from 1 to 100 (`invalid_limit`), `before` cannot be read as a cursor (`invalid_cursor`), or `featured` is neither `true` nor `false` (`invalid_query`). The first of them, in this order, is reported.",
             "content": {
               "application/json": {
                 "schema": {
@@ -287,6 +377,35 @@ expression: document
           }
         }
       },
+      "AuthorRef": {
+        "type": "object",
+        "description": "The author of a post in a list of posts: its id, its name and its\npicture. The introduction comes with the post's own page.",
+        "required": [
+          "id",
+          "name",
+          "image"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The author's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the author's picture, or `null` when there is\nnone."
+          },
+          "name": {
+            "type": "string",
+            "description": "The author's name, never empty."
+          }
+        }
+      },
       "CalendarDate": {
         "type": "string",
         "description": "A day of the school's calendar (Europe/Budapest), written `YYYY-MM-DD`, such as `2026-09-01`, with no time and no offset. Read it as a date without a time zone: parsed as an instant, as JavaScript's Date constructor parses it, it is midnight UTC, which is the day before in a time zone west of Greenwich.",
@@ -407,6 +526,27 @@ expression: document
           }
         }
       },
+      "PageInfo": {
+        "type": "object",
+        "description": "Where a page of a post list ends, and whether older posts follow.",
+        "required": [
+          "endCursor",
+          "hasPreviousPage"
+        ],
+        "properties": {
+          "endCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The position of the page's last post, to send back as `before` for\nthe next, older page; `null` when the page is empty. Treat it as an\nopaque text: send it back unchanged, percent-encoded in the query\nstring, and never build one."
+          },
+          "hasPreviousPage": {
+            "type": "boolean",
+            "description": "Whether at least one more post of the same list, older than the\npage's last post, exists: `true` until the last page. `false` when the\npage is empty."
+          }
+        }
+      },
       "Phone": {
         "type": "object",
         "description": "One phone number of the site settings.",
@@ -488,6 +628,95 @@ expression: document
               "type": "string"
             },
             "description": "The absolute URLs of the gallery's files, in the order the editor gave\nthem; `[]` when the post has no gallery. Each URL is percent-encoded,\nso it can be put into a CSS `url()` as it is."
+          },
+          "indexImage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the post's index image, the picture of its card.\nA published post always has one."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "description": "The post's labels, the label with the highest id first; `[]` when it\nhas none."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title, never empty."
+          }
+        }
+      },
+      "PostList": {
+        "type": "object",
+        "description": "One page of a post list, the newest post first.",
+        "required": [
+          "items",
+          "pageInfo"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostSummary"
+            },
+            "description": "The page's posts, by date, the newest first, and the post with the\nhigher id first on one date; `[]` when none is left."
+          },
+          "pageInfo": {
+            "$ref": "#/components/schemas/PageInfo",
+            "description": "Where the page ends, and whether older posts follow."
+          }
+        }
+      },
+      "PostSummary": {
+        "type": "object",
+        "description": "A post as a list shows it: the fields of its card. The post's own page\n(`GET /api/v1/posts/{id}`) adds the body, the gallery and the author's\nintroduction.",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "color",
+          "date",
+          "indexImage",
+          "author",
+          "labels"
+        ],
+        "properties": {
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AuthorRef",
+                "description": "The author the post is published under. A published post always has\none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "type": "string",
+            "description": "The post's colour, `#rrggbb`.",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "date": {
+            "$ref": "#/components/schemas/CalendarDate",
+            "description": "The post's date."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The short description that the post's card shows, plain text that may\ncontain line breaks, or `null` when there is none."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The post's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "indexImage": {
             "type": [

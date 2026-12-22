@@ -30,12 +30,12 @@ async fn a_route_with_a_trailing_slash_is_the_route() {
 #[tokio::test]
 async fn the_public_api_answers_both_spellings_alike() {
     with_server(|request, _ctx| async move {
-        // No /api/v1 route exists yet, so both spellings reach the JSON 404;
-        // the slices' `/api/v1/posts` will answer `/api/v1/posts/` the same.
+        // The post list answers `/api/v1/posts/` as `/api/v1/posts`: its
+        // empty page on an empty database.
         let plain = request.get("/api/v1/posts").await;
         let slashed = request.get("/api/v1/posts/").await;
         assert_eq!(slashed.status_code(), plain.status_code());
-        assert_eq!(slashed.status_code(), StatusCode::NOT_FOUND);
+        assert_eq!(slashed.status_code(), StatusCode::OK);
         assert_eq!(slashed.json::<Value>(), plain.json::<Value>());
         assert_eq!(slashed.header("access-control-allow-origin"), "*");
         assert!(slashed.maybe_header("location").is_none(), "no redirect");

@@ -57,7 +57,7 @@ async fn unknown_public_api_paths_get_the_public_envelope() {
             (Method::GET, "/api/v1/"),
             (Method::GET, "/api/v1/does-not-exist"),
             (Method::GET, "/api/v1/posts/12?token=x"),
-            (Method::POST, "/api/v1/posts"),
+            (Method::POST, "/api/v1/does-not-exist"),
         ] {
             let response = request.method(method.clone(), path).await;
             assert_eq!(

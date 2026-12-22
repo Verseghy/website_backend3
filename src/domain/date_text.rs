@@ -31,11 +31,9 @@
 //! [`super::budapest`]'s job (ADR 0010 point 5); this module only reads and
 //! writes text. The shared DTOs `CalendarDate` and `EventWallTime`
 //! (`src/dtos/shared.rs`) build on both. Other pure code in `src/domain/`,
-//! which cannot use a DTO (ADR 0008 rule 1), may reuse these forms too. The
-//! date part of the public keyset cursor is one candidate: public-api.md
-//! §5.2 names backend2's `%Y-%m-%d`, which chrono reads more loosely than
-//! this module does, and the slice that adds the cursor decides which reading
-//! it keeps.
+//! which cannot use a DTO (ADR 0008 rule 1), may reuse these forms too, as the
+//! day of the public keyset cursor does ([`super::cursor`], public-api.md
+//! §5.2).
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 

@@ -56,6 +56,8 @@
 //! `Cargo.toml`): an author goes out only through
 //! `crate::dtos::admin::authors::AuthorResponse`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, PaginatorTrait, QueryOrder, QuerySelect, Select,
@@ -84,6 +86,11 @@ use crate::domain::{
 
 /// The `authors` entity, under the name Loco's generated models use.
 pub type Authors = Entity;
+
+/// `authors.id = ANY($1)`: whether an author is one of the ids that `$1`
+/// lists, as a `bigint[]`, the form of `super::labels`' read of a page's
+/// labels: one array parameter, however many ids.
+const AUTHOR_OF_IDS_SQL: &str = "authors.id = ANY($1)";
 
 impl Trashable for Entity {
     type Snapshot = AuthorRevision;
@@ -202,6 +209,46 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The live authors among `ids`, by id: the read through which a public
+    /// list takes the authors of its page of posts, so that one query serves
+    /// the whole page (public-api.md §7.1, point 4) and an author in the
+    /// trash is never named (§3).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `ids`: the authors' ids, usually those of a page of posts, which the
+    ///   caller read with its own finder. A repeated id counts once; an empty
+    ///   list sends no query. The ids go to the database as one array
+    ///   parameter, so no number of them meets PostgreSQL's limit of bind
+    ///   parameters.
+    ///
+    /// An id without a live author, missing or in the trash, has no entry.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_by_ids<C>(db: &C, ids: &[i64]) -> ModelResult<BTreeMap<i64, Self>>
+    where
+        C: ConnectionTrait,
+    {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<i64> = ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<i64>>()
+            .into_iter()
+            .collect();
+        let authors = Self::find_live()
+            .filter(Expr::cust_with_values(AUTHOR_OF_IDS_SQL, [ids]))
+            .all(db)
+            .await?;
+        Ok(authors
+            .into_iter()
+            .map(|author| (author.id, author))
+            .collect())
     }
 
     /// The select of every author in the trash.

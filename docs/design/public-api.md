@@ -148,7 +148,7 @@ axum's own `Path` and `Query` rejections answer `400 text/plain`, and Loco wraps
 
 Rust's integer parsing accepts a leading `+`, so the digit check is explicit. PostgreSQL `text` cannot hold U+0000, so such values never reach a query.
 
-The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. The rows for `{id}`, `{isoYear}`, `{isoWeek}`, `limit` and `token` are there; each other row joins with the endpoint that reads it.
+The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. The rows for `{id}`, `{isoYear}`, `{isoWeek}`, `limit`, `before`, `featured` and `token` are there; each other row joins with the endpoint that reads it.
 
 ## 3. Visibility rules
 
@@ -212,7 +212,7 @@ The post lists are paged with a keyset cursor: `GET /posts`, `GET /posts/search`
 | Format | Plain text `YYYY-MM-DD#<id>`, for example `2026-02-13#6`: the post's calendar day and id (DEC-7). This is backend2's format. |
 | Opacity | Clients treat it as opaque and only feed `pageInfo.endCursor` back as `before`. The format may change inside v1 only if old cursors keep working. |
 | Encoding in a URL | The `#` must be percent-encoded (`%23`) in the query string. |
-| Decoding | Split at the first `#`. The left part must parse as `%Y-%m-%d`; the right part must be ASCII digits with a value 1 to 9,007,199,254,740,991 (2.5). |
+| Decoding | Split at the first `#`. The left part must be a calendar day in exactly the form `YYYY-MM-DD`, years 0001 to 9999; the right part must be ASCII digits with a value 1 to 9,007,199,254,740,991 (2.5). The day is read more strictly than by backend2's `%Y-%m-%d`, which also takes `2026-9-1` or `+2026-09-01`: neither backend2 nor backend3 writes such a cursor. `src/domain/cursor.rs` holds the cursor. |
 | Errors | `400 invalid_cursor`, with description `Wrong cursor format` (no `#`), `Wrong date format in cursor` or `Invalid id in cursor` (backend2's messages, research: SYNTHESIS §5.5.1). |
 | Stale cursor | A cursor whose post has since changed date, been unpublished or been trashed still works: it is a position in the ordering, not a reference to a row. |
 
@@ -223,6 +223,8 @@ Every post list is ordered `date DESC, id DESC`. With `before = (d, i)` the list
 ```
 date < d  OR  (date = d AND id < i)
 ```
+
+`d` is compared as the Europe/Budapest midnight that `posts.date` stores ([ADR 0010](adr/0010-all-instants-stored-as-timestamptz.md)). A cursor may name one of the few days of 1916 to 1983 on which the clocks skipped midnight: no post can have such a date, and the list continues with the posts before that day.
 
 This is the fixed form of backend2 PR #251. backend2's deployed condition `date <= d AND id < i` skips a post whose date is older than the cursor's but whose id is higher, a backdated post (research: SYNTHESIS §5.5.2).
 
@@ -1268,7 +1270,7 @@ These points are not fixed by an ADR or by a recorded REST-draft default. This d
 
 | Choice | Where | Why |
 |---|---|---|
-| Strict parameter parsing: digits only, ids up to 2^53 − 1, U+0000 rejected, tokens up to 255 characters, a fixed check order | 2.5, 8 | Deterministic `400`s, and no user input that reaches the database as an error. |
+| Strict parameter parsing: digits only, ids up to 2^53 − 1, U+0000 rejected, tokens up to 255 characters, a cursor's day only as `YYYY-MM-DD`, a fixed check order | 2.5, 5.2, 8 | Deterministic `400`s, and no user input that reaches the database as an error. |
 | Percent-encoding of media path segments | 2.3 | Media-library paths contain spaces and accents; legacy URLs stay byte-identical. |
 | A preview of an undated draft shows today's date | 7.3 | Keeps `date` non-null on the wire; it is the value the admin sets on save. |
 | An empty `description` is emitted as `null` | 6.1 | One empty value instead of two. |

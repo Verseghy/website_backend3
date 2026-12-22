@@ -1,8 +1,12 @@
-//! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts/{id}`
-//! reads (§7.3), each with the authors and labels its posts name:
+//! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts` (§7.1)
+//! and `GET /api/v1/posts/{id}` (§7.3) read, each with the authors and
+//! labels its posts name:
 //!
 //! | Fixture | Rows |
 //! |---|---|
+//! | `Backdated post` | post [`BACKDATED_NEWER`] and post [`BACKDATED`], whose higher id goes with an older date, in winter time ([`BACKDATED_DATE`]) |
+//! | `Same-day posts` | posts [`SAME_DAY_IDS`] on [`SAME_DAY_DATE`] |
+//! | `Featured posts` | the featured posts [`FEATURED_IDS`], each on its own day, and the featured draft [`FEATURED_DRAFT`], newer than all three |
 //! | `Empty body` | post [`NULL_BODY`], published with a NULL body (the 28 legacy posts, parity POS-H18), and post [`EMPTY_BODY`] with a stored, tagged empty one |
 //! | `No description` | post [`NO_DESCRIPTION`] with a NULL description, and post [`EMPTY_DESCRIPTION`] with an empty one, which only a write outside the admin stores |
 //! | `Gallery` | post [`GALLERY`] with three files in a set order (an upper-case `.JPG`, a `.pdf`, a name with a space and an accent), a tagged body, and author [`GALLERY_AUTHOR`] with a picture and a two-line introduction |
@@ -132,6 +136,41 @@ pub fn legacy_token() -> String {
 /// The author of [`LEGACY_DRAFT`].
 pub const LEGACY_DRAFT_AUTHOR: i64 = 161;
 
+/// The published post that is newer than [`BACKDATED`] and has the lower id
+/// (`Backdated post`).
+pub const BACKDATED_NEWER: i64 = 171;
+/// The published post whose date is older than that of [`BACKDATED_NEWER`],
+/// which has a lower id: the post that backend2's deployed keyset
+/// `date <= d AND id < i` skips (public-api.md §5.3).
+pub const BACKDATED: i64 = 172;
+/// The author of the `Backdated post` posts.
+pub const BACKDATED_AUTHOR: i64 = 171;
+/// The calendar day of [`BACKDATED_NEWER`], in summer time.
+pub const BACKDATED_NEWER_DATE: &str = "2026-10-20";
+/// The calendar day of [`BACKDATED`], in winter time and older than every
+/// other fixture post's.
+pub const BACKDATED_DATE: &str = "2026-01-15";
+
+/// The three published posts on one day (`Same-day posts`), by id.
+pub const SAME_DAY_IDS: [i64; 3] = [181, 182, 183];
+/// The author of the `Same-day posts`.
+pub const SAME_DAY_AUTHOR: i64 = 181;
+/// The calendar day of the `Same-day posts`.
+pub const SAME_DAY_DATE: &str = "2026-10-05";
+
+/// The three featured published posts (`Featured posts`), the newest
+/// first.
+pub const FEATURED_IDS: [i64; 3] = [191, 192, 193];
+/// The calendar days of [`FEATURED_IDS`], in the same order.
+pub const FEATURED_DATES: [&str; 3] = ["2026-09-10", "2026-09-08", "2026-09-06"];
+/// The featured draft (`Featured posts`), which no list shows.
+pub const FEATURED_DRAFT: i64 = 194;
+/// The calendar day of [`FEATURED_DRAFT`], newer than every featured post's,
+/// so that a list that let drafts through would show it first.
+pub const FEATURED_DRAFT_DATE: &str = "2026-09-12";
+/// The author of the `Featured posts`.
+pub const FEATURED_AUTHOR: i64 = 191;
+
 /// The colour of every fixture post.
 pub const POST_COLOR: &str = "#1e88e5";
 
@@ -202,6 +241,8 @@ struct Post {
     author_id: i64,
     /// `posts.published`.
     published: bool,
+    /// `posts.featured`.
+    featured: bool,
     /// The body, stored through [`tagged_body`]; `None` leaves it NULL.
     body: Option<&'static str>,
     /// The preview token; `None` lets the insert make one.
@@ -211,8 +252,9 @@ struct Post {
 }
 
 impl Post {
-    /// A published post `id` by `author_id`, with a one-line description,
-    /// [`DATE`], [`INDEX_IMAGE`], no gallery and a short tagged body.
+    /// A published post `id` by `author_id`, not featured, with a one-line
+    /// description, [`DATE`], [`INDEX_IMAGE`], no gallery and a short tagged
+    /// body.
     fn new(id: i64, author_id: i64) -> Self {
         Self {
             id,
@@ -222,6 +264,7 @@ impl Post {
             images: json!([]),
             author_id,
             published: true,
+            featured: false,
             body: Some("<p>Szöveg.</p>"),
             token: None,
             trashed: false,
@@ -280,6 +323,7 @@ async fn write_post(writer: &mut FixtureWriter<'_>, post: Post) -> Result<(), Db
         images: Set(post.images),
         date: Set(Some(midnight.fixed_offset())),
         published: Set(post.published),
+        featured: Set(post.featured),
         ..Default::default()
     };
     if let Some(token) = post.token {
@@ -363,6 +407,85 @@ async fn link(writer: &FixtureWriter<'_>, post_id: i64, label_id: i64) -> Result
     .insert(writer.db())
     .await?;
     Ok(())
+}
+
+/// `Backdated post`: a published post, and a published post with a higher
+/// id whose date is older (public-api.md §5.3).
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_backdated_post<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, BACKDATED_AUTHOR, None, None).await?;
+        write_post(
+            writer,
+            Post {
+                date: BACKDATED_NEWER_DATE,
+                ..Post::new(BACKDATED_NEWER, BACKDATED_AUTHOR)
+            },
+        )
+        .await?;
+        write_post(
+            writer,
+            Post {
+                date: BACKDATED_DATE,
+                ..Post::new(BACKDATED, BACKDATED_AUTHOR)
+            },
+        )
+        .await
+    })
+}
+
+/// `Same-day posts`: three published posts on one date, written in the
+/// order of their ids.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_same_day_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, SAME_DAY_AUTHOR, None, None).await?;
+        for id in SAME_DAY_IDS {
+            write_post(
+                writer,
+                Post {
+                    date: SAME_DAY_DATE,
+                    ..Post::new(id, SAME_DAY_AUTHOR)
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// `Featured posts`: three featured published posts, each on its own day,
+/// and a featured draft newer than them. Each twin is featured too, in the
+/// trash.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_featured_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, FEATURED_AUTHOR, None, None).await?;
+        for (id, date) in FEATURED_IDS.into_iter().zip(FEATURED_DATES) {
+            write_post(
+                writer,
+                Post {
+                    date,
+                    featured: true,
+                    ..Post::new(id, FEATURED_AUTHOR)
+                },
+            )
+            .await?;
+        }
+        write_post(
+            writer,
+            Post {
+                date: FEATURED_DRAFT_DATE,
+                featured: true,
+                published: false,
+                ..Post::new(FEATURED_DRAFT, FEATURED_AUTHOR)
+            },
+        )
+        .await
+    })
 }
 
 /// `Empty body`: a published post without a body, and one with an empty

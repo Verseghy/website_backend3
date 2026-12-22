@@ -1,7 +1,9 @@
 //! The `posts` and `post_labels` models (ADR 0009, ADR 0011 §3; parity
 //! POS-H11): the live finders leave trashed posts out and keep drafts, the
 //! visible finders of the public read API read published live posts only
-//! (public-api.md §3), an admin list orders, searches and filters them
+//! (public-api.md §3), a page of a public list starts below its keyset in
+//! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
+//! an admin list orders, searches and filters them
 //! (POS-L01 to POS-L03), an insert through the entities makes the preview
 //! token (POS-H09) and leaves the rest to the database's defaults,
 //! the file-owner registry finds a post's files in the column that stores them
@@ -13,14 +15,14 @@ use std::collections::BTreeSet;
 use backend3::{
     app::App,
     domain::{
-        list_query::parse, media_rules::EntityImageFolder, owned_files::FILE_OWNERS, posts::LIST,
-        public_posts::PostState, seed::SeedPost,
+        cursor::Cursor, list_query::parse, media_rules::EntityImageFolder,
+        owned_files::FILE_OWNERS, posts::LIST, public_posts::PostState, seed::SeedPost, v1_params,
     },
     models::{
         authors, labels,
         owned_files::is_referenced,
         post_labels,
-        posts::{self, Model},
+        posts::{self, Model, VisibleList, VisiblePostPage},
     },
 };
 use loco_rs::{app::Hooks, model::ModelError};
@@ -195,6 +197,121 @@ async fn the_visible_finders_read_published_live_posts_only() {
                 "{missing}"
             );
         }
+    })
+    .await;
+}
+
+/// One page of a public list as the ids of its posts and whether older posts
+/// follow.
+///
+/// - `db`: the test's pool.
+/// - `list`: which visible posts the list holds.
+/// - `before`: a cursor `YYYY-MM-DD#<id>`, or `None` for the first page.
+/// - `limit`: the page size, 1 to 100.
+async fn visible_page(
+    db: &DatabaseConnection,
+    list: VisibleList,
+    before: Option<&str>,
+    limit: &str,
+) -> (Vec<i64>, bool) {
+    let page = read_visible_page(db, list, before, limit).await;
+    (page.rows.iter().map(|row| row.id).collect(), page.has_older)
+}
+
+/// [`visible_page`]'s read, whole.
+async fn read_visible_page(
+    db: &DatabaseConnection,
+    list: VisibleList,
+    before: Option<&str>,
+    limit: &str,
+) -> VisiblePostPage {
+    let keyset = before.map(|text| {
+        Cursor::decode(text)
+            .map(|cursor| cursor.keyset().expect("a keyset"))
+            .expect("a cursor")
+    });
+    let limit = v1_params::limit(Some(limit)).expect("a limit");
+    Model::find_live_visible_page(db, list, keyset, limit)
+        .await
+        .expect("a page")
+}
+
+#[tokio::test]
+async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_authors_and_labels()
+{
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // Budapest midnights in summer time. Post 13 is backdated: a higher
+        // id than 11 and 12, an older day. 14 is a featured draft, 15 a
+        // published post in the trash; author 2 and label 2 are in the trash.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES (1, 'Alma'), (2, 'Barack'); \
+             UPDATE authors SET deleted_at = '2026-12-07 08:00+00' WHERE id = 2; \
+             INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'), \
+             (2, 'Régi', '#654321'); \
+             UPDATE labels SET deleted_at = '2026-12-07 08:00+00' WHERE id = 2; \
+             INSERT INTO posts (id, title, color, preview_token, published, featured, \
+             author_id, date, index_image, deleted_at) VALUES \
+             (10, 'A', '#123456', 't10', true, true, 1, '2026-10-01 00:00+02', 'index/a.jpg', NULL), \
+             (11, 'B', '#123456', 't11', true, false, 1, '2026-09-01 00:00+02', 'index/a.jpg', NULL), \
+             (12, 'C', '#123456', 't12', true, false, 2, '2026-09-01 00:00+02', 'index/a.jpg', NULL), \
+             (13, 'D', '#123456', 't13', true, false, 1, '2026-08-01 00:00+02', 'index/a.jpg', NULL), \
+             (14, 'E', '#123456', 't14', false, true, 1, '2026-12-01 00:00+01', 'index/a.jpg', NULL), \
+             (15, 'F', '#123456', 't15', true, true, 1, '2026-11-01 00:00+01', 'index/a.jpg', \
+             '2026-12-07 08:00+00'); \
+             INSERT INTO post_labels (post_id, label_id) VALUES (10, 1), (10, 2), (11, 2)",
+        )
+        .await
+        .expect("the posts");
+
+        let whole = read_visible_page(db, VisibleList::All, None, "100").await;
+        assert_eq!(
+            whole.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [10, 12, 11, 13]
+        );
+        assert!(!whole.has_older);
+        let first = &whole.rows[0];
+        assert_eq!(
+            (
+                first.title.as_str(),
+                first.color.as_str(),
+                first.index_image.as_deref(),
+                first.author_id
+            ),
+            ("A", "#123456", Some("index/a.jpg"), Some(1))
+        );
+        // The live author and labels only, one read each.
+        assert_eq!(whole.authors.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(whole.labels.keys().copied().collect::<Vec<_>>(), [10]);
+        assert_eq!(
+            whole.labels[&10].iter().map(|label| label.id).collect::<Vec<_>>(),
+            [1]
+        );
+
+        // The extra row only sets the flag.
+        assert_eq!(
+            visible_page(db, VisibleList::All, None, "2").await,
+            (vec![10, 12], true)
+        );
+        // `(date, id) < (d, i)`: post 11 on the cursor's day, then the
+        // backdated post 13, whose higher id `id < i` alone would skip.
+        assert_eq!(
+            visible_page(db, VisibleList::All, Some("2026-09-01#12"), "2").await,
+            (vec![11, 13], false)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::All, Some("2026-09-01#11"), "1").await,
+            (vec![13], false)
+        );
+        // Featured: the live, published ones only, the flag within them.
+        assert_eq!(
+            visible_page(db, VisibleList::Featured, None, "1").await,
+            (vec![10], false)
+        );
+        // Nothing below the cursor: an empty page without authors or labels.
+        let empty = read_visible_page(db, VisibleList::All, Some("2026-01-01#99"), "5").await;
+        assert!(empty.rows.is_empty() && !empty.has_older);
+        assert!(empty.authors.is_empty() && empty.labels.is_empty());
     })
     .await;
 }

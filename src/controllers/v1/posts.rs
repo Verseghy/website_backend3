@@ -1,8 +1,41 @@
-//! `GET /api/v1/posts/{id}`: one published post with everything its page
-//! shows (public-api.md §6.2, §7.3; parity POS-H02, POS-H17, POS-H18,
+//! The posts of the public read API: `GET /api/v1/posts`, the newest
+//! published posts a page at a time (public-api.md §5, §6.1, §7.1; parity
+//! PUB-01, POS-H02), and `GET /api/v1/posts/{id}`, one published post with
+//! everything its page shows (§6.2, §7.3; parity POS-H02, POS-H17, POS-H18,
 //! PUB-03).
 //!
-//! The answer is one [`PostDetail`]. The rules, and where each comes from:
+//! **The list** answers one [`PostList`]. Its rules, and where each comes
+//! from:
+//!
+//! - **The query** (§2.5, §7.1): `limit`, 1 to 100 and 20 when absent;
+//!   `before`, a cursor `YYYY-MM-DD#<id>` (`domain::cursor`, §5.2); and
+//!   `featured`, exactly `true` or `false`. Each is read from its first value
+//!   and checked by `domain::v1_params` before any query, in §8's order, so
+//!   the first refused one answers: `400 invalid_limit`, `400 invalid_cursor`
+//!   with backend2's text for the mistake, or `400 invalid_query`. Every other
+//!   parameter is ignored (§2.1).
+//! - **The page** is `posts::Model::find_live_visible_page`, the one paged
+//!   read of every public post list: the visible posts (§3), only the
+//!   featured ones for `featured=true` (`false` and no value are no filter,
+//!   backend2's meaning), strictly older than the cursor by §5.3's keyset,
+//!   `date DESC, id DESC`, and one row more than the limit, which only sets
+//!   `hasPreviousPage`, so the flag is computed within the filter. A cursor is
+//!   a position, so one whose post has since changed or gone still works
+//!   (§5.2). Its day becomes the stored instant in `domain::cursor`.
+//! - **Three queries a page** (§7.1, point 4): the posts, then their live
+//!   authors and their live labels, each in one query for the whole page, so
+//!   the count never grows with `limit`; an empty page takes one.
+//! - **Each item** ([`PostSummary`]) is a post's card, made as the detail
+//!   makes the same fields: the media URLs, the warnings, the date, the live
+//!   labels (`labels::Model::find_live_of_posts`, parity LBL-04, LBL-05) and
+//!   the author rule below, with the author as an `AuthorRef`, without the
+//!   introduction (§6.1).
+//! - **The page info** (§5.4): `endCursor` is the cursor of the last item,
+//!   `hasPreviousPage` whether older posts of the list exist; an empty page
+//!   is `{"items":[],"pageInfo":{"endCursor":null,"hasPreviousPage":false}}`.
+//!
+//! **One post** answers one [`PostDetail`]. The rules, and where each comes
+//! from:
 //!
 //! - **The id** (§2.5): ASCII digits from 1 to 2^53 − 1, leading zeros
 //!   allowed, checked by `domain::v1_params::id` before any query; anything
@@ -41,8 +74,8 @@
 //! - **The labels** are the post's live labels, the highest id first (parity
 //!   POS-H17), through `labels::Model::find_live_of_posts`, which leaves a
 //!   label in the trash out while the post keeps its link (ADR 0011 §3,
-//!   parity LBL-04, LBL-05). It reads a whole page of posts in one query, so
-//!   the lists use it too.
+//!   parity LBL-04, LBL-05). It reads a whole page of posts in one query,
+//!   which is how the list reads its labels too.
 //! - **The author** is the post's live author (§3, DEC-5e). A published
 //!   post always has one: the admin requires it, the table's CHECK backs it,
 //!   and an author's delete is refused while posts have it. A row that
@@ -87,11 +120,11 @@
 //!   serves large bodies often moves the check, the `ETag` and the
 //!   compression together. editor.md §8.2 records the same.
 //!
-//! The operation's published names (docs/design/openapi-spike.md §3, rule
+//! The operations' published names (docs/design/openapi-spike.md §3, rule
 //! 2): the tag `posts`, the first segment of the path after `/api/v1`, and
-//! the id `getPost`.
+//! the ids `listPosts` and `getPost`.
 
-use axum::extract::rejection::PathRejection;
+use axum::extract::{RawQuery, rejection::PathRejection};
 use loco_rs::prelude::*;
 
 use super::{caching, media::public_media};
@@ -103,25 +136,33 @@ use crate::{
     },
     domain::{
         base_url::BaseUrl,
+        cursor::{Cursor, Keyset},
         media_rules::EntityImageFolder,
         public_media::entity_media_url,
         public_posts::{GalleryProblem, gallery, public_description},
-        v1_params::{self, Rejection},
+        v1_params::{self, BEFORE_PARAM, FEATURED_PARAM, LIMIT_PARAM, Limit, Query, Rejection},
     },
     dtos::{
         shared::CalendarDate,
         v1::{
-            authors::Author,
+            authors::{Author, AuthorRef},
             error::{Error as PublicError, ErrorCode, server_busy_response},
             labels::Label,
-            posts::PostDetail,
+            posts::{PageInfo, PostDetail, PostList, PostListQuery, PostSummary},
         },
     },
-    models::{authors, labels, posts},
+    models::{
+        authors, labels,
+        posts::{self, VisibleList, VisiblePostPage, VisiblePostSummaryRow},
+    },
 };
 
-/// The route of one post (public-api.md §7.3), written in full, as every
-/// `/api/v1` route is (docs/design/openapi-spike.md §3, rule 6).
+/// The route of the newest posts, a page at a time (public-api.md §7.1),
+/// written in full, as every `/api/v1` route is
+/// (docs/design/openapi-spike.md §3, rule 6).
+pub const LIST_ROUTE: &str = "/api/v1/posts";
+
+/// The route of one post (public-api.md §7.3), written in full.
 pub const ROUTE: &str = "/api/v1/posts/{id}";
 
 /// The routes of the posts, without a prefix, for `super::routes`, which
@@ -130,7 +171,7 @@ pub const ROUTE: &str = "/api/v1/posts/{id}";
 pub fn routes() -> Routes {
     // `Routes::get` records the verb directly, so the route table and the
     // route-coverage test see `GET` (recipe 3 step 5 of the project skill).
-    Routes::new().get(ROUTE, show)
+    Routes::new().get(LIST_ROUTE, list).get(ROUTE, show)
 }
 
 /// The table of a post's own warnings ([`RowWarning::table`]).
@@ -232,18 +273,7 @@ fn post_detail(
 ) -> Result<PostDetail> {
     let id = post.id;
     let date = calendar_date(id, post.date)?;
-    let index_image = image_url(
-        base,
-        warnings,
-        id,
-        RowWarning {
-            table: POSTS,
-            id,
-            kind: kind::INDEX_IMAGE,
-        },
-        EntityImageFolder::PostIndexImages,
-        post.index_image.as_deref(),
-    );
+    let index_image = index_image_url(base, warnings, id, post.index_image.as_deref());
     let images = gallery(base, &post.images);
     // Every problem of the gallery is logged at the first sighting of its
     // kind, so that one warning lists each entry that is left out.
@@ -273,30 +303,273 @@ fn post_detail(
         // DEC-5a: a post without a body answers the empty body.
         content: content.unwrap_or_default(),
         author: author.map(|author| Author {
-            image: image_url(
-                base,
-                warnings,
-                id,
-                RowWarning {
-                    table: AUTHORS,
-                    id: author.id,
-                    kind: kind::AUTHOR_IMAGE,
-                },
-                EntityImageFolder::AuthorImages,
-                author.image.as_deref(),
-            ),
+            image: author_image_url(base, warnings, id, &author),
             id: author.id,
             name: author.name,
             description: author.description,
         }),
-        labels: labels
-            .into_iter()
-            .map(|label| Label {
-                id: label.id,
-                name: label.name,
-                color: label.color,
-            })
-            .collect(),
+        labels: wire_labels(labels),
+    })
+}
+
+/// The absolute URL of a post's index image, or `None` when the stored
+/// value names no file, with a warning on the post's row ([`image_url`]).
+///
+/// - `base`: `media.public_base_url`.
+/// - `warnings`: the once-log of the row warnings.
+/// - `post_id`: the post.
+/// - `stored`: `posts.index_image`, `None` when it is NULL.
+fn index_image_url(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    post_id: i64,
+    stored: Option<&str>,
+) -> Option<String> {
+    image_url(
+        base,
+        warnings,
+        post_id,
+        RowWarning {
+            table: POSTS,
+            id: post_id,
+            kind: kind::INDEX_IMAGE,
+        },
+        EntityImageFolder::PostIndexImages,
+        stored,
+    )
+}
+
+/// The absolute URL of an author's picture, or `None` when the author has
+/// none or its stored value names no file, with a warning on the author's
+/// row, so that it is logged once for all of the author's posts
+/// ([`image_url`]).
+///
+/// - `base`: `media.public_base_url`.
+/// - `warnings`: the once-log of the row warnings.
+/// - `post_id`: the post whose answer names the author, for the warning.
+/// - `author`: the post's live author.
+fn author_image_url(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    post_id: i64,
+    author: &authors::Model,
+) -> Option<String> {
+    image_url(
+        base,
+        warnings,
+        post_id,
+        RowWarning {
+            table: AUTHORS,
+            id: author.id,
+            kind: kind::AUTHOR_IMAGE,
+        },
+        EntityImageFolder::AuthorImages,
+        author.image.as_deref(),
+    )
+}
+
+/// The wire form of a post's live labels, in the order given, which
+/// `labels::Model::find_live_of_posts` makes the highest id first.
+///
+/// - `labels`: the post's live labels.
+fn wire_labels(labels: Vec<labels::Model>) -> Vec<Label> {
+    labels
+        .into_iter()
+        .map(|label| Label {
+            id: label.id,
+            name: label.name,
+            color: label.color,
+        })
+        .collect()
+}
+
+/// The author that a post's answer names: its live author, or `None`, with
+/// a warning the first time the process meets the post so, when the post
+/// has no author or its author is in the trash or gone, which the admin's
+/// rules prevent for a published post (public-api.md §3, DEC-5e).
+///
+/// - `warnings`: the once-log of the row warnings.
+/// - `post_id`: the post.
+/// - `author_id`: `posts.author_id`.
+/// - `live`: the live author with that id, as the read found it, or `None`.
+fn answered_author(
+    warnings: &RowWarnings,
+    post_id: i64,
+    author_id: Option<i64>,
+    live: Option<authors::Model>,
+) -> Option<authors::Model> {
+    let Some(author_id) = author_id else {
+        if warnings.first(RowWarning {
+            table: POSTS,
+            id: post_id,
+            kind: kind::NO_AUTHOR,
+        }) {
+            tracing::warn!(
+                post_id,
+                "a public post has no author, which posts_published_has_author rules out; \
+                 answering none"
+            );
+        }
+        return None;
+    };
+    if live.is_none()
+        && warnings.first(RowWarning {
+            table: POSTS,
+            id: post_id,
+            kind: kind::AUTHOR_TRASHED,
+        })
+    {
+        tracing::warn!(
+            post_id,
+            author_id,
+            "the author of a public post is in the trash; answering none"
+        );
+    }
+    live
+}
+
+/// The wire form of a post in a list (public-api.md §6.1): its card, made
+/// as [`post_detail`] makes the same fields.
+///
+/// - `base`: `media.public_base_url`, the start of every media URL.
+/// - `warnings`: the once-log of the row warnings.
+/// - `post`: the post's row, read with the visibility rule.
+/// - `author`: the post's live author, or `None`.
+/// - `labels`: the post's live labels, the highest id first.
+///
+/// # Errors
+///
+/// An internal error that names the post's id when its stored date is
+/// missing or is no Budapest midnight of the years 0001 to 9999, as for
+/// [`post_detail`].
+fn post_summary(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    post: VisiblePostSummaryRow,
+    author: Option<authors::Model>,
+    labels: Vec<labels::Model>,
+) -> Result<PostSummary> {
+    let id = post.id;
+    Ok(PostSummary {
+        id,
+        date: calendar_date(id, post.date)?,
+        index_image: index_image_url(base, warnings, id, post.index_image.as_deref()),
+        title: post.title,
+        description: public_description(post.description.as_deref()).map(str::to_owned),
+        color: post.color,
+        author: author.map(|author| AuthorRef {
+            image: author_image_url(base, warnings, id, &author),
+            id: author.id,
+            name: author.name,
+        }),
+        labels: wire_labels(labels),
+    })
+}
+
+/// The wire form of one page of a post list (public-api.md §5.4, §6.3).
+///
+/// - `base`: `media.public_base_url`, the start of every media URL.
+/// - `warnings`: the once-log of the row warnings.
+/// - `page`: the page that the model read, with its posts' live authors and
+///   labels.
+///
+/// # Errors
+///
+/// An internal error that names the post, for a stored date that
+/// [`post_summary`] refuses, and for a last post whose id no cursor can
+/// carry, above 2^53 − 1, which no stored post reaches.
+fn post_list(base: &BaseUrl, warnings: &RowWarnings, page: VisiblePostPage) -> Result<PostList> {
+    let VisiblePostPage {
+        rows,
+        authors,
+        mut labels,
+        has_older,
+    } = page;
+    let items = rows
+        .into_iter()
+        .map(|post| {
+            let live = post.author_id.and_then(|id| authors.get(&id).cloned());
+            let author = answered_author(warnings, post.id, post.author_id, live);
+            let labels = labels.remove(&post.id).unwrap_or_default();
+            post_summary(base, warnings, post, author, labels)
+        })
+        .collect::<Result<Vec<PostSummary>>>()?;
+    let end_cursor = items
+        .last()
+        .map(|last| {
+            Cursor::new(last.date.date(), last.id)
+                .map(|cursor| cursor.to_string())
+                .map_err(|error| {
+                    Error::string(&format!(
+                        "post {}: its position has no cursor to send: {error}",
+                        last.id
+                    ))
+                })
+        })
+        .transpose()?;
+    Ok(PostList {
+        // §5.4: `false` for an empty page, as the model's flag is for one.
+        page_info: PageInfo {
+            end_cursor,
+            has_previous_page: has_older,
+        },
+        items,
+    })
+}
+
+/// The checked query of the post list (public-api.md §7.1): the limit, the
+/// position that the page starts below and which posts it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListRequest {
+    /// The most posts that the page holds.
+    limit: Limit,
+    /// The `before` cursor, `None` for the first page.
+    before: Option<Cursor>,
+    /// Every visible post, or the featured ones.
+    list: VisibleList,
+}
+
+/// Checks the query of the post list, in the order of public-api.md §8:
+/// `limit`, then `before`, then `featured`, each from its first value
+/// (`domain::v1_params`); every other parameter is ignored (§2.1).
+///
+/// - `raw`: the request's query string, undecoded, or `None` without one.
+///
+/// # Errors
+///
+/// The [`Rejection`] of the first parameter in that order that is refused.
+fn list_request(raw: Option<&str>) -> std::result::Result<ListRequest, Rejection> {
+    let query = Query::parse(raw);
+    let limit = v1_params::limit(query.first(LIMIT_PARAM))?;
+    let before = v1_params::before(query.first(BEFORE_PARAM))?;
+    let list = if v1_params::featured(query.first(FEATURED_PARAM))? {
+        VisibleList::Featured
+    } else {
+        VisibleList::All
+    };
+    Ok(ListRequest {
+        limit,
+        before,
+        list,
+    })
+}
+
+/// The stored values that a cursor's page starts below
+/// (`Cursor::keyset`).
+///
+/// - `cursor`: the checked `before`.
+///
+/// # Errors
+///
+/// An internal error when the cursor's day and the day after it both have
+/// no Budapest midnight, which no day of the tz database has
+/// (`domain::cursor`'s tests walk every day of the years in which the clocks
+/// changed at midnight).
+fn keyset(cursor: Cursor) -> Result<Keyset> {
+    cursor.keyset().map_err(|error| {
+        Error::string(&format!(
+            "the cursor {cursor} has no position among the stored dates: {error}"
+        ))
     })
 }
 
@@ -323,9 +596,9 @@ fn calendar_date(id: i64, date: Option<DateTimeWithTimeZone>) -> Result<Calendar
     })
 }
 
-/// The post's live author, or `None` when its author is in the trash or
-/// gone, which the admin's rules prevent (public-api.md §3), with a warning
-/// the first time the process meets the post so.
+/// The post's live author, or `None` when it has none or its author is in
+/// the trash or gone, which the admin's rules prevent (public-api.md §3),
+/// with the warning of [`answered_author`].
 ///
 /// - `db`: the connection to read with.
 /// - `warnings`: the once-log of the row warnings.
@@ -339,38 +612,76 @@ async fn live_author(
     warnings: &RowWarnings,
     post: &posts::VisiblePostRow,
 ) -> Result<Option<authors::Model>> {
-    let Some(author_id) = post.author_id else {
-        if warnings.first(RowWarning {
-            table: POSTS,
-            id: post.id,
-            kind: kind::NO_AUTHOR,
-        }) {
-            tracing::warn!(
-                post_id = post.id,
-                "a public post has no author, which posts_published_has_author rules out; \
-                 answering none"
-            );
-        }
-        return Ok(None);
+    let live = match post.author_id {
+        None => None,
+        Some(author_id) => match authors::Model::find_live_by_id(db, author_id).await {
+            Ok(author) => Some(author),
+            Err(ModelError::EntityNotFound) => None,
+            Err(error) => return Err(error.into()),
+        },
     };
-    match authors::Model::find_live_by_id(db, author_id).await {
-        Ok(author) => Ok(Some(author)),
-        Err(ModelError::EntityNotFound) => {
-            if warnings.first(RowWarning {
-                table: POSTS,
-                id: post.id,
-                kind: kind::AUTHOR_TRASHED,
-            }) {
-                tracing::warn!(
-                    post_id = post.id,
-                    author_id,
-                    "the author of a public post is in the trash; answering none"
-                );
-            }
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
-    }
+    Ok(answered_author(warnings, post.id, post.author_id, live))
+}
+
+/// The newest published posts, a page at a time.
+///
+/// The published posts, the newest first: by date, and on one date the
+/// post with the higher id first, each with the fields of its card. A page
+/// holds at most `limit` posts. For the next, older page, send the page's
+/// `pageInfo.endCursor` back as `before`, percent-encoded (`#` is `%23`),
+/// with the same `limit` and `featured`: `pageInfo.hasPreviousPage` is
+/// `true` while older posts follow and `false` on the last page. With
+/// `featured=true` only the featured posts are listed, and the page info is
+/// that of their list. When no post is left, the answer is
+/// `{"items": [], "pageInfo": {"endCursor": null, "hasPreviousPage": false}}`.
+/// Media URLs are absolute and percent-encoded.
+// The doc comment above is published as the operation's summary and
+// description (docs/design/openapi-spike.md §3, rule 5), so the Rust-only
+// notes are here. `pub(crate)`: `PublicApi` lists it, `routes` mounts it.
+//
+// The query is taken as the raw string and checked before the database is
+// asked (recipe 3 step 3 of the project skill), so that a value that axum's
+// `Query` could not hold is the documented `400`. Errors: a refused
+// parameter is its `400`, answered here as the public `Error`, never as a
+// `loco_rs::Error` (which Loco would log as a server failure). A database
+// failure, a missing handle and a stored date that is no midnight are `500`s
+// through `?`, logged by `crate::controllers::error`.
+#[utoipa::path(
+    get,
+    path = LIST_ROUTE,
+    tag = "posts",
+    operation_id = "listPosts",
+    params(PostListQuery),
+    responses(
+        (status = 200, description = "One page of the posts.", body = PostList),
+        (
+            status = 400,
+            description = "`limit` is not an integer from 1 to 100 (`invalid_limit`), `before` \
+                           cannot be read as a cursor (`invalid_cursor`), or `featured` is \
+                           neither `true` nor `false` (`invalid_query`). The first of them, in \
+                           this order, is reported.",
+            body = PublicError
+        ),
+        (
+            status = 500,
+            description = "A database failure or a bug; the body has no internal details.",
+            body = PublicError
+        ),
+    )
+)]
+#[debug_handler]
+pub(crate) async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+    let request = match list_request(raw.as_deref()) {
+        Ok(request) => request,
+        Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
+    };
+    // The handles first, so that a missing one is a 500 before any query.
+    let media = public_media(&ctx)?;
+    let warnings = row_warnings(&ctx)?;
+    let before = request.before.map(keyset).transpose()?;
+    let page =
+        posts::Model::find_live_visible_page(&ctx.db, request.list, before, request.limit).await?;
+    caching::cacheable_json(&post_list(&media.base, &warnings, page)?)
 }
 
 /// One published post: everything that the post's page shows.
@@ -571,14 +882,282 @@ mod tests {
     }
 
     #[test]
-    fn the_route_is_the_published_path_under_the_public_api() {
+    fn the_routes_are_the_published_paths_under_the_public_api() {
+        assert_eq!(LIST_ROUTE, "/api/v1/posts");
         assert_eq!(ROUTE, "/api/v1/posts/{id}");
+        assert_eq!(api_family(LIST_ROUTE), Some(ApiFamily::V1));
         assert_eq!(api_family(ROUTE), Some(ApiFamily::V1));
         let routes = routes();
         assert_eq!(routes.prefix, None);
-        assert_eq!(routes.handlers.len(), 1);
-        assert_eq!(routes.handlers[0].uri, ROUTE);
-        assert_eq!(routes.handlers[0].actions, [axum::http::Method::GET]);
+        assert_eq!(routes.handlers.len(), 2);
+        assert_eq!(routes.handlers[0].uri, LIST_ROUTE);
+        assert_eq!(routes.handlers[1].uri, ROUTE);
+        for handler in &routes.handlers {
+            assert_eq!(
+                handler.actions,
+                [axum::http::Method::GET],
+                "{}",
+                handler.uri
+            );
+        }
+    }
+
+    /// A list row of post `id` on 2026-09-01 by author 3.
+    fn summary_row(id: i64) -> VisiblePostSummaryRow {
+        VisiblePostSummaryRow {
+            id,
+            title: format!("Bejegyzés {id}"),
+            description: Some("Leírás".to_owned()),
+            color: "#1e88e5".to_owned(),
+            date: Some(midnight()),
+            index_image: Some("index/a b.jpg".to_owned()),
+            author_id: Some(3),
+        }
+    }
+
+    /// A page of `rows` with author 3 and the labels given per post.
+    fn page(
+        rows: Vec<VisiblePostSummaryRow>,
+        labels: Vec<(i64, Vec<labels::Model>)>,
+        has_older: bool,
+    ) -> VisiblePostPage {
+        VisiblePostPage {
+            rows,
+            authors: [(3, author(Some("c.png")))].into_iter().collect(),
+            labels: labels.into_iter().collect(),
+            has_older,
+        }
+    }
+
+    #[test]
+    fn a_page_is_answered_with_its_items_in_order_and_the_last_one_s_cursor() {
+        let list = post_list(
+            &base(),
+            &warnings(),
+            page(
+                vec![summary_row(9), summary_row(4)],
+                vec![(4, vec![label(12), label(1)])],
+                true,
+            ),
+        )
+        .expect("a list");
+        assert_eq!(
+            serde_json::to_value(list).expect("serializes"),
+            json!({
+                "items": [
+                    {
+                        "id": 9,
+                        "title": "Bejegyzés 9",
+                        "description": "Leírás",
+                        "color": "#1e88e5",
+                        "date": "2026-09-01",
+                        "indexImage": "https://media.example.org/storage/posts_images/index/a%20b.jpg",
+                        "author": {
+                            "id": 3,
+                            "name": "Szerkesztőség",
+                            "image": "https://media.example.org/storage/authors_images/c.png"
+                        },
+                        "labels": []
+                    },
+                    {
+                        "id": 4,
+                        "title": "Bejegyzés 4",
+                        "description": "Leírás",
+                        "color": "#1e88e5",
+                        "date": "2026-09-01",
+                        "indexImage": "https://media.example.org/storage/posts_images/index/a%20b.jpg",
+                        "author": {
+                            "id": 3,
+                            "name": "Szerkesztőség",
+                            "image": "https://media.example.org/storage/authors_images/c.png"
+                        },
+                        "labels": [
+                            { "id": 12, "name": "Címke 12", "color": "#8e24aa" },
+                            { "id": 1, "name": "Címke 1", "color": "#8e24aa" }
+                        ]
+                    }
+                ],
+                "pageInfo": { "endCursor": "2026-09-01#4", "hasPreviousPage": true }
+            })
+        );
+    }
+
+    #[test]
+    fn the_last_page_and_the_empty_page_say_no_older_posts_follow() {
+        let last = post_list(
+            &base(),
+            &warnings(),
+            page(vec![summary_row(2)], Vec::new(), false),
+        )
+        .expect("a list");
+        assert_eq!(
+            last.page_info,
+            PageInfo {
+                end_cursor: Some("2026-09-01#2".to_owned()),
+                has_previous_page: false
+            }
+        );
+        let empty =
+            post_list(&base(), &warnings(), page(Vec::new(), Vec::new(), false)).expect("a list");
+        assert_eq!(
+            serde_json::to_value(empty).expect("serializes"),
+            json!({ "items": [], "pageInfo": { "endCursor": null, "hasPreviousPage": false } })
+        );
+    }
+
+    #[test]
+    fn an_item_s_unusable_values_are_null_with_their_warnings_on_their_rows() {
+        let log = warnings();
+        let post = VisiblePostSummaryRow {
+            description: Some(String::new()),
+            index_image: Some("index/".to_owned()),
+            ..summary_row(5)
+        };
+        let item = post_summary(
+            &base(),
+            &log,
+            post,
+            Some(author(Some("../c.png"))),
+            Vec::new(),
+        )
+        .expect("an item");
+        assert_eq!(item.description, None, "an empty description is null");
+        assert_eq!(item.index_image, None);
+        assert_eq!(
+            item.author.as_ref().map(|author| author.image.clone()),
+            Some(None)
+        );
+        assert!(noted(&log, POSTS, 5, kind::INDEX_IMAGE));
+        assert!(noted(&log, AUTHORS, 3, kind::AUTHOR_IMAGE));
+        let missing_date = post_summary(
+            &base(),
+            &warnings(),
+            VisiblePostSummaryRow {
+                date: None,
+                ..summary_row(5)
+            },
+            None,
+            Vec::new(),
+        )
+        .expect_err("no date");
+        assert!(
+            missing_date.to_string().contains("post 5"),
+            "{missing_date}"
+        );
+    }
+
+    #[test]
+    fn a_page_names_a_missing_or_trashed_author_as_null_with_its_warning() {
+        let log = warnings();
+        let without_author = VisiblePostSummaryRow {
+            author_id: None,
+            ..summary_row(7)
+        };
+        let trashed_author = VisiblePostSummaryRow {
+            author_id: Some(99),
+            ..summary_row(6)
+        };
+        let list = post_list(
+            &base(),
+            &log,
+            page(vec![without_author, trashed_author], Vec::new(), false),
+        )
+        .expect("a list");
+        assert_eq!(list.items[0].author, None);
+        assert_eq!(list.items[1].author, None);
+        assert!(noted(&log, POSTS, 7, kind::NO_AUTHOR));
+        assert!(!noted(&log, POSTS, 7, kind::AUTHOR_TRASHED));
+        assert!(noted(&log, POSTS, 6, kind::AUTHOR_TRASHED));
+        assert!(!noted(&log, POSTS, 6, kind::NO_AUTHOR));
+    }
+
+    #[test]
+    fn the_author_rule_warns_once_per_post_and_kind_and_keeps_a_live_author() {
+        let log = warnings();
+        assert_eq!(answered_author(&log, 1, None, None), None);
+        assert_eq!(answered_author(&log, 1, None, None), None);
+        assert!(noted(&log, POSTS, 1, kind::NO_AUTHOR));
+        assert_eq!(answered_author(&log, 2, Some(3), None), None);
+        assert!(noted(&log, POSTS, 2, kind::AUTHOR_TRASHED));
+        let live = answered_author(&log, 3, Some(3), Some(author(None)));
+        assert_eq!(live.map(|author| author.id), Some(3));
+        assert!(!noted(&log, POSTS, 3, kind::AUTHOR_TRASHED));
+        assert!(!noted(&log, POSTS, 3, kind::NO_AUTHOR));
+    }
+
+    #[test]
+    fn an_id_beyond_every_cursor_is_an_internal_error_naming_the_post() {
+        let error = post_list(
+            &base(),
+            &warnings(),
+            page(vec![summary_row(9_007_199_254_740_992)], Vec::new(), false),
+        )
+        .expect_err("no cursor");
+        assert!(
+            error.to_string().contains("post 9007199254740992"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_list_query_is_checked_in_the_order_of_section_8() {
+        let first_page = list_request(None).expect("no query");
+        assert_eq!(first_page.limit.get(), 20);
+        assert_eq!(first_page.before, None);
+        assert_eq!(first_page.list, VisibleList::All);
+        let next =
+            list_request(Some("featured=true&limit=2&before=2026-02-13%236&x=y")).expect("a query");
+        assert_eq!(next.limit.get(), 2);
+        assert_eq!(
+            next.before.map(|cursor| cursor.to_string()).as_deref(),
+            Some("2026-02-13#6")
+        );
+        assert_eq!(next.list, VisibleList::Featured);
+        assert_eq!(
+            list_request(Some("featured=false")).map(|request| request.list),
+            Ok(VisibleList::All)
+        );
+        // The first value of a repeated parameter counts (§2.5).
+        assert_eq!(
+            list_request(Some("limit=3&limit=0")).map(|request| request.limit.get()),
+            Ok(3)
+        );
+        for (raw, rejection) in [
+            ("featured=yes&before=x&limit=0", Rejection::Limit),
+            ("limit=+5", Rejection::Limit),
+            ("limit=101", Rejection::Limit),
+            (
+                "featured=yes&before=x",
+                Rejection::Cursor(crate::domain::cursor::CursorError::WrongFormat),
+            ),
+            (
+                "before=2026-2-13%236",
+                Rejection::Cursor(crate::domain::cursor::CursorError::WrongDate),
+            ),
+            (
+                "before=2026-02-13%230",
+                Rejection::Cursor(crate::domain::cursor::CursorError::InvalidId),
+            ),
+            ("featured=yes", Rejection::Featured),
+            ("featured=", Rejection::Featured),
+        ] {
+            assert_eq!(list_request(Some(raw)), Err(rejection), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_s_keyset_is_its_day_s_midnight_or_the_next_one_s() {
+        let cursor: Cursor = "2026-09-01#7".parse().expect("a cursor");
+        assert_eq!(
+            keyset(cursor).expect("a keyset"),
+            Keyset {
+                date: midnight().to_utc(),
+                id: 7
+            }
+        );
+        // A day on which the clocks skipped 00:00 (`domain::budapest`).
+        let skipped: Cursor = "1981-03-29#7".parse().expect("a cursor");
+        assert_eq!(keyset(skipped).expect("a keyset").id, 1);
     }
 
     #[test]
