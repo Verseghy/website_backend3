@@ -36,9 +36,17 @@
  * A stored save's answer is the saved week, which takes the place of
  * the loaded one in the query cache, and so in the form.
  *
- * Out of scope here: the keyboard flow of ADR 0018 §4.2 (Tab through the
- * slots row by row, Enter on the highlighted dish), and a course filter of
- * each slot beyond the picker's own.
+ * The grid is entered from the keyboard (ADR 0018 §4.2, "Keyboard"): Tab
+ * moves from slot to slot, row by row, and Enter picks the highlighted dish,
+ * after which the focus is back on the slot. Each slot's button is therefore
+ * the slot's one Tab stop, in the page's order of the rows and their slots;
+ * a row's day link follows its third slot. How a search is opened by typing
+ * and a dish taken off with a key is the picker's (`keyboardEntry`);
+ * `src/resources/dishes/slot-keys.ts` has the rules, and says which of them
+ * the ADR leaves open. Each slot shows its course under its label, „Fogás:
+ * Leves”, the course filter that „Fogás” in its search switches
+ * (`showCourse`; ADR 0018 §4.2, "Slots"). A help line above the rows says
+ * all this.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { Save } from "lucide-react"
@@ -141,6 +149,10 @@ function RowSlots({
             // refused.
             buttonRef={slot === 0 ? field.ref : undefined}
             disabled={field.disabled}
+            // The grid is entered from the keyboard, and each slot shows its
+            // course filter (the module's documentation above).
+            keyboardEntry
+            showCourse
           />
         ))}
       </div>
@@ -400,6 +412,9 @@ export function CanteenWeekEditor({
         <div className="flex flex-col gap-4">
           <p className="text-sm text-muted-foreground">
             {t("canteen.week.help")}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {t("canteen.week.keyboard")}
           </p>
           {save.isChanged ? (
             // ADR 0064 §5: the code's own message first, then what the week

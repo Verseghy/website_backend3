@@ -9,8 +9,9 @@
  * 2027-W53, is refused; and the week editor saves a week (ADR 0018 §4.4):
  * a day with two main dishes and a day of two dishes entered in one save,
  * and a day whose emptied row the save moves to the trash after the
- * question in the page. Every test also passes the CSP and console guard
- * of `fixtures.ts`.
+ * question in the page. The same editor is entered from the keyboard alone in
+ * `canteen-week-keyboard.spec.ts`. Every test also passes the CSP and console
+ * guard of `fixtures.ts`.
  *
  * The browser runs in another time zone than Budapest's, New York's, so a
  * screen that turned a calendar day into a `Date` would show it a day early.
@@ -19,13 +20,11 @@
  * (`seed-canteen-days.ts`): `LOCO_ENV=e2e cargo loco db seed` after the
  * server has migrated `backend3_e2e`. Only the save's test writes: its own
  * dishes, with random names, and its days in a random week of 2030 to 2039,
- * which no other test writes (the form's test writes days of 2040 to 2089,
- * the trash's of 2090 to 2098), all deleted for good when it ends
- * (`written-canteen-days.ts`, `written-dishes.ts`). The other weeks it reads
- * hold only seeded days.
+ * which no other test writes (the keyboard's test writes weeks of 2028 and
+ * 2029, the form's test days of 2040 to 2089, the trash's of 2090 to 2098),
+ * all deleted for good when it ends (`week-editor.ts`). The other weeks it
+ * reads hold only seeded days.
  */
-import { randomInt } from "node:crypto"
-
 import type { Locator, Page } from "@playwright/test"
 
 // `CanteenWeekDefaultsResponse` imports this binding without the file
@@ -34,13 +33,22 @@ import type { Locator, Page } from "@playwright/test"
 import type { CanteenWeekRef } from "../src/bindings/CanteenWeekRef.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_CANTEEN_DAYS } from "./seed-canteen-days.ts"
-import { purgeCanteenDays } from "./written-canteen-days.ts"
-import { purgeDishes, writtenDishName } from "./written-dishes.ts"
+import {
+  WEEK_SCREEN as SCREEN,
+  createDish,
+  openFreeWeek,
+  pickHighlighted,
+  purgeWrittenWeek,
+  rowSlots,
+  saveWeek,
+  slotButton,
+  slotDish,
+  slotSearch,
+  type SlotIndex,
+  type WrittenWeek,
+} from "./week-editor.ts"
 
 test.use({ timezoneId: "America/New_York" })
-
-/** The admin's path of the week view. */
-const SCREEN = "/admin/canteen_weeks"
 
 /** The label of 2026-W53, the week of the turn of the year. */
 const W53 = "2026. 53. hét (dec. 28. – jan. 1.)"
@@ -207,131 +215,31 @@ test.describe("„Heti étlap”", () => {
   })
 })
 
-/** The labels of a row's three slots, in their order. */
-const SLOTS = ["1. étel", "2. étel", "3. étel"] as const
-
-/** The records that the save's test has created, by table. */
-let written: { canteen_days: number[]; dishes: number[] } = {
-  canteen_days: [],
-  dishes: [],
-}
+/** The records that the save's test has created. */
+let written: WrittenWeek = { canteen_days: [], dishes: [] }
 
 test.afterEach(async ({ page }) => {
-  const { canteen_days, dishes } = written
+  const last = written
   written = { canteen_days: [], dishes: [] }
-  // The days first: no day then names the dishes.
-  await purgeCanteenDays(page, canteen_days)
-  await purgeDishes(page, dishes)
+  await purgeWrittenWeek(page, last)
 })
 
 /**
- * Creates a dish through the API; it joins {@link written}.
- *
- * @param page - the signed-in page.
- * @param course - its course.
- * @returns its id and its random name.
- */
-async function createDish(
-  page: Page,
-  course: "soup" | "main_dish" | "dessert"
-): Promise<{ id: number; name: string }> {
-  const name = writtenDishName()
-  const response = await page.request.post("/api/admin/dishes", {
-    // A write with the session cookie needs the admin's origin (ADR 0044).
-    headers: { Origin: new URL(page.url()).origin },
-    data: { name, course },
-  })
-  expect(response.status(), `POST ${name}`).toBe(201)
-  const { id } = (await response.json()) as { id: number }
-  written.dishes.push(id)
-  return { id, name }
-}
-
-/**
- * The group of a weekday's slots in the week editor, which its row's
- * heading names.
- *
- * @param page - the test's page.
- * @param shown - the weekday's date as the row shows it, `2031. 03. 04.`.
- * @returns the group.
- */
-function rowSlots(page: Page, shown: string): Locator {
-  return page.getByRole("group", {
-    name: new RegExp(shown.replaceAll(".", "\\.")),
-  })
-}
-
-/**
- * The dish that a slot of a row shows.
- *
- * @param row - the row's group.
- * @param slot - the slot's index, 0 to 2.
- * @returns the locator of its chosen dish.
- */
-function slotDish(row: Locator, slot: 0 | 1 | 2): Locator {
-  return row
-    .getByRole("list", { name: SLOTS[slot], exact: true })
-    .getByRole("listitem")
-}
-
-/**
  * Fills a slot of a row with a dish through its picker, found by its
- * random name. With the keyboard, as `canteen-day-form.spec.ts` does: the
- * highlighted dish is the first one once the list has answered.
+ * random name. The slot is opened with the pointer, and the dish picked with
+ * Enter, as `canteen-day-form.spec.ts` does.
  *
  * @param page - the test's page.
  * @param row - the row's group.
- * @param slot - the slot's index, 0 to 2.
+ * @param slot - the slot's index.
  * @param name - the dish's name.
  */
-async function choose(page: Page, row: Locator, slot: 0 | 1 | 2, name: string) {
-  await row
-    .getByRole("button", {
-      name: new RegExp(`^${SLOTS[slot]} (Kiválasztás|Csere)$`),
-    })
-    .click()
-  const popup = page.getByRole("dialog", { name: SLOTS[slot], exact: true })
-  const search = popup.getByRole("combobox", { name: "Keresés név szerint" })
-  await search.fill(name)
-  await expect(popup.getByRole("listbox")).toHaveAttribute("aria-busy", "false")
-  // The option names the dish and the days that use it; a dish of another
-  // course than the slot's comes with „Új étel” for the name after it.
-  await expect(popup.getByRole("option").first()).toHaveText(
-    new RegExp(`^${name} \\d+ napon`)
-  )
-  await search.press("Enter")
-  await expect(search).toBeHidden()
+async function choose(page: Page, row: Locator, slot: SlotIndex, name: string) {
+  await slotButton(row, slot).click()
+  const popup = slotSearch(page, slot)
+  await popup.getByRole("combobox", { name: "Keresés név szerint" }).fill(name)
+  await pickHighlighted(popup, name)
   await expect(slotDish(row, slot)).toHaveText(name)
-}
-
-/**
- * Presses „Mentés” of the week editor, or the question's „Mentés és
- * törlés”, and waits for the server's answer to the week save; the days
- * that it created join {@link written}.
- *
- * @param page - the test's page.
- * @param button - what sends the save.
- * @param path - the week's API path.
- * @returns the saved week.
- */
-async function saveWeek(page: Page, button: Locator, path: string) {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === path &&
-      response.request().method() === "PUT"
-  )
-  await button.click()
-  const response = await answer
-  expect(response.status()).toBe(200)
-  const week = (await response.json()) as {
-    weekdays: { day: { id: number; dish_ids: number[] } | null }[]
-  }
-  for (const { day } of week.weekdays) {
-    if (day !== null && !written.canteen_days.includes(day.id)) {
-      written.canteen_days.push(day.id)
-    }
-  }
-  return week
 }
 
 test.describe("the week editor", () => {
@@ -339,32 +247,11 @@ test.describe("the week editor", () => {
     page,
   }) => {
     await signIn(page)
-    const soup = await createDish(page, "soup")
-    const first = await createDish(page, "main_dish")
-    const second = await createDish(page, "main_dish")
+    const soup = await createDish(page, "soup", written)
+    const first = await createDish(page, "main_dish", written)
+    const second = await createDish(page, "main_dish", written)
     // A week of its own: no other test writes a day of 2030 to 2039.
-    const year = randomInt(2030, 2040)
-    const number = randomInt(2, 51)
-    const path = `/api/admin/canteen-weeks/${String(year)}/${String(number)}`
-    const read = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === path &&
-        response.request().method() === "GET"
-    )
-    await page.goto(`${SCREEN}/${String(year)}/${String(number)}`)
-    const loaded = (await (await read).json()) as {
-      weekdays: { date: string; day: unknown }[]
-    }
-    expect(loaded.weekdays.map(({ day }) => day)).toEqual([
-      null,
-      null,
-      null,
-      null,
-      null,
-    ])
-    const shown = loaded.weekdays.map(
-      ({ date }) => date.replaceAll("-", ". ") + "."
-    )
+    const { path, shown } = await openFreeWeek(page, 2030, 2039)
     const tuesday = rowSlots(page, shown[1] ?? "")
     const wednesday = rowSlots(page, shown[2] ?? "")
 
@@ -377,7 +264,7 @@ test.describe("the week editor", () => {
     await choose(page, wednesday, 0, soup.name)
     await choose(page, wednesday, 1, second.name)
     const saveButton = page.getByRole("button", { name: "Mentés", exact: true })
-    const saved = await saveWeek(page, saveButton, path)
+    const saved = await saveWeek(page, () => saveButton.click(), path, written)
     await expect(page.getByText("A heti étlap mentve.")).toBeVisible()
     expect(saved.weekdays.map(({ day }) => day?.dish_ids ?? null)).toEqual([
       null,
@@ -410,8 +297,9 @@ test.describe("the week editor", () => {
     ])
     const trashed = await saveWeek(
       page,
-      question.getByRole("button", { name: "Mentés és törlés" }),
-      path
+      () => question.getByRole("button", { name: "Mentés és törlés" }).click(),
+      path,
+      written
     )
     expect(trashed.weekdays[2]?.day).toBeNull()
     await expect(

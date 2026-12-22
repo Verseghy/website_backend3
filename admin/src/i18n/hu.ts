@@ -832,6 +832,9 @@ export const hu = {
         // The slot's course, whose dishes come first; the switch above the
         // search box.
         course: "Fogás",
+        // The same course under the slot's label in the week editor's grid
+        // (ADR 0018 §4.2, "Slots"), with its name (`enums.dish_course`).
+        slot_course: "Fogás: %{course}",
         // How many canteen days use the dish („12 napon”), those in the
         // trash left out.
         usage: "%{days} napon",
@@ -1333,6 +1336,13 @@ export const hu = {
       // row takes, what an empty row means, and what emptying a saved day's
       // row does. The server's refusals say the same at their row.
       help: "Egy napra 2 vagy 3 ételt válassz. Az üres sor azt jelenti, hogy aznap nincs étlap. Ha egy mentett nap sorát kiüríted, a mentés a lomtárba helyezi azt a napot.",
+      // The week editor's keyboard: Tab from slot to slot, row by row, and
+      // Enter on the highlighted dish (ADR 0018 §4.2, "Keyboard"); typing on
+      // a slot, Delete and Backspace as
+      // `src/resources/dishes/slot-keys.ts` has them; and where the slot's
+      // course is switched.
+      keyboard:
+        "Billentyűzettel: a Tab mezőről mezőre lép, sorról sorra. Ha egy mezőben gépelni kezdesz, megnyílik a keresés; a nyilakkal léphetsz a találatok között, az Enter a kiemelt ételt választja ki. A Delete vagy a Backspace kiüríti a mezőt. A mező fogását a keresésnél állíthatod át.",
       // The notice of a week save that the server stored.
       saved: "A heti étlap mentve.",
       // What the week editor adds below `errors.record_changed` when the

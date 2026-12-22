@@ -42,8 +42,28 @@
  *
  * The popup's focus stays in the search box, as the ARIA combobox pattern
  * has it: the arrow keys move the highlight over every entry, „Új étel”
- * included, and Enter chooses it. The list is a `listbox` of `group`s, each
- * named by its course.
+ * included, and Enter chooses it, once however long it is held down. The
+ * list is a `listbox` of `group`s, each named by its course. When a dish is
+ * chosen, and when Escape closes the popup, the focus goes back to the slot's
+ * button at once. Base UI's popover gives it back too, but only when the
+ * popup has faded out: a Tab pressed before that would move inside the
+ * closing popup and be lost, and the next dish would go into the same slot.
+ *
+ * The week editor's grid asks for two things more (ADR 0018 §4.2); the
+ * single-day form has neither:
+ *
+ * - **Keyboard entry** (`keyboardEntry`): the slot's button is the slot's
+ *   one Tab stop, so Tab moves from slot to slot, row by row; a character
+ *   typed on it opens the search with that character, and Delete or
+ *   Backspace take the dish off, whose „×” is then no Tab stop
+ *   (`./slot-keys.ts`, which also says which of this the ADR leaves open).
+ *   The search box's text is therefore kept here, not in the popup: the
+ *   popup moves the focus into its box a frame after it opens, and the
+ *   characters typed meanwhile reach the button.
+ * - **The slot's course under its label** (`showCourse`), „Fogás: Leves”,
+ *   which a screen reader reads as the button's description: the course
+ *   filter of the slot, which „Fogás” in the popup switches, so that a day
+ *   with two main dishes takes two clicks (open the slot, choose „Főétel”).
  */
 import {
   keepPreviousData,
@@ -59,7 +79,14 @@ import {
   useGetMany,
   useResourceContext,
 } from "ra-core"
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react"
 import { get, useFormState } from "react-hook-form"
 
 import {
@@ -95,6 +122,12 @@ import {
   takenDish,
   type TakenDish,
 } from "./dish-handlers"
+import {
+  CLEAR_KEY_SHORTCUTS,
+  repeatsEnter,
+  searchTextAfter,
+  slotKeyAction,
+} from "./slot-keys"
 
 /** The longest search term that the server takes (`search.term_too_long`). */
 const MAX_TERM = 200
@@ -311,6 +344,16 @@ export function slotCourse(
 
 /** Props of {@link DishSearch}. */
 interface DishSearchProps {
+  /**
+   * What the search box holds. Its holder keeps it, so that the characters
+   * typed on the slot's button while the popup opens join it
+   * (`./slot-keys.ts`).
+   */
+  readonly text: string
+  /** Called with what the editor typed into the search box. */
+  readonly onText: (text: string) => void
+  /** Takes the search box, which the slot's button gives the focus to. */
+  readonly input: RefObject<HTMLInputElement | null>
   /** The slot's course. */
   readonly course: DishCourse
   /** Called with the course that the editor switched the slot to. */
@@ -330,14 +373,17 @@ interface DishSearchProps {
 /**
  * The inside of the popup: the search box, which has the focus when the
  * popup opens, the slot's course, the offered dishes and a line that says
- * what else there is. It is mounted while the
- * popup is open, so every opening starts with an empty term and asks the
- * server again.
+ * what else there is. It is mounted while the popup is open, so every
+ * opening asks the server again, for the term that it starts with: an empty
+ * one, or the characters typed on the slot's button (`./slot-keys.ts`).
  *
  * @param props - see {@link DishSearchProps}.
  * @returns the search.
  */
 function DishSearch({
+  text,
+  onText,
+  input,
   course,
   onCourse,
   chosen,
@@ -345,18 +391,30 @@ function DishSearch({
   isOpen,
 }: DishSearchProps) {
   const t = useT()
-  const input = useRef<HTMLInputElement>(null)
   const listId = useId()
   const courseName = useId()
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
-  const [text, setText] = useState("")
-  const [term, setTerm] = useState("")
+  // An opening with typed characters asks for them at once.
+  const [term, setTerm] = useState(() => text.trim())
   const [highlightedKey, setHighlightedKey] = useState<string>()
   // What a refused inline create left: the dish that has the name, and the
   // refusal's message. A new term or course clears both.
   const [taken, setTaken] = useState<TakenDish>()
   const [failure, setFailure] = useState<UiMessage>()
+  // The search moves on as the text changes, typed in the box or on the
+  // slot's button: the highlight and a refusal's offer go with the old
+  // text (React's adjustment of state to a changed prop, during render).
+  const [seenText, setSeenText] = useState(text)
+  if (seenText !== text) {
+    setSeenText(text)
+    setTaken(undefined)
+    setFailure(undefined)
+    setHighlightedKey(undefined)
+  }
+  // The caret goes after the characters that the slot's button took, once,
+  // when the box first gets the focus.
+  const placedCaret = useRef(false)
   useEffect(() => {
     const pause = setTimeout(() => {
       setTerm(text.trim())
@@ -458,7 +516,7 @@ function DishSearch({
       return
     }
     event.preventDefault()
-    if (highlightedEntry === undefined) {
+    if (highlightedEntry === undefined || repeatsEnter(event)) {
       return
     }
     if (step === undefined) {
@@ -523,8 +581,15 @@ function DishSearch({
         maxLength={MAX_TERM}
         value={text}
         onChange={(event) => {
-          setText(event.target.value)
-          forget()
+          // The new text clears the highlight and a refusal's offer, above.
+          onText(event.target.value)
+        }}
+        onFocus={(event) => {
+          if (!placedCaret.current) {
+            placedCaret.current = true
+            const { length } = event.currentTarget.value
+            event.currentTarget.setSelectionRange(length, length)
+          }
         }}
         onKeyDown={press}
       />
@@ -663,6 +728,20 @@ export interface DishPickerControlProps {
   readonly disabled?: boolean
   /** The `hu.ts` key of the help text under the field. */
   readonly helperText?: MessageKey
+  /**
+   * Whether the slot is entered from the keyboard as a cell of the week
+   * editor's grid (`./slot-keys.ts`): its button is its one Tab stop, a
+   * character typed on it opens the search with that character, and Delete
+   * or Backspace take its dish off, whose „×” is then no Tab stop.
+   */
+  readonly keyboardEntry?: boolean
+  /**
+   * Whether the slot shows its course under its label, as the week editor's
+   * grid does („Fogás: Leves”, ADR 0018 §4.2, "Slots"): the course that its
+   * search offers first and gives a new dish, which „Fogás” in the popup
+   * switches.
+   */
+  readonly showCourse?: boolean
 }
 
 /**
@@ -685,13 +764,21 @@ export function DishPickerControl({
   buttonRef,
   disabled,
   helperText,
+  keyboardEntry = false,
+  showCourse = false,
 }: DishPickerControlProps) {
   const t = useT()
   const resource = useResourceContext()
   const labelId = useId()
   const actionId = useId()
+  const courseId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const [isOpen, setOpen] = useState(false)
+  // What the popup's search box holds; an opening with the pointer, Enter or
+  // Space starts it empty, one with a typed character with that character.
+  const [text, setText] = useState("")
   // The course that the editor switched the slot to, until a dish is chosen.
   const [switched, setSwitched] = useState<DishCourse>()
   // The dishes chosen here, until the server has answered them.
@@ -737,16 +824,84 @@ export function DishPickerControl({
     }
   }
 
+  /**
+   * Gives the focus back to the slot's button as the popup closes. Base UI
+   * does so only once the popup has faded out and is gone; a Tab pressed
+   * before that would go to „Fogás” in the closing popup, and the focus would
+   * then return to this slot, where the next dish would replace this one.
+   * Only while the popup holds the focus: an inline create may be answered
+   * after the editor has moved on, whose focus stays where it is.
+   */
+  const returnFocus = () => {
+    if (popup.current?.contains(document.activeElement) === true) {
+      // Without a scroll, as Base UI's own return.
+      trigger.current?.focus({ preventScroll: true })
+    }
+  }
   const choose = (dish: PickedDish) => {
     setPicked((before) => [...before, dish])
     setSwitched(undefined)
     onChange(dish.id)
+    returnFocus()
     setOpen(false)
+  }
+  /**
+   * Keeps a held Enter from pressing the slot's button again
+   * ({@link repeatsEnter}), and applies the grid's keyboard
+   * ({@link slotKeyAction}) to every other key pressed on it when the slot
+   * has one (`keyboardEntry`).
+   *
+   * @param event - the key press.
+   */
+  const pressOnButton = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (repeatsEnter(event)) {
+      event.preventDefault()
+      return
+    }
+    if (!keyboardEntry) {
+      return
+    }
+    const keyAction = slotKeyAction(
+      {
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        altGraph: event.getModifierState("AltGraph"),
+        isComposing: event.nativeEvent.isComposing,
+      },
+      { holdsDish: typeof value === "number", isOpen }
+    )
+    switch (keyAction.kind) {
+      case "search":
+        // The character is the search's, never a key of the page.
+        event.preventDefault()
+        setText((before) =>
+          searchTextAfter(before, isOpen, keyAction.text, MAX_TERM)
+        )
+        if (isOpen) {
+          // The popup is open, and its search box takes the next ones.
+          searchInput.current?.focus()
+        } else {
+          // Base UI moves the focus into the search box a frame later; the
+          // characters typed until then come here and join the search.
+          setOpen(true)
+        }
+        return
+      case "clear":
+        event.preventDefault()
+        onChange(null)
+        return
+      case "pass":
+        return
+    }
   }
   const action: MessageKey =
     shown === undefined ? "app.form.picker.choose" : "app.form.picker.replace"
-  // The ids that the kit gives its help text and its error.
+  // The ids that the kit gives its help text and its error, after the
+  // slot's course.
   const describedBy = [
+    showCourse ? courseId : "",
     helperText === undefined ? "" : `${id}-description`,
     error === undefined ? "" : `${id}-message`,
   ]
@@ -757,6 +912,13 @@ export function DishPickerControl({
       <FormLabel id={labelId}>
         <FieldTitle label={label} source={source} resource={resource} />
       </FormLabel>
+      {showCourse ? (
+        <p id={courseId} className="text-xs text-muted-foreground">
+          {t("resources.dishes.picker.slot_course", {
+            course: t(`enums.dish_course.${course}`),
+          })}
+        </p>
+      ) : null}
       {shown === undefined ? null : (
         <ul aria-labelledby={labelId} className="flex flex-wrap gap-2">
           <li className="max-w-full">
@@ -771,6 +933,10 @@ export function DishPickerControl({
                 size="icon-xs"
                 aria-label={t("app.form.picker.remove", { name: shown })}
                 disabled={disabled}
+                // In the week editor's grid, Tab moves from slot to slot;
+                // Delete and Backspace on the slot's button take the dish
+                // off instead (`./slot-keys.ts`).
+                tabIndex={keyboardEntry ? -1 : undefined}
                 onClick={() => {
                   onChange(null)
                   // This button goes away, and the focus with it.
@@ -783,7 +949,22 @@ export function DishPickerControl({
           </li>
         </ul>
       )}
-      <Popover open={isOpen} onOpenChange={setOpen}>
+      <Popover
+        open={isOpen}
+        onOpenChange={(next, { reason }) => {
+          // Base UI asks only for the pointer's, Enter's and Space's
+          // openings, each with an empty search; a typed character opens
+          // the popup in `pressOnButton`, with that character.
+          if (next) {
+            setText("")
+          } else if (reason === "escape-key") {
+            // Only for Escape: a press outside the popup keeps its target,
+            // and Tab out of the popup moves the focus itself.
+            returnFocus()
+          }
+          setOpen(next)
+        }}
+      >
         <PopoverTrigger
           ref={(button: HTMLButtonElement | null) => {
             trigger.current = button
@@ -793,8 +974,14 @@ export function DishPickerControl({
           // Both: the field's label alone would hide what the button says.
           aria-labelledby={`${labelId} ${actionId}`}
           aria-describedby={describedBy === "" ? undefined : describedBy}
+          aria-keyshortcuts={
+            keyboardEntry && shown !== undefined
+              ? CLEAR_KEY_SHORTCUTS
+              : undefined
+          }
           disabled={disabled}
           onBlur={onBlur}
+          onKeyDown={pressOnButton}
           render={
             <Button
               type="button"
@@ -806,11 +993,15 @@ export function DishPickerControl({
           <span id={actionId}>{t(action)}</span>
         </PopoverTrigger>
         <PopoverContent
+          ref={popup}
           align="start"
           aria-labelledby={labelId}
           className="w-96 max-w-[calc(100vw-2rem)] p-0"
         >
           <DishSearch
+            text={text}
+            onText={setText}
+            input={searchInput}
             course={course}
             onCourse={setSwitched}
             chosen={typeof value === "number" ? value : undefined}
