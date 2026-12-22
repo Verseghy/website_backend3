@@ -516,11 +516,21 @@ pub(super) async fn run_into_lock<F>(change: &mut F, lock: &DatabaseTransaction)
 where
     F: Future<Output: Debug> + Unpin,
 {
+    run_into_table_lock(change, lock, "activity_log").await;
+}
+
+/// Runs `change` until it waits for `lock`, which holds a lock on `table`.
+pub(super) async fn run_into_table_lock<F>(change: &mut F, lock: &DatabaseTransaction, table: &str)
+where
+    F: Future<Output: Debug> + Unpin,
+{
     let waiting = async {
         let locks = Statement::from_string(
             lock.get_database_backend(),
-            "SELECT FROM pg_locks WHERE NOT granted AND relation = 'activity_log'::regclass \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            format!(
+                "SELECT FROM pg_locks WHERE NOT granted AND relation = '{table}'::regclass \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            ),
         );
         while lock
             .query_one_raw(locks.clone())

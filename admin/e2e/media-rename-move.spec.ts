@@ -162,7 +162,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
 
   await page.getByRole("button", { name: "Átnevezés: Meghívó 1.pdf" }).click()
   await expect(dialog).toContainText(
-    "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel."
+    "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
   )
   await expect(dialog).toContainText(
     "A kiterjesztés nem változhat: az új név is „.pdf” végű legyen."
@@ -182,7 +182,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
     .getByRole("button", { name: "Áthelyezés: Meghívó 2026.pdf" })
     .click()
   await expect(dialog).toContainText(
-    "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel."
+    "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
   )
   await expect(
     dialog.getByRole("button", { name: "Áthelyezés ide" })

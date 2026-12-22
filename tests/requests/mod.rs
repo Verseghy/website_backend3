@@ -38,6 +38,7 @@ mod admin_labels_trash;
 mod admin_labels_usage;
 mod admin_labels_write;
 mod admin_media;
+mod admin_media_references;
 mod admin_media_relocate;
 mod admin_media_trash;
 mod admin_media_upload;

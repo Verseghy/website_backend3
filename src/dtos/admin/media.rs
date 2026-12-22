@@ -5,8 +5,8 @@
 //! [`MediaFolderRequest`] and answers the new folder, and
 //! `POST /api/admin/media/files` reads a [`MediaUploadQuery`] beside its file
 //! and answers the stored one. `GET /api/admin/media/references?path=` answers
-//! a `ListResponse<MediaReferenceResponse>`, the posts and pages that name an
-//! entry, `POST /api/admin/media/rename` reads a [`MediaRenameRequest`] and
+//! a `ListResponse<MediaReferenceResponse>`, the records that name an entry,
+//! `POST /api/admin/media/rename` reads a [`MediaRenameRequest`] and
 //! `POST /api/admin/media/move` a [`MediaMoveRequest`], and both answer the
 //! entry under its new path. The media trash (ADR 0111): `POST
 //! /api/admin/media/delete` reads a [`MediaDeleteRequest`] and answers a
@@ -28,10 +28,15 @@ use super::{
     trash::{DeletionResponse, check_length},
     write::deserialize_object,
 };
-use crate::domain::{
-    library_types::LibraryTypeError,
-    media_paths::{FileKind, FolderNameError, OnConflict, RelocationError, UploadsPathError},
-    media_rules::MAX_SEGMENT_BYTES,
+use crate::{
+    domain::{
+        library_types::LibraryTypeError,
+        media_paths::{FileKind, FolderNameError, OnConflict, RelocationError, UploadsPathError},
+        media_references::listed_records,
+        media_rules::MAX_SEGMENT_BYTES,
+        trash::Dependents,
+    },
+    dtos::shared::CalendarDate,
 };
 
 /// The query parameter that names the folder to list or to upload to.
@@ -213,21 +218,29 @@ impl<'de> Deserialize<'de> for MediaMoveRequest {
     }
 }
 
-/// The resource of a record whose body names an entry of the library: the
-/// ra-core resource whose edit page opens it.
+/// The resource of a record that names an entry of the library: the ra-core
+/// resource whose edit page opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub enum MediaReferenceResource {
-    /// A post.
+    /// A Diáktoll issue, whose PDF or cover is the file.
+    DiaktollIssues,
+    /// A partner banner, whose image is the file.
+    Banners,
+    /// A post, whose body names the file.
     Posts,
-    /// An information page.
+    /// An information page, whose body names the file.
     Pages,
+    /// A menu item, whose link points at the file.
+    MenuItems,
 }
 
-/// A post or a page whose body names an entry of the library, which a rename
-/// or a move leaves pointing at the old address (ADR 0015 §5,
-/// "References": release 1 rewrites no link).
+/// A record that names an entry of the library, or for a folder a file in it
+/// (ADR 0015 §5, "References"). One that `blocks` holds the file's path in a
+/// field, and a rename, a move or a delete is refused while it does; the
+/// others only link to the file, and are left pointing at the old address,
+/// since release 1 rewrites no link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct MediaReferenceResponse {
@@ -236,10 +249,20 @@ pub struct MediaReferenceResponse {
     /// The record's id.
     #[ts(type = "number")]
     pub id: i64,
-    /// Its title.
+    /// What the admin calls it: a post's, a page's or an issue's title, a
+    /// banner's alternative text, a menu item's name.
     pub title: String,
+    /// An issue's calendar day; `null` for every other record.
+    pub date: Option<CalendarDate>,
+    /// A live banner's place in the banners' list, from 1; `null` for one in
+    /// the trash and for every other record.
+    #[ts(type = "number | null")]
+    pub place: Option<i64>,
     /// Whether it is in the trash.
     pub trashed: bool,
+    /// Whether the entry can be neither renamed nor moved nor deleted while
+    /// this record names it.
+    pub blocks: bool,
 }
 
 /// What an upload does with a file that already has its name.
@@ -486,6 +509,39 @@ pub fn restore_folder_missing_envelope(folder: &str) -> ErrorEnvelope {
     }
 }
 
+/// The `409` of a rename, a move, a delete or a permanent delete of a file
+/// that records name by its path (ADR 0015 §5, ADR 0111 §1, §4).
+///
+/// - `error`: [`ErrorCode::MediaNamedByIssues`] or
+///   [`ErrorCode::MediaNamedByBanners`].
+/// - `ids`: the ids of the first records, in the order of their labels.
+/// - `records`: those records' labels, which the Hungarian message shows
+///   (`crate::domain::media_references::listed_records`), and how many
+///   records there are, those in the trash included.
+///
+/// `field` is `null`: the entry is refused, not what was typed.
+#[must_use]
+pub fn named_by_records_envelope(
+    error: ErrorCode,
+    ids: &[i64],
+    records: &Dependents,
+) -> ErrorEnvelope {
+    // An envelope's `params` are strings and numbers, never a list (ADR 0021
+    // §4).
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("count".to_owned(), ErrorParam::Number(records.total)),
+            ("ids".to_owned(), ErrorParam::Text(ids.join(", "))),
+            (
+                "records".to_owned(),
+                ErrorParam::Text(listed_records(records)),
+            ),
+        ]),
+        ..ErrorEnvelope::new(error)
+    }
+}
+
 /// The `422 media.extension_changed` of a renamed file, on [`NAME_FIELD`].
 ///
 /// - `extension`: the old name's extension without its dot, or `None` when
@@ -658,18 +714,47 @@ mod tests {
     #[test]
     fn a_reference_names_the_resource_whose_page_opens_it() {
         for (resource, name) in [
+            (MediaReferenceResource::DiaktollIssues, "diaktoll_issues"),
+            (MediaReferenceResource::Banners, "banners"),
             (MediaReferenceResource::Posts, "posts"),
             (MediaReferenceResource::Pages, "pages"),
+            (MediaReferenceResource::MenuItems, "menu_items"),
         ] {
             assert_eq!(
                 serde_json::to_value(MediaReferenceResponse {
                     resource,
                     id: 7,
                     title: "Ünnepség".to_owned(),
+                    date: Some("2026-12-14".parse().expect("a day")),
+                    place: Some(2),
                     trashed: true,
+                    blocks: false,
                 })
                 .expect("serializes"),
-                json!({"resource": name, "id": 7, "title": "Ünnepség", "trashed": true})
+                json!({
+                    "resource": name, "id": 7, "title": "Ünnepség", "date": "2026-12-14",
+                    "place": 2, "trashed": true, "blocks": false
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_records_that_keep_the_file() {
+        for error in [
+            ErrorCode::MediaNamedByIssues,
+            ErrorCode::MediaNamedByBanners,
+        ] {
+            let records = Dependents {
+                total: 3,
+                names: vec!["2. „Példa Kft.”".to_owned(), "„Minta Bt.”".to_owned()],
+            };
+            let envelope = named_by_records_envelope(error, &[4, 9], &records);
+            assert_eq!((envelope.error, envelope.error.status()), (error, 409));
+            assert_eq!(envelope.field, None);
+            assert_eq!(
+                serde_json::to_value(&envelope).expect("serializes")["params"],
+                json!({"count": 3, "ids": "4, 9", "records": "2. „Példa Kft.”; „Minta Bt.”; …"})
             );
         }
     }

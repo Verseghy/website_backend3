@@ -1921,6 +1921,23 @@ takes a file or a folder out of `uploads/` calls
 with its `media_delete` entry, and never removes it itself; the media trash
 has no table, so a type with a trash of its own is not the way to add one
 (its `MediaTrash` joins `REGISTRY` with `deletes_by_id` false).
+A column that holds the path of a library file, as `banners.image` does, joins
+the one read of `models::media_library::references`, so that no rename, move,
+delete or permanent delete takes the file from under it (ADR 0015 §5;
+research: DECISIONS R68 (D314), R70 (D332)). A new table needs all of these:
+
+- a `Keeper` and a `ReferenceTable` that `blocks`, and its rows in `holders`,
+  each with its label as the admin shows the record
+  (`domain::media_references`, as `banner_label`);
+- an `ErrorCode` `media.named_by_<records>` of its own in `in_use_envelope`
+  (`src/controllers/admin/media_library.rs`), never another table's, with its
+  Hungarian message, `errors.media.named_by_<records>`;
+- a `MediaReferenceResource`, with its line in the dialogs' list,
+  `media.references.<resource>` (`MediaReferences.tsx`; both messages are in
+  `admin/src/i18n/hu.ts`).
+
+A text that links to files, as `menu_items.link` does, joins `references_of`
+alone, which the dialogs warn from.
 
 The choices of one filter may have a route of their own when the list they
 come from asks for another permission: `GET /activity/actors`

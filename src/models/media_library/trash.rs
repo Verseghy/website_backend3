@@ -19,6 +19,20 @@
 //! and the folders that backend3 names by their path stay, as they do for a
 //! rename or a move (`media_paths::trashable_parent`).
 //!
+//! **Not while a record needs the file** (research: DECISIONS R70 (D332);
+//! ADR 0111 §1, §4). An entry that a Diáktoll issue or a partner banner
+//! names, or a folder that holds such a file, is not deleted, and an item
+//! that holds a file which one of them names is not purged while the library
+//! has no file at that path. That last condition is a reading of D332
+//! (awaiting the maintainer); `super::references`, "A permanent delete", says
+//! why. A post, a page or a menu item that links to it refuses neither (D331).
+//!
+//! The records are asked last, once the entry or the item is found and held
+//! open, so that one that is gone is answered as gone. A database query then
+//! lies between that look and the rename, so the step looks again, right
+//! before the rename, whether the name still holds its entry, and answers
+//! `NotFound` when it does not.
+//!
 //! **Every step is one rename, never a copy.** A delete, a restore and the
 //! start of a purge each move the item with one `renameat2` with
 //! `RENAME_NOREPLACE`, as a rename of the library does (`super::relocate`
@@ -103,7 +117,8 @@ use sea_orm::{
 
 use super::{
     Entry, LibraryError, Volume, blocking, commit_entry, holds_entry_at, pin_entry,
-    relocate::{has_other_name, open_entry, relocate_failure},
+    references::{InUse, UseError, check_item_unneeded, check_unused, holders},
+    relocate::{check_still_there, has_other_name, open_entry, relocate_failure},
 };
 use crate::{
     domain::{
@@ -157,6 +172,10 @@ pub enum TrashError {
         /// That folder's path.
         folder: UploadsPath,
     },
+    /// A Diáktoll issue or a partner banner names the entry to delete, or a
+    /// file in it, or the item to purge.
+    #[error(transparent)]
+    InUse(#[from] InUse),
     /// The library refused or failed: [`LibraryError::NotFound`] for an entry
     /// to delete that is not there, or a trash id that names no item in the
     /// trash; [`LibraryError::Storage`] for a failure on the media root;
@@ -178,14 +197,24 @@ pub enum TrashError {
     /// The operating system's random source failed.
     #[error("the random source failed while a trash id was drawn: {0}")]
     Random(String),
-    /// A query of the activity log failed.
-    #[error("the media trash could not be read from the activity log: {0}")]
+    /// A query of the activity log, or of the records that name a file,
+    /// failed.
+    #[error("the media trash, or what names its files, could not be read: {0}")]
     Query(ModelError),
 }
 
 impl From<sea_orm::DbErr> for TrashError {
     fn from(error: sea_orm::DbErr) -> Self {
         Self::Query(error.into())
+    }
+}
+
+impl From<UseError> for TrashError {
+    fn from(error: UseError) -> Self {
+        match error {
+            UseError::InUse(records) => Self::InUse(records),
+            UseError::Query(error) => Self::Query(error),
+        }
     }
 }
 
@@ -214,7 +243,9 @@ pub struct TrashedItem {
 ///
 /// [`TrashError::Path`] for `uploads` itself and a fixed folder,
 /// [`LibraryError::NotFound`] for an entry that is not there, or is a
-/// symbolic link or another kind of file, [`TrashError::Storage`] and
+/// symbolic link or another kind of file, [`TrashError::InUse`] while a
+/// Diáktoll issue or a partner banner names it or a file in it,
+/// [`TrashError::Query`] when that cannot be read, [`TrashError::Storage`] and
 /// [`LibraryError::Storage`] when the file system fails, and
 /// [`LibraryError::Entry`] when the entry cannot be written; the entry is in
 /// its folder again then.
@@ -229,17 +260,25 @@ pub async fn delete(
     let root = media.root.clone();
     let trash_dir = media.trash_dir.clone();
     let from = path.clone();
-    let (mut moved, id, size) = blocking_trash(move || {
-        let volume = Volume { root };
-        let dir = volume.open(volume.open_root()?, &folder)?;
-        // Held from this first look until the step is kept or undone, so
-        // that the undo knows the entry again (`super::holds_entry_at`).
-        let (held, stat) = open_entry(&volume, &dir, &from)?;
-        let size = size_of(&stat);
+    let (volume, dir, held, size) = blocking_trash({
+        let from = from.clone();
+        move || {
+            let volume = Volume { root };
+            let dir = volume.open(volume.open_root()?, &folder)?;
+            // Held from this first look until the step is kept or undone, so
+            // that the undo knows the entry again (`super::holds_entry_at`).
+            let (held, stat) = open_entry(&volume, &dir, &from)?;
+            Ok((volume, dir, held, size_of(&stat)))
+        }
+    })
+    .await?;
+    check_unused(db, path).await?;
+    let (mut moved, id) = blocking_trash(move || {
+        // The query took its time: another request may have put another
+        // entry in the place of this one, which is not the one to delete.
+        check_still_there(&volume, &dir, &from, &held)?;
         let trash = create_trash(&trash_dir)?;
-        let (moved, id) =
-            move_into_trash(&volume, dir, from.name(), held, trash, &trash_dir, &from)?;
-        Ok((moved, id, size))
+        move_into_trash(&volume, dir, from.name(), held, trash, &trash_dir, &from)
     })
     .await?;
     let entry = activity_log::Entry {
@@ -360,15 +399,19 @@ pub async fn restore(
 /// - `db`: the database, for the activity entry.
 /// - `actor`: who deletes it.
 /// - `request_id`: the request's id, for the entry.
-/// - `media`: the media settings; `trash_dir` is used.
+/// - `media`: the media settings; `trash_dir` is used, and `root` to look
+///   for a live file at a path that a record names.
 /// - `id`: the item's trash id, unchecked.
 ///
 /// # Errors
 ///
-/// [`LibraryError::NotFound`] when `id` names no item in the trash, and the
-/// storage, entry and query errors of [`delete`]; the item is in the trash
-/// again then. A removal that fails once the entry has committed is logged,
-/// not returned (the module documentation says why).
+/// [`LibraryError::NotFound`] when `id` names no item in the trash, or one
+/// that is listed but gone from the volume, [`TrashError::InUse`] while a
+/// Diáktoll issue or a partner banner names a file that the item holds and
+/// the library has no file at that path, and the storage, entry and query
+/// errors of [`delete`]; the item is in the trash again then. A removal that
+/// fails once the entry has committed is logged, not returned (the module
+/// documentation says why).
 pub async fn purge(
     db: &DatabaseConnection,
     actor: Actor,
@@ -380,10 +423,138 @@ pub async fn purge(
         return Err(LibraryError::NotFound.into());
     };
     let trash_dir = media.trash_dir.clone();
+    let held = blocking_trash(move || HeldItem::open(trash_dir, id)).await?;
+    let named_by = holders(db, &item.path).await.map_err(TrashError::Query)?;
+    let volume = Volume {
+        root: media.root.clone(),
+    };
+    let former = item.path.clone();
     let mut purging = blocking_trash(move || {
+        // First, so that an item that is gone by now is answered as gone,
+        // never with a record that would have to change for it.
+        still_in_trash(&held.trash, &held.name, &held.held, &held.trash_dir)?;
+        check_item_unneeded(&volume, &held, &former, &named_by)?;
+        held.take_out_of_reach(id)
+    })
+    .await?;
+    let entry = activity_log::Entry {
+        entity: Some(EntityRef::record(TRASH_ENTITY_TYPE, id)),
+        details: Some(media_details(Some(item.path.as_str()), None, item.size)),
+        request_id,
+        ..activity_log::Entry::new(Action::MediaPurge)
+    };
+    commit_entry(db, actor, entry, &mut purging.kept).await?;
+    // The entry stands; what is left of the item, should the removal fail,
+    // keeps its purging name, which no view lists.
+    let path = media.trash_dir.join(&purging.to_name);
+    let removed = blocking(move || Ok(remove_purged(&purging).map_err(io::Error::from))).await;
+    let failure = match removed {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(error)) => error.to_string(),
+        Err(error) => error.to_string(),
+    };
+    tracing::error!(
+        path = %path.display(),
+        error = %failure,
+        "a purged media trash item could not be removed whole, or its purging name holds \
+         another entry, which stays; what is there keeps the purging name ({TRASH_DIR_KEY})"
+    );
+    Ok(())
+}
+
+/// An item of the media trash that a purge holds open, in the open trash
+/// folder, while it asks for the records that need the item.
+#[derive(Debug)]
+pub(super) struct HeldItem {
+    /// The open trash folder.
+    trash: OwnedFd,
+    /// `media.trash_dir`, for messages.
+    trash_dir: PathBuf,
+    /// The item's trash name.
+    name: String,
+    /// The item itself ([`open_item`]).
+    held: OwnedFd,
+}
+
+impl HeldItem {
+    /// Finds the item with the trash id `id` and holds it open.
+    ///
+    /// - `trash_dir`: `media.trash_dir`.
+    /// - `id`: the item's trash id.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::NotFound`] when the trash folder or the item is not
+    /// there, and [`TrashError::Storage`] when it cannot be read.
+    fn open(trash_dir: PathBuf, id: i64) -> Result<Self, TrashError> {
         let trash = open_trash(&trash_dir)?.ok_or(LibraryError::NotFound)?;
-        let (name, purging) = (trash_name(id), purging_name(id));
+        let name = trash_name(id);
         let (held, _) = open_item(&trash, &name, &trash_dir)?;
+        Ok(Self {
+            trash,
+            trash_dir,
+            name,
+            held,
+        })
+    }
+
+    /// Whether the item holds a regular file at `below`: itself for no name,
+    /// and for a folder what lies there, reached without following a
+    /// symbolic link, as everywhere in the library.
+    ///
+    /// - `below`: the names on the way from the item to the file, those of a
+    ///   checked path (`UploadsPath`), so never `..`.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashError::Storage`] when the item cannot be read.
+    pub(super) fn holds_file<'a>(
+        &self,
+        below: impl Iterator<Item = &'a str>,
+    ) -> Result<bool, TrashError> {
+        let failed = |errno| {
+            trash_failed(
+                "cannot look for a file in an item of the media trash",
+                &self.trash_dir.join(&self.name),
+                errno,
+            )
+        };
+        let mut found: Option<(OwnedFd, Stat)> = None;
+        for name in below {
+            let dir = found.as_ref().map_or(&self.held, |(held, _)| held);
+            match pin_entry(dir, name) {
+                Ok(next) => found = Some(next),
+                // Nothing there, or a file or a link on the way.
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(false),
+                Err(errno) => return Err(failed(errno)),
+            }
+        }
+        let stat = match found {
+            Some((_, stat)) => stat,
+            None => at::fstat(&self.held).map_err(failed)?,
+        };
+        Ok(size_of(&stat).is_some())
+    }
+
+    /// Renames the item to its purging name, out of a restore's reach, and
+    /// flushes the trash folder: the guard that renames it back, unless it is
+    /// kept.
+    ///
+    /// - `id`: the item's trash id.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::NotFound`] when another request took the item out of
+    /// the trash meanwhile, and [`TrashError::Storage`] when the file system
+    /// fails; the item is in the trash then.
+    fn take_out_of_reach(self, id: i64) -> Result<Renamed, TrashError> {
+        let Self {
+            trash,
+            trash_dir,
+            name,
+            held,
+        } = self;
+        let purging = purging_name(id);
         let purging_path = trash_dir.join(&purging);
         let failed = |errno| {
             trash_failed(
@@ -418,31 +589,7 @@ pub async fn purge(
         };
         purging.flush().map_err(failed)?;
         Ok(purging)
-    })
-    .await?;
-    let entry = activity_log::Entry {
-        entity: Some(EntityRef::record(TRASH_ENTITY_TYPE, id)),
-        details: Some(media_details(Some(item.path.as_str()), None, item.size)),
-        request_id,
-        ..activity_log::Entry::new(Action::MediaPurge)
-    };
-    commit_entry(db, actor, entry, &mut purging.kept).await?;
-    // The entry stands; what is left of the item, should the removal fail,
-    // keeps its purging name, which no view lists.
-    let path = media.trash_dir.join(&purging.to_name);
-    let removed = blocking(move || Ok(remove_purged(&purging).map_err(io::Error::from))).await;
-    let failure = match removed {
-        Ok(Ok(())) => return Ok(()),
-        Ok(Err(error)) => error.to_string(),
-        Err(error) => error.to_string(),
-    };
-    tracing::error!(
-        path = %path.display(),
-        error = %failure,
-        "a purged media trash item could not be removed whole, or its purging name holds \
-         another entry, which stays; what is there keeps the purging name ({TRASH_DIR_KEY})"
-    );
-    Ok(())
+    }
 }
 
 /// Removes the item that a purge took out of a restore's reach, once its

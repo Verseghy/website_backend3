@@ -1158,8 +1158,8 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::post("/media/files", media_library::MANAGE, media_library::upload)
             .upload()
             .serving("media", &[AccessAction::Create]),
-        // The posts and pages that name an entry, which the rename, the move
-        // and the delete show first (so it serves the delete too, as a
+        // The records that name an entry, which the rename, the move and the
+        // delete show first (so it serves the delete too, as a
         // question's read of the trash does: `trash::tests::QUESTION_READS`),
         // and the two changes themselves.
         AdminRoute::get(

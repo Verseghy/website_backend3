@@ -18,8 +18,10 @@
  *   may call without `view logs`.
  * - „Végleges törlés” asks first and needs the `admin` role (ADR 0007 §2). It
  *   goes through the global trash's route, the one bulk permanent delete
- *   (ADR 0011 §8), and removes the item only: the posts and pages that name
- *   it are not changed.
+ *   (ADR 0011 §8), and removes the item only: the posts, pages and menu
+ *   items that link to it are not changed. An item that a Diáktoll issue or
+ *   a partner banner still names stays, and the notice names the record
+ *   (`errors.media.named_by_issues`, `errors.media.named_by_banners`).
  * - The global trash lists the same items as „Fájl” rows
  *   (`src/resources/trash/GlobalTrashList.tsx`).
  */

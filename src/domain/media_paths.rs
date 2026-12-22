@@ -61,9 +61,9 @@ pub const UPLOADS: &str = "uploads";
 /// table's CHECK holds the folder too) and where the admin's PDF picker
 /// opens. A rename or a move of one, or of a folder that holds one, is
 /// refused ([`RelocationError::FixedFolder`]): no code or row could follow
-/// it. The files inside are renamed and moved like any other; the records
-/// that name a file by its path are a question of their own (the
-/// references of ADR 0015 §5 cover posts and pages).
+/// it. The files inside are renamed and moved like any other, as long as no
+/// record keeps the file where it is (`models::media_library::references`, ADR
+/// 0015 §5).
 pub const FIXED_FOLDERS: [&str; 1] = [diaktoll::PDF_FOLDER];
 
 /// Why a text is not a path of the media library.

@@ -49,14 +49,32 @@
 //! [`like_patterns`] gives the SQL `LIKE` patterns of all of these, which
 //! the model (`models::media_library::references`) looks for in every post
 //! and page, live and trashed.
+//!
+//! **A menu item's link** (`menu_items.link`) may point at a library file
+//! too, a downloadable form for example, in the same spellings
+//! ([`link_patterns`]). The column holds the bare address, not HTML, so
+//! nothing is escaped in it and a file's name also ends where the link ends.
+//! It is listed and never refuses anything, as a post is (research: DECISIONS
+//! R68 (D314)).
+//!
+//! **Diáktoll issues and partner banners** name a file otherwise: a column
+//! holds its path below `media.root`, byte for byte
+//! (`super::library_refs`), so [`names_path`] compares paths and knows no
+//! spelling. Such a record keeps its file where it is (R68 (D314), R70
+//! (D332)), and the refusal names it as the admin shows it: an issue by its
+//! date and title ([`issue_label`]), a banner by its place and alternative
+//! text ([`banner_label`]).
 
 use std::{borrow::Cow, fmt::Write as _};
 
+use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{
+    dishes::day_label,
     media_paths::UploadsPath,
     storage_rules::{SEGMENT, STORAGE_PREFIX},
+    trash::Dependents,
 };
 
 /// What `encodeURIComponent` keeps: ASCII letters and digits and
@@ -269,6 +287,94 @@ pub fn like_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
                 .map(move |end| format!("%{}%", like_literal(&format!("{spelling}{end}"))))
         })
         .collect()
+}
+
+/// The SQL `LIKE` patterns, with `\` as their escape character, of which the
+/// link of a menu item matches one when it points at `path`, or at a file
+/// below it, in one of the spellings of [`address`]: root-relative or on any
+/// host, as [`like_patterns`] finds them in a body.
+///
+/// - `path`: a path of the library below `uploads/`.
+/// - `named`: whether `path` is a file or a folder.
+#[must_use]
+pub fn link_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
+    let mut patterns: Vec<String> = Vec::new();
+    for spelling in Spelling::ALL {
+        for case in [HexCase::Upper, HexCase::Lower] {
+            let literal = like_literal(&address(path, spelling, case));
+            let ends: &[&str] = match named {
+                Named::File => &["", "?%", "#%"],
+                Named::Folder => &["/%"],
+            };
+            for end in ends {
+                let pattern = format!("%{literal}{end}");
+                if !patterns.contains(&pattern) {
+                    patterns.push(pattern);
+                }
+            }
+        }
+    }
+    patterns
+}
+
+/// The SQL `LIKE` pattern, with `\` as its escape character, of the stored
+/// paths below `path`: with an equal path, what [`names_path`] accepts.
+///
+/// - `path`: a path of the library.
+#[must_use]
+pub fn below_pattern(path: &UploadsPath) -> String {
+    format!("{}/%", like_literal(path.as_str()))
+}
+
+/// Whether a record's stored path of a library file is `path`, or lies
+/// below it when `path` is a folder.
+///
+/// - `stored`: the column's value, a path below `media.root`.
+/// - `path`: the entry that is to be renamed, moved or deleted.
+#[must_use]
+pub fn names_path(stored: &str, path: &UploadsPath) -> bool {
+    stored
+        .strip_prefix(path.as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// A Diáktoll issue as a refusal names it: its date, as the admin writes one
+/// (ADR 0021 §5), and its title, `2026. 12. 14. „Téli szám”`.
+///
+/// - `date`: the issue's calendar day.
+/// - `title`: its title.
+#[must_use]
+pub fn issue_label(date: NaiveDate, title: &str) -> String {
+    format!("{} „{title}”", day_label(date))
+}
+
+/// A partner banner as a refusal names it: its place, as the banners' list
+/// shows it, and its alternative text, `2. „Példa Kft.”`.
+///
+/// - `place`: its place from 1; `None` for a banner in the trash, which has
+///   none in the list: the one it had may be a live banner's by now.
+/// - `alt`: its alternative text.
+#[must_use]
+pub fn banner_label(place: Option<i64>, alt: &str) -> String {
+    match place {
+        Some(place) => format!("{place}. „{alt}”"),
+        None => format!("„{alt}”"),
+    }
+}
+
+/// The labels of the records in the way as the placeholder of a Hungarian
+/// message shows them: joined by `; `, since a label may hold a comma, with
+/// `; …` at the end when there are more records than labels.
+///
+/// - `records`: the [`issue_label`]s or [`banner_label`]s, and how many
+///   records there are.
+#[must_use]
+pub fn listed_records(records: &Dependents) -> String {
+    let mut parts: Vec<&str> = records.names.iter().map(String::as_str).collect();
+    if usize::try_from(records.total).is_ok_and(|total| total > records.names.len()) {
+        parts.push("…");
+    }
+    parts.join("; ")
 }
 
 #[cfg(test)]
@@ -527,6 +633,99 @@ mod tests {
         }
     }
 
+    /// Whether `link` matches one of `patterns`, as PostgreSQL's `LIKE`
+    /// decides it for the two shapes of [`link_patterns`]: a literal at the
+    /// end of the text, or anywhere in it.
+    fn link_matches(link: &str, patterns: &[String]) -> bool {
+        patterns.iter().any(|pattern| {
+            let mut literals = vec![String::new()];
+            let mut characters = pattern.chars();
+            while let Some(character) = characters.next() {
+                match character {
+                    '%' => literals.push(String::new()),
+                    '\\' => literals
+                        .last_mut()
+                        .expect("one literal")
+                        .push(characters.next().expect("an escaped character")),
+                    '_' => panic!("an unescaped wildcard: {pattern}"),
+                    character => literals.last_mut().expect("one literal").push(character),
+                }
+            }
+            match literals.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["", end] => link.ends_with(end),
+                ["", inside, ""] => link.contains(inside),
+                _ => panic!("another shape: {pattern}"),
+            }
+        })
+    }
+
+    #[test]
+    fn a_menu_link_names_a_file_to_its_end_and_a_folder_before_a_slash() {
+        let file = link_patterns(&path("uploads/docs/a&b_1.doc"), Named::File);
+        for link in [
+            "/storage/uploads/docs/a&b_1.doc",
+            "/storage/uploads/docs/a%26b_1.doc",
+            "/storage/uploads/docs/a&b_1.doc?v=2",
+            "/storage/uploads/docs/a%26b_1.doc#page=3",
+            "https://verseghy-gimnazium.net/storage/uploads/docs/a&b_1.doc",
+        ] {
+            assert!(link_matches(link, &file), "{link}");
+        }
+        for link in [
+            "/storage/uploads/docs/a&b_1.docx",
+            "/storage/uploads/docs/a&bX1.doc",
+            "/storage/uploads/docs/a&amp;b_1.doc",
+            "/storage/uploads/a&b_1.doc",
+            "/docs/a&b_1.doc",
+            "/",
+        ] {
+            assert!(!link_matches(link, &file), "{link}");
+        }
+        let folder = link_patterns(&path("uploads/docs"), Named::Folder);
+        assert_eq!(folder, ["%/storage/uploads/docs/%"]);
+        assert!(link_matches("/storage/uploads/docs/b/c.pdf", &folder));
+        for link in ["/storage/uploads/docs", "/storage/uploads/docs2/a.pdf"] {
+            assert!(!link_matches(link, &folder), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_stored_path_is_the_entrys_or_below_it() {
+        let folder = path("uploads/diaktoll/2021_osz");
+        for (stored, named) in [
+            ("uploads/diaktoll/2021_osz", true),
+            ("uploads/diaktoll/2021_osz/borito.jpg", true),
+            ("uploads/diaktoll/2021_osz.pdf", false),
+            ("uploads/diaktoll/2021_osz2/borito.jpg", false),
+            ("uploads/diaktoll", false),
+            ("Uploads/diaktoll/2021_osz", false),
+            ("", false),
+        ] {
+            assert_eq!(names_path(stored, &folder), named, "{stored}");
+        }
+        assert_eq!(below_pattern(&folder), "uploads/diaktoll/2021\\_osz/%");
+    }
+
+    #[test]
+    fn a_refusal_names_an_issue_by_its_date_and_a_banner_by_its_place() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 1).expect("a date");
+        assert_eq!(
+            issue_label(day, "Tavaszi szám"),
+            "2026. 03. 01. „Tavaszi szám”"
+        );
+        assert_eq!(banner_label(Some(2), "Példa Kft."), "2. „Példa Kft.”");
+        assert_eq!(banner_label(None, "Példa Kft."), "„Példa Kft.”");
+        let records = |total: i64, names: &[&str]| Dependents {
+            total,
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        assert_eq!(listed_records(&records(1, &["1. „A, B”"])), "1. „A, B”");
+        assert_eq!(
+            listed_records(&records(3, &["1. „A, B”", "„C”"])),
+            "1. „A, B”; „C”; …"
+        );
+    }
+
     /// A segment of a name as editors write them: letters with accents,
     /// spaces, brackets and the characters that the encoders disagree on.
     fn segment() -> impl Strategy<Value = String> {
@@ -590,6 +789,76 @@ mod tests {
                 prop_assert!(literal.starts_with(spelling.as_str()));
                 prop_assert!(literal.starts_with("/storage/uploads/"));
             }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_menu_link_in_any_spelling_names_its_file_and_its_folder(
+            folder in segment(),
+            stem in segment(),
+            spelling in proptest::sample::select(Spelling::ALL.to_vec()),
+            lower in any::<bool>(),
+            end in proptest::sample::select(vec!["", "?v=1", "#page=2"]),
+        ) {
+            let text = format!("uploads/{folder}/{stem}.pdf");
+            let Ok(path) = UploadsPath::parse(&text) else { return Ok(()); };
+            let case = if lower { HexCase::Lower } else { HexCase::Upper };
+            let link = format!("{}{end}", address(&path, spelling, case));
+            prop_assert!(link_matches(&link, &link_patterns(&path, Named::File)), "{}", link);
+            let parent = path.parent().expect("a folder");
+            prop_assert!(link_matches(&link, &link_patterns(&parent, Named::Folder)), "{}", link);
+            let longer = UploadsPath::parse(&format!("{text}x")).expect("still a path");
+            prop_assert!(!link_matches(&link, &link_patterns(&longer, Named::File)), "{}", link);
+        }
+
+        #[test]
+        fn a_path_is_named_by_itself_and_by_every_path_below_it_only(
+            folder in segment(),
+            name in segment(),
+        ) {
+            let text = format!("uploads/{folder}/{name}");
+            let Ok(path) = UploadsPath::parse(&text) else { return Ok(()); };
+            let parent = path.parent().expect("a folder");
+            prop_assert!(names_path(&text, &path) && names_path(&text, &parent));
+            prop_assert!(!names_path(parent.as_str(), &path));
+            let sibling = format!("{text}x");
+            prop_assert!(!names_path(&sibling, &path));
+            // The SQL pattern beside the equality agrees.
+            let below = [below_pattern(&parent)];
+            let start = below[0].replace('\\', "");
+            let start = start.strip_suffix('%').expect("%");
+            prop_assert_eq!(text.replace('\\', "").starts_with(start), true);
+        }
+
+        #[test]
+        fn every_label_is_listed_whole_and_in_order(
+            titles in proptest::collection::vec("[^„”;…]{0,20}", 1..=5),
+            place in proptest::option::of(1_i64..100),
+            days in 0_u64..36_500,
+            more in 0_i64..1000,
+        ) {
+            let day = NaiveDate::from_ymd_opt(2000, 1, 1)
+                .and_then(|day| day.checked_add_days(chrono::Days::new(days)))
+                .expect("a date");
+            let labels: Vec<String> = titles
+                .iter()
+                .enumerate()
+                .map(|(index, title)| if index % 2 == 0 {
+                    issue_label(day, title)
+                } else {
+                    banner_label(place, title)
+                })
+                .collect();
+            for (label, title) in labels.iter().zip(&titles) {
+                let quoted = format!("„{title}”");
+                prop_assert!(label.ends_with(&quoted));
+            }
+            let total = i64::try_from(labels.len()).expect("a few") + more;
+            let shown = listed_records(&Dependents { total, names: labels.clone() });
+            let parts: Vec<&str> = shown.split("; ").collect();
+            prop_assert_eq!(&parts[..labels.len()], &labels[..]);
+            prop_assert_eq!(&parts[labels.len()..], if more > 0 { &["…"][..] } else { &[][..] });
         }
     }
 }

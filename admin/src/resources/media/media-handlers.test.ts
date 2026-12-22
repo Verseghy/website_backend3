@@ -189,13 +189,31 @@ describe("the media library's handlers", () => {
   })
 })
 
-describe("parseMediaReference", () => {
-  const POST = { resource: "posts", id: 7, title: "Meghívó", trashed: false }
+/** A post that links a file, with exactly the binding's fields. */
+const POST = {
+  resource: "posts",
+  id: 7,
+  title: "Meghívó",
+  date: null,
+  place: null,
+  trashed: false,
+  blocks: false,
+}
 
-  it("reads a post and a page with exactly the binding's fields", () => {
-    expect(parseMediaReference({ ...POST, slug: "x" })).toEqual(POST)
-    const page = { resource: "pages", id: 2, title: "Felvételi", trashed: true }
-    expect(parseMediaReference(page)).toEqual(page)
+describe("parseMediaReference", () => {
+  it.each([
+    POST,
+    { ...POST, resource: "pages", trashed: true },
+    { ...POST, resource: "menu_items" },
+    {
+      ...POST,
+      resource: "diaktoll_issues",
+      date: "2026-12-14",
+      blocks: true,
+    },
+    { ...POST, resource: "banners", place: 2, blocks: true },
+  ])("reads one of $resource with exactly the binding's fields", (record) => {
+    expect(parseMediaReference({ ...record, slug: "x" })).toEqual(record)
   })
 
   it.each([
@@ -207,6 +225,9 @@ describe("parseMediaReference", () => {
     ["an id given as text", { ...POST, id: "7" }],
     ["no title", { ...POST, title: undefined }],
     ["a trash flag that is not a boolean", { ...POST, trashed: "false" }],
+    ["no date", { ...POST, date: undefined }],
+    ["a place given as text", { ...POST, place: "2" }],
+    ["no word on whether it blocks", { ...POST, blocks: undefined }],
   ])("refuses %s", (_case, value) => {
     expect(parseMediaReference(value)).toBeUndefined()
   })
@@ -215,8 +236,8 @@ describe("parseMediaReference", () => {
 describe("the rename, the move and the references", () => {
   it("read the references of one path, with the query's signal", async () => {
     const rows = [
-      { resource: "posts", id: 7, title: "Meghívó", trashed: false },
-      { resource: "pages", id: 2, title: "Felvételi", trashed: true },
+      POST,
+      { ...POST, resource: "banners", id: 2, place: 1, blocks: true },
     ]
     const { fetch, dataProvider } = provider(200, { data: rows, total: 2 })
     const { signal } = new AbortController()
@@ -236,7 +257,7 @@ describe("the rename, the move and the references", () => {
 
   it("refuse an answer with an unreadable reference", async () => {
     const { dataProvider } = provider(200, {
-      data: [{ resource: "events", id: 1, title: "x", trashed: false }],
+      data: [{ ...POST, resource: "events" }],
       total: 1,
     })
     await expect(

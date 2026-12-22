@@ -40,10 +40,11 @@
 //! **An image is not read at all**, on purpose: neither whether its file
 //! exists nor whether it holds an image. Its content needs no check, because
 //! the library checked and optimised every image it took (ADR 0015 §6). Its
-//! existence would hold only at the save: the library may rename, move or
-//! delete the file at any later time (ADR 0015 §5), as it may a PDF that an
-//! earlier save checked (`super::diaktoll` says why an edit that keeps the
-//! PDF does not read it again). So the path of an image that the library
+//! existence is the library's to keep: a rename, a move or a delete of a file
+//! that a stored record names is refused (`models::media_library::references`;
+//! ADR 0015 §5), as it is for the PDF that an earlier save checked
+//! (`super::diaktoll` says why an edit that keeps the PDF does not read it
+//! again). So the path of an image that the library
 //! does not hold, which no pick in the admin sends but a script may, is
 //! stored as sent, and its address leads to no file until the record gets
 //! another image.

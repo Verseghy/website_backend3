@@ -5,11 +5,12 @@
  *
  * - They are for an account that may edit the library (`manage media`),
  *   behind the `edit` gate; the server asks for the same permission.
- * - Each dialog reads, when it opens, the posts and pages whose body names
- *   the entry, and waits for that read before its button acts. With places,
- *   the warning says „Ez a fájl N helyen szerepel.”, names them and says that
- *   no link is rewritten, and the button says „… így is”
- *   (`./MediaReferences.tsx`).
+ * - Each dialog reads, when it opens, the records that name the entry, and
+ *   waits for that read before its button acts (`./MediaReferences.tsx`).
+ *   While a Diáktoll issue or a partner banner names it, the dialog says so
+ *   and the button stays off. With posts, pages or menu items, the warning
+ *   says „Ez a fájl N helyen szerepel.”, names them and says that no link is
+ *   rewritten, and the button says „… így is”.
  * - The server owns the rules: a refusal (`media.name_taken`,
  *   `media.extension_changed`, `media.move_into_itself`, `media.fixed_folder`
  *   of the Diáktoll issues' PDF folder, …) is shown in the dialog, which
@@ -56,6 +57,7 @@ import { RequiredLabel } from "@/resources/RequiredLabel"
 import { folderQuery } from "./folder-query"
 import {
   MediaReferences,
+  blocked,
   hasReferences,
   settled,
   useMediaReferences,
@@ -222,11 +224,14 @@ function RenameForm({ entry, onDone }: RelocateFormProps) {
         <Button
           type="submit"
           disabled={
-            rename.isPending || !settled(references) || name === entry.name
+            rename.isPending ||
+            !settled(references) ||
+            blocked(references) ||
+            name === entry.name
           }
         >
           {t(
-            hasReferences(references)
+            hasReferences(references) && !blocked(references)
               ? "media.rename.submit_anyway"
               : "media.rename.submit"
           )}
@@ -350,10 +355,15 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
       <DialogFooter>
         <Button
           type="submit"
-          disabled={move.isPending || !settled(references) || here}
+          disabled={
+            move.isPending ||
+            !settled(references) ||
+            blocked(references) ||
+            here
+          }
         >
           {t(
-            hasReferences(references)
+            hasReferences(references) && !blocked(references)
               ? "media.move.submit_anyway"
               : "media.move.submit"
           )}

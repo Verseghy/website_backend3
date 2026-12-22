@@ -1,16 +1,16 @@
 /**
  * The data provider's methods for the rename and the move of a file or a
- * folder of the media library, and for the posts and pages that name one
- * (ADR 0015 §5, "Rename, move" and "References"; parity FILE-01): their
- * names and types. ra-core has no method for either: a rename changes the
- * record's id, which is its path, and the references are no resource of
- * their own. They are apart from their handlers
- * (`src/resources/media/media-handlers.ts`) because `./data-provider.ts`,
- * which a handler's module needs, lists them.
+ * folder of the media library, and for the records that name one (ADR 0015
+ * §5, "Rename, move" and "References"; parity FILE-01): their names and
+ * types. ra-core has no method for either: a rename changes the record's id,
+ * which is its path, and the references are no resource of their own. They
+ * are apart from their handlers (`src/resources/media/media-handlers.ts`)
+ * because `./data-provider.ts`, which a handler's module needs, lists them.
  *
- * The dialogs of „Átnevezés” and „Áthelyezés” read the references when they
- * open, so that they warn with the places of the moment: „Ez a fájl N helyen
- * szerepel.” Release 1 rewrites no link.
+ * The dialogs of „Átnevezés”, „Áthelyezés” and „Törlés” read the references
+ * when they open, so that they warn with the places of the moment, „Ez a
+ * fájl N helyen szerepel.”, or say that a record keeps the file. Release 1
+ * rewrites no link.
  *
  * The delete of entries is here too (ADR 0111, ADR 0110): ra-core's
  * `delete` and `deleteMany` take a record's id and answer the record, while
@@ -73,10 +73,12 @@ export interface MoveMediaParams {
 /** The methods; they reject as every call of the provider does. */
 export interface MediaMethods {
   /**
-   * The posts and pages, live and in the trash, whose body names the file,
-   * or for a folder a file in it, by its address raw or percent-encoded.
-   * Writes nothing. The server answers `404 not_found` for an entry that is
-   * not there and asks for `manage media`.
+   * The records, live and in the trash, that name the file, or for a folder
+   * a file in it: the Diáktoll issues and partner banners that keep it where
+   * it is (`blocks`), and the posts, pages and menu items that link to it, by
+   * its address raw or percent-encoded. Writes nothing. The server answers
+   * `404 not_found` for an entry that is not there and asks for
+   * `manage media`.
    */
   getMediaReferences: (
     resource: string,
@@ -101,8 +103,9 @@ export interface MediaMethods {
   /**
    * Moves the files and folders into the media trash, a folder whole, each
    * on its own, and answers what became of each, in their order: its trash
-   * id, or the refusal that left it where it was. Nothing checks or rewrites
-   * the posts and pages that name an entry; the dialog warns of them first.
+   * id, or the refusal that left it where it was, such as a Diáktoll issue
+   * that names the file. Nothing rewrites the posts, pages and menu items
+   * that link to an entry; the dialog warns of them first.
    */
   deleteMedia: (
     resource: string,

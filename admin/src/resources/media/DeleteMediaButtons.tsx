@@ -6,12 +6,15 @@
  * - The entries go to the media trash, „Lomtár”, a folder whole, from where
  *   they can come back; nothing is copied, and nothing is deleted for good
  *   (`./MediaTrash.tsx` shows them).
- * - Each dialog reads, when it opens, the posts and pages whose body names
- *   an entry, as the rename's and the move's do (`./MediaReferences.tsx`),
- *   and waits for the reads before its button acts. With places, it names
- *   them, says that no link is rewritten, and the button says „Törlés így
- *   is”: pressing it is the confirmation. A read that fails says so and
- *   leaves the delete possible: the warning informs, it does not decide.
+ * - Each dialog reads, when it opens, the records that name an entry, as the
+ *   rename's and the move's do (`./MediaReferences.tsx`), and waits for the
+ *   reads before its button acts. An entry that a Diáktoll issue or a partner
+ *   banner names stays, by the server's rule: the dialog of one says so and
+ *   its button stays off, and the dialog of several names those entries with
+ *   their records and deletes the others. With posts, pages or menu items, it
+ *   names them, says that no link is rewritten, and the button says „Törlés
+ *   így is”: pressing it is the confirmation. A read that fails says so and
+ *   leaves the delete possible: the server decides.
  * - The delete of several entries asks one question with their number and
  *   sends one request; the server takes each path on its own (ADR 0110). Its
  *   notice is the bulk delete's of every list (`DeleteSelectedButton.tsx`,
@@ -59,9 +62,12 @@ import {
   MEDIA_REFERENCES_QUERY,
   MediaReferences,
   answeredReferences,
+  blocked,
+  blockingReferences,
   hasReferences,
   settled,
   useMediaReferences,
+  useReferenceName,
   type ReferencesRead,
 } from "./MediaReferences"
 import { MEDIA_RESOURCE } from "./media-handlers"
@@ -193,16 +199,24 @@ interface ManyReferencesProps {
 
 /**
  * The warning of a delete of several entries: while the places are read,
- * the entries that posts or pages name with the number of places, or that a
- * read failed.
+ * the entries that stay with the records that keep them, the others that
+ * posts, pages or menu items name with the number of places, or that a read
+ * failed.
  *
  * @param props - see {@link ManyReferencesProps}.
  * @returns the warning.
  */
 function ManyReferences({ entries, reads }: ManyReferencesProps) {
   const t = useT()
+  const nameOf = useReferenceName()
+  const kept = entries.flatMap((entry, index) => {
+    const records = blockingReferences(reads[index])
+    return records.length > 0
+      ? [{ entry, records: records.map(nameOf).join("; ") }]
+      : []
+  })
   const named = entries.flatMap((entry, index) => {
-    const count = reads[index].data?.length ?? 0
+    const count = blocked(reads[index]) ? 0 : (reads[index].data?.length ?? 0)
     return count > 0 ? [{ entry, count }] : []
   })
   const failed = reads.some(({ isError }) => isError)
@@ -214,8 +228,21 @@ function ManyReferences({ entries, reads }: ManyReferencesProps) {
       ) : (
         <>
           {failed ? <p>{t("media.delete.references_failed")}</p> : null}
+          {kept.length === 0 ? null : (
+            <>
+              <p className="font-medium">{t("media.delete.kept")}</p>
+              <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
+                {kept.map(({ entry, records }) => (
+                  <li key={entry.id}>
+                    {t("media.delete.kept_entry", { path: entry.id, records })}
+                  </li>
+                ))}
+              </ul>
+              <p>{t("media.references.blocked_hint")}</p>
+            </>
+          )}
           {named.length === 0 ? (
-            failed ? null : (
+            failed || kept.length > 0 ? null : (
               <p>{t("media.delete.references_none")}</p>
             )
           ) : (
@@ -280,11 +307,13 @@ function DeleteOneForm({ entries, onDone }: DeleteFormProps) {
         <Button
           type="submit"
           variant="destructive"
-          disabled={remove.isPending || !settled(references)}
+          disabled={
+            remove.isPending || !settled(references) || blocked(references)
+          }
         >
           <Trash aria-hidden />
           {t(
-            hasReferences(references)
+            hasReferences(references) && !blocked(references)
               ? "media.delete.submit_anyway"
               : "media.delete.submit"
           )}
@@ -305,7 +334,7 @@ function DeleteManyForm({ entries, onDone }: DeleteFormProps) {
   const paths = entries.map(({ id }) => id)
   const reads = useManyMediaReferences(paths)
   const remove = useMediaDelete(paths, onDone)
-  const anyNamed = reads.some(hasReferences)
+  const anyNamed = reads.some((read) => hasReferences(read) && !blocked(read))
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -325,7 +354,9 @@ function DeleteManyForm({ entries, onDone }: DeleteFormProps) {
         <Button
           type="submit"
           variant="destructive"
-          disabled={remove.isPending || !reads.every(settled)}
+          disabled={
+            remove.isPending || !reads.every(settled) || reads.every(blocked)
+          }
         >
           <Trash aria-hidden />
           {t(anyNamed ? "media.delete.submit_anyway" : "media.delete.submit")}

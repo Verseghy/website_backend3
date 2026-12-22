@@ -249,7 +249,11 @@
 //! with `media.name_taken`. A delete answers `uploads` and a fixed folder
 //! with `media.top_folder` and `media.fixed_folder` too, and a restore from
 //! the media trash adds the `409`s `media.restore_taken` and
-//! `media.restore_folder_missing` (ADR 0111 §3).
+//! `media.restore_folder_missing` (ADR 0111 §3). A rename, a move, a delete
+//! and a permanent delete of a file that a Diáktoll issue or a partner
+//! banner names answer the `409`s `media.named_by_issues` and
+//! `media.named_by_banners` (ADR 0015 §5; research: DECISIONS R68 (D314),
+//! R70 (D332)).
 //!
 //! The upload model adds the image refusals of ADR 0015 §6 and §7 and the
 //! four CPU limits of ADR 0033 §4 (`image_*`), and the free-space refusal
@@ -808,6 +812,19 @@ pub enum ErrorCode {
     /// (ADR 0111 §3). `params`: `folder`, the folder's path.
     #[serde(rename = "media.restore_folder_missing")]
     MediaRestoreFolderMissing,
+    /// `409`: a rename, a move, a delete or a permanent delete of a file that
+    /// is the PDF or the cover of a Diáktoll issue, live or in the trash, or
+    /// of a folder that holds one: the issue names the file by its path (ADR
+    /// 0015 §5, ADR 0111 §1, §4). No `field`; `params`: `count`, how many
+    /// issues there are; `ids` and `records`, the ids and the dates and
+    /// titles of the first ones.
+    #[serde(rename = "media.named_by_issues")]
+    MediaNamedByIssues,
+    /// `409`: the same for the image of a partner banner, live or in the
+    /// trash. No `field`; `params`: as for `media.named_by_issues`, with the
+    /// banners' places and alternative texts in `records`.
+    #[serde(rename = "media.named_by_banners")]
+    MediaNamedByBanners,
     /// `422`: a new password has fewer than 12 characters, counted as Unicode
     /// characters after NFC normalisation. `field`: the new password;
     /// `params`: `min`, the limit.
@@ -1021,6 +1038,8 @@ impl ErrorCode {
             | Self::MediaFileExists
             | Self::MediaRestoreTaken
             | Self::MediaRestoreFolderMissing
+            | Self::MediaNamedByIssues
+            | Self::MediaNamedByBanners
             // The stored state of the account's two-factor sign-in, which
             // another tab or browser may have changed meanwhile.
             // A record saved again since the version that a save is based on
@@ -1307,6 +1326,14 @@ impl ErrorCode {
             }
             Self::MediaRestoreFolderMissing => {
                 "The folder that held the item is gone; restore or create it first"
+            }
+            Self::MediaNamedByIssues => {
+                "Diáktoll issues name the file, or a file in the folder, by its path; choose \
+                 another file there first"
+            }
+            Self::MediaNamedByBanners => {
+                "Partner banners name the file, or a file in the folder, by its path; choose \
+                 another image there first"
             }
             Self::PasswordTooShort => "The new password has fewer than 12 characters",
             Self::PasswordTooLong => "The new password has more than 128 characters",
@@ -1657,6 +1684,12 @@ mod tests {
                 409,
                 "media.restore_folder_missing",
             ),
+            (ErrorCode::MediaNamedByIssues, 409, "media.named_by_issues"),
+            (
+                ErrorCode::MediaNamedByBanners,
+                409,
+                "media.named_by_banners",
+            ),
             (ErrorCode::PasswordTooShort, 422, "password.too_short"),
             (ErrorCode::PasswordTooLong, 422, "password.too_long"),
             (ErrorCode::PasswordUnchanged, 422, "password.unchanged"),
@@ -1734,7 +1767,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "canteen.date_outside_week" | "canteen.date_repeated" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "media.top_folder" | "media.fixed_folder" | "media.move_into_itself" | "media.extension_changed" | "media.restore_taken" | "media.restore_folder_missing" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.has_children" | "menu.has_any_children" | "menu.restore_parent_trashed" | "menu.restore_max_depth" | "menu.restore_page_trashed" | "event.ends_before_start" | "canteen.dish_count" | "canteen.dish_repeated" | "canteen.date_taken" | "canteen.date_outside_week" | "canteen.date_repeated" | "dish.has_live_days" | "dish.has_days" | "canteen.restore_date_taken" | "canteen.restore_dish_trashed" | "dish.name_taken" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "media.top_folder" | "media.fixed_folder" | "media.move_into_itself" | "media.extension_changed" | "media.restore_taken" | "media.restore_folder_missing" | "media.named_by_issues" | "media.named_by_banners" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
