@@ -1,7 +1,7 @@
 # 0114. Two lists of the posts' bodies on the sign-off sheet
 
-- Status: Proposed (2026-12-22)
-- Decision questions: Q1 (end of the Context), on two lists that the editors' sign-off sheet gains beside the fields that [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3 names. Until the maintainer answers, it stays Proposed ([ADR 0001](0001-record-architecture-decisions.md) §6), and the pull request that builds the lists stays a draft. Once accepted, it amends the second and third bullets of ADR 0047 §3.
+- Status: Accepted (2026-12-22)
+- Decision questions: Q1 (end of the Context), on two lists that the editors' sign-off sheet gains beside the fields that [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3 names. The change that imports the posts' bodies built the lists as proposed here while the question was open. The maintainer answered it on 2026-12-22 with the recommended option, as item D370 of the third decision register (research: DECISIONS R83 (D370)); the answer stands under the question. It amends the second and third bullets of ADR 0047 §3.
 
 ## Context
 
@@ -15,9 +15,10 @@
 
 The decision register asked (research: decision register D61): "Will the editors confirm the D1 and D5 lists and decide the D2 authors for posts 55, 61 and 66, the D6 kept rows, the D8 survivors, any D10 hidden pages and post 70's index image? Will they also choose which dead-host links and missing alt texts they fix in the current admin before the final dump?" The maintainer answered on 2026-10-25: "Sign as proposed" (research: DECISIONS R9 (D61)). The question takes for granted that the editors know which posts these are. Neither it nor the answer says that the sheet tells them.
 
-The import step of the posts' bodies puts the two lists on the sheet and asks the maintainer:
+The change that built the import step of the posts' bodies put the two lists on the sheet and asked the maintainer:
 
 - **Q1, the lists.** "May the editors' sign-off sheet also list, after the defects, the posts whose text still names the dead host, with the number of occurrences, and the posts with images without alternative text, with the place of each image? Each row would hold only the post's number, its public page (none for a draft) and those numbers, never a link, a file name or a text of the post, and would ask for no approval."
+  - Answered on 2026-12-22: "Yes, both lists as built" (research: DECISIONS R83 (D370)).
 
 ## Decision
 
@@ -50,7 +51,7 @@ Everything else in ADR 0047 and ADR 0052 holds.
 - Positive: the editors get every case that D61 asks them to choose from on the sheet that they already receive, and nobody has to copy post numbers out of a private report.
 - Negative: the sheet grows by one row per post on a list, and it mixes cases that need an approval with cases that need none; the headings and the texts keep the two apart.
 - Negative: an editor finds an image by its place alone, because the sheet shows no file name, and the place can be lower than in the current admin when the import drops an image.
-- Follow-up work: once the maintainer accepts, the Status line of ADR 0047 names this ADR beside ADR 0052, and data-migration.md §8.2 cites the answer. If the maintainer refuses, `RunSummary::to_signoff` passes no lists, and the texts and types of the lists go.
+- Follow-up work: none.
 - What must be true in code and tests:
   - a property test holds every row of the two lists to an id, the post's own path or `-`, and numbers, and every other line to the fixed texts, for any lists (`the_lists_of_the_bodies_hold_ids_and_numbers_only` in `src/domain/import_mysql/signoff.rs`);
   - a dropped image does not count in a place, and the text of the list says so (`an_image_that_the_import_drops_does_not_count_in_a_place_on_the_sheet` in `src/domain/import_mysql/post_bodies.rs`);
@@ -60,14 +61,15 @@ Everything else in ADR 0047 and ADR 0052 holds.
 
 | Option | Source | Why not |
 |---|---|---|
-| Keep the cases in the private report, and let the maintainer pass the post numbers on | not offered; considered while writing this ADR | It costs a hand copy after every dry run that changes them, and the editors' sheet would look complete without them. |
-| Show the link, the excerpt or the image's `src` on the sheet | not offered; considered while writing this ADR | It would make the correction easier, but it puts content of the bodies, drafts included, on a sheet that leaves staging, which ADR 0047 §3 rules out but for D6's dish names. |
+| Keep the cases in the private report, and let somebody pass the post numbers on | research: third decision register D370 | Not chosen: "Yes, both lists as built". It costs a hand copy after every dry run that changes them, and the editors' sheet would look complete without them. |
+| Show the link and the image's file name on the sheet too | research: third decision register D370 | Not chosen: "Yes, both lists as built". It would make the correction easier, but it puts content of the bodies, drafts included, on a sheet that leaves staging, which ADR 0047 §3 rules out but for D6's dish names. |
 | Make both cases defects with entries | not offered; considered while writing this ADR | An entry would have to approve what the import does not change, and the nightly run would stay red over cases that may stay as they are. |
 
 ## References
 
+- research: DECISIONS R83 (D370, the answer of 2026-12-22); research: third decision register D370 (the question, its context and the options)
 - research: DECISIONS R9 (D61, the answer of 2026-10-25); research: decision register D61 (the question)
 - research: DECISIONS R38 (D163, the Hungarian sheet)
-- Amends, once accepted: [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3, its second and third bullets
+- Amends: [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3, its second and third bullets
 - Related: [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §2; [ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md) §3; [ADR 0052](0052-duplicate-labels-linked-on-the-sign-off-sheet.md); [data-migration.md](../data-migration.md) §7.1, §7.2, §8.2, §13 item 4
 - `src/domain/import_mysql/signoff.rs`, `src/domain/import_mysql/post_bodies.rs`, `src/domain/import_mysql/report.rs`

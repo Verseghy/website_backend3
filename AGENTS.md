@@ -276,7 +276,7 @@ Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
 D1 and D5 the post's current date, for D7 the day's date, and D6's menus
 side by side, the dish names that the live site shows; then, by post id and
 number only, the posts whose body still names the dead host and those with
-images without alternative text (ADR 0114, Proposed);
+images without alternative text (ADR 0114);
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 

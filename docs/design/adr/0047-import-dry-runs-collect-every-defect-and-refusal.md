@@ -1,6 +1,6 @@
 # 0047. Import dry runs collect every defect and refusal
 
-- Status: Amended by [0052](0052-duplicate-labels-linked-on-the-sign-off-sheet.md) (2026-12-08)
+- Status: Amended by [0052](0052-duplicate-labels-linked-on-the-sign-off-sheet.md) (2026-12-08) and by [0114](0114-two-lists-of-the-posts-bodies-on-the-sign-off-sheet.md) (2026-12-22)
 - Decision questions: none: records the maintainer's answer of 2026-10-25 to the decision-register item D49 (research: DECISIONS R9), which settles what a dry run of the legacy import does with the defects and refusals that stop `apply`. It amends the second, third and fourth bullets of [ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md) §3.
 
 ## Context
@@ -53,6 +53,8 @@ The N7 clause of the second row corrects this section under [ADR 0001](0001-reco
 | a row that a target rule refuses | reports it with its table, row id and rule, and goes on without it: the table steps retry a failing batch row by row inside savepoints to find each such row |
 
 The later steps and the verification checks run over what the dry run wrote. At the end, a dry run that collected any problem fails: its error counts the problems and names each of them (the first 50, then a count of the rest), so the task exits non-zero, and the report lists every one. The transaction is rolled back, as in every dry run. Every other refusal of data-migration.md §4.2 (the target, the source schema, `snapshot_at`, the resolution file's validation, an inline image that would overwrite another file, a failed verification check) stops a dry run as it stops `apply`.
+
+Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.md) §6): for the unplanned removals of a body (N7), which have no proposed default, read "it keeps the source value" with [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5, which this ADR does not amend: the body column takes only what the sanitiser returned, from the import too. So the row that the dry run writes and rolls back holds the normalised body, not the legacy one. The rule of this section is unchanged: the dry run lists the instance as a problem, goes on and fails at its end, and nothing of it is committed. [data-migration.md](../data-migration.md) §4.2 and §7.4 say the same.
 
 ### 3. The report and the sign-off sheet
 

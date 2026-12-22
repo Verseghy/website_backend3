@@ -916,8 +916,8 @@ is its specification; each slice adds the step for its own tables.
    `ReportParts::duplicate_menus`, and, after the defects, the two lists of
    the posts' bodies (the dead host and the images without alternative
    text: post ids, public paths and numbers, never a text of a body; ADR
-   0114, Proposed), which `BodiesPart::sign_off_lists` takes from the
-   bodies' part, `ReportParts::bodies`. Anything else on the sheet needs an
+   0114), which `BodiesPart::sign_off_lists` takes from the bodies' part,
+   `ReportParts::bodies`. Anything else on the sheet needs an
    ADR that amends ADR 0047 §3. In `report.md`, `escape_cell` keeps the
    control characters of a legacy value out of the operator's terminal, so
    every cell goes through it. A step that fills a Markdown section
