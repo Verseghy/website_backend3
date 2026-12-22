@@ -50,7 +50,9 @@
 use std::collections::BTreeSet;
 
 use backend3::controllers::v1::{
-    canteen::ROUTE as CANTEEN_WEEK_ROUTE, openapi::DOCUMENT_ROUTE, posts::ROUTE as POST_ROUTE,
+    canteen::ROUTE as CANTEEN_WEEK_ROUTE,
+    openapi::DOCUMENT_ROUTE,
+    posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE},
     site_settings::ROUTE as SETTINGS_ROUTE,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -157,6 +159,54 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             "the site settings are one record without an id or a trash (public-api.md §3, \
              §6.13), so no twin exists; tests/requests/public_settings.rs asserts its fields",
         ),
+    },
+    // The newest posts (public-api.md §7.1): `limit=2` in the base request,
+    // whose page starts with the newest post that any entry's fixtures write,
+    // `fixtures::posts::BACKDATED_NEWER`, a twinned row. `before` and
+    // `featured` change which posts the page holds, so they stay out of the
+    // base request: the cursor of `BACKDATED_NEWER` gives the `Same-day posts`
+    // below it, and `featured=true` the `Featured posts`.
+    RouteSamples {
+        route: POSTS_ROUTE,
+        path: &[],
+        query: &[
+            QuerySample {
+                name: "limit",
+                in_base: true,
+                path: None,
+                accepted: "2",
+                other: "0",
+                spaced: Spaced::Unobservable(
+                    "limit accepts ASCII digits only, so a space and a plus sign are both refused \
+                     with the same 400 invalid_limit",
+                ),
+            },
+            QuerySample {
+                name: "before",
+                in_base: false,
+                path: None,
+                accepted: "2026-10-20#171",
+                other: "2026-10-20",
+                spaced: Spaced::Unobservable(
+                    "a cursor holds no space: a space or a plus sign makes its day no day or its \
+                     id no id, which are refused with the same 400 invalid_cursor and the same \
+                     description",
+                ),
+            },
+            QuerySample {
+                name: "featured",
+                in_base: false,
+                path: None,
+                accepted: "true",
+                other: "yes",
+                spaced: Spaced::Unobservable(
+                    "featured accepts exactly true or false, so a value with a space and the same \
+                     value with a plus sign are both refused with the same 400 invalid_query",
+                ),
+            },
+        ],
+        fixtures: &["Backdated post", "Same-day posts", "Featured posts"],
+        rows: Rows::Twinned,
     },
     // One published post (public-api.md §7.3): the post of `Label counts`
     // with six labels (`fixtures::posts::SIX_LABELS`), each also linked to its

@@ -112,6 +112,18 @@ impl fmt::Debug for Fixture {
 /// tests read, each with the twins of its public rows.
 pub const FIXTURES: &[Fixture] = &[
     Fixture {
+        name: "Backdated post",
+        load: posts::load_backdated_post,
+    },
+    Fixture {
+        name: "Same-day posts",
+        load: posts::load_same_day_posts,
+    },
+    Fixture {
+        name: "Featured posts",
+        load: posts::load_featured_posts,
+    },
+    Fixture {
         name: "Empty body",
         load: posts::load_empty_body,
     },

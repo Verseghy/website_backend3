@@ -12,9 +12,12 @@
 //!   current weeks and the path parameters of a week (public-api.md §6.6).
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
-//! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}` (public-api.md
-//!   §6.2).
-//! - [`authors`]: the `Author` of a post's detail (public-api.md §6.2, §6.4).
+//! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}`, and the
+//!   `PostList` of every paged post list with its `PostSummary` items, its
+//!   `PageInfo` and the query of `GET /api/v1/posts` (public-api.md §5.4,
+//!   §6.1-§6.3).
+//! - [`authors`]: the `Author` of a post's detail and the `AuthorRef` of a
+//!   list item (public-api.md §6.1, §6.2, §6.4).
 //! - [`labels`]: the `Label` of a post's labels (public-api.md §6.1, §6.4).
 //! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its
 //!   `Phone` (public-api.md §6.13).

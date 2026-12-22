@@ -60,8 +60,9 @@
 //!   the handle that `App::after_context` stores.
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
-//! - [`posts`]: `GET /api/v1/posts/{id}`, one published post (public-api.md
-//!   §7.3).
+//! - [`posts`]: `GET /api/v1/posts`, the newest published posts a page at
+//!   a time, and `GET /api/v1/posts/{id}`, one published post (public-api.md
+//!   §7.1, §7.3).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
 //!

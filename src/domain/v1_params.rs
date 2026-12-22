@@ -46,6 +46,15 @@
 //!   ADR 0023 §4 makes a hardening rule (parity PLT-38). `limit=` and
 //!   `limit=+5` are not digits. Otherwise [`Rejection::Limit`]
 //!   (`400 invalid_limit`).
+//! - **`before`** ([`before`]): absent means the first page; present, it
+//!   must be a cursor `YYYY-MM-DD#<id>` (`super::cursor`, public-api.md
+//!   §5.2), so `before=` is refused too. Otherwise [`Rejection::Cursor`]
+//!   (`400 invalid_cursor`), which carries backend2's text for the mistake.
+//! - **`featured`** ([`featured`]): absent or exactly `false` means no
+//!   filter, every visible post, and exactly `true` keeps only the featured
+//!   ones (public-api.md §7.1: backend2's meaning; `false` is not
+//!   "non-featured"). Any other value, `True`, `1` and `featured=` included,
+//!   is [`Rejection::Featured`] (`400 invalid_query`).
 //! - **`token`** ([`token`]): any string of at most [`MAX_TOKEN_CHARS`]
 //!   characters without U+0000. Absent means "no preview"; present, even
 //!   empty, means a preview (public-api.md §7.3). A longer token or one with
@@ -66,16 +75,19 @@
 //! `Result<Path<String>, PathRejection>` answers that refusal with the
 //! parameter's rejection, because such a value is not digits either.
 //!
-//! The other rows of §2.5 (`{year}`, `{month}`, `{slug}`, `before`,
-//! `featured` and `q`) join this module with the endpoint slices that read
-//! them, each as a [`Rejection`] variant at its place in the check order.
+//! The other rows of §2.5 (`{year}`, `{month}`, `{slug}` and `q`) join this
+//! module with the endpoint slices that read them, each as a [`Rejection`]
+//! variant at its place in the check order.
 
 use std::borrow::Cow;
 
 use chrono::{Datelike, Days, NaiveDate, Weekday};
 use url::form_urlencoded;
 
-use super::canteen::week::{CanteenWeek, WeekError};
+use super::{
+    canteen::week::{CanteenWeek, WeekError},
+    cursor::{Cursor, CursorError},
+};
 
 /// The largest `{id}`: 2^53 − 1, the largest integer that every JSON client
 /// reads exactly (public-api.md §2.5, ADR 0005 §3).
@@ -89,6 +101,12 @@ pub const LIMIT_PARAM: &str = "limit";
 
 /// The query parameter that carries a preview token.
 pub const TOKEN_PARAM: &str = "token";
+
+/// The query parameter that carries the cursor of a paged list's next page.
+pub const BEFORE_PARAM: &str = "before";
+
+/// The query parameter that keeps only the featured posts of `GET /posts`.
+pub const FEATURED_PARAM: &str = "featured";
 
 /// A parameter that failed its check (public-api.md §2.5), one variant per
 /// parameter.
@@ -112,14 +130,28 @@ pub enum Rejection {
     /// A `limit` that is not digits or is outside 1 to [`Limit::MAX`]:
     /// `400 invalid_limit`.
     Limit,
+    /// A `before` that is no cursor (public-api.md §5.2), with the reason,
+    /// whose text the answer's description carries: `400 invalid_cursor`.
+    Cursor(CursorError),
+    /// A `featured` that is neither exactly `true` nor exactly `false`:
+    /// `400 invalid_query`.
+    Featured,
     /// A `token` longer than [`MAX_TOKEN_CHARS`] or with U+0000, which no
     /// stored token can equal: `404 not_found`, without a database query.
     Token,
 }
 
 impl Rejection {
-    /// Every rejection, in the check order of public-api.md §8.
-    pub const CHECK_ORDER: [Self; 4] = [Self::Id, Self::Week, Self::Limit, Self::Token];
+    /// Every rejection, in the check order of public-api.md §8. The cursor's
+    /// is listed with its first reason; its reasons share one place.
+    pub const CHECK_ORDER: [Self; 6] = [
+        Self::Id,
+        Self::Week,
+        Self::Limit,
+        Self::Cursor(CursorError::WrongFormat),
+        Self::Featured,
+        Self::Token,
+    ];
 
     /// The name of the parameter, as the path template or the query string
     /// writes it, for log lines and error descriptions. The week's two
@@ -130,6 +162,8 @@ impl Rejection {
             Self::Id => "id",
             Self::Week => WEEK_PARAMS,
             Self::Limit => LIMIT_PARAM,
+            Self::Cursor(_) => BEFORE_PARAM,
+            Self::Featured => FEATURED_PARAM,
             Self::Token => TOKEN_PARAM,
         }
     }
@@ -310,6 +344,48 @@ pub fn limit(raw: Option<&str>) -> Result<Limit, Rejection> {
         .and_then(|value| u8::try_from(value).ok())
         .map(Limit)
         .ok_or(Rejection::Limit)
+}
+
+/// Checks the `before` query parameter of a paged post list (public-api.md
+/// §5.2, §7.1).
+///
+/// - `raw`: its first value ([`Query::first`] of [`BEFORE_PARAM`]), or
+///   `None` when the request has none.
+///
+/// Returns `None` without a cursor, for the first page, and the position
+/// that the page starts below otherwise.
+///
+/// # Errors
+///
+/// [`Rejection::Cursor`] with the reason when a value is given and it is no
+/// cursor, the empty value included.
+pub fn before(raw: Option<&str>) -> Result<Option<Cursor>, Rejection> {
+    raw.map(Cursor::decode)
+        .transpose()
+        .map_err(Rejection::Cursor)
+}
+
+/// Checks the `featured` query parameter of `GET /posts` (public-api.md
+/// §7.1).
+///
+/// - `raw`: its first value ([`Query::first`] of [`FEATURED_PARAM`]), or
+///   `None` when the request has none.
+///
+/// Returns whether the list keeps only the featured posts: `true` for
+/// exactly `true`, and `false`, no filter, for exactly `false` and for no
+/// value at all. `false` is backend2's "every post", never "the posts that
+/// are not featured".
+///
+/// # Errors
+///
+/// [`Rejection::Featured`] for any other value, compared exactly, so `True`,
+/// `1`, ` true` and the empty value are refused.
+pub fn featured(raw: Option<&str>) -> Result<bool, Rejection> {
+    match raw {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(Rejection::Featured),
+    }
 }
 
 /// Checks the `token` query parameter of a preview (public-api.md §7.3).
@@ -552,6 +628,8 @@ mod tests {
                 Rejection::Id,
                 Rejection::Week,
                 Rejection::Limit,
+                Rejection::Cursor(CursorError::WrongFormat),
+                Rejection::Featured,
                 Rejection::Token
             ]
         );
@@ -567,10 +645,22 @@ mod tests {
             Rejection::Id => 0,
             Rejection::Week => 1,
             Rejection::Limit => 2,
-            Rejection::Token => 3,
+            Rejection::Cursor(_) => 3,
+            Rejection::Featured => 4,
+            Rejection::Token => 5,
         };
         for (index, rejection) in Rejection::CHECK_ORDER.into_iter().enumerate() {
             assert_eq!(place(rejection), index, "{rejection:?}");
+        }
+        // Each reason of a cursor shares the cursor's place.
+        for reason in [
+            CursorError::WrongFormat,
+            CursorError::WrongDate,
+            CursorError::InvalidId,
+        ] {
+            let cursor = Rejection::Cursor(reason);
+            assert_eq!(place(cursor), 3, "{reason:?}");
+            assert!(Rejection::Limit < cursor && cursor < Rejection::Featured);
         }
         // The smallest rejection is the one to answer.
         let all_wrong = [Rejection::Token, Rejection::Limit, Rejection::Id];
@@ -578,6 +668,96 @@ mod tests {
         // A week is a path parameter: it comes before every query check.
         let week_and_query = [Rejection::Token, Rejection::Limit, Rejection::Week];
         assert_eq!(week_and_query.iter().min(), Some(&Rejection::Week));
+        let query = [
+            Rejection::Featured,
+            Rejection::Cursor(CursorError::InvalidId),
+            Rejection::Limit,
+        ];
+        assert_eq!(query.iter().min(), Some(&Rejection::Limit));
+        assert_eq!(
+            query[..2].iter().min(),
+            Some(&Rejection::Cursor(CursorError::InvalidId))
+        );
+    }
+
+    #[test]
+    fn an_absent_before_is_the_first_page() {
+        assert_eq!(before(None), Ok(None));
+    }
+
+    #[test]
+    fn a_before_is_a_cursor() {
+        let cursor = before(Some("2026-02-13#6"))
+            .expect("a cursor")
+            .expect("given");
+        assert_eq!(cursor.to_string(), "2026-02-13#6");
+        // The `#` arrives percent-encoded and is decoded first (§5.2).
+        let query = Query::parse(Some("before=2026-02-13%236"));
+        assert_eq!(
+            before(query.first(BEFORE_PARAM)).map(|cursor| cursor.map(|c| c.to_string())),
+            Ok(Some("2026-02-13#6".to_owned()))
+        );
+    }
+
+    #[test]
+    fn other_befores_are_refused_with_the_reason() {
+        for (raw, reason) in [
+            // Present but empty is no cursor either.
+            ("", CursorError::WrongFormat),
+            ("2026-02-13", CursorError::WrongFormat),
+            ("2026-2-13#6", CursorError::WrongDate),
+            ("2026-02-13#0", CursorError::InvalidId),
+            ("2026-02-13#+6", CursorError::InvalidId),
+        ] {
+            assert_eq!(before(Some(raw)), Err(Rejection::Cursor(reason)), "{raw:?}");
+        }
+        // An unencoded `#` ends the query in a URL, so the server receives
+        // the value without it: the wrong format.
+        let query = Query::parse(Some("before=2026-02-13"));
+        assert_eq!(
+            before(query.first(BEFORE_PARAM)),
+            Err(Rejection::Cursor(CursorError::WrongFormat))
+        );
+    }
+
+    #[test]
+    fn featured_is_exactly_true_or_false_and_false_is_no_filter() {
+        assert_eq!(featured(None), Ok(false));
+        assert_eq!(featured(Some("false")), Ok(false));
+        assert_eq!(featured(Some("true")), Ok(true));
+        // The values public-api.md §7.1 names, and their near misses.
+        for raw in [
+            "yes", "no", "", "True", "TRUE", "False", "1", "0", " true", "true ", "t", "on",
+        ] {
+            assert_eq!(featured(Some(raw)), Err(Rejection::Featured), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn the_query_of_a_post_list_is_checked_limit_before_featured() {
+        // `/api/v1/posts?featured=yes&before=x&limit=0`: the limit is
+        // reported, then the cursor, then `featured`, however the client
+        // ordered them (§8).
+        let check = |raw: &str| {
+            let query = Query::parse(Some(raw));
+            limit(query.first(LIMIT_PARAM))
+                .and_then(|_| before(query.first(BEFORE_PARAM)))
+                .and_then(|_| featured(query.first(FEATURED_PARAM)))
+                .map(|_| ())
+        };
+        assert_eq!(
+            check("featured=yes&before=x&limit=0"),
+            Err(Rejection::Limit)
+        );
+        assert_eq!(
+            check("featured=yes&before=x"),
+            Err(Rejection::Cursor(CursorError::WrongFormat))
+        );
+        assert_eq!(check("featured=yes"), Err(Rejection::Featured));
+        assert_eq!(
+            check("featured=true&before=2026-01-01%2312&limit=5"),
+            Ok(())
+        );
     }
 
     /// The day `text`, `YYYY-MM-DD`.
@@ -718,6 +898,11 @@ mod tests {
         assert_eq!(Rejection::Id.parameter(), "id");
         assert_eq!(Rejection::Week.parameter(), "isoYear/isoWeek");
         assert_eq!(Rejection::Limit.parameter(), "limit");
+        assert_eq!(
+            Rejection::Cursor(CursorError::WrongDate).parameter(),
+            "before"
+        );
+        assert_eq!(Rejection::Featured.parameter(), "featured");
         assert_eq!(Rejection::Token.parameter(), "token");
     }
 
@@ -754,7 +939,31 @@ mod tests {
             let _ = iso_week(&raw, &name);
             let _ = iso_week(&name, &raw);
             let _ = limit(Some(&raw));
+            let _ = before(Some(&raw));
+            let _ = featured(Some(&raw));
             let _ = token(Some(&raw));
+        }
+
+        #[test]
+        fn a_before_is_read_exactly_as_a_cursor(raw in any::<String>()) {
+            prop_assert_eq!(
+                before(Some(&raw)),
+                Cursor::decode(&raw).map(Some).map_err(Rejection::Cursor)
+            );
+        }
+
+        #[test]
+        fn featured_is_accepted_for_exactly_two_values(raw in prop_oneof![
+            any::<String>(),
+            "(true|false)",
+            "[tTfF][a-zA-Z ]{0,5}",
+        ]) {
+            let expected = match raw.as_str() {
+                "true" => Ok(true),
+                "false" => Ok(false),
+                _ => Err(Rejection::Featured),
+            };
+            prop_assert_eq!(featured(Some(&raw)), expected, "{:?}", raw);
         }
 
         #[test]

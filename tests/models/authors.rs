@@ -79,6 +79,40 @@ async fn the_live_finders_leave_trashed_authors_out() {
 }
 
 #[tokio::test]
+async fn the_batch_finder_reads_the_live_authors_among_the_ids_by_id() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        author(db, 1, "Alma szakkör", Some("Diákok")).await;
+        author(db, 2, "Barack szakkör", None).await;
+        author(db, 3, "Cseresznye szakkör", None).await;
+        trash(db, 2).await;
+
+        // A repeated id counts once; a trashed or missing one has no entry.
+        let found = Model::find_live_by_ids(db, &[3, 2, 1, 3, 99])
+            .await
+            .expect("live authors");
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(found[&1].name, "Alma szakkör");
+        assert_eq!(found[&1].description.as_deref(), Some("Diákok"));
+        assert_eq!(found[&3].name, "Cseresznye szakkör");
+        assert!(
+            Model::find_live_by_ids(db, &[2])
+                .await
+                .expect("no live author")
+                .is_empty()
+        );
+        // No ids: an empty map, without a query.
+        assert!(
+            Model::find_live_by_ids(db, &[])
+                .await
+                .expect("nothing to read")
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_ten_words_come_in_hungarian_order() {
     // ADR 0020, the probe's ten words; each id is the word's place in the
     // Hungarian alphabet. Inserted in neither that nor the byte order.

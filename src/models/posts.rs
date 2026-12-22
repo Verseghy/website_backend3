@@ -14,7 +14,11 @@
 //! `crate::domain::public_posts` (public-api.md §3) to the live posts, and
 //! one post's answer as a [`VisiblePostRow`], with its body for the read path
 //! (`super::content_serve`) and without the columns that never reach the
-//! wire.
+//! wire. Its post lists read one page at a time through
+//! [`Model::find_live_visible_page`], the one paged read of every public post
+//! list ([`VisibleList`] names which posts a list holds): the keyset of
+//! public-api.md §5.3, a page of [`VisiblePostSummaryRow`]s, and the page's
+//! live authors and labels in one query each ([`VisiblePostPage`]).
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked [`PostInput`], the only value they
@@ -113,12 +117,15 @@
 //! Nothing here may use `publish_at`, which is reserved for scheduled
 //! publishing (ADR 0018 §1.6); `tests/architecture/publish_at.rs` checks it.
 
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
-    QueryOrder, QuerySelect, Select, TransactionSession, UpdateMany,
+    QueryOrder, QuerySelect, Select, TransactionSession, UpdateMany, Value as SqlValue,
 };
 use serde_json::Value;
 
@@ -138,6 +145,7 @@ use super::{
 use crate::domain::{
     activity::{Action, Actor},
     budapest,
+    cursor::Keyset,
     input::{FieldError, FieldRule},
     list_query::ListQuery,
     owned_files::{FileOwner, OwnedPath},
@@ -150,6 +158,7 @@ use crate::domain::{
     revision::{Reason, RevisionSnapshot},
     rich_text::integrity::{ContentEntity, StoredBody},
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
+    v1_params::Limit,
 };
 
 /// The `posts` entity, under the name Loco's generated models use.
@@ -177,6 +186,15 @@ pub fn new_preview_token() -> String {
 /// of a list at once. An empty array for a post without labels, never NULL.
 const LABEL_IDS_SQL: &str = "ARRAY(SELECT post_labels.label_id FROM post_labels \
      WHERE post_labels.post_id = posts.id ORDER BY post_labels.label_id)";
+
+/// `(posts.date, posts.id) < ($1, $2)`: whether a post is strictly older
+/// than a position of the public lists' order, `date DESC, id DESC`, given
+/// as the stored instant `$1` and the id `$2` (`crate::domain::cursor::Keyset`).
+/// A row comparison is public-api.md §5.3's
+/// `date < d OR (date = d AND id < i)` in one term, which PostgreSQL reads
+/// as a range of the index `posts_published_date_id_idx`. The day became
+/// its instant in Rust, never in SQL (ADR 0010 point 5).
+const OLDER_THAN_SQL: &str = "(posts.date, posts.id) < ($1, $2)";
 
 impl Trashable for Entity {
     type Snapshot = PostRevision;
@@ -418,6 +436,62 @@ impl VisiblePostRow {
             mac: self.content_mac.as_deref(),
         }
     }
+}
+
+/// A visible post as a public list shows it (public-api.md §6.1): the
+/// columns of `dtos::v1::posts::PostSummary`, without the body, the gallery
+/// or any column that never reaches the wire.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct VisiblePostSummaryRow {
+    /// `posts.id`.
+    pub id: i64,
+    /// `posts.title`.
+    pub title: String,
+    /// `posts.description`.
+    pub description: Option<String>,
+    /// `posts.color`, `#rrggbb`.
+    pub color: String,
+    /// `posts.date`, a Europe/Budapest midnight; set for every published
+    /// post (`posts_published_has_date`).
+    pub date: Option<DateTimeWithTimeZone>,
+    /// `posts.index_image`, `index/<name>`; set for every published post
+    /// (`posts_published_has_index_image`).
+    pub index_image: Option<String>,
+    /// `posts.author_id`; set for every published post
+    /// (`posts_published_has_author`).
+    pub author_id: Option<i64>,
+}
+
+/// Which visible posts a public post list holds: its filter, within which
+/// its page info is computed too (public-api.md §5.4). Every list has the
+/// order, the keyset and the page of [`Model::find_live_visible_page`]; the
+/// search, the author's and the label's lists (§7.2, §7.4, §7.5) join as
+/// variants with their slices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibleList {
+    /// Every visible post: `GET /posts`, and `featured=false` (§7.1).
+    All,
+    /// The visible posts that are featured: `GET /posts?featured=true`.
+    Featured,
+}
+
+/// One page of a public post list, with what its items name, each read in
+/// one query for the whole page (public-api.md §7.1, point 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisiblePostPage {
+    /// The page's posts, `date DESC, id DESC`, at most the page's limit.
+    pub rows: Vec<VisiblePostSummaryRow>,
+    /// The live authors of the page's posts, by id. A post whose author is
+    /// missing here, which no write leaves, is the caller's to report.
+    pub authors: BTreeMap<i64, authors::Model>,
+    /// The live labels of the page's posts, by post id, the highest label
+    /// id first; a post without a live label has no entry
+    /// (`labels::Model::find_live_of_posts`).
+    pub labels: BTreeMap<i64, Vec<labels::Model>>,
+    /// Whether at least one more post of the same list, older than the
+    /// page's last, exists: the page info's `hasPreviousPage` (§5.4).
+    /// `false` for an empty page.
+    pub has_older: bool,
 }
 
 impl LinkRow {
@@ -873,6 +947,84 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// One page of a public post list (public-api.md §5.3, §5.4, §7.1): the
+    /// visible posts of `list` strictly older than `before`, the newest
+    /// first, at most `limit` of them, with their live authors and labels.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `list`: which visible posts the list holds.
+    /// - `before`: the position that the page starts below, from the
+    ///   `before` cursor (`crate::domain::cursor::Cursor::keyset`), or `None`
+    ///   for the first page.
+    /// - `limit`: the most posts that the page holds, checked to be 1 to 100.
+    ///
+    /// The posts are ordered `date DESC, id DESC`, the order of the index
+    /// `posts_published_date_id_idx`, and compared with `before` as the row
+    /// `(date, id)`, which is §5.3's `date < d OR (date = d AND id < i)`: a
+    /// backdated post, older than a post with a lower id, is never skipped.
+    /// One more row than `limit` is read, and only tells whether older posts
+    /// follow. The authors and the labels are read in one query each for the
+    /// whole page, so a page takes three queries whatever its limit, and an
+    /// empty page one.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_visible_page<C>(
+        db: &C,
+        list: VisibleList,
+        before: Option<Keyset>,
+        limit: Limit,
+    ) -> ModelResult<VisiblePostPage>
+    where
+        C: ConnectionTrait,
+    {
+        let mut select = Self::find_live_visible();
+        match list {
+            VisibleList::All => {}
+            VisibleList::Featured => select = select.filter(Column::Featured.eq(true)),
+        }
+        if let Some(keyset) = before {
+            // The stored column is `timestamptz`; the instant binds as one.
+            let values = [
+                SqlValue::from(keyset.date.fixed_offset()),
+                SqlValue::from(keyset.id),
+            ];
+            select = select.filter(Expr::cust_with_values(OLDER_THAN_SQL, values));
+        }
+        let page_size = usize::from(limit.get());
+        let mut rows = select
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Title,
+                Column::Description,
+                Column::Color,
+                Column::Date,
+                Column::IndexImage,
+                Column::AuthorId,
+            ])
+            .order_by_desc(Column::Date)
+            .order_by_desc(Column::Id)
+            .limit(u64::from(limit.get()) + 1)
+            .into_model::<VisiblePostSummaryRow>()
+            .all(db)
+            .await?;
+        let has_older = rows.len() > page_size;
+        rows.truncate(page_size);
+        let author_ids: Vec<i64> = rows.iter().filter_map(|row| row.author_id).collect();
+        let post_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        // Each reads nothing for an empty page.
+        let authors = authors::Model::find_live_by_ids(db, &author_ids).await?;
+        let labels = labels::Model::find_live_of_posts(db, &post_ids).await?;
+        Ok(VisiblePostPage {
+            rows,
+            authors,
+            labels,
+            has_older,
+        })
     }
 
     /// Creates the seed's posts that no live post names yet: the invented

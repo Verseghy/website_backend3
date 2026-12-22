@@ -234,19 +234,30 @@ pub fn server_busy_response(retry_after_secs: u64) -> Response {
     response
 }
 
+/// The description of a refused `featured` (public-api.md §7.1). The code's
+/// default names no parameter, because `invalid_query` is also `q`'s.
+pub const FEATURED_DESCRIPTION: &str = "featured must be true or false";
+
 /// A parameter that the rules of public-api.md §2.5 refused, as the error
 /// the client gets: the `400` code of the parameter, or `404 not_found` for
 /// a preview token that no stored token can equal (§2.5, §8). The
 /// description is the code's default, which already names the parameter's
-/// rule.
+/// rule, but for two: a cursor's is backend2's text for its mistake (§5.2),
+/// and `featured`'s names it ([`FEATURED_DESCRIPTION`]).
 impl From<Rejection> for Error {
     fn from(rejection: Rejection) -> Self {
-        Self::new(match rejection {
-            Rejection::Id => ErrorCode::InvalidId,
-            Rejection::Week => ErrorCode::InvalidWeek,
-            Rejection::Limit => ErrorCode::InvalidLimit,
-            Rejection::Token => ErrorCode::NotFound,
-        })
+        match rejection {
+            Rejection::Id => Self::new(ErrorCode::InvalidId),
+            Rejection::Week => Self::new(ErrorCode::InvalidWeek),
+            Rejection::Limit => Self::new(ErrorCode::InvalidLimit),
+            Rejection::Cursor(reason) => {
+                Self::with_description(ErrorCode::InvalidCursor, reason.to_string())
+            }
+            Rejection::Featured => {
+                Self::with_description(ErrorCode::InvalidQuery, FEATURED_DESCRIPTION)
+            }
+            Rejection::Token => Self::new(ErrorCode::NotFound),
+        }
     }
 }
 
@@ -261,6 +272,7 @@ mod tests {
     use utoipa::PartialSchema;
 
     use super::*;
+    use crate::domain::cursor::CursorError;
 
     #[test]
     fn not_found_serializes_exactly() {
@@ -339,8 +351,28 @@ mod tests {
             Error::from(Rejection::Token).status(),
             StatusCode::NOT_FOUND
         );
+        // A cursor's mistake keeps backend2's text (§5.2), one per reason.
+        for (reason, text) in [
+            (CursorError::WrongFormat, "Wrong cursor format"),
+            (CursorError::WrongDate, "Wrong date format in cursor"),
+            (CursorError::InvalidId, "Invalid id in cursor"),
+        ] {
+            assert_eq!(
+                Error::from(Rejection::Cursor(reason)),
+                Error::with_description(ErrorCode::InvalidCursor, text),
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            Error::from(Rejection::Featured),
+            Error::with_description(ErrorCode::InvalidQuery, "featured must be true or false")
+        );
+        assert_eq!(
+            Error::from(Rejection::Featured).status(),
+            StatusCode::BAD_REQUEST
+        );
         // The table above covers every rejection there is.
-        assert_eq!(Rejection::CHECK_ORDER.len(), 4);
+        assert_eq!(Rejection::CHECK_ORDER.len(), 6);
         assert_eq!(
             Error::from(Rejection::Week).description,
             "isoYear must be between 1 and 9999 and isoWeek must exist in that year"
