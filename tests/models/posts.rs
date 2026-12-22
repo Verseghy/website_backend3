@@ -3,6 +3,8 @@
 //! visible finders of the public read API read published live posts only
 //! (public-api.md §3), a page of a public list starts below its keyset in
 //! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
+//! the archive counts and lists each visible post in the Budapest month of its
+//! day, also around the clock changes (§7.6, §7.7; POS-H03),
 //! an admin list orders, searches and filters them
 //! (POS-L01 to POS-L03), an insert through the entities makes the preview
 //! token (POS-H09) and leaves the rest to the database's defaults,
@@ -10,14 +12,16 @@
 //! (ADR 0011 §6), and `App::truncate` empties both tables before the authors
 //! and labels they refer to. Every name is invented.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::{
     app::App,
     domain::{
-        cursor::Cursor, list_query::parse, media_rules::EntityImageFolder,
-        owned_files::FILE_OWNERS, posts::LIST, public_posts::PostState, seed::SeedPost, v1_params,
+        calendar_month::CalendarMonth, cursor::Cursor, list_query::parse,
+        media_rules::EntityImageFolder, owned_files::FILE_OWNERS, posts::LIST,
+        public_posts::PostState, seed::SeedPost, v1_params,
     },
+    dtos::shared::CalendarDate,
     models::{
         authors, labels,
         owned_files::is_referenced,
@@ -30,6 +34,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{self, Set},
     ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait,
+    TransactionTrait,
 };
 
 use crate::support::{
@@ -215,7 +220,10 @@ async fn visible_page(
     limit: &str,
 ) -> (Vec<i64>, bool) {
     let page = read_visible_page(db, list, before, limit).await;
-    (page.rows.iter().map(|row| row.id).collect(), page.has_older)
+    (
+        page.posts.rows.iter().map(|row| row.id).collect(),
+        page.has_older,
+    )
 }
 
 /// [`visible_page`]'s read, whole.
@@ -266,10 +274,16 @@ async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_
 
         let whole = read_visible_page(db, VisibleList::All, None, "100").await;
         assert_eq!(
-            whole.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            whole
+                .posts
+                .rows
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
             [10, 12, 11, 13]
         );
         assert!(!whole.has_older);
+        let whole = whole.posts;
         let first = &whole.rows[0];
         assert_eq!(
             (
@@ -310,8 +324,199 @@ async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_
         );
         // Nothing below the cursor: an empty page without authors or labels.
         let empty = read_visible_page(db, VisibleList::All, Some("2026-01-01#99"), "5").await;
-        assert!(empty.rows.is_empty() && !empty.has_older);
-        assert!(empty.authors.is_empty() && empty.labels.is_empty());
+        assert!(empty.posts.rows.is_empty() && !empty.has_older);
+        assert!(empty.posts.authors.is_empty() && empty.posts.labels.is_empty());
+    })
+    .await;
+}
+
+/// Calendar days around each edge that the archive's months must get right,
+/// one post each, in no order: the first and last days of months and years,
+/// the days when the clocks change, and the ends of what backend3 stores.
+const ARCHIVE_DAYS: [&str; 24] = [
+    // Around a new year, in winter time.
+    "2026-01-01",
+    "2025-12-31",
+    "2026-01-31",
+    "2026-02-01",
+    // The leap day and the day after it.
+    "2024-02-29",
+    "2024-03-01",
+    // Spring 2026: the clocks change on 03-29, so March starts in winter
+    // time and April in summer time.
+    "2026-03-01",
+    "2026-03-29",
+    "2026-03-30",
+    "2026-03-31",
+    "2026-04-01",
+    // Autumn 2026: the clocks change on 10-25, so October starts in summer
+    // time and November in winter time.
+    "2026-10-01",
+    "2026-10-25",
+    "2026-10-26",
+    "2026-10-31",
+    "2026-11-01",
+    // A month edge in summer time.
+    "2026-06-30",
+    "2026-07-01",
+    // The two firsts of a month whose midnight came twice, and the days
+    // before them.
+    "1945-10-31",
+    "1945-11-01",
+    "1916-09-30",
+    "1916-10-01",
+    // The first day of the calendar and the last that backend3 stores (ADR
+    // 0041 §2).
+    "0001-01-01",
+    "2099-12-31",
+];
+
+#[tokio::test]
+async fn the_archive_counts_and_lists_each_visible_post_in_the_budapest_month_of_its_day() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared("INSERT INTO authors (id, name) VALUES (1, 'Próba szakkör')")
+            .await
+            .expect("the author");
+        // On each day three posts: a published one, a draft and a published
+        // one in the trash. Only the first counts.
+        let mut values = Vec::new();
+        for (index, day) in (1_i64..).zip(ARCHIVE_DAYS) {
+            let midnight = day
+                .parse::<CalendarDate>()
+                .expect("a day")
+                .to_midnight()
+                .expect("a midnight");
+            for (id, published, deleted_at) in [
+                (index, true, "NULL"),
+                (index + 100, false, "NULL"),
+                (index + 200, true, "CURRENT_TIMESTAMP"),
+            ] {
+                values.push(format!(
+                    "({id}, 'P', '#123456', 't{id}', {published}, 1, \
+                     to_timestamp({}), 'index/a.jpg', {deleted_at})",
+                    midnight.timestamp()
+                ));
+            }
+        }
+        db.execute_unprepared(&format!(
+            "INSERT INTO posts (id, title, color, preview_token, published, author_id, date, \
+             index_image, deleted_at) VALUES {}",
+            values.join(", ")
+        ))
+        .await
+        .expect("the posts");
+
+        // The month of each day as the calendar writes it: its first seven
+        // characters.
+        let mut expected: BTreeMap<&str, Vec<(&str, i64)>> = BTreeMap::new();
+        for (id, day) in (1_i64..).zip(ARCHIVE_DAYS) {
+            expected.entry(&day[..7]).or_default().push((day, id));
+        }
+
+        // Read twice, the second time in a session whose zone is far from
+        // the school's: the SQL names the zone, so the session's decides
+        // nothing (ADR 0010 point 9).
+        let months = Model::count_live_visible_by_month(db)
+            .await
+            .expect("the months");
+        let read: Vec<(String, i64)> = months
+            .iter()
+            .map(|row| (row.first_day.format("%Y-%m").to_string(), row.posts))
+            .collect();
+        let counted: Vec<(String, i64)> = expected
+            .iter()
+            .rev()
+            .map(|(month, posts)| {
+                let count = i64::try_from(posts.len()).expect("a few posts");
+                ((*month).to_owned(), count)
+            })
+            .collect();
+        assert_eq!(read, counted, "the newest month first");
+        let elsewhere = db.begin().await.expect("a transaction");
+        elsewhere
+            .execute_unprepared("SET LOCAL TimeZone = 'Pacific/Chatham'")
+            .await
+            .expect("another zone");
+        assert_eq!(
+            Model::count_live_visible_by_month(&elsewhere)
+                .await
+                .expect("the months"),
+            months
+        );
+        elsewhere.rollback().await.expect("rolled back");
+
+        // Each month lists exactly the posts it counted, by date and id.
+        for row in &months {
+            let month = CalendarMonth::containing(row.first_day).expect("a public year");
+            let posts = Model::find_live_visible_between(db, month.bounds().expect("bounds"))
+                .await
+                .expect("the month's posts");
+            let ids: Vec<i64> = posts.rows.iter().map(|post| post.id).collect();
+            let name = row.first_day.format("%Y-%m").to_string();
+            let mut listed = expected[name.as_str()].clone();
+            listed.sort_unstable_by(|a, b| b.cmp(a));
+            assert_eq!(
+                ids,
+                listed.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_range_of_dates_takes_its_start_leaves_its_end_and_brings_the_live_authors_and_labels() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // Posts 2 and 1 share a day; 4 is on the range's start, 3 on its
+        // end. Author 2 and label 2 are in the trash.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES (1, 'Alma'), (2, 'Barack'); \
+             UPDATE authors SET deleted_at = '2026-12-07 08:00+00' WHERE id = 2; \
+             INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'), \
+             (2, 'Régi', '#654321'); \
+             UPDATE labels SET deleted_at = '2026-12-07 08:00+00' WHERE id = 2; \
+             INSERT INTO posts (id, title, color, preview_token, published, author_id, date, \
+             index_image) VALUES \
+             (1, 'A', '#123456', 't1', true, 1, '2026-09-10 00:00+02', 'index/a.jpg'), \
+             (2, 'B', '#123456', 't2', true, 2, '2026-09-10 00:00+02', 'index/a.jpg'), \
+             (3, 'C', '#123456', 't3', true, 1, '2026-10-01 00:00+02', 'index/a.jpg'), \
+             (4, 'D', '#123456', 't4', true, 1, '2026-09-01 00:00+02', 'index/a.jpg'); \
+             INSERT INTO post_labels (post_id, label_id) VALUES (1, 1), (1, 2), (2, 2), (3, 1)",
+        )
+        .await
+        .expect("the posts");
+        let september = CalendarMonth::new(2026, 9)
+            .expect("a month")
+            .bounds()
+            .expect("bounds");
+        let posts = Model::find_live_visible_between(db, september)
+            .await
+            .expect("the posts");
+        assert_eq!(
+            posts.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [2, 1, 4]
+        );
+        assert_eq!(posts.authors.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(posts.labels.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(
+            posts.labels[&1]
+                .iter()
+                .map(|label| label.id)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        // A month without posts: nothing, and no authors or labels.
+        let november = CalendarMonth::new(2026, 11)
+            .expect("a month")
+            .bounds()
+            .expect("bounds");
+        let empty = Model::find_live_visible_between(db, november)
+            .await
+            .expect("no posts");
+        assert!(empty.rows.is_empty() && empty.authors.is_empty() && empty.labels.is_empty());
     })
     .await;
 }

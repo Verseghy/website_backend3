@@ -28,6 +28,7 @@ pub mod authz;
 pub mod banners;
 pub mod base_url;
 pub mod budapest;
+pub mod calendar_month;
 pub mod canteen;
 pub mod cli_guard;
 pub mod clock;

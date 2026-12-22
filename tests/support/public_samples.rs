@@ -50,6 +50,7 @@
 use std::collections::BTreeSet;
 
 use backend3::controllers::v1::{
+    archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     canteen::ROUTE as CANTEEN_WEEK_ROUTE,
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
@@ -219,6 +220,29 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[("id", "132")],
         query: &[],
         fixtures: &["Label counts"],
+        rows: Rows::Twinned,
+    },
+    // The archive's months (public-api.md §7.6): no parameters. A row is a
+    // month with a number, not a post, so no id shows whether a twin was
+    // counted.
+    RouteSamples {
+        route: ARCHIVE_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Month edges"],
+        rows: Rows::NoIds(
+            "a month of the archive has no id, only the number of its posts; \
+             tests/requests/public_archive.rs asserts that the twins are not counted",
+        ),
+    },
+    // One month's posts (public-api.md §7.7): January 2026, on whose first
+    // and last days `Month edges` has a twinned post each. No query
+    // parameters.
+    RouteSamples {
+        route: ARCHIVE_MONTH_ROUTE,
+        path: &[("year", "2026"), ("month", "1")],
+        query: &[],
+        fixtures: &["Month edges"],
         rows: Rows::Twinned,
     },
     // One ISO week of menus (public-api.md §7.8): ISO week 1 of 2026, whose

@@ -556,7 +556,13 @@ public DTOs and operations that steps 2 and 5 follow.
    `before` is the keyset of the checked cursor (`Cursor::keyset`); it has the
    order, the comparison with the keyset, the extra row of `hasPreviousPage`
    and the batch reads of the authors and labels, and its handler answers
-   `dtos::v1::posts::PostList`. The handler reads rows only through such
+   `dtos::v1::posts::PostList`. A post list that is not paged, as an archive
+   month, reads a range of dates with
+   `posts::Model::find_live_visible_between`; both make their items with
+   `controllers::v1::posts::post_items`. A calendar month is a
+   `domain::calendar_month::CalendarMonth`: `v1_params::year_month` reads one
+   from a path, and `bounds()` gives the Budapest midnights that a stored
+   date is compared with. The handler reads rows only through such
    live-row finders, whose names have the word `live`; it calls
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
