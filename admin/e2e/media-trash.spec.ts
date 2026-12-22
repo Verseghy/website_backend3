@@ -128,7 +128,7 @@ async function deleteRow(page: Page, name: string): Promise<Locator> {
   await page.getByRole("button", { name: `Törlés: ${name}` }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText(
-    "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel."
+    "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
   )
   await dialog.getByRole("button", { name: "Törlés" }).click()
   const notice = noticeWith(
@@ -195,7 +195,7 @@ test("ticked files and a folder go with one question and come back with one „V
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("A kijelölt elemeket törlöd (3).")
   await expect(dialog).toContainText(
-    "A kijelölt elemek egyetlen bejegyzésben és oldalon sem szerepelnek."
+    "A kijelölt elemek egyetlen bejegyzésben, oldalon és menüpontban sem szerepelnek"
   )
   await dialog.getByRole("button", { name: "Törlés" }).click()
   const deleted = noticeWith(page, "3 elem a lomtárba került.")
@@ -272,7 +272,7 @@ test.describe("„Csere”", () => {
     await page.goto(`/admin/media?path=uploads/${encodeURIComponent(folder)}`)
     await page.getByRole("button", { name: "Átnevezés: Meghívó.pdf" }).click()
     await expect(dialog).toContainText(
-      "Ez a fájl egyetlen bejegyzésben és oldalon sem szerepel."
+      "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
     )
     const name = dialog.getByRole("textbox", { name: "Az új név" })
     await name.fill("Meghívó új.pdf")

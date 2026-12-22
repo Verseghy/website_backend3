@@ -6,7 +6,9 @@
  * the list with that image from `/storage`; „Fel” and „Le” in the list's
  * own order; and a banner deleted from the list, brought back with
  * „Visszavonás”, which puts it last, restored from the list's „Lomtár”, and
- * deleted for good from the global trash.
+ * deleted for good from the global trash; and the image of a banner, which
+ * the media library neither moves nor deletes (parity FILE-01; research:
+ * DECISIONS R68 (D314), R70 (D332)).
  *
  * It needs the seed account, an admin, and writes banners of its own, which
  * it deletes for good after each test. The image of every banner it writes is
@@ -350,4 +352,53 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
   await dialog.getByRole("button", { name: "Végleges törlés" }).click()
   await expect(page.getByText(`Véglegesen törölve: „${banner}”.`)).toBeVisible()
   await expect(row).toHaveCount(0)
+})
+
+test("the media library neither moves nor deletes the image of a banner, and names the banner", async ({
+  page,
+}) => {
+  await signIn(page)
+  const banner = uniqueAlt("képe marad")
+  await createBanners(page, [banner])
+  await page.goto("/admin/banners")
+  const place = await placeOf(page, banner)
+
+  await page.goto(`/admin/media?path=uploads/${FOLDER}`)
+  const dialog = page.getByRole("dialog")
+  await button(page, `Áthelyezés: ${FILE}`).click()
+  const reason = dialog.getByRole("status")
+  await expect(reason).toContainText(
+    "Ezt a fájlt Diáktoll-szám vagy partnerbanner használja"
+  )
+  await expect(
+    reason.getByRole("listitem").filter({ hasText: banner })
+  ).toHaveText(`Partnerbanner: ${place}. „${banner}”`)
+  // Another folder is open, so only the banner keeps the button off.
+  await dialog.getByRole("button", { name: "Vissza a szülőmappába" }).click()
+  await expect(dialog).toContainText("Ide kerül: uploads")
+  await expect(
+    dialog.getByRole("button", { name: "Áthelyezés ide" })
+  ).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+
+  await button(page, `Törlés: ${FILE}`).click()
+  await expect(dialog.getByRole("status")).toContainText(banner)
+  await expect(
+    dialog.getByRole("button", { name: "Törlés", exact: true })
+  ).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+
+  // The server refuses it whatever the dialog shows.
+  const moved = await page.request.post("/api/admin/media/move", {
+    headers: { Origin: new URL(page.url()).origin },
+    data: { path: IMAGE, folder: "uploads" },
+  })
+  expect(moved.status()).toBe(409)
+  const refusal = (await moved.json()) as { error: string }
+  expect(refusal.error).toBe("media.named_by_banners")
+  await expect(
+    page.getByRole("row", { name: new RegExp(`^.*${FILE}`) })
+  ).toBeVisible()
 })

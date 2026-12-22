@@ -110,9 +110,11 @@ ADR 0005 (bindings) before changing anything here.
   `createTreeHandlers`, and `moveInList`, the move of a record to an index of
   a flat list whose order the editors set by hand, which answers the moved
   record (`src/data-provider/list-order-methods.ts`), registered with
-  `createListOrderHandlers`, and `getMediaReferences`, the posts and pages
-  whose body names a file of the media library, or a file of a folder, which
-  the dialogs of „Átnevezés” and „Áthelyezés” read when they open, and
+  `createListOrderHandlers`, and `getMediaReferences`, the records that
+  name a file of the media library, or a file of a folder, which the dialogs
+  of „Átnevezés”, „Áthelyezés” and „Törlés” read when they open: a Diáktoll
+  issue or a partner banner (`blocks`) keeps the button off, and a post, a
+  page or a menu item warns, and
   `renameMedia` and `moveMedia`, which answer the entry under its new path,
   and `deleteMedia`, which moves entries into the media trash and answers
   each one's trash id or refusal (`src/data-provider/media-methods.ts`),
@@ -202,7 +204,8 @@ ADR 0005 (bindings) before changing anything here.
   ask `canAccess` about the row's resource, without a record. The media
   library has a trash of its own (ADR 0111): the „Törlés” of a row and of
   the ticked rows (`src/resources/media/DeleteMediaButtons.tsx`, ADR 0110)
-  warns of the posts and pages that name an entry and shows the bulk
+  shows the records that name an entry, says which entries stay because a
+  Diáktoll issue or a partner banner names them, and shows the bulk
   delete's notice (`showBulkDeleteOutcome`), and its „Lomtár” view
   (`src/resources/media/MediaTrash.tsx`, the route `media/trash`) restores
   through the library's own route and purges through the global trash's.

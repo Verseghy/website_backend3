@@ -10,7 +10,7 @@
  * `create` makes a folder from a `MediaFolderRequest`, or uploads the file of
  * a {@link MediaUpload}. `renameMedia` and `moveMedia` rename a file or a
  * folder and move it into another folder, and answer it under its new path;
- * `getMediaReferences` reads the posts and pages whose body names one
+ * `getMediaReferences` reads the records that name one
  * (`src/data-provider/media-methods.ts`).
  *
  * `deleteMedia` moves entries into the media trash, „Lomtár”, and `getList`
@@ -165,8 +165,11 @@ export function compareEntries(
 
 /** The resources whose records name an entry, as the server sends them. */
 const REFERENCE_RESOURCES: readonly MediaReferenceResource[] = [
+  "diaktoll_issues",
+  "banners",
   "posts",
   "pages",
+  "menu_items",
 ]
 
 /**
@@ -182,14 +185,20 @@ export function parseMediaReference(
   if (typeof value !== "object" || value === null) {
     return undefined
   }
-  const { resource, id, title, trashed } = value as Record<string, unknown>
+  const { resource, id, title, date, place, trashed, blocks } = value as Record<
+    string,
+    unknown
+  >
   const known = REFERENCE_RESOURCES.find((name) => name === resource)
   return known !== undefined &&
     typeof id === "number" &&
     Number.isSafeInteger(id) &&
     typeof title === "string" &&
-    typeof trashed === "boolean"
-    ? { resource: known, id, title, trashed }
+    (date === null || typeof date === "string") &&
+    (place === null || typeof place === "number") &&
+    typeof trashed === "boolean" &&
+    typeof blocks === "boolean"
+    ? { resource: known, id, title, date, place, trashed, blocks }
     : undefined
 }
 

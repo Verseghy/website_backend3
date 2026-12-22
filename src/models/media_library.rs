@@ -54,8 +54,10 @@
 //! The calls run on a blocking thread, like every file-system call of an
 //! upload. [`upload`] adds a file, [`relocate`] renames and moves an entry,
 //! and [`trash`] deletes one into the media trash, restores it and deletes it
-//! for good (ADR 0111).
+//! for good (ADR 0111). [`references`] tells which records name an entry, and
+//! refuses those steps while a Diáktoll issue or a partner banner does.
 
+pub mod references;
 pub mod relocate;
 pub mod trash;
 pub mod upload;
@@ -329,6 +331,7 @@ where
 }
 
 /// The media root, as the blocking functions use it.
+#[derive(Debug)]
 struct Volume {
     /// `media.root`.
     root: PathBuf,

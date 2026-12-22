@@ -2,7 +2,7 @@
  * The „Médiatár” screen (ADR 0015 §5; parity FILE-01): the folder tree of
  * `uploads/`, the entries of one folder, „Feltöltés” by button or drag and
  * drop, „Új mappa”, „URL másolása”, and „Átnevezés”, „Áthelyezés” and
- * „Törlés” of a row, which warn of the posts and pages that name the entry
+ * „Törlés” of a row, which show the records that name the entry
  * (`RelocateButtons.tsx`, `DeleteMediaButtons.tsx`). Tick boxes select
  * entries of the folder for one „Törlés” of them all (ADR 0110), and
  * „Lomtár” leads to the deleted ones (`MediaTrash.tsx`, ADR 0111).

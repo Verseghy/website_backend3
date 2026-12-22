@@ -1,18 +1,23 @@
 /**
- * The warning of a rename or a move (ADR 0015 §5, "References"; parity
- * FILE-01): the posts and pages, live and in the trash, whose body names the
- * file, or for a folder a file in it, and the sentence that release 1
- * rewrites none of their links: „Ez a fájl N helyen szerepel.”
+ * What names a file of the media library, or for a folder a file in it,
+ * shown before a rename, a move or a delete (ADR 0015 §5, "References"; ADR
+ * 0111 §1; parity FILE-01), live records and those in the trash:
  *
+ * - A Diáktoll issue (its PDF or cover) or a partner banner (its image) keeps
+ *   the file where it is: the server refuses the step
+ *   (`media.named_by_issues`, `media.named_by_banners`), so the dialog says
+ *   so first, names the records, and its button stays off (`blocked`). The
+ *   answer says which records these are (`blocks`), never this file.
+ * - A post, a page or a menu item only links to it: „Ez a fájl N helyen
+ *   szerepel.”, with the sentence that release 1 rewrites none of the links.
  * - The places are read when the dialog opens (the dialogs mount their form
  *   only while open) and never kept after it closes, so they are those of
  *   that moment, a post saved since the list loaded included.
  * - The dialog waits for the read before it lets the action go (`settled`),
  *   so that nobody renames before the warning is seen; with places, its
  *   button says „… így is”, and pressing it is the confirmation.
- * - A read that fails says so and leaves the action possible: the warning
- *   informs, it does not decide, as the label usage of a delete does
- *   (`src/resources/labels/LabelUsage.tsx`).
+ * - A read that fails says so and leaves the action possible: the server
+ *   decides, and refuses by itself what a record keeps.
  * - The read is keyed outside the `media` resource, so that the folder
  *   reads that a finished rename or move sends again never send it for the
  *   old path, which then answers `404`.
@@ -22,6 +27,7 @@ import { useDataProvider } from "ra-core"
 
 import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
+import { formatDay } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
@@ -84,14 +90,85 @@ export function settled(read: ReferencesRead): boolean {
 }
 
 /**
- * Whether the action needs the confirmation: some post or page names the
- * entry.
+ * The records that keep the entry where it is.
+ *
+ * @param read - the read of {@link useMediaReferences}.
+ * @returns those of the answer, none while it is open or failed.
+ */
+export function blockingReferences(
+  read: ReferencesRead
+): readonly MediaReferenceResponse[] {
+  return read.data?.filter(({ blocks }) => blocks) ?? []
+}
+
+/**
+ * Whether the server would refuse the step: a Diáktoll issue or a partner
+ * banner names the entry.
+ *
+ * @param read - the read of {@link useMediaReferences}.
+ * @returns `true` when the answer lists such a record.
+ */
+export function blocked(read: ReferencesRead): boolean {
+  return blockingReferences(read).length > 0
+}
+
+/**
+ * Whether the action needs the confirmation: some record names the entry.
  *
  * @param read - the read of {@link useMediaReferences}.
  * @returns `true` when the answer lists a place.
  */
 export function hasReferences(read: ReferencesRead): boolean {
   return (read.data?.length ?? 0) > 0
+}
+
+/**
+ * Names a record as its own list does: an issue by its date and title, a
+ * banner by its place and alternative text, the others by their title.
+ *
+ * @returns the function that names one record, with „(a lomtárban)” for one
+ *   in the trash.
+ */
+export function useReferenceName(): (
+  reference: MediaReferenceResponse
+) => string {
+  const t = useT()
+  return ({ resource, title, date, place, trashed }) => {
+    const name =
+      resource === "banners" && place === null
+        ? t("media.references.banners_unplaced", { title })
+        : t(`media.references.${resource}`, {
+            title,
+            date: date === null ? "" : formatDay(date),
+            place: place ?? "",
+          })
+    return trashed ? t("media.references.trashed", { place: name }) : name
+  }
+}
+
+/** Props of the list of records. */
+interface ReferenceListProps {
+  /** The records, in the answer's order. */
+  readonly references: readonly MediaReferenceResponse[]
+}
+
+/**
+ * The records, one line each.
+ *
+ * @param props - see {@link ReferenceListProps}.
+ * @returns the list.
+ */
+function ReferenceList({ references }: ReferenceListProps) {
+  const nameOf = useReferenceName()
+  return (
+    <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
+      {references.map((reference) => (
+        <li key={`${reference.resource}-${reference.id}`}>
+          {nameOf(reference)}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 /** Props of {@link MediaReferences}. */
@@ -104,7 +181,8 @@ export interface MediaReferencesProps {
 
 /**
  * The warning: while the places are read, what was found, or that the read
- * failed.
+ * failed. Records that keep the entry stand alone: nothing is left behind
+ * while the step cannot happen.
  *
  * @param props - see {@link MediaReferencesProps}.
  * @returns the warning.
@@ -112,6 +190,7 @@ export interface MediaReferencesProps {
 export function MediaReferences({ read, folder }: MediaReferencesProps) {
   const t = useT()
   const places = read.data
+  const blocking = blockingReferences(read)
   // Always there, so that a screen reader announces the answer when it
   // arrives inside the open dialog.
   return (
@@ -128,6 +207,18 @@ export function MediaReferences({ read, folder }: MediaReferencesProps) {
               : "media.references.none_file"
           )}
         </p>
+      ) : blocking.length > 0 ? (
+        <>
+          <p className="font-medium">
+            {t(
+              folder
+                ? "media.references.blocked_folder"
+                : "media.references.blocked_file"
+            )}
+          </p>
+          <ReferenceList references={blocking} />
+          <p>{t("media.references.blocked_hint")}</p>
+        </>
       ) : (
         <>
           <p className="font-medium">
@@ -135,16 +226,7 @@ export function MediaReferences({ read, folder }: MediaReferencesProps) {
               count: places.length,
             })}
           </p>
-          <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
-            {places.map(({ resource, id, title, trashed }) => {
-              const place = t(`media.references.${resource}`, { title })
-              return (
-                <li key={`${resource}-${id}`}>
-                  {trashed ? t("media.references.trashed", { place }) : place}
-                </li>
-              )
-            })}
-          </ul>
+          <ReferenceList references={places} />
           <p>{t("media.references.not_rewritten")}</p>
         </>
       )}

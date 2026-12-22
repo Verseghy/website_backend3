@@ -351,6 +351,11 @@ describe("hu.ts", () => {
       // its `name` (src/dtos/admin/dishes.rs,
       // tests/requests/admin_dish_picker.rs).
       "dish.name_taken": ["id", "name"],
+      // A library file that a record keeps: the ids are for scripts, and the
+      // message names the records by `records` (src/dtos/admin/media.rs;
+      // tests/requests/admin_media_references.rs).
+      "media.named_by_issues": ["count", "ids", "records"],
+      "media.named_by_banners": ["count", "ids", "records"],
       ...WRITE_REFUSAL_PARAMS,
     }
     const unknown = Object.entries(hu.errors).flatMap(([code, message]) =>

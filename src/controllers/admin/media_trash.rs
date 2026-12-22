@@ -15,9 +15,11 @@
 //! answers one result per path, with the trash id that a „Visszavonás”
 //! restores, or the refusal: `422 media.invalid_path` for a path that is not
 //! one of the library, `422 media.top_folder` and `media.fixed_folder` for
-//! `uploads` and a folder that backend3 names by its path, and
-//! `404 not_found` for an entry that is not there. A body that is not a
-//! [`MediaDeleteRequest`] is `422 invalid_body`.
+//! `uploads` and a folder that backend3 names by its path,
+//! `404 not_found` for an entry that is not there, and
+//! `409 media.named_by_issues` or `media.named_by_banners` for a file that a
+//! Diáktoll issue or a partner banner names, or a folder that holds one. A
+//! body that is not a [`MediaDeleteRequest`] is `422 invalid_body`.
 //!
 //! **An item of the trash has an id**, its trash id
 //! (`crate::domain::media_trash`), which its restore and its purge name, as
@@ -25,7 +27,10 @@
 //! restored or purged already included, is `404 not_found`. A restore is
 //! refused with `409 media.restore_taken` while another entry has the former
 //! path, and with `409 media.restore_folder_missing` while the former folder
-//! is gone (ADR 0111 §3).
+//! is gone (ADR 0111 §3). A purge is refused with the two codes above while
+//! an issue or a banner names a file that the item holds and the library has
+//! no file at that path (`models::media_library::references`, "A permanent
+//! delete"; ADR 0111 §4; research: DECISIONS R70 (D332)).
 //!
 //! **Who may do what** (ADR 0011 §6, ADR 0015 §5). The delete, the view and
 //! the restore ask for `manage media` (`super::media_library::MANAGE`), the
@@ -55,7 +60,7 @@ use super::{
     envelope_response, error_response,
     history::deletion_response,
     json_rejection_response,
-    media_library::{MANAGE, MediaLibrary, library},
+    media_library::{MANAGE, MediaLibrary, in_use_envelope, library},
     request_id_of,
     session::AdminSession,
     trash::{StepCaller, StepOutcome, TrashedType},
@@ -209,15 +214,12 @@ pub async fn restore(
 
 /// `POST /api/admin/media/{id}/purge`, „Végleges törlés”: deletes the item
 /// with the trash id `id` for good, with its `media_purge` entry, and answers
-/// `204 No Content`. No reference of a post or a page is checked: one that
-/// still names the file keeps a broken link (ADR 0111 §4; research:
-/// DECISIONS R70 (D331)). By D332 (research: DECISIONS R70, "Refuse both,
-/// as for a rename"; ADR 0111 §1, §4), the slice that adds the Diáktoll
-/// issues' and the partner banners' references to the media library,
-/// `media-references-records`, will refuse the purge, and the delete into
-/// the trash, of a file that such a record names, as it will refuse the
-/// rename and the move of that file (D314). Until then nothing refuses
-/// them.
+/// `204 No Content`. No reference of a post, a page or a menu item is
+/// checked: one that still names the file keeps a broken link (ADR 0111 §4;
+/// research: DECISIONS R70 (D331)). A file that a Diáktoll issue or a partner
+/// banner still names is kept, as the delete, the rename and the move keep it
+/// (R70 (D332), "Refuse both, as for a rename"; R68 (D314)): the answer is
+/// then `409 media.named_by_issues` or `media.named_by_banners`.
 ///
 /// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.
@@ -314,6 +316,7 @@ fn step_outcome<T>(done: std::result::Result<T, TrashError>) -> Result<StepOutco
     let refusal = match done {
         Ok(value) => return Ok(Ok(value)),
         Err(TrashError::Path(error)) => delete_refusal_envelope(error),
+        Err(TrashError::InUse(records)) => in_use_envelope(&records),
         Err(TrashError::Library(LibraryError::NotFound)) => ErrorEnvelope::new(ErrorCode::NotFound),
         Err(TrashError::PathTaken { path }) => restore_taken_envelope(path.as_str()),
         Err(TrashError::FolderMissing { folder }) => {
@@ -396,7 +399,10 @@ mod tests {
     use std::io;
 
     use super::*;
-    use crate::domain::media_paths::RelocationError;
+    use crate::{
+        domain::{media_paths::RelocationError, trash::Dependents},
+        models::media_library::references::{InUse, Keeper},
+    };
 
     /// A checked path.
     fn path(raw: &str) -> UploadsPath {
@@ -425,6 +431,21 @@ mod tests {
             folder: path("uploads/docs"),
         });
         assert_eq!(missing.error, ErrorCode::MediaRestoreFolderMissing);
+        for (keeper, code) in [
+            (Keeper::DiaktollIssue, ErrorCode::MediaNamedByIssues),
+            (Keeper::Banner, ErrorCode::MediaNamedByBanners),
+        ] {
+            let kept = refused(TrashError::InUse(InUse {
+                keeper,
+                ids: vec![4],
+                records: Dependents {
+                    total: 1,
+                    names: vec!["„Próba”".to_owned()],
+                },
+            }));
+            assert_eq!((kept.error, kept.field), (code, None));
+            assert_eq!(kept.params.len(), 3);
+        }
         assert!(
             step_outcome::<()>(Err(TrashError::Storage {
                 action: "cannot open",

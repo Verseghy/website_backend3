@@ -23,6 +23,7 @@ import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
+import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
 import type { MediaTrashEntryResponse } from "@/bindings/MediaTrashEntryResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
@@ -79,12 +80,36 @@ const DELETED_BY = {
   active: true,
 } as const
 
+/** The post of {@link MountOptions.referenced}. */
+const POST: MediaReferenceResponse = {
+  resource: "posts",
+  id: 7,
+  title: "Tanév rendje",
+  date: null,
+  place: null,
+  trashed: false,
+  blocks: false,
+}
+
+/** The banner of {@link MountOptions.kept}. */
+const BANNER: MediaReferenceResponse = {
+  resource: "banners",
+  id: 50,
+  title: "Példa Kft.",
+  date: null,
+  place: 2,
+  trashed: false,
+  blocks: true,
+}
+
 /** What the server holds besides the fixed folders. */
 interface MountOptions {
   /** The account's actions on `media`. */
   readonly actions?: AccessAction[]
   /** The paths that one post names. */
   readonly referenced?: readonly string[]
+  /** The paths that one banner, {@link BANNER}, names. */
+  readonly kept?: readonly string[]
   /** The items of the trash, the oldest first. */
   readonly trashed?: readonly MediaTrashEntryResponse[]
   /** How many files the folder `uploads/sok` holds. */
@@ -104,6 +129,7 @@ function mountAdmin(
   {
     actions = ["list", "create", "edit", "delete", "restore"],
     referenced = [],
+    kept = [],
     trashed = [],
     many = 0,
   }: MountOptions = {}
@@ -155,6 +181,14 @@ function mountAdmin(
     if (found === undefined) {
       return { path, id: null, refusal: refusal("not_found") }
     }
+    if (kept.includes(path)) {
+      const params = { count: 1, ids: "50", records: "2. „Példa Kft.”" }
+      return {
+        path,
+        id: null,
+        refusal: refusal("media.named_by_banners", params),
+      }
+    }
     folders.set(
       parentOf(path),
       siblings.filter(({ id }) => id !== path)
@@ -202,9 +236,10 @@ function mountAdmin(
     }
     if (url.pathname === "/api/admin/media/references") {
       const path = url.searchParams.get("path") ?? ""
-      const data = referenced.includes(path)
-        ? [{ resource: "posts", id: 7, title: "Tanév rendje", trashed: false }]
-        : []
+      const data = [
+        ...(kept.includes(path) ? [BANNER] : []),
+        ...(referenced.includes(path) ? [POST] : []),
+      ]
       return json(200, { data, total: data.length })
     }
     if (url.pathname === "/api/admin/media/delete") {
@@ -407,6 +442,22 @@ describe("„Törlés” of a row", () => {
     expect(sent).toHaveLength(1)
   })
 
+  it("names the banner that keeps a file, and offers no delete", async () => {
+    const { sent } = mountAdmin("/admin/media", {
+      kept: ["uploads/a.pdf"],
+      referenced: ["uploads/a.pdf"],
+    })
+    const dialog = await openDialog("Törlés: a.pdf")
+    expect(
+      await within(dialog).findByText(hu.media.references.blocked_file)
+    ).toBeInTheDocument()
+    expect(dialog).toHaveTextContent("Partnerbanner: 2. „Példa Kft.”")
+    expect(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    ).toBeDisabled()
+    expect(sent).toEqual([])
+  })
+
   it("is offered only with the delete action, and the trash with restore", async () => {
     mountAdmin("/admin/media", { actions: ["list", "create", "edit"] })
     await screen.findByRole("button", { name: "URL másolása: a.pdf" })
@@ -451,6 +502,53 @@ describe("„Törlés” of the ticked rows", () => {
       // The last one first.
       { ids: [43, 42] },
     ])
+  })
+
+  it("says which entries stay for a banner, deletes the others and names the refused", async () => {
+    const { sent } = mountAdmin("/admin/media", {
+      kept: ["uploads/b.pdf"],
+      referenced: ["uploads/b.pdf"],
+    })
+    await tick("a\\.pdf")
+    await tick("b\\.pdf")
+    await userEvent.click(
+      (await toolbar(2)).getByRole("button", { name: "Törlés" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText(hu.media.delete.kept)
+    ).toBeInTheDocument()
+    expect(dialog).toHaveTextContent(
+      "uploads/b.pdf (Partnerbanner: 2. „Példa Kft.”)"
+    )
+    expect(dialog).toHaveTextContent(hu.media.references.blocked_hint)
+    // The link of the kept entry is no reason to ask again.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    )
+    expect(
+      await screen.findByText("A lomtárba került: „uploads/a.pdf”.")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /^Fájl: uploads\/b\.pdf – .*1 partnerbanner használja.* 2\. „Példa Kft\.”$/
+      )
+    ).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+  })
+
+  it("offers no delete when every ticked entry stays", async () => {
+    mountAdmin("/admin/media", { kept: ["uploads/a.pdf", "uploads/b.pdf"] })
+    await tick("a\\.pdf")
+    await tick("b\\.pdf")
+    await userEvent.click(
+      (await toolbar(2)).getByRole("button", { name: "Törlés" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByText(hu.media.delete.kept)
+    expect(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    ).toBeDisabled()
   })
 
   it("says how many one delete takes instead of offering more", async () => {

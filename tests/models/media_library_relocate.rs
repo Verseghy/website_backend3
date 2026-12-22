@@ -3,7 +3,9 @@
 //! with its `media_rename` or `media_move` entry or not at all, below
 //! `uploads/` only, never through a symbolic link, never over another entry,
 //! also when two requests race for one name, and the posts and pages whose
-//! body names it. Every test has a volume of its own ([`TempMedia`]).
+//! body names it (`models::media_library::references`; the other records are
+//! in `media_library_references.rs`). Every test has a volume of its own
+//! ([`TempMedia`]).
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +23,8 @@ use backend3::{
         activity_log,
         media_library::{
             Entry, LibraryError, create_folder,
-            relocate::{Reference, ReferenceTable, RelocateError, move_entry, references, rename},
+            references::{Reference, ReferenceTable, references_of},
+            relocate::{RelocateError, move_entry, rename},
         },
     },
     settings::MediaSettings,
@@ -417,7 +420,7 @@ async fn a_named_pipe_is_no_entry_and_holds_nothing_up() {
     let refusals = [
         rename_refused(settings, "uploads/cső.pdf", "másik.pdf").await,
         move_refused(settings, "uploads/cső.pdf", "uploads/üres").await,
-        references(&no_database, settings, &path("uploads/cső.pdf"))
+        references_of(&no_database, settings, &path("uploads/cső.pdf"))
             .await
             .expect_err("refused"),
     ];
@@ -709,12 +712,16 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
                 table: ReferenceTable::Posts,
                 id: post,
                 title: (*title).to_owned(),
+                date: None,
+                place: None,
                 trashed,
             });
             expected_pages.push(Reference {
                 table: ReferenceTable::Pages,
                 id: page,
                 title: (*title).to_owned(),
+                date: None,
+                place: None,
                 trashed,
             });
         }
@@ -731,13 +738,13 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
         }
 
         assert_eq!(
-            references(&ctx.db, settings, &path(&format!("uploads/{file}")))
+            references_of(&ctx.db, settings, &path(&format!("uploads/{file}")))
                 .await
                 .expect("read"),
             expected
         );
         // The folder is named by every link to a file in it.
-        let folder = references(&ctx.db, settings, &path("uploads/Képek [PR]"))
+        let folder = references_of(&ctx.db, settings, &path("uploads/Képek [PR]"))
             .await
             .expect("read");
         let mut titles: Vec<&str> = folder.iter().map(|found| found.title.as_str()).collect();
@@ -746,7 +753,7 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
         assert_eq!(titles, ["abszolút", "admin", "böngésző", "hosszabb", "js", "kisbetűs", "nyers"]);
         // A file is not named by a link to a longer name.
         assert_eq!(
-            references(&ctx.db, settings, &path("uploads/a.doc")).await.expect("read"),
+            references_of(&ctx.db, settings, &path("uploads/a.doc")).await.expect("read"),
             []
         );
         for (refused, expected) in [
@@ -754,7 +761,7 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
             ("uploads/link-nincs", "NotFound"),
             ("uploads", "TopFolder"),
         ] {
-            let error = references(&ctx.db, settings, &path(refused))
+            let error = references_of(&ctx.db, settings, &path(refused))
                 .await
                 .expect_err("refused");
             assert!(format!("{error:?}").contains(expected), "{refused}: {error:?}");

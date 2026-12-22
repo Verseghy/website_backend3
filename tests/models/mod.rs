@@ -41,6 +41,7 @@ mod legacy_passwords;
 mod login_throttle;
 mod media;
 mod media_library;
+mod media_library_references;
 mod media_library_relocate;
 mod media_library_trash;
 mod media_library_upload;

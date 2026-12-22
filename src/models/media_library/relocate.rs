@@ -1,6 +1,6 @@
 //! A file or a folder of the media library renamed or moved, with its
-//! `media_rename` or `media_move` entry, and the posts and pages that name it
-//! (ADR 0015 §5, "Rename, move" and "References"; parity FILE-01).
+//! `media_rename` or `media_move` entry (ADR 0015 §5, "Rename, move"; parity
+//! FILE-01).
 //!
 //! **Within `uploads/` only.** Both paths are checked [`UploadsPath`]s, the
 //! new one made by `media_paths::renamed_path` or `moved_path`, which refuse
@@ -31,8 +31,9 @@
 //! which the kernel would take for another name: a rename's NFC name next to
 //! an NFD one, and a moved entry's own NFD name next to an NFC one. The entry
 //! itself does not count there, so a rename that only gives a name its NFC
-//! form goes through. A twin that appears between that read and the rename
-//! is not caught, as for an upload. `link` and `unlink` are not used in its
+//! form goes through. A twin that appears between the last such read, which
+//! is right before the rename, and the rename itself is not caught, as for an
+//! upload. `link` and `unlink` are not used in its
 //! place: they cannot move a folder, and every file system of the volume
 //! (xfs in production, ext4, btrfs and tmpfs locally) supports the flag; one
 //! that does not answers `EINVAL`, which is reported for the operator.
@@ -67,11 +68,20 @@
 //! is. Re-deriving the path after the final rename would need a lock that
 //! every operation of the library takes, for a window of seconds.
 //!
-//! **References.** [`references`] lists the posts and pages, live and in
-//! the trash, whose body names the entry's address in one of the spellings
-//! of `crate::domain::media_references`. Release 1 rewrites no link: the
-//! admin shows the list before the rename or the move, and the activity
-//! entry keeps both paths.
+//! **Not while a record needs the path.** A Diáktoll issue and a partner
+//! banner name their files by path, so an entry that one of them names, or a
+//! folder that holds such a file, is neither renamed nor moved: the check
+//! (`super::references`) comes once every other refusal is ruled out and the
+//! entry is held open. It queries the database, so another request has time
+//! to change the volume after the first look at it. The rename's own half
+//! therefore looks again, right before the rename: whether the old name still
+//! holds the entry that is held open ([`check_still_there`]), so that a file
+//! which „Csere” put there meanwhile is not renamed in its place, and whether
+//! the new name is still free in both Unicode forms.
+//!
+//! Release 1 rewrites no link in a post, a page or a menu item: the admin
+//! shows those that name the entry before the rename or the move, and the
+//! activity entry keeps both paths.
 
 use std::{io, os::fd::OwnedFd};
 
@@ -80,12 +90,12 @@ use rustix::{
     fs::{self as at, Dir, FileType, RenameFlags, Stat},
     io::Errno,
 };
-use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _, sea_query::LikeExpr,
-};
+use sea_orm::DatabaseConnection;
 
-use super::{Entry, LibraryError, Volume, blocking, commit_entry, holds_entry_at, pin_entry};
+use super::{
+    Entry, LibraryError, Volume, blocking, commit_entry, holds_entry_at, pin_entry,
+    references::{InUse, UseError, check_unused},
+};
 use crate::{
     domain::{
         activity::{Action, Actor, media_details},
@@ -93,16 +103,13 @@ use crate::{
             FolderName, RelocationError, UploadsPath, extension_of, keeps_extension, moved_path,
             renamed_path, same_name,
         },
-        media_references::{Named, like_patterns},
     },
-    models::{
-        _entities::{pages, posts},
-        activity_log,
-    },
+    models::activity_log,
     settings::MediaSettings,
 };
 
-/// Why an entry was not renamed or moved, or its references not read.
+/// Why an entry was not renamed or moved, or the records that name it not
+/// read.
 #[derive(Debug, thiserror::Error)]
 pub enum RelocateError {
     /// The paths alone refuse it.
@@ -123,9 +130,21 @@ pub enum RelocateError {
     /// and [`LibraryError::NameTaken`] when the target folder has the name.
     #[error(transparent)]
     Library(#[from] LibraryError),
-    /// The query of [`references`] failed.
-    #[error("the posts and pages that name a media library entry could not be read: {0}")]
+    /// A Diáktoll issue or a partner banner names the entry, or a file in it.
+    #[error(transparent)]
+    InUse(#[from] InUse),
+    /// A query for the records that name the entry failed.
+    #[error("the records that name a media library entry could not be read: {0}")]
     Query(ModelError),
+}
+
+impl From<UseError> for RelocateError {
+    fn from(error: UseError) -> Self {
+        match error {
+            UseError::InUse(records) => Self::InUse(records),
+            UseError::Query(error) => Self::Query(error),
+        }
+    }
 }
 
 /// Renames the file or folder at `path` to `name` in the same folder,
@@ -143,7 +162,9 @@ pub enum RelocateError {
 /// [`RelocateError::Path`] for `uploads` itself and a fixed folder
 /// (`media_paths::FIXED_FOLDERS`),
 /// [`RelocateError::ExtensionChanged`] for a file whose new name has another
-/// extension, and [`RelocateError::Library`] as the type says, or with
+/// extension, [`RelocateError::InUse`] while a Diáktoll issue or a partner
+/// banner names the entry or a file in it, [`RelocateError::Query`] when that
+/// cannot be read, and [`RelocateError::Library`] as the type says, or with
 /// [`LibraryError::Storage`] when the media root is missing or the file
 /// system fails, and [`LibraryError::Entry`] when the entry cannot be
 /// written; the entry has its old name again then. A rename to the name
@@ -170,8 +191,8 @@ pub async fn rename(
 /// # Errors
 ///
 /// [`RelocateError::Path`] for `uploads` itself, a fixed folder and a folder
-/// moved into itself or below it, and [`RelocateError::Library`] as for
-/// [`rename`]; a move into the folder that holds the entry already, or into
+/// moved into itself or below it, and the others as for [`rename`]; a move
+/// into the folder that holds the entry already, or into
 /// one that holds its name in the other Unicode form, is
 /// [`LibraryError::NameTaken`].
 pub async fn move_entry(
@@ -202,11 +223,14 @@ async fn relocate(
     to: UploadsPath,
     action: Action,
 ) -> Result<Entry, RelocateError> {
-    let root = media.root.clone();
+    let volume = Volume {
+        root: media.root.clone(),
+    };
     let from_path = from.clone();
+    let ready = blocking_relocate(move || prepare_blocking(volume, from_path, to)).await?;
+    check_unused(db, from).await?;
     // An error from here on drops the guard, which renames the entry back.
-    let (mut moved, entry) =
-        blocking_relocate(move || relocate_blocking(&Volume { root }, &from_path, &to)).await?;
+    let (mut moved, entry) = blocking_relocate(move || relocate_blocking(ready)).await?;
     let details = media_details(Some(from.as_str()), Some(entry.path.as_str()), entry.size);
     let record = activity_log::Entry {
         details: Some(details),
@@ -220,7 +244,7 @@ async fn relocate(
 /// [`blocking`] for work that answers a [`RelocateError`].
 ///
 /// - `work`: the file-system calls.
-async fn blocking_relocate<T, F>(work: F) -> Result<T, RelocateError>
+pub(super) async fn blocking_relocate<T, F>(work: F) -> Result<T, RelocateError>
 where
     F: FnOnce() -> Result<T, RelocateError> + Send + 'static,
     T: Send + 'static,
@@ -256,7 +280,7 @@ pub fn relocate_failure(errno: Errno) -> &'static str {
 /// The folder of `path`; `uploads` itself has none, and is refused.
 ///
 /// - `path`: a path of the library.
-fn parent_of(path: &UploadsPath) -> Result<UploadsPath, RelocateError> {
+pub(super) fn parent_of(path: &UploadsPath) -> Result<UploadsPath, RelocateError> {
     path.parent()
         .ok_or(RelocateError::Path(RelocationError::TopFolder))
 }
@@ -279,6 +303,32 @@ pub(super) fn open_entry(
             _ => Err(LibraryError::NotFound),
         },
         Err(Errno::NOENT | Errno::NOTDIR) => Err(LibraryError::NotFound),
+        Err(errno) => Err(volume.failed("cannot read a media library entry", Some(path), errno)),
+    }
+}
+
+/// Refuses a step whose entry is no longer the one that it found: a query
+/// lies between the look that [`open_entry`] took and the rename, which
+/// names the entry by its name alone.
+///
+/// - `volume`: the volume, for the error of a failed call.
+/// - `dir`: the open folder of `path`.
+/// - `path`: the entry's path, whose last segment is looked up in `dir`.
+/// - `held`: the entry, held open since that look.
+///
+/// # Errors
+///
+/// [`LibraryError::NotFound`] when the name holds no entry or another one by
+/// now, and [`LibraryError::Storage`] when it cannot be read.
+pub(super) fn check_still_there(
+    volume: &Volume,
+    dir: &OwnedFd,
+    path: &UploadsPath,
+    held: &OwnedFd,
+) -> Result<(), LibraryError> {
+    match holds_entry_at(held, dir, path.name()) {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(Errno::NOENT) => Err(LibraryError::NotFound),
         Err(errno) => Err(volume.failed("cannot read a media library entry", Some(path), errno)),
     }
 }
@@ -315,23 +365,66 @@ pub(super) fn has_other_name(
     Ok(false)
 }
 
-/// The file-system work of [`relocate`]: the rename's guard, and the entry
-/// under its new path.
+/// An entry that every rule of the volume lets go, and its two folders, all
+/// held open: what is left before the rename is the records that name it.
+#[derive(Debug)]
+struct Ready {
+    /// The media root.
+    volume: Volume,
+    /// The folder that holds the entry.
+    from_dir: OwnedFd,
+    /// The entry's path now.
+    from: UploadsPath,
+    /// The folder it goes into; the same folder for a rename.
+    to_dir: OwnedFd,
+    /// Its new path.
+    to: UploadsPath,
+    /// The entry itself (`super::pin_entry`).
+    held: OwnedFd,
+    /// Its status at the first look.
+    before: Stat,
+}
+
+impl Ready {
+    /// Whether the entry stays in its folder, as a rename leaves it.
+    fn same_folder(&self) -> bool {
+        self.from.parent() == self.to.parent()
+    }
+
+    /// Refuses a new name that the target folder has already, in either
+    /// Unicode form; the entry itself does not count.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::NameTaken`], and [`LibraryError::Storage`] when the
+    /// folder cannot be read.
+    fn check_new_name(&self) -> Result<(), RelocateError> {
+        let folder = parent_of(&self.to)?;
+        let own = self.same_folder().then(|| self.from.name());
+        if has_other_name(&self.volume, &folder, &self.to_dir, own, self.to.name())? {
+            return Err(LibraryError::NameTaken.into());
+        }
+        Ok(())
+    }
+}
+
+/// The first half of the file-system work of [`relocate`], which changes
+/// nothing: finds the entry and its new folder and checks the new name.
 ///
 /// - `volume`: the media root.
 /// - `from`: the entry's path now.
 /// - `to`: its new path.
-fn relocate_blocking(
-    volume: &Volume,
-    from: &UploadsPath,
-    to: &UploadsPath,
-) -> Result<(Moved, Entry), RelocateError> {
-    let from_folder = parent_of(from)?;
-    let to_folder = parent_of(to)?;
+fn prepare_blocking(
+    volume: Volume,
+    from: UploadsPath,
+    to: UploadsPath,
+) -> Result<Ready, RelocateError> {
+    let from_folder = parent_of(&from)?;
+    let to_folder = parent_of(&to)?;
     let from_dir = volume.open(volume.open_root()?, &from_folder)?;
     // Held from this first look until the change is kept or renamed back,
     // so that its checks, the answer and the undo are all of this entry.
-    let (held, before) = open_entry(volume, &from_dir, from)?;
+    let (held, before) = open_entry(&volume, &from_dir, &from)?;
     // A rename to its own name, or a move into its own folder.
     if from == to {
         return Err(LibraryError::NameTaken.into());
@@ -342,8 +435,7 @@ fn relocate_blocking(
             extension: extension_of(from.name()).map(str::to_owned),
         });
     }
-    let same_folder = from_folder == to_folder;
-    let to_dir = if same_folder {
+    let to_dir = if from_folder == to_folder {
         from_dir
             .try_clone()
             .map_err(|source| LibraryError::Storage {
@@ -354,10 +446,37 @@ fn relocate_blocking(
     } else {
         volume.open(volume.open_root()?, &to_folder)?
     };
-    let own = same_folder.then(|| from.name());
-    if has_other_name(volume, &to_folder, &to_dir, own, to.name())? {
-        return Err(LibraryError::NameTaken.into());
-    }
+    let ready = Ready {
+        volume,
+        from_dir,
+        from,
+        to_dir,
+        to,
+        held,
+        before,
+    };
+    ready.check_new_name()?;
+    Ok(ready)
+}
+
+/// The second half of the file-system work of [`relocate`]: a second look at
+/// both names, since a query lies between the halves, the rename, with its
+/// guard, and the entry under its new path.
+///
+/// - `ready`: what [`prepare_blocking`] found, and holds open.
+fn relocate_blocking(ready: Ready) -> Result<(Moved, Entry), RelocateError> {
+    check_still_there(&ready.volume, &ready.from_dir, &ready.from, &ready.held)?;
+    ready.check_new_name()?;
+    let same_folder = ready.same_folder();
+    let Ready {
+        volume,
+        from_dir,
+        from,
+        to_dir,
+        to,
+        held,
+        before,
+    } = ready;
     match at::renameat_with(
         &from_dir,
         from.name(),
@@ -372,13 +491,13 @@ fn relocate_blocking(
         Err(Errno::NOENT) => return Err(LibraryError::NotFound.into()),
         Err(errno) => {
             return Err(volume
-                .failed(relocate_failure(errno), Some(to), errno)
+                .failed(relocate_failure(errno), Some(&to), errno)
                 .into());
         }
     }
     let moved = Moved {
         from_dir,
-        from: from.clone(),
+        from,
         to_dir,
         to: to.clone(),
         held,
@@ -395,7 +514,7 @@ fn relocate_blocking(
     flushed.map_err(|errno| {
         volume.failed(
             "an entry was renamed, but its folders could not be flushed",
-            Some(to),
+            Some(&to),
             errno,
         )
     })?;
@@ -404,7 +523,7 @@ fn relocate_blocking(
     // request has put under the new name meanwhile, and its kind is the one
     // checked before.
     let after = at::fstat(&moved.held).unwrap_or(before);
-    let entry = Entry::new(to.clone(), &after).ok_or(LibraryError::NotFound)?;
+    let entry = Entry::new(to, &after).ok_or(LibraryError::NotFound)?;
     Ok((moved, entry))
 }
 
@@ -463,115 +582,6 @@ impl Drop for Moved {
             );
         }
     }
-}
-
-/// Which table names an entry of the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReferenceTable {
-    /// `posts`.
-    Posts,
-    /// `pages`.
-    Pages,
-}
-
-/// A post or a page whose body names an entry of the library.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reference {
-    /// The record's table.
-    pub table: ReferenceTable,
-    /// Its id.
-    pub id: i64,
-    /// Its title.
-    pub title: String,
-    /// Whether it is in the trash.
-    pub trashed: bool,
-}
-
-/// The condition that `column` matches one of `patterns`, `LIKE` patterns
-/// whose escape character is `\`.
-///
-/// - `column`: a body column.
-/// - `patterns`: the patterns of `media_references::like_patterns`.
-fn names_any<C: ColumnTrait>(column: C, patterns: &[String]) -> Condition {
-    patterns
-        .iter()
-        .fold(Condition::any(), |condition, pattern| {
-            condition.add(column.like(LikeExpr::new(pattern.as_str()).escape('\\')))
-        })
-}
-
-/// The posts and pages, live and in the trash, whose body names the file or
-/// folder at `path` (the module documentation says how): the posts first,
-/// then the pages, each by id.
-///
-/// - `db`: the database.
-/// - `media`: the media settings; `root` is used.
-/// - `path`: the entry, below `uploads/`.
-///
-/// # Errors
-///
-/// [`RelocateError::Path`] for `uploads` itself, which the library cannot
-/// rename or move, [`RelocateError::Library`] with
-/// [`LibraryError::NotFound`] when there is no such entry, or it is reached
-/// through a symbolic link, or with [`LibraryError::Storage`] when the volume
-/// fails, and [`RelocateError::Query`] when the query fails.
-pub async fn references(
-    db: &DatabaseConnection,
-    media: &MediaSettings,
-    path: &UploadsPath,
-) -> Result<Vec<Reference>, RelocateError> {
-    let root = media.root.clone();
-    let entry = path.clone();
-    let named = blocking_relocate(move || {
-        let volume = Volume { root };
-        let dir = volume.open(volume.open_root()?, &parent_of(&entry)?)?;
-        let (_, stat) = open_entry(&volume, &dir, &entry)?;
-        Ok(match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => Named::Folder,
-            _ => Named::File,
-        })
-    })
-    .await?;
-    let patterns = like_patterns(path, named);
-    let found_posts: Vec<(i64, String, bool)> = posts::Entity::find()
-        .select_only()
-        .column(posts::Column::Id)
-        .column(posts::Column::Title)
-        .expr(posts::Column::DeletedAt.is_not_null())
-        .filter(names_any(posts::Column::Content, &patterns))
-        .order_by_asc(posts::Column::Id)
-        .into_tuple()
-        .all(db)
-        .await
-        .map_err(|error| RelocateError::Query(error.into()))?;
-    let found_pages: Vec<(i64, String, bool)> = pages::Entity::find()
-        .select_only()
-        .column(pages::Column::Id)
-        .column(pages::Column::Title)
-        .expr(pages::Column::DeletedAt.is_not_null())
-        .filter(names_any(pages::Column::Content, &patterns))
-        .order_by_asc(pages::Column::Id)
-        .into_tuple()
-        .all(db)
-        .await
-        .map_err(|error| RelocateError::Query(error.into()))?;
-    let reference = |table| {
-        move |(id, title, trashed)| Reference {
-            table,
-            id,
-            title,
-            trashed,
-        }
-    };
-    Ok(found_posts
-        .into_iter()
-        .map(reference(ReferenceTable::Posts))
-        .chain(
-            found_pages
-                .into_iter()
-                .map(reference(ReferenceTable::Pages)),
-        )
-        .collect())
 }
 
 #[cfg(test)]

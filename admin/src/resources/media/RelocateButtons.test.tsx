@@ -65,15 +65,43 @@ function refusal(error: string, field: string | null, params: object = {}) {
   return { error, description: "d", field, params }
 }
 
-/** Two places that name an entry, one of them in the trash. */
+/** What every place below holds unless it says otherwise. */
+const PLACE = { date: null, place: null, trashed: false, blocks: false }
+
+/** Three places that link an entry, one of them in the trash. */
 const PLACES: MediaReferenceResponse[] = [
+  { ...PLACE, resource: "posts", id: 7, title: "Meghívó a szalagavatóra" },
+  { ...PLACE, resource: "pages", id: 2, title: "Felvételi", trashed: true },
+  { ...PLACE, resource: "menu_items", id: 5, title: "Dokumentumok" },
+]
+
+/** The records that keep an entry where it is, and a post that links it. */
+const KEEPERS: MediaReferenceResponse[] = [
   {
-    resource: "posts",
-    id: 7,
-    title: "Meghívó a szalagavatóra",
-    trashed: false,
+    ...PLACE,
+    resource: "diaktoll_issues",
+    id: 40,
+    title: "Téli szám",
+    date: "2026-12-14",
+    blocks: true,
   },
-  { resource: "pages", id: 2, title: "Felvételi", trashed: true },
+  {
+    ...PLACE,
+    resource: "banners",
+    id: 50,
+    title: "Példa Kft.",
+    place: 2,
+    blocks: true,
+  },
+  {
+    ...PLACE,
+    resource: "banners",
+    id: 51,
+    title: "Minta Bt.",
+    trashed: true,
+    blocks: true,
+  },
+  PLACES[0],
 ]
 
 /** What the stub answers to a request of the references. */
@@ -85,6 +113,7 @@ type ReferencesAnswer = Response | Promise<Response>
  * @param entry - the address.
  * @param actions - the account's actions on `media`.
  * @param references - the answer to each read of the references.
+ * @param refused - the `409` that every rename and move gets, if any.
  * @returns the server's folders by path, the paths that were listed, and
  *   the bodies of the renames and moves that were sent.
  */
@@ -92,7 +121,8 @@ function mountAdmin(
   entry: string,
   actions: AccessAction[] = ["list", "create", "edit"],
   references: (path: string) => ReferencesAnswer = () =>
-    json(200, { data: [], total: 0 })
+    json(200, { data: [], total: 0 }),
+  refused?: object
 ) {
   const me: MeResponse = {
     pid: "5d0e6a3c-1f2b-4c3d-8e4f-5a6b7c8d9e0f",
@@ -166,6 +196,9 @@ function mountAdmin(
         folder?: string
       }
       sent.push({ route: url.pathname, body })
+      if (refused !== undefined) {
+        return json(409, refused)
+      }
       const { path } = body
       const to =
         body.name === undefined
@@ -292,13 +325,13 @@ describe("„Átnevezés”", () => {
       undefined,
       (path) =>
         path === "uploads/posts/Meghivo.pdf"
-          ? json(200, { data: PLACES, total: 2 })
+          ? json(200, { data: PLACES, total: 3 })
           : json(404, refusal("not_found", null))
     )
     const dialog = await openDialog("Átnevezés: Meghivo.pdf")
     const warning = within(dialog).getByRole("status")
     expect(
-      await within(warning).findByText("Ez a fájl 2 helyen szerepel.")
+      await within(warning).findByText("Ez a fájl 3 helyen szerepel.")
     ).toBeInTheDocument()
     expect(
       within(warning)
@@ -307,6 +340,7 @@ describe("„Átnevezés”", () => {
     ).toEqual([
       "Bejegyzés: Meghívó a szalagavatóra",
       "Oldal: Felvételi (a lomtárban)",
+      "Menüpont: Dokumentumok",
     ])
     expect(warning).toHaveTextContent(hu.media.references.not_rewritten)
 
@@ -317,6 +351,62 @@ describe("„Átnevezés”", () => {
       within(dialog).getByRole("button", { name: "Átnevezés így is" })
     )
     expect(await screen.findByText(hu.media.rename.done)).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+  })
+
+  it("names the issues and banners that keep the file, and offers no rename", async () => {
+    const { sent } = mountAdmin(
+      "/admin/media?path=uploads/posts",
+      undefined,
+      () => json(200, { data: KEEPERS, total: 4 })
+    )
+    const dialog = await openDialog("Átnevezés: Meghivo.pdf")
+    const warning = within(dialog).getByRole("status")
+    expect(
+      await within(warning).findByText(hu.media.references.blocked_file)
+    ).toBeInTheDocument()
+    // The post is no reason, and nothing is left behind without a rename.
+    expect(
+      within(warning)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual([
+      "Diáktoll-szám: 2026. 12. 14. „Téli szám”",
+      "Partnerbanner: 2. „Példa Kft.”",
+      "Partnerbanner: „Minta Bt.” (a lomtárban)",
+    ])
+    expect(warning).toHaveTextContent(hu.media.references.blocked_hint)
+    expect(warning).not.toHaveTextContent(hu.media.references.not_rewritten)
+    // Enter sends nothing either.
+    const input = within(dialog).getByRole("textbox", { name: "Az új név" })
+    await userEvent.type(input, "x{Enter}")
+    expect(
+      within(dialog).getByRole("button", { name: "Átnevezés" })
+    ).toBeDisabled()
+    expect(sent).toEqual([])
+  })
+
+  it("shows the server's refusal of a file that a banner took meanwhile", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sent } = mountAdmin(
+      "/admin/media?path=uploads/posts",
+      undefined,
+      undefined,
+      refusal("media.named_by_banners", null, {
+        count: 1,
+        ids: "50",
+        records: "2. „Példa Kft.”",
+      })
+    )
+    const dialog = await openDialog("Átnevezés: Meghivo.pdf")
+    await within(dialog).findByText(hu.media.references.none_file)
+    const input = within(dialog).getByRole("textbox", { name: "Az új név" })
+    await userEvent.type(input, "x{Enter}")
+    expect(
+      await screen.findByText(
+        /1 partnerbanner használja, .* Partnerbannerek: 2\. „Példa Kft\.”/
+      )
+    ).toBeInTheDocument()
     expect(sent).toHaveLength(1)
   })
 
@@ -496,11 +586,11 @@ describe("„Áthelyezés”", () => {
 
   it("never opens the moved folder, and warns of the places of its files", async () => {
     mountAdmin("/admin/media", undefined, () =>
-      json(200, { data: PLACES, total: 2 })
+      json(200, { data: PLACES, total: 3 })
     )
     const dialog = await openDialog("Áthelyezés: docs")
     expect(
-      await within(dialog).findByText("A mappa fájljai 2 helyen szerepelnek.")
+      await within(dialog).findByText("A mappa fájljai 3 helyen szerepelnek.")
     ).toBeInTheDocument()
     expect(
       await within(dialog).findByRole("button", { name: "docs" })
@@ -515,6 +605,24 @@ describe("„Áthelyezés”", () => {
     await waitFor(() => {
       expect(within(table).queryByRole("link", { name: "docs" })).toBeNull()
     })
+  })
+
+  it("names the records that keep a folder's file, and offers no move", async () => {
+    const { sent } = mountAdmin("/admin/media", undefined, () =>
+      json(200, { data: KEEPERS.slice(1), total: 3 })
+    )
+    const dialog = await openDialog("Áthelyezés: docs")
+    expect(
+      await within(dialog).findByText(hu.media.references.blocked_folder)
+    ).toBeInTheDocument()
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: "posts" })
+    )
+    expect(dialog).toHaveTextContent("Ide kerül: uploads/posts")
+    expect(
+      within(dialog).getByRole("button", { name: "Áthelyezés ide" })
+    ).toBeDisabled()
+    expect(sent).toEqual([])
   })
 
   it("shows the refusal of a name that the folder has, and lets another folder be chosen", async () => {

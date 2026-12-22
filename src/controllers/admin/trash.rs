@@ -460,8 +460,8 @@ mod tests {
     /// the resource whose delete asks first, in the table's order: the
     /// numbers of live posts that the questions of a label's delete and of
     /// the delete of several selected labels show (parity LBL-04, ADR 0011
-    /// §3), and the posts and pages that name a media library entry, which
-    /// the delete's question shows as the rename's and the move's do (ADR
+    /// §3), and the records that name a media library entry, which the
+    /// delete's question shows as the rename's and the move's do (ADR
     /// 0015 §5, References). They ask what the delete asks, so they serve its
     /// action for the access map; [`routes_of`] leaves them out, and
     /// `only_the_known_reads_serve_a_step_without_taking_it` holds the list

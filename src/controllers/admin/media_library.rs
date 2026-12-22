@@ -3,10 +3,13 @@
 //! `POST /api/admin/media/folders`, an uploaded file,
 //! `POST /api/admin/media/files?path=&conflict=`, a file or a folder renamed,
 //! `POST /api/admin/media/rename`, or moved into another folder,
-//! `POST /api/admin/media/move`, and the posts and pages whose body names one,
+//! `POST /api/admin/media/move` (`crate::models::media_library::relocate`),
+//! and the records that name one,
 //! `GET /api/admin/media/references?path=`, which the admin shows before a
-//! rename or a move, since release 1 rewrites no link
-//! (`crate::models::media_library::relocate`).
+//! rename, a move or a delete: the Diáktoll issues and the partner banners,
+//! which refuse it, and the posts, the pages and the menu items, which it
+//! warns of, since release 1 rewrites no link
+//! (`crate::models::media_library::references`).
 //! (`super::media` is what every upload endpoint shares, the entity images'
 //! too.)
 //!
@@ -58,7 +61,12 @@
 //!    file, which it may replace. A rename answers it on `name` with the new
 //!    name, a move on `folder` with the entry's own name; a rename to the
 //!    name that the entry has, and a move into its own folder, are answered
-//!    so too. Nothing is ever overwritten.
+//!    so too. Nothing is ever overwritten;
+//! 8. a rename or a move of a file that a Diáktoll issue or a partner banner
+//!    names, live or in the trash, or of a folder that holds one, is
+//!    `409 media.named_by_issues` or `media.named_by_banners`, on no field,
+//!    with the records in its params (research: DECISIONS R68 (D314)). The
+//!    delete is refused the same way (`super::media_trash`).
 //!
 //! A missing media root, or an `uploads` that is a file or a symbolic link,
 //! is a `500` whose log line names `settings.media.root`, and so is a rename
@@ -101,22 +109,27 @@ use crate::{
         public_urls::media_url,
         storage_rules::library_file_url,
     },
-    dtos::admin::{
-        error::{ErrorCode, ErrorEnvelope},
-        list::{ListResponse, list_query_error_envelope},
-        media::{
-            FOLDER_FIELD, MediaEntryResponse, MediaFolderRequest, MediaKind, MediaMoveRequest,
-            MediaReferenceResource, MediaReferenceResponse, MediaRenameRequest, MediaUploadQuery,
-            NAME_FIELD, PARENT_FIELD, PATH_FIELD, PATH_PARAMETER, extension_changed_envelope,
-            invalid_path_envelope, name_conflict_envelope, new_name_envelope, relocation_envelope,
-            type_not_allowed_envelope,
+    dtos::{
+        admin::{
+            error::{ErrorCode, ErrorEnvelope},
+            list::{ListResponse, list_query_error_envelope},
+            media::{
+                FOLDER_FIELD, MediaEntryResponse, MediaFolderRequest, MediaKind, MediaMoveRequest,
+                MediaReferenceResource, MediaReferenceResponse, MediaRenameRequest,
+                MediaUploadQuery, NAME_FIELD, PARENT_FIELD, PATH_FIELD, PATH_PARAMETER,
+                extension_changed_envelope, invalid_path_envelope, name_conflict_envelope,
+                named_by_records_envelope, new_name_envelope, relocation_envelope,
+                type_not_allowed_envelope,
+            },
         },
+        shared::CalendarDate,
     },
     models::{
         media::UploadError,
         media_library::{
             self, Entry, LibraryError,
-            relocate::{self, Reference, ReferenceTable, RelocateError},
+            references::{InUse, Keeper, Reference, ReferenceTable, references_of},
+            relocate::{self, RelocateError},
             upload::{StoreError, StoredFile, Target, Uploader, receive_file, store_file},
         },
     },
@@ -292,10 +305,14 @@ pub async fn create_folder(
     }
 }
 
-/// `GET /api/admin/media/references?path=`: the posts and pages, live and in
-/// the trash, whose body names the file or folder `path`, which the rename
-/// and the move show before they change it (ADR 0015 §5, "References"). The
-/// list is answered whole, as a folder is.
+/// `GET /api/admin/media/references?path=`: the records, live and in the
+/// trash, that name the file or folder `path`, which the rename, the move and
+/// the delete show before they change it (ADR 0015 §5, "References"): first
+/// the Diáktoll issues and the partner banners, which refuse the change
+/// (`blocks`), then the posts, the pages and the menu items that link to it.
+/// The list is answered whole, as a folder is, to every holder of `manage
+/// media`, whatever else the account may see (research: DECISIONS R68
+/// (D316)).
 ///
 /// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.
@@ -327,10 +344,14 @@ pub async fn references(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) 
         }
     };
     let library = library(&ctx)?;
-    match relocate::references(&ctx.db, &library.media, &path).await {
-        Ok(found) => Ok(format::json(ListResponse::whole(
-            found.into_iter().map(reference_response).collect(),
-        ))?),
+    match references_of(&ctx.db, &library.media, &path).await {
+        Ok(found) => {
+            let found = found
+                .into_iter()
+                .map(reference_response)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(format::json(ListResponse::whole(found))?)
+        }
         Err(error) => relocate_error_response(error, PATH_PARAMETER, path.name()),
     }
 }
@@ -338,16 +359,43 @@ pub async fn references(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) 
 /// The wire form of a record that names an entry.
 ///
 /// - `reference`: the record.
-fn reference_response(reference: Reference) -> MediaReferenceResponse {
-    MediaReferenceResponse {
+///
+/// # Errors
+///
+/// An internal error for an issue's day outside the years that the wire form
+/// has, which no save stores.
+fn reference_response(reference: Reference) -> Result<MediaReferenceResponse> {
+    Ok(MediaReferenceResponse {
         resource: match reference.table {
+            ReferenceTable::DiaktollIssues => MediaReferenceResource::DiaktollIssues,
+            ReferenceTable::Banners => MediaReferenceResource::Banners,
             ReferenceTable::Posts => MediaReferenceResource::Posts,
             ReferenceTable::Pages => MediaReferenceResource::Pages,
+            ReferenceTable::MenuItems => MediaReferenceResource::MenuItems,
         },
         id: reference.id,
         title: reference.title,
+        date: reference
+            .date
+            .map(CalendarDate::new)
+            .transpose()
+            .map_err(Error::wrap)?,
+        place: reference.place,
         trashed: reference.trashed,
-    }
+        blocks: reference.table.blocks(),
+    })
+}
+
+/// The refusal of a step on an entry that records keep where it is, for the
+/// rename and the move here and the steps of `super::media_trash`.
+///
+/// - `records`: the records in the way.
+pub(super) fn in_use_envelope(records: &InUse) -> ErrorEnvelope {
+    let code = match records.keeper {
+        Keeper::DiaktollIssue => ErrorCode::MediaNamedByIssues,
+        Keeper::Banner => ErrorCode::MediaNamedByBanners,
+    };
+    named_by_records_envelope(code, &records.ids, &records.records)
 }
 
 /// `POST /api/admin/media/rename`: renames a file or a folder in its folder
@@ -465,6 +513,7 @@ fn relocate_error_response(error: RelocateError, field: &str, name: &str) -> Han
         RelocateError::ExtensionChanged { extension } => Ok(envelope_response(
             extension_changed_envelope(extension.as_deref()),
         )),
+        RelocateError::InUse(records) => Ok(envelope_response(in_use_envelope(&records))),
         RelocateError::Library(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
         RelocateError::Library(LibraryError::NameTaken) => Ok(envelope_response(
             name_conflict_envelope(ErrorCode::MediaNameTaken, field, name),

@@ -25,9 +25,10 @@
 //! there and holds a PDF is the model's to read and [`check_pdf_file`]'s to
 //! judge: a create checks it, and so does an update that picks another PDF.
 //! An update that keeps the stored PDF does not read it again: the file was
-//! checked when it was picked, and the library may rename or delete it later
-//! whatever a save saw, so an editor must still be able to change the title
-//! or take an issue off the site whose file has gone meanwhile.
+//! checked when it was picked, and the library neither renames nor deletes a
+//! file that an issue names (`models::media_library::references`). A file may
+//! still go missing on the volume itself, and an editor must then be able to
+//! change the title or take the issue off the site.
 //!
 //! The terms are ADR 0021 §6's: the screen is „Diáktoll-számok”, an issue a
 //! „Diáktoll-szám”.

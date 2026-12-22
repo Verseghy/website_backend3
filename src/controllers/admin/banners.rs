@@ -44,10 +44,9 @@
 //! 4. the answer is the saved banner, as the record route sends it: `201`
 //!    for a create, `200` for an edit.
 //!
-//! The save does not look the image up in the media library: the library
-//! may rename or delete a file later whatever the save saw
-//! (`crate::domain::banners`), and the admin's picker offers only the
-//! library's images.
+//! The save does not look the image up in the media library
+//! (`crate::domain::banners`): the admin's picker offers only the library's
+//! images, and the library then keeps a file that a banner names where it is.
 //!
 //! **The move** reads a [`BannerMoveRequest`] and states no version: it
 //! changes no field of a banner, moves no version and is none of the writes

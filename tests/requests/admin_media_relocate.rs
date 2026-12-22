@@ -650,11 +650,11 @@ async fn the_references_find_bodies_saved_through_the_editor_in_either_encoding(
             response.json::<Value>(),
             json!({
                 "data": [
-                    {"resource": "posts", "id": ids[0], "title": "Kódolt kép", "trashed": false},
-                    {"resource": "posts", "id": ids[1], "title": "Nyers kép", "trashed": true},
-                    {"resource": "posts", "id": ids[2], "title": "Kódolt link", "trashed": false},
-                    {"resource": "posts", "id": ids[3], "title": "Nyers link", "trashed": false},
-                    {"resource": "pages", "id": 900, "title": "Rólunk", "trashed": false},
+                    {"resource": "posts", "id": ids[0], "title": "Kódolt kép", "date": null, "place": null, "trashed": false, "blocks": false},
+                    {"resource": "posts", "id": ids[1], "title": "Nyers kép", "date": null, "place": null, "trashed": true, "blocks": false},
+                    {"resource": "posts", "id": ids[2], "title": "Kódolt link", "date": null, "place": null, "trashed": false, "blocks": false},
+                    {"resource": "posts", "id": ids[3], "title": "Nyers link", "date": null, "place": null, "trashed": false, "blocks": false},
+                    {"resource": "pages", "id": 900, "title": "Rólunk", "date": null, "place": null, "trashed": false, "blocks": false},
                 ],
                 "total": 5,
             })

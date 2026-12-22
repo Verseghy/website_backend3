@@ -37,8 +37,9 @@
 //! those of every field that names an image of the library, a Diáktoll
 //! issue's cover included (`super::library_refs`): the path is kept byte for
 //! byte, and the file is not read, so whether it is still there is not a
-//! rule of the save; the library may rename or delete it later whatever the
-//! save saw, as it may every file that content links to. The admin API
+//! rule of the save. From the save on the library keeps the file where it is:
+//! its rename, move and delete are refused while a banner names it, one in
+//! the trash included (`models::media_library::references`). The admin API
 //! answers its address with `super::library_refs::file_src`.
 //!
 //! The terms are ADR 0021 §6's: the screen is „Partnerbannerek”, a banner a
