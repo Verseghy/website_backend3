@@ -28,7 +28,17 @@
 //! sanitised again takes a turn at the sanitiser, as a write does, and one
 //! that gets none in time is `503 server_busy`. The index image and the
 //! gallery go out as the root-relative addresses that the admin loads them
-//! from (ADR 0015 §3).
+//! from (ADR 0015 §3). A stored value that names no file below the media root
+//! goes out as no image, or is left out of the gallery, with a warning that
+//! names the post, logged once per post and server process through the
+//! once-log that the public API shares (`crate::controllers::row_warnings`):
+//! a list loaded again and again does not repeat it (research: DECISIONS R77
+//! (D358)). The first answer that meets the post logs a line for each stored
+//! name it refuses and one that counts the gallery's items that are no text,
+//! and none is logged for the post again until a restart. The public post logs
+//! its own warnings about the same row, under kinds of its own. The warning
+//! about an upload that was stored but not saved (`warn_of_orphan`) is about
+//! its request, so it is logged every time.
 //!
 //! The writes follow the shared write contract (recipe 12), as the authors'
 //! do, in this order: the body is a [`PostRequest`], or for an edit a
@@ -105,6 +115,8 @@
 //! (ADR 0007 §4), and the purge ([`PURGE`]) one with the `admin` role (ADR
 //! 0007 §2).
 
+use std::cell::LazyCell;
+
 use axum::{
     Extension, Json,
     extract::{
@@ -132,7 +144,10 @@ use super::{
 };
 use crate::{
     app::clock,
-    controllers::error::HandlerResult,
+    controllers::{
+        error::HandlerResult,
+        row_warnings::{ADMIN_IMAGE, RowWarning, RowWarnings, row_warnings},
+    },
     domain::{
         activity::Actor,
         authz::{
@@ -185,29 +200,53 @@ pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPosts);
 /// (ADR 0007 §2), as for every record in the trash.
 pub const PURGE: Requirement = Requirement::AdminRole;
 
+/// The table of a post's warnings ([`RowWarning::table`]).
+const POSTS: &str = "posts";
+
 /// The wire form of a post: the allow-listed columns only (ADR 0005).
 ///
+/// - `warnings`: the once-log of the row warnings, which the process shares
+///   (`crate::controllers::row_warnings`).
 /// - `post`: the stored row.
 ///
 /// A stored image value that cannot name a file below the media root is
-/// answered as no image and left out of the gallery, with a warning that names
-/// the post's id: one bad row must not fail the whole list.
+/// answered as no image and left out of the gallery: one bad row must not fail
+/// the whole list. Warnings that name the post's id say so, one for each such
+/// value and one that counts the gallery's items that are no text, the first
+/// time that the process answers the row, and never again until it restarts,
+/// however often a list or a record shows it (research: DECISIONS R77 (D358)).
 ///
 /// # Errors
 ///
 /// A [`WireTimeError`] for a date that is no Budapest midnight, which the
 /// column's check rules out: a defect, so it is reported and not rounded
 /// (ADR 0010).
-fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeError> {
+fn post_response(
+    warnings: &RowWarnings,
+    post: PostRow,
+) -> std::result::Result<PostResponse, WireTimeError> {
+    // The row has one key in the once-log for all of its images. It is asked
+    // at the first bad value and its answer is kept for the others, so that the
+    // answer that is the first to meet the row logs every one of them; a row
+    // without a bad value takes no key.
+    let first_sighting = LazyCell::new(|| {
+        warnings.first(RowWarning {
+            table: POSTS,
+            id: post.id,
+            kind: ADMIN_IMAGE,
+        })
+    });
     let address = |folder: EntityImageFolder, stored: &str| {
         storage_rules::entity_image_url(folder, stored)
             .inspect_err(|error| {
-                tracing::warn!(
-                    post_id = post.id,
-                    folder = folder.path(),
-                    %error,
-                    "a stored image of the post names no file; answering none"
-                );
+                if *first_sighting {
+                    tracing::warn!(
+                        post_id = post.id,
+                        folder = folder.path(),
+                        %error,
+                        "a stored image of the post names no file; answering none"
+                    );
+                }
             })
             .ok()
     };
@@ -215,7 +254,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
     let index_image =
         index_image.and_then(|stored| address(EntityImageFolder::PostIndexImages, stored));
     let gallery = column_values(&post.images);
-    if !gallery.unusable.is_empty() {
+    if !gallery.unusable.is_empty() && *first_sighting {
         tracing::warn!(
             post_id = post.id,
             items = gallery.unusable.len(),
@@ -252,8 +291,8 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
 /// `GET /api/admin/posts`: one page of the live posts, drafts included, or of
 /// those in the trash, and their total.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
 ///   `order`, the `id` and `published` filters, the search `q` and the trash
 ///   filter `trashed` (`crate::domain::posts::LIST`).
@@ -267,17 +306,18 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails or a stored date is no
-/// Budapest midnight.
+/// Budapest midnight, or for a context without the once-log.
 #[debug_handler]
 pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     let (data, total) = if query.in_trash() {
         let page = posts::Model::list_trashed_page(&ctx.db, &query).await?;
         let trashed = |(post, deletion)| {
-            post_response(post).map(|post| PostResponse {
+            post_response(&warnings, post).map(|post| PostResponse {
                 deleted: Some(deletion_response(deletion)),
                 ..post
             })
@@ -286,10 +326,8 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         (data, page.total)
     } else {
         let page = posts::Model::list_live_page(&ctx.db, &query).await?;
-        (
-            page.rows.into_iter().map(post_response).collect(),
-            page.total,
-        )
+        let live = |post| post_response(&warnings, post);
+        (page.rows.into_iter().map(live).collect(), page.total)
     };
     Ok(format::json(ListResponse {
         data: data.map_err(Error::wrap)?,
@@ -299,8 +337,8 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
 
 /// `GET /api/admin/posts/{id}`: one live post, a draft or a published one.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
 /// An id that names no live post, or that cannot name one (the public API's
@@ -318,8 +356,11 @@ pub async fn show(
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
+    let warnings = row_warnings(&ctx)?;
     match posts::Model::find_live_row_by_id(&ctx.db, id).await {
-        Ok(post) => Ok(format::json(post_response(post).map_err(Error::wrap)?)?),
+        Ok(post) => Ok(format::json(
+            post_response(&warnings, post).map_err(Error::wrap)?,
+        )?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -468,6 +509,8 @@ fn save_failure(error: ModelError) -> ImageFailure {
 }
 
 /// Logs that the file of a save that failed may stay behind (ADR 0011 §6).
+/// It is about this request's file and no stored value of a row, so it does not
+/// go through the once-log: every such file has its own line.
 ///
 /// - `post_id`: the post that was to get it, or `None` for a new post, which
 ///   has no id then.
@@ -486,8 +529,8 @@ fn warn_of_orphan(post_id: Option<i64>, stored: &StoredImage, failure: &ImageFai
 /// revision 1 and its `create` entry, and answers `201 Created` with the saved
 /// post.
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`MediaUploads`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   [`MediaUploads`] and the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `created_by` and `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -509,7 +552,9 @@ fn warn_of_orphan(post_id: Option<i64>, stored: &StoredImage, failure: &ImageFai
 /// # Errors
 ///
 /// An internal error (`500`) when the volume or the database fails, including
-/// a refused revision or activity entry, which rolls the whole save back.
+/// a refused revision or activity entry, which rolls the whole save back, or
+/// for a context without the once-log, which is refused before the body is
+/// read.
 #[debug_handler]
 pub async fn create(
     State(ctx): State<AppContext>,
@@ -518,6 +563,7 @@ pub async fn create(
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> HandlerResult {
     let uploads = media_uploads(&ctx)?;
+    let warnings = row_warnings(&ctx)?;
     let mut multipart = match opened(multipart) {
         Ok(multipart) => multipart,
         Err(error) => return upload_error_response(&error),
@@ -540,7 +586,7 @@ pub async fn create(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            let response = post_response(post).map_err(Error::wrap)?;
+            let response = post_response(&warnings, post).map_err(Error::wrap)?;
             Ok(format::render()
                 .status(StatusCode::CREATED)
                 .json(response)?)
@@ -624,8 +670,8 @@ async fn save_new(
 /// it the index image of a live post, with the post's next revision and an
 /// `update` entry, and answers `200` with the saved post.
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   [`MediaUploads`] from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   [`MediaUploads`] and the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -649,7 +695,8 @@ async fn save_new(
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database or the volume fails.
+/// An internal error (`500`) when the database or the volume fails, or for a
+/// context without the once-log, which is refused before the body is read.
 #[debug_handler]
 pub async fn upload_index_image(
     State(ctx): State<AppContext>,
@@ -721,6 +768,7 @@ async fn upload(
     target: ImageTarget,
 ) -> HandlerResult {
     let uploads = media_uploads(ctx)?;
+    let warnings = row_warnings(ctx)?;
     let db = &ctx.db;
     let record = uploads.metrics.start();
     let saved = async {
@@ -761,7 +809,9 @@ async fn upload(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            Ok(format::json(post_response(post).map_err(Error::wrap)?)?)
+            Ok(format::json(
+                post_response(&warnings, post).map_err(Error::wrap)?,
+            )?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -878,14 +928,19 @@ async fn save_image(
 ///
 /// - `txn`: the save's transaction, not committed yet, so that the answer is
 ///   what this save stored.
+/// - `warnings`: the once-log of the row warnings.
 /// - `id`: the post's id.
 ///
 /// # Errors
 ///
 /// An internal error when the database fails.
-async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostResponse> {
+async fn saved_response(
+    txn: &DatabaseTransaction,
+    warnings: &RowWarnings,
+    id: i64,
+) -> Result<PostResponse> {
     let post = posts::Model::find_live_row_by_id(txn, id).await?;
-    post_response(post).map_err(Error::wrap)
+    post_response(warnings, post).map_err(Error::wrap)
 }
 
 /// `PUT /api/admin/posts/{id}`: saves the properties of a live post, with
@@ -901,8 +956,8 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// answer carries `normalized` when that differs from what was sent (the
 /// module documentation, "The body").
 ///
-/// - `ctx`: the application context; the handler takes the database and the
-///   content sanitiser from it.
+/// - `ctx`: the application context; the handler takes the database, the
+///   content sanitiser and the once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `updated_by`.
 /// - `request_id`: Loco's request id, which the revision and the entry
@@ -930,8 +985,10 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back, and when the
-/// sanitiser broke one of its own invariants on the body, which is logged.
+/// revision or activity entry, which rolls the whole save back, when the
+/// sanitiser broke one of its own invariants on the body, which is logged,
+/// and for a context without the once-log, which is refused before the save
+/// starts.
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
@@ -962,6 +1019,7 @@ pub async fn update(
         Ok(fields) => fields,
         Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
     };
+    let warnings = row_warnings(&ctx)?;
     // The body before the transaction: the sanitiser can take seconds, and
     // no connection waits for it (`crate::models::content`).
     let content = match content {
@@ -1014,7 +1072,7 @@ pub async fn update(
     };
     match saved {
         Ok(post) => {
-            let mut response = saved_response(&txn, post.id).await?;
+            let mut response = saved_response(&txn, &warnings, post.id).await?;
             txn.commit().await?;
             // The drift canary: only for a body that the sanitiser changed.
             if let Some(accepted) = content.filter(|accepted| accepted.changed) {
@@ -1041,8 +1099,8 @@ pub async fn update(
 /// `delete` entry and no revision, and answers `200` with the post. Its
 /// author, its labels and its files stay (parity POS-H10).
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `deleted_by`, and its grants decide the writer lock.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -1056,7 +1114,8 @@ pub async fn update(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// activity entry, which rolls the delete back.
+/// activity entry, which rolls the delete back, or for a context without the
+/// once-log, which is refused before the step starts.
 #[debug_handler]
 pub async fn delete(
     State(ctx): State<AppContext>,
@@ -1067,7 +1126,8 @@ pub async fn delete(
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
-    match delete_post(&ctx.db, &session, request_id_of(request_id), id).await? {
+    let warnings = row_warnings(&ctx)?;
+    match delete_post(&ctx.db, &warnings, &session, request_id_of(request_id), id).await? {
         Ok(post) => Ok(format::json(post)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -1077,8 +1137,8 @@ pub async fn delete(
 /// with a `restore` entry and no revision, and answers `200` with the post,
 /// a published one published again.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   once-log of the row warnings from it.
 /// - `session`: the checked admin session; its account is the actor, the
 ///   post's `updated_by`, and its grants decide the writer lock.
 /// - `request_id`: Loco's request id, which the entry records.
@@ -1094,7 +1154,8 @@ pub async fn delete(
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails, including a refused
-/// activity entry, which rolls the restore back.
+/// activity entry, which rolls the restore back, or for a context without the
+/// once-log, which is refused before the step starts.
 #[debug_handler]
 pub async fn restore(
     State(ctx): State<AppContext>,
@@ -1105,7 +1166,8 @@ pub async fn restore(
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
-    match restore_post(&ctx.db, &session, request_id_of(request_id), id).await? {
+    let warnings = row_warnings(&ctx)?;
+    match restore_post(&ctx.db, &warnings, &session, request_id_of(request_id), id).await? {
         Ok(post) => Ok(format::json(post)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -1156,6 +1218,9 @@ pub async fn purge(
 /// that [`delete`] documents.
 ///
 /// - `db`: the pool.
+/// - `warnings`: the once-log of the row warnings, for the post's answer,
+///   which is made before the commit. The bulk step drops the answer, and
+///   the warning is then logged all the same, once.
 /// - `session`: the checked session; its account deletes the post, and its
 ///   grants decide the writer lock.
 /// - `request_id`: Loco's request id, for the entry.
@@ -1170,6 +1235,7 @@ pub async fn purge(
 /// Budapest midnight.
 async fn delete_post(
     db: &DatabaseConnection,
+    warnings: &RowWarnings,
     session: &AdminSession,
     request_id: Option<String>,
     id: i64,
@@ -1193,7 +1259,7 @@ async fn delete_post(
         .move_to_trash(&txn, actor, request_id)
         .await?;
     let row = posts::Model::find_trashed_row_by_id(&txn, post.id).await?;
-    let response = post_response(row).map_err(Error::wrap)?;
+    let response = post_response(warnings, row).map_err(Error::wrap)?;
     txn.commit().await?;
     Ok(Ok(response))
 }
@@ -1202,13 +1268,15 @@ async fn delete_post(
 /// restore and the global trash ([`PostTrash`]): the restored post, or the
 /// refusal, in [`restore`]'s order.
 ///
-/// - `db`, `session`, `request_id`, `id`: as for [`delete_post`].
+/// - `db`, `warnings`, `session`, `request_id`, `id`: as for
+///   [`delete_post`].
 ///
 /// # Errors
 ///
 /// As for [`delete_post`].
 async fn restore_post(
     db: &DatabaseConnection,
+    warnings: &RowWarnings,
     session: &AdminSession,
     request_id: Option<String>,
     id: i64,
@@ -1236,7 +1304,7 @@ async fn restore_post(
     match restored {
         Ok(post) => {
             let row = posts::Model::find_live_row_by_id(&txn, post.id).await?;
-            let response = post_response(row).map_err(Error::wrap)?;
+            let response = post_response(warnings, row).map_err(Error::wrap)?;
             txn.commit().await?;
             Ok(Ok(response))
         }
@@ -1319,14 +1387,18 @@ impl TrashedType for PostTrash {
     }
 
     async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let warnings = row_warnings(caller.ctx)?;
         let request_id = caller.request_id.clone();
-        let deleted = delete_post(&caller.ctx.db, caller.session, request_id, id).await?;
+        let db = &caller.ctx.db;
+        let deleted = delete_post(db, &warnings, caller.session, request_id, id).await?;
         Ok(deleted.map(|_| ()))
     }
 
     async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let warnings = row_warnings(caller.ctx)?;
         let request_id = caller.request_id.clone();
-        let restored = restore_post(&caller.ctx.db, caller.session, request_id, id).await?;
+        let db = &caller.ctx.db;
+        let restored = restore_post(db, &warnings, caller.session, request_id, id).await?;
         Ok(restored.map(|_| ()))
     }
 
@@ -1339,36 +1411,14 @@ impl TrashedType for PostTrash {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controllers::row_warnings::ROW_WARNING_CAPACITY;
 
-    #[test]
-    fn a_date_that_is_no_budapest_midnight_is_an_error_and_not_another_day() {
-        let post = |date: &str| PostRow {
-            id: 1,
-            title: "Próba".to_owned(),
-            description: None,
-            color: "#123456".to_owned(),
-            index_image: None,
-            images: serde_json::json!([]),
-            label_ids: Vec::new(),
-            author_id: None,
-            author_name: None,
-            featured: false,
-            date: Some(date.parse().expect("an instant")),
-            published: false,
-            updated_at: "2026-12-09T08:15:30.5+01:00".parse().expect("an instant"),
-        };
-        let day = |date| post_response(post(date)).map(|post| post.date);
-        assert_eq!(
-            day("2026-10-23T22:00:00Z"),
-            Ok(Some("2026-10-24".parse().expect("a day")))
-        );
-        assert!(day("2026-10-24T00:00:00Z").is_err());
-    }
-
-    #[test]
-    fn the_version_is_the_rows_updated_at_in_utc() {
-        let post = PostRow {
-            id: 1,
+    /// The stored row of an undated draft without images.
+    ///
+    /// - `id`: the post's id.
+    fn row(id: i64) -> PostRow {
+        PostRow {
+            id,
             title: "Próba".to_owned(),
             description: None,
             color: "#123456".to_owned(),
@@ -1383,8 +1433,80 @@ mod tests {
             updated_at: "2026-12-09T09:15:30.123456+01:00"
                 .parse()
                 .expect("an instant"),
+        }
+    }
+
+    /// The key that post `id` has in the once-log.
+    ///
+    /// - `id`: the post's id.
+    const fn key(id: i64) -> RowWarning {
+        RowWarning {
+            table: POSTS,
+            id,
+            kind: ADMIN_IMAGE,
+        }
+    }
+
+    #[test]
+    fn a_post_takes_its_key_of_the_once_log_only_for_a_bad_image() {
+        let warnings = RowWarnings::new(ROW_WARNING_CAPACITY);
+        let file = "0123456789abcdef0123456789abcdef.jpg";
+        let good = PostRow {
+            index_image: Some(format!("index/{file}")),
+            images: serde_json::json!([file]),
+            ..row(1)
         };
-        let response = post_response(post).expect("a wire post");
+        let answered = post_response(&warnings, good).expect("a wire post");
+        assert!(answered.index_image.is_some());
+        assert_eq!(answered.images.len(), 1);
+        assert!(warnings.first(key(1)), "a good row takes no key");
+
+        for (id, index_image, images) in [
+            (2, Some("../a.jpg"), serde_json::json!([file])),
+            (3, None, serde_json::json!([file, ""])),
+            (4, None, serde_json::json!([file, 7])),
+            (5, Some(""), serde_json::json!(["/a.jpg", null, file])),
+        ] {
+            let bad = || PostRow {
+                index_image: index_image.map(str::to_owned),
+                images: images.clone(),
+                ..row(id)
+            };
+            // The answer is the same whether it logs or not.
+            for _ in 0..2 {
+                let answered = post_response(&warnings, bad()).expect("a wire post");
+                assert_eq!(answered.index_image, None, "post {id}");
+                assert_eq!(
+                    answered.images,
+                    [format!("/storage/posts_images/{file}")],
+                    "post {id}"
+                );
+            }
+            assert!(!warnings.first(key(id)), "post {id} has taken its key");
+        }
+    }
+
+    #[test]
+    fn a_date_that_is_no_budapest_midnight_is_an_error_and_not_another_day() {
+        let warnings = RowWarnings::new(ROW_WARNING_CAPACITY);
+        let day = |date: &str| {
+            let post = PostRow {
+                date: Some(date.parse().expect("an instant")),
+                ..row(1)
+            };
+            post_response(&warnings, post).map(|post| post.date)
+        };
+        assert_eq!(
+            day("2026-10-23T22:00:00Z"),
+            Ok(Some("2026-10-24".parse().expect("a day")))
+        );
+        assert!(day("2026-10-24T00:00:00Z").is_err());
+    }
+
+    #[test]
+    fn the_version_is_the_rows_updated_at_in_utc() {
+        let warnings = RowWarnings::new(ROW_WARNING_CAPACITY);
+        let response = post_response(&warnings, row(1)).expect("a wire post");
         assert_eq!(
             serde_json::to_value(response).expect("serializes")["version"],
             "2026-12-09T08:15:30.123456Z"

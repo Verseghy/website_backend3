@@ -77,7 +77,7 @@ pub(super) const FOLDER: &str = "authors_images";
 const TARGET: &str = "backend3::controllers::admin::authors";
 
 /// The module whose log lines the public post's warnings are.
-const PUBLIC_TARGET: &str = "backend3::controllers::v1::posts";
+pub(super) const PUBLIC_TARGET: &str = "backend3::controllers::v1::posts";
 
 /// Uploads `content` as `file_name` for author `id`.
 async fn upload(
@@ -610,7 +610,7 @@ async fn read(server: &TestServer, ctx: &AppContext, user: &User, path: &str) ->
 }
 
 /// The warnings of `target` that `log` holds, with their parsed forms.
-fn warnings_of(log: &Log, target: &str) -> Vec<(String, Value)> {
+pub(super) fn warnings_of(log: &Log, target: &str) -> Vec<(String, Value)> {
     log.take()
         .into_iter()
         .filter(|(_, line)| line["target"] == target && line["level"] == "WARN")
