@@ -19,8 +19,9 @@
 //! [`STATISTICS_MONTHS`]` - 1` before it, by the post's own date, not by when
 //! it was written ([`StatisticsWindow`]). The authors and the labels are
 //! ranked over the same months, so that the three figures of the section are
-//! about the same posts. ADR 0019 §6 names the three figures and leaves the
-//! period open.
+//! about the same posts. ADR 0019 §6's table names the three figures without a
+//! period; the maintainer confirmed this one, "The last 12 months, as built"
+//! (2026-12-22, research: DECISIONS R82 (D369)).
 //!
 //! **The cache** (ADR 0016 §2, ADR 0019 §6). A section's figures are the same
 //! for every account that may see them, so the process keeps one copy of each

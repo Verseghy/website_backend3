@@ -17,7 +17,8 @@
 //! nothing.
 //!
 //! `events_tz_report` runs by hand only too, for a tz-data bump (ADR 0041 §3
-//! step 5). It writes nothing, so it can run at any time, as often as needed.
+//! step 5, as ADR 0118 amends it). It writes nothing, so it can run at any
+//! time, as often as needed.
 //!
 //! `rebuild_search_text` runs by hand when the search text's function
 //! changes (ADR 0020 §2). It rewrites only rows whose copy is out of step,

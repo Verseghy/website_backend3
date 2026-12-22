@@ -5,11 +5,12 @@
 //! An event stores its start and end as instants, and an editor typed them
 //! as Budapest wall times (ADR 0010). When the tz data changes Hungary's
 //! rules, a stored instant stays where it is, but its wall time, which both
-//! APIs show, moves. So before a tz-data bump merges, the operator runs the
-//! task on staging, against the newest copy of the production data, under
-//! the old build and under the new one, diffs the two outputs, and enters
-//! again every event whose line changed. Only the count of changed events
-//! goes into the PR (ADR 0003).
+//! APIs show, moves. So for a PR that moves chrono-tz, the operator runs the
+//! task under the old build and under the new one, diffs the two outputs,
+//! and enters again every event whose line changed. Only the count of
+//! changed events goes into the PR (ADR 0003). After go-live both runs are
+//! on production, just before and right after the deploy (ADR 0118); the
+//! documentation of `tasks::events_tz_report` has the whole procedure.
 //!
 //! That use decides the form:
 //!

@@ -1,6 +1,6 @@
 # 0041. Budapest-midnight parity and a two-sided tz-data procedure
 
-- Status: Accepted (2026-11-01)
+- Status: Amended by [0118](0118-event-times-compared-on-production-after-go-live.md) (2026-12-22)
 - Decision questions: none: records the maintainer's answer of 2026-10-25 to the second decision register's item D96 (research: DECISIONS R15 (D96)), which settles how the tz-data procedure covers PostgreSQL's tz data as well as backend3's, and the answers of 2026-11-01 to the third register's items D122 to D124 (research: DECISIONS R25), which settle what writing the test left open: the calendar days after the end of chrono-tz's Budapest table, the production step of section 3, and how backend3 moves the stored values of a day whose midnight moves. It amends three parts of [ADR 0010](0010-all-instants-stored-as-timestamptz.md), which records Q9: point 2 (the days that the conversion module refuses), the tz-data procedure in its Consequences (the first "Negative" item) and its "What must be true in code and tests".
 
 ## Context

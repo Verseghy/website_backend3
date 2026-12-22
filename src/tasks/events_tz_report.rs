@@ -1,11 +1,10 @@
 //! `events_tz_report`: prints the Europe/Budapest wall times of the events
 //! that are not over yet, for a tz-data bump (ADR 0010, Consequences; ADR
-//! 0041 §3 step 5). It reads and writes nothing else.
+//! 0041 §3 step 5, as ADR 0118 amends it). It reads and writes nothing else.
 //!
 //! An event's start and end are stored as instants, and a change of
 //! Hungary's rules in the tz data moves the wall times that both APIs show
-//! for them. So before a PR that moves chrono-tz merges, the operator runs
-//! the task on staging, against the newest copy of the production data,
+//! for them. So for a PR that moves chrono-tz, the operator runs the task
 //! under the old build and under the new one:
 //!
 //! ```sh
@@ -13,11 +12,18 @@
 //! ```
 //!
 //! then diffs the two outputs, enters again every event whose line changed,
-//! and writes only the count of changed events into the PR (ADR 0003). Run
-//! both builds on the same Budapest day: the report lists the events that
-//! end on or after that day's midnight, so the two list the same events.
-//! That cut, and the trashed events that the report lists too, are the
-//! maintainer's reading of "future events" (2026-12-18, DECISIONS R60,
+//! and writes only the count of changed events into the PR (ADR 0003).
+//!
+//! **Where and when.** From go-live on, both runs are on production: just
+//! before the first image with the new chrono-tz is deployed, and right
+//! after (ADR 0118; research: DECISIONS R82 (D368)). Staging holds no
+//! production events then. Until go-live they are on staging, against the
+//! newest copy of the production data, before the PR merges.
+//!
+//! Run both builds on the same Budapest day: the report lists the events
+//! that end on or after that day's midnight, so the two list the same
+//! events. That cut, and the trashed events that the report lists too, are
+//! the maintainer's reading of "future events" (2026-12-18, DECISIONS R60,
 //! D275). The form of the output is `domain::events_tz_report`'s.
 //!
 //! **stdout holds the log too.** backend3 writes its log lines to stdout
