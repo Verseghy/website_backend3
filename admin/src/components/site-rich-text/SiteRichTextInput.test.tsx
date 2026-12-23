@@ -1077,6 +1077,10 @@ describe("an image without an alternative text", () => {
     await save()
     expect(await screen.findByText(altRequired("1."))).toBeVisible()
     expect(onSubmit).not.toHaveBeenCalled()
+    // The refused save moves the focus to the badge a moment later. The next
+    // save then takes it out of the editor, which sends the redo to the form
+    // at once; with the focus still on the button, it would wait its delay.
+    await waitFor(() => expect(badge(1)).toHaveFocus())
     act(() => {
       editor.commands.redo()
     })
