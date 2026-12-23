@@ -256,9 +256,38 @@ function mountAdmin(entry: string, users = [ANNA, BELA], me = ME) {
 }
 
 /**
- * Adds a filter from the filter button's menu.
+ * Waits until a text is on the page, in one of the elements that `selector`
+ * names.
  *
- * @param label - the filter's name in the menu.
+ * For what a route shows, and a new filter of the list is a new route too,
+ * instead of `findByText` or `findByRole`. React renders a route change as a
+ * transition: at most 5 ms at a time, then other work comes first, such as
+ * the next poll of a wait. A failed poll of a `findBy...` writes the whole
+ * page into its error, and one by role first works out the role of every
+ * element. On a busy machine that takes longer than the 50 ms between two
+ * polls, so the transition gets 5 ms per poll, and is done only when React
+ * stops deferring it, after 5 seconds, when the wait gives up as well
+ * (`src/test/setup.ts`). A poll of this wait takes a few milliseconds, and
+ * its limit is longer than React's.
+ *
+ * @param text - the text of the element.
+ * @param selector - a CSS selector of the elements to look at.
+ */
+const appears = (text: string, selector: string) =>
+  waitFor(
+    () => {
+      expect(
+        screen.queryByText(text, { selector }),
+        `„${text}” in ${selector}`
+      ).not.toBeNull()
+    },
+    { timeout: 15_000 }
+  )
+
+/**
+ * Adds a filter from the filter button's menu, and waits for its input.
+ *
+ * @param label - the filter's name in the menu and at its input.
  */
 async function addFilter(label: string) {
   await userEvent.click(
@@ -267,6 +296,7 @@ async function addFilter(label: string) {
   await userEvent.click(
     await screen.findByRole("menuitemcheckbox", { name: label })
   )
+  await appears(label, "form *")
 }
 
 /**
@@ -293,6 +323,10 @@ const removeFilter = async () =>
     await screen.findByRole("button", { name: hu.ra.action.remove_filter })
   )
 
+/** Presses „Lomtár”, which is there once its access check is answered. */
+const openTrash = async () =>
+  userEvent.click(await screen.findByRole("button", { name: hu.trash.name }))
+
 /** Waits until ra-core's filter form, which waits 500 ms, has sent all. */
 const filtersSettled = () =>
   act(() => new Promise((resolve) => setTimeout(resolve, 800)))
@@ -304,7 +338,8 @@ const filtersSettled = () =>
  * @returns the row's queries, once it is shown.
  */
 async function rowOf(name: string) {
-  const cell = await screen.findByRole("cell", { name })
+  await appears(name, "td *")
+  const cell = screen.getByRole("cell", { name })
   return within(cell.closest("tr") as HTMLElement)
 }
 
@@ -318,7 +353,7 @@ beforeEach(() => {
 describe("the „Felhasználók” list", () => {
   it("shows each account's roles, extra permissions, state and last sign-in", async () => {
     const { listFilters, listSorts } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     expect(
       screen.getByRole("heading", { name: "Felhasználók" })
     ).toBeInTheDocument()
@@ -378,7 +413,8 @@ describe("the „Felhasználók” list", () => {
     const email = `${"a".repeat(41)}@example.test`
     mountAdmin("/admin/users", [{ ...ANNA, name, email }])
     // The name is still the link to the account's page.
-    const link = await screen.findByRole("link", { name: `${"ő".repeat(40)}…` })
+    await appears(`${"ő".repeat(40)}…`, "td *")
+    const link = screen.getByRole("link", { name: `${"ő".repeat(40)}…` })
     expect(link).toHaveAttribute("href", "/admin/users/1/show")
     // Each tooltip has the whole text.
     expect(within(link).getByTitle(name)).toBeInTheDocument()
@@ -387,7 +423,7 @@ describe("the „Felhasználók” list", () => {
 
   it("sorts by the last sign-in, but not by the roles", async () => {
     const { listSorts } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     const header = within(screen.getByRole("table"))
     await userEvent.click(
       header.getByRole("button", { name: FIELDS.last_login_at })
@@ -402,7 +438,7 @@ describe("the „Felhasználók” list", () => {
 
   it("searches, and filters by a role at the same time", async () => {
     const { listFilters } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     await searchAnna()
     await waitFor(() => {
       expect(listFilters()).toContain("q=anna")
@@ -416,7 +452,7 @@ describe("the „Felhasználók” list", () => {
 
   it("filters by an extra permission", async () => {
     const { listFilters } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     await addFilter(FIELDS.extra_permission)
     await choose(FIELDS.extra_permission, hu.enums.permission["edit posts"])
     await waitFor(() => {
@@ -426,7 +462,7 @@ describe("the „Felhasználók” list", () => {
 
   it("filters by „Soha nem lépett be”, until the filter is removed", async () => {
     const { listFilters, router } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     await addFilter(FIELDS.never_signed_in)
     await waitFor(() => {
       expect(listFilters()).toContain("never_signed_in=true")
@@ -440,7 +476,7 @@ describe("the „Felhasználók” list", () => {
 
   it("filters by a last sign-in before a day, sent as ISO", async () => {
     const { listFilters, router } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     await addFilter(FIELDS.last_login_before)
     const field = await screen.findByRole("textbox", {
       name: FIELDS.last_login_before,
@@ -474,7 +510,7 @@ describe("the „Felhasználók” list", () => {
     "sends nothing of the date filter once it is removed: %s",
     async (_case, typed, leaves) => {
       const { listFilters } = mountAdmin("/admin/users")
-      await screen.findByText("Próba Anna")
+      await appears("Próba Anna", "td *")
       await addFilter(FIELDS.last_login_before)
       const field = await screen.findByRole("textbox", {
         name: FIELDS.last_login_before,
@@ -498,13 +534,12 @@ describe("the „Felhasználók” list", () => {
           /^(q=anna|last_login_before=\d{4}-\d{2}-\d{2})?$/
         )
       }
-    },
-    20_000
+    }
   )
 
   it("keeps searching while the date filter holds a text that names no day", async () => {
     const { listFilters } = mountAdmin("/admin/users")
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     await addFilter(FIELDS.last_login_before)
     const field = await screen.findByRole("textbox", {
       name: FIELDS.last_login_before,
@@ -518,12 +553,12 @@ describe("the „Felhasználók” list", () => {
     await removeFilter()
     await filtersSettled()
     expect(new Set(listFilters())).toEqual(new Set(["", "q=anna"]))
-  }, 20_000)
+  })
 
   it("opens filtered by a role from an address, and shows that filter", async () => {
     const filter = encodeURIComponent('{"role":"writer"}')
     const { listFilters } = mountAdmin(`/admin/users?filter=${filter}`)
-    await screen.findByText("Próba Anna")
+    await appears("Próba Anna", "td *")
     expect(
       screen.getByRole("combobox", { name: FIELDS.role })
     ).toHaveTextContent("Író")
@@ -534,10 +569,9 @@ describe("the „Felhasználók” list", () => {
 describe("an account's page", () => {
   it("opens from the account's name", async () => {
     const { router } = mountAdmin("/admin/users")
-    await userEvent.click(
-      await screen.findByRole("link", { name: "Próba Anna" })
-    )
-    expect(await screen.findByText(FIELDS.status)).toBeInTheDocument()
+    const row = await rowOf("Próba Anna")
+    await userEvent.click(row.getByRole("link", { name: "Próba Anna" }))
+    await appears(FIELDS.status, "main span")
     expect(router.state.location.pathname).toBe("/admin/users/1/show")
     expect(screen.getAllByText("Próba Anna").length).toBeGreaterThan(0)
     for (const text of [
@@ -560,7 +594,8 @@ describe("an account's page", () => {
 
   it("opens from the row too", async () => {
     const { router } = mountAdmin("/admin/users")
-    await userEvent.click(await screen.findByText("anna@example.test"))
+    const row = await rowOf("Próba Anna")
+    await userEvent.click(row.getByText("anna@example.test"))
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/users/1/show")
     })
@@ -568,7 +603,7 @@ describe("an account's page", () => {
 
   it("marks an account in the trash, which cannot be edited or deleted", async () => {
     const { queryClient } = mountAdmin("/admin/users/3/show")
-    expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
+    await appears("Lomtárban", '[data-slot="badge"]')
     expect(screen.queryByText("Aktív")).toBeNull()
     await accessChecksAnswered(queryClient)
     expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
@@ -579,8 +614,9 @@ describe("an account's page", () => {
 
   it("moves a live account to the trash, and leads to the list", async () => {
     const { router, writes } = mountAdmin("/admin/users/1/show")
+    await appears(hu.ra.action.delete, "main button")
     await userEvent.click(
-      await screen.findByRole("button", { name: hu.ra.action.delete })
+      screen.getByRole("button", { name: hu.ra.action.delete })
     )
     const dialog = within(await screen.findByRole("dialog"))
     expect(
@@ -597,7 +633,7 @@ describe("an account's page", () => {
 
   it("opens instead of the form of an account in the trash", async () => {
     const { router } = mountAdmin("/admin/users/3")
-    expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
+    await appears("Lomtárban", '[data-slot="badge"]')
     expect(router.state.location.pathname).toBe("/admin/users/3/show")
     expect(screen.queryByRole("textbox")).toBeNull()
   })
@@ -658,7 +694,7 @@ describe("the accounts' trash", () => {
   it("lists the trash with when and by whom, and offers only „Visszaállítás”", async () => {
     const { listFilters, queryClient } = mountAdmin("/admin/users")
     await rowOf("Próba Anna")
-    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    await openTrash()
     const row = await rowOf("Próba Csaba")
     expect(row.getByText("Lomtárban")).toBeInTheDocument()
     expect(row.getByText("2026. 11. 15. 09:00")).toBeInTheDocument()
@@ -688,7 +724,7 @@ describe("the accounts' trash", () => {
       ME_ADMIN
     )
     await rowOf("Próba Anna")
-    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    await openTrash()
     const row = await rowOf("Próba Csaba")
     await accessChecksAnswered(queryClient)
     await userEvent.click(
@@ -717,7 +753,7 @@ describe("the accounts' trash", () => {
   it("restores an account of the trash", async () => {
     const { writes } = mountAdmin("/admin/users")
     await rowOf("Próba Anna")
-    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    await openTrash()
     const row = await rowOf("Próba Csaba")
     await userEvent.click(
       await row.findByRole("button", { name: hu.trash.restore.action })

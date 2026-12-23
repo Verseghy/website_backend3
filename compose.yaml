@@ -56,6 +56,17 @@ services:
       # case. `podman start`, `podman-compose start` or `restart` and
       # `up --no-recreate` reuse the old container, which keeps en_US.utf8.
       POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8
+    # An init process as PID 1, with postgres as its child. A process whose
+    # parent has ended becomes PID 1's child, and postgres takes a child
+    # that it did not start and that dies of a signal for a crashed backend:
+    # it ends every session and recovers. A health check that a busy machine
+    # held past its time limit did that: podman killed the check's shell, and
+    # the pg_isready it left behind died of SIGPIPE ("untracked child process
+    # ... was terminated by signal 13" in the log). What a killed `exec`
+    # leaves behind can do the same. The init reaps such a process, and
+    # passes the stop signal on to postgres. mysqld takes no notice of a
+    # child that it did not start, so the mysql service below needs no init.
+    init: true
     # The image runs every file in /docker-entrypoint-initdb.d once, when the
     # data directory is initialised (here: on every start, because of the
     # tmpfs). Write the script, then hand over to the image's own entrypoint
@@ -79,11 +90,21 @@ services:
       # server that listens on the Unix socket only, so a socket check could
       # report healthy before the init script has run and the final server is
       # up.
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U loco -d backend3_test"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-      start_period: 5s
+      # Without a shell, so a check that is cut off leaves no pg_isready
+      # behind (`init` above), and with time to spare: a server or a check
+      # that waits for a CPU is not a server that is down. `-t` is
+      # pg_isready's own limit for a server that does not answer, 3 s unless
+      # it is set. It stays below `timeout`, so pg_isready normally ends by
+      # itself, and `timeout` cuts off only a check that is itself held up.
+      # While the server starts, `start_interval` asks every 2 s until the
+      # first success, so `up --wait` does not wait for the longer interval;
+      # docker needs Engine 25 or later for it.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "loco", "-d", "backend3_test", "-t", "20"]
+      interval: 10s
+      timeout: 30s
+      retries: 6
+      start_period: 60s
+      start_interval: 2s
 
   # The legacy import's source (data-migration.md §3.3, §12): a throwaway
   # MySQL with the legacy schema and no rows, which the import_mysql tests

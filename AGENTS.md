@@ -329,6 +329,7 @@ npm ci                 # install exactly what package-lock.json pins
 npm run dev            # Vite dev server; proxies /api to http://localhost:5150
 npm run build          # writes admin/dist, which backend3 serves at /admin, with its licence notices (licenses.txt, ADR 0038) and a .br and .gz copy of each text file (ADR 0055)
 npm run lint           # ESLint
+npm run format:check   # Prettier; `npm run format` rewrites what it names
 npm run typecheck      # tsc -b --noEmit, which also checks the generated bindings
 npm test               # Vitest unit tests (vitest run)
 npm run test:browser   # the paste and editing surface tests in Chromium, Firefox and WebKit (Vitest browser mode; Playwright's browsers first)
@@ -1086,7 +1087,7 @@ cargo nextest run --locked --workspace --all-targets --run-ignored only -E 'test
 bash scripts/tests/run-all.sh             # the shell-script tests
 bash scripts/sync-loco-skill.sh --check   # the vendored Loco skill is unchanged
 rm -rf target/licenses && bash scripts/crate-notices.sh --out target/licenses  # the crates' licence notices (ADR 0042)
-(cd admin && npm run lint && npm run typecheck && npm test && npm run licenses && npm run clean-room)
+(cd admin && npm run lint && npm run format:check && npm run typecheck && npm test && npm run licenses && npm run clean-room)
 (cd admin && npx playwright install --with-deps chromium firefox webkit && npm run test:browser)  # the paste and editing surface tests in three engines (editor.md §13.5)
 ```
 

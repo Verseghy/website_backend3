@@ -335,6 +335,9 @@ jobs:
           cache-dependency-path: admin/package-lock.json
       - run: npm ci
       - run: npm run lint
+      # Prettier, over the files that admin/.prettierignore does not leave out.
+      # A step of this job, so no context changes (ADR 0022 section 3).
+      - run: npm run format:check
 
   admin-typecheck:
     name: Admin typecheck
