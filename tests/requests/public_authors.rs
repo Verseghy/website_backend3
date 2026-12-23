@@ -481,7 +481,7 @@ async fn the_limit_defaults_to_20_and_takes_1_to_100() {
 /// Asserts that `response` is the `400` with `code` and `description` that
 /// §8 writes for a refused parameter: never stored, without an `ETag`, with
 /// the CORS header and a body that the operation of `route` declares.
-async fn assert_refused(
+pub(super) async fn assert_refused(
     server: &TestServer,
     response: &TestResponse,
     route: &str,

@@ -44,7 +44,7 @@ use loco_rs::controller::ErrorDetail;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::domain::v1_params::Rejection;
+use crate::domain::v1_params::{Rejection, SEARCH_PARAM};
 
 /// A stable, machine-readable error code. Clients match on this value; the
 /// `description` next to it is free text that may change.
@@ -251,9 +251,10 @@ pub const MONTH_DESCRIPTION: &str = "month must be between 1 and 12";
 /// a slug or a preview token that no stored one can equal (§2.5, §8). The
 /// description is the code's default, which already names the parameter's
 /// rule, but for the parameters that share their code or have more than one
-/// reason: a cursor's is backend2's text for its mistake (§5.2), and a
-/// year's, a month's and `featured`'s name the parameter
-/// ([`YEAR_DESCRIPTION`], [`MONTH_DESCRIPTION`], [`FEATURED_DESCRIPTION`]).
+/// reason: a cursor's is backend2's text for its mistake (§5.2), a year's, a
+/// month's and `featured`'s name the parameter ([`YEAR_DESCRIPTION`],
+/// [`MONTH_DESCRIPTION`], [`FEATURED_DESCRIPTION`]), and `q`'s is the
+/// parameter with the reason. No description repeats what the client sent.
 impl From<Rejection> for Error {
     fn from(rejection: Rejection) -> Self {
         match rejection {
@@ -267,6 +268,9 @@ impl From<Rejection> for Error {
             }
             Rejection::Featured => {
                 Self::with_description(ErrorCode::InvalidQuery, FEATURED_DESCRIPTION)
+            }
+            Rejection::Search(reason) => {
+                Self::with_description(ErrorCode::InvalidQuery, format!("{SEARCH_PARAM} {reason}"))
             }
             Rejection::Slug | Rejection::Token => Self::new(ErrorCode::NotFound),
         }
@@ -284,7 +288,9 @@ mod tests {
     use utoipa::PartialSchema;
 
     use super::*;
-    use crate::domain::cursor::CursorError;
+    use crate::domain::{
+        cursor::CursorError, search_term::SearchTermError, v1_params::SearchRejection,
+    };
 
     #[test]
     fn not_found_serializes_exactly() {
@@ -397,8 +403,26 @@ mod tests {
             );
             assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{rejection:?}");
         }
+        // `q`'s name the parameter and the reason, the first as §8 has it.
+        for (reason, text) in [
+            (SearchRejection::Missing, "q must not be empty"),
+            (
+                SearchTermError::TooLong.into(),
+                "q is longer than 200 characters once trimmed",
+            ),
+            (
+                SearchTermError::InvalidCharacter.into(),
+                "q holds the character U+0000, which no text contains",
+            ),
+        ] {
+            assert_eq!(
+                Error::from(Rejection::Search(reason)),
+                Error::with_description(ErrorCode::InvalidQuery, text),
+                "{reason:?}"
+            );
+        }
         // The checks above cover every rejection there is.
-        assert_eq!(Rejection::CHECK_ORDER.len(), 9);
+        assert_eq!(Rejection::CHECK_ORDER.len(), 10);
         assert_eq!(
             Error::from(Rejection::Week).description,
             "isoYear must be between 1 and 9999 and isoWeek must exist in that year"

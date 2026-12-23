@@ -1,6 +1,7 @@
 //! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts` (§7.1),
-//! `GET /api/v1/posts/{id}` (§7.3), the author routes (§7.4) and the archive
-//! (§7.6, §7.7) read, each with the authors and labels its posts name:
+//! the search (§7.2), `GET /api/v1/posts/{id}` (§7.3), the author routes
+//! (§7.4) and the archive (§7.6, §7.7) read, each with the authors and labels
+//! its posts name:
 //!
 //! | Fixture | Rows |
 //! |---|---|
@@ -17,6 +18,7 @@
 //! | `Trashed author` | the author [`TRASHED_AUTHOR`] and the published post [`TRASHED_AUTHOR_POST`], the author's only one, both in the trash |
 //! | `Busy author and label` | posts [`BUSY_IDS`] on [`BUSY_DATES`], all by [`BUSY_AUTHOR`] and with the label [`BUSY_LABEL`], two of them on one day and one backdated; and the author's draft [`BUSY_DRAFT`], newer than all of them, with the label too |
 //! | `Author without posts` | the author [`IDLE_AUTHOR`], whom no post names |
+//! | `Search texts` | seven posts by [`SEARCH_AUTHOR`], each with one of the section's texts: the title [`SEARCH_TITLE`], the description [`SEARCH_DESCRIPTION`], the bodies [`SEARCH_ENTITY_BODY`], [`SEARCH_SPLIT_BODY`] and [`SEARCH_ATTRIBUTE_BODY`], and the titles [`SEARCH_PERCENT_TITLE`] and [`SEARCH_UNDERSCORE_TITLE`] |
 //! | `Draft with legacy token` | the draft [`LEGACY_DRAFT`] with an 80-character token of letters and digits ([`legacy_token`]) |
 //!
 //! The rules of `super` hold: the rows are written through the models on
@@ -33,7 +35,12 @@
 //! for their row, so that the read path serves them verbatim
 //! (`super::bodies`). Each body is one that the sanitiser leaves as it is,
 //! which [`tagged_body`] checks, so a test compares the answer with the
-//! constant.
+//! constant. Two bodies of `Search texts` are the exception: no save leaves
+//! an entity-encoded letter or a `<b>` in a stored body, so they are stored
+//! as §17.1 writes them, without a tag, as only a write outside the content
+//! write service does. Their search text is made by the one function that
+//! every write uses (`html_to_search_text`, ADR 0020 §2), as the
+//! `rebuild_search_text` task would make it.
 //!
 //! **Dates** are Budapest midnights in summer and in winter time, stored as
 //! `CalendarDate::to_midnight` stores them (ADR 0010).
@@ -41,6 +48,7 @@
 //! Every name, text and file is invented (public-api.md §16.2).
 
 use backend3::{
+    domain::rich_text::html_to_search_text,
     dtos::shared::CalendarDate,
     models::{authors, labels, post_labels, posts},
 };
@@ -213,6 +221,52 @@ pub const BUSY_LABEL: i64 = 221;
 /// The author whom no post names (`Author without posts`).
 pub const IDLE_AUTHOR: i64 = 231;
 
+/// The post titled [`SEARCH_TITLE`] (`Search texts`), the newest of the
+/// fixture.
+pub const SEARCH_TITLE_POST: i64 = 241;
+/// The title of [`SEARCH_TITLE_POST`].
+pub const SEARCH_TITLE: &str = "Ünnepség";
+/// The calendar day of [`SEARCH_TITLE_POST`].
+pub const SEARCH_TITLE_DATE: &str = "2026-08-20";
+/// The post with [`SEARCH_ATTRIBUTE_BODY`] (`Search texts`), dated between the
+/// two posts that `ünnep` finds.
+pub const SEARCH_ATTRIBUTE_POST: i64 = 245;
+/// A body whose only `ünnep` is inside an attribute value, beside other
+/// markup words that no reader sees; the sanitiser leaves it as it is, with
+/// the style that it gives every image.
+pub const SEARCH_ATTRIBUTE_BODY: &str = "<p><img src=\"/storage/uploads/unnep.jpg\" \
+     alt=\"ünnep\" width=\"320\" style=\"display: block; height: auto; \
+     margin: 0 auto; max-width: 100%\">Meghívó</p>";
+/// The calendar day of [`SEARCH_ATTRIBUTE_POST`].
+pub const SEARCH_ATTRIBUTE_DATE: &str = "2026-08-17";
+/// The post with [`SEARCH_SPLIT_BODY`] (`Search texts`): an older day than
+/// [`SEARCH_TITLE_POST`]'s with a higher id.
+pub const SEARCH_SPLIT_POST: i64 = 244;
+/// A body in which inline markup splits the word `Ünnep`, stored as it is.
+pub const SEARCH_SPLIT_BODY: &str = "<p><b>Ün</b>nep</p>";
+/// The calendar day of [`SEARCH_SPLIT_POST`].
+pub const SEARCH_SPLIT_DATE: &str = "2026-08-14";
+/// The post titled [`SEARCH_PERCENT_TITLE`] (`Search texts`).
+pub const SEARCH_PERCENT_POST: i64 = 246;
+/// The title of [`SEARCH_PERCENT_POST`], with a `LIKE` wildcard as text.
+pub const SEARCH_PERCENT_TITLE: &str = "50% kedvezmény";
+/// The post titled [`SEARCH_UNDERSCORE_TITLE`] (`Search texts`).
+pub const SEARCH_UNDERSCORE_POST: i64 = 247;
+/// The title of [`SEARCH_UNDERSCORE_POST`], with the other `LIKE` wildcard as
+/// text.
+pub const SEARCH_UNDERSCORE_TITLE: &str = "a_b";
+/// The post described [`SEARCH_DESCRIPTION`] (`Search texts`).
+pub const SEARCH_DESCRIPTION_POST: i64 = 242;
+/// The description of [`SEARCH_DESCRIPTION_POST`], in upper case.
+pub const SEARCH_DESCRIPTION: &str = "ŐSZI KIRÁNDULÁS";
+/// The post with [`SEARCH_ENTITY_BODY`] (`Search texts`).
+pub const SEARCH_ENTITY_POST: i64 = 243;
+/// A body with an entity-encoded letter, as the old editor wrote it, stored
+/// as it is.
+pub const SEARCH_ENTITY_BODY: &str = "<p>Eredm&eacute;nyek</p>";
+/// The author of the `Search texts` posts.
+pub const SEARCH_AUTHOR: i64 = 241;
+
 /// The colour of every fixture post.
 pub const POST_COLOR: &str = "#1e88e5";
 
@@ -234,7 +288,7 @@ pub fn twin_token(id: i64) -> String {
     format!("TwinOfPost{id}")
 }
 
-/// The title of post `id`.
+/// The title of post `id`, when its fixture sets none.
 ///
 /// - `id`: the post's id.
 #[must_use]
@@ -266,11 +320,23 @@ pub fn author_name(id: i64) -> String {
     format!("Próbaszerző {id}")
 }
 
+/// A post's body, and how it is stored.
+#[derive(Clone, Copy)]
+enum Body {
+    /// Through [`tagged_body`], as a save stores one.
+    Tagged(&'static str),
+    /// As it is, with its search text and without a tag (the module
+    /// documentation says for which bodies).
+    Untagged(&'static str),
+}
+
 /// What a post row of a fixture holds; [`Post::new`] gives the usual
 /// published post.
 struct Post {
     /// `posts.id`.
     id: i64,
+    /// `posts.title`; `None` is [`title`]'s.
+    title: Option<&'static str>,
     /// `posts.description`.
     description: Option<&'static str>,
     /// `posts.date`, as a calendar day.
@@ -285,8 +351,8 @@ struct Post {
     published: bool,
     /// `posts.featured`.
     featured: bool,
-    /// The body, stored through [`tagged_body`]; `None` leaves it NULL.
-    body: Option<&'static str>,
+    /// The body; `None` leaves it NULL.
+    body: Option<Body>,
     /// The preview token; `None` lets the insert make one.
     token: Option<String>,
     /// Whether the post is in the trash.
@@ -300,6 +366,7 @@ impl Post {
     fn new(id: i64, author_id: i64) -> Self {
         Self {
             id,
+            title: None,
             description: Some("Rövid leírás."),
             date: DATE,
             index_image: INDEX_IMAGE,
@@ -307,7 +374,7 @@ impl Post {
             author_id,
             published: true,
             featured: false,
-            body: Some("<p>Szöveg.</p>"),
+            body: Some(Body::Tagged("<p>Szöveg.</p>")),
             token: None,
             trashed: false,
         }
@@ -327,7 +394,7 @@ async fn write_post(writer: &mut FixtureWriter<'_>, post: Post) -> Result<(), Db
         .map_err(|error| DbErr::Custom(format!("post {}: {error}", post.id)))?;
     let mut row = posts::ActiveModel {
         id: Set(post.id),
-        title: Set(title(post.id)),
+        title: Set(post.title.map_or_else(|| title(post.id), str::to_owned)),
         color: Set(POST_COLOR.to_owned()),
         description: Set(post.description.map(str::to_owned)),
         index_image: Set(Some(post.index_image.to_owned())),
@@ -344,8 +411,13 @@ async fn write_post(writer: &mut FixtureWriter<'_>, post: Post) -> Result<(), Db
     if post.trashed {
         row.deleted_at = Set(Some(twin_deleted_at().fixed_offset()));
     }
-    if let Some(body) = post.body {
-        row = tagged_body(body)?.post_columns(post.id, row);
+    match post.body {
+        Some(Body::Tagged(body)) => row = tagged_body(body)?.post_columns(post.id, row),
+        Some(Body::Untagged(body)) => {
+            row.content = Set(Some(body.to_owned()));
+            row.content_text = Set(html_to_search_text(body));
+        }
+        None => {}
     }
     row.insert(writer.db()).await?;
     if !post.trashed {
@@ -590,6 +662,55 @@ pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> Load
     })
 }
 
+/// `Search texts`: seven published posts by one author, each with one text of
+/// §17.1 in the column that the section names, on a day of its own. The posts'
+/// other texts hold none of the searched words.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_search_texts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    let post = |id, date| Post {
+        date,
+        ..Post::new(id, SEARCH_AUTHOR)
+    };
+    let posts = [
+        Post {
+            title: Some(SEARCH_TITLE),
+            ..post(SEARCH_TITLE_POST, SEARCH_TITLE_DATE)
+        },
+        Post {
+            description: Some(SEARCH_DESCRIPTION),
+            ..post(SEARCH_DESCRIPTION_POST, "2026-08-10")
+        },
+        Post {
+            body: Some(Body::Untagged(SEARCH_ENTITY_BODY)),
+            ..post(SEARCH_ENTITY_POST, "2026-08-09")
+        },
+        Post {
+            body: Some(Body::Untagged(SEARCH_SPLIT_BODY)),
+            ..post(SEARCH_SPLIT_POST, SEARCH_SPLIT_DATE)
+        },
+        Post {
+            body: Some(Body::Tagged(SEARCH_ATTRIBUTE_BODY)),
+            ..post(SEARCH_ATTRIBUTE_POST, SEARCH_ATTRIBUTE_DATE)
+        },
+        Post {
+            title: Some(SEARCH_PERCENT_TITLE),
+            ..post(SEARCH_PERCENT_POST, "2026-08-12")
+        },
+        Post {
+            title: Some(SEARCH_UNDERSCORE_TITLE),
+            ..post(SEARCH_UNDERSCORE_POST, "2026-08-11")
+        },
+    ];
+    Box::pin(async move {
+        write_author(writer, SEARCH_AUTHOR, None, None).await?;
+        for post in posts {
+            write_post(writer, post).await?;
+        }
+        Ok(())
+    })
+}
+
 /// `Author without posts`: a live author whom no post names.
 ///
 /// - `writer`: the fixtures' writer.
@@ -615,7 +736,7 @@ pub fn load_empty_body<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> 
         write_post(
             writer,
             Post {
-                body: Some(""),
+                body: Some(Body::Tagged("")),
                 ..Post::new(EMPTY_BODY, EMPTY_BODY_AUTHOR)
             },
         )
@@ -668,7 +789,7 @@ pub fn load_gallery<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
                 date: GALLERY_DATE,
                 index_image: GALLERY_INDEX_IMAGE,
                 images: json!(GALLERY_FILES),
-                body: Some(GALLERY_BODY),
+                body: Some(Body::Tagged(GALLERY_BODY)),
                 ..Post::new(GALLERY, GALLERY_AUTHOR)
             },
         )

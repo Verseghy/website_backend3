@@ -3,8 +3,9 @@
 //! envelope of every paged post list, with its `PostSummary` items and its
 //! `PageInfo` (§5.4, §6.1, §6.3), and the query parameters of those lists as
 //! the document describes them: `PostPageQuery`, the paging that every one of
-//! them has (§5), and `FeaturedQuery`, the filter of `GET /api/v1/posts`
-//! alone (§7.1, DEC-8).
+//! them has (§5), `FeaturedQuery`, the filter of `GET /api/v1/posts` alone
+//! (§7.1, DEC-8), and `SearchQuery`, the term of `GET /api/v1/posts/search`
+//! (§7.2).
 //!
 //! The members are the allow-list of ADR 0005: the fields of §6.1 and §6.2,
 //! in the order of their examples, and nothing else of the stored row.
@@ -127,7 +128,7 @@ pub struct PostPageQuery {
 }
 
 /// The filter of `GET /api/v1/posts` (public-api.md §7.1), beside its paging
-/// ([`PostPageQuery`]). No other list has it (DEC-8).
+/// ([`PostPageQuery`]). No other list has it (§7.2, DEC-8).
 // For the document only, as `PostPageQuery` is.
 #[derive(Debug, Clone, PartialEq, Eq, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -137,6 +138,23 @@ pub struct FeaturedQuery {
     /// `400 invalid_query`.
     #[param(default = false)]
     pub featured: Option<bool>,
+}
+
+/// The term of `GET /api/v1/posts/search` (public-api.md §7.2), beside its
+/// paging ([`PostPageQuery`]).
+// For the document only, as `PostPageQuery` is. `min_length` and
+// `max_length` state the range (rule 4), which the server counts after the
+// trim, in Unicode scalar values, as JSON Schema counts a string's length.
+#[derive(Debug, Clone, PartialEq, Eq, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SearchQuery {
+    /// The text to find, 1 to 200 characters once the white space around it
+    /// is removed. Upper and lower case are the same, and so are letters
+    /// with and without accents; `%`, `_` and `\` are ordinary characters.
+    /// A missing or empty text, a longer one and one with U+0000 are
+    /// `400 invalid_query`.
+    #[param(min_length = 1, max_length = 200, example = "őszi kirándulás")]
+    pub q: String,
 }
 
 /// A published post with everything its page shows: the card's fields, the
@@ -527,6 +545,17 @@ mod tests {
         assert_eq!(names(&paging), ["limit", "before"]);
         let filter = documented(FeaturedQuery::into_params(|| None));
         assert_eq!(names(&filter), ["featured"]);
+        let search = documented(SearchQuery::into_params(|| None));
+        assert_eq!(names(&search), ["q"]);
+        assert_eq!(search[0]["in"], "query");
+        // The one parameter that a list cannot do without.
+        assert_eq!(search[0]["required"], true);
+        assert_eq!(search[0]["schema"]["type"], "string");
+        assert_eq!(search[0]["schema"]["minLength"], 1);
+        assert_eq!(
+            search[0]["schema"]["maxLength"],
+            crate::domain::search_term::MAX_CHARS
+        );
         for parameter in paging.iter().chain(&filter) {
             assert_eq!(parameter["in"], "query", "{parameter}");
             assert_ne!(parameter["required"], true, "{parameter}");

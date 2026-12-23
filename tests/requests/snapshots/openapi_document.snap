@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.9.0"
+    "version": "1.10.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -574,6 +574,98 @@ expression: document
           },
           "400": {
             "description": "`limit` is not an integer from 1 to 100 (`invalid_limit`), `before` cannot be read as a cursor (`invalid_cursor`), or `featured` is neither `true` nor `false` (`invalid_query`). The first of them, in this order, is reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/posts/search": {
+      "get": {
+        "tags": [
+          "posts"
+        ],
+        "summary": "The published posts that contain a text, the newest first, one page at a\ntime.",
+        "description": "A post is found by its title, its description or the text of its body, as\na reader sees it: words that formatting splits are found, and no HTML\nmarkup is. The text may stand anywhere, inside a word too. Upper and lower\ncase are the same, and so are letters with and without accents. The items,\ntheir order and the paging are those of the list of posts, and the page\ninfo counts only the posts that are found: `before` and\n`hasPreviousPage` stay within the search. When nothing is found, or no\npost is left, the answer is\n`{\"items\": [], \"pageInfo\": {\"endCursor\": null, \"hasPreviousPage\": false}}`.",
+        "operationId": "searchPosts",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The text to find, 1 to 200 characters once the white space around it\nis removed. Upper and lower case are the same, and so are letters\nwith and without accents; `%`, `_` and `\\` are ordinary characters.\nA missing or empty text, a longer one and one with U+0000 are\n`400 invalid_query`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "example": "őszi kirándulás"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many posts the page holds at most: 1 to 100; 20 when it is not\ngiven. Anything else is `400 invalid_limit`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `pageInfo.endCursor` of the page before, to get the next, older\npage: only posts older than that page's last post are listed. Leave it\nout for the first page. A value that cannot be read as a cursor is\n`400 invalid_cursor`; a cursor stays usable after its post has\nchanged or gone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the posts that are found.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostList"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`limit` is not an integer from 1 to 100 (`invalid_limit`), `before` cannot be read as a cursor (`invalid_cursor`), or `q` is missing, empty, longer than 200 characters or holds U+0000 (`invalid_query`). The first of them, in this order, is reported.",
             "content": {
               "application/json": {
                 "schema": {
