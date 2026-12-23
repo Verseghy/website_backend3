@@ -69,8 +69,9 @@
 //! - [`pages`]: `GET /api/v1/pages/{slug}`, one published information page
 //!   (public-api.md §7.12).
 //! - [`posts`]: `GET /api/v1/posts`, the newest published posts a page at
-//!   a time, and `GET /api/v1/posts/{id}`, one published post (public-api.md
-//!   §7.1, §7.3).
+//!   a time, `GET /api/v1/posts/search`, those that contain a term, and
+//!   `GET /api/v1/posts/{id}`, one published post (public-api.md §7.1 to
+//!   §7.3).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
 //!

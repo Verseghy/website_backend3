@@ -1,8 +1,9 @@
 //! The posts of the public read API: `GET /api/v1/posts`, the newest
 //! published posts a page at a time (public-api.md §5, §6.1, §7.1; parity
-//! PUB-01, POS-H02), and `GET /api/v1/posts/{id}`, one published post with
-//! everything its page shows (§6.2, §7.3; parity POS-H02, POS-H17, POS-H18,
-//! PUB-03).
+//! PUB-01, POS-H02), `GET /api/v1/posts/search`, those that contain a term
+//! (§7.2, parity PUB-02), and `GET /api/v1/posts/{id}`, one published post
+//! with everything its page shows (§6.2, §7.3; parity POS-H02, POS-H17,
+//! POS-H18, PUB-03).
 //!
 //! **The list** answers one [`PostList`]. Its rules, and where each comes
 //! from:
@@ -40,6 +41,33 @@
 //!   with [`record_list_request`] and asks for the live record first
 //!   ([`found`]). An archive month, which is not paged, makes its items with
 //!   [`post_items`].
+//!
+//! **The search** is the list narrowed to the posts whose title, description
+//! or body text contains the term `q`: the same order, paging, items and page
+//! info, computed within the matches (§7.2). It has no `featured`: §7.2 lists
+//! only `q`, `limit` and `before`, and every other parameter is ignored
+//! (§2.1).
+//!
+//! - **The term** (§2.5) is `domain::search_term`'s: the first `q`, trimmed
+//!   of Unicode white space, 1 to 200 characters, without U+0000. It is
+//!   checked last, after `limit` and `before` (§8), and every refusal is
+//!   `400 invalid_query`, a missing `q` too: the search has no "all posts".
+//! - **The match** is `models::search`, the one that the admin's lists use
+//!   (ADR 0020 §3), over `content_text` for the body, so no markup matches
+//!   (§2). It drops the combining accents that `unaccent` knows (U+0300 to
+//!   U+0362, every accent of Hungarian among them, and a few enclosing
+//!   marks), so a letter with its accent and the plain letter with a
+//!   combining accent find the same posts. A term of nothing but such
+//!   accents is therefore an empty text to it, which every post contains:
+//!   such a `q` answers every visible post, as in the admin's lists, and is
+//!   not refused, because §2.5 counts characters as typed.
+//! - **The term is the visitor's text.** It reaches PostgreSQL as a bound
+//!   value only, no answer repeats it, and nothing here logs it: the request
+//!   log has the route's template (`controllers::request_log`, which also
+//!   says what Loco's own span holds), and an error is logged by its kind.
+//! - **The path** `/posts/search` is also one that `/posts/{id}` would
+//!   match. axum takes the static segment first, whatever the order of the
+//!   routes, so `search` is never read as an id.
 //!
 //! **One post** answers one [`PostDetail`]. The rules, and where each comes
 //! from:
@@ -129,7 +157,7 @@
 //!
 //! The operations' published names (docs/design/openapi-spike.md §3, rule
 //! 2): the tag `posts`, the first segment of the path after `/api/v1`, and
-//! the ids `listPosts` and `getPost`.
+//! the ids `listPosts`, `searchPosts` and `getPost`.
 
 use axum::extract::{RawQuery, rejection::PathRejection};
 use loco_rs::prelude::*;
@@ -150,7 +178,9 @@ use crate::{
         media_rules::EntityImageFolder,
         public_media::entity_media_url,
         public_posts::{GalleryProblem, gallery, public_description},
-        v1_params::{self, BEFORE_PARAM, FEATURED_PARAM, LIMIT_PARAM, Limit, Query, Rejection},
+        v1_params::{
+            self, BEFORE_PARAM, FEATURED_PARAM, LIMIT_PARAM, Limit, Query, Rejection, SEARCH_PARAM,
+        },
     },
     dtos::{
         shared::CalendarDate,
@@ -158,7 +188,10 @@ use crate::{
             authors::{Author, AuthorRef},
             error::{Error as PublicError, ErrorCode, server_busy_response},
             labels::Label,
-            posts::{FeaturedQuery, PageInfo, PostDetail, PostList, PostPageQuery, PostSummary},
+            posts::{
+                FeaturedQuery, PageInfo, PostDetail, PostList, PostPageQuery, PostSummary,
+                SearchQuery,
+            },
         },
     },
     models::{
@@ -172,6 +205,10 @@ use crate::{
 /// (docs/design/openapi-spike.md §3, rule 6).
 pub const LIST_ROUTE: &str = "/api/v1/posts";
 
+/// The route of the search among the posts (public-api.md §7.2), written in
+/// full.
+pub const SEARCH_ROUTE: &str = "/api/v1/posts/search";
+
 /// The route of one post (public-api.md §7.3), written in full.
 pub const ROUTE: &str = "/api/v1/posts/{id}";
 
@@ -181,7 +218,10 @@ pub const ROUTE: &str = "/api/v1/posts/{id}";
 pub fn routes() -> Routes {
     // `Routes::get` records the verb directly, so the route table and the
     // route-coverage test see `GET` (recipe 3 step 5 of the project skill).
-    Routes::new().get(LIST_ROUTE, list).get(ROUTE, show)
+    Routes::new()
+        .get(LIST_ROUTE, list)
+        .get(SEARCH_ROUTE, search)
+        .get(ROUTE, show)
 }
 
 /// The table of a post's own warnings ([`RowWarning::table`]).
@@ -594,13 +634,13 @@ impl Paging {
     }
 }
 
-/// The checked query of the post list (public-api.md §7.1): its paging and
-/// which posts it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The checked query of the post list or of the search (public-api.md §7.1,
+/// §7.2): its paging and which posts it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ListRequest {
     /// The page of the list.
     paging: Paging,
-    /// Every visible post, or the featured ones.
+    /// Every visible post, the featured ones, or those that contain a term.
     list: VisibleList,
 }
 
@@ -622,6 +662,26 @@ fn list_request(raw: Option<&str>) -> std::result::Result<ListRequest, Rejection
         VisibleList::All
     };
     Ok(ListRequest { paging, list })
+}
+
+/// Checks the query of the search, in the order of public-api.md §8:
+/// `limit`, then `before`, then `q`, each from its first value
+/// (`domain::v1_params`), the only parameters of §7.2; every other one,
+/// `featured` included, is ignored (§2.1).
+///
+/// - `raw`: the request's query string, undecoded, or `None` without one.
+///
+/// # Errors
+///
+/// The [`Rejection`] of the first parameter in that order that is refused.
+fn search_request(raw: Option<&str>) -> std::result::Result<ListRequest, Rejection> {
+    let query = Query::parse(raw);
+    let paging = Paging::check(&query)?;
+    let term = v1_params::search(query.first(SEARCH_PARAM))?;
+    Ok(ListRequest {
+        paging,
+        list: VisibleList::Search(term),
+    })
 }
 
 /// The id of a path `{id}` (public-api.md §2.5).
@@ -845,6 +905,60 @@ pub(crate) async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery)
         .await
 }
 
+/// The published posts that contain a text, the newest first, one page at a
+/// time.
+///
+/// A post is found by its title, its description or the text of its body, as
+/// a reader sees it: words that formatting splits are found, and no HTML
+/// markup is. The text may stand anywhere, inside a word too. Upper and lower
+/// case are the same, and so are letters with and without accents. The items,
+/// their order and the paging are those of the list of posts, and the page
+/// info counts only the posts that are found: `before` and
+/// `hasPreviousPage` stay within the search. When nothing is found, or no
+/// post is left, the answer is
+/// `{"items": [], "pageInfo": {"endCursor": null, "hasPreviousPage": false}}`.
+// The doc comment above is published as the operation's summary and
+// description (docs/design/openapi-spike.md §3, rule 5), so the Rust-only
+// notes are here. `pub(crate)`: `PublicApi` lists it, `routes` mounts it.
+//
+// The query is read and the errors are answered as `list` does it.
+#[utoipa::path(
+    get,
+    path = SEARCH_ROUTE,
+    tag = "posts",
+    operation_id = "searchPosts",
+    params(SearchQuery, PostPageQuery),
+    responses(
+        (status = 200, description = "One page of the posts that are found.", body = PostList),
+        (
+            status = 400,
+            description = "`limit` is not an integer from 1 to 100 (`invalid_limit`), `before` \
+                           cannot be read as a cursor (`invalid_cursor`), or `q` is missing, \
+                           empty, longer than 200 characters or holds U+0000 \
+                           (`invalid_query`). The first of them, in this order, is reported.",
+            body = PublicError
+        ),
+        (
+            status = 500,
+            description = "A database failure or a bug; the body has no internal details.",
+            body = PublicError
+        ),
+    )
+)]
+#[debug_handler]
+pub(crate) async fn search(
+    State(ctx): State<AppContext>,
+    RawQuery(raw): RawQuery,
+) -> HandlerResult {
+    let request = match search_request(raw.as_deref()) {
+        Ok(request) => request,
+        Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
+    };
+    PostPages::of(&ctx)?
+        .answer(&ctx.db, request.list, request.paging)
+        .await
+}
+
 /// One published post: everything that the post's page shows.
 ///
 /// The post's card fields (title, description, colour, date, index image,
@@ -957,7 +1071,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::domain::api_path::{ApiFamily, api_family};
+    use crate::domain::{
+        api_path::{ApiFamily, api_family},
+        search_term::{SearchTerm, SearchTermError},
+        v1_params::SearchRejection,
+    };
 
     // The handler's answers are pinned by tests/requests/public_posts.rs and
     // the global suite; the document by the OpenAPI snapshot. These cases
@@ -1036,14 +1154,17 @@ mod tests {
     #[test]
     fn the_routes_are_the_published_paths_under_the_public_api() {
         assert_eq!(LIST_ROUTE, "/api/v1/posts");
+        assert_eq!(SEARCH_ROUTE, "/api/v1/posts/search");
         assert_eq!(ROUTE, "/api/v1/posts/{id}");
-        assert_eq!(api_family(LIST_ROUTE), Some(ApiFamily::V1));
-        assert_eq!(api_family(ROUTE), Some(ApiFamily::V1));
+        for route in [LIST_ROUTE, SEARCH_ROUTE, ROUTE] {
+            assert_eq!(api_family(route), Some(ApiFamily::V1), "{route}");
+        }
         let routes = routes();
         assert_eq!(routes.prefix, None);
-        assert_eq!(routes.handlers.len(), 2);
+        assert_eq!(routes.handlers.len(), 3);
         assert_eq!(routes.handlers[0].uri, LIST_ROUTE);
-        assert_eq!(routes.handlers[1].uri, ROUTE);
+        assert_eq!(routes.handlers[1].uri, SEARCH_ROUTE);
+        assert_eq!(routes.handlers[2].uri, ROUTE);
         for handler in &routes.handlers {
             assert_eq!(
                 handler.actions,
@@ -1299,6 +1420,47 @@ mod tests {
             ("featured=", Rejection::Featured),
         ] {
             assert_eq!(list_request(Some(raw)), Err(rejection), "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_search_query_is_checked_in_the_order_of_section_8_without_featured() {
+        let term = |text: &str| {
+            VisibleList::Search(SearchTerm::parse(text).expect("valid").expect("a term"))
+        };
+        let first_page = search_request(Some("q=+%C5%91szi+")).expect("a query");
+        assert_eq!(first_page.paging.limit.get(), 20);
+        assert_eq!(first_page.paging.before, None);
+        assert_eq!(first_page.list, term("őszi"));
+        // §7.2 has no `featured`, so a value that `/posts` refuses is ignored
+        // (§2.1), and the first `q` counts.
+        let next = search_request(Some(
+            "featured=yes&q=a&limit=2&before=2026-02-13%236&q=%00&x=y",
+        ))
+        .expect("a query");
+        assert_eq!(next.paging.limit.get(), 2);
+        assert_eq!(
+            next.paging
+                .before
+                .map(|cursor| cursor.to_string())
+                .as_deref(),
+            Some("2026-02-13#6")
+        );
+        assert_eq!(next.list, term("a"));
+        for (raw, rejection) in [
+            (Some("q=&before=x&limit=0"), Rejection::Limit),
+            (
+                Some("q=&before=x"),
+                Rejection::Cursor(crate::domain::cursor::CursorError::WrongFormat),
+            ),
+            (None, Rejection::Search(SearchRejection::Missing)),
+            (Some("limit=5"), Rejection::Search(SearchRejection::Missing)),
+            (
+                Some("q=a%00"),
+                Rejection::Search(SearchTermError::InvalidCharacter.into()),
+            ),
+        ] {
+            assert_eq!(search_request(raw), Err(rejection), "{raw:?}");
         }
     }
 

@@ -15,19 +15,24 @@
 //!   refuses: a dry run lists both with the rules and goes on, `apply` stops
 //!   at each, and neither writes anything.
 //! - A title with an HTML tag, which is refused without being shown.
+//! - The public search over what was imported (ADR 0020, "What must be true
+//!   in code and tests"; public-api.md §7.2, §17.2): a body whose letters are
+//!   HTML entities is found by its words, markup is not, and no imported
+//!   title holds a tag.
 //!
 //! Every name, title and body is invented.
 
 use std::{collections::BTreeMap, fmt::Write as _, fs};
 
 use axum::http::{Method, StatusCode};
+use axum_test::TestServer;
 use backend3::{
-    controllers::admin::content_sanitising,
+    controllers::{admin::content_sanitising, v1::posts::SEARCH_ROUTE},
     domain::{
         content_normalize::{self, Mode, NormalizeOptions},
         posts::PostRevision,
         rich_text::{
-            POLICY_VERSION,
+            POLICY_VERSION, html_to_search_text,
             integrity::{Verdict, verify},
         },
     },
@@ -45,7 +50,7 @@ use super::{
 };
 use crate::{
     requests::admin_posts_write::writer,
-    support::{ScratchDir, trash::call, with_app_at, with_server_at},
+    support::{ScratchDir, public_get, trash::call, with_app_at, with_server_at},
 };
 
 /// The index image of every published post.
@@ -542,6 +547,88 @@ async fn a_title_with_an_html_tag_is_refused_in_both_modes() {
                 }
                 assert_nothing_written(&ctx, mode).await;
             }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The ids of the posts that the public search finds for the encoded term
+/// `q`, the newest first.
+async fn searched(server: &TestServer, q: &str) -> Vec<i64> {
+    let response = public_get(server, &format!("{SEARCH_ROUTE}?q={q}")).await;
+    assert_eq!(response.status_code(), StatusCode::OK, "{q}");
+    let page: Value = response.json();
+    page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_i64().expect("an id"))
+        .collect()
+}
+
+/// ADR 0020: the old admin stored most accented letters of a body as HTML
+/// entities, which no search over the stored HTML could match. After the
+/// import, the search finds them by the words that a reader sees.
+#[tokio::test]
+async fn an_imported_body_with_html_entities_is_found_by_the_public_search() {
+    // The first body is public-api.md §17.2's; in the second, inline markup
+    // splits a word and a phrase. All posts have one date, so the higher id
+    // comes first.
+    let rows = posts_sql(&[
+        (
+            5,
+            true,
+            "Verseny",
+            Some("<p>Eredm&eacute;nyek &ouml;sszes&iacute;t&eacute;se: ő és ű</p>"),
+        ),
+        (
+            6,
+            true,
+            "Meghívó",
+            Some("<p><b>&Uuml;n</b>nepi <strong>eredm&eacute;ny</strong>hirdet&eacute;s</p>"),
+        ),
+        (7, true, "3 < 5 és 7 > 4", Some(IMAGES)),
+        (8, false, "Vázlat", Some("<p>Eredm&eacute;nyek</p>")),
+    ]);
+    with_legacy_rows(&rows, |url| async move {
+        with_server_at(start(), |server, ctx, _clock| async move {
+            let run = import(&ctx, &url, "apply", "").await;
+            assert_eq!(run.error, None);
+            for (q, ids) in [
+                // The two terms of §17.2, without and with the accents.
+                ("eredmenyek", &[5][..]),
+                ("%C3%B6sszes%C3%ADt%C3%A9s", &[5]),
+                // Across the markup, on both published posts; post 8 is a
+                // draft.
+                ("EREDM%C3%89NY", &[6, 5]),
+                ("unnepi+eredmenyhirdetes", &[6]),
+                // A letter that was never an entity.
+                ("%C5%91+%C3%A9s+%C5%B1", &[5]),
+                // Markup, and what only an attribute holds, is no text.
+                ("eacute", &[]),
+                ("strong", &[]),
+                ("storage", &[]),
+                ("K%C3%A9p", &[]),
+                // A title is searched as it was imported, a text.
+                ("3+%3C+5", &[7]),
+            ] {
+                assert_eq!(searched(&server, q).await, ids, "{q}");
+            }
+            // The search reads the titles as text, so none may hold a tag
+            // (ADR 0020, "Context"): each is its own text.
+            let titles: Vec<String> = stored(&ctx)
+                .await
+                .into_values()
+                .map(|post| post.title)
+                .collect();
+            assert_eq!(titles, ["Verseny", "Meghívó", "3 < 5 és 7 > 4", "Vázlat"]);
+            for title in &titles {
+                assert_eq!(&html_to_search_text(title), title);
+            }
+            // A visitor gets the body decoded, as the search reads it.
+            let post: Value = public_get(&server, "/api/v1/posts/5").await.json();
+            assert_eq!(post["content"], "<p>Eredmények összesítése: ő és ű</p>");
         })
         .await;
     })

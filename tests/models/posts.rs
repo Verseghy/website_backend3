@@ -3,7 +3,7 @@
 //! visible finders of the public read API read published live posts only
 //! (public-api.md §3), a page of a public list starts below its keyset in
 //! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
-//! also a page of one author's posts (§7.4),
+//! also a page of one author's posts (§7.4) and one of the search (§7.2),
 //! the archive counts and lists each visible post in the Budapest month of its
 //! day, also around the clock changes (§7.6, §7.7; POS-H03),
 //! an admin list orders, searches and filters them
@@ -20,7 +20,7 @@ use backend3::{
     domain::{
         calendar_month::CalendarMonth, cursor::Cursor, list_query::parse,
         media_rules::EntityImageFolder, owned_files::FILE_OWNERS, posts::LIST,
-        public_posts::PostState, seed::SeedPost, v1_params,
+        public_posts::PostState, search_term::SearchTerm, seed::SeedPost, v1_params,
     },
     dtos::shared::CalendarDate,
     models::{
@@ -347,6 +347,70 @@ async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_
         let empty = read_visible_page(db, VisibleList::All, Some("2026-01-01#99"), "5").await;
         assert!(empty.posts.rows.is_empty() && !empty.has_older);
         assert!(empty.posts.authors.is_empty() && empty.posts.labels.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_search_page_holds_the_visible_posts_with_the_term_in_any_of_the_three_texts() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // One day a post, the lowest id the newest. Posts 1 to 3 hold the
+        // term in one text each, 4 in its body's HTML only, 5 nowhere and with
+        // a NULL description, 6 is a draft and 7 in the trash; 8 is the oldest
+        // match, below a post without the term.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES (1, 'Alma'); \
+             INSERT INTO posts (id, title, description, content, content_text, color, \
+             preview_token, published, author_id, date, index_image, deleted_at) \
+             SELECT id, title, description, content, content_text, '#123456', 't' || id, \
+             id <> 6, 1, (DATE '2026-10-20' - id)::timestamp AT TIME ZONE 'Europe/Budapest', \
+             'index/a.jpg', CASE WHEN id = 7 THEN TIMESTAMPTZ '2026-12-07 08:00+00' END \
+             FROM (VALUES \
+             (1, 'ŐSZI hét', NULL, NULL, ''), \
+             (2, 'B', 'Az őszi szünet', NULL, ''), \
+             (3, 'C', '', '<p><b>Ő</b>szi</p>', 'Őszi'), \
+             (4, 'D', 'Tavaszi', '<p><img alt=\"őszi\"></p>', ''), \
+             (5, 'E', NULL, NULL, ''), \
+             (6, 'Őszi vázlat', NULL, NULL, ''), \
+             (7, 'Őszi lomtár', NULL, NULL, ''), \
+             (8, 'Őszi 50%', NULL, NULL, '')) \
+             AS row (id, title, description, content, content_text)",
+        )
+        .await
+        .expect("the posts");
+        let search = |term: &str| {
+            VisibleList::Search(SearchTerm::parse(term).expect("valid").expect("a term"))
+        };
+
+        assert_eq!(
+            visible_page(db, search("oszi"), None, "100").await,
+            (vec![1, 2, 3, 8], false)
+        );
+        // The flag is computed within the matches: posts 4 and 5 lie between
+        // the third and the last.
+        assert_eq!(
+            visible_page(db, search("oszi"), None, "3").await,
+            (vec![1, 2, 3], true)
+        );
+        // Below a post without the term.
+        assert_eq!(
+            visible_page(db, search("oszi"), Some("2026-10-15#5"), "3").await,
+            (vec![8], false)
+        );
+        assert_eq!(
+            visible_page(db, search("oszi"), Some("2026-10-12#8"), "3").await,
+            (vec![], false)
+        );
+        // A wildcard is text, and a NULL description is no match of its own.
+        assert_eq!(
+            visible_page(db, search("%"), None, "100").await,
+            (vec![8], false)
+        );
+        // The page brings its posts' authors, as every list's does.
+        let page = read_visible_page(db, search("szünet"), None, "100").await;
+        assert_eq!(page.posts.rows.len(), 1);
+        assert_eq!(page.posts.authors.keys().copied().collect::<Vec<_>>(), [1]);
     })
     .await;
 }

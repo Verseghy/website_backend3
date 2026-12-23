@@ -148,7 +148,7 @@ axum's own `Path` and `Query` rejections answer `400 text/plain`, and Loco wraps
 
 Rust's integer parsing accepts a leading `+`, so the digit check is explicit. PostgreSQL `text` cannot hold U+0000, so such values never reach a query.
 
-The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. A `{slug}` whose bytes are not UTF-8 is `404` as well: no stored slug can be such a text. Every row but `q` is there; `q` joins with the endpoint that reads it.
+The parameter module is `src/domain/v1_params.rs`. It decodes the raw query string by the WHATWG `application/x-www-form-urlencoded` rules of 2.1 (bytes that are not UTF-8 after percent-decoding become U+FFFD, as in a browser) and answers the first value of a name. A present but empty value is not digits, so `limit=` is `400 invalid_limit`, while `token=` is a token. Each refusal is a `Rejection` whose order is the check order of section 8; the `404` of a `token` comes after every `400` check, because it is the answer the endpoint would give for a token that matches nothing. A `{slug}` whose bytes are not UTF-8 is `404` as well: no stored slug can be such a text.
 
 ## 3. Visibility rules
 
@@ -598,6 +598,11 @@ Semantics:
 4. `%`, `_` and the escape character `\` in `q` match literally (DEC-3a). backend2 passed them through as wildcards.
 5. Internal white space is part of the substring: `q=tanév nyitó` matches only that sequence. There is no stemming, no word splitting and no ranking.
 6. Ordering, paging and page info as 7.1. Results are newest first, not ranked by relevance.
+7. The combining accents that `unaccent` knows are dropped on both sides: in PostgreSQL 18 U+0300 to U+0362, every accent of Hungarian among them, and the enclosing marks U+20DD to U+20E0 and U+20E2 to U+20E4. So a letter written as a plain letter and a combining accent, as macOS writes file names, is the same as the letter with its accent, in `q` and in a post's texts. It also means that a `q` of nothing but such accents is an empty text once folded, which every post contains: it answers every visible post, as in the admin's lists. It is not refused, because 2.5 counts the characters as typed. Every other combining mark is a character like any other, so a `q` of one finds only the posts that hold it.
+8. Page info is computed within the matches. `before` is a position (5.2) here too: a cursor that names a post that does not match gives the matches below it.
+9. There is no `featured` parameter: the table above is complete. One that is sent is ignored, like every unknown parameter (2.1).
+
+`q` is checked last, after `limit` and `before` (section 8). Its `400` says which rule was broken, and no answer repeats the term, which is the visitor's text. The term reaches PostgreSQL as a bound value only.
 
 Delta against backend2: the body is searched as text, so accented words inside bodies are found. backend2 runs `LIKE` over entity-encoded HTML, which cannot match 43 % of body word tokens (research: SYNTHESIS §5.8).
 

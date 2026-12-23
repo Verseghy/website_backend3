@@ -135,6 +135,7 @@ use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
     QueryOrder, QuerySelect, Select, TransactionSession, UpdateMany, Value as SqlValue,
+    sea_query::CaseStatement,
 };
 use serde_json::Value;
 
@@ -148,6 +149,7 @@ use super::{
     owned_files::{files_of_record, kept_image, kept_images},
     post_labels,
     revisions::{self, Save},
+    search,
     stale_save::Versioned,
     trash::{self, Deletion, Trashable},
 };
@@ -166,6 +168,7 @@ use crate::domain::{
     public_posts::VISIBLE,
     revision::{Reason, RevisionSnapshot},
     rich_text::integrity::{ContentEntity, StoredBody},
+    search_term::SearchTerm,
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
     v1_params::Limit,
 };
@@ -489,9 +492,8 @@ pub struct VisiblePostSummaryRow {
 /// Which visible posts a public post list holds: its filter, within which
 /// its page info is computed too (public-api.md §5.4). Every list has the
 /// order, the keyset and the page of [`Model::find_live_visible_page`]; the
-/// search and the label's list (§7.2, §7.5) join as variants with their
-/// slices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// label's list (§7.5) joins as a variant with its slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VisibleList {
     /// Every visible post: `GET /posts`, and `featured=false` (§7.1).
     All,
@@ -502,6 +504,11 @@ pub enum VisibleList {
     /// author is live, which decides the route's `404`: the caller does, with
     /// `authors::Model::find_live_by_id`.
     Author(i64),
+    /// The visible posts whose title, description or body text contains the
+    /// term, without regard to case and accents: `GET /posts/search` (§7.2).
+    /// The body text is `content_text`, what a reader of the body sees, so
+    /// no markup matches (ADR 0020 §2).
+    Search(SearchTerm),
 }
 
 /// Posts of a public list, with what its items name, each read in one query
@@ -1056,6 +1063,7 @@ impl Model {
             VisibleList::All => {}
             VisibleList::Featured => select = select.filter(Column::Featured.eq(true)),
             VisibleList::Author(id) => select = select.filter(Column::AuthorId.eq(id)),
+            VisibleList::Search(term) => select = select.filter(contains_term(&term)),
         }
         if let Some(keyset) = before {
             // The stored column is `timestamptz`; the instant binds as one.
@@ -1728,6 +1736,32 @@ fn summaries_newest_first(select: Select<Entity>) -> Select<Entity> {
         .order_by_desc(Column::Id)
 }
 
+/// Whether a post's title, description or body text contains `term`
+/// (public-api.md §7.2), by the one match of `super::search`. The two short
+/// texts come first: a post that one of them finds is not asked for its
+/// body text, whose folding is most of a search's cost.
+///
+/// - `term`: the checked term.
+///
+/// The match is the condition of a `CASE`, which is true for exactly the
+/// same rows and only changes PostgreSQL's plan. The planner cannot tell how
+/// many posts a folded `LIKE` finds and expects next to none, so it would
+/// fold the texts of every visible post and sort what matched. It takes a
+/// `CASE` as true for half of the rows, and so walks
+/// `posts_published_date_id_idx`, whose order is the list's, and stops at the
+/// page's last post: a term that many posts contain costs a page, not the
+/// table. A term that few contain still reads every post (ADR 0020 §3, "No
+/// index").
+fn contains_term(term: &SearchTerm) -> Expr {
+    let texts = [Column::Title, Column::Description, Column::ContentText];
+    let found = search::any_contains(texts.map(IntoSimpleExpr::into_simple_expr), term);
+    // Literals, not bound values: they are constants of the statement.
+    CaseStatement::new()
+        .case(found, Expr::cust("TRUE"))
+        .finally(Expr::cust("FALSE"))
+        .into()
+}
+
 /// Checks that a save names live records only (POS-H11), in the order of the
 /// post form: the labels that it adds, then its author, which a published
 /// post must have.
@@ -1925,6 +1959,8 @@ async fn record_save(
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::{DbBackend, QueryTrait};
+
     use super::*;
 
     #[test]
@@ -1934,5 +1970,33 @@ mod tests {
         // count with it is tested in tests/models/posts.rs and
         // tests/models/dashboard.rs.
         assert_eq!(MONTH_SQL.matches(budapest::ZONE_NAME).count(), 1);
+    }
+
+    /// The search asks the short texts first and binds the term, never
+    /// writes it into the statement. What it finds is tested in
+    /// tests/models/posts.rs, and the predicate itself in `super::search`.
+    #[test]
+    fn a_search_matches_the_title_the_description_and_then_the_body_text() {
+        let term = SearchTerm::parse("50%'").expect("valid").expect("a term");
+        let statement = Entity::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(contains_term(&term))
+            .build(DbBackend::Postgres);
+        let places: Vec<usize> = ["title", "description", "content_text"]
+            .map(|column| format!(r#"lower("posts"."{column}" COLLATE hu_icu)"#))
+            .iter()
+            .map(|folded| statement.sql.find(folded.as_str()).expect(folded))
+            .collect();
+        assert!(places.is_sorted(), "{}", statement.sql);
+        assert!(statement.sql.contains("(CASE WHEN "), "{}", statement.sql);
+        assert!(
+            statement.sql.ends_with(" THEN TRUE ELSE FALSE END)"),
+            "{}",
+            statement.sql
+        );
+        assert!(!statement.sql.contains("50%"), "{}", statement.sql);
+        let bound = vec![SqlValue::from("50%'"); 3];
+        assert_eq!(statement.values.expect("values").0, bound);
     }
 }

@@ -71,6 +71,13 @@
 //!   ones (public-api.md §7.1: backend2's meaning; `false` is not
 //!   "non-featured"). Any other value, `True`, `1` and `featured=` included,
 //!   is [`Rejection::Featured`] (`400 invalid_query`).
+//! - **`q`** ([`search`]): the term of the public search, which needs one.
+//!   It is trimmed of Unicode white space and then has 1 to
+//!   `super::search_term::MAX_CHARS` (200) characters and no U+0000: the
+//!   rules that the admin's lists share ([`SearchTerm::parse`]), but for the
+//!   empty term, which filters nothing there and is refused here. A missing
+//!   `q`, an empty one, a longer one or one with U+0000 is
+//!   [`Rejection::Search`] (`400 invalid_query`), with the reason.
 //! - **`token`** ([`token`]): any string of at most [`MAX_TOKEN_CHARS`]
 //!   characters without U+0000. Absent means "no preview"; present, even
 //!   empty, means a preview (public-api.md §7.3). A longer token or one with
@@ -91,9 +98,6 @@
 //! `Result<Path<String>, PathRejection>` answers that refusal with the
 //! parameter's rejection, because such a value is not digits either, and no
 //! stored slug, which is ASCII (ADR 0018 §2.1).
-//!
-//! The last row of §2.5, `q`, joins this module with the endpoint slice that
-//! reads it, as a [`Rejection`] variant at its place in the check order.
 
 use std::borrow::Cow;
 
@@ -105,6 +109,7 @@ use super::{
     canteen::week::{CanteenWeek, WeekError},
     cursor::{Cursor, CursorError},
     date_text::{FIRST_YEAR, LAST_YEAR},
+    search_term::{SearchTerm, SearchTermError},
     slug::SLUG_MAX_CHARS,
 };
 
@@ -134,6 +139,25 @@ pub const BEFORE_PARAM: &str = "before";
 
 /// The query parameter that keeps only the featured posts of `GET /posts`.
 pub const FEATURED_PARAM: &str = "featured";
+
+/// The query parameter that carries the term of the public search.
+pub const SEARCH_PARAM: &str = "q";
+
+/// Why the `q` of the public search was refused.
+///
+/// The message is the end of an English sentence that starts with the
+/// parameter, like [`SearchTermError`]'s, for the answer's description. It
+/// never holds the term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
+pub enum SearchRejection {
+    /// There is no `q`, or nothing is left of it once it is trimmed: a
+    /// search needs a term.
+    #[error("must not be empty")]
+    Missing,
+    /// The term itself breaks a rule that every search has.
+    #[error(transparent)]
+    Term(#[from] SearchTermError),
+}
 
 /// A parameter that failed its check (public-api.md §2.5), one variant per
 /// parameter.
@@ -176,6 +200,10 @@ pub enum Rejection {
     /// A `featured` that is neither exactly `true` nor exactly `false`:
     /// `400 invalid_query`.
     Featured,
+    /// A `q` that is missing or empty once trimmed, or that no search term
+    /// can be ([`SearchTerm::parse`]: too long, or with U+0000), with the
+    /// reason, which the answer's description says: `400 invalid_query`.
+    Search(SearchRejection),
     /// A `token` longer than [`MAX_TOKEN_CHARS`] or with U+0000, which no
     /// stored token can equal: `404 not_found`, without a database query.
     Token,
@@ -183,8 +211,9 @@ pub enum Rejection {
 
 impl Rejection {
     /// Every rejection, in the check order of public-api.md §8. The cursor's
-    /// is listed with its first reason; its reasons share one place.
-    pub const CHECK_ORDER: [Self; 9] = [
+    /// and the search's are listed with their first reason; the reasons of
+    /// one parameter share one place.
+    pub const CHECK_ORDER: [Self; 10] = [
         Self::Id,
         Self::Week,
         Self::Year,
@@ -193,6 +222,7 @@ impl Rejection {
         Self::Limit,
         Self::Cursor(CursorError::WrongFormat),
         Self::Featured,
+        Self::Search(SearchRejection::Missing),
         Self::Token,
     ];
 
@@ -210,6 +240,7 @@ impl Rejection {
             Self::Limit => LIMIT_PARAM,
             Self::Cursor(_) => BEFORE_PARAM,
             Self::Featured => FEATURED_PARAM,
+            Self::Search(_) => SEARCH_PARAM,
             Self::Token => TOKEN_PARAM,
         }
     }
@@ -480,6 +511,27 @@ pub fn featured(raw: Option<&str>) -> Result<bool, Rejection> {
         Some("true") => Ok(true),
         Some(_) => Err(Rejection::Featured),
     }
+}
+
+/// Checks the `q` query parameter of `GET /posts/search` (public-api.md
+/// §2.5, §7.2).
+///
+/// - `raw`: its first value ([`Query::first`] of [`SEARCH_PARAM`]), or
+///   `None` when the request has none.
+///
+/// Returns the trimmed term, never empty.
+///
+/// # Errors
+///
+/// [`Rejection::Search`] with the reason: [`SearchRejection::Missing`]
+/// without a value or for one that is empty or only white space, and
+/// otherwise what [`SearchTerm::parse`] refuses.
+pub fn search(raw: Option<&str>) -> Result<SearchTerm, Rejection> {
+    raw.map(SearchTerm::parse)
+        .transpose()
+        .map_err(|error| Rejection::Search(error.into()))?
+        .flatten()
+        .ok_or(Rejection::Search(SearchRejection::Missing))
 }
 
 /// Checks the `token` query parameter of a preview (public-api.md §7.3).
@@ -776,6 +828,7 @@ mod tests {
                 Rejection::Limit,
                 Rejection::Cursor(CursorError::WrongFormat),
                 Rejection::Featured,
+                Rejection::Search(SearchRejection::Missing),
                 Rejection::Token
             ]
         );
@@ -796,7 +849,8 @@ mod tests {
             Rejection::Limit => 5,
             Rejection::Cursor(_) => 6,
             Rejection::Featured => 7,
-            Rejection::Token => 8,
+            Rejection::Search(_) => 8,
+            Rejection::Token => 9,
         };
         for (index, rejection) in Rejection::CHECK_ORDER.into_iter().enumerate() {
             assert_eq!(place(rejection), index, "{rejection:?}");
@@ -810,6 +864,16 @@ mod tests {
             let cursor = Rejection::Cursor(reason);
             assert_eq!(place(cursor), 6, "{reason:?}");
             assert!(Rejection::Limit < cursor && cursor < Rejection::Featured);
+        }
+        // So does each reason of a search term.
+        for reason in [
+            SearchRejection::Missing,
+            SearchRejection::Term(SearchTermError::InvalidCharacter),
+            SearchRejection::Term(SearchTermError::TooLong),
+        ] {
+            let search = Rejection::Search(reason);
+            assert_eq!(place(search), 8, "{reason:?}");
+            assert!(Rejection::Featured < search && search < Rejection::Token);
         }
         // The smallest rejection is the one to answer.
         let all_wrong = [Rejection::Token, Rejection::Limit, Rejection::Id];
@@ -914,6 +978,112 @@ mod tests {
             check("featured=true&before=2026-01-01%2312&limit=5"),
             Ok(())
         );
+    }
+
+    /// The text of the term that `q` holds.
+    fn searched(raw: Option<&str>) -> Result<String, Rejection> {
+        search(raw).map(|term| term.as_str().to_owned())
+    }
+
+    #[test]
+    fn a_search_has_a_trimmed_term_of_1_to_200_characters() {
+        let longest = "ő".repeat(200);
+        let padded = format!(" \u{3000}{longest}\t");
+        for (raw, term) in [
+            ("ünnep", "ünnep"),
+            ("  őszi  kirándulás ", "őszi  kirándulás"),
+            // Unicode white space, a no-break space among it.
+            ("\u{a0}ő\u{85}", "ő"),
+            // Wildcards are text, and so is a byte that was not UTF-8.
+            ("%", "%"),
+            ("\u{fffd}", "\u{fffd}"),
+            (longest.as_str(), longest.as_str()),
+            // Counted after the trim.
+            (padded.as_str(), longest.as_str()),
+        ] {
+            assert_eq!(searched(Some(raw)), Ok(term.to_owned()), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn other_searches_are_refused_with_the_reason() {
+        let too_long = "ő".repeat(201);
+        for (raw, reason) in [
+            (None, SearchRejection::Missing),
+            (Some(""), SearchRejection::Missing),
+            (Some(" \t\r\n"), SearchRejection::Missing),
+            (Some("\u{a0}\u{2003}\u{3000}"), SearchRejection::Missing),
+            (
+                Some("\0"),
+                SearchRejection::Term(SearchTermError::InvalidCharacter),
+            ),
+            (
+                Some("ünnep\0"),
+                SearchRejection::Term(SearchTermError::InvalidCharacter),
+            ),
+            (
+                Some(&too_long),
+                SearchRejection::Term(SearchTermError::TooLong),
+            ),
+        ] {
+            assert_eq!(searched(raw), Err(Rejection::Search(reason)), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_reads_the_first_decoded_q_and_is_checked_after_the_paging() {
+        let check = |raw: &str| {
+            let query = Query::parse(Some(raw));
+            limit(query.first(LIMIT_PARAM))
+                .and_then(|_| before(query.first(BEFORE_PARAM)))
+                .and_then(|_| searched(query.first(SEARCH_PARAM)))
+        };
+        // public-api.md §2.1: `+` is a space, `%2B` a plus sign, and a `%`
+        // that starts no escape is itself.
+        for (raw, term) in [
+            ("q=%C5%91szi+kir%C3%A1ndul%C3%A1s", "őszi kirándulás"),
+            ("q=+c%2B%2B+", "c++"),
+            ("q=50%", "50%"),
+            ("q=50%25", "50%"),
+            ("q=%zz", "%zz"),
+            ("q=%FF", "\u{fffd}"),
+            ("q=a&q=b", "a"),
+            ("q=a&q=", "a"),
+            ("Q=b&q=a", "a"),
+        ] {
+            assert_eq!(check(raw), Ok(term.to_owned()), "{raw}");
+        }
+        // The first value counts although a later one is a term.
+        for raw in ["", "Q=a", "q", "q=", "q=+%C2%A0", "q=&q=a"] {
+            assert_eq!(
+                check(raw),
+                Err(Rejection::Search(SearchRejection::Missing)),
+                "{raw}"
+            );
+        }
+        // §8: the limit is reported first, then the cursor, then `q`.
+        assert_eq!(check("q=&before=x&limit=0"), Err(Rejection::Limit));
+        assert_eq!(
+            check("q=%00&before=x"),
+            Err(Rejection::Cursor(CursorError::WrongFormat))
+        );
+    }
+
+    #[test]
+    fn a_refused_search_says_why_without_the_term() {
+        for (reason, text) in [
+            (SearchRejection::Missing, "must not be empty"),
+            (
+                SearchRejection::Term(SearchTermError::TooLong),
+                "is longer than 200 characters once trimmed",
+            ),
+            (
+                SearchRejection::Term(SearchTermError::InvalidCharacter),
+                "holds the character U+0000, which no text contains",
+            ),
+        ] {
+            assert_eq!(reason.to_string(), text);
+        }
     }
 
     /// The day `text`, `YYYY-MM-DD`.
@@ -1126,6 +1296,7 @@ mod tests {
             "before"
         );
         assert_eq!(Rejection::Featured.parameter(), "featured");
+        assert_eq!(Rejection::Search(SearchRejection::Missing).parameter(), "q");
         assert_eq!(Rejection::Token.parameter(), "token");
     }
 
@@ -1167,6 +1338,7 @@ mod tests {
             let _ = limit(Some(&raw));
             let _ = before(Some(&raw));
             let _ = featured(Some(&raw));
+            let _ = search(Some(&raw));
             let _ = token(Some(&raw));
         }
 
@@ -1206,6 +1378,27 @@ mod tests {
                 _ => Err(Rejection::Featured),
             };
             prop_assert_eq!(featured(Some(&raw)), expected, "{:?}", raw);
+        }
+
+        #[test]
+        fn a_search_is_accepted_exactly_when_a_term_of_1_to_200_characters_is_left(
+            raw in prop_oneof![
+                any::<String>(),
+                "[\\s\0a-c]{0,8}",
+                "[ ő\u{a0}]{195,210}",
+            ],
+        ) {
+            let term = raw.trim();
+            let expected = if term.is_empty() {
+                Err(Rejection::Search(SearchRejection::Missing))
+            } else if term.contains('\0') {
+                Err(Rejection::Search(SearchTermError::InvalidCharacter.into()))
+            } else if term.chars().count() > 200 {
+                Err(Rejection::Search(SearchTermError::TooLong.into()))
+            } else {
+                Ok(term.to_owned())
+            };
+            prop_assert_eq!(searched(Some(&raw)), expected, "{:?}", raw);
         }
 
         #[test]

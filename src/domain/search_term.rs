@@ -13,7 +13,8 @@
 //!   `super::input::trim`, which trims the fields of an admin write as the
 //!   admin's forms do;
 //! - a term that is then empty is no term: an admin list is not filtered
-//!   (the public search, which needs a term, will refuse it);
+//!   (the public search, which needs a term, refuses it,
+//!   `super::v1_params::search`);
 //! - it has at most [`MAX_CHARS`] characters and no U+0000, which no
 //!   PostgreSQL `text` value holds.
 //!

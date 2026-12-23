@@ -55,7 +55,7 @@ use backend3::controllers::v1::{
     canteen::ROUTE as CANTEEN_WEEK_ROUTE,
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
-    posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE},
+    posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
     site_settings::ROUTE as SETTINGS_ROUTE,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -214,6 +214,43 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             },
         ],
         fixtures: &["Backdated post", "Same-day posts", "Featured posts"],
+        rows: Rows::Twinned,
+    },
+    // The search (public-api.md §7.2): `ünnep`, which the two twinned posts
+    // `fixtures::posts::SEARCH_TITLE_POST` and `SEARCH_SPLIT_POST` contain;
+    // the cursor of the first gives the second. The description of a third,
+    // `ŐSZI KIRÁNDULÁS`, shows how `+` is decoded: no post has a plus sign
+    // between the two words.
+    RouteSamples {
+        route: SEARCH_ROUTE,
+        path: &[],
+        query: &[
+            QuerySample {
+                name: "q",
+                in_base: true,
+                path: None,
+                accepted: "ünnep",
+                other: "",
+                spaced: Spaced::Value("őszi kirándulás"),
+            },
+            QuerySample {
+                name: "limit",
+                in_base: true,
+                path: None,
+                accepted: "2",
+                other: "0",
+                spaced: LIMIT_SPACED,
+            },
+            QuerySample {
+                name: "before",
+                in_base: false,
+                path: None,
+                accepted: "2026-08-20#241",
+                other: "2026-08-20",
+                spaced: CURSOR_SPACED,
+            },
+        ],
+        fixtures: &["Search texts"],
         rows: Rows::Twinned,
     },
     // One published post (public-api.md §7.3): the post of `Label counts`

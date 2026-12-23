@@ -558,7 +558,8 @@ public DTOs and operations that steps 2 and 5 follow.
    and the batch reads of the authors and labels, and its handler answers
    `dtos::v1::posts::PostList` through `controllers::v1::posts::PostPages`,
    which holds the handles that the items need and is taken before the first
-   query. A list of the posts under one record, as an author's
+   query. A filter by a term, as `VisibleList::Search`'s, matches through
+   `models::search` only. A list of the posts under one record, as an author's
    (`controllers::v1::authors`), checks its `{id}` and its paging with
    `posts::record_list_request`, answers `404` when
    `posts::found(<the record's live finder>)` is `None`, and only then its

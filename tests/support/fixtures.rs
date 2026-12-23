@@ -163,6 +163,10 @@ pub const FIXTURES: &[Fixture] = &[
         load: posts::load_author_without_posts,
     },
     Fixture {
+        name: "Search texts",
+        load: posts::load_search_texts,
+    },
+    Fixture {
         name: "Draft with legacy token",
         load: posts::load_legacy_draft,
     },

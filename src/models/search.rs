@@ -2,11 +2,12 @@
 //! ADR 0020 §3). A model module without an entity (ADR 0008 rule 5): the
 //! admin list search (`super::list_page`) matches through [`contains`], and
 //! so do the type-ahead pickers ([`type_ahead`], [`type_ahead_rows`]; the
-//! dish picker of ADR 0018 §4.3 is the first) and must the public post search
-//! when its slice adds it. So they cannot disagree, and no query writes the
-//! predicate by hand. Where two names must be the same rather than one
-//! contain the other (the dish picker's inline create and its repeated
-//! names), both sides go through the same fold, [`folded`] ([`same_folded`]).
+//! dish picker of ADR 0018 §4.3 is the first) and the public post search
+//! (`super::posts::VisibleList::Search`). So they cannot disagree, and no
+//! query writes the predicate by hand. Where two names must be the same
+//! rather than one contain the other (the dish picker's inline create and its
+//! repeated names), both sides go through the same fold, [`folded`]
+//! ([`same_folded`]).
 //!
 //! The predicate, for a column and a term:
 //!
@@ -28,10 +29,12 @@
 //! - **The term is one bound parameter**, exactly as [`SearchTerm`] holds
 //!   it.
 //!
-//! `unaccent` drops combining marks. So a decomposed „ü” (`u` and U+0308,
-//! as macOS writes file names) matches a composed one, and a term of nothing
-//! but combining marks folds to the empty text, which every non-NULL value
-//! contains.
+//! `unaccent` drops the combining accents that its rules name: in PostgreSQL
+//! 18 U+0300 to U+0362, every accent of Hungarian among them, and the
+//! enclosing marks U+20DD to U+20E0 and U+20E2 to U+20E4. So a decomposed „ü”
+//! (`u` and U+0308, as macOS writes file names) matches a composed one, and a
+//! term of nothing but such accents folds to the empty text, which every
+//! non-NULL value contains. Every other combining mark stays in the fold.
 //!
 //! There is no index: at this size a scan is cheap, and PostgreSQL refuses
 //! `unaccent`, which is `STABLE`, in an index expression (ADR 0020 §3).

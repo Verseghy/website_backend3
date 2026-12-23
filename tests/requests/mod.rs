@@ -116,6 +116,7 @@ mod public_pages;
 mod public_posts;
 mod public_posts_list;
 mod public_router;
+mod public_search;
 mod public_settings;
 mod request_id;
 pub(crate) mod request_log;
