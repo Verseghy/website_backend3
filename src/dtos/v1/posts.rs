@@ -1,9 +1,10 @@
 //! The posts of the public read API: `PostDetail`, the answer of
 //! `GET /api/v1/posts/{id}` (public-api.md §6.2, §7.3), and `PostList`, the
 //! envelope of every paged post list, with its `PostSummary` items and its
-//! `PageInfo` (§5.4, §6.1, §6.3), which `GET /api/v1/posts` answers first
-//! (§7.1), and the query parameters of that list as the document describes
-//! them (`PostListQuery`).
+//! `PageInfo` (§5.4, §6.1, §6.3), and the query parameters of those lists as
+//! the document describes them: `PostPageQuery`, the paging that every one of
+//! them has (§5), and `FeaturedQuery`, the filter of `GET /api/v1/posts`
+//! alone (§7.1, DEC-8).
 //!
 //! The members are the allow-list of ADR 0005: the fields of §6.1 and §6.2,
 //! in the order of their examples, and nothing else of the stored row.
@@ -104,14 +105,15 @@ pub struct PostList {
     pub page_info: PageInfo,
 }
 
-/// The query parameters of `GET /api/v1/posts` (public-api.md §7.1).
-// For the document only: the handler reads the raw query and checks each
+/// The query parameters that page a post list (public-api.md §5, §7.1), the
+/// same for every paged post list.
+// For the document only: the handlers read the raw query and check each
 // value with `domain::v1_params` (recipe 3 step 3 of the project skill), so
 // that a value these types could not hold is the documented `400`, never
 // axum's own rejection. `minimum` and `maximum` state §7.1's range (rule 4).
 #[derive(Debug, Clone, PartialEq, Eq, IntoParams)]
 #[into_params(parameter_in = Query)]
-pub struct PostListQuery {
+pub struct PostPageQuery {
     /// How many posts the page holds at most: 1 to 100; 20 when it is not
     /// given. Anything else is `400 invalid_limit`.
     #[param(minimum = 1, maximum = 100, default = 20)]
@@ -122,6 +124,14 @@ pub struct PostListQuery {
     /// `400 invalid_cursor`; a cursor stays usable after its post has
     /// changed or gone.
     pub before: Option<String>,
+}
+
+/// The filter of `GET /api/v1/posts` (public-api.md §7.1), beside its paging
+/// ([`PostPageQuery`]). No other list has it (DEC-8).
+// For the document only, as `PostPageQuery` is.
+#[derive(Debug, Clone, PartialEq, Eq, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct FeaturedQuery {
     /// `true` lists only the featured posts, with the page info of that
     /// list; `false`, or no value, lists every post. Anything else is
     /// `400 invalid_query`.
@@ -180,7 +190,7 @@ mod tests {
     use chrono::NaiveDate;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use utoipa::{IntoParams, PartialSchema};
+    use utoipa::{IntoParams, PartialSchema, openapi::path::Parameter};
 
     use super::*;
 
@@ -501,15 +511,23 @@ mod tests {
 
     #[test]
     fn the_query_parameters_are_documented_with_their_ranges() {
-        let parameters =
-            serde_json::to_value(PostListQuery::into_params(|| None)).expect("serializes");
-        let parameters = parameters.as_array().expect("a list");
-        let names: Vec<&str> = parameters
-            .iter()
-            .map(|parameter| parameter["name"].as_str().expect("a name"))
-            .collect();
-        assert_eq!(names, ["limit", "before", "featured"]);
-        for parameter in parameters {
+        let documented = |parameters: Vec<Parameter>| -> Vec<Value> {
+            parameters
+                .iter()
+                .map(|parameter| serde_json::to_value(parameter).expect("serializes"))
+                .collect()
+        };
+        let names = |parameters: &[Value]| -> Vec<String> {
+            parameters
+                .iter()
+                .map(|parameter| parameter["name"].as_str().expect("a name").to_owned())
+                .collect()
+        };
+        let paging = documented(PostPageQuery::into_params(|| None));
+        assert_eq!(names(&paging), ["limit", "before"]);
+        let filter = documented(FeaturedQuery::into_params(|| None));
+        assert_eq!(names(&filter), ["featured"]);
+        for parameter in paging.iter().chain(&filter) {
             assert_eq!(parameter["in"], "query", "{parameter}");
             assert_ne!(parameter["required"], true, "{parameter}");
             assert!(
@@ -519,11 +537,11 @@ mod tests {
                 "{parameter}"
             );
         }
-        let limit = &parameters[0]["schema"];
+        let limit = &paging[0]["schema"];
         assert_eq!(limit["minimum"], 1);
         assert_eq!(limit["maximum"], 100);
         assert_eq!(limit["default"], 20);
-        assert_eq!(parameters[2]["schema"]["default"], false);
+        assert_eq!(filter[0]["schema"]["default"], false);
     }
 
     /// A day of the years the form writes, as the stored dates are.

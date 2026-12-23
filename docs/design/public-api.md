@@ -633,7 +633,9 @@ Serve `/search/author/:id`. The Angular site uses only the post list; `/authors/
 
 - `GET /authors/{id}`: `200 Author`, or `404 not_found` when the author does not exist or is in the trash.
 - `GET /authors/{id}/posts`: `200 PostList` of the author's visible posts, with `limit` and `before` as in 7.1, ordered as 7.1. `404 not_found` when the author does not exist or is in the trash. An existing author without posts gives `200` with empty `items`.
-- No `featured` parameter (DEC-8).
+- No `featured` parameter (DEC-8). One that is sent is ignored, like every unknown parameter (2.1).
+
+Both paths read the author first, through the finder that leaves the trash out, so a trashed author is `404` on both even while a published post still names it, which the admin prevents (section 3) and only a change of the row outside the admin brings about. The `404` of a trashed author has the bytes of a missing author's. `before` is a position (5.2) here too: a cursor that names another author's post, or a post that has since been unpublished, trashed or given to another author, gives the author's posts below it. The four fields of `Author` (6.4) are all that the API shows of an author.
 
 Delta against backend2: the list is paged (DEC-6b). backend2 returns the whole list ordered by date only. A missing author is now an HTTP `404`, which reaches the Angular branch that shows "Nincs találat!"; today the page shows "Ismeretlen hiba történt!" (research: SYNTHESIS §5.17.2).
 

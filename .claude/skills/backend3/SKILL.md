@@ -556,8 +556,14 @@ public DTOs and operations that steps 2 and 5 follow.
    `before` is the keyset of the checked cursor (`Cursor::keyset`); it has the
    order, the comparison with the keyset, the extra row of `hasPreviousPage`
    and the batch reads of the authors and labels, and its handler answers
-   `dtos::v1::posts::PostList`. A post list that is not paged, as an archive
-   month, reads a range of dates with
+   `dtos::v1::posts::PostList` through `controllers::v1::posts::PostPages`,
+   which holds the handles that the items need and is taken before the first
+   query. A list of the posts under one record, as an author's
+   (`controllers::v1::authors`), checks its `{id}` and its paging with
+   `posts::record_list_request`, answers `404` when
+   `posts::found(<the record's live finder>)` is `None`, and only then its
+   page; its operation documents the paging with `PostPageQuery`. A post list
+   that is not paged, as an archive month, reads a range of dates with
    `posts::Model::find_live_visible_between`; both make their items with
    `controllers::v1::posts::post_items`. A calendar month is a
    `domain::calendar_month::CalendarMonth`: `v1_params::year_month` reads one

@@ -106,6 +106,7 @@ mod metrics;
 mod not_found;
 mod openapi;
 mod public_archive;
+mod public_authors;
 mod public_caching;
 mod public_canteen;
 mod public_fixtures;

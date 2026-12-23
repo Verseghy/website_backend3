@@ -489,14 +489,19 @@ pub struct VisiblePostSummaryRow {
 /// Which visible posts a public post list holds: its filter, within which
 /// its page info is computed too (public-api.md §5.4). Every list has the
 /// order, the keyset and the page of [`Model::find_live_visible_page`]; the
-/// search, the author's and the label's lists (§7.2, §7.4, §7.5) join as
-/// variants with their slices.
+/// search and the label's list (§7.2, §7.5) join as variants with their
+/// slices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibleList {
     /// Every visible post: `GET /posts`, and `featured=false` (§7.1).
     All,
     /// The visible posts that are featured: `GET /posts?featured=true`.
     Featured,
+    /// The visible posts of the author with this id:
+    /// `GET /authors/{id}/posts` (§7.4). The list does not ask whether the
+    /// author is live, which decides the route's `404`: the caller does, with
+    /// `authors::Model::find_live_by_id`.
+    Author(i64),
 }
 
 /// Posts of a public list, with what its items name, each read in one query
@@ -1050,6 +1055,7 @@ impl Model {
         match list {
             VisibleList::All => {}
             VisibleList::Featured => select = select.filter(Column::Featured.eq(true)),
+            VisibleList::Author(id) => select = select.filter(Column::AuthorId.eq(id)),
         }
         if let Some(keyset) = before {
             // The stored column is `timestamptz`; the instant binds as one.

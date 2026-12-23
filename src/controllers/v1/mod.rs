@@ -54,6 +54,9 @@
 //! - [`archive`]: `GET /api/v1/archive`, the months that have published
 //!   posts, and `GET /api/v1/archive/{year}/{month}`, the posts of one
 //!   (public-api.md §7.6, §7.7).
+//! - [`authors`]: `GET /api/v1/authors/{id}`, one author, and
+//!   `GET /api/v1/authors/{id}/posts`, the author's published posts a page at
+//!   a time (public-api.md §7.4).
 //! - [`caching`]: the caching headers of public-api.md §9: the `200`
 //!   helpers with `no-cache` and the weak `ETag` (or `no-store` for a
 //!   preview), the error mapper and the `304` middleware.
@@ -98,6 +101,7 @@ use tower_http::{
 use crate::dtos::v1::error::{Error, ErrorCode};
 
 pub mod archive;
+pub mod authors;
 pub mod caching;
 pub mod canteen;
 pub mod media;
@@ -137,6 +141,7 @@ pub fn routes() -> Routes {
     Routes::new()
         .merge(openapi::routes())
         .merge(posts::routes())
+        .merge(authors::routes())
         .merge(archive::routes())
         .merge(site_settings::routes())
         .merge(canteen::routes())

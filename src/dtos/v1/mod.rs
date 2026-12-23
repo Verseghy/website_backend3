@@ -16,10 +16,11 @@
 //!   §6.15, §8).
 //! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}`, and the
 //!   `PostList` of every paged post list with its `PostSummary` items, its
-//!   `PageInfo` and the query of `GET /api/v1/posts` (public-api.md §5.4,
+//!   `PageInfo` and the query parameters of those lists (public-api.md §5.4,
 //!   §6.1-§6.3).
-//! - [`authors`]: the `Author` of a post's detail and the `AuthorRef` of a
-//!   list item (public-api.md §6.1, §6.2, §6.4).
+//! - [`authors`]: the `Author` of `GET /api/v1/authors/{id}` and of a post's
+//!   detail, the `AuthorRef` of a list item and the path parameter of the
+//!   author routes (public-api.md §6.1, §6.2, §6.4, §7.4).
 //! - [`labels`]: the `Label` of a post's labels (public-api.md §6.1, §6.4).
 //! - [`pages`]: the `Page` of `GET /api/v1/pages/{slug}` with its constant
 //!   `PageTemplate` and `PageExtras` (public-api.md §6.9).

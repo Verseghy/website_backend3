@@ -1,7 +1,8 @@
 //! The authors of the public read API (public-api.md §6.4): the `Author`
-//! that a post's detail names (§6.2, where it is called `AuthorDetail`), and
-//! that the author endpoint of a later slice answers (§7.4), and the
-//! `AuthorRef` that every item of a post list names (§6.1).
+//! that `GET /api/v1/authors/{id}` answers (§7.4) and that a post's detail
+//! names (§6.2, where it is called `AuthorDetail`), and the `AuthorRef` that
+//! every item of a post list names (§6.1); and `AuthorPath`, the path
+//! parameter of the two author routes as the document describes it.
 //!
 //! The members are the allow-list of ADR 0005: the id, the name, the
 //! description (on `Author` only) and the absolute URL of the picture, and
@@ -14,7 +15,7 @@
 //! as the schema's descriptions, for API users (rule 5).
 
 use serde::Serialize;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 /// An author: the person or group that posts are published under, such as
 /// a club or the editorial team, with a short introduction and a picture.
@@ -57,11 +58,25 @@ pub struct AuthorRef {
     pub image: Option<String>,
 }
 
+/// The path parameter of `GET /api/v1/authors/{id}` and
+/// `GET /api/v1/authors/{id}/posts` (public-api.md §2.5, §7.4).
+// For the document only: the handlers read the segment as text and check it
+// with `v1_params::id`, so that every refused value is the documented
+// `400 invalid_id`, never axum's own rejection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoParams)]
+#[into_params(parameter_in = Path)]
+pub struct AuthorPath {
+    /// The author's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are
+    /// allowed.
+    #[param(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
+    pub id: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
     use serde_json::json;
-    use utoipa::PartialSchema;
+    use utoipa::{IntoParams, PartialSchema};
 
     use super::*;
 
@@ -149,6 +164,27 @@ mod tests {
         assert_eq!(
             schema["properties"]["id"]["maximum"],
             9_007_199_254_740_991_i64
+        );
+    }
+
+    #[test]
+    fn the_path_parameter_is_the_required_id_with_its_range() {
+        let parameters =
+            serde_json::to_value(AuthorPath::into_params(|| None)).expect("serializes");
+        let parameters = parameters.as_array().expect("a list");
+        assert_eq!(parameters.len(), 1);
+        let id = &parameters[0];
+        assert_eq!(
+            (&id["name"], &id["in"], &id["required"]),
+            (&json!("id"), &json!("path"), &json!(true))
+        );
+        assert_eq!(id["schema"]["minimum"], 1);
+        assert_eq!(id["schema"]["maximum"], 9_007_199_254_740_991_i64);
+        assert!(
+            id["description"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("The author's id")),
+            "{id}"
         );
     }
 
