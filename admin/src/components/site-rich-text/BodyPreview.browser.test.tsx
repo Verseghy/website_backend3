@@ -139,7 +139,13 @@ describe("the frame's window", () => {
     const { shown, change } = await showPreview("<p>Rövid</p>")
     await expectWholePage(shown)
     const short = frame().clientHeight
-    change(`<p>${"Hosszú szöveg. ".repeat(400)}</p>`)
+    // Beside the text a block that is twice as high as it is wide, so much
+    // lower on the phone: how high the text is depends on the machine's
+    // fonts, and with some it is as high on the phone as on the desktop.
+    change(
+      `<p>${"Hosszú szöveg. ".repeat(40)}</p>` +
+        '<p style="aspect-ratio: 1 / 2"></p>'
+    )
     const long = await waitFor(async () => {
       const found = await inFrame(PREVIEW_PAGE)
       expect(found).toHaveTextContent("Hosszú")
@@ -150,9 +156,10 @@ describe("the frame's window", () => {
     expect(desktop).toBeGreaterThan(short)
     showPhone()
     await waitFor(() => {
-      expect(frame().clientHeight).toBeGreaterThan(desktop)
+      expect(frame().clientHeight).toBeLessThan(desktop)
     })
     await expectWholePage(long)
+    expect(frame().clientHeight).toBeGreaterThan(short)
   })
 
   it("grows with a page that grows later, as when an image has loaded", async () => {
