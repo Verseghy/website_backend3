@@ -945,6 +945,11 @@ npm run build       # writes dist/, which backend3 serves at /admin
 npm run e2e         # Playwright: the admin in Chromium, /storage in Chromium, Firefox and WebKit
 ```
 
+The image build type-checks a copy of `admin/` alone, so a unit test reads a
+file of the repository's `tests/` when it runs (`readFileSync`,
+`import.meta.glob`) and never imports it: the import would pass every check
+of a PR and break the image. ESLint's `no-restricted-imports` fails one.
+
 `npm run e2e` needs backend3 already running with `LOCO_ENV=e2e` and serving
 a `dist/` built as CI builds it
 (`VITE_REPORT_MISSING_KEYS=1 VITE_CLIPBOARD_RECORDER=1 npm run build`), and

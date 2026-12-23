@@ -99,10 +99,14 @@ output never holds `rgb(` or `border-width:` and that prosemirror-model's
 `style` branch is unchanged. `src/test/stored-html.ts` has the `J` harness.
 `normaliser-round-trip.test.ts` is the importer's editor round trip
 (data-migration.md §12): `J(z) == z` for the outputs of the import
-normaliser's image fixtures (`tests/fixtures/normalise/`, which
+normaliser's embed and image fixtures (`tests/fixtures/normalise/`, which
 `vitest.config.ts` lets Vite read too), the body with images without alt
 text among them; the other normaliser outputs join it with the rest of
-N5b.
+N5b. `embed-cases.test.ts` makes every embed of
+`tests/fixtures/embed_cases.json` with the editor's own readers, insert
+commands and serialiser; the importer's `tests/domain/embed_cases.rs` must
+write the same bytes, so a change to what an embed stores changes the
+normaliser (`src/domain/normalise/embeds.rs`) and that file with it.
 The tables have their own (`serialize/tables.test.ts`,
 `tables.property.test.ts`): every canonical table is a fixed point, every
 table input reaches its pinned form in one load, a span far wider than its

@@ -11,11 +11,13 @@ Each fixture is a pair:
 - `<name>.out.html`: what `normalise` must write for it.
 
 The name starts with the step it shows: `n0-` (the parse: character
-references, tag case, line ends), `n3-` (`<center>`), `n5-` (legacy
+references, tag case, line ends), `n1-` (the oEmbed wrappers), `n2-` (the
+bare iframes: YouTube, padlet and other services), `n3-` (`<center>`), `n5-` (legacy
 presentational markup: the block rules (`p[align]`, `table[align]`, `h5` and
 `h6`, the italic `h2`, `p[lang]`) and the inline marks), `n5b-` (the
-content-v1 layout, so far its image rules: the canonical image paragraph,
-the float, the legacy height, and the image's place), `n6-` (the dead
+content-v1 layout, so far its image and embed rules: the canonical image
+paragraph, the float, the legacy height, and the place of the images and the
+embeds), `n6-` (the dead
 host's links), `n7-` (the sanitiser: one fixture per planned N7 rule, named
 after it, `n7-` and the rule's name with `-` for `_`, and one whose removals
 no step plans), `n8-` (the serialisation: only five character references
@@ -26,7 +28,9 @@ text, which are reported, never changed).
 For every pair the runner checks that the output equals `<name>.out.html`,
 that normalising `<name>.out.html` again returns it with no rule hit and no
 unplanned removal (P4), that the step of the name fired, that the text a
-reader reads is the same in both files (V5(c), compared as search text), and
+reader reads is the same in both files (V5(c), compared as search text, but
+for the address that N1 or N2 writes as the text of a link whose wrapper or
+iframe showed none, listed in the runner's `INSERTED_LINK_TEXT`), and
 that `<name>.out.html` is the sanitiser's fixed point too (N9). Since N7 runs
 in the normaliser, every output is content-v1. A fixture from which N7
 removes something that no step planned is listed in the runner's
@@ -46,14 +50,18 @@ that the editor would still change is listed in the runner's
 fails on an unlisted output with a line feed, tab or form feed in its text,
 which the editor's whitespace rule (editor.md §3.8) never leaves.
 
-The admin's suite loads the `n5b-` and `alt-` outputs into the editor and
-asserts that it saves each byte for byte
+The admin's suite loads the `n1-`, `n2-`, `n5b-` and `alt-` outputs into the
+editor and asserts that it saves each byte for byte
 (`admin/src/rich-text/normaliser-round-trip.test.ts`, data-migration.md
 §12); the other outputs join that test with N5b's structure rules
 (normaliser-tables).
-An `n5b-` output is therefore written in the editor's stored form:
+An output of these steps is therefore written in the editor's stored form:
 canonical tables and links in the input, and no white space left beside a
-moved image, which only N5b's whitespace rule removes.
+moved image or embed, which only N5b's whitespace rule removes. That the
+embeds are the ones the editor itself writes, and not only ones that it
+keeps, is the work of `tests/fixtures/embed_cases.json`, whose cases both
+suites make (`tests/domain/embed_cases.rs`,
+`admin/src/rich-text/embed-cases.test.ts`).
 
 Some inputs hold `\r\n` line ends on purpose (`n0-upper-case-markup`,
 `n3-center-around-embed`, listed in the runner's `CRLF_INPUTS`).
@@ -62,8 +70,10 @@ runner fails if one of those loses its `\r\n`.
 
 ## Adding a fixture
 
-- Every rule a later slice adds (N1, N2, N4, N5b) gets at least one pair
-  here, with its step as the prefix. The runner pins the exact hits of each
+- Every rule a later slice adds (N4, N5b) gets at least one pair here, with
+  its step as the prefix. The runner pins the exact hits of each `n1-` and
+  `n2-` pair, fails on one that it does not list, and fails when an N1 or N2
+  rule has no pair. It pins the exact hits of each
   `n5-` pair of the inline marks, fails when another `n5-` pair hits an
   inline-mark rule without being listed there, and fails when an
   inline-mark rule has no pair. It pins the exact hits of every `n5b-` pair
@@ -73,7 +83,8 @@ runner fails if one of those loses its `\r\n`.
 - Write the input by hand in the legacy form: CKEditor 4's named character
   references, upper-case tags typed in source mode, `\r\n` line ends.
   Fixtures are invented markup, never copied from production content
-  (`CLAUDE.md`, public-safety rules).
+  (`CLAUDE.md`, public-safety rules): video ids, board keys and tracking
+  parameters too.
 - Write the expected output from data-migration.md §7.1 and §7.4 and
   editor.md §3 and §9, not by copying whatever the normaliser printed.
 
@@ -82,9 +93,6 @@ runner fails if one of those loses its `\r\n`.
 Later steps change these outputs, and the admin round trip must expect
 them to:
 
-- N2 turns `n3-center-around-embed`'s legacy player into the editor's
-  YouTube node and replaces its legacy `frameborder`, which N7 now removes
-  unplanned (`UNPLANNED`, `NOT_YET_EDITOR_FORM`);
 - N5b gives the two tables of `n5-table-align` the content-v1 table shape
   (no table width, the locked `border-collapse`, `max-width` and `tbody`
   declarations, which N7 already adds), and drops the table width, which N7

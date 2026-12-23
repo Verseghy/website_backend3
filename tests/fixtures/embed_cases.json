@@ -1,0 +1,240 @@
+{
+  "description": "The embeds of content-v1 as the import normaliser and the admin's editor write them (data-migration.md §7.1, N1 and N2; editor.md §3.7). `iframe` is a legacy iframe, `stored` the canonical paragraph of the same embed, byte for byte, or null when neither side embeds it. tests/domain/embed_cases.rs runs the cases on the normaliser and admin/src/rich-text/embed-cases.test.ts on the editor. Every id, key and tracking value is invented.",
+  "cases": [
+    {
+      "name": "YouTube's own embed code",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?si=PROBApelda0000000\" width=\"560\" height=\"315\" title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a legacy iframe over http, with a start and a fixed size",
+      "iframe": "<iframe src=\"http://www.youtube.com/embed/AbCdEfGhIjK?start=95\" width=\"420\" height=\"315\" frameborder=\"0\" scrolling=\"no\" tabindex=\"0\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=95\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "the markup in an oEmbed wrapper",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?rel=0\" allow=\"autoplay\" allowfullscreen=\"\" scrolling=\"no\" style=\"border: 0; height: 100%; left: 0; position: absolute; top: 0; width: 100%;\" tabindex=\"-1\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "the cookieless host, with tracking and a fragment",
+      "iframe": "<iframe src=\" https://WWW.YouTube-NoCookie.com/embed/AbC-_fGhIjK?utm_source=proba#t=9 \"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbC-_fGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a list before the start",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?list=PLproba_0123-4&amp;start=7\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=7&amp;list=PLproba_0123-4\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a start with leading zeros",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?start=007\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=007\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a start of zero",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?start=0\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=0\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a start that is no number of seconds",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?start=1m30s\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a repeated start",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?start=5&amp;start=9\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=5\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a list that is no list id",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?list=PL%20proba&amp;start=5\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?start=5\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "an empty list",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?list=\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a percent-encoded list id",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?list=PL%70roba\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?list=PLproba\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a Mix",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?list=RDAbCdEfGhIjK\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK?list=RDAbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a playlist",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/videoseries?si=PROBApelda0000000&amp;list=PLproba\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/videoseries?list=PLproba\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "the documented form of a playlist",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed?listType=playlist&amp;list=PLproba\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/videoseries?list=PLproba\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "options that content-v1 does not keep",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?controls=0&amp;autoplay=1&amp;end=90&amp;loop=1&amp;playlist=AbCdEfGhIjK\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a title of its own, as written",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" title=\" Évzáró &quot;2019&quot; &amp; bál \"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\" Évzáró &quot;2019&quot; &amp; bál \" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a blank title",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" title=\" &nbsp;\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "the generic title with white space around it",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" title=\"YouTube video player \"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "the generic title in another case",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" title=\"Youtube Video Player\"></iframe>",
+      "stored": "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Youtube Video Player\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a video id of ten characters",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIj\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a video id of twelve characters",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjKl\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a video id with another character",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGh.jK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a path after the video id",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK/\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a playlist without its list",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/videoseries\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a list type that YouTube retired",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK?listType=search&amp;list=proba\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "the documented form without a list type",
+      "iframe": "<iframe src=\"https://www.youtube.com/embed?list=PLproba\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "another port",
+      "iframe": "<iframe src=\"https://www.youtube.com:8443/embed/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a user name in the address",
+      "iframe": "<iframe src=\"https://proba@www.youtube.com/embed/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a watch address",
+      "iframe": "<iframe src=\"https://www.youtube.com/watch?v=AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a short link",
+      "iframe": "<iframe src=\"https://youtu.be/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a protocol-relative address",
+      "iframe": "<iframe src=\"//www.youtube.com/embed/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "the bare host",
+      "iframe": "<iframe src=\"https://youtube.com/embed/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "another host",
+      "iframe": "<iframe src=\"https://player.example.org/embed/AbCdEfGhIjK\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "an iframe without an address",
+      "iframe": "<iframe></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a board as padlet's oEmbed markup has it",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" allowfullscreen=\"\" style=\"border: 0; width: 100%; height: 700px;\" tabindex=\"-1\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"700\" title=\"Padlet\" style=\"height: 700px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board with a height attribute and a title",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"400\" title=\"Ötletfal\" frameborder=\"0\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"400\" title=\"Ötletfal\" style=\"height: 400px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board whose style wins over its height attribute",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" height=\"500\" style=\"height: 300pt\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"400\" title=\"Padlet\" style=\"height: 400px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board with a height in per cent",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" style=\"height: 100%\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"608\" title=\"Padlet\" style=\"height: 608px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board with a height of part of a pixel",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" height=\"400\" style=\"height: 700.5px\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"400\" title=\"Padlet\" style=\"height: 400px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board higher than content-v1 keeps",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" height=\"2001\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"608\" title=\"Padlet\" style=\"height: 608px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board lower than content-v1 keeps",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456\" style=\"height: 99px\"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc123def456\" width=\"100%\" height=\"608\" title=\"Padlet\" style=\"height: 608px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board without a height",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc_1-2\" title=\" \"></iframe>",
+      "stored": "<p data-padlet-embed=\"\"><iframe src=\"https://padlet.com/embed/abc_1-2\" width=\"100%\" height=\"608\" title=\"Padlet\" style=\"height: 608px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
+    },
+    {
+      "name": "a board over http",
+      "iframe": "<iframe src=\"http://padlet.com/embed/abc123def456\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a board with a query",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456?x=1\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a board with a bare question mark",
+      "iframe": "<iframe src=\"https://padlet.com/embed/abc123def456?\"></iframe>",
+      "stored": null
+    },
+    {
+      "name": "a board's own page",
+      "iframe": "<iframe src=\"https://padlet.com/proba/abc123def456\"></iframe>",
+      "stored": null
+    }
+  ]
+}
