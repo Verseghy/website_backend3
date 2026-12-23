@@ -11,9 +11,145 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.7.0"
+    "version": "1.8.0"
   },
   "paths": {
+    "/api/v1/archive": {
+      "get": {
+        "tags": [
+          "archive"
+        ],
+        "summary": "The months that have published posts, the newest first.",
+        "description": "One row for each calendar month (Europe/Budapest) in which at least one\npublished post has its date, with the number of those posts. A month\nwithout posts is not listed. The posts of a listed month are at\n`/api/v1/archive/{year}/{month}`, with the row's `year` and `month`.",
+        "operationId": "listArchiveMonths",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The months that have published posts, the newest first; `[]` while no post is published.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveMonth"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/archive/{year}/{month}": {
+      "get": {
+        "tags": [
+          "archive"
+        ],
+        "summary": "The published posts of one month, the newest first.",
+        "description": "Every published post whose date lies in the calendar month, from its first\nday to its last, by date, and of two posts of one day the one with the\nhigher id first. A plain array, not paged; a month without posts is `[]`.\nEach item is the card of a post list; the post's body and gallery are in\n`/api/v1/posts/{id}`. A year outside 1 to 9999 or a month outside 1 to 12\nis `400 invalid_date`.",
+        "operationId": "listArchiveMonthPosts",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "The calendar year, 1 to 9999.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 9999,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "month",
+            "in": "path",
+            "description": "The month of that year: 1 for January to 12 for December.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 12,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The month's published posts, the newest first; `[]` for a month without any.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PostSummary"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`invalid_date`: `year` is not 1 to 9999, or `month` is not 1 to 12.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
       "get": {
         "tags": [
@@ -428,6 +564,37 @@ expression: document
   },
   "components": {
     "schemas": {
+      "ArchiveMonth": {
+        "type": "object",
+        "description": "One calendar month that has published posts, with their number.",
+        "required": [
+          "year",
+          "month",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many published posts have their date in this month, at least 1.",
+            "minimum": 1
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The month of that year: 1 for January to 12 for December.",
+            "maximum": 12,
+            "minimum": 1
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The calendar year.",
+            "maximum": 9999,
+            "minimum": 1
+          }
+        }
+      },
       "Author": {
         "type": "object",
         "description": "An author: the person or group that posts are published under, such as\na club or the editorial team, with a short introduction and a picture.",

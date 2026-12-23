@@ -41,6 +41,15 @@
 //!   that 31 December, so its answer lists the days before it (2099-W53's
 //!   Monday to Thursday) or none, as the public month bounds still take
 //!   every year up to 9999 (ADR 0041, D122).
+//! - **`{year}` and `{month}`** ([`year_month`]): ASCII digits each, a
+//!   calendar year from 1 to 9999 (DEC-13) and a month from 1 to 12; leading
+//!   zeros are accepted, as for `{id}`. Otherwise [`Rejection::Year`] or
+//!   [`Rejection::Month`], both `400 invalid_date`: unlike a week, each of
+//!   the two is right or wrong by itself, so the answer can say which one is
+//!   wrong (public-api.md §8). The two make one month of the school's
+//!   calendar (`super::calendar_month::CalendarMonth`), and every year of
+//!   the range has its twelve months, those after the last day that backend3
+//!   can store included (ADR 0041, D122).
 //! - **`{slug}`** ([`slug`]): any text of at most [`SLUG_MAX_CHARS`]
 //!   characters without U+0000, as it is: never trimmed, lower-cased or
 //!   checked against the form of a stored slug, because a page is found by
@@ -83,9 +92,8 @@
 //! parameter's rejection, because such a value is not digits either, and no
 //! stored slug, which is ASCII (ADR 0018 §2.1).
 //!
-//! The other rows of §2.5 (`{year}`, `{month}` and `q`) join this
-//! module with the endpoint slices that read them, each as a [`Rejection`]
-//! variant at its place in the check order.
+//! The last row of §2.5, `q`, joins this module with the endpoint slice that
+//! reads it, as a [`Rejection`] variant at its place in the check order.
 
 use std::borrow::Cow;
 
@@ -93,8 +101,10 @@ use chrono::{Datelike, Days, NaiveDate, Weekday};
 use url::form_urlencoded;
 
 use super::{
+    calendar_month::{CalendarMonth, LAST_MONTH},
     canteen::week::{CanteenWeek, WeekError},
     cursor::{Cursor, CursorError},
+    date_text::{FIRST_YEAR, LAST_YEAR},
     slug::SLUG_MAX_CHARS,
 };
 
@@ -104,6 +114,14 @@ pub const MAX_ID: i64 = 9_007_199_254_740_991;
 
 /// The most characters (Unicode scalar values) a `token` may have.
 pub const MAX_TOKEN_CHARS: usize = 255;
+
+/// The path parameter that names a calendar year, as the path template
+/// writes it.
+pub const YEAR_PARAM: &str = "year";
+
+/// The path parameter that names a month of the year, as the path template
+/// writes it.
+pub const MONTH_PARAM: &str = "month";
 
 /// The query parameter that sets the page size of a paged list.
 pub const LIMIT_PARAM: &str = "limit";
@@ -136,6 +154,14 @@ pub enum Rejection {
     /// an `{id}` and a week, so their order among the path parameters
     /// decides nothing yet.
     Week,
+    /// A path `{year}` that is not digits or is outside 1 to 9999:
+    /// `400 invalid_date`. No route has it together with an `{id}`, a week
+    /// or a slug, so its place among them decides nothing yet; it comes
+    /// before the month, as in the path.
+    Year,
+    /// A path `{month}` that is not digits or is outside 1 to 12:
+    /// `400 invalid_date`.
+    Month,
     /// A path `{slug}` longer than [`SLUG_MAX_CHARS`] or with U+0000, which
     /// no stored slug can equal: `404 not_found`, without a database query.
     /// A path parameter, so it comes before the query parameters; the one
@@ -158,9 +184,11 @@ pub enum Rejection {
 impl Rejection {
     /// Every rejection, in the check order of public-api.md §8. The cursor's
     /// is listed with its first reason; its reasons share one place.
-    pub const CHECK_ORDER: [Self; 7] = [
+    pub const CHECK_ORDER: [Self; 9] = [
         Self::Id,
         Self::Week,
+        Self::Year,
+        Self::Month,
         Self::Slug,
         Self::Limit,
         Self::Cursor(CursorError::WrongFormat),
@@ -176,6 +204,8 @@ impl Rejection {
         match self {
             Self::Id => "id",
             Self::Week => WEEK_PARAMS,
+            Self::Year => YEAR_PARAM,
+            Self::Month => MONTH_PARAM,
             Self::Slug => "slug",
             Self::Limit => LIMIT_PARAM,
             Self::Cursor(_) => BEFORE_PARAM,
@@ -341,6 +371,33 @@ pub fn iso_week(iso_year: &str, iso_week: &str) -> Result<IsoWeek, Rejection> {
             WeekError::NotDigits | WeekError::YearOutOfRange { .. } | WeekError::NoSuchWeek { .. },
         ) => Err(Rejection::Week),
     }
+}
+
+/// Checks the path `{year}` and `{month}` of
+/// `GET /api/v1/archive/{year}/{month}` (public-api.md §2.5, §7.7).
+///
+/// - `year`: the year's path segment, as axum decoded it.
+/// - `month`: the month's path segment, as axum decoded it.
+///
+/// Each is ASCII digits only (no sign, no space, no other digit of Unicode,
+/// not empty), leading zeros accepted, so `2026/01` is `2026/1`.
+///
+/// # Errors
+///
+/// [`Rejection::Year`] unless `year` is a calendar year from 1 to 9999, and
+/// then [`Rejection::Month`] unless `month` is 1 to 12: when both are wrong,
+/// the year is reported.
+pub fn year_month(year: &str, month: &str) -> Result<CalendarMonth, Rejection> {
+    let first_year = u64::from(FIRST_YEAR.unsigned_abs());
+    let last_year = u64::from(LAST_YEAR.unsigned_abs());
+    let year = decimal_in(year, first_year, last_year)
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or(Rejection::Year)?;
+    decimal_in(month, 1, u64::from(LAST_MONTH))
+        .and_then(|value| u32::try_from(value).ok())
+        // Every checked year has each of the twelve months.
+        .and_then(|month| CalendarMonth::new(year, month))
+        .ok_or(Rejection::Month)
 }
 
 /// Checks the path `{slug}` of `GET /api/v1/pages/{slug}` (public-api.md
@@ -713,6 +770,8 @@ mod tests {
             [
                 Rejection::Id,
                 Rejection::Week,
+                Rejection::Year,
+                Rejection::Month,
                 Rejection::Slug,
                 Rejection::Limit,
                 Rejection::Cursor(CursorError::WrongFormat),
@@ -731,11 +790,13 @@ mod tests {
         let place = |rejection: Rejection| match rejection {
             Rejection::Id => 0,
             Rejection::Week => 1,
-            Rejection::Slug => 2,
-            Rejection::Limit => 3,
-            Rejection::Cursor(_) => 4,
-            Rejection::Featured => 5,
-            Rejection::Token => 6,
+            Rejection::Year => 2,
+            Rejection::Month => 3,
+            Rejection::Slug => 4,
+            Rejection::Limit => 5,
+            Rejection::Cursor(_) => 6,
+            Rejection::Featured => 7,
+            Rejection::Token => 8,
         };
         for (index, rejection) in Rejection::CHECK_ORDER.into_iter().enumerate() {
             assert_eq!(place(rejection), index, "{rejection:?}");
@@ -747,7 +808,7 @@ mod tests {
             CursorError::InvalidId,
         ] {
             let cursor = Rejection::Cursor(reason);
-            assert_eq!(place(cursor), 4, "{reason:?}");
+            assert_eq!(place(cursor), 6, "{reason:?}");
             assert!(Rejection::Limit < cursor && cursor < Rejection::Featured);
         }
         // The smallest rejection is the one to answer.
@@ -756,6 +817,10 @@ mod tests {
         // A week is a path parameter: it comes before every query check.
         let week_and_query = [Rejection::Token, Rejection::Limit, Rejection::Week];
         assert_eq!(week_and_query.iter().min(), Some(&Rejection::Week));
+        // So are a year and a month, the year first.
+        let month_and_query = [Rejection::Limit, Rejection::Month, Rejection::Year];
+        assert_eq!(month_and_query.iter().min(), Some(&Rejection::Year));
+        assert_eq!(month_and_query[..2].iter().min(), Some(&Rejection::Month));
         // So is a slug, although its refusal is a `404` like the token's.
         let slug_and_query = [Rejection::Token, Rejection::Limit, Rejection::Slug];
         assert_eq!(slug_and_query.iter().min(), Some(&Rejection::Slug));
@@ -961,6 +1026,70 @@ mod tests {
     }
 
     #[test]
+    fn months_are_a_year_from_1_to_9999_and_a_month_from_1_to_12() {
+        for (year, month, expected) in [
+            ("2026", "10", (2026, 10)),
+            ("2025", "12", (2025, 12)),
+            // The first and the last month of §2.5's years (§7.7).
+            ("1", "1", (1, 1)),
+            ("9999", "12", (9999, 12)),
+            // A month that backend3 stores no day of is a month too (ADR
+            // 0041 §2 bounds only what is stored).
+            ("2100", "1", (2100, 1)),
+            // Leading zeros are accepted, as for `{id}` (§2.5).
+            ("2026", "01", (2026, 1)),
+            ("0001", "01", (1, 1)),
+            (
+                "0000000000000000002026",
+                "0000000000000000000010",
+                (2026, 10),
+            ),
+        ] {
+            let checked = year_month(year, month)
+                .unwrap_or_else(|rejection| panic!("{year}/{month}: {rejection:?}"));
+            assert_eq!(
+                (checked.year(), checked.month()),
+                expected,
+                "{year}/{month}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_years_and_months_are_invalid_and_the_year_is_reported_first() {
+        // `0`, `10000`, `13` and `ab` are the cases public-api.md §7.7 names.
+        let wrong = [
+            "",
+            "0",
+            "000",
+            "ab",
+            "+1",
+            "-1",
+            " 1",
+            "1 ",
+            "1.0",
+            "1e1",
+            "0x1",
+            "\u{ff11}",
+            "\u{663}",
+            "1\0",
+            "%31",
+            "99999999999999999999999",
+        ];
+        for raw in wrong.into_iter().chain(["10000", "2026-10", "4294969322"]) {
+            assert_eq!(year_month(raw, "1"), Err(Rejection::Year), "{raw:?}/1");
+            assert_eq!(year_month(raw, "13"), Err(Rejection::Year), "{raw:?}/13");
+        }
+        for raw in wrong.into_iter().chain(["13", "100", "4294967297", "jan"]) {
+            assert_eq!(
+                year_month("2026", raw),
+                Err(Rejection::Month),
+                "2026/{raw:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_week_is_checked_before_the_query() {
         // `/api/v1/canteen/2025/53?limit=0`: the week is the one reported,
         // as every path parameter is (§8).
@@ -988,6 +1117,8 @@ mod tests {
     fn rejections_name_their_parameter() {
         assert_eq!(Rejection::Id.parameter(), "id");
         assert_eq!(Rejection::Week.parameter(), "isoYear/isoWeek");
+        assert_eq!(Rejection::Year.parameter(), "year");
+        assert_eq!(Rejection::Month.parameter(), "month");
         assert_eq!(Rejection::Slug.parameter(), "slug");
         assert_eq!(Rejection::Limit.parameter(), "limit");
         assert_eq!(
@@ -1030,6 +1161,8 @@ mod tests {
             let _ = id(&raw);
             let _ = iso_week(&raw, &name);
             let _ = iso_week(&name, &raw);
+            let _ = year_month(&raw, &name);
+            let _ = year_month("2026", &raw);
             let _ = slug(&raw);
             let _ = limit(Some(&raw));
             let _ = before(Some(&raw));
@@ -1120,6 +1253,34 @@ mod tests {
                 );
                 prop_assert_eq!(Some(u128::from(checked.iso_week())), reference_value(&week));
             }
+        }
+
+        #[test]
+        fn a_month_is_accepted_exactly_when_both_segments_are_digits_in_range(
+            year in prop_oneof![parameter_values(), "0{0,3}[0-9]{1,5}"],
+            month in prop_oneof![parameter_values(), "0{0,3}[0-9]{1,2}"],
+        ) {
+            let expected_year = reference_value(&year)
+                .filter(|value| (1..=9999).contains(value))
+                .ok_or(Rejection::Year);
+            let expected = expected_year.and_then(|year| {
+                reference_value(&month)
+                    .filter(|value| (1..=12).contains(value))
+                    .map(|month| (Some(year), month))
+                    .ok_or(Rejection::Month)
+            });
+            prop_assert_eq!(
+                year_month(&year, &month).map(|checked| {
+                    (
+                        u128::try_from(checked.year()).ok(),
+                        u128::from(checked.month()),
+                    )
+                }),
+                expected,
+                "{:?}/{:?}",
+                year,
+                month
+            );
         }
 
         #[test]

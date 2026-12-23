@@ -18,7 +18,10 @@
 //! [`Model::find_live_visible_page`], the one paged read of every public post
 //! list ([`VisibleList`] names which posts a list holds): the keyset of
 //! public-api.md §5.3, a page of [`VisiblePostSummaryRow`]s, and the page's
-//! live authors and labels in one query each ([`VisiblePostPage`]).
+//! live authors and labels in one query each ([`VisiblePosts`]). The archive
+//! reads the same rows for one month, not paged
+//! ([`Model::find_live_visible_between`]), and counts the visible posts of
+//! each month ([`Model::count_live_visible_by_month`]).
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked [`PostInput`], the only value they
@@ -124,8 +127,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    ops::Range,
 };
 
+use chrono::{DateTime, NaiveDate, Utc};
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
@@ -201,6 +206,19 @@ const LABEL_IDS_SQL: &str = "ARRAY(SELECT post_labels.label_id FROM post_labels 
 /// as a range of the index `posts_published_date_id_idx`. The day became
 /// its instant in Rust, never in SQL (ADR 0010 point 5).
 const OLDER_THAN_SQL: &str = "(posts.date, posts.id) < ($1, $2)";
+
+/// The first day of the Budapest calendar month of `posts.date`, a `date`:
+/// what the archive's months (public-api.md §7.6) and the dashboard's
+/// (`dashboard`, ADR 0019 §6) are grouped by, so that a post counts in the
+/// same month in both.
+///
+/// The column stores the Budapest midnight of a day, which is 22:00 or 23:00
+/// UTC of the day before, so in the session's zone, UTC, a post of the first
+/// of a month would count in the month before. SQL that takes a month from
+/// an instant therefore names the school's zone (ADR 0010 points 4 and 10;
+/// `crate::domain::budapest::ZONE_NAME`), and truncates the wall time that
+/// this gives, which has no zone any more.
+const MONTH_SQL: &str = "(date_trunc('month', posts.date AT TIME ZONE 'Europe/Budapest'))::date";
 
 impl Trashable for Entity {
     type Snapshot = PostRevision;
@@ -481,23 +499,64 @@ pub enum VisibleList {
     Featured,
 }
 
-/// One page of a public post list, with what its items name, each read in
-/// one query for the whole page (public-api.md §7.1, point 4).
+/// Posts of a public list, with what its items name, each read in one query
+/// for all of them (public-api.md §7.1, point 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisiblePostPage {
-    /// The page's posts, `date DESC, id DESC`, at most the page's limit.
+pub struct VisiblePosts {
+    /// The posts, `date DESC, id DESC`.
     pub rows: Vec<VisiblePostSummaryRow>,
-    /// The live authors of the page's posts, by id. A post whose author is
-    /// missing here, which no write leaves, is the caller's to report.
+    /// The live authors of the posts, by id. A post whose author is missing
+    /// here, which no write leaves, is the caller's to report.
     pub authors: BTreeMap<i64, authors::Model>,
-    /// The live labels of the page's posts, by post id, the highest label
-    /// id first; a post without a live label has no entry
+    /// The live labels of the posts, by post id, the highest label id first;
+    /// a post without a live label has no entry
     /// (`labels::Model::find_live_of_posts`).
     pub labels: BTreeMap<i64, Vec<labels::Model>>,
+}
+
+/// One page of a paged public post list (public-api.md §5.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisiblePostPage {
+    /// The page's posts, at most the page's limit.
+    pub posts: VisiblePosts,
     /// Whether at least one more post of the same list, older than the
     /// page's last, exists: the page info's `hasPreviousPage` (§5.4).
     /// `false` for an empty page.
     pub has_older: bool,
+}
+
+/// One calendar month with visible posts, as the archive counts them
+/// (public-api.md §6.5, §7.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromQueryResult)]
+pub struct VisibleMonthRow {
+    /// The month's first day in the school's calendar. Never NULL: every
+    /// published post has a date (`posts_published_has_date`).
+    pub first_day: NaiveDate,
+    /// How many visible posts have their date in the month, at least 1.
+    pub posts: i64,
+}
+
+impl VisiblePosts {
+    /// The posts `rows` with their live authors and labels, each read in one
+    /// query for all of them. Neither query runs when there is no post.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `rows`: the posts, in the order of the list, which is kept.
+    async fn of_rows<C>(db: &C, rows: Vec<VisiblePostSummaryRow>) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        let author_ids: Vec<i64> = rows.iter().filter_map(|row| row.author_id).collect();
+        let post_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        // Each reads nothing for an empty list.
+        let authors = authors::Model::find_live_by_ids(db, &author_ids).await?;
+        let labels = labels::Model::find_live_of_posts(db, &post_ids).await?;
+        Ok(Self {
+            rows,
+            authors,
+            labels,
+        })
+    }
 }
 
 impl LinkRow {
@@ -1001,36 +1060,81 @@ impl Model {
             select = select.filter(Expr::cust_with_values(OLDER_THAN_SQL, values));
         }
         let page_size = usize::from(limit.get());
-        let mut rows = select
-            .select_only()
-            .columns([
-                Column::Id,
-                Column::Title,
-                Column::Description,
-                Column::Color,
-                Column::Date,
-                Column::IndexImage,
-                Column::AuthorId,
-            ])
-            .order_by_desc(Column::Date)
-            .order_by_desc(Column::Id)
+        let mut rows = summaries_newest_first(select)
             .limit(u64::from(limit.get()) + 1)
             .into_model::<VisiblePostSummaryRow>()
             .all(db)
             .await?;
         let has_older = rows.len() > page_size;
         rows.truncate(page_size);
-        let author_ids: Vec<i64> = rows.iter().filter_map(|row| row.author_id).collect();
-        let post_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-        // Each reads nothing for an empty page.
-        let authors = authors::Model::find_live_by_ids(db, &author_ids).await?;
-        let labels = labels::Model::find_live_of_posts(db, &post_ids).await?;
         Ok(VisiblePostPage {
-            rows,
-            authors,
-            labels,
+            posts: VisiblePosts::of_rows(db, rows).await?,
             has_older,
         })
+    }
+
+    /// Every visible post whose date lies in `dates`, the newest first, with
+    /// their live authors and labels: the posts of one archive month
+    /// (public-api.md §7.7), not paged.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `dates`: the range of stored dates, its start included and its end
+    ///   excluded, for example the bounds of a month
+    ///   (`crate::domain::calendar_month::CalendarMonth::bounds`).
+    ///
+    /// The bare column is compared with two instants that Rust converted from
+    /// their days (ADR 0010 point 5), so the read is a range of the index
+    /// `posts_published_date_id_idx`, whose order, `date DESC, id DESC`, is
+    /// the answer's. Three queries whatever the number of posts, and one for
+    /// a range without any, as for a page ([`Self::find_live_visible_page`]).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_visible_between<C>(
+        db: &C,
+        dates: Range<DateTime<Utc>>,
+    ) -> ModelResult<VisiblePosts>
+    where
+        C: ConnectionTrait,
+    {
+        let select = Self::find_live_visible()
+            .filter(Column::Date.gte(dates.start.fixed_offset()))
+            .filter(Column::Date.lt(dates.end.fixed_offset()));
+        let rows = summaries_newest_first(select)
+            .into_model::<VisiblePostSummaryRow>()
+            .all(db)
+            .await?;
+        VisiblePosts::of_rows(db, rows).await
+    }
+
+    /// The calendar months that have visible posts, the newest first, each
+    /// with the number of its posts: the archive's index (public-api.md
+    /// §7.6). A month without posts has no row.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// One query, which reads every visible post once: the months are counted
+    /// from the posts on every request, so there is no copy that a save could
+    /// leave out of date. PostgreSQL scans the table for it: nearly every post
+    /// is visible, so a range of an index would leave out next to nothing.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn count_live_visible_by_month<C>(db: &C) -> ModelResult<Vec<VisibleMonthRow>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live_visible()
+            .select_only()
+            .column_as(Expr::cust(MONTH_SQL), "first_day")
+            .column_as(Column::Id.count(), "posts")
+            .group_by(Expr::cust(MONTH_SQL))
+            .order_by_desc(Expr::cust(MONTH_SQL))
+            .into_model::<VisibleMonthRow>()
+            .all(db)
+            .await?)
     }
 
     /// Creates the seed's posts that no live post names yet: the invented
@@ -1596,6 +1700,28 @@ impl ActiveModel {
     }
 }
 
+/// `select` with the columns of a [`VisiblePostSummaryRow`], in the order of
+/// every public post list, `date DESC, id DESC` (public-api.md §5.3): the
+/// newest first, and of two posts of one day the higher id.
+///
+/// - `select`: the visible posts to list ([`Model::find_live_visible`] with
+///   the list's filter).
+fn summaries_newest_first(select: Select<Entity>) -> Select<Entity> {
+    select
+        .select_only()
+        .columns([
+            Column::Id,
+            Column::Title,
+            Column::Description,
+            Column::Color,
+            Column::Date,
+            Column::IndexImage,
+            Column::AuthorId,
+        ])
+        .order_by_desc(Column::Date)
+        .order_by_desc(Column::Id)
+}
+
 /// Checks that a save names live records only (POS-H11), in the order of the
 /// post form: the labels that it adds, then its author, which a published
 /// post must have.
@@ -1789,4 +1915,18 @@ async fn record_save(
     };
     activity_log::record(txn, actor, entry).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_s_month_is_taken_in_the_school_s_zone() {
+        // ADR 0010 point 10: the literal names the one zone that Rust
+        // converts the same dates in. What the archive and the dashboard
+        // count with it is tested in tests/models/posts.rs and
+        // tests/models/dashboard.rs.
+        assert_eq!(MONTH_SQL.matches(budapest::ZONE_NAME).count(), 1);
+    }
 }

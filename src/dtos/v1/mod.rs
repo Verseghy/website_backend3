@@ -7,6 +7,8 @@
 //! these types, such as `#[schema(required = true)]` on every `Option`
 //! field, are in docs/design/openapi-spike.md §3.
 //!
+//! - [`archive`]: the `ArchiveMonth` of `GET /api/v1/archive` and the path
+//!   parameters of a month (public-api.md §6.5).
 //! - [`canteen`]: the `CanteenDay` and `CanteenMenu` of
 //!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CanteenWeek` of the
 //!   current weeks and the path parameters of a week (public-api.md §6.6).
@@ -27,6 +29,7 @@
 //! The other response types arrive with the public endpoint slices (ADR 0025
 //! §3, class (c)).
 
+pub mod archive;
 pub mod authors;
 pub mod canteen;
 pub mod error;

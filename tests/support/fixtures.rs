@@ -127,6 +127,10 @@ pub const FIXTURES: &[Fixture] = &[
         load: posts::load_featured_posts,
     },
     Fixture {
+        name: "Month edges",
+        load: posts::load_month_edges,
+    },
+    Fixture {
         name: "Empty body",
         load: posts::load_empty_body,
     },

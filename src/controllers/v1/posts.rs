@@ -153,7 +153,7 @@ use crate::{
     },
     models::{
         authors, labels,
-        posts::{self, VisibleList, VisiblePostPage, VisiblePostSummaryRow},
+        posts::{self, VisibleList, VisiblePostPage, VisiblePostSummaryRow, VisiblePosts},
     },
 };
 
@@ -466,6 +466,38 @@ fn post_summary(
     })
 }
 
+/// The wire forms of the posts of a list, in its order (public-api.md §6.1):
+/// the items of a paged list and of an archive month alike.
+///
+/// - `base`: `media.public_base_url`, the start of every media URL.
+/// - `warnings`: the once-log of the row warnings.
+/// - `posts`: the posts that the model read, with their live authors and
+///   labels.
+///
+/// # Errors
+///
+/// An internal error that names the post, for a stored date that
+/// [`post_summary`] refuses.
+pub(super) fn post_items(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    posts: VisiblePosts,
+) -> Result<Vec<PostSummary>> {
+    let VisiblePosts {
+        rows,
+        authors,
+        mut labels,
+    } = posts;
+    rows.into_iter()
+        .map(|post| {
+            let live = post.author_id.and_then(|id| authors.get(&id).cloned());
+            let author = answered_author(warnings, post.id, post.author_id, live);
+            let labels = labels.remove(&post.id).unwrap_or_default();
+            post_summary(base, warnings, post, author, labels)
+        })
+        .collect()
+}
+
 /// The wire form of one page of a post list (public-api.md §5.4, §6.3).
 ///
 /// - `base`: `media.public_base_url`, the start of every media URL.
@@ -476,24 +508,11 @@ fn post_summary(
 /// # Errors
 ///
 /// An internal error that names the post, for a stored date that
-/// [`post_summary`] refuses, and for a last post whose id no cursor can
+/// [`post_items`] refuses, and for a last post whose id no cursor can
 /// carry, above 2^53 − 1, which no stored post reaches.
 fn post_list(base: &BaseUrl, warnings: &RowWarnings, page: VisiblePostPage) -> Result<PostList> {
-    let VisiblePostPage {
-        rows,
-        authors,
-        mut labels,
-        has_older,
-    } = page;
-    let items = rows
-        .into_iter()
-        .map(|post| {
-            let live = post.author_id.and_then(|id| authors.get(&id).cloned());
-            let author = answered_author(warnings, post.id, post.author_id, live);
-            let labels = labels.remove(&post.id).unwrap_or_default();
-            post_summary(base, warnings, post, author, labels)
-        })
-        .collect::<Result<Vec<PostSummary>>>()?;
+    let VisiblePostPage { posts, has_older } = page;
+    let items = post_items(base, warnings, posts)?;
     let end_cursor = items
         .last()
         .map(|last| {
@@ -922,9 +941,11 @@ mod tests {
         has_older: bool,
     ) -> VisiblePostPage {
         VisiblePostPage {
-            rows,
-            authors: [(3, author(Some("c.png")))].into_iter().collect(),
-            labels: labels.into_iter().collect(),
+            posts: VisiblePosts {
+                rows,
+                authors: [(3, author(Some("c.png")))].into_iter().collect(),
+                labels: labels.into_iter().collect(),
+            },
             has_older,
         }
     }
