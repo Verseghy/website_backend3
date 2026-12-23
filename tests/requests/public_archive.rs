@@ -94,8 +94,9 @@ fn month_path(year: &str, month: &str) -> String {
 /// Asserts what every cacheable `200` of a public route carries
 /// (public-api.md §9, §16.2): JSON, `no-cache`, the weak `ETag` of exactly
 /// its body and the CORS header, and a body that matches the operation's
-/// declared schema with no twin in it; and returns the body. The author
-/// routes' tests use it too.
+/// declared schema with no twin in it; and returns the body. The tests of the
+/// search use it too, and those of the author and label routes through
+/// `public_record_routes`.
 ///
 /// - `server`: the test server.
 /// - `response`: the answer.

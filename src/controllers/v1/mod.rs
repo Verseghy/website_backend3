@@ -62,6 +62,9 @@
 //!   preview), the error mapper and the `304` middleware.
 //! - [`canteen`]: `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of
 //!   the canteen's menus (public-api.md §7.8).
+//! - [`labels`]: `GET /api/v1/labels/{id}`, one label, and
+//!   `GET /api/v1/labels/{id}/posts`, the published posts that carry it a page
+//!   at a time (public-api.md §7.5).
 //! - [`media`]: the base of every absolute media URL (public-api.md §2.3),
 //!   the handle that `App::after_context` stores.
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
@@ -105,6 +108,7 @@ pub mod archive;
 pub mod authors;
 pub mod caching;
 pub mod canteen;
+pub mod labels;
 pub mod media;
 pub mod openapi;
 pub mod pages;
@@ -143,6 +147,7 @@ pub fn routes() -> Routes {
         .merge(openapi::routes())
         .merge(posts::routes())
         .merge(authors::routes())
+        .merge(labels::routes())
         .merge(archive::routes())
         .merge(site_settings::routes())
         .merge(canteen::routes())

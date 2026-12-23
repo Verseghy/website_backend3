@@ -1,6 +1,7 @@
 //! The labels of the public read API (public-api.md §6.4): the `Label` that
-//! a post's `labels` list holds (§6.1, §6.2, where it is called `LabelRef`),
-//! and that the label endpoints of later slices answer (§7.5).
+//! `GET /api/v1/labels/{id}` answers (§7.5) and that a post's `labels` list
+//! holds (§6.1, §6.2, where it is called `LabelRef`); and `LabelPath`, the
+//! path parameter of the two label routes as the document describes it.
 //!
 //! The members are the allow-list of ADR 0005: the id, the name and the
 //! colour, and nothing else of the stored row (neither its audit columns nor
@@ -11,7 +12,7 @@
 //! reader are `//` comments.
 
 use serde::Serialize;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 /// A label, such as „Hírek”: a topic that posts are filed under, with the
 /// colour of its chip.
@@ -31,11 +32,27 @@ pub struct Label {
     pub color: String,
 }
 
+/// The path parameter of `GET /api/v1/labels/{id}` and
+/// `GET /api/v1/labels/{id}/posts` (public-api.md §2.5, §7.5).
+// For the document only: the handlers read the segment as text and check it
+// with `v1_params::id`, so that every refused value is the documented
+// `400 invalid_id`, never axum's own rejection. `authors::AuthorPath` is the
+// same number under another published description, which utoipa takes from
+// the field's doc comment, so each has its own type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoParams)]
+#[into_params(parameter_in = Path)]
+pub struct LabelPath {
+    /// The label's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are
+    /// allowed.
+    #[param(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
+    pub id: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use utoipa::PartialSchema;
+    use utoipa::{IntoParams, PartialSchema};
 
     use super::*;
 
@@ -73,6 +90,26 @@ mod tests {
             r"^#[0-9A-Fa-f]{6}$"
         );
         assert_eq!(schema["properties"]["name"]["type"], "string");
+    }
+
+    #[test]
+    fn the_path_parameter_is_the_required_id_with_its_range() {
+        let parameters = serde_json::to_value(LabelPath::into_params(|| None)).expect("serializes");
+        let parameters = parameters.as_array().expect("a list");
+        assert_eq!(parameters.len(), 1);
+        let id = &parameters[0];
+        assert_eq!(
+            (&id["name"], &id["in"], &id["required"]),
+            (&json!("id"), &json!("path"), &json!(true))
+        );
+        assert_eq!(id["schema"]["minimum"], 1);
+        assert_eq!(id["schema"]["maximum"], 9_007_199_254_740_991_i64);
+        assert!(
+            id["description"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("The label's id")),
+            "{id}"
+        );
     }
 
     proptest! {

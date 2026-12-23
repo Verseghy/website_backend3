@@ -560,13 +560,16 @@ public DTOs and operations that steps 2 and 5 follow.
    which holds the handles that the items need and is taken before the first
    query. A filter by a term, as `VisibleList::Search`'s, matches through
    `models::search` only. A list of the posts under one record, as an author's
-   (`controllers::v1::authors`), checks its `{id}` and its paging with
-   `posts::record_list_request`, answers `404` when
-   `posts::found(<the record's live finder>)` is `None`, and only then its
-   page; its operation documents the paging with `PostPageQuery`. A post list
-   that is not paged, as an archive month, reads a range of dates with
-   `posts::Model::find_live_visible_between`; both make their items with
-   `controllers::v1::posts::post_items`. A calendar month is a
+   (`controllers::v1::authors`) or a label's (`controllers::v1::labels`),
+   checks its `{id}` and its paging with `posts::record_list_request`, asks
+   the record's live finder in the handler and passes what it answered to
+   `PostPages::answer_under`, which makes a missing record the `404` and only
+   then reads the page; its operation documents the paging with
+   `PostPageQuery`. The request tests of such a list start from
+   `tests/requests/public_record_routes.rs`, which has the rules that name no
+   record. A post list that is not paged, as an archive month, reads a range
+   of dates with `posts::Model::find_live_visible_between`; both make their
+   items with `controllers::v1::posts::post_items`. A calendar month is a
    `domain::calendar_month::CalendarMonth`: `v1_params::year_month` reads one
    from a path, and `bounds()` gives the Budapest midnights that a stored
    date is compared with. The handler reads rows only through such

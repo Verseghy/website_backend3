@@ -37,10 +37,11 @@
 //! - **What the other lists share.** Every paged post list (§5.1) checks its
 //!   paging with [`Paging`] and answers its page through [`PostPages`], so
 //!   they differ only in the [`VisibleList`] that they read. A list under one
-//!   record, as an author's (`super::authors`), reads its path and its query
-//!   with [`record_list_request`] and asks for the live record first
-//!   ([`found`]). An archive month, which is not paged, makes its items with
-//!   [`post_items`].
+//!   record, an author's (`super::authors`) or a label's (`super::labels`),
+//!   reads its path and its query with [`record_list_request`], asks for the
+//!   live record first and answers with [`PostPages::answer_under`], the one
+//!   place that makes a missing record the `404`. An archive month, which is
+//!   not paged, makes its items with [`post_items`].
 //!
 //! **The search** is the list narrowed to the posts whose title, description
 //! or body text contains the term `q`: the same order, paging, items and page
@@ -443,14 +444,20 @@ fn author_image_url(
 ///
 /// - `labels`: the post's live labels.
 fn wire_labels(labels: Vec<labels::Model>) -> Vec<Label> {
-    labels
-        .into_iter()
-        .map(|label| Label {
-            id: label.id,
-            name: label.name,
-            color: label.color,
-        })
-        .collect()
+    labels.into_iter().map(wire_label).collect()
+}
+
+/// The wire form of a live label (public-api.md §6.4): the label's own
+/// answer (§7.5), and each label of a post (§6.1). These three members are
+/// all that is public of the stored row.
+///
+/// - `label`: the live label.
+pub(super) fn wire_label(label: labels::Model) -> Label {
+    Label {
+        id: label.id,
+        name: label.name,
+        color: label.color,
+    }
 }
 
 /// The author that a post's answer names: its live author, or `None`, with
@@ -699,10 +706,10 @@ pub(super) fn path_id(
     v1_params::id(&raw)
 }
 
-/// The checked request of a list of the posts under one record, as an
-/// author's (public-api.md §7.4): the record's id, then the paging, in the
-/// order of §8. Such a list has no `featured` (DEC-8), which is ignored like
-/// every other parameter (§2.1).
+/// The checked request of a list of the posts under one record, an author's
+/// or a label's (public-api.md §7.4, §7.5): the record's id, then the paging,
+/// in the order of §8. Such a list has no `featured` (DEC-8), which is ignored
+/// like every other parameter (§2.1).
 ///
 /// - `id`: the path segment, as [`path_id`] takes it.
 /// - `raw`: the request's query string, undecoded, or `None` without one.
@@ -780,6 +787,37 @@ impl PostPages {
         let before = paging.before.map(keyset).transpose()?;
         let page = posts::Model::find_live_visible_page(db, list, before, paging.limit).await?;
         caching::cacheable_json(&post_list(&self.media.base, &self.warnings, page)?)
+    }
+
+    /// The answer of a list of the posts under one record, an author's or a
+    /// label's (public-api.md §7.4, §7.5): the page of `list` as
+    /// [`Self::answer`] makes it, or the public `404` when the record is
+    /// missing or in the trash, whatever posts still name it (§3), so that
+    /// neither is told from the other. A live record without a post of its
+    /// own is the empty page.
+    ///
+    /// - `db`: the connection to read with.
+    /// - `record`: what the live-row finder of the record's table answered
+    ///   for the id of the path. The caller asks it before this, so the posts
+    ///   are read only for a record that is public.
+    /// - `list`: the posts under the record.
+    /// - `paging`: the checked paging of the request.
+    ///
+    /// # Errors
+    ///
+    /// Every error of `record` but a missing row, and those of
+    /// [`Self::answer`].
+    pub(super) async fn answer_under<T>(
+        &self,
+        db: &DatabaseConnection,
+        record: ModelResult<T>,
+        list: VisibleList,
+        paging: Paging,
+    ) -> HandlerResult {
+        if found(record)?.is_none() {
+            return Ok(PublicError::new(ErrorCode::NotFound).into_response());
+        }
+        self.answer(db, list, paging).await
     }
 }
 

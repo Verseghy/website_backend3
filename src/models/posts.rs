@@ -134,7 +134,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
-    QueryOrder, QuerySelect, Select, TransactionSession, UpdateMany, Value as SqlValue,
+    QueryOrder, QuerySelect, QueryTrait, Select, TransactionSession, UpdateMany, Value as SqlValue,
     sea_query::CaseStatement,
 };
 use serde_json::Value;
@@ -491,8 +491,7 @@ pub struct VisiblePostSummaryRow {
 
 /// Which visible posts a public post list holds: its filter, within which
 /// its page info is computed too (public-api.md §5.4). Every list has the
-/// order, the keyset and the page of [`Model::find_live_visible_page`]; the
-/// label's list (§7.5) joins as a variant with its slice.
+/// order, the keyset and the page of [`Model::find_live_visible_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VisibleList {
     /// Every visible post: `GET /posts`, and `featured=false` (§7.1).
@@ -504,6 +503,12 @@ pub enum VisibleList {
     /// author is live, which decides the route's `404`: the caller does, with
     /// `authors::Model::find_live_by_id`.
     Author(i64),
+    /// The visible posts that carry the label with this id, each once,
+    /// whatever other labels they carry: `GET /labels/{id}/posts` (§7.5). A
+    /// label in the trash keeps its links (`super::post_labels`), and the
+    /// list does not ask whether the label is live, which decides the route's
+    /// `404`: the caller does, with `labels::Model::find_live_by_id`.
+    Label(i64),
     /// The visible posts whose title, description or body text contains the
     /// term, without regard to case and accents: `GET /posts/search` (§7.2).
     /// The body text is `content_text`, what a reader of the body sees, so
@@ -1063,6 +1068,7 @@ impl Model {
             VisibleList::All => {}
             VisibleList::Featured => select = select.filter(Column::Featured.eq(true)),
             VisibleList::Author(id) => select = select.filter(Column::AuthorId.eq(id)),
+            VisibleList::Label(id) => select = select.filter(carries_label(id)),
             VisibleList::Search(term) => select = select.filter(contains_term(&term)),
         }
         if let Some(keyset) = before {
@@ -1736,6 +1742,29 @@ fn summaries_newest_first(select: Select<Entity>) -> Select<Entity> {
         .order_by_desc(Column::Id)
 }
 
+/// Whether a post carries the label `id`: whether its id is among those that
+/// the label's links name. A question about the post and no join, so a post
+/// is one row of the list however many labels it carries.
+///
+/// - `id`: the label's id. Its links are read as they are stored, those of a
+///   label in the trash too ([`VisibleList::Label`] says who asks).
+///
+/// PostgreSQL can answer it from either side, and each has its index: from the
+/// posts, by `posts_published_date_id_idx`, whose order is the list's, with
+/// each post's link looked up by the primary key of `post_labels` until the
+/// page is full, which suits a label on many posts; or from the label's
+/// links, by `post_labels_label_id_idx`, with those posts sorted, which suits
+/// one on few.
+fn carries_label(id: i64) -> Expr {
+    Column::Id.in_subquery(
+        post_labels::Entity::find()
+            .select_only()
+            .column(post_labels::Column::PostId)
+            .filter(post_labels::Column::LabelId.eq(id))
+            .into_query(),
+    )
+}
+
 /// Whether a post's title, description or body text contains `term`
 /// (public-api.md §7.2), by the one match of `super::search`. The two short
 /// texts come first: a post that one of them finds is not asked for its
@@ -1959,7 +1988,7 @@ async fn record_save(
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::{DbBackend, QueryTrait};
+    use sea_orm::DbBackend;
 
     use super::*;
 
@@ -1970,6 +1999,22 @@ mod tests {
         // count with it is tested in tests/models/posts.rs and
         // tests/models/dashboard.rs.
         assert_eq!(MONTH_SQL.matches(budapest::ZONE_NAME).count(), 1);
+    }
+
+    /// A label's list asks about the post's id and joins nothing, so no post
+    /// is twice in it. What it finds is tested in tests/models/posts.rs.
+    #[test]
+    fn a_label_s_posts_are_those_whose_id_its_links_name() {
+        let statement = Entity::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(carries_label(7))
+            .build(DbBackend::Postgres);
+        assert_eq!(
+            statement.sql,
+            r#"SELECT "posts"."id" FROM "posts" WHERE "posts"."id" IN (SELECT "post_labels"."post_id" FROM "post_labels" WHERE "post_labels"."label_id" = $1)"#
+        );
+        assert_eq!(statement.values.expect("values").0, [SqlValue::from(7_i64)]);
     }
 
     /// The search asks the short texts first and binds the term, never
