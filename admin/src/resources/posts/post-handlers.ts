@@ -299,7 +299,7 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
 /**
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
- * The `update` and `getContent` are those of
+ * The `update`, `getContent` and `uploadEditorImage` are those of
  * `src/data-provider/content-handlers.ts`, whose `update` wraps the generic
  * one: it notes what the stored save left as the post's body
  * (`src/data-provider/saved-bodies.ts`) and answers the post without the
@@ -307,8 +307,8 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
  *   `restore`, `purge`, `trashMany`, `restoreMany`, `getDefaults`, the history
- *   methods, `getPostLink`, `regeneratePreviewToken` and `getContent` for
- *   `posts`.
+ *   methods, `getPostLink`, `regeneratePreviewToken`, `getContent` and
+ *   `uploadEditorImage` for `posts`.
  */
 export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }

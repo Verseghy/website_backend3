@@ -22,12 +22,13 @@ import { describe, expect, it, vi } from "vitest"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import type { UploadImage } from "@/rich-text/extensions/pending-images"
 import type { LostFact } from "@/rich-text/loss-guard"
 import { renderHungarian } from "@/test/render"
 import { youtubeFixture } from "@/test/youtube-fixtures"
 
 import { readListStart } from "./ListOptions"
-import type { MeasureImage } from "./MediaButtons"
+import type { MeasureImage } from "./body-image"
 import { SiteToolbar } from "./SiteToolbar"
 import { storedHtmlOf, useSiteEditor } from "./use-site-editor"
 
@@ -71,7 +72,8 @@ interface Mounted {
  *
  * @param stored - the body the editor loads.
  * @param options - `disabled`: the toolbar's prop; `measure`: the image
- *   measure, a 700 × 525 image by default.
+ *   measure, a 700 × 525 image by default; `uploadImage`: the request of the
+ *   editor's upload path, none by default.
  * @returns the editor and the notices.
  */
 function mountToolbar(
@@ -79,19 +81,25 @@ function mountToolbar(
   {
     disabled = false,
     measure = () => Promise.resolve({ width: 700, height: 525 }),
-  }: { readonly disabled?: boolean; readonly measure?: MeasureImage } = {}
+    uploadImage,
+  }: {
+    readonly disabled?: boolean
+    readonly measure?: MeasureImage
+    readonly uploadImage?: UploadImage
+  } = {}
 ): Mounted {
   let made: Editor | null = null
   const notices: string[] = []
   function Page() {
     const lossRef = useRef<readonly LostFact[]>([])
     const [value, setValue] = useState<string | undefined>()
-    const { editor } = useSiteEditor({
+    const { editor, uploadFiles } = useSiteEditor({
       stored,
       value,
       onChange: setValue,
       editable: !disabled,
       lossRef,
+      uploadImage,
     })
     made = editor
     return editor === null ? null : (
@@ -100,6 +108,7 @@ function mountToolbar(
           editor={editor}
           disabled={disabled}
           measureImage={measure}
+          uploadFiles={uploadFiles}
           onNotice={(key) => notices.push(key)}
         />
         <EditorContent editor={editor} />
@@ -512,6 +521,43 @@ describe("SiteToolbar", () => {
       "/storage/uploads/kep.jpg",
       expect.anything()
     )
+  })
+
+  it("uploads a file of the disk after the selected text, which stays", async () => {
+    const uploadImage = vi.fn<UploadImage>(() =>
+      Promise.resolve({
+        src: "/storage/uploads/posts/7/udvar.png",
+        width: 350,
+        height: 175,
+      })
+    )
+    const page = mountToolbar("<p>Az udvar képe</p>", { uploadImage })
+    select(page.editor(), (editor) =>
+      editor.commands.setTextSelection({ from: 4, to: 9 })
+    )
+    await press(T.image)
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])],
+      "udvar.png",
+      { type: "image/png" }
+    )
+    await userEvent.upload(
+      await screen.findByLabelText(hu.editor.image.choose_file, {
+        selector: "input",
+      }),
+      png
+    )
+    await waitFor(() => {
+      expect(page.html()).toBe(
+        '<p>Az udvar</p><p><img src="/storage/uploads/posts/7/udvar.png" width="350" height="175" style="display: block; height: auto; margin: 0 auto; max-width: 100%; width: 350px"></p><p>képe</p>'
+      )
+    })
+    expect(uploadImage).toHaveBeenCalledExactlyOnceWith(
+      png,
+      expect.any(AbortSignal)
+    )
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(page.notices).toEqual([])
   })
 
   it("offers a library file that no site shows as an image as a link instead", async () => {

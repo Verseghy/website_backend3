@@ -9,8 +9,14 @@
  */
 import type { MessageKey } from "@/i18n/keys"
 
-/** The key of a message of the rich-text editor's namespace. */
-export type EditorNotice = Extract<MessageKey, `editor.${string}`>
+/**
+ * The key of a message of the rich-text editor's namespace, or the refusal of
+ * a file that is no image, whose words the server's refusal has too.
+ */
+export type EditorNotice = Extract<
+  MessageKey,
+  `editor.${string}` | "errors.image_not_allowed"
+>
 
 /**
  * Shows one editor notice to the staff member.

@@ -8,13 +8,13 @@ import { CONTENT_V1_POLICY } from "../policy"
 import { toStoredHtml } from "../serialize/to-stored-html"
 import { siteExtensions } from "../site-extensions"
 import type { EditorNotice, NotifyEditor } from "./editor-notice"
-import type { FileUpload, UploadFiles } from "./image-uploads"
 import {
   createImageUploads,
   fileDropPosition,
   UPLOAD_FAILED,
 } from "./image-uploads"
 import { PASTE_NOTICES } from "./office-paste"
+import type { FileUpload, UploadFiles } from "./pending-images"
 import { pasteEvent } from "@/test/site-schema"
 import { youtubeFixture } from "@/test/youtube-fixtures"
 
@@ -96,16 +96,18 @@ it("fileDropPosition: in place, after the block, or at the end", () => {
 })
 
 describe("a drop of files", () => {
-  it.each<[string, number | null, () => number]>([
-    ["in text", IN_TEXT, () => IN_TEXT],
-    ["in a list item", IN_LIST, () => AFTER_LIST],
-    ["nowhere in the text", null, () => editor.state.doc.content.size],
+  it.each<[string, number | null, () => number, boolean]>([
+    ["in text", IN_TEXT, () => IN_TEXT, false],
+    ["in a list item", IN_LIST, () => AFTER_LIST, true],
+    ["nowhere in the text", null, () => editor.state.doc.content.size, false],
   ])(
     "%s goes to the upload path and never to the browser",
-    (_name, at, pos) => {
+    (_name, at, pos, below) => {
       // A file manager may add the file's path as text, which is no content.
       expect(drop(at, { "text/plain": "/invented/kep.png" }, [png])).toBe(true)
-      expect(uploads).toEqual([{ view: editor.view, files: [png], pos: pos() }])
+      expect(uploads).toEqual([
+        { view: editor.view, files: [png], pos: pos(), below },
+      ])
       expect(save()).toBe(BODY)
       expect(notices).toEqual([])
     }

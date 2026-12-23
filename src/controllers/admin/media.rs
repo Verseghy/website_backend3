@@ -32,7 +32,8 @@
 //!
 //! **The media library's files** (`super::media_library::upload`) are no
 //! entity's, so that endpoint takes the same steps through
-//! `crate::models::media_library::upload`.
+//! `crate::models::media_library::upload`, and so does the editor's image
+//! upload (`super::editor_images`), whose images are files of the library.
 //!
 //! Every other upload is one multipart part named `file` ([`FILE_PART`]). That
 //! part has the client's file name, which gives the extension. A request that

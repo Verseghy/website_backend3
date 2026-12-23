@@ -17,7 +17,11 @@
  * - is given the stored body by its page (`stored`), which reads it through
  *   `serve_content` (`GET /posts/{id}/content`, `GET /pages/{id}/content`),
  *   and the reason when the server refused it (`refusal`, D97);
- * - has four validators of its own, read through refs because
+ * - uploads images into the record's folder with the request of its page
+ *   (`uploadImage`), for an account with `manage media`, and holds back
+ *   every save while one is under way (`noPendingUploads`): the save would
+ *   store the body without the image;
+ * - has four more validators of its own, read through refs because
  *   react-hook-form validates inside `onChange`, before the state is
  *   rendered, and each refuses only a save that sends a body:
  *   - `noLegacyLoss`, while the loaded body has parts that the editor cannot
@@ -48,16 +52,22 @@
  * it, shows the same body, with the changes that are not saved yet, as the
  * public site does (`BodyPreview.tsx`, §12.1).
  *
- * `requireImageAlt` and `noPendingUploads` (§4.5) come with the alt blocker
- * and the uploads, later units.
+ * `requireImageAlt` (§4.5) comes with the alt blocker, a later unit.
  *
  * {@link UnreadRichTextGuard} stands in for the input while its page has
  * not read the stored body yet, so that a version loaded meanwhile is not
  * saved past the editor either.
  */
 import { Tabs } from "@base-ui/react/tabs"
+import { isNodeEmpty, type Editor } from "@tiptap/core"
 import { AlertTriangle } from "lucide-react"
-import { FieldTitle, useInput, useNotify, type Validator } from "ra-core"
+import {
+  FieldTitle,
+  useCanAccess,
+  useInput,
+  useNotify,
+  type Validator,
+} from "ra-core"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { useFormContext } from "react-hook-form"
 
@@ -71,12 +81,22 @@ import {
   useConfirmedRefusal,
   type ConfirmedRefusal,
 } from "@/resources/history/LoadedRevision"
+import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
+import {
+  pendingUploadCount,
+  type UploadImage,
+} from "@/rich-text/extensions/pending-images"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
+import { storedDocument } from "@/rich-text/serialize/to-stored-html"
 
 import { BodyPreview } from "./BodyPreview"
 import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
-import type { MeasureImage } from "./MediaButtons"
+import {
+  checkedUpload,
+  measureImage as measureInBrowser,
+  type MeasureImage,
+} from "./body-image"
 import { REFUSAL_REASONS } from "./refusal-reasons"
 import { SiteToolbar } from "./SiteToolbar"
 import { useSiteEditor } from "./use-site-editor"
@@ -101,6 +121,11 @@ export interface SiteRichTextInputProps {
   readonly refusal?: ContentRefusal
   /** Whether the body may not be changed. */
   readonly readOnly?: boolean
+  /**
+   * Sends an image into the folder of the record; left out for a record that
+   * was never saved. Read once, when the editor is made.
+   */
+  readonly uploadImage?: UploadImage
   /** Reads an image's natural size (tests pass their own). */
   readonly measureImage?: MeasureImage
 }
@@ -146,7 +171,8 @@ export function SiteRichTextInput({
   stored,
   refusal,
   readOnly = false,
-  measureImage,
+  uploadImage,
+  measureImage = measureInBrowser,
 }: SiteRichTextInputProps) {
   const t = useT()
   const notify = useNotify()
@@ -155,7 +181,7 @@ export function SiteRichTextInput({
     (notice) => notify(notice, { type: "warning" }),
     [notify]
   )
-  const { trigger } = useFormContext()
+  const { trigger, getFieldState } = useFormContext()
   const labelId = useId()
   const ackId = useId()
   const emptyAckId = useId()
@@ -176,7 +202,15 @@ export function SiteRichTextInput({
   const acknowledgedRef = useRef(acknowledged)
   const emptyCopyAskedRef = useRef(false)
   const storedRef = useRef(stored)
+  const editorRef = useRef<Editor | null>(null)
 
+  // Whether or not the form holds a body: one whose only change is the image
+  // under way is still the stored one.
+  const noPendingUploads: Validator = () =>
+    editorRef.current !== null &&
+    pendingUploadCount(editorRef.current.state) > 0
+      ? "editor.image.upload_running"
+      : undefined
   const noLegacyLoss: Validator = (value: unknown) =>
     typeof value === "string" && lossRef.current.length > 0
       ? "editor.loss.blocked"
@@ -201,7 +235,13 @@ export function SiteRichTextInput({
     source,
     format: AS_IS,
     parse: AS_IS,
-    validate: [storedBodyRead, noLegacyLoss, refusedBodyAsked, emptyCopyAsked],
+    validate: [
+      noPendingUploads,
+      storedBodyRead,
+      noLegacyLoss,
+      refusedBodyAsked,
+      emptyCopyAsked,
+    ],
   })
 
   // A loaded version's `""`, which the history also sends for a copy that
@@ -243,7 +283,15 @@ export function SiteRichTextInput({
   const held =
     typeof value === "string" ? value : value === null ? "" : undefined
 
-  const { editor, loss, flush } = useSiteEditor({
+  // The question of the image button (`MediaButtons.tsx`), which is not
+  // offered without `manage media`: a file dropped into the text needs the
+  // same.
+  const { canAccess: mayUpload } = useCanAccess({
+    resource: MEDIA_RESOURCE,
+    action: "list",
+  })
+
+  const { editor, loss, flush, uploadFiles } = useSiteEditor({
     stored,
     lossRef,
     value: held,
@@ -258,6 +306,11 @@ export function SiteRichTextInput({
       "aria-describedby": `${id}-description ${id}-message`,
     },
     notify: onNotice,
+    uploadImage:
+      uploadImage === undefined
+        ? undefined
+        : checkedUpload(uploadImage, measureImage),
+    mayUpload,
     placeholder: t("editor.placeholder"),
   })
 
@@ -273,7 +326,9 @@ export function SiteRichTextInput({
   // Not about a refused version's `""` that the panel's question loaded.
   const emptyOverBody =
     emptyCopy !== "none" &&
-    editor?.isEmpty === true &&
+    editor !== null &&
+    // A failed upload's placeholder is not stored.
+    isNodeEmpty(storedDocument(editor.state.doc)) &&
     refusal === undefined &&
     typeof stored === "string" &&
     stored !== "" &&
@@ -284,7 +339,24 @@ export function SiteRichTextInput({
     acknowledgedRef.current = acknowledged
     emptyCopyAskedRef.current = emptyOverBody && emptyCopy === "asked"
     storedRef.current = stored
-  }, [refusal, acknowledged, emptyOverBody, emptyCopy, stored])
+    editorRef.current = editor
+  }, [refusal, acknowledged, emptyOverBody, emptyCopy, stored, editor])
+
+  // When the last upload ends, the form gets the image at once, not after the
+  // throttle's delay: the staff member may be on the save button by then,
+  // whose click is no blur of the editor. A save that the upload held back is
+  // then no longer refused.
+  const uploading = editor !== null && pendingUploadCount(editor.state) > 0
+  const wasUploading = useRef(false)
+  useEffect(() => {
+    if (wasUploading.current && !uploading) {
+      flush()
+      if (getFieldState(name).error !== undefined) {
+        void trigger(name)
+      }
+    }
+    wasUploading.current = uploading
+  }, [uploading, flush, getFieldState, trigger, name])
 
   // react-hook-form focuses the first refused input through its `ref`: the
   // editor, which has to be shown first while the preview is. A new object
@@ -414,6 +486,7 @@ export function SiteRichTextInput({
                 editor={editor}
                 disabled={readOnly}
                 measureImage={measureImage}
+                uploadFiles={uploadFiles}
                 onNotice={onNotice}
                 view={
                   <SurfaceButtons

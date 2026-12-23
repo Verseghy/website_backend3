@@ -87,7 +87,10 @@ ADR 0005 (bindings) before changing anything here.
   does not), and never caches beyond the open form
   (`src/data-provider/content-methods.ts`), registered with the `update`
   that notes the saved body by `createContentHandlers`
-  (`src/data-provider/content-handlers.ts`), `clone`, the copy of a page,
+  (`src/data-provider/content-handlers.ts`), and `uploadEditorImage`, the
+  image that the body editor uploads into the record's folder of the media
+  library, which changes no record and answers the address and the size, from
+  the same two files, `clone`, the copy of a page,
   which answers the new record (`src/data-provider/clone-methods.ts`),
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads

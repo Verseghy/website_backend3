@@ -27,7 +27,8 @@ use backend3::{
         media_library::{
             LibraryError,
             upload::{
-                ReceivedFile, StoreError, StoredFile, Target, Uploader, receive_file, store_file,
+                MissingFolder, ReceivedFile, StoreError, StoredFile, Target, Uploader,
+                receive_file, store_file,
             },
         },
     },
@@ -110,7 +111,40 @@ impl Library {
     async fn upload_as(
         &self,
         user: i64,
+        place: (&str, &str),
+        bytes: &[u8],
+        on_conflict: OnConflict,
+    ) -> Result<StoredFile, StoreError> {
+        self.upload_into(user, place, MissingFolder::Refuse, bytes, on_conflict)
+            .await
+    }
+
+    /// Uploads the image `bytes` as `name` into the record folder `folder`,
+    /// as the editor's image upload does.
+    async fn upload_for_record(
+        &self,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<StoredFile, StoreError> {
+        let place = (folder, name);
+        self.upload_into(
+            self.user,
+            place,
+            MissingFolder::Create,
+            bytes,
+            OnConflict::KeepBoth,
+        )
+        .await
+    }
+
+    /// The upload of [`Library::upload_as`], with what it does without the
+    /// folder.
+    async fn upload_into(
+        &self,
+        user: i64,
         (folder, name): (&str, &str),
+        missing_folder: MissingFolder,
         bytes: &[u8],
         on_conflict: OnConflict,
     ) -> Result<StoredFile, StoreError> {
@@ -124,6 +158,7 @@ impl Library {
             received,
             Target {
                 folder: UploadsPath::parse(folder).expect(folder),
+                missing_folder,
                 name: FileName::parse(name).expect(name),
                 on_conflict,
             },
@@ -189,6 +224,134 @@ fn held(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
         .iter()
         .map(|(name, content)| ((*name).to_owned(), content.to_vec()))
         .collect()
+}
+
+#[tokio::test]
+async fn a_record_s_folder_comes_with_its_first_stored_image() {
+    with_app(|_router, ctx| async move {
+        let library = Library::new(ctx).await;
+        let _restore = strict_umask();
+        // Also on a new volume, without the top folder.
+        fs::remove_dir(library.uploads()).expect("remove");
+        let gif = image_fixture("gif/still.gif");
+        // The header is an image's, so only the optimiser refuses it.
+        let refused = library
+            .upload_for_record("uploads/posts/612", "kep.gif", &gif[..20])
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::Upload(UploadError::Refused(
+                    UploadRefusal::Image { .. }
+                )))
+            ),
+            "{refused:?}"
+        );
+        assert!(!library.uploads().exists());
+
+        for name in ["kep.gif", "kep (1).gif"] {
+            let stored = library
+                .upload_for_record("uploads/posts/612", "kep.gif", &gif)
+                .await
+                .expect("stored");
+            assert_eq!(
+                stored.entry.path.as_str(),
+                format!("uploads/posts/612/{name}")
+            );
+            assert!(!stored.replaced && stored.trashed.is_none());
+        }
+        // The media server reads them with the volume's group (ADR 0015 §3).
+        for folder in ["", "posts", "posts/612"] {
+            assert_eq!(mode(&library.uploads().join(folder)), 0o755, "{folder:?}");
+        }
+        assert_eq!(library.files().len(), 2);
+        // The files have their entries, the folders have none.
+        let entries = activity_log::Entity::find().all(&library.ctx.db).await;
+        assert_eq!(entries.expect("read the entries").len(), 2);
+        assert_eq!(library.entries().await.len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn uploads_that_race_for_a_new_record_folder_all_get_into_it() {
+    with_app(|_router, ctx| async move {
+        let library = Library::new(ctx).await;
+        let gif = image_fixture("gif/still.gif");
+        let uploads =
+            (0..6).map(|_| library.upload_for_record("uploads/pages/50", "kep.gif", &gif));
+        let mut names: Vec<_> = join_all(uploads)
+            .await
+            .into_iter()
+            .map(|stored| stored.expect("stored").entry.path.name().to_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "kep (1).gif",
+                "kep (2).gif",
+                "kep (3).gif",
+                "kep (4).gif",
+                "kep (5).gif",
+                "kep.gif"
+            ]
+        );
+        assert_eq!(library.files().len(), 6);
+        assert_eq!(library.entries().await.len(), 6);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_or_a_link_in_the_way_of_a_record_s_folder_is_the_operator_s() {
+    with_app(|_router, ctx| async move {
+        let library = Library::new(ctx).await;
+        let gif = image_fixture("gif/still.gif");
+        let outside = library.volume.base().join("outside");
+        fs::create_dir_all(outside.join("7")).expect("create");
+        let posts = library.uploads().join("posts");
+        let in_the_way: [(&str, &dyn Fn()); 3] = [
+            ("a link to a folder", &|| {
+                symlink(&outside, &posts).expect("link");
+            }),
+            ("a link to nothing", &|| {
+                symlink("nowhere", &posts).expect("link");
+            }),
+            ("a file", &|| fs::write(&posts, "a file").expect("write")),
+        ];
+        for (case, put) in in_the_way {
+            put();
+            // Held, so the answer comes before the optimiser is asked for.
+            let permit = library.gate.acquire().await.expect("the permit");
+            let refused = library
+                .upload_for_record("uploads/posts/7", "kep.gif", &gif)
+                .await;
+            drop(permit);
+            let Err(StoreError::Library(LibraryError::Storage { path, .. })) = refused else {
+                panic!("{case}: {refused:?}");
+            };
+            assert_eq!(path, posts, "{case}");
+            fs::remove_file(&posts).expect("remove");
+        }
+        // The media library's own upload never creates the folder.
+        let missing = library
+            .upload_as(
+                library.user,
+                ("uploads/posts/7", "kep.gif"),
+                &gif,
+                OnConflict::KeepBoth,
+            )
+            .await;
+        assert!(
+            matches!(missing, Err(StoreError::Library(LibraryError::NotFound))),
+            "{missing:?}"
+        );
+        assert_eq!(library.files(), held(&[]));
+        assert_eq!(TempMedia::files(&outside), Vec::<PathBuf>::new());
+        assert_eq!(library.entries().await, Vec::<Value>::new());
+    })
+    .await;
 }
 
 #[tokio::test]

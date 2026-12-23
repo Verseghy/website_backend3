@@ -5,10 +5,10 @@
 //! [`table`] is the one list of admin routes, and [`routes`] builds the
 //! admin API's router from it and from nothing else; `App::routes` adds that
 //! router once. Each entry is an [`AdminRoute`]: its method, its path below
-//! `/api/admin`, its requirement (a permission, the `admin` role, any active
-//! user, or public), the session scopes it accepts, and how large its body
-//! may be. A requirement has no default, so a route cannot be added without
-//! saying who may call it. Two tests hold the rest:
+//! `/api/admin`, its requirement (a permission, any or all of several, the
+//! `admin` role, any active user, or public), the session scopes it accepts,
+//! and how large its body may be. A requirement has no default, so a route
+//! cannot be added without saying who may call it. Two tests hold the rest:
 //!
 //! - `tests/requests/admin_routes.rs` compares what `App::routes` mounts
 //!   under `/api/admin` with the table. It fails on a route mounted there
@@ -123,8 +123,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, canteen_weeks,
-    colleagues, credentials, dashboard, diaktoll, dishes, error_response, events, history, labels,
-    media_library, media_trash, menu_items, notices, origin, pages, post_links, posts,
+    colleagues, credentials, dashboard, diaktoll, dishes, editor_images, error_response, events,
+    history, labels, media_library, media_trash, menu_items, notices, origin, pages, post_links,
+    posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -384,6 +385,16 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .upload()
         .serving("posts", &[AccessAction::Edit]),
+        // An image that the editor uploads into the post's body (editor.md
+        // §10.1), under the writer lock. It goes into the media library, so
+        // it needs `manage media` too, and serves no action: the access map
+        // offers a post's edit to `edit posts` alone.
+        AdminRoute::post(
+            "/posts/{id}/editor-images",
+            editor_images::POST_IMAGES,
+            editor_images::upload_for_post,
+        )
+        .upload(),
         // The post's address outside the admin, and a draft's new preview
         // token, which ends its old link (POS-H06, POS-H07; ADR 0018 §1.5):
         // the post form's „Közzététel” tab, `edit posts`, writers included.
@@ -453,6 +464,13 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("pages", &[AccessAction::Create]),
         AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
             .serving("pages", &[AccessAction::Edit]),
+        // An image for the page's body, as for a post's.
+        AdminRoute::post(
+            "/pages/{id}/editor-images",
+            editor_images::PAGE_IMAGES,
+            editor_images::upload_for_page,
+        )
+        .upload(),
         AdminRoute::post("/pages/{id}/clone", pages::WRITE, pages::clone_page)
             .serving("pages", &[AccessAction::Create]),
         // The menu items that link the page, which the page form's warning
@@ -1981,6 +1999,12 @@ mod tests {
             (Method::PUT, "/{id}", edit),
             (Method::POST, "/{id}/index_image", edit),
             (Method::POST, "/{id}/images", edit),
+            // Into the media library too (editor.md §10.1).
+            (
+                Method::POST,
+                "/{id}/editor-images",
+                Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]),
+            ),
             (Method::GET, "/{id}/link", edit),
             (Method::POST, "/{id}/preview-token", edit),
             (Method::DELETE, "/{id}", edit),
@@ -2021,6 +2045,12 @@ mod tests {
             (Method::GET, "/{id}/content", edit),
             (Method::POST, "", edit),
             (Method::PUT, "/{id}", edit),
+            // An image for the body, into the media library too.
+            (
+                Method::POST,
+                "/{id}/editor-images",
+                Requirement::AllPermissions(&[Permission::EditPages, Permission::ManageMedia]),
+            ),
             (Method::POST, "/{id}/clone", edit),
             (Method::GET, "/{id}/menu-items", edit),
             (Method::DELETE, "/{id}", edit),
@@ -2812,8 +2842,9 @@ mod tests {
 
     /// The accounts that hold exactly what `rule` names: its permissions as
     /// extra grants, one permission of each "or" list
-    /// ([`Requirement::AnyPermission`], one account per choice), and the
-    /// `admin` role when the rule asks for it. An empty "or" list, which no
+    /// ([`Requirement::AnyPermission`], one account per choice), every
+    /// permission of an [`Requirement::AllPermissions`] list, and the
+    /// `admin` role when the rule asks for it. An empty list, which no
     /// account meets, leaves no account.
     fn weakest_accounts(rule: &ActionRule) -> Vec<AccountGrants> {
         let mut accounts = vec![AccountGrants {
@@ -2842,6 +2873,12 @@ mod tests {
                             })
                         })
                         .collect();
+                }
+                Requirement::AllPermissions([]) => accounts.clear(),
+                Requirement::AllPermissions(permissions) => {
+                    for account in &mut accounts {
+                        account.extra.extend(*permissions);
+                    }
                 }
                 Requirement::Public | Requirement::AnyActiveUser | Requirement::AdminRole => {}
             }
@@ -3148,13 +3185,28 @@ mod tests {
                 BTreeSet::from([Permission::EditPosts, Permission::ManageMedia]),
             ]
         );
+        // A list of which all are needed gives one account with all of them.
+        let both = weakest_accounts(&ActionRule::new(
+            AccessAction::List,
+            &[Requirement::AllPermissions(&[
+                Permission::EditPosts,
+                Permission::ManageMedia,
+            ])],
+        ));
+        assert_eq!(both.len(), 1);
         assert_eq!(
-            weakest_accounts(&ActionRule::new(
-                AccessAction::List,
-                &[Requirement::AnyPermission(&[])]
-            )),
-            Vec::<AccountGrants>::new()
+            both[0].extra,
+            BTreeSet::from([Permission::EditPosts, Permission::ManageMedia])
         );
+        for nobody in [
+            &[Requirement::AnyPermission(&[])],
+            &[Requirement::AllPermissions(&[])],
+        ] {
+            assert_eq!(
+                weakest_accounts(&ActionRule::new(AccessAction::List, nobody)),
+                Vec::<AccountGrants>::new()
+            );
+        }
     }
 
     #[test]

@@ -474,15 +474,17 @@ impl AccountGrants {
 /// there is no default, so a route cannot be added without saying who may
 /// call it. Only [`Requirement::Public`] lets a request in without a
 /// session, and the route table's test lists the routes allowed to use it.
-/// The other three need a valid session first: a request without one is
+/// The others need a valid session first: a request without one is
 /// answered `401` before any requirement is looked at (ADR 0007 §5, the
 /// flowchart), so `403` always means "signed in, but not allowed".
 ///
 /// The ADR's "or" rows (the labels and authors that `edit posts` may read
 /// for the post form's pickers, the pages that `edit menu` may read for the
-/// menu form's picker) are [`Requirement::AnyPermission`]. Only routes take
-/// it; an [`ActionRule`] asks for the resource's own permission alone
-/// (research: DECISIONS R35 (D153)).
+/// menu form's picker) are [`Requirement::AnyPermission`], and a route that
+/// touches the resources of two rows (an image uploaded into the media
+/// library for the body of a post) is [`Requirement::AllPermissions`]. Only
+/// routes take the two; an [`ActionRule`] asks for the resource's own
+/// permission alone (research: DECISIONS R35 (D153)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Requirement {
     /// No session at all: the sign-in steps that issue one (ADR 0006 §3,
@@ -507,6 +509,12 @@ pub enum Requirement {
     /// default, ADR 0007 §5), so a route that forgot its permissions is
     /// closed rather than open.
     AnyPermission(&'static [Permission]),
+    /// Every one of these permissions among the account's effective
+    /// permissions: a route that acts on two rows of ADR 0007 §4 at once, such
+    /// as the editor's image upload, which asks for `manage media` and for
+    /// `edit posts` or `edit pages` (editor.md §10.1). An empty list is met by
+    /// no account either, for the reason that [`Self::AnyPermission`] gives.
+    AllPermissions(&'static [Permission]),
 }
 
 impl Requirement {
@@ -527,9 +535,9 @@ impl Requirement {
     /// [`Requirement::Public`] and [`Requirement::AnyActiveUser`] hold for
     /// every account; [`Requirement::AdminRole`] reads the role only, never
     /// the permissions ([`AccountGrants::is_admin`]); and
-    /// [`Requirement::Permission`] and [`Requirement::AnyPermission`] read
-    /// the effective permissions, the union of the roles' sets and the extra
-    /// grants.
+    /// [`Requirement::Permission`], [`Requirement::AnyPermission`] and
+    /// [`Requirement::AllPermissions`] read the effective permissions, the
+    /// union of the roles' sets and the extra grants.
     #[must_use]
     pub fn is_met_by(self, grants: &AccountGrants) -> bool {
         match self {
@@ -542,15 +550,36 @@ impl Requirement {
                     .iter()
                     .any(|permission| effective.contains(permission))
             }
+            Self::AllPermissions(permissions) => {
+                let effective = grants.effective();
+                !permissions.is_empty()
+                    && permissions
+                        .iter()
+                        .all(|permission| effective.contains(permission))
+            }
         }
     }
+}
+
+/// Writes the quoted names of `permissions`, each behind a separator, for the
+/// [`Requirement`]s that hold a list.
+///
+/// - `formatter`: where to write.
+/// - `permissions`: the list, in its order.
+fn write_names(formatter: &mut fmt::Formatter<'_>, permissions: &[Permission]) -> fmt::Result {
+    for (index, permission) in permissions.iter().enumerate() {
+        let separator = if index == 0 { " " } else { ", " };
+        write!(formatter, "{separator}{:?}", permission.name())?;
+    }
+    Ok(())
 }
 
 impl fmt::Display for Requirement {
     /// Writes the requirement in words, for log lines and test messages:
     /// `public`, `any active user`, `the admin role`,
-    /// `the permission "edit posts"` or
-    /// `any of the permissions "edit labels", "edit posts"`.
+    /// `the permission "edit posts"`,
+    /// `any of the permissions "edit labels", "edit posts"` or
+    /// `all of the permissions "edit posts", "manage media"`.
     ///
     /// - `formatter`: where to write.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -563,11 +592,11 @@ impl fmt::Display for Requirement {
             }
             Self::AnyPermission(permissions) => {
                 formatter.write_str("any of the permissions")?;
-                for (index, permission) in permissions.iter().enumerate() {
-                    let separator = if index == 0 { " " } else { ", " };
-                    write!(formatter, "{separator}{:?}", permission.name())?;
-                }
-                Ok(())
+                write_names(formatter, permissions)
+            }
+            Self::AllPermissions(permissions) => {
+                formatter.write_str("all of the permissions")?;
+                write_names(formatter, permissions)
             }
         }
     }
@@ -2766,6 +2795,8 @@ mod tests {
             Requirement::Permission(Permission::EditPosts),
             Requirement::AnyPermission(&[Permission::EditLabels, Permission::EditPosts]),
             Requirement::AnyPermission(&[]),
+            Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]),
+            Requirement::AllPermissions(&[]),
         ] {
             assert!(requirement.needs_session(), "{requirement}");
         }
@@ -2811,6 +2842,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn all_permissions_need_every_one_of_them_from_roles_and_grants_together() {
+        // editor.md §10.1: an image for a post's body needs `edit posts` and
+        // `manage media`.
+        const UPLOAD: Requirement =
+            Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]);
+        for (grants, expected) in [
+            (account(&[Role::Writer], &[]), true),
+            (account(&[Role::Supervisor], &[]), true),
+            (account(&[Role::Admin], &[]), true),
+            (
+                account(&[], &[Permission::EditPosts, Permission::ManageMedia]),
+                true,
+            ),
+            (account(&[], &[Permission::EditPosts]), false),
+            (account(&[], &[Permission::ManageMedia]), false),
+            // One of the two from the role is not enough, and neither is the
+            // role's lack made up by another permission.
+            (
+                account(&[Role::Secretary], &[Permission::ManageMedia]),
+                false,
+            ),
+            (
+                account(
+                    &[Role::Secretary],
+                    &[Permission::ManageMedia, Permission::EditPosts],
+                ),
+                true,
+            ),
+            (AccountGrants::default(), false),
+        ] {
+            assert_eq!(UPLOAD.is_met_by(&grants), expected, "{grants:?}");
+        }
+        // A route that forgot its permissions is closed, though "all of
+        // none" would let everybody in.
+        let everything = account(&[Role::Admin], &Permission::ALL);
+        assert!(!Requirement::AllPermissions(&[]).is_met_by(&everything));
     }
 
     #[test]
@@ -3501,21 +3571,32 @@ mod tests {
             Requirement::AnyPermission(&[Permission::EditMenu]).to_string(),
             r#"any of the permissions "edit menu""#
         );
+        assert_eq!(
+            Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia])
+                .to_string(),
+            r#"all of the permissions "edit posts", "manage media""#
+        );
     }
 
-    /// Any requirement. An [`Requirement::AnyPermission`] lists one to four
-    /// permissions; the empty list, which no account meets, has its own
-    /// unit test. Its slices are leaked to get the `'static` slice the
-    /// variant holds; a test process ends soon.
+    /// One to four permissions, in any order. The empty list, which no
+    /// account meets, has its own unit tests. The slices are leaked to get
+    /// the `'static` slice that a [`Requirement`] holds; a test process ends
+    /// soon.
+    fn permission_list() -> impl Strategy<Value = &'static [Permission]> {
+        subsequence(Permission::ALL.to_vec(), 1..=4)
+            .prop_shuffle()
+            .prop_map(|permissions| &*Vec::leak(permissions))
+    }
+
+    /// Any requirement but one with an empty list.
     fn requirement() -> impl Strategy<Value = Requirement> {
         prop_oneof![
             Just(Requirement::Public),
             Just(Requirement::AnyActiveUser),
             Just(Requirement::AdminRole),
             permission().prop_map(Requirement::Permission),
-            subsequence(Permission::ALL.to_vec(), 1..=4)
-                .prop_shuffle()
-                .prop_map(|permissions| Requirement::AnyPermission(Vec::leak(permissions))),
+            permission_list().prop_map(Requirement::AnyPermission),
+            permission_list().prop_map(Requirement::AllPermissions),
         ]
     }
 
@@ -3660,6 +3741,7 @@ mod tests {
                 Requirement::AdminRole => roles.contains(&Role::Admin),
                 Requirement::Permission(permission) => given(&permission),
                 Requirement::AnyPermission(permissions) => permissions.iter().any(given),
+                Requirement::AllPermissions(permissions) => permissions.iter().all(given),
             };
             prop_assert_eq!(requirement.is_met_by(&account), expected, "{}", requirement);
             // The admin role meets every requirement (it holds every
@@ -3688,16 +3770,17 @@ mod tests {
                 prop_assert!(requirement.is_met_by(&with_role), "{}", requirement);
                 prop_assert!(requirement.is_met_by(&with_grant), "{}", requirement);
             }
-            // And a grant of the asked permission, or of any one of the
-            // permissions an "or" asks for, always lets the account in.
-            let asked: &[Permission] = match &requirement {
-                Requirement::Permission(permission) => std::slice::from_ref(permission),
-                Requirement::AnyPermission(permissions) => permissions,
-                _ => &[],
+            // And a grant of the asked permission, of any one of the
+            // permissions an "or" asks for, or of all of those that a route on
+            // two rows asks for, always lets the account in.
+            let enough: Vec<&[Permission]> = match &requirement {
+                Requirement::Permission(permission) => vec![std::slice::from_ref(permission)],
+                Requirement::AnyPermission(permissions) => permissions.chunks(1).collect(),
+                Requirement::AllPermissions(permissions) => vec![permissions],
+                _ => Vec::new(),
             };
-            for permission in asked {
-                let mut granted = account(&[], &[]);
-                granted.extra.insert(*permission);
+            for permissions in enough {
+                let granted = account(&[], permissions);
                 prop_assert!(requirement.is_met_by(&granted), "{}", requirement);
             }
         }

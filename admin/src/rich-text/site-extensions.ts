@@ -37,18 +37,18 @@
  *   plain-text fallback, the picture rules of §5.3 and the plain-text route
  *   for YouTube's embed code (row 11, §5). It adds no node or mark.
  * - `image-uploads.ts`: the files dropped from disk, handed to the upload
- *   path, a stub until the image upload is built (rows 12-13). It adds no
- *   node or mark either.
+ *   path of the image button (`pending-images.ts`), and the images whose
+ *   upload is under way (rows 12-13). It adds no node or mark either.
  */
 import type { AnyExtension } from "@tiptap/core"
 import { StarterKit } from "@tiptap/starter-kit"
 
 import type { NotifyEditor } from "./extensions/editor-notice"
 import { IGNORE_NOTICES } from "./extensions/editor-notice"
-import type { UploadFiles } from "./extensions/image-uploads"
 import { createImageUploads } from "./extensions/image-uploads"
 import { createOfficePaste } from "./extensions/office-paste"
 import { createPadletEmbed } from "./extensions/padlet-embed"
+import type { UploadFiles } from "./extensions/pending-images"
 import { SiteDocument } from "./extensions/site-document"
 import { SiteHeading } from "./extensions/site-heading"
 import { createSiteImage } from "./extensions/site-image"
@@ -87,7 +87,8 @@ export interface SiteExtensionsOptions {
   readonly notify?: NotifyEditor
   /**
    * The image button's upload path, which files dropped from disk take too
-   * (editor.md §5.4). Default: every file is refused with a notice.
+   * (editor.md §5.4): `createUploadFiles` of `extensions/pending-images.ts`.
+   * Default: every file is refused with a notice.
    */
   readonly uploadFiles?: UploadFiles
   /**

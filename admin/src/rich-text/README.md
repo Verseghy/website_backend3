@@ -158,22 +158,25 @@ innermost cell that holds the selection.
 The `media` group of editor.md §4.2 and §4.3 rows 8-10: atoms that live at
 the top level only, each writing content-v1's one shape (§3.7).
 
-| Module                        | What it is                                                                                                                                          |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extensions/site-image.ts`    | `SiteImage`: `src`, `alt`, display width and ratio, upload state; parse rules ① and ②; the React node view; `insertSiteImage`                       |
-| `image-attributes.ts`         | the image's attributes, the width presets 175/350/525/700, the missing-alt rule and the stored `width` and `height`                                 |
-| `views/SiteImageView.tsx`     | the image in the editor: the red „Alt szöveg hiányzik” badge, the width presets, the upload state and the alt dialog                                |
-| `extensions/youtube-embed.ts` | `YoutubeEmbed`: parse rules 70/70/65/60, the lone-URL paste rule with its notices, `insertYoutubeEmbed`                                             |
-| `youtube-input.ts`            | the one reader of YouTube input (ADR 0043): links, embed addresses and embed code, the `t` and `listType` mappings, the title rule, dropped options |
-| `extensions/padlet-embed.ts`  | `PadletEmbed`: parse rules, the height, `insertPadletEmbed`                                                                                         |
-| `padlet-input.ts`             | the reader of Padlet's embed address                                                                                                                |
-| `media-src.ts`                | the server's `img[src]` and `iframe[src]` rules, read from `policy.json`                                                                            |
-| `extensions/embed-frame.ts`   | the forced iframe attributes, the stored-style check, the wrapper readers and where media may be placed (`isMediaPlace`), which the nodes share     |
-| `extensions/editor-notice.ts` | `NotifyEditor`, how an extension asks the editor input to show an `editor.*` notice                                                                 |
-| `dialogs/`                    | the YouTube and Padlet insert dialogs and the image's alt dialog                                                                                    |
+| Module                         | What it is                                                                                                                                          |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extensions/site-image.ts`     | `SiteImage`: `src`, `alt`, display width and ratio, upload state; parse rules ① and ②; the React node view; `insertSiteImage`                       |
+| `image-attributes.ts`          | the image's attributes, the width presets 175/350/525/700, the missing-alt rule and the stored `width` and `height`                                 |
+| `views/SiteImageView.tsx`      | the image in the editor: the red „Alt szöveg hiányzik” badge, the width presets, the upload state and the alt dialog                                |
+| `extensions/pending-images.ts` | the uploads of one editor: `createUploadFiles`, the placeholders, how an upload ends, `pendingUploadCount` (§5.4)                                   |
+| `image-file.ts`                | whether a file is an image of the four types: its type, its extension and its first bytes                                                           |
+| `extensions/youtube-embed.ts`  | `YoutubeEmbed`: parse rules 70/70/65/60, the lone-URL paste rule with its notices, `insertYoutubeEmbed`                                             |
+| `youtube-input.ts`             | the one reader of YouTube input (ADR 0043): links, embed addresses and embed code, the `t` and `listType` mappings, the title rule, dropped options |
+| `extensions/padlet-embed.ts`   | `PadletEmbed`: parse rules, the height, `insertPadletEmbed`                                                                                         |
+| `padlet-input.ts`              | the reader of Padlet's embed address                                                                                                                |
+| `media-src.ts`                 | the server's `img[src]` and `iframe[src]` rules, read from `policy.json`                                                                            |
+| `extensions/embed-frame.ts`    | the forced iframe attributes, the stored-style check, the wrapper readers and where media may be placed (`isMediaPlace`), which the nodes share     |
+| `extensions/editor-notice.ts`  | `NotifyEditor`, how an extension asks the editor input to show an `editor.*` notice                                                                 |
+| `dialogs/`                     | the YouTube and Padlet insert dialogs and the image's alt dialog                                                                                    |
 
 `siteExtensions({ policy, notify, uploadFiles })` always holds the three
-nodes; `notify` shows the editor's notices (the YouTube paste rule's, for the
+nodes; `uploadFiles` is the upload path of the image button and of dropped
+files, without which a dropped file is refused; `notify` shows the editor's notices (the YouTube paste rule's, for the
 dropped options of D134, a link it refuses and a link pasted where media
 cannot go, and the paste filter's, below) and defaults to none. The
 nodes go only where `isMediaPlace` allows (between top-level blocks or in a
@@ -207,7 +210,7 @@ with the `editor.paste.fallback` notice, should it ever fail (§5.5).
 | `paste/paste-context.ts`          | what the steps share, and the report                                                                                                                                    |
 | `extensions/office-paste.ts`      | `OfficePaste`: the clipboard stash, `transformPastedHTML`, the file rules and notices in `handlePaste` and `handleDrop`, and the plain-text route for embed code (D128) |
 | `extensions/media-after-block.ts` | media pasted, dropped or dragged with text into a cell, list item, quote or heading, placed after the top-level block (§5.3, §5.4)                                      |
-| `extensions/image-uploads.ts`     | `ImageUploads`: files dropped from disk, always consumed and handed to `uploadFiles`, a stub until the image upload is built (§5.4)                                     |
+| `extensions/image-uploads.ts`     | `ImageUploads`: files dropped from disk, always consumed and handed to `uploadFiles`, and the editor's uploads and their placeholders (§5.4)                            |
 
 The Word and Excel rules (lists, run marks relative to the base size,
 border weights, General alignment) join these modules in their own slices;

@@ -31,6 +31,11 @@
  *   loss is also written to the caller's ref before the form hears of the
  *   load, because react-hook-form validates inside `onChange`, before the
  *   state is rendered.
+ * - **Uploads images** through one path, for the toolbar's image button and
+ *   for files dropped into the text (`createUploadFiles` of
+ *   `src/rich-text/extensions/pending-images.ts`). `toStoredHtml` leaves the
+ *   placeholder of a running or failed upload out, so an upload changes the
+ *   form's value only when its image has an address.
  * - **Shows a hint in an empty editor**, TipTap's stock `Placeholder`
  *   (editor.md §4.3 row 14), beside the site schema rather than in it: it
  *   only decorates the view, and `siteExtensions` is also the headless
@@ -42,7 +47,15 @@ import { Placeholder } from "@tiptap/extensions"
 import { useEditor } from "@tiptap/react"
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
 
-import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
+import {
+  IGNORE_NOTICES,
+  type NotifyEditor,
+} from "@/rich-text/extensions/editor-notice"
+import {
+  createUploadFiles,
+  type UploadFiles,
+  type UploadImage,
+} from "@/rich-text/extensions/pending-images"
 import { loadDocument } from "@/rich-text/load-document"
 import { legacyLoss, type LostFact } from "@/rich-text/loss-guard"
 import { CONTENT_V1_POLICY } from "@/rich-text/policy"
@@ -111,6 +124,19 @@ export interface SiteEditorOptions {
    */
   readonly notify?: NotifyEditor
   /**
+   * Sends an image into the record's folder; left out for a record that was
+   * never saved, which has none: a dropped file is then refused with
+   * `editor.image.after_first_save`. Read once, when the editor is made.
+   */
+  readonly uploadImage?: UploadImage
+  /**
+   * `false` for an account without the permission that an upload needs: a
+   * dropped file is then refused with `editor.image.no_permission` instead of
+   * being sent whole and refused by the server. Left out while that is not
+   * known, when the server's own refusal stands in the text.
+   */
+  readonly mayUpload?: boolean
+  /**
    * The translated hint of an empty editor, none when left out; read once,
    * when the editor is made.
    */
@@ -128,6 +154,8 @@ export interface SiteEditor {
   readonly loss: readonly LostFact[]
   /** Sends a waiting change to the form now (on blur). */
   readonly flush: () => void
+  /** The upload path of the image button; none without `uploadImage`. */
+  readonly uploadFiles: UploadFiles | undefined
 }
 
 /**
@@ -226,19 +254,43 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   }, SEND_DELAY_MS)
 
   // One extension list for the editor's life, which TipTap builds the
-  // editor's schema and plugins from once: the first notice callback and
-  // hint are kept for it.
-  const [notify] = useState(() => options.notify)
+  // editor's schema and plugins from once: the first notice callback, upload
+  // and hint are kept for it.
+  const [notify] = useState<NotifyEditor>(
+    () => options.notify ?? IGNORE_NOTICES
+  )
+  const [uploadFiles] = useState<UploadFiles | undefined>(() => {
+    if (options.uploadImage === undefined) {
+      return undefined
+    }
+    const upload = createUploadFiles({
+      policy: CONTENT_V1_POLICY,
+      notify,
+      uploadImage: options.uploadImage,
+    })
+    // The permission is asked at each upload: its answer may come after the
+    // editor was made, and may change.
+    const uploadIfAllowed: UploadFiles = (files) => {
+      if (latest.current.mayUpload === false) {
+        notify("editor.image.no_permission")
+        return
+      }
+      upload(files)
+    }
+    return uploadIfAllowed
+  })
   const [placeholder] = useState(options.placeholder ?? "")
   const extensions = useMemo(
     () => [
       ...siteExtensions({
         policy: CONTENT_V1_POLICY,
-        notify: (notice) => notify?.(notice),
+        notify,
+        uploadFiles:
+          uploadFiles ?? (() => notify("editor.image.after_first_save")),
       }),
       Placeholder.configure({ placeholder }),
     ],
-    [notify, placeholder]
+    [notify, uploadFiles, placeholder]
   )
   const editor = useEditor({
     extensions,
@@ -332,5 +384,5 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     }
   }, [editor, shown, value, throttle, lossRef])
 
-  return { editor, loss, flush: throttle.flush }
+  return { editor, loss, flush: throttle.flush, uploadFiles }
 }

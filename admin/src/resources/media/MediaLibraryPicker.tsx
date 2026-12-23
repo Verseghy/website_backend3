@@ -52,12 +52,15 @@ export interface MediaLibraryPickerProps {
 }
 
 /**
- * One folder's content, mounted anew at each opening.
+ * The library inside a dialog: one folder's content, for the picker and for
+ * the dialog of the body editor's image button, where it is one of two tabs
+ * (`src/components/site-rich-text/ImageDialog.tsx`). Mounted anew at each
+ * opening, so it starts at `initialFolder`.
  *
  * @param props - the picker's, without those of the dialog.
- * @returns the current folder's subfolders and its files of `kinds`.
+ * @returns the current folder's path, subfolders and files of `kinds`.
  */
-function PickerBody({
+export function MediaLibraryBrowser({
   kinds,
   onPick,
   refuse,
@@ -173,7 +176,7 @@ export function MediaLibraryPicker({
           <DialogTitle>{t("media.picker.title")}</DialogTitle>
         </DialogHeader>
         {open ? (
-          <PickerBody
+          <MediaLibraryBrowser
             {...body}
             onPick={(file) => {
               onOpenChange(false)

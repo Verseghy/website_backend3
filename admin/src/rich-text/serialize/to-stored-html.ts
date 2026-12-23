@@ -6,8 +6,9 @@
  * re-serialisation (`rgb()` colours, grouped `border-width`) and differs
  * between browsers and jsdom. Instead, in three steps:
  *
- * 1. **Verbatim DOM serialiser.** The whitespace rule of §3.8 is applied to
- *    the document's textblocks, which also drops U+0000 (`whitespace.ts`),
+ * 1. **Verbatim DOM serialiser.** The placeholders of image uploads are left
+ *    out ({@link storedDocument}), and the whitespace rule of §3.8 is applied
+ *    to the textblocks, which also drops U+0000 (`whitespace.ts`),
  *    then prosemirror-model's `DOMSerializer` renders it with a document
  *    whose elements have no `style` property ({@link verbatimDocument}),
  *    in an inert document ({@link inertDocument}), and the result is copied
@@ -22,8 +23,9 @@
  * `loadDocument` (editor.md §6 P-fix, §13.4).
  */
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import { DOMSerializer } from "@tiptap/pm/model"
+import { DOMSerializer, Fragment } from "@tiptap/pm/model"
 
+import { SITE_IMAGE_NODE } from "../image-attributes"
 import type { RichTextPolicy } from "../policy"
 import { postPass } from "./post-pass"
 import { treeFromDom } from "./stored-tree"
@@ -111,6 +113,34 @@ export function verbatimDocument(document: Document): Document {
 }
 
 /**
+ * The part of a document that a save stores: everything but the images
+ * without an address, which are the placeholders of uploads that are running
+ * or have failed (editor.md §5.4). The server would take such an `img` out of
+ * the body and leave its empty paragraph behind.
+ *
+ * @param doc - the editor's document.
+ * @returns `doc` itself when it has no placeholder. A document of nothing else
+ *   gives one empty paragraph, as an empty editor has.
+ */
+export function storedDocument(doc: ProseMirrorNode): ProseMirrorNode {
+  const kept: ProseMirrorNode[] = []
+  // Media are at the top level only (editor.md §4.2).
+  doc.forEach((node) => {
+    if (node.type.name !== SITE_IMAGE_NODE || node.attrs.src !== null) {
+      kept.push(node)
+    }
+  })
+  if (kept.length === doc.childCount) {
+    return doc
+  }
+  return doc.copy(
+    Fragment.from(
+      kept.length > 0 ? kept : doc.type.schema.nodes.paragraph.create()
+    )
+  )
+}
+
+/**
  * The stored HTML of a document (editor.md §6).
  *
  * @param doc - the editor's document, built with `siteExtensions`.
@@ -149,7 +179,7 @@ export function toStoredHtml(
     )
   }
   const rendered = DOMSerializer.fromSchema(doc.type.schema).serializeFragment(
-    normalizeWhitespace(doc).content,
+    normalizeWhitespace(storedDocument(doc)).content,
     { document: verbatimDocument(inertDocument(options.document)) }
   )
   return writeHtml(postPass(treeFromDom(rendered.childNodes), options.policy))

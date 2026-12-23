@@ -39,6 +39,11 @@
 //! ([`keeps_extension`]). Entity images live outside `uploads/`
 //! (`media_rules::EntityImageFolder`), so no path of the library names one,
 //! and the row that names an owned file never loses it to a rename or a move.
+//!
+//! An image that the editor uploads into the body of a post or a page is a
+//! file of the library too, in the folder of its record
+//! ([`UploadsPath::of_body`]) and under a name whose extension a body may
+//! show ([`FileName::parse_image`], editor.md §10.1).
 
 use core::fmt;
 
@@ -50,6 +55,7 @@ use super::{
     input::trim,
     library_types::{DocumentExtension, LibraryExtension, LibraryTypeError},
     media_rules::{MAX_SEGMENT_BYTES, PathRuleError, relative_segments},
+    rich_text::{integrity::ContentEntity, policy::IMAGE_EXTENSIONS},
 };
 
 /// The folder below `media.root` that the media library manages.
@@ -180,6 +186,19 @@ impl UploadsPath {
     #[must_use]
     pub fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or(&self.0)
+    }
+
+    /// The folder of the images that the editor uploads into the body of one
+    /// post or page: `uploads/posts/<id>` or `uploads/pages/<id>` (ADR 0015
+    /// §5). The import puts the inline images of a legacy body there too
+    /// (ADR 0017), as `inline-<n>.<ext>`.
+    ///
+    /// - `entity`: the table of the record.
+    /// - `id`: the record's id.
+    #[must_use]
+    pub fn of_body(entity: ContentEntity, id: i64) -> Self {
+        // Each part is one plain segment: a table's name and a number.
+        Self(format!("{UPLOADS}/{}/{id}", entity.as_str()))
     }
 
     /// The folder that holds this entry, or `None` for `uploads` itself,
@@ -439,6 +458,21 @@ pub enum FileNameError {
     Type(#[from] LibraryTypeError),
 }
 
+/// Why a text cannot be the name of an image that the editor uploads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ImageNameError {
+    /// The name breaks a rule of every new name.
+    #[error(transparent)]
+    Name(#[from] FolderNameError),
+    /// The extension is none of those that a body may show. The media library
+    /// takes more of them, so this is no error of its rules.
+    #[error(
+        "the editor takes only JPEG, PNG, GIF and WebP images with a .jpg, .jpeg, .png, .gif or \
+         .webp name"
+    )]
+    Extension,
+}
+
 /// The name of a file uploaded to the media library: trimmed, in NFC, one
 /// plain path segment, with an extension on the allow-list (ADR 0015 §6).
 /// The name keeps its case, extension included.
@@ -463,6 +497,30 @@ impl FileName {
         let extension =
             LibraryExtension::from_file_name(&name).ok_or(LibraryTypeError::ExtensionNotAllowed)?;
         Ok(Self { name, extension })
+    }
+
+    /// [`FileName::parse`] for an image that the editor uploads into a body,
+    /// which takes fewer extensions than the library: only those that the
+    /// sanitiser's image rule keeps ([`IMAGE_EXTENSIONS`], editor.md §3.6 and
+    /// §10.1). So a stored image is never one that the body cannot show, such
+    /// as a `.jfif`, which the library takes.
+    ///
+    /// - `text`: the file's name as the client sent it.
+    ///
+    /// # Errors
+    ///
+    /// The [`ImageNameError`] that the normalised name breaks.
+    pub fn parse_image(text: &str) -> Result<Self, ImageNameError> {
+        let name = Self::parse(text).map_err(|error| match error {
+            FileNameError::Name(error) => ImageNameError::Name(error),
+            FileNameError::Type(_) => ImageNameError::Extension,
+        })?;
+        match name.extension {
+            LibraryExtension::Image(image) if IMAGE_EXTENSIONS.contains(&image.as_str()) => {
+                Ok(name)
+            }
+            _ => Err(ImageNameError::Extension),
+        }
     }
 
     /// The name.
@@ -562,9 +620,13 @@ impl FileKind {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
+    use proptest::{prelude::*, sample::select};
 
     use super::*;
+    use crate::domain::{
+        rich_text::{policy::SanitizePolicy, url_rules::image_src},
+        storage_rules::library_file_url,
+    };
 
     /// The checked path `text`.
     fn path(text: &str) -> UploadsPath {
@@ -725,6 +787,61 @@ mod tests {
                 Err(FileNameError::Type(LibraryTypeError::ExtensionNotAllowed)),
                 "{text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_image_for_a_body_has_an_extension_that_a_body_may_show() {
+        for (text, name) in [
+            ("  Bála\u{301}k 2026.JPG ", "Bálák 2026.JPG"),
+            ("a.jpeg", "a.jpeg"),
+            ("rajz.v2.PnG", "rajz.v2.PnG"),
+            ("a.gif", "a.gif"),
+            ("a.webp", "a.webp"),
+            // The name of a file that the import wrote is no other name.
+            ("inline-1.png", "inline-1.png"),
+        ] {
+            let parsed = FileName::parse_image(text).expect(text);
+            assert_eq!(parsed.as_str(), name);
+            assert_eq!(FileName::parse(text), Ok(parsed));
+        }
+        for (text, error) in [
+            ("", FolderNameError::Empty),
+            ("...", FolderNameError::Invalid),
+            (".png", FolderNameError::Invalid),
+            ("a/b.png", FolderNameError::Invalid),
+            ("..\\a.png", FolderNameError::Invalid),
+            ("a\u{7}.png", FolderNameError::Invalid),
+        ] {
+            assert_eq!(FileName::parse_image(text), Err(error.into()), "{text:?}");
+        }
+        // The library takes the first two, a body shows neither.
+        for text in [
+            "a.jfif", "a.pdf", "a.svg", "a.html", "a.xml", "a.heic", "png", "a.",
+        ] {
+            assert_eq!(
+                FileName::parse_image(text),
+                Err(ImageNameError::Extension),
+                "{text:?}"
+            );
+        }
+        // The refusal names exactly the extensions that a body shows.
+        let message = ImageNameError::Extension.to_string();
+        for extension in IMAGE_EXTENSIONS {
+            assert!(message.contains(&format!(".{extension}")), "{extension}");
+        }
+        assert_eq!(message.matches(" .").count(), IMAGE_EXTENSIONS.len());
+    }
+
+    #[test]
+    fn the_images_of_a_body_have_their_record_s_folder() {
+        for (entity, id, folder) in [
+            (ContentEntity::Posts, 612, "uploads/posts/612"),
+            (ContentEntity::Pages, 1, "uploads/pages/1"),
+        ] {
+            let path = UploadsPath::of_body(entity, id);
+            assert_eq!(path.as_str(), folder);
+            assert_eq!(UploadsPath::parse(folder), Ok(path));
         }
     }
 
@@ -1016,6 +1133,31 @@ mod tests {
                         UploadsPath::root().child(name.as_str()),
                         Ok(UploadsPath::root().join_file(&name))
                     );
+                }
+            }
+        }
+
+        #[test]
+        fn a_body_keeps_the_address_of_every_image_that_the_editor_may_upload(
+            stem in prop_oneof![hostile_path(), "\\PC{1,20}", "[é%2a?#&\"'<> ()]{1,130}"],
+            extension in "(jpg|JPG|jpeg|Jpeg|png|gif|webp|WEBP)",
+            entity in select(ContentEntity::ALL.to_vec()),
+            id in 1..i64::MAX,
+            number in any::<u32>(),
+        ) {
+            // editor.md §10.1: `src` passes the sanitiser's image rule as it
+            // is, and names this file and no other.
+            if let Ok(name) = FileName::parse_image(&format!("{stem}.{extension}")) {
+                let folder = UploadsPath::of_body(entity, id);
+                for name in [name.numbered(number), name] {
+                    let path = folder.join_file(&name);
+                    let src = library_file_url(&path);
+                    prop_assert_eq!(
+                        image_src(&SanitizePolicy::content_v1(), &src),
+                        Some(src.clone())
+                    );
+                    let decoded = percent_decode_str(&src).decode_utf8().expect("UTF-8");
+                    prop_assert_eq!(decoded, format!("/storage/{path}"));
                 }
             }
         }

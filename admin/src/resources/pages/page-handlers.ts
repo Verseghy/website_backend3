@@ -256,7 +256,7 @@ export const parseSavedPage: (value: unknown) => SavedPage | undefined =
 /**
  * Builds the pages' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
- * The `update` and `getContent` are those of
+ * The `update`, `getContent` and `uploadEditorImage` are those of
  * `src/data-provider/content-handlers.ts`, whose `update` wraps the generic
  * one: it notes what the stored save left as the page's body
  * (`src/data-provider/saved-bodies.ts`) and answers the page without the
@@ -264,7 +264,8 @@ export const parseSavedPage: (value: unknown) => SavedPage | undefined =
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
  *   `restore`, `purge`, the trash steps of several pages, the history
- *   methods, `getContent`, `clone` and `getPageMenuItems` for `pages`.
+ *   methods, `getContent`, `uploadEditorImage`, `clone` and
+ *   `getPageMenuItems` for `pages`.
  */
 export function createPageHandlers(): ResourceHandlers {
   const resource = { path: PAGES_PATH, parseRow: parsePage }

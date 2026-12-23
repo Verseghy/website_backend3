@@ -1,7 +1,8 @@
 /**
  * What the media library and the image inputs of the forms
  * (`src/resources/ImageInput.tsx`) refuse before they send a file (ADR 0015
- * §6).
+ * §6). The body editor has rules of its own for the type
+ * (`src/components/site-rich-text/body-image.ts`) and shares the size's.
  *
  * The server decides; it also looks at the content and the name. The checks
  * of the type and the size are here because a browser that is still sending a
@@ -133,9 +134,18 @@ function fileProblem(
   notAllowed: MessageKey
 ): UiMessage | undefined {
   // The server trims the name before it reads the extension.
-  if (!hasExtension(file.name.trim(), extensions)) {
-    return keyMessage(notAllowed)
-  }
+  return hasExtension(file.name.trim(), extensions)
+    ? sizeProblem(file)
+    : keyMessage(notAllowed)
+}
+
+/**
+ * Why a file is too large for any upload.
+ *
+ * @param file - the file.
+ * @returns the message, or `undefined` for a file that fits into a request.
+ */
+export function sizeProblem(file: Pick<File, "size">): UiMessage | undefined {
   return file.size > MAX_BODY_BYTES - FORM_BYTES
     ? keyMessage("media.upload.too_large", { max: formatSize(MAX_BODY_BYTES) })
     : undefined

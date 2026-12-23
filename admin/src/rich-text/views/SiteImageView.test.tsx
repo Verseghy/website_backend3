@@ -7,6 +7,13 @@ import { describe, expect, it } from "vitest"
 import { hu } from "@/i18n/hu"
 import { renderHungarian } from "@/test/render"
 
+import { keyMessage } from "@/api/error-envelope"
+
+import {
+  createUploadFiles,
+  ImageUploadError,
+  type UploadImage,
+} from "../extensions/pending-images"
 import type { SiteImageAttributes } from "../image-attributes"
 import { CONTENT_V1_POLICY } from "../policy"
 import { toStoredHtml } from "../serialize/to-stored-html"
@@ -110,5 +117,70 @@ describe("SiteImageView", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(T.upload_failed)
     // Neither is stored.
     expect(view.stored()).toBe(IMAGE)
+  })
+
+  describe("of an image without an address yet", () => {
+    /** Uploads „Az udvar.png” into a new editor's text. */
+    function upload(uploadImage: UploadImage) {
+      const view = renderEditor("<p>ab</p>")
+      act(() =>
+        createUploadFiles({
+          policy: CONTENT_V1_POLICY,
+          notify: () => {},
+          uploadImage,
+        })({
+          view: view.editor().view,
+          files: [new File(["x"], "Az udvar.png", { type: "image/png" })],
+          pos: 2,
+          below: false,
+        })
+      )
+      return view
+    }
+
+    it("names the file, takes an alt text and offers to cancel", async () => {
+      const signals: AbortSignal[] = []
+      const view = upload((_file, signal) => {
+        signals.push(signal)
+        return new Promise(() => {})
+      })
+      expect(await screen.findByRole("status")).toHaveTextContent(T.uploading)
+      expect(screen.getByText("Az udvar.png")).toBeInTheDocument()
+      // No broken picture, and no width to choose.
+      expect(screen.queryByRole("img")).toBeNull()
+      expect(screen.queryByRole("group", { name: T.sizes })).toBeNull()
+      expect(
+        screen.getByRole("button", { name: T.alt_missing })
+      ).toBeInTheDocument()
+
+      await userEvent.click(
+        screen.getByRole("button", { name: T.upload_cancel })
+      )
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true])
+      expect(screen.queryByText("Az udvar.png")).toBeNull()
+      expect(view.stored()).toBe("<p>ab</p>")
+    })
+
+    it("says why it failed, and goes with its button", async () => {
+      const view = upload(() =>
+        Promise.reject(
+          new ImageUploadError(
+            keyMessage("errors.image_corrupt", { format: "PNG" })
+          )
+        )
+      )
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        hu.errors.image_corrupt.replace("%{format}", "PNG")
+      )
+      expect(screen.getByText("Az udvar.png")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: T.alt_missing })).toBeNull()
+
+      await userEvent.click(
+        screen.getByRole("button", { name: T.upload_remove })
+      )
+      expect(screen.queryByRole("alert")).toBeNull()
+      expect(view.stored()).toBe("<p>ab</p>")
+      expect(view.editor().state.doc.childCount).toBe(1)
+    })
   })
 })

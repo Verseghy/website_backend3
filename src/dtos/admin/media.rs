@@ -13,9 +13,11 @@
 //! [`MediaDeleteResponse`], one result per path, and `GET
 //! /api/admin/media/trash` answers a `ListResponse<MediaTrashEntryResponse>`;
 //! a restore answers the entry back in its folder, and the bulk restore the
-//! global trash's `TrashStepResponse`. The envelope functions are the
-//! refusals that the path and name rules of `crate::domain::media_paths` and
-//! the volume decide.
+//! global trash's `TrashStepResponse`. An image that the editor uploads into
+//! a body, `POST /api/admin/posts/{id}/editor-images` and the same for a
+//! page, is answered as an [`EditorImageResponse`]. The envelope functions
+//! are the refusals that the path and name rules of
+//! `crate::domain::media_paths` and the volume decide.
 
 use std::collections::BTreeMap;
 
@@ -111,6 +113,22 @@ pub struct MediaEntryResponse {
     /// The file's address on the public website, to copy, never to load;
     /// `null` for a folder.
     pub public_url: Option<String>,
+}
+
+/// An image that the rich-text editor uploaded into the body of a post or a
+/// page (editor.md §10.1): what the editor's image node needs of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct EditorImageResponse {
+    /// The image's root-relative address, `/storage/uploads/...`,
+    /// percent-encoded: the `src` that the body stores, which the sanitiser
+    /// keeps as it is.
+    pub src: String,
+    /// The width of the stored image in pixels, before any EXIF orientation
+    /// is applied; for an animation, of its canvas.
+    pub width: u32,
+    /// The height of the stored image, as for `width`.
+    pub height: u32,
 }
 
 /// The body of `POST /api/admin/media/folders`: a new folder.

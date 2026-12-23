@@ -493,6 +493,8 @@ fn only_the_upload_routes_read_more_than_a_json_body() {
             "POST /api/admin/posts",
             "POST /api/admin/posts/{id}/index_image",
             "POST /api/admin/posts/{id}/images",
+            "POST /api/admin/posts/{id}/editor-images",
+            "POST /api/admin/pages/{id}/editor-images",
             "POST /api/admin/colleagues/{id}/image",
             "POST /api/admin/media/files"
         ]
@@ -574,6 +576,12 @@ fn probe_table() -> Vec<AdminRoute> {
         AdminRoute::get(
             "/probe/picker",
             Requirement::AnyPermission(&[Permission::EditLabels, Permission::EditPosts]),
+            empty_list,
+        ),
+        // Both at once, as the editor's image upload.
+        AdminRoute::get(
+            "/probe/both",
+            Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]),
             empty_list,
         ),
         AdminRoute::get("/probe/own", Requirement::AnyActiveUser, who),
@@ -683,19 +691,31 @@ async fn each_requirement_admits_exactly_the_accounts_adr_0007_names() {
         )
         .await;
 
-        // (account, may list posts, may purge, may use the picker)
-        for (user, posts, purge, picker) in [
-            (&nobody, false, false, false),
-            (&writer, true, false, true),
-            (&secretary, false, false, false),
+        let media_only = account_with(
+            &ctx,
+            "media@example.test",
+            &[Role::Secretary],
+            &[Permission::ManageMedia],
+            |_| {},
+        )
+        .await;
+
+        // (account, may list posts, may purge, may use the picker, may use
+        // the route that asks for two permissions)
+        for (user, posts, purge, picker, both) in [
+            (&nobody, false, false, false, false),
+            (&writer, true, false, true, true),
+            (&secretary, false, false, false, false),
             // `edit posts` alone opens the picker, and so does
             // `edit labels` alone.
-            (&granted, true, false, true),
-            (&labels_only, false, false, true),
+            (&granted, true, false, true, false),
+            (&labels_only, false, false, true, false),
+            // Neither half of a route that asks for two opens it.
+            (&media_only, false, false, false, false),
             // ADR 0007 §2: every permission as an extra grant is not the
             // admin role.
-            (&every_grant, true, false, true),
-            (&admin, true, true, true),
+            (&every_grant, true, false, true, true),
+            (&admin, true, true, true, true),
         ] {
             let token = session_token(&ctx, user, SessionScope::Admin);
             let case = user.email.clone().unwrap_or_default();
@@ -717,12 +737,14 @@ async fn each_requirement_admits_exactly_the_accounts_adr_0007_names() {
                 assert_refused(&purge_answer, StatusCode::FORBIDDEN, &forbidden(), &case);
             }
 
-            let picker_answer = get_with(&server, "/probe/picker", Some(&token)).await;
-            if picker {
-                assert_eq!(picker_answer.status_code(), StatusCode::OK, "{case}");
-                assert_eq!(picker_answer.json::<Value>(), json!([]), "{case}");
-            } else {
-                assert_refused(&picker_answer, StatusCode::FORBIDDEN, &forbidden(), &case);
+            for (path, allowed) in [("/probe/picker", picker), ("/probe/both", both)] {
+                let answer = get_with(&server, path, Some(&token)).await;
+                if allowed {
+                    assert_eq!(answer.status_code(), StatusCode::OK, "{path} {case}");
+                    assert_eq!(answer.json::<Value>(), json!([]), "{path} {case}");
+                } else {
+                    assert_refused(&answer, StatusCode::FORBIDDEN, &forbidden(), &case);
+                }
             }
 
             // Any active user, whatever it holds; the session the handler

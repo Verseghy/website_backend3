@@ -518,6 +518,9 @@ test.describe("the post forms", () => {
     })
     const { id } = created.body as { readonly id: number }
     await expect(page).toHaveURL(`/admin/posts/${id}`)
+    // The address changes before the edit form stands in the create form's
+    // place, whose tab a click would open otherwise.
+    await expectPostFormRead(page)
 
     await tab.click()
     await published.click()
@@ -630,6 +633,9 @@ test.describe("the post forms", () => {
     expect(created.status).toBe(201)
     const { id } = created.body as { readonly id: number }
     await expect(page).toHaveURL(`/admin/posts/${id}`)
+    // The address changes before the edit form stands in the create form's
+    // place, whose tab a click would open otherwise.
+    await expectPostFormRead(page)
 
     // No author yet: no link to copy (public-api.md O-6, D14).
     await tab.click()

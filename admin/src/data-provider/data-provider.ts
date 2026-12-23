@@ -58,8 +58,8 @@
  * sign-in, `TWO_FACTOR_RESET_METHODS` (`./two-factor-reset-methods.ts`), a
  * post's address outside the admin and a draft's new preview link,
  * `POST_LINK_METHODS` (`./post-link-methods.ts`), a record's rich-text body
- * as the editor loads it, `CONTENT_METHODS` (`./content-methods.ts`), the
- * copy of a record,
+ * as the editor loads it and the images uploaded into it, `CONTENT_METHODS`
+ * (`./content-methods.ts`), the copy of a record,
  * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
  * or at least one of several, which the question of a delete shows,
  * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), what the dish picker

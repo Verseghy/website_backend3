@@ -1,15 +1,17 @@
 /**
- * The toolbar's media buttons (editor.md §4.5): the image from the media
- * library, the YouTube video and the Padlet board.
+ * The toolbar's media buttons (editor.md §4.5): the image, the YouTube video
+ * and the Padlet board.
  *
  * The kit's image button uploads a file as base64 into the body, which
- * content-v1 never stores (editor.md §5.4, R8); this one picks a file of the
- * media library (`MediaLibraryPicker`, editor.md §5.4 "Médiatár"), measures
- * its natural size and inserts a `SiteImage` without alternative text, whose
- * badge then asks for it. The upload tab is a later unit's. The video and
- * Padlet buttons open the dialogs of `src/rich-text/dialogs/`. An image whose
- * address the image rule refuses (a `.jfif`, editor.md §5.4) is not
- * inserted: the picker says why and offers a link to the file instead.
+ * content-v1 never stores (editor.md §5.4, R8). This one opens a dialog with
+ * two tabs (`ImageDialog.tsx`): a file from the disk goes to the editor's
+ * upload path, the one of the files dropped into the text
+ * (`src/rich-text/extensions/pending-images.ts`), and a file of the media
+ * library is measured and inserted with its own address. Both give a
+ * `SiteImage` without alternative text, whose badge then asks for it. An
+ * image of the library whose address the image rule refuses (a `.jfif`) is
+ * not inserted: the dialog says why and offers a link to the file instead.
+ * The video and Padlet buttons open the dialogs of `src/rich-text/dialogs/`.
  */
 import type { Editor } from "@tiptap/core"
 import { Image, Presentation, SquarePlay } from "lucide-react"
@@ -23,49 +25,16 @@ import { PadletEmbedDialog } from "@/rich-text/dialogs/PadletEmbedDialog"
 import { YoutubeEmbedDialog } from "@/rich-text/dialogs/YoutubeEmbedDialog"
 import { canPlaceMedia } from "@/rich-text/extensions/embed-frame"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
+import type { UploadFiles } from "@/rich-text/extensions/pending-images"
 import { imageSrc } from "@/rich-text/media-src"
 import { padletRules } from "@/rich-text/padlet-input"
 import { CONTENT_V1_POLICY } from "@/rich-text/policy"
 import { youtubeRules } from "@/rich-text/youtube-input"
-import { MediaLibraryPicker } from "@/resources/media/MediaLibraryPicker"
 import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 
+import { measureImage, type MeasureImage } from "./body-image"
+import { ImageDialog } from "./ImageDialog"
 import { ToolbarButton } from "./toolbar-button"
-
-/** The natural size of an image. */
-export interface ImageSize {
-  readonly width: number
-  readonly height: number
-}
-
-/**
- * Reads the natural size of an image file.
- *
- * @param src - the file's address.
- * @param document - the editor's document, which makes the probe image.
- * @returns the size; rejects when the file does not load as an image.
- */
-export type MeasureImage = (
-  src: string,
-  document: Document
-) => Promise<ImageSize>
-
-/**
- * The browser's measure: an `img` of the editor's document that loads the
- * file. The media library sends no size (`MediaEntryResponse`).
- *
- * @param src - the file's address.
- * @param document - the document that makes the probe image.
- * @returns the natural size once the image loaded.
- */
-export const measureImage: MeasureImage = (src, document) =>
-  new Promise((resolve, reject) => {
-    const probe = document.createElement("img")
-    probe.onload = () =>
-      resolve({ width: probe.naturalWidth, height: probe.naturalHeight })
-    probe.onerror = () => reject(new Error(`The image ${src} did not load.`))
-    probe.src = src
-  })
 
 /** The props of {@link MediaButtons}. */
 export interface MediaButtonsProps {
@@ -73,8 +42,13 @@ export interface MediaButtonsProps {
   readonly editor: Editor
   /** Whether the buttons are closed to the editor. */
   readonly disabled: boolean
-  /** Reads an image's natural size; {@link measureImage} by default. */
+  /** Reads an image's natural size; `measureImage` by default. */
   readonly measure?: MeasureImage
+  /**
+   * The editor's upload path, the one its extensions have; left out for a
+   * record that was never saved.
+   */
+  readonly uploadFiles?: UploadFiles
   /** Shows a notice by its `editor.*` key, such as an image that did not load. */
   readonly onNotice: NotifyEditor
 }
@@ -112,14 +86,16 @@ export function MediaButtons({
   editor,
   disabled,
   measure = measureImage,
+  uploadFiles,
   onNotice,
 }: MediaButtonsProps) {
   const t = useT()
   const [dialog, setDialog] = useState<"image" | "video" | "padlet" | null>(
     null
   )
-  // The library is listed only for `manage media` (ADR 0019 §5); without it
-  // the image button is not offered, as `LibraryFileInput` offers no picker.
+  // The library is listed only for `manage media` (ADR 0019 §5), which an
+  // upload asks for too (editor.md §10.1); without it the image button is
+  // not offered, as `LibraryFileInput` offers no picker.
   const { canAccess: mayPick } = useCanAccess({
     resource: MEDIA_RESOURCE,
     action: "list",
@@ -131,6 +107,23 @@ export function MediaButtons({
     if (!open) {
       setDialog(null)
     }
+  }
+  const upload = (file: File) => {
+    setDialog(null)
+    const { selection } = editor.state
+    if (!canPlaceMedia(selection)) {
+      onNotice("editor.media.not_here")
+      return
+    }
+    editor.commands.focus()
+    // After selected text, not in its place: a failed upload must not have
+    // cost any.
+    uploadFiles?.({
+      view: editor.view,
+      files: [file],
+      pos: selection.to,
+      below: false,
+    })
   }
   const pick = (file: MediaEntryResponse) => {
     setDialog(null)
@@ -180,10 +173,10 @@ export function MediaButtons({
         <Presentation />
       </ToolbarButton>
       {mayPick === true ? (
-        <MediaLibraryPicker
+        <ImageDialog
           open={dialog === "image"}
           onOpenChange={close}
-          kinds={["image"]}
+          onUpload={uploadFiles === undefined ? undefined : upload}
           onPick={pick}
           refuse={(file) =>
             file.src === null ||

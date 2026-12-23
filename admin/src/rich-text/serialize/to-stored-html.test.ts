@@ -4,7 +4,12 @@ import { afterAll, describe, expect, it, vi } from "vitest"
 import { CONTENT_V1_POLICY } from "../policy"
 import prosemirrorModelPackage from "../../../node_modules/prosemirror-model/package.json"
 import prosemirrorModelSource from "../../../node_modules/prosemirror-model/dist/index.js?raw"
-import { inertDocument, toStoredHtml, verbatimDocument } from "./to-stored-html"
+import {
+  inertDocument,
+  storedDocument,
+  toStoredHtml,
+  verbatimDocument,
+} from "./to-stored-html"
 import { writeHtml } from "./write-html"
 import {
   regressionFixtures,
@@ -246,6 +251,45 @@ describe("the guard on prosemirror-model's style branch (editor.md §6 step 1)",
       document: verbatimDocument(document),
     }) as Element
     expect(verbatim.getAttribute("style")).toBe("text-align: center")
+  })
+})
+
+describe("storedDocument", () => {
+  const schema = siteSchema()
+  const paragraph = (text: string) =>
+    schema.node("paragraph", null, schema.text(text))
+  const image = (src: string | null, uploadState: string | null = null) =>
+    schema.node("siteImage", { src, uploadState, localKey: "upload-1" })
+  const doc = (...blocks: ReturnType<typeof paragraph>[]) =>
+    schema.node("doc", null, blocks)
+  const SRC = "/storage/uploads/posts/7/a.png"
+
+  it("leaves out the placeholders of uploads, wherever they stand", () => {
+    const [a, b, stored] = [paragraph("a"), paragraph("b"), image(SRC)]
+    const mixed = doc(
+      image(null, "pending"),
+      a,
+      image(null, "failed"),
+      stored,
+      b,
+      image(null, "pending")
+    )
+    expect(storedDocument(mixed).eq(doc(a, stored, b))).toBe(true)
+    expect(
+      toStoredHtml(mixed, { policy: CONTENT_V1_POLICY, document })
+    ).toMatch(/^<p>a<\/p><p><img src="[^"]*a\.png"[^>]*><\/p><p>b<\/p>$/)
+  })
+
+  it("is an empty body when there is nothing else", () => {
+    const empty = doc(image(null, "failed"))
+    expect(toStoredHtml(empty, { policy: CONTENT_V1_POLICY, document })).toBe(
+      "<p></p>"
+    )
+  })
+
+  it("is the same document when there is none", () => {
+    const whole = doc(paragraph("a"), image(SRC))
+    expect(storedDocument(whole)).toBe(whole)
   })
 })
 

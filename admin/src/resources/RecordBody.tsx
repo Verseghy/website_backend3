@@ -19,12 +19,16 @@
  * unless the history panel asked already because the server refused that
  * version's body (research: DECISIONS R70 (D327)).
  *
+ * An image that the editor uploads goes into the record's own folder of the
+ * media library (`uploadEditorImage`, editor.md §10.1), so „Médiatár” reads
+ * its folders again after one.
+ *
  * The create page has no editor, because the server's create takes no
  * body: the tab says that the body is written after the first save.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useDataProvider, useRecordContext } from "ra-core"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useWatch } from "react-hook-form"
 
 import {
@@ -40,6 +44,13 @@ import {
 } from "@/data-provider/saved-bodies"
 import type { VersionedRow } from "@/data-provider/write-handlers"
 import { useT, type MessageKey } from "@/i18n/keys"
+import {
+  ImageUploadError,
+  type UploadImage,
+} from "@/rich-text/extensions/pending-images"
+
+import { MEDIA_RESOURCE } from "./media/media-handlers"
+import { refusalMessage } from "./media/refusal-message"
 
 /** The texts of one resource's „Tartalom” tab, as `hu.ts` keys. */
 export interface RecordBodyTexts {
@@ -136,6 +147,29 @@ function RecordBody({
       lastBody.current = { version, body: data }
     }
   }, [version, data])
+  const queryClient = useQueryClient()
+  const uploadImage = useCallback<UploadImage>(
+    async (file, signal) => {
+      try {
+        const { data } = await dataProvider.uploadEditorImage(resource, {
+          id,
+          file,
+          signal,
+        })
+        // As for the body above: a refusal that signed the user out.
+        if (!("src" in data)) {
+          throw new Error("The upload was not answered.")
+        }
+        void queryClient.invalidateQueries({
+          queryKey: [MEDIA_RESOURCE, "getList"],
+        })
+        return data
+      } catch (error) {
+        throw new ImageUploadError(refusalMessage(error), { cause: error })
+      }
+    },
+    [dataProvider, queryClient, resource, id]
+  )
   // The editor opens only once the body is known: what was typed into an
   // empty editor before would replace the stored body. Later readings (of a
   // newer version) keep it open with what it shows.
@@ -179,6 +213,7 @@ function RecordBody({
         // Also while another version's body is read, so that nothing is
         // typed over a body that the editor has not shown.
         readOnly={readOnly || data === undefined}
+        uploadImage={uploadImage}
       />
     </>
   )
@@ -189,9 +224,9 @@ function RecordBody({
  * the create page the text that says the body comes after the first save.
  *
  * @param props - `resource`: the ra-core resource name of the form's
- *   records, which `getContent` and the notes of the saved bodies are
- *   keyed by; `readOnly`: whether the editor may not change the body, by
- *   default `false`; `texts`: the tab's texts.
+ *   records, which `getContent`, the image uploads and the notes of the
+ *   saved bodies are keyed by; `readOnly`: whether the editor may not change
+ *   the body, by default `false`; `texts`: the tab's texts.
  * @returns the tab's content.
  */
 export function RecordContent({

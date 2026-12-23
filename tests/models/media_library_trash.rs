@@ -32,7 +32,7 @@ use backend3::{
         media_library::{
             LibraryError,
             trash::{TrashError, delete, find_trashed_path, list, purge, restore},
-            upload::{Target, Uploader, receive_file, store_file},
+            upload::{MissingFolder, Target, Uploader, receive_file, store_file},
         },
     },
 };
@@ -875,6 +875,7 @@ async fn an_undone_replacement_leaves_what_another_request_put_in_the_old_files_
                 received,
                 Target {
                     folder: UploadsPath::root(),
+                    missing_folder: MissingFolder::Refuse,
                     name: file,
                     on_conflict: OnConflict::Replace,
                 },
@@ -1068,6 +1069,7 @@ async fn replace(ctx: &AppContext, volume: &TempMedia, name: &str, content: &[u8
         received,
         Target {
             folder: UploadsPath::root(),
+            missing_folder: MissingFolder::Refuse,
             name: file,
             on_conflict: OnConflict::Replace,
         },
@@ -1157,6 +1159,7 @@ async fn a_replacement_without_its_entries_brings_the_old_file_back() {
             received,
             Target {
                 folder: UploadsPath::root(),
+                missing_folder: MissingFolder::Refuse,
                 name: file,
                 on_conflict: OnConflict::Replace,
             },

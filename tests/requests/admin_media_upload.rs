@@ -86,11 +86,22 @@ async fn media_manager(ctx: &AppContext) -> User {
     .await
 }
 
-/// One multipart part with its leading boundary.
+/// One multipart part with its leading boundary, declared as HTML: what a
+/// client declares decides nothing.
 pub(super) fn part(name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
+    part_declared_as("text/html", name, file_name, content)
+}
+
+/// [`part`] with the content type that the client declares.
+pub(super) fn part_declared_as(
+    content_type: &str,
+    name: &str,
+    file_name: &str,
+    content: &[u8],
+) -> Vec<u8> {
     let head = format!(
         "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; \
-         filename=\"{file_name}\"\r\nContent-Type: text/html\r\n\r\n"
+         filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
     );
     [head.as_bytes(), content, b"\r\n"].concat()
 }

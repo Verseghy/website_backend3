@@ -1594,7 +1594,10 @@ outside the table; its documentation lists what a text check cannot see.
    listed permissions, and an empty list lets nobody in. The labels'
    reads use it first (`controllers::admin::labels::READ`). Only routes
    take it: the access row of step 6 asks for the resource's own
-   permission alone (research: DECISIONS R35 (D153)). Then chain what the
+   permission alone (research: DECISIONS R35 (D153)). A route that needs
+   several permissions at once is `Requirement::AllPermissions(&[...])`, and
+   an empty list lets nobody in there either
+   (`controllers::admin::editor_images::POST_IMAGES`). Then chain what the
    route needs:
    - `.upload()` for a route that receives a file (128 MiB instead of the
      JSON routes' 4 MiB, ADR 0015 section 6);
