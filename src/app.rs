@@ -78,7 +78,8 @@
 //!   `logger`, so that the log names the client address of every request
 //!   (ADR 0023 §2, §9). [`Compression`] takes the place of Loco's
 //!   `compression`, and leaves the files of the admin build alone, which the
-//!   build has compressed (ADR 0055).
+//!   build has compressed (ADR 0055), and [`RequestLogger`] that of its
+//!   `logger`, which gets the address of a draft's preview without the token.
 //! - `init_logger` sets up Loco's logger with its lines written by
 //!   [`LogWriter`], which queues them while `serve` answers requests, so that
 //!   no request waits for whoever reads the log (ADR 0023 §9).
@@ -173,6 +174,7 @@ use crate::{
         },
         admin_ui::{self, DistRequirement},
         compression::Compression,
+        logger::Logger as RequestLogger,
         metrics::{
             self, HttpMetrics, Metrics, logins::LoginMetrics, runtime::RuntimeMetrics,
             uploads::UploadMetrics,
@@ -853,7 +855,8 @@ impl Hooks for App {
     /// Loco's default middleware stack, configured by `server.middlewares`,
     /// with [`NotModifiedCors`] inserted right after `etag`, [`RequestLog`]
     /// right after `logger`, `remote_ip` moved behind `request_id`, and
-    /// [`Compression`] in the place of Loco's `compression`.
+    /// [`Compression`] and [`RequestLogger`] in the place of Loco's
+    /// `compression` and `logger`, under the same names.
     ///
     /// Loco applies the stack in order and each entry wraps the router built
     /// so far, so the entry after `etag` is the layer just outside it and
@@ -874,6 +877,8 @@ impl Hooks for App {
         stack.insert_after("logger", Box::new(RequestLog));
         let compression = Compression::new(&ctx.config.server.middlewares);
         stack.replace("compression", Box::new(compression));
+        let logger = RequestLogger::new(&ctx.config.server.middlewares, &ctx.environment);
+        stack.replace("logger", Box::new(logger));
         if let Some(at) = stack.iter().position(|layer| layer.name() == "remote_ip") {
             let remote_ip = stack.remove(at);
             stack.insert_after("request_id", remote_ip);

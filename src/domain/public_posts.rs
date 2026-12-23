@@ -10,6 +10,13 @@
 //!   post by id (§7.3) and the lists, feeds and sitemap that follow read the
 //!   same posts. A draft is shown only to the holder of its preview token,
 //!   through a rule of its own (§7.3), never through this one.
+//! - **The preview** ([`PostState::is_previewable`], [`PREVIEWABLE`]): with a
+//!   token, `GET /api/v1/posts/{id}?token=` shows a post only while it is
+//!   unpublished and not in the trash (§3, §7.3). So no post is both visible
+//!   and previewable, and the old preview link of a published post finds
+//!   nothing. The state is half of the rule: the stored token must also equal
+//!   the given one byte for byte, which `models::posts` asks in the same
+//!   query, so that the answer to a token that opens nothing never tells why.
 //! - **The description** ([`public_description`]): absent or empty, it is
 //!   `null` on the wire (§6.1), because the cards hide the paragraph when it
 //!   is falsy and an empty string would read as a value. An author's
@@ -59,6 +66,14 @@ pub const VISIBLE: PostState = PostState {
     in_trash: false,
 };
 
+/// The state of every post that its preview token opens: unpublished and not
+/// in the trash (public-api.md §3, §7.3). The preview's query takes its values
+/// from here (`models::posts::Model::find_live_preview_by_id`).
+pub const PREVIEWABLE: PostState = PostState {
+    published: false,
+    in_trash: false,
+};
+
 impl PostState {
     /// Whether the public read API shows a post in this state: only a
     /// published post outside the trash (public-api.md §3). A draft, and a
@@ -67,6 +82,15 @@ impl PostState {
     #[must_use]
     pub const fn is_visible(self) -> bool {
         self.published == VISIBLE.published && self.in_trash == VISIBLE.in_trash
+    }
+
+    /// Whether a preview token opens a post in this state: only a draft
+    /// outside the trash (public-api.md §7.3). A published post answers
+    /// `404 not_found` to every token, its own included, and so does a post in
+    /// the trash.
+    #[must_use]
+    pub const fn is_previewable(self) -> bool {
+        self.published == PREVIEWABLE.published && self.in_trash == PREVIEWABLE.in_trash
     }
 }
 
@@ -164,25 +188,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_published_post_outside_the_trash_is_visible() {
-        // Every state there is: the rule of public-api.md §3.
-        for (published, in_trash, visible) in [
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-            (false, true, false),
+    fn a_live_post_is_visible_when_published_and_previewable_when_not() {
+        // Every state there is: the rules of public-api.md §3 and §7.3. No
+        // state has both, and the trash has neither.
+        for (published, in_trash, visible, previewable) in [
+            (true, false, true, false),
+            (true, true, false, false),
+            (false, false, false, true),
+            (false, true, false, false),
         ] {
-            assert_eq!(
-                PostState {
-                    published,
-                    in_trash
-                }
-                .is_visible(),
-                visible,
-                "published {published}, in the trash {in_trash}"
-            );
+            let state = PostState {
+                published,
+                in_trash,
+            };
+            assert_eq!(state.is_visible(), visible, "{state:?}");
+            assert_eq!(state.is_previewable(), previewable, "{state:?}");
         }
         assert!(VISIBLE.is_visible());
+        assert!(PREVIEWABLE.is_previewable());
     }
 
     #[test]

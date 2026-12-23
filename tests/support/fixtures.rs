@@ -171,8 +171,24 @@ pub const FIXTURES: &[Fixture] = &[
         load: posts::load_search_texts,
     },
     Fixture {
+        name: "No index image",
+        load: posts::load_imageless_draft,
+    },
+    Fixture {
         name: "Draft with legacy token",
         load: posts::load_legacy_draft,
+    },
+    Fixture {
+        name: "Draft with new token",
+        load: posts::load_new_draft,
+    },
+    Fixture {
+        name: "Undated draft",
+        load: posts::load_undated_draft,
+    },
+    Fixture {
+        name: "Draft without author",
+        load: posts::load_authorless_draft,
     },
     Fixture {
         name: "Trashed posts",

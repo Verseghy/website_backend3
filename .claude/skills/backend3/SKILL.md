@@ -549,7 +549,9 @@ public DTOs and operations that steps 2 and 5 follow.
 4. **Query on the model** using the live-row helper of recipe 2; every
    public read of posts starts from `posts::Model::find_live_visible`, which
    adds the one rule of a visible post (`domain::public_posts::VISIBLE`,
-   section 3). Pages have the same pair, `pages::Model::find_live_visible`
+   section 3), but for a draft's preview, which reads through
+   `posts::Model::find_live_preview_by_id` alone, by the id and the token
+   together. Pages have the same pair, `pages::Model::find_live_visible`
    over `domain::public_pages::VISIBLE`. A paged post list (section 5) adds
    its filter as a variant of `posts::VisibleList` and reads its page through
    `posts::Model::find_live_visible_page(db, list, before, limit)`, where
@@ -615,7 +617,10 @@ public DTOs and operations that steps 2 and 5 follow.
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
-   with `format::json`, which sets neither. The route layers give every
+   with `format::json`, which sets neither. A query parameter that carries a
+   secret, as the preview `token`, must not reach the log: Loco's span holds
+   the whole address, so `controllers::logger` takes it out there. The route
+   layers give every
    error `no-store`, and the OpenAPI document describes the caching headers
    of every `GET` operation by itself (openapi-spike.md section 3, rule 7).
 6. **Fixtures**: add every fixture that `public-api.md` section 17.1 lists for
