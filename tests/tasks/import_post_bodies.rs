@@ -141,10 +141,12 @@ pub(super) async fn assert_nothing_written(ctx: &AppContext, case: &str) {
     }
 }
 
-/// The part of `summary.json` about the posts' bodies.
+/// The part of `summary.json` about the posts' bodies, which comes before
+/// the pages' part.
 fn bodies(run: &Run) -> &Value {
-    assert_eq!(run.summary["bodies"].as_array().map(Vec::len), Some(1));
-    &run.summary["bodies"][0]
+    let part = &run.summary["bodies"][0];
+    assert_eq!(part["table"], "posts");
+    part
 }
 
 /// The rows of [`legacy_rows`]: posts 5 (entities), 6 (a draft without a
@@ -306,7 +308,7 @@ async fn apply_imports_the_bodies_at_their_fixed_point_and_the_labels_after_d8()
                     "{path}"
                 );
             }
-            Box::pin(assert_content_normalize_finds_nothing(&ctx, 6)).await;
+            Box::pin(assert_content_normalize_finds_nothing(&ctx, 6, 0)).await;
         })
         .await;
     })
@@ -409,7 +411,14 @@ fn assert_sheet_lists(sheet: &str) {
 
 /// V13 (data-migration.md §10): a dry run of `content_normalize` after the
 /// import leaves every body as it is.
-pub(super) async fn assert_content_normalize_finds_nothing(ctx: &AppContext, bodies: usize) {
+///
+/// - `ctx`: the context after an `apply`.
+/// - `posts`, `pages`: how many bodies each table holds.
+pub(super) async fn assert_content_normalize_finds_nothing(
+    ctx: &AppContext,
+    posts: usize,
+    pages: usize,
+) {
     let report = ScratchDir::new("import-then-normalize");
     let options = NormalizeOptions {
         mode: Mode::DryRun,
@@ -430,10 +439,13 @@ pub(super) async fn assert_content_normalize_finds_nothing(ctx: &AppContext, bod
     let text = fs::read_to_string(report.path().join(content_normalize::SUMMARY_FILE))
         .expect("the summary");
     let summary: Value = serde_json::from_str(&text).expect("JSON");
-    assert_eq!(
-        summary["totals"]["posts"],
-        json!({ "read": bodies, "left": bodies, "retag": 0, "rewrite": 0, "refused": 0, "skipped": 0 })
-    );
+    for (table, bodies) in [("posts", posts), ("pages", pages)] {
+        assert_eq!(
+            summary["totals"][table],
+            json!({ "read": bodies, "left": bodies, "retag": 0, "rewrite": 0, "refused": 0, "skipped": 0 }),
+            "{table}"
+        );
+    }
 }
 
 /// data-migration.md §4.2, §7.1, §8.2, ADR 0047 §2: an unplanned removal

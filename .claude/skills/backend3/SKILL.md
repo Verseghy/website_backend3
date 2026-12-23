@@ -732,17 +732,21 @@ is its specification; each slice adds the step for its own tables.
    sanitise the body again. A NULL body stays NULL and is not passed. Beside
    the body it returns the files of the inline `data:` images (N4), planned
    in the folder of the row, which `tasks::import_mysql::inline_images::store`
-   writes: call it once per table, after every row is judged and before the
-   first is written (`data-migration.md` section 4.3), and hand its
-   `InlineImagesPart` to `parts.inline_images`. `renormalise`, without
+   writes, once per table, after every row is judged and before the
+   first is written (`data-migration.md` section 4.3). `renormalise`, without
    `_legacy`, is for bodies that backend3 stored: it refuses such an image.
-   Bring every body to its fixed point before the first row is written, and
-   judge them all together: `domain::import_mysql::post_bodies` is the
-   model. Its `PostBody` is a row's source with what became of it, its `review` runs
-   D4 and N7 through the detector and through `n7_review::N7Review`, which
+   A step with bodies calls none of this itself: `tasks::import_mysql::bodies`
+   brings every body to its fixed point, reports and reviews them all
+   together (`BodyImport::normalise_and_review`), hands back what to store
+   (`StoredBodies::take`, `expected_body` for V4) and, after the step has
+   judged its rows, writes the files (`store_inline_images`), as the posts'
+   and the pages' steps use it. Its pure half is
+   `domain::import_mysql::bodies`: a `LegacyBody` is a row's source with what
+   became of it, `review` runs D4 (posts only) and N7 through the detector
+   and through `n7_review::N7Review`, which
    refuses a body with an unplanned removal unless an `N7-accept` entry
    accepts the row (a dry run collects every refusal, `apply` stops at the
-   first), and its `BodiesPart` is the bodies' part of the report. A body
+   first), and a `BodiesPart` is a table's bodies' part of the report. A body
    that the normaliser refuses refuses its row, by `TargetRule::Body`.
    A new normaliser rule adds its step to the pass in
    `src/domain/normalise/mod.rs`, its `Rule` variants, and a
@@ -836,8 +840,11 @@ is its specification; each slice adds the step for its own tables.
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
    (a field rule of `src/domain/` that the import keeps, the documented form
    of a legacy value that no save writes, `TargetRule::LegacyForm`, as a
-   post's legacy preview token, or a NULL for a `NOT NULL` target column,
-   `TargetRule::not_null`), `drop_row` (a resolution drops it, with the
+   post's legacy preview token, a NULL for a `NOT NULL` target column,
+   `TargetRule::not_null`, or a value that several legacy rows have and a
+   unique index of the target takes once, `TargetRule::Shared`, which the
+   step finds over all rows before the first is written and which refuses
+   every row of the group, naming the others, as a page's slug), `drop_row` (a resolution drops it, with the
    defect whose resolution does) or `merge_row` (D8 merges it into another
    row, which the report names). A row that the step leaves out otherwise
    fails V1 and V2, and so does a drop by a defect that section 10's

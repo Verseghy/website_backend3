@@ -63,7 +63,7 @@
 //! A dry run goes on instead (ADR 0047, which records the maintainer's
 //! answer D49): an uncovered or changed instance takes the defect's proposed
 //! default where the rule has one, and otherwise keeps its source value (a
-//! body, N7's, is written normalised instead: `super::post_bodies`); a
+//! body, N7's, is written normalised instead: `super::bodies`); a
 //! stale entry changes nothing. At the end of the run,
 //! [`DefectsPart::conclude`] fails it, naming every problem, so the run
 //! still exits non-zero, and one nightly report shows every defect at once
@@ -1244,7 +1244,7 @@ impl DefectRecord {
             // signed value, the entry would only be no longer needed, so the
             // row changed since the sign-off. Either it lost its defect with
             // that, or the normaliser refuses the changed body, so that N7
-            // never judged it (`super::post_bodies::PostRemovals`).
+            // never judged it (`super::bodies::BodyRemovals`).
             (DefectOutcome::Stale, Some(entry))
                 if defect.entry_policy() == EntryPolicy::Acceptance && self.found.is_some() =>
             {
@@ -1526,7 +1526,7 @@ impl<'a> DefectDetector<'a> {
 
     /// The run's validated resolution file, for a step whose own check
     /// reads a section beside the detector, such as N7's review of the
-    /// bodies (`super::post_bodies`).
+    /// bodies (`super::bodies`).
     #[must_use]
     pub const fn file(&self) -> &'a ResolutionFile {
         self.file

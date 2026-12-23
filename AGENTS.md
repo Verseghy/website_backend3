@@ -221,8 +221,9 @@ early and the 1970 sentinel (which a draft loses, while a published post
 gets the date that its entry gives), are resolved first by
 `src/domain/import_mysql/post_dates.rs`; every body goes through the content
 write service, `ContentSanitising`, which normalises, sanitises and tags it,
-a NULL one stays NULL (D4), and `src/domain/import_mysql/post_bodies.rs`
-judges them before a row is written: a body with an unplanned removal needs
+a NULL one stays NULL (D4), and `src/domain/import_mysql/bodies.rs`
+judges them before a row is written (`src/tasks/import_mysql/bodies.rs` runs
+both for the posts and the pages alike): a body with an unplanned removal needs
 an `[[N7-accept]]` entry, and one that the normaliser refuses refuses its
 row; a changed body gets an `import_original` revision before its `import`
 one, and neither can be amended later, so the label ids after D8 are handed
@@ -245,8 +246,16 @@ with their dates and imported unchanged as exempted rows), `events` from `events
 the start and the end, Budapest wall times in the legacy table, become
 their instants by ADR 0010 point 6, the repeated autumn hour taking summer
 time and a time that the spring change skips refusing its row on its
-field), and `colleagues` from `colleagues_data`, whose category code
-outside 0 to 4 refuses its row (`src/tasks/import_mysql/colleagues.rs`):
+field), `colleagues` from `colleagues_data`, whose category code
+outside 0 to 4 refuses its row (`src/tasks/import_mysql/colleagues.rs`),
+and `pages` from the legacy `pages` (`src/tasks/import_mysql/pages.rs`: a
+value in one of the three columns that the import drops stops both modes
+before the first table, the name becomes the internal note where it differs
+from the title, slugs stay byte for byte, one that is no address or that
+several pages have refusing its rows, the bodies go the way of the posts',
+and D10's pages, those that neither the legacy menu nor the website's own
+templates link, are listed on the sign-off sheet and imported as published
+unless their `[[page_hidden]]` entry hides them):
 bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
@@ -258,7 +267,7 @@ legacy rows and fails at once
 (`src/domain/import_mysql/digests.rs`; the writer takes no row without
 those cells and refuses a step that leaves a column out), V11 for a step
 that hands over the legacy values of its times (a `TimesPlan`, so far for
-`dishes`, `canteen_days` and `events`), which reads every stored start,
+`dishes`, `canteen_days`, `events` and `pages`), which reads every stored start,
 end, day and audit instant back
 and fails at once unless it gives back the legacy value to the second
 (`src/domain/import_mysql/times.rs`), and V7, which looks below

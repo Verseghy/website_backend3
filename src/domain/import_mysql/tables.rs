@@ -96,6 +96,18 @@ pub enum TargetRule {
         /// "is not": `80 ASCII letters and digits`.
         form: &'static str,
     },
+    /// A unique rule of the target that the step checks over all legacy rows
+    /// before one is written, such as a page's slug (§6.10): the database
+    /// names only the index and only the second row, and this refusal names
+    /// the other rows, so that the editors know which ones to change. Every
+    /// row of the group is refused, because the import cannot tell which of
+    /// them should keep the value. The message never holds the value.
+    Shared {
+        /// The target column.
+        column: &'static str,
+        /// The other rows with the same value, by id.
+        with: Vec<NonZeroU32>,
+    },
     /// The normaliser and the sanitiser refuse a legacy body
     /// (`domain::content_normalize::renormalise`): it is over their size or
     /// depth limit, it breaks an invariant of the sanitiser, such as the
@@ -160,7 +172,8 @@ impl TargetRule {
 impl fmt::Display for TargetRule {
     /// `CHECK labels_color_format`, `NOT NULL name`, `field rule: name is
     /// required, ...`, `legacy form rule: preview_token is not 80 ASCII
-    /// letters and digits`, `body rule: content cannot be normalised
+    /// letters and digits`, `unique rule: slug is also the slug of id 7`,
+    /// `body rule: content cannot be normalised
     /// (content_too_deep): ...`, whose detail names limits and offsets and
     /// never quotes the body ([`Refusal::detail`]).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -172,6 +185,10 @@ impl fmt::Display for TargetRule {
             Self::Field(error) => write!(f, "field rule: {error}"),
             Self::LegacyForm { column, form } => {
                 write!(f, "legacy form rule: {column} is not {form}")
+            }
+            Self::Shared { column, with } => {
+                let ids = first_ids(with.iter());
+                write!(f, "unique rule: {column} is also the {column} of id {ids}")
             }
             Self::Body(Refusal { reason, detail }) => write!(
                 f,
@@ -993,9 +1010,12 @@ fn undocumented_drops(undocumented: &BTreeMap<i64, DefectId>) -> String {
     )
 }
 
-/// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`.
-fn first_ids<'a>(ids: impl Iterator<Item = &'a i64>) -> String {
-    let ids: Vec<String> = ids.map(ToString::to_string).collect();
+/// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`: how
+/// every message of the import that lists rows bounds its list.
+///
+/// - `ids`: the ids, in the order to show them.
+pub(super) fn first_ids(ids: impl IntoIterator<Item = impl ToString>) -> String {
+    let ids: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
     if ids.is_empty() {
         return "none".to_owned();
     }
@@ -1276,6 +1296,25 @@ mod tests {
             refusal.to_string(),
             "`posts` id 92 is refused by legacy form rule: preview_token is not 80 ASCII letters \
              and digits"
+        );
+        // A shared value names the other rows, never the value, and at most
+        // ten of them.
+        let shared = |others: std::ops::Range<u32>| RowRefusal {
+            table: "pages",
+            key: RowKey::id(1),
+            rule: TargetRule::Shared {
+                column: "slug",
+                with: others.filter_map(NonZeroU32::new).collect(),
+            },
+        };
+        assert_eq!(
+            shared(7..8).to_string(),
+            "`pages` id 1 is refused by unique rule: slug is also the slug of id 7"
+        );
+        assert_eq!(
+            shared(2..14).to_string(),
+            "`pages` id 1 is refused by unique rule: slug is also the slug of id 2, 3, 4, 5, 6, \
+             7, 8, 9, 10, 11 and 2 more"
         );
     }
 

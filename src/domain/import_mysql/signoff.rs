@@ -60,6 +60,11 @@
 //! of its own, and the line check accepts exactly the menu lines of the
 //! dates that the D6 table lists.
 //!
+//! D10's table has a paragraph above it ([`section_text`]): its rule reads the
+//! menu and the website's own links, not those in the texts, so a post or
+//! another page may still link a listed page, and the editors hear that before
+//! they hide one.
+//!
 //! After the defects come two lists that are no defects ([`BodyLists`], ADR
 //! 0114, data-migration.md §7.1, §13 item 4): the posts whose body still
 //! names the host that no longer exists, and the posts with images that have
@@ -151,6 +156,21 @@ pub const MISSING_DISH: &str = "nem létező étel";
 /// only white space, which refuses the dish's row: an empty cell would read
 /// as no dish at all.
 pub const BLANK_DISH: &str = "üres nevű étel";
+
+/// What stands above the table of D10, whose rule reads the menu and the
+/// website's own links (`super::pages::SITE_LINKED_SLUGS`): that a text may
+/// still link a listed page, which the editors have to know before they ask
+/// to hide it, and what becomes of each page (data-migration.md §8.1; awaiting
+/// the maintainer).
+pub const UNLINKED_PAGES_TEXT: &str = "Ezekre az oldalakra nem mutat sem menüpont, sem a honlap \
+                                       fejlécének, láblécének vagy partnerbannereinek állandó \
+                                       hivatkozása. Az import a szövegekben lévő hivatkozásokat \
+                                       nem vizsgálja, ezért egy bejegyzés vagy egy másik oldal \
+                                       szövegéből még vezethet hivatkozás egy ilyen oldalra. Az \
+                                       oldalak a címükön jelenleg is megnyithatók, ezért az \
+                                       import mindegyiket közzétéve veszi át, kivéve azokat, \
+                                       amelyekről a szerkesztők azt kérik, hogy rejtettek \
+                                       legyenek.";
 
 /// The line for a run that reached its end after one or more detectors.
 pub const COMPLETE: &str =
@@ -359,7 +379,8 @@ pub struct BodyLists {
 /// has the defect, or holds another fix than the one signed) is the
 /// maintainer's to fix, and an N7 entry that is no longer needed the
 /// maintainer's to remove, so only the report lists them. The D6 table is
-/// followed by the menus of each of its dates ([`menus_block`]). The two
+/// followed by the menus of each of its dates ([`menus_block`]), and the D10
+/// table comes after what its rule reads ([`section_text`]). The two
 /// lists of the bodies come last ([`bodies_block`]).
 #[must_use]
 pub fn render(
@@ -393,6 +414,9 @@ pub fn render(
             sheet.push_str(NO_INSTANCE);
             sheet.push('\n');
             continue;
+        }
+        if let Some(text) = section_text(defect) {
+            let _ = write!(sheet, "{text}\n\n");
         }
         sheet.push_str(table_head(defect));
         for record in &instances {
@@ -569,6 +593,29 @@ pub const fn table_head(defect: DefectId) -> &'static str {
     }
 }
 
+/// What stands above the table of `defect` beside its heading, or `None`
+/// where the introduction and the heading say all that the editors need. The
+/// match names every defect, so a new detector says whether its rows need a
+/// word of their own.
+///
+/// - `defect`: the defect whose table is written.
+#[must_use]
+pub const fn section_text(defect: DefectId) -> Option<&'static str> {
+    match defect {
+        DefectId::D10 => Some(UNLINKED_PAGES_TEXT),
+        DefectId::D1
+        | DefectId::D2
+        | DefectId::D3
+        | DefectId::D4
+        | DefectId::D5
+        | DefectId::D6
+        | DefectId::D7
+        | DefectId::D8
+        | DefectId::D9
+        | DefectId::N7 => None,
+    }
+}
+
 /// How the sheet words NULL in the table of `defect`: [`NO_DATE`] where the
 /// value is a post's date (D1, D5), [`NO_VALUE`] otherwise. The match names
 /// every defect, so a new detector says how its editors read a NULL.
@@ -703,6 +750,7 @@ mod tests {
             testing::{N7Body, UnplannedRemovals, any_part},
         },
         options::Mode,
+        pages::{PageFacts, Unlinked},
         post_dates::{EarlyDates, PostDay, SentinelDates},
         resolutions::{
             BodyRow, FileDigest, PostAuthor, PostIndexImage, ResolutionFile, is_index_image_path,
@@ -839,6 +887,45 @@ mod tests {
         }
         assert!(!sheet.contains("Próba"), "{sheet}");
         assert!(!sheet.contains("Not A Slug"), "{sheet}");
+    }
+
+    #[test]
+    fn the_unlinked_pages_come_after_what_their_rule_reads() {
+        let facts = |number: u32, linked: bool| PageFacts {
+            id: id(number),
+            path: PageSlug::new(&format!("oldal-{number}")).map(PublicPath::Page),
+            linked,
+            updated_at: snapshot(),
+        };
+        let signed = parse(
+            "version = 1\n[[page_hidden]]\npage_id = 7\nexpect_updated_at = \
+             2026-10-23T17:01:02Z\n",
+        )
+        .expect("a valid synthetic file");
+        let sheet = |pages: &[PageFacts], file: &ResolutionFile| {
+            let mut part = DefectsPart::default();
+            DefectDetector::new(Mode::DryRun, file)
+                .run(&Unlinked, pages, &mut part)
+                .expect("a dry run goes on");
+            part.conclude().expect("D10's entries are optional");
+            render(snapshot(), &part, &DuplicateMenus::default(), None)
+        };
+        let listed = sheet(&[facts(3, true), facts(5, false), facts(7, false)], &signed);
+        let section = "\n## D10: Oldalak, amelyekre sehonnan nem mutat hivatkozás\n\n";
+        assert!(
+            listed.ends_with(&format!(
+                "{section}{UNLINKED_PAGES_TEXT}\n\n| Azonosítók | Megnyitás az élő honlapon | \
+                 Javasolt megoldás |\n|---|---|---|\n| 5 | /information/oldal-5 | közzétéve |\n\
+                 | 7 | /information/oldal-7 | rejtett |\n"
+            )),
+            "{listed}"
+        );
+        // Without such a page there is nothing to explain.
+        let empty = sheet(&[facts(3, true)], &ResolutionFile::default());
+        assert!(
+            empty.ends_with(&format!("{section}{NO_INSTANCE}\n")),
+            "{empty}"
+        );
     }
 
     #[test]
@@ -1199,6 +1286,21 @@ mod tests {
         );
         assert_eq!(NO_INSTANCE, "Az import nem talált ilyen esetet.");
         assert_eq!(
+            DefectId::ALL
+                .map(section_text)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            [
+                "Ezekre az oldalakra nem mutat sem menüpont, sem a honlap fejlécének, láblécének \
+                 vagy partnerbannereinek állandó hivatkozása. Az import a szövegekben lévő \
+                 hivatkozásokat nem vizsgálja, ezért egy bejegyzés vagy egy másik oldal \
+                 szövegéből még vezethet hivatkozás egy ilyen oldalra. Az oldalak a címükön \
+                 jelenleg is megnyithatók, ezért az import mindegyiket közzétéve veszi át, kivéve \
+                 azokat, amelyekről a szerkesztők azt kérik, hogy rejtettek legyenek."
+            ]
+        );
+        assert_eq!(
             DATE_TABLE_HEAD,
             "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt \
              megoldás |\n|---|---|---|---|\n"
@@ -1377,6 +1479,7 @@ mod tests {
             WITHOUT_ALT_TABLE_HEAD,
             NO_POST,
         ];
+        phrases.extend(DefectId::ALL.map(section_text).into_iter().flatten());
         phrases.extend(DefectId::ALL.map(DefectId::title));
         phrases.extend(DefectId::ALL.map(table_head));
         phrases.extend(DefectId::ALL.map(null_text));
@@ -1613,7 +1716,10 @@ mod tests {
         let Some(defect) = defect else {
             return false;
         };
-        if line == NO_INSTANCE || table_head(defect).lines().any(|head| head == line) {
+        if line == NO_INSTANCE
+            || section_text(defect) == Some(line)
+            || table_head(defect).lines().any(|head| head == line)
+        {
             return true;
         }
         let Some(cells) = line
@@ -1787,6 +1893,13 @@ mod tests {
         ] {
             assert!(allowed(Some(defect), line), "{defect}: {line}");
         }
+        // D10's text stays in its section.
+        assert!(allowed(Some(DefectId::D10), UNLINKED_PAGES_TEXT));
+        assert!(!allowed(d2, UNLINKED_PAGES_TEXT));
+        assert!(allowed(
+            Some(DefectId::D10),
+            "| 5 | /information/oldal-5 | rejtett |"
+        ));
         // A table row before the first section is not one of the sheet's.
         assert!(!allowed(None, "| 393, 398 | - | 398 |"));
         assert!(!allowed(None, NO_INSTANCE));

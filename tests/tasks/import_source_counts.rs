@@ -14,8 +14,8 @@
 //! refuses in a dry run, in every step, and D8's merge of two labels.
 //!
 //! These are the accounts' `users`, the authors, the labels, the posts, the
-//! dishes, the canteen days, the events and the colleagues: every entity step
-//! on this branch. The join tables' V1 counts the decoded rows of the
+//! dishes, the canteen days, the events, the colleagues and the pages: every
+//! entity step on this branch. The join tables' V1 counts the decoded rows of the
 //! session's read (`writer::JoinTable::new`). Every name and address is
 //! invented.
 
@@ -33,7 +33,9 @@ use backend3::{
     },
     models::posts::new_preview_token,
     tasks::import_mysql::{
-        accounts, authors, canteen, colleagues, events, labels, posts, report,
+        accounts, authors,
+        bodies::BodyImport,
+        canteen, colleagues, events, labels, pages, posts, report,
         session::{self, SourceRead},
         target::in_import_transaction,
         writer::TableWriter,
@@ -60,6 +62,7 @@ enum Step {
     CanteenDays,
     Events,
     Colleagues,
+    Pages,
 }
 
 impl Step {
@@ -74,6 +77,7 @@ impl Step {
             Self::CanteenDays => "canteen_days",
             Self::Events => "events",
             Self::Colleagues => "colleagues",
+            Self::Pages => "pages",
         }
     }
 }
@@ -120,6 +124,11 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
     let file = parse(RESOLUTIONS).expect("the empty list");
     let detector = DefectDetector::new(Mode::DryRun, &file);
     let kept = |id: NonZeroU32| Some(id.get()) != lose;
+    let content = content_sanitising(ctx).expect("App::after_context stores it");
+    let bodies = BodyImport {
+        content: &content,
+        options: &options,
+    };
     let mut parts = ReportParts::default();
     let result = in_import_transaction(&ctx.db, Mode::DryRun, async |txn| {
         let writer = TableWriter {
@@ -153,16 +162,12 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 let mut source = posts::decode(read)?;
                 source.rows.retain(|row| kept(row.post.id));
                 let links = PostLinks::default();
-                let content = content_sanitising(ctx).expect("App::after_context stores it");
                 posts::import(
                     &writer,
                     &detector,
                     &source,
                     &links,
-                    posts::BodyImport {
-                        content: &content,
-                        options: &options,
-                    },
+                    bodies,
                     new_preview_token,
                     &mut parts,
                 )
@@ -190,6 +195,11 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 source.rows.retain(|colleague| kept(colleague.id));
                 colleagues::import(&writer, &source, &mut parts).await
             }
+            Step::Pages => {
+                let mut source = pages::decode(read)?;
+                source.rows.pages.retain(|page| kept(page.id));
+                pages::import(&writer, &detector, &source, bodies, &mut parts).await
+            }
         }
     })
     .await
@@ -201,15 +211,30 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
             .conclude()
             .map_err(|problems| loco_rs::Error::Message(problems.to_string()))
     });
+    finish(&options, step, parts, result)
+}
+
+/// Writes the report of a run that ended in `step` with `result`, as the task
+/// writes it, and reads it back.
+///
+/// - `options`: the options of the run.
+/// - `step`: the entity step under test.
+/// - `parts`: what the run reported.
+/// - `result`: how it ended.
+fn finish(
+    options: &ImportOptions,
+    step: Step,
+    parts: ReportParts,
+    result: loco_rs::Result<()>,
+) -> StepRun {
     let table = parts
         .tables
         .iter()
         .find(|report| report.table == step.table())
         .cloned()
         .unwrap_or_else(|| panic!("no report of `{}`", step.table()));
-    // The task's own report, as a run that failed in this step writes it.
     let start = options.snapshot_at;
-    let returned = report::finish(&options, start, start, parts, result);
+    let returned = report::finish(options, start, start, parts, result);
     let text = fs::read_to_string(options.report.join("summary.json")).expect("summary.json");
     StepRun {
         error: returned.err().map(|error| error.to_string()),
@@ -422,6 +447,34 @@ async fn the_colleagues_are_checked_against_the_colleagues_read() {
     assert_counts_the_read(
         Step::Colleagues,
         rows,
+        2,
+        2,
+        &[],
+        "1 rows, expected 2 (3 in the source, 0 dropped by a resolution, 1 refused)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_pages_are_checked_against_the_pages_read() {
+    // Page 6's slug is no address.
+    let row = |id: u32, slug: &str| {
+        format!(
+            "({id}, 'page', 'Oldal {id}', 'Oldal {id}', '{slug}', '<p>Szöveg</p>', \
+             '{{\"meta_title\": null, \"meta_keywords\": null, \"meta_description\": null}}', \
+             '2020-01-08 09:00:00', '2020-01-08 09:00:00')"
+        )
+    };
+    let rows = format!(
+        "INSERT INTO pages (id, template, name, title, slug, content, extras, created_at, \
+         updated_at) VALUES {}, {}, {};",
+        row(1, "elso"),
+        row(2, "masodik"),
+        row(6, "Harmadik oldal")
+    );
+    assert_counts_the_read(
+        Step::Pages,
+        &rows,
         2,
         2,
         &[],

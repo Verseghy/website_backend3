@@ -16,6 +16,7 @@ mod image_optimise_webp_gif;
 mod import_not_migrated;
 mod import_resolutions;
 mod import_run_values;
+mod import_site_linked_slugs;
 mod import_source_tables;
 mod import_target_tables;
 mod library_types;
