@@ -1,4 +1,4 @@
-//! The [`Sanitizer`]: ammonia 4.2.6 configured from the content-v1 tables,
+//! The [`Sanitizer`]: ammonia 4.2.7 configured from the content-v1 tables,
 //! the structural pass, the fixed-point loop around both, the
 //! [`SanitizedHtml`] type, and the removal report of each run (editor.md
 //! §7.2, §7.5, ADR 0013 §5).
@@ -425,7 +425,7 @@ fn fixed_point(
 }
 
 /// The ammonia builder for content-v1 (the sketch of editor.md §7.2, pinned
-/// against ammonia 4.2.6): [`allow_list`] plus the attribute filter.
+/// against ammonia 4.2.7): [`allow_list`] plus the attribute filter.
 fn builder(policy: Arc<SanitizePolicy>) -> Builder<'static> {
     let mut builder = allow_list();
     builder.attribute_filter(move |element, attribute, value| {
@@ -919,6 +919,70 @@ mod tests {
             .clean(&format!("<svg><foreignObject><math>{PAYLOAD}"))
             .to_string();
         assert_eq!(output, "<svg><foreignObject></foreignObject></svg>");
+    }
+
+    #[test]
+    fn a_set_link_leaves_nothing_and_the_text_around_it_stays() {
+        // The shape of RUSTSEC-2026-0716, fixed in ammonia 4.2.7: up to
+        // 4.2.6, ammonia took every element named `set` for SVG's animation
+        // element, whose `href` names the element to animate, so it did not
+        // check the `href` of a MathML `set`, which is a link. content-v1
+        // never depended on that check: `svg` and `math` go with all their
+        // content, and an HTML `set` goes with its content through the
+        // namespace check, so nothing of the element is stored, whatever its
+        // address (editor.md §3.5, §7.4).
+        let sets = [
+            r#"<set href="javascript:alert(1)">x</set>"#,
+            r#"<set xlink:href="javascript:alert(1)">x</set>"#,
+            r#"<SeT HREF="JaVaScRiPt:alert(1)">x</sEt>"#,
+            r#"<SET XLINK:HREF="java&#x73;cript:alert(1)">x</SET>"#,
+        ];
+        let roots = [
+            ("math", "<math>", "</math>"),
+            ("math", "<MaTh><mi>", "</mi></mAtH>"),
+            ("svg", "<svg>", "</svg>"),
+            ("svg", "<SvG><g>", "</g></sVg>"),
+            ("set", "", ""),
+        ];
+        for set in sets {
+            for (removed, open, close) in roots {
+                let input = format!("<p>előtte {open}{set}{close}utána</p>");
+                assert_eq!(ammonia(&input), "<p>előtte utána</p>", "{input}");
+                let result = sanitizer().sanitize(&input).expect("small input");
+                assert_eq!(result.html.as_str(), "<p>előtte utána</p>", "{input}");
+                let entries: Vec<_> = result
+                    .report
+                    .entries()
+                    .map(|(removal, count)| (removal.rule, removal.element.as_str(), count))
+                    .collect();
+                assert_eq!(
+                    entries,
+                    [(RemovalRule::ElementRemoved, removed, 1)],
+                    "{input}"
+                );
+            }
+        }
+        // ammonia's own fix, which no test through content-v1 can see: with
+        // `math`, `set` and its `href` admitted, the address goes and the
+        // element stays. This fails if the pin ever moves back to a version
+        // without the fix (editor.md §13.6, "Pinned ammonia behaviour").
+        let mut link_admitted = Builder::default();
+        link_admitted
+            .add_tags(["math", "set"])
+            .add_tag_attributes("set", ["href"]);
+        for set in sets {
+            let output = link_admitted
+                .clean(&format!("<math>{set}</math>"))
+                .to_string();
+            assert_eq!(output, "<math><set>x</set></math>", "{set}");
+        }
+        // The control for that: the same configuration keeps an `https:`
+        // address under both names, so the loop above saw the address
+        // refused, not an attribute that was never admitted.
+        for name in ["href", "xlink:href"] {
+            let input = format!(r#"<math><set {name}="https://example.org/">x</set></math>"#);
+            assert_eq!(link_admitted.clean(&input).to_string(), input);
+        }
     }
 
     #[test]
