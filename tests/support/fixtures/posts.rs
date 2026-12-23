@@ -1,7 +1,7 @@
 //! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts` (§7.1),
-//! the search (§7.2), `GET /api/v1/posts/{id}` (§7.3), the author routes
-//! (§7.4) and the archive (§7.6, §7.7) read, each with the authors and labels
-//! its posts name:
+//! the search (§7.2), `GET /api/v1/posts/{id}` (§7.3), the author and label
+//! routes (§7.4, §7.5) and the archive (§7.6, §7.7) read, each with the
+//! authors and labels its posts name:
 //!
 //! | Fixture | Rows |
 //! |---|---|
@@ -16,7 +16,8 @@
 //! | `Trashed posts` | the published post [`TRASHED_PUBLISHED`] and the draft [`TRASHED_DRAFT`], both in the trash, the draft with its preview token |
 //! | `Month edges` | posts [`MONTH_EDGE_IDS`] on [`MONTH_EDGE_DATES`], the first and last days of months around a new year; their ids are in neither the order of the dates nor its reverse |
 //! | `Trashed author` | the author [`TRASHED_AUTHOR`] and the published post [`TRASHED_AUTHOR_POST`], the author's only one, both in the trash |
-//! | `Busy author and label` | posts [`BUSY_IDS`] on [`BUSY_DATES`], all by [`BUSY_AUTHOR`] and with the label [`BUSY_LABEL`], two of them on one day and one backdated; and the author's draft [`BUSY_DRAFT`], newer than all of them, with the label too |
+//! | `Busy author and label` | posts [`BUSY_IDS`] on [`BUSY_DATES`], all by [`BUSY_AUTHOR`] and with the label [`BUSY_LABEL`], two of them on one day and one backdated; and the author's draft [`BUSY_DRAFT`], newer than all of them, with the label too. The posts' twins have the label as well |
+//! | `Lonely label` | the label [`LONELY_LABEL`] and [`LONELY_POST`], the only published post with it, whose twin has it too |
 //! | `Author without posts` | the author [`IDLE_AUTHOR`], whom no post names |
 //! | `Search texts` | seven posts by [`SEARCH_AUTHOR`], each with one of the section's texts: the title [`SEARCH_TITLE`], the description [`SEARCH_DESCRIPTION`], the bodies [`SEARCH_ENTITY_BODY`], [`SEARCH_SPLIT_BODY`] and [`SEARCH_ATTRIBUTE_BODY`], and the titles [`SEARCH_PERCENT_TITLE`] and [`SEARCH_UNDERSCORE_TITLE`] |
 //! | `Draft with legacy token` | the draft [`LEGACY_DRAFT`] with an 80-character token of letters and digits ([`legacy_token`]) |
@@ -220,6 +221,13 @@ pub const BUSY_LABEL: i64 = 221;
 
 /// The author whom no post names (`Author without posts`).
 pub const IDLE_AUTHOR: i64 = 231;
+
+/// The label with one published post (`Lonely label`).
+pub const LONELY_LABEL: i64 = 251;
+/// The published post with [`LONELY_LABEL`], its only label, on [`DATE`].
+pub const LONELY_POST: i64 = 251;
+/// The author of [`LONELY_POST`].
+pub const LONELY_LABEL_AUTHOR: i64 = 251;
 
 /// The post titled [`SEARCH_TITLE`] (`Search texts`), the newest of the
 /// fixture.
@@ -631,7 +639,9 @@ pub fn load_trashed_author<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
 
 /// `Busy author and label`: an author and a label with five published posts
 /// each, the same five, which are more than a page of the tests' `limit=2`,
-/// and a newer draft of both.
+/// and a newer draft of both. Each post's twin has the label too, as a post
+/// keeps its labels in the trash (ADR 0011 §3), so that a label's list that
+/// let the trash through would show it.
 ///
 /// - `writer`: the fixtures' writer.
 pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
@@ -648,6 +658,7 @@ pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> Load
             )
             .await?;
             link(writer, id, BUSY_LABEL).await?;
+            link(writer, twin_id(id), BUSY_LABEL).await?;
         }
         write_post(
             writer,
@@ -658,7 +669,22 @@ pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> Load
             },
         )
         .await?;
-        link(writer, BUSY_DRAFT, BUSY_LABEL).await
+        link(writer, BUSY_DRAFT, BUSY_LABEL).await?;
+        link(writer, twin_id(BUSY_DRAFT), BUSY_LABEL).await
+    })
+}
+
+/// `Lonely label`: a label with one published post, whose twin has the label
+/// too.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_lonely_label<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, LONELY_LABEL_AUTHOR, None, None).await?;
+        write_label(writer, LONELY_LABEL, false).await?;
+        write_post(writer, Post::new(LONELY_POST, LONELY_LABEL_AUTHOR)).await?;
+        link(writer, LONELY_POST, LONELY_LABEL).await?;
+        link(writer, twin_id(LONELY_POST), LONELY_LABEL).await
     })
 }
 

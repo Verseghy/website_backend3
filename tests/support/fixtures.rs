@@ -159,6 +159,10 @@ pub const FIXTURES: &[Fixture] = &[
         load: posts::load_busy_author_and_label,
     },
     Fixture {
+        name: "Lonely label",
+        load: posts::load_lonely_label,
+    },
+    Fixture {
         name: "Author without posts",
         load: posts::load_author_without_posts,
     },

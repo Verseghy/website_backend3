@@ -53,6 +53,7 @@ use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
     canteen::ROUTE as CANTEEN_WEEK_ROUTE,
+    labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
     posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
@@ -150,6 +151,29 @@ const CURSOR_SPACED: Spaced = Spaced::Unobservable(
     "a cursor holds no space: a space or a plus sign makes its day no day or its id no id, which \
      are refused with the same 400 invalid_cursor and the same description",
 );
+
+/// The paging of the posts of `Busy author and label`, the same list under the
+/// author and under the label: `limit=2` of the five, and the cursor of the
+/// newest, `fixtures::posts::BUSY_IDS[0]`, which gives the two of one day
+/// below it.
+const BUSY_PAGING: &[QuerySample] = &[
+    QuerySample {
+        name: "limit",
+        in_base: true,
+        path: None,
+        accepted: "2",
+        other: "0",
+        spaced: LIMIT_SPACED,
+    },
+    QuerySample {
+        name: "before",
+        in_base: false,
+        path: None,
+        accepted: "2026-10-08#222",
+        other: "2026-10-08",
+        spaced: CURSOR_SPACED,
+    },
+];
 
 /// The samples of every `/api/v1` route. A public endpoint slice adds the
 /// entry of each route it adds, with the §17.1 fixtures its values refer to.
@@ -276,30 +300,30 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
     },
-    // An author's posts (public-api.md §7.4): `limit=2` of the five of
-    // `fixtures::posts::BUSY_AUTHOR`, each with its twin. The cursor of the
-    // newest, `BUSY_IDS[0]`, gives the two of one day below it.
+    // An author's posts (public-api.md §7.4): the five of
+    // `fixtures::posts::BUSY_AUTHOR`, each with its twin.
     RouteSamples {
         route: AUTHOR_POSTS_ROUTE,
         path: &[("id", "221")],
-        query: &[
-            QuerySample {
-                name: "limit",
-                in_base: true,
-                path: None,
-                accepted: "2",
-                other: "0",
-                spaced: LIMIT_SPACED,
-            },
-            QuerySample {
-                name: "before",
-                in_base: false,
-                path: None,
-                accepted: "2026-10-08#222",
-                other: "2026-10-08",
-                spaced: CURSOR_SPACED,
-            },
-        ],
+        query: BUSY_PAGING,
+        fixtures: &["Busy author and label"],
+        rows: Rows::Twinned,
+    },
+    // One label (public-api.md §7.5): `fixtures::posts::BUSY_LABEL`, which has
+    // a trashed twin. No query parameters.
+    RouteSamples {
+        route: LABEL_ROUTE,
+        path: &[("id", "221")],
+        query: &[],
+        fixtures: &["Busy author and label"],
+        rows: Rows::Twinned,
+    },
+    // A label's posts (public-api.md §7.5): the posts of the author's samples,
+    // which all have `fixtures::posts::BUSY_LABEL`, as their twins do.
+    RouteSamples {
+        route: LABEL_POSTS_ROUTE,
+        path: &[("id", "221")],
+        query: BUSY_PAGING,
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
     },

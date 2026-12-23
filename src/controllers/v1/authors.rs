@@ -199,10 +199,10 @@ pub(crate) async fn author_posts(
     let pages = PostPages::of(&ctx)?;
     // Before the posts: an author in the trash is a `404` even while posts
     // still name it (§3, §7.4).
-    if found(authors::Model::find_live_by_id(&ctx.db, id).await)?.is_none() {
-        return Ok(PublicError::new(ErrorCode::NotFound).into_response());
-    }
-    pages.answer(&ctx.db, VisibleList::Author(id), paging).await
+    let author = authors::Model::find_live_by_id(&ctx.db, id).await;
+    pages
+        .answer_under(&ctx.db, author, VisibleList::Author(id), paging)
+        .await
 }
 
 #[cfg(test)]

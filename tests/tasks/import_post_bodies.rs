@@ -19,6 +19,9 @@
 //!   in code and tests"; public-api.md §7.2, §17.2): a body whose letters are
 //!   HTML entities is found by its words, markup is not, and no imported
 //!   title holds a tag.
+//! - The public label routes over the labels that D8 merges (public-api.md
+//!   §7.5, §17.2): the kept label has every post once, and the merged id is a
+//!   missing label.
 //!
 //! Every name, title and body is invented.
 
@@ -27,7 +30,13 @@ use std::{collections::BTreeMap, fmt::Write as _, fs};
 use axum::http::{Method, StatusCode};
 use axum_test::TestServer;
 use backend3::{
-    controllers::{admin::content_sanitising, v1::posts::SEARCH_ROUTE},
+    controllers::{
+        admin::content_sanitising,
+        v1::{
+            labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
+            posts::SEARCH_ROUTE,
+        },
+    },
     domain::{
         content_normalize::{self, Mode, NormalizeOptions},
         posts::PostRevision,
@@ -50,7 +59,9 @@ use super::{
 };
 use crate::{
     requests::admin_posts_write::writer,
-    support::{ScratchDir, public_get, trash::call, with_app_at, with_server_at},
+    support::{
+        ScratchDir, assert_public_not_found, public_get, trash::call, with_app_at, with_server_at,
+    },
 };
 
 /// The index image of every published post.
@@ -629,6 +640,79 @@ async fn an_imported_body_with_html_entities_is_found_by_the_public_search() {
             // A visitor gets the body decoded, as the search reads it.
             let post: Value = public_get(&server, "/api/v1/posts/5").await.json();
             assert_eq!(post["content"], "<p>Eredmények összesítése: ő és ű</p>");
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The maintainer's answer on the links to the labels that D8 merges away
+/// (research: DECISIONS R9 (D13); data-migration.md §13 item 6): `404`, as for
+/// a label that never existed. The merge is in the run's report only, so the
+/// API could not name the kept label if it wanted to.
+#[tokio::test]
+async fn a_merged_label_is_a_404_and_the_kept_one_has_its_posts() {
+    // §17.2: two labels whose names differ only in case, on different posts,
+    // and here also both on one. All posts have one date, so the higher id
+    // comes first; post 8 is a draft.
+    let posts = posts_sql(&[
+        (5, true, "Mindkettő", None),
+        (6, true, "Az egyik", None),
+        (7, true, "A másik", None),
+        (8, false, "Vázlat", None),
+    ]);
+    let rows = format!(
+        "{posts} INSERT INTO posts_labels (id, name, color) VALUES (1, 'Hírek', '#111111'), \
+         (2, 'HÍREK', '#222222'), (3, 'Sport', '#333333'); \
+         INSERT INTO posts_pivot_labels_data (labels_id, posts_id) VALUES \
+         (1, 5), (2, 5), (3, 5), (1, 6), (2, 7), (2, 8);"
+    );
+    with_legacy_rows(&rows, |url| async move {
+        with_server_at(start(), |server, ctx, _clock| async move {
+            let entry = "[[label_duplicate]]\nexpect_ids = [1, 2]\nkeep = 1\n";
+            let run = import(&ctx, &url, "apply", entry).await;
+            assert_eq!(run.error, None);
+            assert_eq!(
+                run.table("labels")["merged"],
+                json!([{ "id": 2, "into": 1 }])
+            );
+
+            let kept = json!({ "id": 1, "name": "Hírek", "color": "#111111" });
+            let label = public_get(&server, &LABEL_ROUTE.replace("{id}", "1")).await;
+            assert_eq!(label.status_code(), StatusCode::OK);
+            assert_eq!(label.json::<Value>(), kept);
+            // Every post of either label once, each with the kept label once.
+            let page = public_get(&server, &LABEL_POSTS_ROUTE.replace("{id}", "1")).await;
+            assert_eq!(page.status_code(), StatusCode::OK);
+            let page: Value = page.json();
+            let items: Vec<(&Value, &Value)> = page["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .map(|item| (&item["id"], &item["labels"]))
+                .collect();
+            let sport = json!({ "id": 3, "name": "Sport", "color": "#333333" });
+            assert_eq!(
+                items,
+                [
+                    (&json!(7), &json!([kept])),
+                    (&json!(6), &json!([kept])),
+                    (&json!(5), &json!([sport, kept])),
+                ]
+            );
+
+            // The merged id, on both paths, has the bytes of an id that no
+            // label ever had.
+            for route in [LABEL_ROUTE, LABEL_POSTS_ROUTE] {
+                let mut bodies = Vec::new();
+                for id in ["2", "999"] {
+                    let path = route.replace("{id}", id);
+                    let response = public_get(&server, &path).await;
+                    assert_public_not_found(&response, &path);
+                    bodies.push(response.as_bytes().to_vec());
+                }
+                assert_eq!(bodies[0], bodies[1], "{route}");
+            }
         })
         .await;
     })

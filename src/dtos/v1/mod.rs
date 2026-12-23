@@ -21,7 +21,9 @@
 //! - [`authors`]: the `Author` of `GET /api/v1/authors/{id}` and of a post's
 //!   detail, the `AuthorRef` of a list item and the path parameter of the
 //!   author routes (public-api.md §6.1, §6.2, §6.4, §7.4).
-//! - [`labels`]: the `Label` of a post's labels (public-api.md §6.1, §6.4).
+//! - [`labels`]: the `Label` of `GET /api/v1/labels/{id}` and of a post's
+//!   labels, and the path parameter of the label routes (public-api.md §6.1,
+//!   §6.4, §7.5).
 //! - [`pages`]: the `Page` of `GET /api/v1/pages/{slug}` with its constant
 //!   `PageTemplate` and `PageExtras` (public-api.md §6.9).
 //! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its

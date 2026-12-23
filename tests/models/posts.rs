@@ -3,7 +3,8 @@
 //! visible finders of the public read API read published live posts only
 //! (public-api.md §3), a page of a public list starts below its keyset in
 //! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
-//! also a page of one author's posts (§7.4) and one of the search (§7.2),
+//! also a page of one author's posts (§7.4), one of a label's (§7.5) and one
+//! of the search (§7.2),
 //! the archive counts and lists each visible post in the Budapest month of its
 //! day, also around the clock changes (§7.6, §7.7; POS-H03),
 //! an admin list orders, searches and filters them
@@ -347,6 +348,84 @@ async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_
         let empty = read_visible_page(db, VisibleList::All, Some("2026-01-01#99"), "5").await;
         assert!(empty.posts.rows.is_empty() && !empty.has_older);
         assert!(empty.posts.authors.is_empty() && empty.posts.labels.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_label_s_page_holds_each_visible_post_that_carries_it_once() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // One day a post, the lowest id the newest. Posts 1, 3 and 6 carry
+        // label 1: post 1 with two more labels, one of them in the trash. Post
+        // 2 carries label 2 alone and 7, the oldest, none; 4 is a draft and 5
+        // in the trash, both with label 1. Label 4 is on no post.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES (1, 'Alma'); \
+             INSERT INTO labels (id, name, color, deleted_at) VALUES \
+             (1, 'Hírek', '#111111', NULL), (2, 'Sport', '#222222', NULL), \
+             (3, 'Régi', '#333333', '2026-12-07 08:00+00'), (4, 'Új', '#444444', NULL); \
+             INSERT INTO posts (id, title, color, preview_token, published, author_id, date, \
+             index_image, deleted_at) \
+             SELECT id, 'Bejegyzés ' || id, '#123456', 't' || id, id <> 4, 1, \
+             (DATE '2026-10-20' - id)::timestamp AT TIME ZONE 'Europe/Budapest', 'index/a.jpg', \
+             CASE WHEN id = 5 THEN TIMESTAMPTZ '2026-12-07 08:00+00' END \
+             FROM generate_series(1, 7) AS id; \
+             INSERT INTO post_labels (post_id, label_id) VALUES \
+             (1, 1), (1, 2), (1, 3), (2, 2), (3, 1), (3, 3), (4, 1), (5, 1), (6, 1)",
+        )
+        .await
+        .expect("the posts");
+        assert_eq!(
+            visible_page(db, VisibleList::Label(1), None, "100").await,
+            (vec![1, 3, 6], false)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::Label(2), None, "100").await,
+            (vec![1, 2], false)
+        );
+        // The flag is computed within the label: post 7 is older than all.
+        assert_eq!(
+            visible_page(db, VisibleList::Label(1), None, "2").await,
+            (vec![1, 3], true)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::Label(1), Some("2026-10-17#3"), "2").await,
+            (vec![6], false)
+        );
+        // Below a post without the label, and below its last one.
+        assert_eq!(
+            visible_page(db, VisibleList::Label(1), Some("2026-10-18#2"), "1").await,
+            (vec![3], true)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::Label(1), Some("2026-10-14#6"), "2").await,
+            (vec![], false)
+        );
+        // Whether the label is live is the caller's question: label 3 is in
+        // the trash and keeps its links. Label 4 has none, 5 does not exist.
+        assert_eq!(
+            visible_page(db, VisibleList::Label(3), None, "100").await,
+            (vec![1, 3], false)
+        );
+        for id in [4, 5] {
+            assert_eq!(
+                visible_page(db, VisibleList::Label(id), None, "100").await,
+                (vec![], false),
+                "label {id}"
+            );
+        }
+        // The page brings every live label of its posts, not the asked one
+        // alone, and their author, as every list's does.
+        let page = read_visible_page(db, VisibleList::Label(1), None, "100").await;
+        let labels: Vec<(i64, Vec<i64>)> = page
+            .posts
+            .labels
+            .iter()
+            .map(|(post, labels)| (*post, labels.iter().map(|label| label.id).collect()))
+            .collect();
+        assert_eq!(labels, [(1, vec![2, 1]), (3, vec![1]), (6, vec![1])]);
+        assert_eq!(page.posts.authors.keys().copied().collect::<Vec<_>>(), [1]);
     })
     .await;
 }

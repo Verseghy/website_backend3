@@ -650,7 +650,11 @@ Tests: an author with more than `limit` posts pages completely; page info is com
 
 Serve `/search/label/:id`. The same rules as 7.4, with "posts carrying the label" in place of "posts of the author". A label in the trash gives `404` on both paths and disappears from every post's `labels`.
 
-Tests: as 7.4; a post with several labels appears once in each label's list; page info is computed within the label (backend2 reports `hasPreviousPage: true` for a label with a single post).
+Both paths read the label first, through the finder that leaves the trash out, and the `404` of a trashed label has the bytes of a missing label's. Here that matters in daily use: unlike an author, a label goes to the trash while posts carry it, and they keep their links ([ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §3). A post is in the list once however many labels it carries, and `before` is a position (5.2) for a post that does not carry the label, or no longer does, too. The three fields of `Label` (6.4) are all that the API shows of a label.
+
+The import merges labels with equal names into one ([data-migration.md](data-migration.md) §8.1, D8). The ids that it merges away give `404` on both paths, like any label that does not exist (research: DECISIONS R9, D13): the API neither redirects to the label that was kept nor names it, and the database stores no merge map. On the legacy site 3 label ids are concerned; every run's report lists them with the labels that were kept.
+
+Tests: as 7.4; a post with several labels appears once in each label's list; page info is computed within the label (backend2 reports `hasPreviousPage: true` for a label with a single post); after an import that merged two labels (17.2), the merged id gives `404` on both paths and the kept label's list has every post of either once.
 
 ### 7.6 `GET /archive`: months that have published posts
 
@@ -1220,7 +1224,7 @@ These shapes exist only in the legacy data; the new schema or the admin forbids 
 | `internal_link` with a dangling `page_id` | 3 items | one such item | `slug: null`, `link` kept, item present |
 | Duplicate canteen days (D6) | 8 dates, 16 rows; 4 pairs with identical dishes, 4 with different dishes | one identical pair and one differing pair, with resolution entries; a third pair without one | one day per date with the resolved dishes; the unresolved pair makes the import fail |
 | Days breaking the 2-3 dish rule (D7) | 1 day with no dish, 15 with one | one of each | imported as they are; the 2-3 dish rule applies to new writes in the admin (research: DECISIONS 39) |
-| Duplicate label names (D8) | 2 groups, 5 rows (same name under the legacy collation) | two labels whose names differ only in case, on different posts | merged by the import rule (D8): one label; each post carries it once |
+| Duplicate label names (D8) | 2 groups, 5 rows (same name under the legacy collation) | two labels whose names differ only in case, on different posts | merged by the import rule (D8): one label; each post carries it once, also a post that had both; the merged id is `404` (7.5) |
 | 1970 and NULL dates on drafts (D5) | 11 and 5 drafts | one of each | both have no date; preview shows today |
 | 1970 date on a published post (D5) | none; D5 lists one all the same (research: DECISIONS R53 (D233)) | one such published post with a resolution entry that gives its date, and the same post without one | the first is served with the entry's date and counted in its archive month; the second makes the import stop and name the post, because a published post keeps a date |
 | Posts dated one day early (D1) | posts created before 2022-01-21; 181 rows in scope of the repair | a post created on 2021-10-01 10:00 UTC with date 2021-09-30 | `date` is `2021-10-01`; the archive counts it in 2021/10 |

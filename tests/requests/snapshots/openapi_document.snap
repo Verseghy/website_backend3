@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.10.0"
+    "version": "1.11.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -396,6 +396,188 @@ expression: document
           },
           "400": {
             "description": "`invalid_week`: `isoYear` is not 1 to 9999, or `isoWeek` is not a week of that ISO year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/labels/{id}": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "One label: its name and the colour of its chip.",
+        "description": "Only a label that the site shows is answered; any other id answers `404`.\nThe posts that carry the label are at `/api/v1/labels/{id}/posts`.",
+        "operationId": "getLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The label's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are\nallowed.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The label.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "The id is not a positive integer up to 2^53 − 1 (`invalid_id`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No label has the id (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/labels/{id}/posts": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "The published posts that carry one label, a page at a time.",
+        "description": "The posts that carry the label, the newest first: by date, and on one\ndate the post with the higher id first, each with the fields of its card,\nas `/api/v1/posts` lists them, its other labels included. A page holds at\nmost `limit` posts. For the next, older page, send the page's\n`pageInfo.endCursor` back as `before`, percent-encoded (`#` is `%23`),\nwith the same `limit`: `pageInfo.hasPreviousPage` is `true` while older\nposts with the label follow and `false` on the label's last page. A label\nthat no published post carries, and a page with no post left, answer\n`{\"items\": [], \"pageInfo\": {\"endCursor\": null, \"hasPreviousPage\": false}}`;\nan id for which `/api/v1/labels/{id}` answers `404` answers `404` here\ntoo. Media URLs are absolute and percent-encoded.",
+        "operationId": "listLabelPosts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The label's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are\nallowed.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many posts the page holds at most: 1 to 100; 20 when it is not\ngiven. Anything else is `400 invalid_limit`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `pageInfo.endCursor` of the page before, to get the next, older\npage: only posts older than that page's last post are listed. Leave it\nout for the first page. A value that cannot be read as a cursor is\n`400 invalid_cursor`; a cursor stays usable after its post has\nchanged or gone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the label's posts.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostList"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "The id is not a positive integer up to 2^53 − 1 (`invalid_id`), `limit` is not an integer from 1 to 100 (`invalid_limit`), or `before` cannot be read as a cursor (`invalid_cursor`). The first of them, in this order, is reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No label has the id (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
