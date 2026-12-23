@@ -46,7 +46,12 @@
 
 use std::num::NonZeroU32;
 
-use super::tables::{ExemptedRow, TargetRule};
+use chrono::{DateTime, Utc};
+
+use super::{
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
+    tables::{ExemptedRow, TargetRule},
+};
 use crate::domain::{
     colleagues::{
         AWARDS_FIELD, CATEGORY_FIELD, ColleagueCategory, ColleagueRevision, JOBS_FIELD, NAME_FIELD,
@@ -63,6 +68,31 @@ pub const LEGACY_TABLE: &str = "colleagues_data";
 /// an unknown code names. `tests/tasks/import_colleagues.rs` checks that the
 /// database names the same.
 pub const CATEGORY_CHECK: &str = "colleagues_category_known";
+
+/// How V4 compares `colleagues` ([`LegacyColleague::expected_cells`]). The rows
+/// are listed in the report: the public page of the colleagues shows every
+/// one, with all of its fields.
+pub const DIGESTS: DigestedTable = DigestedTable {
+    table: "colleagues",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(NAME_FIELD),
+        DigestColumn::transform(JOBS_FIELD),
+        DigestColumn::transform(SUBJECTS_FIELD),
+        DigestColumn::transform(ROLES_FIELD),
+        DigestColumn::transform(AWARDS_FIELD),
+        DigestColumn::source("image"),
+        DigestColumn::source(CATEGORY_FIELD),
+        DigestColumn::transform("created_at"),
+        DigestColumn::transform("updated_at"),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `colleagues_data`, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +177,35 @@ impl LegacyColleague {
         };
         Ok((imported, exempted))
     }
+
+    /// What V4 expects the colleague's row to hold, in the order of
+    /// [`DIGESTS`].
+    ///
+    /// - `imported`: what [`Self::import`] made of the row.
+    /// - `snapshot_at`: the run's argument, which stands for the timestamps
+    ///   that the legacy table does not have.
+    #[must_use]
+    pub fn expected_cells(
+        &self,
+        imported: &ColleagueRevision,
+        snapshot_at: DateTime<Utc>,
+    ) -> Vec<ExpectedCell> {
+        let text = |text: &Option<String>| DigestValue::optional_text(text.as_deref()).into();
+        let mut cells = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            text(&self.name),
+            text(&imported.jobs),
+            text(&imported.subjects),
+            text(&imported.roles),
+            text(&imported.awards),
+            text(&self.image),
+            DigestValue::optional_integer(self.category.map(i64::from)).into(),
+            ExpectedCell::snapshot_at(snapshot_at),
+            ExpectedCell::snapshot_at(snapshot_at),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
+    }
 }
 
 /// The imported form of a legacy free text: the text as stored, or `None`
@@ -186,7 +245,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         colleagues::{ColleagueInput, NAME_ORDER_PREFIX},
-        import_mysql::{tables::Exemption, values::RowKey},
+        import_mysql::{digests::testing::row_by_column, tables::Exemption, values::RowKey},
         input::{FieldError, FieldRule, trim},
     };
 
@@ -511,6 +570,76 @@ mod tests {
                     prop_assert!(saved.is_err());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn v4_expects_each_text_of_a_colleague_in_its_own_column() {
+        let at = "2026-10-23T17:01:02Z".parse().expect("an instant");
+        let legacy = LegacyColleague {
+            jobs: Some("osztályfőnök\r\n".to_owned()),
+            subjects: Some(" ".to_owned()),
+            roles: Some("mentor".to_owned()),
+            awards: Some("Pro Schola (2019)".to_owned()),
+            image: Some("0F1e.JPG".to_owned()),
+            category: Some(4),
+            ..colleague(Some("Dr. Próba  Anna "))
+        };
+        assert_eq!(
+            row_by_column(&DIGESTS, legacy.expected_cells(&imported(&legacy), at)),
+            [
+                ("id", DigestValue::Integer(9).into()),
+                ("name", DigestValue::text("Dr. Próba  Anna ").into()),
+                ("jobs", DigestValue::text("osztályfőnök\r\n").into()),
+                // A blank text is stored as NULL.
+                ("subjects", DigestValue::Null.into()),
+                ("roles", DigestValue::text("mentor").into()),
+                ("awards", DigestValue::text("Pro Schola (2019)").into()),
+                ("image", DigestValue::text("0F1e.JPG").into()),
+                ("category", DigestValue::Integer(4).into()),
+                ("created_at", ExpectedCell::snapshot_at(at)),
+                ("updated_at", ExpectedCell::snapshot_at(at)),
+            ]
+        );
+    }
+
+    proptest! {
+        // Every colleague that the import takes is expected with the stored
+        // name, image and category code and the texts of the revision.
+        #[test]
+        fn v4_expects_what_the_revision_of_a_colleague_records(
+            name in "[^ ].{0,20}",
+            texts in proptest::array::uniform4(proptest::option::of(any::<String>())),
+            image in proptest::option::of(any::<String>()),
+            category in 0_u16..5,
+        ) {
+            let [jobs, subjects, roles, awards] = texts;
+            let legacy = LegacyColleague {
+                jobs, subjects, roles, awards,
+                image,
+                category: Some(category),
+                ..colleague(Some(&name))
+            };
+            let Ok((imported, _)) = legacy.import() else {
+                return Err(TestCaseError::reject("a refused name"));
+            };
+            let row = row_by_column(
+                &DIGESTS,
+                legacy.expected_cells(&imported, DateTime::default()),
+            );
+            let texts = [
+                Some(&name),
+                imported.jobs.as_ref(),
+                imported.subjects.as_ref(),
+                imported.roles.as_ref(),
+                imported.awards.as_ref(),
+                legacy.image.as_ref(),
+            ];
+            for ((_, cell), text) in row[1..].iter().zip(texts) {
+                let text = text.map(String::as_str);
+                prop_assert_eq!(cell, &DigestValue::optional_text(text).into());
+            }
+            prop_assert_eq!(&row[7].1, &DigestValue::Integer(category.into()).into());
         }
     }
 }

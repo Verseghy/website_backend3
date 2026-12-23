@@ -27,8 +27,8 @@ use crate::{
     domain::import_mysql::{
         defects::{DefectDetector, DefectId},
         labels::{
-            DuplicateNames, GroupedLabel, LEGACY_LINK_TABLE, LEGACY_TABLE, LabelMerges,
-            LegacyLabel, LegacyPostLabel, grouped_labels,
+            DuplicateNames, GroupedLabel, LABEL_DIGESTS, LEGACY_LINK_TABLE, LEGACY_TABLE,
+            LabelMerges, LegacyLabel, LegacyPostLabel, grouped_labels,
         },
         report::ReportParts,
         source_session::NAME_GROUP,
@@ -139,7 +139,7 @@ pub async fn import(
         .map_err(Error::msg)?;
     let merges = LabelMerges::from(&decisions);
 
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &LABEL_DIGESTS);
     if !decisions.is_empty() {
         table.resolved.insert(DefectId::D8, merges.changed_ids());
     }
@@ -168,11 +168,12 @@ pub async fn import(
                         deleted_by: Set(None),
                     },
                     snapshot: label.revision_snapshot(),
+                    expected: label.expected_cells(writer.snapshot_at).into(),
                 });
             }
             Err(refused) => table.refuse(label.id, TargetRule::Field(refused)),
         }
     }
-    writer.write(table, &mut parts.tables).await?;
+    writer.write(table, None, &mut parts.tables).await?;
     Ok(merges)
 }

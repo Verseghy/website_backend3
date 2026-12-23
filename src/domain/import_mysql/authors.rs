@@ -19,7 +19,12 @@
 
 use std::num::NonZeroU32;
 
-use super::tables::ExemptedRow;
+use chrono::{DateTime, Utc};
+
+use super::{
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
+    tables::ExemptedRow,
+};
 use crate::domain::{
     authors::{
         AuthorRevision, DESCRIPTION_FIELD, DESCRIPTION_MAX_CHARS, NAME_FIELD, NAME_MAX_CHARS,
@@ -29,6 +34,29 @@ use crate::domain::{
 
 /// The legacy table of the authors.
 pub const LEGACY_TABLE: &str = "posts_authors";
+
+/// How V4 compares `authors` ([`LegacyAuthor::expected_cells`]). The rows are
+/// listed in the report: the website shows an author, name, introduction and
+/// photo, beside each published post. An author without one is the exception:
+/// for that row the digest confirms a name to somebody who has the private
+/// report and already guesses it (data-migration.md §11.3 weighs this).
+pub const DIGESTS: DigestedTable = DigestedTable {
+    table: "authors",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(NAME_FIELD),
+        DigestColumn::transform(DESCRIPTION_FIELD),
+        DigestColumn::source("image"),
+        DigestColumn::transform("created_at"),
+        DigestColumn::transform("updated_at"),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `posts_authors`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +104,26 @@ impl LegacyAuthor {
             image: self.image.clone(),
         }
     }
+
+    /// What V4 expects the author's row to hold, in the order of
+    /// [`DIGESTS`].
+    ///
+    /// - `snapshot_at`: the run's argument, which stands for the timestamps
+    ///   that the legacy table does not have.
+    #[must_use]
+    pub fn expected_cells(&self, snapshot_at: DateTime<Utc>) -> Vec<ExpectedCell> {
+        let imported = self.revision_snapshot();
+        let mut cells = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::text(&self.name).into(),
+            DigestValue::optional_text(imported.description.as_deref()).into(),
+            DigestValue::optional_text(self.image.as_deref()).into(),
+            ExpectedCell::snapshot_at(snapshot_at),
+            ExpectedCell::snapshot_at(snapshot_at),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
+    }
 }
 
 #[cfg(test)]
@@ -85,7 +133,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         authors::AuthorInput,
-        import_mysql::{tables::Exemption, values::RowKey},
+        import_mysql::{digests::testing::row_by_column, tables::Exemption, values::RowKey},
         input::FieldRule,
     };
 
@@ -188,6 +236,50 @@ mod tests {
                 },
                 Err(refused) => prop_assert_eq!(saved, Err(refused)),
             }
+        }
+    }
+
+    #[test]
+    fn v4_expects_the_author_as_stored_with_a_blank_introduction_as_null() {
+        let at = "2026-10-23T17:01:02Z".parse().expect("an instant");
+        for (stored, expected) in [
+            (Some("Első sor\r\n"), DigestValue::text("Első sor\r\n")),
+            (Some(" \r\n"), DigestValue::Null),
+            (None, DigestValue::Null),
+        ] {
+            let legacy = author(" Alma  szakkör ", stored, Some("0F1e.JPG"));
+            assert_eq!(
+                row_by_column(&DIGESTS, legacy.expected_cells(at)),
+                [
+                    ("id", DigestValue::Integer(7).into()),
+                    ("name", DigestValue::text(" Alma  szakkör ").into()),
+                    ("description", expected.into()),
+                    ("image", DigestValue::text("0F1e.JPG").into()),
+                    ("created_at", ExpectedCell::snapshot_at(at)),
+                    ("updated_at", ExpectedCell::snapshot_at(at)),
+                ]
+            );
+        }
+    }
+
+    proptest! {
+        // Whatever the texts are, V4 expects what the revision records, and
+        // the name and the image are the stored bytes.
+        #[test]
+        fn v4_expects_what_the_revision_records(
+            name in any::<String>(),
+            description in proptest::option::of(any::<String>()),
+            image in proptest::option::of(any::<String>()),
+        ) {
+            let legacy = author(&name, description.as_deref(), image.as_deref());
+            let row = row_by_column(&DIGESTS, legacy.expected_cells(DateTime::default()));
+            let imported = legacy.revision_snapshot();
+            prop_assert_eq!(&row[1].1, &DigestValue::Text(name).into());
+            prop_assert_eq!(
+                &row[2].1,
+                &DigestValue::optional_text(imported.description.as_deref()).into()
+            );
+            prop_assert_eq!(&row[3].1, &DigestValue::optional_text(image.as_deref()).into());
         }
     }
 }

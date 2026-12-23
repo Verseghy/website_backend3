@@ -10,6 +10,7 @@
 //! [`ConnectionProbe`]: crate::support::ConnectionProbe
 
 mod admin_origin;
+mod compare_import_reports;
 mod create_account;
 mod database_guard;
 mod events_tz_report;

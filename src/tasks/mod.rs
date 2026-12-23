@@ -12,6 +12,12 @@
 //! `import_mysql`, the legacy import, exists only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
 //!
+//! `compare_import_reports` compares the reports of two import runs, by hand or
+//! in the nightly rehearsal (data-migration.md §10 V12). It writes nothing, so
+//! it can run at any time, also beside an import. It fails unless the two are
+//! equal, and its module documentation says what a script checks beside the exit
+//! code.
+//!
 //! `create_account` runs by hand only, never in a `CronJob`. Two runs with
 //! the same address leave what one leaves: the second is refused and writes
 //! nothing.
@@ -46,6 +52,7 @@
 //! runs on production: four guards each refuse by themselves (ADR 0113 §2).
 //! A second run is refused, because the first one's content is there.
 
+pub mod compare_import_reports;
 pub mod content_normalize;
 pub mod create_account;
 pub mod enqueue_media_trash_purge;

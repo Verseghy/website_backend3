@@ -23,20 +23,37 @@
 //! 6. V7, for a table with a column of the file-owner registry
 //!    (`domain::owned_files::FILE_OWNERS`): every file that a written row
 //!    names exists below `storage_root`;
-//! 7. V4, for a table whose step hands over a [`DigestPlan`]
-//!    ([`TableWriter::write_with_digests`]): the digest of every compared
-//!    column of the rows read back equals the digest of what the step
-//!    computed (`domain::import_mysql::digests`);
-//! 8. V11, for a table whose step hands over a [`TimesPlan`]
-//!    ([`TableWriter::write_with_times`]): every compared time of the rows
-//!    read back gives back the legacy value: an event's start and end, a
-//!    canteen day's date and its audit values before the run's cut-off their
-//!    Budapest wall time to the second, the other times their UTC instant
-//!    (`domain::import_mysql::times`).
+//! 7. V4, for every table: every column of the rows read back
+//!    ([`super::read_back`]) holds what the step expected of it from the
+//!    legacy row (`domain::import_mysql::digests`);
+//! 8. V11, for a table whose step hands over a [`TimesPlan`]: every compared
+//!    time of the rows read back gives back the legacy value: an event's
+//!    start and end, a canteen day's date and its audit values before the
+//!    run's cut-off their Budapest wall time to the second, the other times
+//!    their UTC instant (`domain::import_mysql::times`). One pass over the
+//!    table serves both checks, and both have an outcome when one fails.
 //!
 //! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
 //! It has no id and no history of its own (its rows are in their parent's
-//! snapshot, §5.4), so the writer does only steps 1 and 3 and checks V1.
+//! snapshot, §5.4), so the writer does only steps 1 and 3 and checks V1 and
+//! V4.
+//!
+//! **What a step hands over for V4**, and why it cannot be forgotten:
+//!
+//! - one [`DigestedTable`] per table, a constant beside the step's pure
+//!   transforms, which names every column of the table, the primary key and
+//!   what the report may show of the rows. [`EntityTable::new`] and
+//!   [`JoinTable::new`] take it, and the writer refuses one that lacks a
+//!   column of the entity or names one that it does not have, also when the
+//!   table gets no row;
+//! - with every row its [`ExpectedRow`], the cells that the step computes
+//!   from the legacy row, one per column in the same order
+//!   ([`EntityRow::expected`], [`JoinRow::expected`]). They come from the
+//!   legacy row and the pure transforms, never from the active model: a
+//!   mistake in the active model is what the check is there to find;
+//! - a cell that two runs over the same dump may store differently as
+//!   `ExpectedCell::Run`, with a line in `digests::RUN_COLUMNS` and in
+//!   data-migration.md §11.2.
 //!
 //! **A missing file does not stop the writer.** V1 to V4 fail at once,
 //! because their failure is a mistake of the import. A missing file is a fact
@@ -75,13 +92,16 @@ use sea_orm::{
     TransactionTrait,
 };
 
-use super::files;
+use super::{
+    files,
+    read_back::{TimesOf, read_back},
+};
 use crate::{
     domain::{
         activity::{Action, Actor},
         import_mysql::{
             defects::DefectId,
-            digests::{DigestValue, ExpectedRows, FoundRows, TableDigests, verify_digests},
+            digests::{DigestedTable, ExpectedRow, ExpectedRows, verify_digests},
             files::{FileProblem, MissingFile, TableFiles, stored_files},
             options::Mode,
             resolutions::FileDigest,
@@ -92,7 +112,7 @@ use crate::{
                 SourceRows, TableReport, TableState, TargetRule, import_entry_details, next_id,
                 verify_links, verify_table,
             },
-            times::{ExpectedTimes, FoundTimes, verify_times},
+            times::{ExpectedTimes, verify_times},
             values::RowKey,
         },
         owned_files::{FILE_OWNERS, FileOwner, snapshot_owners},
@@ -118,6 +138,9 @@ pub struct EntityRow<A, S> {
     pub row: A,
     /// The row's revision snapshot.
     pub snapshot: S,
+    /// What V4 expects the table to hold for the row, computed from the
+    /// legacy row: one cell per column of the table's [`DigestedTable`].
+    pub expected: ExpectedRow,
 }
 
 /// What a table step hands the writer: what the source session read of its
@@ -132,6 +155,7 @@ pub struct EntityRow<A, S> {
 #[derive(Debug, Clone)]
 pub struct EntityTable<A, S> {
     read: SourceRows,
+    digests: &'static DigestedTable,
     rows: Vec<EntityRow<A, S>>,
     /// The state before the normaliser, by the id of a row it rewrote.
     originals: BTreeMap<i64, S>,
@@ -152,10 +176,12 @@ impl<A, S> EntityTable<A, S> {
     ///   `AUTO_INCREMENT` the target's sequence continues: the step takes it
     ///   from the session's rows ([`Decoded::read`]), never from the rows it
     ///   adds, because V1 and V2 compare the target with it.
+    /// - `digests`: how V4 compares the target table: every column of it.
     #[must_use]
-    pub const fn new(read: SourceRows) -> Self {
+    pub const fn new(read: SourceRows, digests: &'static DigestedTable) -> Self {
         Self {
             read,
+            digests,
             rows: Vec::new(),
             originals: BTreeMap::new(),
             refused: Vec::new(),
@@ -234,20 +260,6 @@ pub struct Decoded<T> {
     pub rows: T,
 }
 
-/// V4 for an entity table (data-migration.md §10): what the step expects
-/// every row to hold in the compared columns, and how a row read back from
-/// the table gives the same columns' values.
-#[derive(Debug, Clone)]
-pub struct DigestPlan<M> {
-    /// The expected cells of every row the step added. The writer drops
-    /// those of the rows that a dry run left out.
-    pub expected: ExpectedRows,
-    /// The id and the values of a row read back, in the order of
-    /// `expected`'s columns. A plain function, so that the read-back takes
-    /// nothing from the step's own values.
-    pub found: fn(&M) -> (i64, Vec<DigestValue>),
-}
-
 /// V11 for an entity table (data-migration.md §10): the legacy value of
 /// every compared time of the rows that the step added, and how a row read
 /// back gives the stored instants of the same columns.
@@ -259,7 +271,7 @@ pub struct TimesPlan<M> {
     /// The id and the stored instants of a row read back, in the order of
     /// `expected`'s columns. A plain function, so that the read-back takes
     /// nothing from the step's own values.
-    pub found: fn(&M) -> (i64, Vec<DateTime<Utc>>),
+    pub found: TimesOf<M>,
 }
 
 /// One row for a join table.
@@ -269,6 +281,9 @@ pub struct JoinRow<A> {
     pub key: RowKey,
     /// The row, with every column set.
     pub row: A,
+    /// What V4 expects the table to hold for the row, computed from the
+    /// legacy row: one cell per column of the table's [`DigestedTable`].
+    pub expected: ExpectedRow,
 }
 
 /// What a table step hands the writer for a join table: every legacy row is
@@ -285,6 +300,7 @@ pub struct JoinRow<A> {
 pub struct JoinTable<A> {
     source: SourceTable,
     source_rows: usize,
+    digests: &'static DigestedTable,
     rows: Vec<JoinRow<A>>,
     dropped: JoinDrops,
 }
@@ -294,11 +310,13 @@ impl<A> JoinTable<A> {
     ///
     /// - `source`: the legacy table.
     /// - `source_rows`: how many rows it has, for V1.
+    /// - `digests`: how V4 compares the target table: every column of it.
     #[must_use]
-    pub fn new(source: SourceTable, source_rows: usize) -> Self {
+    pub fn new(source: SourceTable, source_rows: usize, digests: &'static DigestedTable) -> Self {
         Self {
             source,
             source_rows,
+            digests,
             rows: Vec::new(),
             dropped: JoinDrops::default(),
         }
@@ -402,6 +420,10 @@ impl TableWriter<'_> {
     /// and checks it, as the module documentation says.
     ///
     /// - `table`: what became of every legacy row.
+    /// - `times`: for V11, the legacy values of the added rows, and how a row
+    ///   read back gives its stored instants. `None` says that the step's
+    ///   times are not compared with the source: a step states it, so that
+    ///   leaving V11 out is a choice and not an oversight.
     /// - `reports`: the run's table reports, which gain this table's, also
     ///   when it fails.
     ///
@@ -409,94 +431,30 @@ impl TableWriter<'_> {
     ///
     /// In `apply`, the first row that a rule of the target refuses, naming
     /// the table, the row and the rule. In both modes: a column that the step
-    /// left unset, a legacy table without an `AUTO_INCREMENT`, a failed check
-    /// (V1, V2, V3), a registered file column that the snapshot type lacks,
-    /// and any other failed statement. A file that V7 misses is no error
-    /// here: the run fails on it at its end.
+    /// left unset or does not compare, a legacy table without an
+    /// `AUTO_INCREMENT`, a failed check (V1, V2, V3, V4, V11), which names the
+    /// columns and the first rows that differ and never a value, a registered
+    /// file column that the snapshot type lacks, and any other failed
+    /// statement. When V4 and V11 both fail, the error is V4's, and the
+    /// report has both outcomes. A file that V7 misses is no error here: the
+    /// run fails on it at its end.
     pub async fn write<A, S>(
         &self,
         table: EntityTable<A, S>,
+        times: Option<TimesPlan<<A::Entity as EntityTrait>::Model>>,
         reports: &mut Vec<TableReport>,
     ) -> Result<()>
     where
         A: ActiveModelTrait + Clone + Send + Sync,
         S: RevisionSnapshot + Send + Sync,
-    {
-        let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
-        let result = self.write_table(table, &mut report).await.map(|_| ());
-        reports.push(report);
-        result
-    }
-
-    /// [`Self::write`], and V4 after V1 to V3: the rows are read back from
-    /// the table, and the digest of every column of `digests` must equal
-    /// the digest of what the step computed.
-    ///
-    /// - `table`: what became of every legacy row.
-    /// - `digests`: the expected cells of the added rows, and how a row read
-    ///   back gives its values.
-    /// - `reports`: the run's table reports, which gain this table's, also
-    ///   when it fails.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::write`], and a failed V4, which names the columns
-    /// and the first rows that differ, never a value.
-    pub async fn write_with_digests<A, S>(
-        &self,
-        table: EntityTable<A, S>,
-        digests: DigestPlan<<A::Entity as EntityTrait>::Model>,
-        reports: &mut Vec<TableReport>,
-    ) -> Result<()>
-    where
-        A: ActiveModelTrait + Clone + Send + Sync,
-        S: RevisionSnapshot + Send + Sync,
-        <A::Entity as EntityTrait>::Model: Send + Sync,
     {
         let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
         // Not run until V1 to V3 have passed.
-        report.digests = Some(TableDigests::default());
-        let result = match self.write_table(table, &mut report).await {
-            Ok(left_out) => {
-                self.check_digests::<A>(digests, &left_out, &mut report)
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        reports.push(report);
-        result
-    }
-
-    /// [`Self::write`], and V11 after V1 to V3 and V7: the rows are read back
-    /// from the table, and every compared time must give back the legacy
-    /// value (`domain::import_mysql::times`).
-    ///
-    /// - `table`: what became of every legacy row.
-    /// - `times`: the legacy values of the added rows, and how a row read
-    ///   back gives its stored instants.
-    /// - `reports`: the run's table reports, which gain this table's, also
-    ///   when it fails.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::write`], and a failed V11, which names the columns
-    /// and the first rows that differ, never a value.
-    pub async fn write_with_times<A, S>(
-        &self,
-        table: EntityTable<A, S>,
-        times: TimesPlan<<A::Entity as EntityTrait>::Model>,
-        reports: &mut Vec<TableReport>,
-    ) -> Result<()>
-    where
-        A: ActiveModelTrait + Clone + Send + Sync,
-        S: RevisionSnapshot + Send + Sync,
-        <A::Entity as EntityTrait>::Model: Send + Sync,
-    {
-        let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
-        // Not run until V1 to V3 have passed.
-        report.times = Some(CheckOutcome::NotRun);
-        let result = match self.write_table(table, &mut report).await {
-            Ok(left_out) => self.check_times::<A>(times, &left_out, &mut report).await,
+        report.times = times.as_ref().map(|_| CheckOutcome::NotRun);
+        // On the heap, as the values' checks below: every step's future holds
+        // these, and the run's holds the steps'.
+        let result = match Box::pin(self.write_table(table, &mut report)).await {
+            Ok(written) => Box::pin(self.check_values::<A>(written, times, &mut report)).await,
             Err(error) => Err(error),
         };
         reports.push(report);
@@ -504,7 +462,7 @@ impl TableWriter<'_> {
     }
 
     /// Writes the join table `table` into the table of its active model, with
-    /// its activity entry, and checks V1, as the module documentation says.
+    /// its activity entry, and checks V1 and V4, as the module documentation says.
     ///
     /// - `table`: what became of every legacy row. The tables that it joins
     ///   are written first.
@@ -515,7 +473,8 @@ impl TableWriter<'_> {
     ///
     /// In `apply`, the first row that a rule of the target refuses, naming
     /// the table, the row and the rule. In both modes: a column that the step
-    /// left unset, a failed V1 and any other failed statement.
+    /// left unset or does not compare, a failed V1 or V4 and any other failed
+    /// statement.
     pub async fn write_links<A>(
         &self,
         table: JoinTable<A>,
@@ -532,26 +491,25 @@ impl TableWriter<'_> {
             table.source_rows,
             table.dropped.clone(),
         );
-        let result = self.write_join_table(&table, &mut report).await;
+        let result = Box::pin(self.write_join_table(table, &mut report)).await;
         reports.push(report);
         result
     }
 
     /// [`Self::write_links`], filling `report` as it goes.
-    async fn write_join_table<A>(
-        &self,
-        table: &JoinTable<A>,
-        report: &mut TableReport,
-    ) -> Result<()>
+    async fn write_join_table<A>(&self, table: JoinTable<A>, report: &mut TableReport) -> Result<()>
     where
         A: ActiveModelTrait + Clone + Send + Sync,
         <A::Entity as EntityTrait>::Model: Send + Sync,
     {
-        let mut left_out = 0;
-        for batch in table.rows.chunks(BATCH_ROWS) {
-            left_out += self.insert_batch(report.table, batch, report).await?.len();
+        check_columns_are_compared::<A::Entity>(table.digests, report.table)?;
+        let mut left_out = BTreeSet::new();
+        for (batch, rows) in table.rows.chunks(BATCH_ROWS).enumerate() {
+            for index in self.insert_batch(report.table, rows, report).await? {
+                left_out.insert(batch * BATCH_ROWS + index);
+            }
         }
-        report.rows = table.rows.len() - left_out;
+        report.rows = table.rows.len() - left_out.len();
         self.record_entry(report, &ResolvedIds::new()).await?;
         let found = A::Entity::find().count(self.txn).await?;
         match verify_links(report, usize::try_from(found).map_err(Error::wrap)?) {
@@ -561,7 +519,17 @@ impl TableWriter<'_> {
                 return Err(Error::msg(failure));
             }
         }
-        Ok(())
+        let mut expected = ExpectedRows::new(table.digests);
+        for (index, row) in table.rows.into_iter().enumerate() {
+            if !left_out.contains(&index) {
+                expected.insert(row.expected).map_err(Error::msg)?;
+            }
+        }
+        let written = Written {
+            expected,
+            left_out: BTreeSet::new(),
+        };
+        self.check_values::<A>(written, None, report).await
     }
 
     /// Writes the one `import` activity entry of the table of `report`, from
@@ -588,20 +556,22 @@ impl TableWriter<'_> {
         Ok(())
     }
 
-    /// [`Self::write`], filling `report` as it goes, and returning the ids
-    /// of the legacy rows that were not written: refused by the step, or
-    /// left out by a dry run.
+    /// [`Self::write`] without the checks of the stored values, V4 and V11,
+    /// filling `report` as it goes, and returning what those checks compare
+    /// the table with. The rows are dropped when it returns, before the
+    /// read-back takes memory of its own.
     async fn write_table<A, S>(
         &self,
         table: EntityTable<A, S>,
         report: &mut TableReport,
-    ) -> Result<BTreeSet<i64>>
+    ) -> Result<Written>
     where
         A: ActiveModelTrait + Clone + Send + Sync,
         S: RevisionSnapshot + Send + Sync,
     {
         let EntityTable {
             read,
+            digests,
             rows,
             originals,
             refused,
@@ -611,6 +581,7 @@ impl TableWriter<'_> {
             resolved,
         } = table;
         let target = S::ENTITY_TYPE;
+        check_columns_are_compared::<A::Entity>(digests, target)?;
         let owners = snapshot_owners(FILE_OWNERS, target, S::FIELDS).map_err(Error::msg)?;
         report.files = (!owners.is_empty()).then(TableFiles::default);
         report.dropped = dropped.keys().copied().collect();
@@ -692,90 +663,61 @@ impl TableWriter<'_> {
         if !owners.is_empty() {
             report.files = Some(self.check_files(&owners, &written)?);
         }
-        Ok(left_out)
+        let mut expected = ExpectedRows::new(digests);
+        for row in rows {
+            if !left_out.contains(&row.id.get().into()) {
+                expected.insert(row.expected).map_err(Error::msg)?;
+            }
+        }
+        Ok(Written { expected, left_out })
     }
 
-    /// V4: reads every row of the table back and compares the digest of each
-    /// column of `plan` with the digest of what the step expected, over the
-    /// rows that were written.
+    /// V4, and V11 for a table with `times`: reads every row of the table
+    /// back once and compares it with what the step expected and with the
+    /// legacy times. Both checks run before either fails the table, so the
+    /// report has the outcome of each.
     ///
-    /// - `plan`: the step's expected cells and the read-back.
-    /// - `left_out`: the ids of the legacy rows that were not written.
-    /// - `report`: the table's report, which gains the outcome.
-    async fn check_digests<A>(
+    /// - `written`: what V4 expects of the written rows, and the rows that
+    ///   were not written.
+    /// - `times`: the legacy times of every row that the step added.
+    /// - `report`: the table's report, which gains the outcomes.
+    async fn check_values<A>(
         &self,
-        plan: DigestPlan<<A::Entity as EntityTrait>::Model>,
-        left_out: &BTreeSet<i64>,
+        written: Written,
+        times: Option<TimesPlan<<A::Entity as EntityTrait>::Model>>,
         report: &mut TableReport,
     ) -> Result<()>
     where
-        A: ActiveModelTrait + Send + Sync,
-        <A::Entity as EntityTrait>::Model: Send + Sync,
+        A: ActiveModelTrait,
     {
-        let DigestPlan {
-            mut expected,
-            found,
-        } = plan;
-        expected.retain(|id| !left_out.contains(&id));
-        // The table was empty before the import (§4.2), so every row in it
-        // is one that this step wrote.
-        let rows: FoundRows = A::Entity::find()
-            .all(self.txn)
-            .await?
-            .iter()
-            .map(found)
-            .collect();
-        match verify_digests(report.table, &expected, &rows) {
-            Ok(digests) => {
-                report.digests = Some(digests);
-                Ok(())
-            }
+        let Written { expected, left_out } = written;
+        let (found, instants) = read_back::<A::Entity>(
+            self.txn,
+            expected.table(),
+            times.as_ref().map(|plan| plan.found),
+        )
+        .await?;
+        let digests = verify_digests(&expected, &found);
+        let times = times.map(|TimesPlan { mut expected, .. }| {
+            expected.retain(|id| !left_out.contains(&id));
+            verify_times(report.table, &expected, &instants)
+        });
+        if let Some(times) = &times {
+            report.times = Some(
+                times
+                    .as_ref()
+                    .map_or(CheckOutcome::Failed, |passed| *passed),
+            );
+        }
+        match digests {
+            Ok(digests) => report.digests = digests,
             Err(failure) => {
-                report.digests = Some(failure.digests.clone());
-                Err(Error::msg(failure))
+                report.digests = failure.digests.clone();
+                return Err(Error::msg(failure));
             }
         }
-    }
-
-    /// V11: reads every row of the table back and compares each compared
-    /// time with the legacy value, over the rows that were written.
-    ///
-    /// - `plan`: the legacy values and the read-back.
-    /// - `left_out`: the ids of the legacy rows that were not written.
-    /// - `report`: the table's report, which gains the outcome.
-    async fn check_times<A>(
-        &self,
-        plan: TimesPlan<<A::Entity as EntityTrait>::Model>,
-        left_out: &BTreeSet<i64>,
-        report: &mut TableReport,
-    ) -> Result<()>
-    where
-        A: ActiveModelTrait + Send + Sync,
-        <A::Entity as EntityTrait>::Model: Send + Sync,
-    {
-        let TimesPlan {
-            mut expected,
-            found,
-        } = plan;
-        expected.retain(|id| !left_out.contains(&id));
-        // The table was empty before the import (§4.2), so every row in it
-        // is one that this step wrote.
-        let rows: FoundTimes = A::Entity::find()
-            .all(self.txn)
-            .await?
-            .iter()
-            .map(found)
-            .collect();
-        match verify_times(report.table, &expected, &rows) {
-            Ok(outcome) => {
-                report.times = Some(outcome);
-                Ok(())
-            }
-            Err(failure) => {
-                report.times = Some(CheckOutcome::Failed);
-                Err(Error::msg(failure))
-            }
-        }
+        times.transpose().map_err(Error::msg)?;
+        Ok(())
     }
 
     /// V7: looks up every file that the `written` rows name in the columns
@@ -866,6 +808,34 @@ impl TableWriter<'_> {
     }
 }
 
+/// What the checks of the stored values compare a written table with.
+struct Written {
+    /// What V4 expects the table to hold: the cells of every row that was
+    /// written.
+    expected: ExpectedRows,
+    /// The ids of the legacy rows that were not written, refused by the step
+    /// or left out by a dry run, which V11 does not expect either. A join
+    /// table, which has no times, has none here.
+    left_out: BTreeSet<i64>,
+}
+
+/// Refuses a step whose [`DigestedTable`] does not name exactly the columns
+/// and the key of the target table, before anything is written: V4 would
+/// leave a column out without a word, such as one that a migration added
+/// after the step was written.
+fn check_columns_are_compared<E: EntityTrait>(
+    digests: &DigestedTable,
+    table: &'static str,
+) -> Result<()> {
+    let key: Vec<&str> = E::PrimaryKey::iter()
+        .map(|column| column.as_str())
+        .collect();
+    let columns: Vec<&str> = E::Column::iter().map(|column| column.as_str()).collect();
+    digests
+        .check_columns(table, &key, &columns)
+        .map_err(Error::msg)
+}
+
 /// Refuses a row with a column that the step did not set, which the
 /// database's default would fill in (data-migration.md §4.3).
 fn check_every_column_is_set<A: ActiveModelTrait>(
@@ -939,6 +909,30 @@ async fn restart_sequence(
     table: &'static str,
     next: i64,
 ) -> Result<String> {
+    let sequence = sequence_of(txn, table).await?;
+    // DDL takes no bound values; the name is the server's own, quoted, and
+    // the value a number.
+    txn.execute_unprepared(&format!("ALTER SEQUENCE {sequence} RESTART WITH {next}"))
+        .await?;
+    Ok(sequence)
+}
+
+/// The id that the identity sequence of `table`'s `id` gives next, read
+/// without taking it, for V3 of a table that the import does not write.
+///
+/// - `txn`: the import's transaction.
+/// - `table`: the target table.
+///
+/// # Errors
+///
+/// A table without such a sequence, and a failed read.
+pub async fn next_sequence_id(txn: &DatabaseTransaction, table: &'static str) -> Result<i64> {
+    next_of(txn, &sequence_of(txn, table).await?).await
+}
+
+/// The name of the identity sequence of `table`'s `id`, quoted where it needs
+/// it.
+async fn sequence_of(txn: &DatabaseTransaction, table: &'static str) -> Result<String> {
     let sequence: Option<String> = txn
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -948,17 +942,11 @@ async fn restart_sequence(
         .await?
         .ok_or_else(|| Error::string("pg_get_serial_sequence returned no row"))?
         .try_get_by_index(0)?;
-    let sequence = sequence.ok_or_else(|| {
+    sequence.ok_or_else(|| {
         Error::Message(format!(
-            "refusing to import: `{table}`.`id` has no identity sequence to set \
-             (data-migration.md §5.1)"
+            "refusing to import: `{table}`.`id` has no identity sequence (data-migration.md §5.1)"
         ))
-    })?;
-    // DDL takes no bound values; the name is the server's own, quoted, and
-    // the value a number.
-    txn.execute_unprepared(&format!("ALTER SEQUENCE {sequence} RESTART WITH {next}"))
-        .await?;
-    Ok(sequence)
+    })
 }
 
 /// The value that `sequence` gives next, read without taking it.

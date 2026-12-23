@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     domain::import_mysql::{
-        authors::{LEGACY_TABLE, LegacyAuthor},
+        authors::{DIGESTS, LEGACY_TABLE, LegacyAuthor},
         report::ReportParts,
         source_tables::SourceTable,
         tables::TargetRule,
@@ -75,7 +75,7 @@ pub async fn import(
     source: &Decoded<Vec<LegacyAuthor>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
     let snapshot_at = writer.snapshot_at.fixed_offset();
     for author in &source.rows {
         match author.check() {
@@ -97,10 +97,11 @@ pub async fn import(
                         deleted_by: Set(None),
                     },
                     snapshot,
+                    expected: author.expected_cells(writer.snapshot_at).into(),
                 });
             }
             Err(refused) => table.refuse(author.id, TargetRule::Field(refused)),
         }
     }
-    writer.write(table, &mut parts.tables).await
+    writer.write(table, None, &mut parts.tables).await
 }

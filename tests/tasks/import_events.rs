@@ -21,6 +21,8 @@ use backend3::{
         authz::Permission,
         events::EventRevision,
         import_mysql::{
+            digests::{DigestValue, ExpectedCell},
+            events::DIGESTS,
             options::Mode,
             resolutions::FileDigest,
             source_session::{AutoIncrement, SourceFacts},
@@ -39,7 +41,9 @@ use backend3::{
 };
 use chrono::{DateTime, Utc};
 use loco_rs::app::AppContext;
-use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+};
 use serde_json::json;
 
 use super::{
@@ -241,19 +245,22 @@ async fn apply_imports_the_events_as_the_instants_of_their_budapest_wall_times()
             // Both runs report the same tables (data-migration.md §11.2).
             assert_eq!(run.summary["tables"], dry_run.summary["tables"]);
             assert_eq!(
-                run.table("events"),
+                run.table_without_digests("events"),
                 json!({
                     "table": "events", "source_table": "events_data", "source_rows": 7,
                     "rows": 7, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
                     "exempted": [], "next_id": 40,
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-                    "files": null, "digests": null,
+                    "checks": {
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V11": "passed",
+                    },
+                    "files": null,
                 })
             );
             assert!(
                 run.markdown.contains(
                     "\n| events | events\\_data | 7 | 7 | 0 | 0 | 40 | passed | passed | passed \
-                     | - | - | passed |\n"
+                     | passed | - | passed |\n"
                 ),
                 "{}",
                 run.markdown
@@ -386,7 +393,10 @@ async fn rows_that_a_rule_of_the_target_refuses_are_named_with_their_rule() {
             // The checks describe what the dry run wrote (ADR 0047 §2).
             assert_eq!(
                 table["checks"],
-                json!({ "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" })
+                json!({
+                    "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                    "V11": "passed",
+                })
             );
             for (table, rows) in target_row_counts(&ctx.db).await {
                 assert_eq!(rows, 0, "the dry run left a row in {table}");
@@ -453,7 +463,8 @@ fn starts_and_ends(row: &events::Model) -> (i64, Vec<DateTime<Utc>>) {
 }
 
 /// A complete row of `events` for event `id`, starting and ending at `at`,
-/// as the events step makes it.
+/// as the events step makes it, with the cells that V4 expects of it: the same
+/// `at`, as a step computes both from one conversion.
 fn event_row(id: i64, at: DateTime<Utc>) -> EntityRow<events::ActiveModel, EventRevision> {
     let snapshot = EventRevision {
         title: format!("Esemény {id}"),
@@ -462,6 +473,17 @@ fn event_row(id: i64, at: DateTime<Utc>) -> EntityRow<events::ActiveModel, Event
         starts_at: at,
         ends_at: at,
     };
+    let mut expected: Vec<ExpectedCell> = vec![
+        DigestValue::Integer(id).into(),
+        DigestValue::text(&snapshot.title).into(),
+        DigestValue::Null.into(),
+        DigestValue::text(&snapshot.color).into(),
+        DigestValue::Instant(at).into(),
+        DigestValue::Instant(at).into(),
+        DigestValue::Instant(start()).into(),
+        DigestValue::Instant(start()).into(),
+    ];
+    expected.extend(ExpectedCell::unset_audit());
     EntityRow {
         id: NonZeroU32::new(u32::try_from(id).expect("small")).expect("an id"),
         row: events::ActiveModel {
@@ -479,6 +501,7 @@ fn event_row(id: i64, at: DateTime<Utc>) -> EntityRow<events::ActiveModel, Event
             deleted_by: Set(None),
         },
         snapshot,
+        expected: expected.into(),
     }
 }
 
@@ -501,7 +524,7 @@ async fn v11_fails_a_stored_time_that_does_not_give_back_the_legacy_one() {
         )
         .expect("no timestamp");
         for mode in [Mode::DryRun, Mode::Apply] {
-            let mut table = EntityTable::new(SourceRows::new(source_table, [1, 2]));
+            let mut table = EntityTable::new(SourceRows::new(source_table, [1, 2]), &DIGESTS);
             let mut expected = ExpectedTimes::new(&STARTS_AND_ENDS);
             for (id, wall, stored) in [
                 (1, "2019-06-14 23:30:00", "2019-06-14T21:30:00Z"),
@@ -530,12 +553,12 @@ async fn v11_fails_a_stored_time_that_does_not_give_back_the_legacy_one() {
                     source: &source,
                     storage_root: Path::new("no-such-storage-root"),
                 }
-                .write_with_times(
+                .write(
                     table,
-                    TimesPlan {
+                    Some(TimesPlan {
                         expected,
                         found: starts_and_ends,
-                    },
+                    }),
                     &mut reports,
                 )
                 .await
@@ -552,6 +575,9 @@ async fn v11_fails_a_stored_time_that_does_not_give_back_the_legacy_one() {
             assert!(!message.contains("23:30"), "{message}");
             let report = &reports[0];
             assert_eq!(report.times, Some(CheckOutcome::Failed), "{mode:?}");
+            // V4 compares with what the step computed, so it cannot see a
+            // conversion that the step gets wrong; V11 is there for that.
+            assert_eq!(report.digests.outcome(), CheckOutcome::Passed, "{mode:?}");
             assert_eq!(
                 (report.checks.v1, report.checks.v2, report.checks.v3),
                 (
@@ -565,6 +591,76 @@ async fn v11_fails_a_stored_time_that_does_not_give_back_the_legacy_one() {
                 assert_eq!(rows, 0, "{mode:?}: rolled back, {table}");
             }
         }
+    })
+    .await;
+}
+
+/// V4 and V11 come from one read-back, and one call of the writer runs both:
+/// a time that a trigger moves after the write fails V4 and V11, the report
+/// has both outcomes, and the error is V4's, which names more columns.
+#[tokio::test]
+async fn one_write_runs_v4_and_v11_and_reports_both() {
+    with_app(|_router, ctx| async move {
+        ctx.db
+            .execute_unprepared(
+                "CREATE FUNCTION postpone() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF \
+                 NEW.id = 2 THEN UPDATE events SET ends_at = ends_at + interval '1 second' WHERE \
+                 id = 2; END IF; RETURN NULL; END $$; CREATE TRIGGER postpone AFTER INSERT ON \
+                 events FOR EACH ROW EXECUTE FUNCTION postpone()",
+            )
+            .await
+            .expect("a trigger");
+        let source_table = SourceTable::from_name("events_data").expect("allow-listed");
+        let source = SourceFacts::checked(
+            vec![AutoIncrement {
+                table: source_table,
+                next_id: Some(3),
+            }],
+            None,
+            start(),
+        )
+        .expect("no timestamp");
+        let at = instant("2019-06-14T21:30:00Z");
+        let mut table = EntityTable::new(SourceRows::new(source_table, [1, 2]), &DIGESTS);
+        let mut expected = ExpectedTimes::new(&STARTS_AND_ENDS);
+        for id in [1, 2] {
+            table.add(event_row(id, at));
+            expected
+                .insert(id, vec![SourceTime::Instant(at), SourceTime::Instant(at)])
+                .expect("two values");
+        }
+        let mut reports = Vec::new();
+        let result = in_import_transaction(&ctx.db, Mode::DryRun, async |txn| {
+            TableWriter {
+                txn,
+                mode: Mode::DryRun,
+                snapshot_at: start(),
+                resolutions: FileDigest::of(b"version = 1\n"),
+                source: &source,
+                storage_root: Path::new("no-such-storage-root"),
+            }
+            .write(
+                table,
+                Some(TimesPlan {
+                    expected,
+                    found: starts_and_ends,
+                }),
+                &mut reports,
+            )
+            .await
+        })
+        .await;
+        let message = result.expect_err("V4").to_string();
+        assert!(
+            message.starts_with(
+                "refusing to import: V4 failed for `events`: column `ends_at` holds other values"
+            ) && message.contains("(id 2)"),
+            "{message}"
+        );
+        assert_eq!(
+            (reports[0].digests.outcome(), reports[0].times),
+            (CheckOutcome::Failed, Some(CheckOutcome::Failed))
+        );
     })
     .await;
 }

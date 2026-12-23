@@ -27,11 +27,12 @@
 //!   a join table takes off only the link drops that §10 documents for it
 //!   ([`DOCUMENTED_LINK_DROPS`]), so an undocumented one fails it too, by
 //!   its defect's name.
-//! - **The table's part of the run report** ([`TableReport`], §11.3), with
-//!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
-//!   table whose step compares column digests ([`super::digests`]), and
-//!   V11 for a table whose step compares its stored times with the source
-//!   ([`super::times`]).
+//! - **V3 alone** ([`verify_sequence`]), for the identity sequence of
+//!   `roles`, whose rows the import does not write (§6.13).
+//! - **The table's part of the run report** ([`TableReport`], §11.3), with V4
+//!   for every table ([`super::digests`]), V7 for a table whose rows name
+//!   files ([`super::files`]), and V11 for a table whose step compares its
+//!   stored times with the source ([`super::times`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -551,9 +552,9 @@ pub struct TableReport {
     /// V7, the files that the written rows name, or `None` for a table whose
     /// rows name none.
     pub files: Option<TableFiles>,
-    /// V4, the column digests, or `None` for a table whose step compares
-    /// none yet ([`super::digests`]).
-    pub digests: Option<TableDigests>,
+    /// V4, the digests of every column and row ([`super::digests`]): not run
+    /// until V1 has passed, and V2 and V3 for an entity table.
+    pub digests: TableDigests,
     /// V11, the stored times read back against the source's, or `None` for
     /// a table whose step compares none ([`super::times`]): not run until V1
     /// to V3 have passed.
@@ -585,7 +586,7 @@ impl TableReport {
                 v3: CheckOutcome::NotRun,
             },
             files: None,
-            digests: None,
+            digests: TableDigests::not_run(),
             times: None,
         }
     }
@@ -846,17 +847,10 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
         )
     });
     let max_id = source_ids.last().max(found.last()).copied();
-    let v3 = outcome(
-        max_id.is_none_or(|max_id| next_id > max_id)
-            && u64::try_from(next_id).is_ok_and(|next_id| next_id >= auto_increment),
-        &|| {
-            format!(
-                "V3 failed for `{table}`: its sequence gives {next_id} next, but the greatest id \
-                 is {} and the legacy AUTO_INCREMENT is {auto_increment}",
-                max_id.map_or_else(|| "none".to_owned(), |id| id.to_string())
-            )
-        },
-    );
+    let sequence = verify_sequence(table, max_id, auto_increment, next_id);
+    let v3 = outcome(sequence.is_ok(), &|| {
+        sequence.clone().err().unwrap_or_default()
+    });
 
     let checks = TableChecks { v1, v2, v3 };
     if failures.is_empty() {
@@ -864,6 +858,46 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
     } else {
         Err(VerificationFailure { checks, failures })
     }
+}
+
+/// Runs V3 of data-migration.md §10 on one identity sequence: the id that it
+/// gives next is above every id and not below the legacy `AUTO_INCREMENT`, so
+/// that no id that MySQL ever issued is issued again (§5.1).
+///
+/// [`verify_table`] runs it for every entity table that the import writes.
+/// The accounts step runs it for `roles`, which the migration fills with
+/// backend1's ids and whose sequence it moves past them (ADR 0007 §3;
+/// research: DECISIONS R27 (D126)): the import writes no row there, so nothing
+/// else would see a legacy role id that the sequence could give again.
+/// `revisions` and `activity_log` need no V3: the import writes their rows
+/// without an id, so each id comes from the sequence itself, and MySQL has no
+/// table of theirs.
+///
+/// - `table`: the target table, for the message.
+/// - `max_id`: the greatest id of the table and its legacy table; `None` for
+///   two tables without rows.
+/// - `auto_increment`: the legacy table's `AUTO_INCREMENT`.
+/// - `next_id`: the id that the target's sequence gives next, read back.
+///
+/// # Errors
+///
+/// The sentence that says what V3 found, for the report's failure message.
+pub fn verify_sequence(
+    table: &str,
+    max_id: Option<i64>,
+    auto_increment: u64,
+    next_id: i64,
+) -> Result<(), String> {
+    let passed = max_id.is_none_or(|max_id| next_id > max_id)
+        && u64::try_from(next_id).is_ok_and(|next_id| next_id >= auto_increment);
+    if passed {
+        return Ok(());
+    }
+    Err(format!(
+        "V3 failed for `{table}`: its sequence gives {next_id} next, but the greatest id is {} \
+         and the legacy AUTO_INCREMENT is {auto_increment}",
+        max_id.map_or_else(|| "none".to_owned(), |id| id.to_string())
+    ))
 }
 
 /// Runs V1 of data-migration.md §10 on one join table: it has the rows of its
@@ -1890,6 +1924,49 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn v3_alone_says_what_it_found() {
+        for (max_id, auto_increment, next_id) in
+            [(Some(4), 5, 5), (Some(4), 1, 9), (None, 1, 1), (None, 7, 7)]
+        {
+            assert_eq!(
+                verify_sequence("roles", max_id, auto_increment, next_id),
+                Ok(())
+            );
+        }
+        for (max_id, auto_increment, next_id, greatest) in [
+            (Some(4), 5, 4, "4"),
+            (Some(4), 1, 4, "4"),
+            (Some(4), 9, 8, "4"),
+            (None, 2, 1, "none"),
+            (None, 0, -1, "none"),
+        ] {
+            assert_eq!(
+                verify_sequence("roles", max_id, auto_increment, next_id),
+                Err(format!(
+                    "V3 failed for `roles`: its sequence gives {next_id} next, but the greatest \
+                     id is {greatest} and the legacy AUTO_INCREMENT is {auto_increment}"
+                ))
+            );
+        }
+    }
+
+    proptest! {
+        // V3 passes exactly when the next id is new to both databases.
+        #[test]
+        fn v3_passes_exactly_for_an_id_that_neither_database_gave(
+            max_id in proptest::option::of(1_i64..50),
+            auto_increment in 1_u32..60,
+            next_id in 1_i64..60,
+        ) {
+            let given = max_id.unwrap_or(0).max(i64::from(auto_increment) - 1);
+            prop_assert_eq!(
+                verify_sequence("roles", max_id, auto_increment.into(), next_id).is_ok(),
+                next_id > given
+            );
         }
     }
 }

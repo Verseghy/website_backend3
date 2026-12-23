@@ -6,9 +6,9 @@
 //! instants by ADR 0010 point 6 (the repeated autumn hour takes summer time,
 //! a skipped spring time refuses the row on its field), their seconds kept;
 //! a blank description becomes NULL; the other values are copied verbatim.
-//! The writing, V1 to V3 and V11, which reads every stored start, end and
-//! audit instant back and compares it with the legacy value, are the shared
-//! [`TableWriter`]'s ([`TableWriter::write_with_times`]).
+//! The writing, V1 to V4 and V11, which compares every stored start, end and
+//! audit instant, read back, with the legacy value, are the shared
+//! [`TableWriter`]'s.
 //!
 //! A row that a rule of the target refuses (a blank title, a colour off the
 //! pattern, a time that the spring change skips, and the table's CHECK
@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     domain::import_mysql::{
-        events::{LEGACY_TABLE, LegacyEvent, TIME_COLUMNS},
+        events::{DIGESTS, LEGACY_TABLE, LegacyEvent, TIME_COLUMNS},
         report::ReportParts,
         source_tables::SourceTable,
         times::ExpectedTimes,
@@ -83,7 +83,8 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyEvent>>> {
     })
 }
 
-/// Writes the legacy events into `events` and checks their times (V11).
+/// Writes the legacy events into `events` and checks their values (V4) and
+/// their times (V11).
 ///
 /// - `writer`: the run's table writer.
 /// - `source`: the decoded source rows, with what the session read of the
@@ -93,15 +94,14 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyEvent>>> {
 ///
 /// # Errors
 ///
-/// Every error of [`TableWriter::write_with_times`]: in `apply`, the first
-/// row that a rule of the target refuses; in both modes, a failed V1 to V3
-/// or V11.
+/// Every error of [`TableWriter::write`]: in `apply`, the first row that a
+/// rule of the target refuses; in both modes, a failed V1 to V4 or V11.
 pub async fn import(
     writer: &TableWriter<'_>,
     source: &Decoded<Vec<LegacyEvent>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
     let mut expected = ExpectedTimes::new(&TIME_COLUMNS);
     for event in &source.rows {
         let (imported, exempted) = match event.import() {
@@ -131,6 +131,7 @@ pub async fn import(
                 deleted_at: Set(None),
                 deleted_by: Set(None),
             },
+            expected: event.expected_cells(&imported).into(),
             snapshot: imported,
         });
     }
@@ -138,9 +139,7 @@ pub async fn import(
         expected,
         found: stored_times,
     };
-    writer
-        .write_with_times(table, times, &mut parts.tables)
-        .await
+    writer.write(table, Some(times), &mut parts.tables).await
 }
 
 /// The id of a row read back from `events`, and its instants in the order of

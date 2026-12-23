@@ -262,7 +262,7 @@ async fn apply_imports_the_colleagues_and_finds_their_photos() {
             // Both runs report the same tables (data-migration.md §11.2).
             assert_eq!(run.summary["tables"], dry_run.summary["tables"]);
             assert_eq!(
-                run.table("colleagues"),
+                run.table_without_digests("colleagues"),
                 json!({
                     "table": "colleagues", "source_table": "colleagues_data", "source_rows": 5,
                     "rows": 5, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
@@ -271,8 +271,11 @@ async fn apply_imports_the_colleagues_and_finds_their_photos() {
                         "row": "id 7", "field": "jobs", "exemption": "length_limit",
                         "detail": "2049 characters, over the limit of 2048",
                     }],
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-                    "files": { "checked": 3, "missing": [] }, "digests": null,
+                    "checks": {
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V7": "passed",
+                    },
+                    "files": { "checked": 3, "missing": [] },
                 })
             );
 
@@ -343,7 +346,10 @@ async fn missing_photos_fail_both_modes_after_the_last_table() {
                     (&table["rows"], &table["checks"]),
                     (
                         &json!(6),
-                        &json!({ "V1": "passed", "V2": "passed", "V3": "passed", "V7": "failed" })
+                        &json!({
+                            "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                            "V7": "failed",
+                        })
                     ),
                     "{mode}"
                 );

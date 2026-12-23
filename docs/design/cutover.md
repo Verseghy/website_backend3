@@ -125,8 +125,8 @@ A scheduled job on staging (a Kubernetes CronJob, as in [ADR 0016](adr/0016-no-r
 
 1. Load the newest dump into the throwaway MySQL. The dump is taken with `--lock-all-tables`. The copy of the uploads must be at least as new as the dump (section 5.1), or the import fails on V7. How both reach staging is in the private runbook.
 2. Drop and recreate staging's PostgreSQL database, then run the migrations with `backend3-cli db migrate`, which also sets up Loco's job queue table, so staging's running backend3 becomes ready again without a restart ([ADR 0075](adr/0075-loco-s-job-queue-table-set-up-after-the-migrations.md)).
-3. Run the import task against the throwaway MySQL, then the release-1 seed (P14), then the `content_normalize` dry run as phase 4 of the window runs it (section 6), with its check G15 (section 7).
-4. Save the import report and the `content_normalize` report.
+3. Run the import task against the throwaway MySQL, first with `mode:dry-run` and then with `mode:apply`, each with a report directory of its own and otherwise the same arguments, and compare the two reports with `compare_import_reports` ([data-migration.md](data-migration.md) V12, §11.4): the step passes only when the task exits with 0 and prints a line that starts with `EQUAL`. Then run the release-1 seed (P14), then the `content_normalize` dry run as phase 4 of the window runs it (section 6), with its check G15 (section 7).
+4. Save both import reports and the `content_normalize` report.
 5. Run the smoke suite against staging's `/api/v1`.
 6. Record the result.
 
@@ -137,7 +137,7 @@ The **import report** is machine-readable. It contains:
 - the release-1 seed rows: 3 partner banners, 1 site-settings record, 1 Diáktoll issue, 0 notices;
 - integrity results: every constraint created and every check at zero;
 - the normalisation summary: rows changed per rule, and the images extracted to `/storage/uploads/posts/<id>/`;
-- sequence checks: every identity sequence's next value is above `max(id)` and not below the legacy `AUTO_INCREMENT` ([data-migration.md](data-migration.md) V3);
+- sequence checks: the next value of the identity sequence of every table whose ids MySQL issued is above `max(id)` and not below the legacy `AUTO_INCREMENT` ([data-migration.md](data-migration.md) V3);
 - account counts: users, role assignments per role, direct grants and the dropped orphan role row ([data-migration.md](data-migration.md) V10);
 - run time.
 
@@ -207,6 +207,7 @@ Notes:
 - **Live actions that change no manifest.** These are the only steps outside Git: the MySQL `SET PERSIST` statements; the rollout restarts after rotation; the forced ExternalSecret refresh; the import run, the release-1 seed and the `content_normalize` dry run; the PostgreSQL backup; in a rollback, the backend3 database reset; in a reverse move, the PostgreSQL read-only setting and the backend3 restart.
 - **The import reads the frozen production MySQL directly.** It never writes to MySQL. The final dump is the reference copy of the same frozen state.
 - **The import's only files** are the inline images it extracts to `/storage/uploads/posts/<id>/` (ADR 0017). They are new files and never overwrite existing ones. After a rollback they are unused and harmless.
+- **The import's report is compared outside the pod (G3).** Right after the import in phase 4, its report is copied to where the rehearsal's `apply` report is kept privately, in the way that [editor.md](editor.md) §8.3 ("The commands") gives for the `content_normalize` report, and its directory is removed. `compare_import_reports` then runs there on the two directories: it needs both on one file system, and a backend3 database for its task lock alone, which can be a local one.
 - **No hand edits to imported data.** A data problem is a no-go. It gets fixed in the importer or the resolution list and rehearsed again.
 - **Every body verifies before the flip.** The importer stores each body with its tag under the production key ([ADR 0013](adr/0013-rich-text-editor-and-html-sanitiser.md) §6, [editor.md](editor.md) §9), so right after the import `content_normalize` selects no row (V13, [data-migration.md](data-migration.md) §10). The dry run of phase 4 checks this before the backup and before phase 5 sends public traffic (G15). A body that does not verify would be sanitised again on each public read of its post or page unless the cache holds its copy, under the two permits that the editors' saves use, and a copy over 32 KiB is never cached ([ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §1, §2), so a burst of reads could make reads and saves answer `503 server_busy`. The run changes no body. A row that it selects is a fault of the importer or of the key's configuration, which is fixed in the importer or the configuration and rehearsed again, never by re-tagging or rewriting imported bodies in the window (the note above): G15 fails, and phase 4 runs again from scratch once, otherwise the window rolls back. Until the importer's step for the bodies exists, it writes every post without a body, which the run does not read, so the run reads no row and G15 passes.
 
@@ -218,9 +219,9 @@ All checks must pass. Any failure means no-go.
 |---|---|---|---|
 | G1 | Import | Exit status and report | exit 0; report saved |
 | G2 | Import | Per-table counts | imported = source plus or minus the expected delta, and every delta is traced to a rule; the release-1 seed rows are present (3 partner banners, 1 site-settings record, 1 Diáktoll issue, 0 notices) |
-| G3 | Import | Report against the same-day rehearsal | identical, except rows written after the rehearsal's dump; those rows are listed |
+| G3 | Import | Report against the same-day rehearsal: `compare_import_reports a:<the rehearsal's apply report> b:<the final import's report>` ([data-migration.md](data-migration.md) §11.4), with the same `resolutions` and `storage_root` paths in both runs; run outside the pod, where both directories are (the notes of section 6) | identical (exit 0 and a line that starts with `EQUAL`), except rows written after the rehearsal's dump; those rows are listed: the task then exits with 1 and names every row that differs, and G3 passes only once a person has checked each of them against what was edited after that dump. A changed account shows only as a difference of `accounts.digest`, without its id |
 | G4 | Import | Integrity | all constraints created; all integrity checks at 0 |
-| G5 | Import | Sequences | every identity sequence's next value is above `max(id)` and not below the legacy `AUTO_INCREMENT` ([data-migration.md](data-migration.md) V3) |
+| G5 | Import | Sequences | the next value of the identity sequence of every table whose ids MySQL issued is above `max(id)` and not below the legacy `AUTO_INCREMENT` ([data-migration.md](data-migration.md) V3) |
 | G6 | Import | Accounts | imported users = source `users` rows (40 in the 2026-10-23 dump); imported role assignments = source `model_has_roles` rows minus the dropped orphan assignment (43 of 44 in that dump), with per-role counts equal to the source's minus the orphan; imported direct grants = source `model_has_permissions` rows (4 in that dump); every per-role delta is traced to a rule in the report ([data-migration.md](data-migration.md) V10) |
 | G7 | Backup | PostgreSQL backup after the import | completes and passes the runbook's validation |
 | G8 | API | `/_readiness` and the smoke suite against production `/api/v1` | 200; every smoke test passes |

@@ -380,17 +380,19 @@ async fn assert_import_entries(ctx: &AppContext) {
 /// 2-3 dish rule (§4.3).
 fn assert_table_reports(run: &Run) {
     assert_eq!(
-        run.table("dishes"),
+        run.table_without_digests("dishes"),
         json!({
             "table": "dishes", "source_table": "canteen_menus", "source_rows": 6,
             "rows": 6, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
             "exempted": [], "next_id": 10,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-            "files": null, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
         })
     );
     assert_eq!(
-        run.table("canteen_days"),
+        run.table_without_digests("canteen_days"),
         json!({
             "table": "canteen_days", "source_table": "canteen_data", "source_rows": 6,
             "rows": 6, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
@@ -405,24 +407,26 @@ fn assert_table_reports(run: &Run) {
                 },
             ],
             "next_id": 20,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-            "files": null, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
         })
     );
     assert_eq!(
-        run.table("canteen_day_dishes"),
+        run.table_without_digests("canteen_day_dishes"),
         json!({
             "table": "canteen_day_dishes", "source_table": "canteen_pivot_menus_data",
             "source_rows": 11, "rows": 11, "dropped": [], "dropped_rows": 0,
             "merged": [], "refused": [], "exempted": [], "next_id": null,
-            "checks": { "V1": "passed" }, "files": null, "digests": null,
+            "checks": { "V1": "passed", "V4": "passed" }, "files": null,
         })
     );
     for line in [
-        "\n| dishes | canteen\\_menus | 6 | 6 | 0 | 0 | 10 | passed | passed | passed | - \
-         | - | passed |\n",
+        "\n| dishes | canteen\\_menus | 6 | 6 | 0 | 0 | 10 | passed | passed | passed | \
+         passed | - | passed |\n",
         "\n| canteen\\_days | canteen\\_data | 6 | 6 | 0 | 0 | 20 | passed | passed | \
-         passed | - | - | passed |\n",
+         passed | passed | - | passed |\n",
         "\n| canteen\\_days | id 15 | dish\\_ids | a canteen day with 1 dish; its next \
          save asks for 2 or 3 |\n",
     ] {
@@ -843,22 +847,25 @@ async fn an_unresolved_duplicate_date_stops_apply_and_fails_the_dry_run_at_its_e
             // Both drop routes: the days by D6, which V1 and V2 take off as
             // §10's delta, and their links, which V1 takes off.
             assert_eq!(
-                run.table("canteen_days"),
+                run.table_without_digests("canteen_days"),
                 json!({
                     "table": "canteen_days", "source_table": "canteen_data", "source_rows": 9,
                     "rows": 5, "dropped": [22, 23, 26, 27], "dropped_rows": 4, "merged": [],
                     "refused": [], "exempted": [], "next_id": 30,
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-                    "files": null, "digests": null,
+                    "checks": {
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V11": "passed",
+                    },
+                    "files": null,
                 })
             );
             assert_eq!(
-                run.table("canteen_day_dishes"),
+                run.table_without_digests("canteen_day_dishes"),
                 json!({
                     "table": "canteen_day_dishes", "source_table": "canteen_pivot_menus_data",
                     "source_rows": 16, "rows": 11, "dropped": [], "dropped_rows": 5,
                     "merged": [], "refused": [], "exempted": [], "next_id": null,
-                    "checks": { "V1": "passed" }, "files": null, "digests": null,
+                    "checks": { "V1": "passed", "V4": "passed" }, "files": null,
                 })
             );
             assert!(
@@ -1019,7 +1026,7 @@ async fn d6_keeps_one_day_per_date_and_drops_the_others_with_their_links() {
             assert_d6_rows(&ctx).await;
 
             assert_eq!(
-                run.table("canteen_days"),
+                run.table_without_digests("canteen_days"),
                 json!({
                     "table": "canteen_days", "source_table": "canteen_data", "source_rows": 9,
                     "rows": 5, "dropped": [22, 23, 25, 27], "dropped_rows": 4, "merged": [],
@@ -1029,25 +1036,28 @@ async fn d6_keeps_one_day_per_date_and_drops_the_others_with_their_links() {
                         "detail": "a canteen day with 1 dish; its next save asks for 2 or 3",
                     }],
                     "next_id": 30,
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-                    "files": null, "digests": null,
+                    "checks": {
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V11": "passed",
+                    },
+                    "files": null,
                 })
             );
             // V1 of the join table takes off the six links of the four
             // dropped days, the delta that §10 documents for it.
             assert_eq!(
-                run.table("canteen_day_dishes"),
+                run.table_without_digests("canteen_day_dishes"),
                 json!({
                     "table": "canteen_day_dishes", "source_table": "canteen_pivot_menus_data",
                     "source_rows": 16, "rows": 10, "dropped": [], "dropped_rows": 6,
                     "merged": [], "refused": [], "exempted": [], "next_id": null,
-                    "checks": { "V1": "passed" }, "files": null, "digests": null,
+                    "checks": { "V1": "passed", "V4": "passed" }, "files": null,
                 })
             );
             assert!(
                 run.markdown.contains(
                     "\n| canteen\\_day\\_dishes | canteen\\_pivot\\_menus\\_data | 16 | 10 | 6 | \
-                     0 | - | passed | - | - | - | - | - |\n"
+                     0 | - | passed | - | - | passed | - | - |\n"
                 ),
                 "{}",
                 run.markdown

@@ -23,7 +23,7 @@ use super::{
 use crate::{
     domain::import_mysql::{
         defects::DefectId,
-        labels::{LEGACY_LINK_TABLE, PostLinks},
+        labels::{LEGACY_LINK_TABLE, POST_LABEL_DIGESTS, PostLinks},
         report::ReportParts,
         source_tables::SourceTable,
         values::RowKey,
@@ -31,7 +31,7 @@ use crate::{
     models::post_labels,
 };
 
-/// Writes `links` into `post_labels` (V1).
+/// Writes `links` into `post_labels` (V1, V4).
 ///
 /// - `writer`: the run's table writer.
 /// - `links`: every legacy link after D8's merges, with the number of legacy
@@ -48,7 +48,7 @@ pub async fn import(
     parts: &mut ReportParts,
 ) -> Result<()> {
     let source = SourceTable::from_name(LEGACY_LINK_TABLE).map_err(Error::msg)?;
-    let mut table = JoinTable::new(source, links.source_rows());
+    let mut table = JoinTable::new(source, links.source_rows(), &POST_LABEL_DIGESTS);
     table.drop_rows(links.collapsed(), DefectId::D8);
     for link in links.iter() {
         table.add(JoinRow {
@@ -62,6 +62,7 @@ pub async fn import(
                 post_id: Set(link.post_id),
                 label_id: Set(link.label_id),
             },
+            expected: link.expected_cells().into(),
         });
     }
     writer.write_links(table, &mut parts.tables).await

@@ -1,6 +1,7 @@
 //! The accounts step (docs/design/data-migration.md §6.12-§6.15): `users`
 //! from the legacy `users`, `user_roles` from `model_has_roles` and
-//! `user_permissions` from `model_has_permissions`, then V10 (§10).
+//! `user_permissions` from `model_has_permissions`, then V10 and V3 of the
+//! sequence of `roles` (§10), which the import reads and does not write.
 //!
 //! An account keeps its id, name, address and bcrypt hash, which its first
 //! sign-in replaces with Argon2id (ADR 0006 §4). It starts active, without a
@@ -20,7 +21,7 @@ use sqlx::mysql::MySqlRow;
 use super::{
     row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter, next_sequence_id},
 };
 use crate::{
     domain::{
@@ -30,8 +31,11 @@ use crate::{
                 AccountCounts, CheckedAccounts, LEGACY_PERMISSIONS, LEGACY_ROLE_LINKS,
                 LEGACY_ROLES, LEGACY_USER_PERMISSIONS, LEGACY_USER_ROLES, LEGACY_USERS,
                 LegacyAccounts, LegacyName, LegacyRoleLink, LegacyUser, LegacyUserLink,
-                is_legacy_hash, per_role, verify_accounts,
+                RolesSequence, RolesSequenceFailure, USER_DIGESTS, USER_PERMISSION_DIGESTS,
+                USER_ROLE_DIGESTS, is_legacy_hash, per_role, verify_accounts,
+                verify_roles_sequence,
             },
+            digests::sealed_digest,
             report::ReportParts,
             source_tables::SourceTable,
             tables::{RowRefusal, SourceRows, TargetRule},
@@ -155,22 +159,22 @@ fn decode_user_links(
 }
 
 /// Checks the legacy accounts, writes `users`, `user_roles` and
-/// `user_permissions`, and runs V10.
+/// `user_permissions`, and runs V10 and V3 of `roles`.
 ///
 /// - `writer`: the run's table writer.
 /// - `source`: the decoded source rows, with what the session read of `users`
 ///   ([`decode`]).
 /// - `new_pid`: gives each account its public id, a random UUID in a run
-///   (ADR 0006). The ids are in no report, so two runs of one dump report the
-///   same (data-migration.md §11.2).
+///   (ADR 0006). V4 compares them with what is stored, and no digest covers
+///   them, so two runs of one dump report the same (data-migration.md §11.2).
 /// - `parts`: the run's report, which gains the three table reports, also
 ///   when the step fails, and the Accounts part.
 ///
 /// # Errors
 ///
 /// In both modes, a rule that the legacy accounts, roles or permissions break
-/// as a whole (`LegacyAccounts::check`), before anything is written, and a
-/// failed V10; and every error of [`TableWriter::write`] and
+/// as a whole (`LegacyAccounts::check`), before anything is written, a failed
+/// V10 and a failed V3 of `roles`; and every error of [`TableWriter::write`] and
 /// [`TableWriter::write_links`].
 pub async fn import(
     writer: &TableWriter<'_>,
@@ -182,10 +186,10 @@ pub async fn import(
     let checked = source.check().map_err(Error::msg)?;
     let first = parts.tables.len();
     let users = users_table(writer, read, source, &checked, new_pid);
-    writer.write(users, &mut parts.tables).await?;
+    writer.write(users, None, &mut parts.tables).await?;
 
     let table = SourceTable::from_name(LEGACY_USER_ROLES).map_err(Error::msg)?;
-    let mut roles = JoinTable::new(table, source.user_roles.len());
+    let mut roles = JoinTable::new(table, source.user_roles.len(), &USER_ROLE_DIGESTS);
     roles.leave_out(checked.orphans.len());
     for row in &checked.roles {
         roles.add(JoinRow {
@@ -195,12 +199,17 @@ pub async fn import(
                 // By name: `check` matched the legacy row with this role.
                 role_id: Set(row.given.id()),
             },
+            expected: row.role_cells().into(),
         });
     }
     writer.write_links(roles, &mut parts.tables).await?;
 
     let table = SourceTable::from_name(LEGACY_USER_PERMISSIONS).map_err(Error::msg)?;
-    let mut permissions = JoinTable::new(table, source.user_permissions.len());
+    let mut permissions = JoinTable::new(
+        table,
+        source.user_permissions.len(),
+        &USER_PERMISSION_DIGESTS,
+    );
     for row in &checked.permissions {
         permissions.add(JoinRow {
             key: row.key.clone(),
@@ -208,6 +217,7 @@ pub async fn import(
                 user_id: Set(row.user_id),
                 permission: Set(row.given.name().to_owned()),
             },
+            expected: row.permission_cells().into(),
         });
     }
     writer.write_links(permissions, &mut parts.tables).await?;
@@ -217,9 +227,36 @@ pub async fn import(
         .iter()
         .flat_map(|table| &table.refused)
         .collect();
-    let (part, verified) = verify_accounts(source, &checked, &refused, target);
+    let (mut part, v10) = verify_accounts(source, &checked, &refused, target);
+    let (roles_sequence, v3) = check_roles_sequence(writer, source).await?;
+    part.roles_sequence = roles_sequence;
+    // `users` first: its password hashes are what keeps anybody from trying
+    // values against the digest.
+    let digests: Vec<_> = parts.tables[first..]
+        .iter()
+        .map(|table| &table.digests)
+        .collect();
+    part.digest = sealed_digest(&digests);
     parts.accounts = Some(part);
-    verified.map_err(Error::msg)
+    v10.map_err(Error::msg)?;
+    v3.map_err(Error::msg)
+}
+
+/// V3 of the identity sequence of `roles`, which the import reads and never
+/// writes: no table step sees it.
+async fn check_roles_sequence(
+    writer: &TableWriter<'_>,
+    source: &LegacyAccounts,
+) -> Result<(RolesSequence, Result<(), RolesSequenceFailure>)> {
+    let table = SourceTable::from_name(LEGACY_ROLES).map_err(Error::msg)?;
+    let auto_increment = writer.source.auto_increment_of(table).ok_or_else(|| {
+        Error::string(
+            "refusing to import: the source reports no AUTO_INCREMENT for `roles`, so V3 cannot \
+             tell whether a role id would be issued again (data-migration.md §10)",
+        )
+    })?;
+    let next_id = next_sequence_id(writer.txn, "roles").await?;
+    Ok(verify_roles_sequence(source, auto_increment, next_id))
 }
 
 /// The rows of `users`, each with its revision snapshot, and what the session
@@ -231,18 +268,19 @@ fn users_table(
     checked: &CheckedAccounts,
     new_pid: impl Fn() -> Uuid,
 ) -> EntityTable<users::ActiveModel, UserRevision> {
-    let mut table = EntityTable::new(read.clone());
+    let mut table = EntityTable::new(read.clone(), &USER_DIGESTS);
     for user in &source.users {
         if let Err(refused) = user.check() {
             table.refuse(user.id, TargetRule::Field(refused));
             continue;
         }
         let id = user.id.get().into();
+        let pid = new_pid();
         table.add(EntityRow {
             id: user.id,
             row: users::ActiveModel {
                 id: Set(id),
-                pid: Set(new_pid()),
+                pid: Set(pid),
                 email: Set(Some(user.email.clone())),
                 name: Set(user.name.clone()),
                 password_hash: Set(Some(user.password.clone())),
@@ -264,6 +302,9 @@ fn users_table(
                 deleted_by: Set(None),
             },
             snapshot: user.revision_snapshot(&checked.grants_of(id)),
+            expected: user
+                .expected_cells(&pid.to_string(), writer.snapshot_at)
+                .into(),
         });
     }
     table

@@ -9,8 +9,8 @@
 //! wall time before the run's `canteen_audit_local_before` and as UTC from
 //! it on (§5.2); a day's dishes take the positions 0 to 2 by course, then by
 //! dish id. Dishes with equal names stay apart, and a dish that no day uses
-//! is imported like any other (parity DSH-03). Both entity tables run V11
-//! ([`TableWriter::write_with_times`]): every stored time gives back its
+//! is imported like any other (parity DSH-03). Every table runs V4,
+//! and both entity tables V11 as well: every stored time gives back its
 //! legacy value, the dishes' audit instants, each day's midnight and each
 //! day's audit values by the same cut-off.
 //!
@@ -58,9 +58,10 @@ use super::{
 use crate::{
     domain::import_mysql::{
         canteen::{
-            CountedDay, DAY_TIME_COLUMNS, DISH_TIME_COLUMNS, DayDrops, DayLinks, DuplicateDates,
-            FewDishes, LEGACY_DAYS, LEGACY_DISHES, LEGACY_LINKS, LegacyDay, LegacyDayDish,
-            LegacyDish, counted_days, day_links, duplicate_menus,
+            CountedDay, DAY_DIGESTS, DAY_DISH_DIGESTS, DAY_TIME_COLUMNS, DISH_DIGESTS,
+            DISH_TIME_COLUMNS, DayDrops, DayLinks, DuplicateDates, FewDishes, LEGACY_DAYS,
+            LEGACY_DISHES, LEGACY_LINKS, LegacyDay, LegacyDayDish, LegacyDish, counted_days,
+            day_links, duplicate_menus,
         },
         defects::{DefectDetector, DefectId},
         options::CanteenAuditLocalBefore,
@@ -178,9 +179,9 @@ pub fn decode(read: &SourceRead) -> Result<SourceCanteen> {
 ///
 /// In `apply`, the first D6 problem (a date that no entry covers, or an
 /// entry that does not match the source), before anything is written; and
-/// every error of [`TableWriter::write_with_times`] and
-/// [`TableWriter::write_links`]: in `apply`, the first row that a rule of
-/// the target refuses; in both modes, a failed V1 to V3 or V11. D7 has no
+/// every error of [`TableWriter::write`] and [`TableWriter::write_links`]:
+/// in `apply`, the first row that a rule of the target refuses; in both
+/// modes, a failed V1 to V4 or V11. D7 has no
 /// entries, so it never fails the run.
 pub async fn import(
     writer: &TableWriter<'_>,
@@ -226,7 +227,8 @@ pub async fn import(
     import_links(writer, source.links.len(), &links, parts).await
 }
 
-/// Writes the legacy dishes into `dishes` and checks their times (V11).
+/// Writes the legacy dishes into `dishes` and checks their values (V4) and
+/// their times (V11).
 ///
 /// - `writer`: the run's table writer.
 /// - `source`: the decoded dishes, with what the session read of the table.
@@ -234,13 +236,13 @@ pub async fn import(
 ///
 /// # Errors
 ///
-/// Those of [`TableWriter::write_with_times`].
+/// Those of [`TableWriter::write`].
 async fn import_dishes(
     writer: &TableWriter<'_>,
     source: &Decoded<Vec<LegacyDish>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DISH_DIGESTS);
     let mut expected = ExpectedTimes::new(&DISH_TIME_COLUMNS);
     for dish in &source.rows {
         let (imported, exempted) = match dish.import() {
@@ -267,6 +269,7 @@ async fn import_dishes(
                 deleted_at: Set(None),
                 deleted_by: Set(None),
             },
+            expected: dish.expected_cells().into(),
             snapshot: imported,
         });
     }
@@ -274,13 +277,11 @@ async fn import_dishes(
         expected,
         found: stored_dish_times,
     };
-    writer
-        .write_with_times(table, times, &mut parts.tables)
-        .await
+    writer.write(table, Some(times), &mut parts.tables).await
 }
 
 /// Writes the legacy days into `canteen_days`, each with its dishes in its
-/// revision snapshot, and checks their times (V11).
+/// revision snapshot, and checks their values (V4) and their times (V11).
 ///
 /// - `writer`: the run's table writer.
 /// - `source`: the decoded days, with what the session read of the table.
@@ -294,7 +295,7 @@ async fn import_dishes(
 ///
 /// # Errors
 ///
-/// Those of [`TableWriter::write_with_times`].
+/// Those of [`TableWriter::write`].
 async fn import_days(
     writer: &TableWriter<'_>,
     source: &Decoded<Vec<LegacyDay>>,
@@ -303,7 +304,7 @@ async fn import_days(
     cutoff: CanteenAuditLocalBefore,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DAY_DIGESTS);
     if !drops.resolved().is_empty() {
         table
             .resolved
@@ -339,6 +340,7 @@ async fn import_days(
                 deleted_at: Set(None),
                 deleted_by: Set(None),
             },
+            expected: day.expected_cells(&imported).into(),
             snapshot: imported.snapshot,
         });
     }
@@ -346,12 +348,10 @@ async fn import_days(
         expected,
         found: stored_day_times,
     };
-    writer
-        .write_with_times(table, times, &mut parts.tables)
-        .await
+    writer.write(table, Some(times), &mut parts.tables).await
 }
 
-/// Writes the positioned links into `canteen_day_dishes` (V1).
+/// Writes the positioned links into `canteen_day_dishes` (V1, V4).
 ///
 /// - `writer`: the run's table writer.
 /// - `source_rows`: how many rows the session read of
@@ -372,7 +372,7 @@ async fn import_links(
     parts: &mut ReportParts,
 ) -> Result<()> {
     let link_table = SourceTable::from_name(LEGACY_LINKS).map_err(Error::msg)?;
-    let mut table = JoinTable::new(link_table, source_rows);
+    let mut table = JoinTable::new(link_table, source_rows, &DAY_DISH_DIGESTS);
     table.drop_rows(links.dropped, DefectId::D6);
     for link in &links.links {
         table.add(JoinRow {
@@ -385,6 +385,7 @@ async fn import_links(
                 dish_id: Set(link.dish_id),
                 position: Set(link.position),
             },
+            expected: link.expected_cells().into(),
         });
     }
     writer.write_links(table, &mut parts.tables).await

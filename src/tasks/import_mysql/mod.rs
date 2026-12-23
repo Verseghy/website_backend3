@@ -49,7 +49,8 @@
 //!    that breaks a global rule of §5.3, or a post's gallery of a shape that
 //!    §6.1 does not know, stops the run), and runs the table
 //!    steps in the insert order of data-migration.md §4.3, so far the accounts
-//!    with their roles and grants ([`accounts`], with V10), the authors
+//!    with their roles and grants ([`accounts`], with V10, and V3 of the
+//!    sequence of `roles`), the authors
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
 //!    names), the posts ([`posts`], with the gallery, date and
 //!    preview-token rules of §6.1, after D1 and D5 resolve the dates that
@@ -64,9 +65,9 @@
 //!    ([`colleagues`], whose photos V7 looks for). A step builds the target
 //!    rows with pure functions and hands them to the shared [`writer`], which
 //!    writes them with their revisions and activity entry, sets the sequence,
-//!    runs the checks V1 to V3 (and V4 for the posts, V11 for the dishes,
-//!    the canteen days and the events), and looks for the files that the
-//!    rows name below `storage_root` (V7, [`files`]);
+//!    runs the checks V1 to V4 (and V11 for the dishes, the canteen days and
+//!    the events), and looks for the files that the rows name below
+//!    `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -101,6 +102,7 @@ pub mod labels;
 mod paths;
 pub mod post_labels;
 pub mod posts;
+mod read_back;
 pub mod report;
 pub mod resolutions;
 pub mod row;

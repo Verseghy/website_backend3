@@ -128,7 +128,7 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
             // Both runs report the same tables (data-migration.md §11.2).
             assert_eq!(run.summary["tables"], dry_run.summary["tables"]);
             assert_eq!(
-                run.table("labels"),
+                run.table_without_digests("labels"),
                 json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 3,
                     "rows": 3, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
@@ -137,13 +137,13 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
                         "row": "id 12", "field": "name", "exemption": "length_limit",
                         "detail": "91 characters, over the limit of 64",
                     }],
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-                    "files": null, "digests": null,
+                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
+                    "files": null,
                 })
             );
             assert!(
                 run.markdown.contains(
-                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed | - | - |"
+                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed | passed | - |"
                 ),
                 "{}",
                 run.markdown
@@ -277,7 +277,7 @@ async fn apply_merges_the_duplicate_names_as_signed() {
             );
 
             assert_eq!(
-                run.table("labels"),
+                run.table_without_digests("labels"),
                 json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 6,
                     "rows": 3, "dropped": [5, 9, 31], "dropped_rows": 3,
@@ -285,8 +285,8 @@ async fn apply_merges_the_duplicate_names_as_signed() {
                         { "id": 5, "into": 22 }, { "id": 9, "into": 4 },
                         { "id": 31, "into": 22 },
                     ],
-                    "refused": [], "exempted": [], "next_id": 32, "files": null, "digests": null,
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
+                    "refused": [], "exempted": [], "next_id": 32, "files": null,
+                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
                 })
             );
             assert!(

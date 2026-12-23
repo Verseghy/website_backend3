@@ -138,7 +138,7 @@ async fn apply_imports_the_authors_and_finds_their_photos() {
             // Both runs report the same tables (data-migration.md §11.2).
             assert_eq!(run.summary["tables"], dry_run.summary["tables"]);
             assert_eq!(
-                run.table("authors"),
+                run.table_without_digests("authors"),
                 json!({
                     "table": "authors", "source_table": "posts_authors", "source_rows": 4,
                     "rows": 4, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
@@ -147,8 +147,11 @@ async fn apply_imports_the_authors_and_finds_their_photos() {
                         "row": "id 30", "field": "description", "exemption": "length_limit",
                         "detail": "1025 characters, over the limit of 1024",
                     }],
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-                    "files": { "checked": 3, "missing": [] }, "digests": null,
+                    "checks": {
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V7": "passed",
+                    },
+                    "files": { "checked": 3, "missing": [] },
                 })
             );
 
@@ -211,7 +214,10 @@ async fn missing_photos_fail_both_modes_after_the_last_table() {
                 let table = run.table("authors");
                 assert_eq!(
                     table["checks"],
-                    json!({ "V1": "passed", "V2": "passed", "V3": "passed", "V7": "failed" }),
+                    json!({
+                        "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                        "V7": "failed",
+                    }),
                     "{mode}"
                 );
                 let missing: Vec<Value> = problems

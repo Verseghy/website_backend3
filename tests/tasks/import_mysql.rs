@@ -33,9 +33,12 @@ use backend3::{
         activity::{Action, Actor},
         clock::Clock,
         import_mysql::{
+            accounts, authors, canteen, colleagues,
+            digests::{DigestedTable, RowDetail},
+            events, labels,
             not_migrated::NOT_MIGRATED_TABLES,
             options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
-            posts::DIGEST_COLUMNS,
+            posts,
             report::{NO_STEP_YET, Outcome, ReportParts, RunSummary, escape_cell},
             resolutions::{FileDigest, MAX_FILE_BYTES, ResolutionFile},
             signoff,
@@ -109,6 +112,14 @@ impl Paths {
 
     pub(crate) fn report(&self) -> PathBuf {
         self.root.path().join("report")
+    }
+
+    /// A new, empty report directory beside [`Self::report`], for another run
+    /// with the same files.
+    pub(crate) fn new_report(&self, name: &str) -> PathBuf {
+        let directory = self.root.path().join(name);
+        fs::create_dir(&directory).expect("a report directory");
+        directory
     }
 
     pub(crate) fn resolutions(&self) -> PathBuf {
@@ -201,6 +212,92 @@ impl Run {
             .cloned()
             .unwrap_or_default()
     }
+
+    /// [`Self::table`] without what V4 adds, once [`without_digests`] has
+    /// checked that.
+    pub(crate) fn table_without_digests(&self, name: &str) -> Value {
+        without_digests(self.table(name))
+    }
+}
+
+/// The `DigestedTable` of every table that the import writes.
+pub(crate) const DIGESTED_TABLES: [&DigestedTable; 12] = [
+    &accounts::USER_DIGESTS,
+    &accounts::USER_ROLE_DIGESTS,
+    &accounts::USER_PERMISSION_DIGESTS,
+    &authors::DIGESTS,
+    &labels::LABEL_DIGESTS,
+    &posts::DIGESTS,
+    &labels::POST_LABEL_DIGESTS,
+    &canteen::DISH_DIGESTS,
+    &canteen::DAY_DIGESTS,
+    &canteen::DAY_DISH_DIGESTS,
+    &events::DIGESTS,
+    &colleagues::DIGESTS,
+];
+
+/// The `tables` of `summary`, each as [`without_digests`] gives it.
+fn tables_without_digests(summary: &Value) -> Value {
+    let tables = summary["tables"].as_array().expect("a list");
+    tables.iter().cloned().map(without_digests).collect()
+}
+
+/// The report of a written table without what V4 adds (`sealed`, `key`,
+/// `digests`, `row_digests`), after checking that V4 passed and that these
+/// say so: every column of the table, each over every row but for the values
+/// of the run, and the digest of every row, or none for a sealed table
+/// (data-migration.md §10, §11.3).
+pub(crate) fn without_digests(mut table: Value) -> Value {
+    let name = table["table"].as_str().expect("a table").to_owned();
+    let digested = DIGESTED_TABLES
+        .into_iter()
+        .find(|digested| digested.table == name)
+        .unwrap_or_else(|| panic!("V4 knows no table {name}"));
+    let sealed = digested.detail == RowDetail::Sealed;
+    let rows = table["rows"].as_u64().expect("a count");
+    assert_eq!(table["checks"]["V4"], "passed", "{name}");
+    let members = table.as_object_mut().expect("an object");
+    let mut take = |member: &str| {
+        members
+            .remove(member)
+            .unwrap_or_else(|| panic!("{name} has no member {member}"))
+    };
+    assert_eq!(take("sealed"), sealed, "{name}");
+    assert_eq!(take("key"), json!(digested.key), "{name}");
+    let columns = take("digests");
+    let columns = columns.as_array().expect("V4's columns");
+    assert_eq!(columns.len(), digested.columns.len(), "{name}");
+    for (column, expected) in columns.iter().zip(digested.columns) {
+        assert_eq!(column["column"], expected.name, "{name}: {column}");
+        assert_eq!(
+            column["source"],
+            expected.source.as_str(),
+            "{name}: {column}"
+        );
+        assert_eq!(column["outcome"], "passed", "{name}: {column}");
+        assert_eq!(column["differing_rows"], 0, "{name}: {column}");
+        let count = |member: &str| column[member].as_u64().expect("a count");
+        assert_eq!(count("rows") + count("generated"), rows, "{name}: {column}");
+        assert_eq!(column["expected"], column["found"], "{name}: {column}");
+        assert_eq!(
+            column["found"].as_str().map(str::len),
+            (!sealed).then_some(64),
+            "{name}: {column}"
+        );
+    }
+    let digests = take("row_digests");
+    if sealed {
+        assert_eq!(digests, Value::Null, "{name}");
+    } else {
+        let digests = digests.as_object().expect("the rows' digests");
+        assert_eq!(digests.len() as u64, rows, "{name}");
+        for (row, digest) in digests {
+            let ids = row.split(',').filter(|id| id.parse::<i64>().is_ok());
+            assert_eq!(ids.count(), digested.key.len(), "{name}: {row}");
+            assert_eq!(digest.as_str().map(str::len), Some(64), "{name}: {row}");
+        }
+    }
+    table
 }
 
 /// Runs the task in `mode` with the files of `paths`, over a source whose
@@ -245,33 +342,23 @@ impl Clock for SteppingClock {
 
 /// The `tables` part of `summary.json` after a run over a source with only
 /// the roles and permissions: the table steps in the insert order of
-/// data-migration.md §4.3, each with no row and its checks passed.
+/// data-migration.md §4.3, each with no row and its checks passed, without
+/// what V4 adds ([`without_digests`]).
 fn empty_tables() -> Value {
     let join = |table: &str, source: &str| {
         json!({
             "table": table, "source_table": source, "source_rows": 0, "rows": 0, "dropped": [],
             "dropped_rows": 0, "merged": [], "refused": [], "exempted": [], "next_id": null,
-            "checks": { "V1": "passed" }, "files": null, "digests": null,
+            "checks": { "V1": "passed", "V4": "passed" }, "files": null,
         })
     };
-    // V4 over no row: the SHA-256 of nothing on both sides, for every column.
-    let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let digests: Vec<Value> = DIGEST_COLUMNS
-        .iter()
-        .map(|column| {
-            json!({
-                "column": column.name, "source": column.source.as_str(), "rows": 0,
-                "generated": 0, "expected": nothing, "found": nothing, "outcome": "passed",
-                "differing": [], "differing_rows": 0,
-            })
-        })
-        .collect();
     json!([
         {
             "table": "users", "source_table": "users", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null, "digests": null,
+            "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
+            "files": null,
         },
         join("user_roles", "model_has_roles"),
         join("user_permissions", "model_has_permissions"),
@@ -279,15 +366,17 @@ fn empty_tables() -> Value {
             "table": "authors", "source_table": "posts_authors", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-            "files": { "checked": 0, "missing": [] }, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
+            },
+            "files": { "checked": 0, "missing": [] },
         },
         {
             "table": "labels", "source_table": "posts_labels", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null, "digests": null,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
+            "files": null,
         },
         {
             "table": "posts", "source_table": "posts_data", "source_rows": 0, "rows": 0,
@@ -296,37 +385,45 @@ fn empty_tables() -> Value {
             "checks": {
                 "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
             },
-            "files": { "checked": 0, "missing": [] }, "digests": digests,
+            "files": { "checked": 0, "missing": [] },
         },
         join("post_labels", "posts_pivot_labels_data"),
         {
             "table": "dishes", "source_table": "canteen_menus", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-            "files": null, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
         },
         {
             "table": "canteen_days", "source_table": "canteen_data", "source_rows": 0,
             "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
             "exempted": [], "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-            "files": null, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
         },
         join("canteen_day_dishes", "canteen_pivot_menus_data"),
         {
             "table": "events", "source_table": "events_data", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V11": "passed" },
-            "files": null, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
         },
         {
             "table": "colleagues", "source_table": "colleagues_data", "source_rows": 0,
             "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
             "exempted": [], "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-            "files": { "checked": 0, "missing": [] }, "digests": null,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
+            },
+            "files": { "checked": 0, "missing": [] },
         },
     ])
 }
@@ -370,7 +467,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 summary["arguments"]["canteen_audit_local_before"],
                 "2022-01-21T00:00:00Z"
             );
-            assert_eq!(summary["tables"], empty_tables(), "{mode}");
+            assert_eq!(tables_without_digests(&summary), empty_tables(), "{mode}");
             // The source session's part: the source matched the expected DDL
             // and holds no timestamp.
             assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");

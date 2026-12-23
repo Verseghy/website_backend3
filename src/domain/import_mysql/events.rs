@@ -45,6 +45,7 @@ use std::num::NonZeroU32;
 use chrono::{DateTime, NaiveDateTime, Utc};
 
 use super::{
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
     tables::{ExemptedRow, TargetRule},
     times::SourceTime,
 };
@@ -62,6 +63,28 @@ pub const LEGACY_TABLE: &str = "events_data";
 /// The columns of `events` that V11 compares with the source (§10), in the
 /// order of [`LegacyEvent::expected_times`].
 pub const TIME_COLUMNS: [&str; 4] = [STARTS_AT_FIELD, ENDS_AT_FIELD, "created_at", "updated_at"];
+
+/// How V4 compares `events` ([`LegacyEvent::expected_cells`]). The rows are
+/// listed in the report: the website's calendar shows every event.
+pub const DIGESTS: DigestedTable = DigestedTable {
+    table: "events",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(TITLE_FIELD),
+        DigestColumn::transform(DESCRIPTION_FIELD),
+        DigestColumn::source(COLOR_FIELD),
+        DigestColumn::transform(STARTS_AT_FIELD),
+        DigestColumn::transform(ENDS_AT_FIELD),
+        DigestColumn::source("created_at"),
+        DigestColumn::source("updated_at"),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `events_data`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +156,25 @@ impl LegacyEvent {
         ))
     }
 
+    /// What V4 expects the event's row to hold, in the order of [`DIGESTS`].
+    ///
+    /// - `imported`: what [`Self::import`] made of the row.
+    #[must_use]
+    pub fn expected_cells(&self, imported: &EventRevision) -> Vec<ExpectedCell> {
+        let mut cells: Vec<ExpectedCell> = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::text(&self.title).into(),
+            DigestValue::optional_text(imported.description.as_deref()).into(),
+            DigestValue::text(&self.color).into(),
+            DigestValue::Instant(imported.starts_at).into(),
+            DigestValue::Instant(imported.ends_at).into(),
+            DigestValue::Instant(self.created_at).into(),
+            DigestValue::Instant(self.updated_at).into(),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
+    }
+
     /// The source's side of V11 for this event, in the order of
     /// [`TIME_COLUMNS`]: the start and the end as the Budapest wall times
     /// that the legacy row holds, and the two audit instants.
@@ -156,7 +198,7 @@ mod tests {
     use crate::domain::{
         budapest,
         events::{EventInput, EventInputError},
-        import_mysql::{tables::Exemption, values::RowKey},
+        import_mysql::{digests::testing::row_by_column, tables::Exemption, values::RowKey},
     };
 
     fn wall(text: &str) -> NaiveDateTime {
@@ -561,6 +603,55 @@ mod tests {
                 },
                 Err(other) => prop_assert!(false, "no field rule: {other}"),
             }
+        }
+    }
+
+    #[test]
+    fn v4_expects_the_instants_of_an_event_and_its_legacy_audit_times() {
+        let mut legacy = event("2019-07-01 00:00:00", "2019-07-01 23:59:00");
+        legacy.description = Some("Első sor\r\n".to_owned());
+        let (imported, _) = legacy.import().expect("imported");
+        let at = |text| DigestValue::Instant(instant(text)).into();
+        assert_eq!(
+            row_by_column(&DIGESTS, legacy.expected_cells(&imported)),
+            [
+                ("id", DigestValue::Integer(7).into()),
+                ("title", DigestValue::text("Évnyitó").into()),
+                ("description", DigestValue::text("Első sor\r\n").into()),
+                ("color", DigestValue::text("#1E88e5").into()),
+                ("starts_at", at("2019-06-30T22:00:00Z")),
+                ("ends_at", at("2019-07-01T21:59:00Z")),
+                ("created_at", at("2019-01-16T08:30:00Z")),
+                ("updated_at", at("2019-02-01T10:00:59Z")),
+            ]
+        );
+    }
+
+    proptest! {
+        // V4 and the revision hold the same texts and times, whatever the
+        // event is.
+        #[test]
+        fn v4_expects_what_the_revision_of_an_event_records(
+            title in "[^ ].{0,20}",
+            description in proptest::option::of(any::<String>()),
+            minutes in 0_i64..525_600,
+        ) {
+            let mut legacy = event("2019-01-01 00:00:00", "2019-01-01 00:00:00");
+            legacy.title = title;
+            legacy.description = description;
+            legacy.date_from += TimeDelta::minutes(minutes);
+            legacy.date_to = legacy.date_from + TimeDelta::days(1);
+            let Ok((imported, _)) = legacy.import() else {
+                return Err(TestCaseError::reject("a refused title or a skipped hour"));
+            };
+            let row = row_by_column(&DIGESTS, legacy.expected_cells(&imported));
+            prop_assert_eq!(&row[1].1, &DigestValue::text(&legacy.title).into());
+            prop_assert_eq!(
+                &row[2].1,
+                &DigestValue::optional_text(imported.description.as_deref()).into()
+            );
+            prop_assert_eq!(&row[4].1, &DigestValue::Instant(imported.starts_at).into());
+            prop_assert_eq!(&row[5].1, &DigestValue::Instant(imported.ends_at).into());
         }
     }
 }
