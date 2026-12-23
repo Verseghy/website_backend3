@@ -21,8 +21,8 @@
  *   (`uploadImage`), for an account with `manage media`, and holds back
  *   every save while one is under way (`noPendingUploads`): the save would
  *   store the body without the image;
- * - has four more validators of its own, read through refs because
- *   react-hook-form validates inside `onChange`, before the state is
+ * - has five more validators of its own, four of them read through refs
+ *   because react-hook-form validates inside `onChange`, before the state is
  *   rendered, and each refuses only a save that sends a body:
  *   - `noLegacyLoss`, while the loaded body has parts that the editor cannot
  *     keep, named in a banner above the editor (editor.md §4.5, the
@@ -42,17 +42,27 @@
  *     research: DECISIONS R70 (D327); `useConfirmedRefusal`), until the
  *     stored body is read again: then the answer was about another body,
  *     and this question asks;
- *   - and the read's, while the stored body is still being read: only a
+ *   - the read's, while the stored body is still being read: only a
  *     loaded version can put a body into the form then, and the editor
- *     compares it with the stored body only once that is known.
+ *     compares it with the stored body only once that is known;
+ *   - and `requireImageAlt` (POS-C03), while an image of the body that the
+ *     save sends has no alternative text, by the server's own rule and
+ *     numbers (`src/rich-text/image-numbers.ts`). It names the images, and
+ *     the refused save moves the focus to the badge of the first one, whose
+ *     dialog takes the text. An imported body whose images lack their text
+ *     loads as it is and stays savable with every other field, until the
+ *     body itself is changed: then every image in it needs its text.
+ *
+ * The focus moves only when react-hook-form asks for it, after a refused
+ * save whose first refused input is the body. The checks that run again while
+ * the images get their texts, or while somebody types in another field,
+ * change the message alone.
  *
  * The body stands on the editing surface (`EditingSurface.tsx`), 960 px wide
  * and styled as website_frontend2 shows it, whatever the admin's theme and
  * window are (editor.md §11). „Előnézet”, the tab beside „Szerkesztés” above
  * it, shows the same body, with the changes that are not saved yet, as the
  * public site does (`BodyPreview.tsx`, §12.1).
- *
- * `requireImageAlt` (§4.5) comes with the alt blocker, a later unit.
  *
  * {@link UnreadRichTextGuard} stands in for the input while its page has
  * not read the stored body yet, so that a version loaded meanwhile is not
@@ -87,8 +97,10 @@ import {
   pendingUploadCount,
   type UploadImage,
 } from "@/rich-text/extensions/pending-images"
+import { altMissingNumbers, numberedImages } from "@/rich-text/image-numbers"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
 import { storedDocument } from "@/rich-text/serialize/to-stored-html"
+import { focusAltBadge } from "@/rich-text/views/alt-badge"
 
 import { BodyPreview } from "./BodyPreview"
 import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
@@ -156,6 +168,40 @@ type BodyView = "edit" | "preview"
  */
 function refuseWhileUnread(value: unknown): MessageKey | undefined {
   return value === undefined ? undefined : "editor.unread.blocked"
+}
+
+/** The refusal of a body whose images lack their text; also the start of
+ * the key for more images than the refusal names. */
+const ALT_REQUIRED = "editor.image.alt_required" satisfies MessageKey
+
+/** The most images that the refusal names; it counts the others. */
+const NAMED_IMAGES = 10
+
+/** „1., 2. és 4.” */
+const NUMBER_LIST = new Intl.ListFormat("hu", { type: "conjunction" })
+
+/**
+ * Refuses a body with an image that has no alternative text, as the server
+ * does (`image_alt_missing`), and names every such image, not only the
+ * first.
+ *
+ * @param value - the form's value.
+ * @returns the message with the images' numbers; nothing for a body whose
+ *   images all have their text, and for `undefined`, which sends no body.
+ */
+function requireImageAlt(value: unknown): ReturnType<Validator> {
+  const numbers = typeof value === "string" ? altMissingNumbers(value) : []
+  if (numbers.length === 0) {
+    return undefined
+  }
+  const named = numbers.slice(0, NAMED_IMAGES).map((number) => `${number}.`)
+  const others = numbers.length - named.length
+  return others === 0
+    ? { message: ALT_REQUIRED, args: { numbers: NUMBER_LIST.format(named) } }
+    : {
+        message: "editor.image.alt_required_more" satisfies MessageKey,
+        args: { numbers: named.join(", "), count: others },
+      }
 }
 
 /**
@@ -241,6 +287,7 @@ export function SiteRichTextInput({
       noLegacyLoss,
       refusedBodyAsked,
       emptyCopyAsked,
+      requireImageAlt,
     ],
   })
 
@@ -359,7 +406,8 @@ export function SiteRichTextInput({
   }, [uploading, flush, getFieldState, trigger, name])
 
   // react-hook-form focuses the first refused input through its `ref`: the
-  // editor, which has to be shown first while the preview is. A new object
+  // editor, which has to be shown first while the preview is, or, when an
+  // image's text is what is missing, the badge that asks for it. A new object
   // each time, so that a second refusal moves the focus again.
   const [focusAsked, setFocusAsked] = useState<object>()
   useEffect(() => {
@@ -371,10 +419,19 @@ export function SiteRichTextInput({
     })
   }, [ref])
   useEffect(() => {
-    if (focusAsked !== undefined) {
-      editor?.commands.focus()
+    if (focusAsked === undefined || editor === null) {
+      return
     }
-  }, [focusAsked, editor])
+    // The message as ra-core's `useInput` stores it, with the key inside.
+    const refusal = getFieldState(name).error?.message
+    const image =
+      refusal?.includes(ALT_REQUIRED) === true
+        ? numberedImages(editor.state.doc).find(({ altMissing }) => altMissing)
+        : undefined
+    if (image === undefined || !focusAltBadge(editor, image.pos)) {
+      editor.commands.focus()
+    }
+  }, [focusAsked, editor, getFieldState, name])
 
   return (
     <FormField id={id} name={name}>

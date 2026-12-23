@@ -312,7 +312,11 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
 
   useEffect(() => {
     if (editor !== null && editor.isEditable !== editable) {
+      // Without TipTap's own `update`, which would send the document to the
+      // form. A transaction without a change tells the image views instead,
+      // whose buttons are closed in a read-only editor.
       editor.setEditable(editable, false)
+      editor.view.dispatch(editor.state.tr)
     }
   }, [editor, editable])
 
@@ -320,7 +324,10 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   // canonical form: until the editor knows it, every edit is a change. The
   // same body as before has the form worked out before. The stored body
   // after the editor's own save is one of the bodies it sent, and so its own
-  // canonical form. Any other body is loaded below, which works its form out.
+  // canonical form. Any other body is loaded below, which works its form out,
+  // unless the form holds something typed meanwhile, such as during a save
+  // whose body the server changed: then the editor never sees the new body,
+  // and an undo back to the one before is a change like any other.
   useEffect(() => {
     if (stored === undefined) {
       storedCanonical.current = null
@@ -332,6 +339,8 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     } else if (sent.current.includes(source)) {
       storedCanonical.current = source
       known.current = { source, canonical: source }
+    } else {
+      storedCanonical.current = null
     }
   }, [stored])
 

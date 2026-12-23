@@ -35,6 +35,10 @@
  * a list's selected rows at the bottom centre, or a form's toolbar sticks to
  * the bottom or comes close to it, the notices stand above that bar.
  *
+ * The layout also shows the notice of a save whose body the server changed
+ * (`BodyChangesNotices`, editor.md §7.7): the save's answer may come after its
+ * form has gone, while the layout stays.
+ *
  * When the signed-in pages are left, the layout closes every open notice.
  * sonner keeps them in its module and shows them again in the next
  * `Toaster`, the sign-in page's and then the next account's: a notice can
@@ -57,6 +61,7 @@ import { useConfirmedSignOut } from "@/auth/use-sign-out"
 import { Layout } from "@/components/admin/layout"
 import { CalendarClockProvider } from "@/components/day-calendar/CalendarClock"
 import { NotificationClearanceProvider } from "@/components/notification-clearance/NotificationClearance"
+import { BodyChangesNotices } from "@/resources/BodyChangesNotice"
 
 import { AccountMenuItem } from "./AccountMenuItem"
 import { AppFooter } from "./AppFooter"
@@ -109,6 +114,7 @@ export function createAppLayout(
           resume={signInAgain.resume}
           signOut={signOut}
         />
+        <BodyChangesNotices />
         <NotificationClearanceProvider>
           <Layout
             footer={<AppFooter sourceCommit={sourceCommit} />}
