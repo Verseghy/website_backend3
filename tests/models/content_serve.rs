@@ -41,6 +41,7 @@ use std::{
 use backend3::{
     controllers::admin::content_serving,
     domain::{
+        normalise::{InlineImageFolder, InlineImages},
         posts::PostFlags,
         revision::Reason,
         rich_text::{
@@ -239,6 +240,12 @@ fn post<'a>(content: Option<&'a str>, mac: Option<&'a str>) -> StoredBody<'a> {
         policy: Some(POLICY_VERSION),
         mac,
     }
+}
+
+/// The display copy of a legacy body of post 7.
+const fn normalised() -> CopyKind {
+    let folder = InlineImageFolder::new(ContentEntity::Posts, 7);
+    CopyKind::Normalised(InlineImages::PlannedIn(folder))
 }
 
 /// A revision of post 7 with `content`, written for `reason`.
@@ -541,7 +548,7 @@ async fn a_copy_is_kept_and_read_back_while_a_long_one_is_not() {
     assert_eq!(shown.refusal, None);
     assert_eq!(
         cache
-            .get::<CachedCopy>(&cache_key(CopyKind::Normalised, legacy))
+            .get::<CachedCopy>(&cache_key(normalised(), legacy))
             .await
             .expect("a read"),
         shown.content.map(CachedCopy::Clean)
@@ -552,6 +559,30 @@ async fn a_copy_is_kept_and_read_back_while_a_long_one_is_not() {
             .await
             .expect("a read")
     );
+    // The copy of one with an inline image names the files of its own record
+    // (N4), so it is not cached, and the next record with the same bytes
+    // shows its own.
+    let pasted = r#"<p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA=="></p>"#;
+    for record_id in [7, 8] {
+        let shown = reader
+            .shown(
+                &cache,
+                RevisionBody {
+                    record_id,
+                    ..revision(Reason::ImportOriginal, Some(pasted))
+                },
+            )
+            .await;
+        let html = shown.content.expect("a copy");
+        let address = format!(r#"src="/storage/uploads/posts/{record_id}/inline-1.gif""#);
+        assert!(html.contains(&address), "{html}");
+        assert!(
+            !cache
+                .contains_key(&cache_key(normalised(), pasted))
+                .await
+                .expect("a read")
+        );
+    }
 }
 
 #[tokio::test]
@@ -701,6 +732,18 @@ async fn a_revision_shows_its_display_copy_and_a_legacy_one_is_normalised_first(
     assert!(!normalised.contains("script"), "{normalised}");
     let sanitised = shown(Reason::Update, Some(legacy)).await.expect("a copy");
     assert_eq!(sanitised, "<p>Ünnepség</p>");
+    // Its inline image shows as the file that the import wrote for this
+    // record (N4); only an import wrote a body with one.
+    let pasted = r#"<p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA=="></p>"#;
+    let normalised = shown(Reason::ImportOriginal, Some(pasted))
+        .await
+        .expect("a copy");
+    assert!(
+        normalised.contains(r#"src="/storage/uploads/posts/7/inline-1.gif""#),
+        "{normalised}"
+    );
+    let sanitised = shown(Reason::Update, Some(pasted)).await.expect("a copy");
+    assert!(!sanitised.contains("inline-1"), "{sanitised}");
     // Display copies are not fallbacks.
     assert_eq!(reader.resanitized("posts"), 0);
 }
@@ -780,7 +823,7 @@ async fn every_copy_is_kept_with_its_expiry_and_a_cache_that_fails_is_a_miss() {
         [
             (cache_key(CopyKind::Sanitised, DIRTY), Some(CACHE_TTL)),
             (cache_key(CopyKind::Sanitised, &deep), Some(CACHE_TTL)),
-            (cache_key(CopyKind::Normalised, legacy), Some(CACHE_TTL)),
+            (cache_key(normalised(), legacy), Some(CACHE_TTL)),
         ]
     );
     assert_eq!(CACHE_TTL, Duration::from_secs(60));

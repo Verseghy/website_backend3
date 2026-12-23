@@ -920,6 +920,7 @@ mod tests {
                 Ok(Normalised {
                     html: body.clone(),
                     report: NormaliseReport::default(),
+                    inline_images: Vec::new(),
                 })
             );
         }

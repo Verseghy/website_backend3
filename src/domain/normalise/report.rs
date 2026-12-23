@@ -39,9 +39,8 @@ use std::fmt::{self, Write as _};
 use crate::domain::rich_text::RemovalRule;
 use crate::domain::rich_text::css::values::Hundredths;
 
-/// A step of data-migration.md §7.1 that records rule hits. N4, which a
-/// later slice adds, joins this list with its rules, and N5b's table and
-/// structure rules join [`Step::N5b`].
+/// A step of data-migration.md §7.1 that records rule hits. N5b's table and
+/// structure rules, which a later slice adds, join [`Step::N5b`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
     /// N1: the legacy oEmbed wrappers turned into the editor's embeds or
@@ -52,6 +51,8 @@ pub enum Step {
     N2,
     /// N3: `<center>` unwrapped into `text-align: center`.
     N3,
+    /// N4: the inline `data:` images turned into files.
+    N4,
     /// N5: legacy presentational markup mapped onto content-v1: its block
     /// rules, then its inline rules, the legacy marks.
     N5,
@@ -72,6 +73,7 @@ impl Step {
             Self::N1 => "N1",
             Self::N2 => "N2",
             Self::N3 => "N3",
+            Self::N4 => "N4",
             Self::N5 => "N5",
             Self::N5b => "N5b",
             Self::N6 => "N6",
@@ -131,6 +133,12 @@ pub enum Rule {
     /// which a reader may not have seen, so the report lists the body for
     /// review.
     CenterAlignmentUnclear,
+    /// N4: an inline `data:` image became a file (`super::InlineImage`), and
+    /// its `src` the file's root-relative address.
+    InlineImageExtracted,
+    /// N4: an inline `data:` image of at most 1×1 px was removed, with what it
+    /// left empty.
+    InlinePixelRemoved,
     /// N5: a paragraph's `align` attribute, whose value a browser maps to
     /// `text-align` (`left`, `right`, `center` or `justify`), became that
     /// `text-align` declaration in front of its `style`.
@@ -329,7 +337,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order of [`Ord`].
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 62] = [
         Self::OembedToYoutube,
         Self::OembedToPadlet,
         Self::OembedToLink,
@@ -342,6 +350,8 @@ impl Rule {
         Self::CenterRunWrapped,
         Self::CenterAlignmentDropped,
         Self::CenterAlignmentUnclear,
+        Self::InlineImageExtracted,
+        Self::InlinePixelRemoved,
         Self::ParagraphAlignMapped,
         Self::ParagraphAlignDropped,
         Self::ParagraphAlignUnclear,
@@ -406,6 +416,7 @@ impl Rule {
             | Self::CenterRunWrapped
             | Self::CenterAlignmentDropped
             | Self::CenterAlignmentUnclear => Step::N3,
+            Self::InlineImageExtracted | Self::InlinePixelRemoved => Step::N4,
             Self::ParagraphAlignMapped
             | Self::ParagraphAlignDropped
             | Self::ParagraphAlignUnclear
@@ -473,6 +484,8 @@ impl Rule {
             Self::CenterRunWrapped => "center_run_wrapped",
             Self::CenterAlignmentDropped => "center_alignment_dropped",
             Self::CenterAlignmentUnclear => "center_alignment_unclear",
+            Self::InlineImageExtracted => "inline_image_extracted",
+            Self::InlinePixelRemoved => "inline_pixel_removed",
             Self::ParagraphAlignMapped => "paragraph_align_mapped",
             Self::ParagraphAlignDropped => "paragraph_align_dropped",
             Self::ParagraphAlignUnclear => "paragraph_align_unclear",
@@ -848,6 +861,8 @@ mod tests {
                 ("center_run_wrapped", "N3"),
                 ("center_alignment_dropped", "N3"),
                 ("center_alignment_unclear", "N3"),
+                ("inline_image_extracted", "N4"),
+                ("inline_pixel_removed", "N4"),
                 ("paragraph_align_mapped", "N5"),
                 ("paragraph_align_dropped", "N5"),
                 ("paragraph_align_unclear", "N5"),
@@ -899,13 +914,15 @@ mod tests {
             ]
         );
         assert_eq!(Step::N3.as_str(), "N3");
+        assert_eq!(Step::N4.as_str(), "N4");
         assert_eq!(Step::N5.as_str(), "N5");
         assert_eq!(Step::N5b.as_str(), "N5b");
         assert_eq!(Step::N6.as_str(), "N6");
         assert_eq!(Step::N7.as_str(), "N7");
         // The steps are ordered as data-migration.md §7.1 runs them.
         assert!(
-            Step::N3 < Step::N5
+            Step::N3 < Step::N4
+                && Step::N4 < Step::N5
                 && Step::N5 < Step::N5b
                 && Step::N5b < Step::N6
                 && Step::N6 < Step::N7

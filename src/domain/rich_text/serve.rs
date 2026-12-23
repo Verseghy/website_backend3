@@ -12,7 +12,10 @@
 //!
 //! **The copy.** [`make_copy`] makes `S(content)` for a row and for an
 //! ordinary revision, and `S(normalise(raw))` for an `import_original`
-//! revision, the one snapshot that no sanitiser has seen ([`CopyKind`]). A
+//! revision, the one snapshot that no sanitiser has seen ([`CopyKind`]). An
+//! inline `data:` image of such a snapshot shows the file that the import
+//! wrote for it (data-migration.md §7.1, N4), so the copy is the body that
+//! the import stored, and a revert to it keeps its pictures. A
 //! body that the sanitiser or the normaliser refuses
 //! (`content_too_large`, `content_too_deep`, `content_not_normalisable`, or
 //! a broken invariant, a bug) is served as the empty body, never as the
@@ -27,7 +30,10 @@
 //! as editor.md §8.2 has it, with the kind beside them, for [`CACHE_TTL`].
 //! ADR 0016 §2 holds every value well below 64 KiB serialised, so a copy is
 //! cached only when its serialised value fits [`MAX_CACHED_BYTES`]
-//! ([`fits_cache`]); a longer one is made again on every read. ADR 0108
+//! ([`fits_cache`]); a longer one is made again on every read. So is the
+//! copy of a legacy body with an inline image, which names files of its own
+//! record ([`MadeCopy::of_one_record`]): another record with the same bytes
+//! would find it under its key, and only a handful of bodies are such. ADR 0108
 //! records why the read path is the first user of the cache, with the
 //! measurement that ADR 0016 §2 asks for.
 //!
@@ -47,7 +53,7 @@ use super::{
     POLICY_VERSION, SanitizeError, SanitizedHtml, Sanitizer,
     integrity::{ContentIntegrity, StoredBody, Unverified, Verdict, hex, verify},
 };
-use crate::domain::normalise::{NormaliseError, normalise};
+use crate::domain::normalise::{InlineImages, NormaliseError, normalise_with_images};
 
 /// The longest serialised value that the read path caches, in bytes: half
 /// of the 64 KiB that ADR 0016 §2 keeps every value well below, so that the
@@ -148,8 +154,11 @@ pub enum CopyKind {
     Sanitised,
     /// `S(normalise(raw))`: the body of an `import_original` revision, the
     /// legacy bytes, which the importer's normaliser takes to content-v1
-    /// first, as it did on the import.
-    Normalised,
+    /// first, as it did on the import. An inline `data:` image in them shows
+    /// the file that the import wrote for it, which only the record's own
+    /// folder tells: the copy names the files and writes none
+    /// (data-migration.md §7.1, N4).
+    Normalised(InlineImages),
 }
 
 impl CopyKind {
@@ -158,7 +167,7 @@ impl CopyKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sanitised => "sanitised",
-            Self::Normalised => "normalised",
+            Self::Normalised(_) => "normalised",
         }
     }
 }
@@ -177,8 +186,9 @@ pub enum ReadRefusal {
     /// `content_too_deep`: the body nests deeper than the policy allows.
     ContentTooDeep,
     /// `content_not_normalisable`: the sanitiser's or the normaliser's
-    /// passes did not settle, or the normaliser's output was not the
-    /// sanitiser's fixed point (N9).
+    /// passes did not settle, the normaliser's output was not the
+    /// sanitiser's fixed point (N9), or the body holds an inline `data:`
+    /// image that cannot become a file (N4).
     ContentNotNormalisable,
     /// The sanitiser broke one of its own invariants, a bug (editor.md
     /// §7.5).
@@ -225,8 +235,9 @@ impl ReadRefusal {
 
     /// The reason of a normaliser's refusal: the sanitiser's own for a body
     /// that N7 refused, and [`Self::ContentNotNormalisable`] for one that did
-    /// not settle or whose result the sanitiser would change again (N9),
-    /// since both mean that no fixed point was reached.
+    /// not settle, whose result the sanitiser would change again (N9), or
+    /// whose inline image N4 refused, since each means that no fixed point
+    /// was reached. The normaliser's own message tells them apart.
     ///
     /// - `error`: the normaliser's refusal.
     #[must_use]
@@ -234,7 +245,8 @@ impl ReadRefusal {
         match error {
             NormaliseError::SanitiseRefused(error) => Self::of_sanitize(error),
             NormaliseError::NotNormalisable { .. }
-            | NormaliseError::NotSanitiserFixedPoint { .. } => Self::ContentNotNormalisable,
+            | NormaliseError::NotSanitiserFixedPoint { .. }
+            | NormaliseError::InlineImage(_) => Self::ContentNotNormalisable,
         }
     }
 }
@@ -277,6 +289,18 @@ impl CachedCopy {
     }
 }
 
+/// A copy that [`make_copy`] made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeCopy {
+    /// The copy.
+    pub copy: CachedCopy,
+    /// Whether the copy depends on the record whose body it is, and not only
+    /// on what its [`cache_key`] holds, because the body has an inline image:
+    /// the copy names a file in the record's folder, or was refused for the
+    /// image. Such a copy never goes into the cache.
+    pub of_one_record: bool,
+}
+
 /// Makes the copy of `body` (editor.md §8.2, §12.4). It can keep a CPU busy
 /// for seconds, so the caller runs it on a blocking thread under one of the
 /// sanitiser's permits (`models::content::ContentSanitising::run`).
@@ -286,17 +310,26 @@ impl CachedCopy {
 /// - `sanitizer`: the deployment's sanitiser, the one every write path uses
 ///   (ADR 0013 §5), which the normaliser takes too.
 #[must_use]
-pub fn make_copy(kind: CopyKind, body: &str, sanitizer: &Sanitizer) -> CachedCopy {
+pub fn make_copy(kind: CopyKind, body: &str, sanitizer: &Sanitizer) -> MadeCopy {
     match kind {
-        CopyKind::Sanitised => match sanitizer.sanitize(body) {
-            Ok(output) => CachedCopy::Clean(output.html.into_string()),
-            Err(error) => CachedCopy::Refused(ReadRefusal::of_sanitize(&error)),
+        CopyKind::Sanitised => MadeCopy {
+            copy: match sanitizer.sanitize(body) {
+                Ok(output) => CachedCopy::Clean(output.html.into_string()),
+                Err(error) => CachedCopy::Refused(ReadRefusal::of_sanitize(&error)),
+            },
+            of_one_record: false,
         },
         // N9 has made sure that the sanitiser leaves the normaliser's output
         // as it is, so that output is already `S(normalise(raw))`.
-        CopyKind::Normalised => match normalise(body, sanitizer) {
-            Ok(normalised) => CachedCopy::Clean(normalised.html),
-            Err(error) => CachedCopy::Refused(ReadRefusal::of_normalise(&error)),
+        CopyKind::Normalised(images) => match normalise_with_images(body, sanitizer, images) {
+            Ok(normalised) => MadeCopy {
+                of_one_record: !normalised.inline_images.is_empty(),
+                copy: CachedCopy::Clean(normalised.html),
+            },
+            Err(error) => MadeCopy {
+                of_one_record: matches!(error, NormaliseError::InlineImage(_)),
+                copy: CachedCopy::Refused(ReadRefusal::of_normalise(&error)),
+            },
         },
     }
 }
@@ -304,7 +337,8 @@ pub fn make_copy(kind: CopyKind, body: &str, sanitizer: &Sanitizer) -> CachedCop
 /// The cache key of the copy of `content`: the kind, the current
 /// [`POLICY_VERSION`] and the SHA-256 of the bytes in lowercase hex, so two
 /// rows with one body share their copy, and a new policy never serves a copy
-/// of the old one.
+/// of the old one. The record of a legacy body is not in it: the copies that
+/// depend on the record are never cached ([`MadeCopy::of_one_record`]).
 ///
 /// - `kind`: which copy.
 /// - `content`: the stored body.
@@ -415,10 +449,23 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::rich_text::{
-        RemovalReport, SanitizePolicy, Violation,
-        integrity::{ContentEntity, MIN_KEY_LEN, MacKey},
+    use crate::domain::{
+        normalise::{InlineImageError, InlineImageFolder, InlineImageProblem},
+        rich_text::{
+            RemovalReport, SanitizePolicy, Violation,
+            integrity::{ContentEntity, MIN_KEY_LEN, MacKey},
+        },
     };
+
+    /// The copy of a legacy body of post 7.
+    const NORMALISED: CopyKind = CopyKind::Normalised(InlineImages::PlannedIn(
+        InlineImageFolder::new(ContentEntity::Posts, 7),
+    ));
+
+    /// The copy that [`make_copy`] makes, without what the cache is told.
+    fn copy_of(kind: CopyKind, body: &str, sanitizer: &Sanitizer) -> CachedCopy {
+        make_copy(kind, body, sanitizer).copy
+    }
 
     /// The sanitiser of the committed configurations.
     fn sanitizer() -> Sanitizer {
@@ -597,7 +644,7 @@ mod tests {
     fn a_copy_is_the_sanitiser_s_output_or_empty_with_its_reason() {
         let sanitizer = sanitizer();
         assert_eq!(
-            make_copy(
+            copy_of(
                 CopyKind::Sanitised,
                 r#"<p>Szia<script>x</script></p><p><img src="x"></p>"#,
                 &sanitizer
@@ -605,13 +652,13 @@ mod tests {
             CachedCopy::Clean("<p>Szia</p><p></p>".to_owned())
         );
         let deep = "<div>".repeat(300);
-        let refused = make_copy(CopyKind::Sanitised, &deep, &sanitizer);
+        let refused = copy_of(CopyKind::Sanitised, &deep, &sanitizer);
         assert_eq!(refused, CachedCopy::Refused(ReadRefusal::ContentTooDeep));
         assert_eq!(refused.body(), "");
         assert_eq!(refused.into_body(), "");
         let large = "a".repeat(sanitizer.policy().max_input_bytes + 1);
         assert_eq!(
-            make_copy(CopyKind::Sanitised, &large, &sanitizer).refusal(),
+            copy_of(CopyKind::Sanitised, &large, &sanitizer).refusal(),
             Some(ReadRefusal::ContentTooLarge)
         );
     }
@@ -623,7 +670,7 @@ mod tests {
         let dirty = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
              <p><iframe src=\"https://evil.example/embed\"></iframe></p>";
         assert_eq!(
-            make_copy(CopyKind::Sanitised, dirty, &sanitizer()),
+            copy_of(CopyKind::Sanitised, dirty, &sanitizer()),
             CachedCopy::Clean("<p>Hír</p><p></p><p></p>".to_owned())
         );
     }
@@ -634,19 +681,65 @@ mod tests {
         // N3 unwraps `<center>` and centres its blocks, which the sanitiser
         // alone would unwrap without the centring.
         let legacy = "<center><p>Ünnep</p></center>";
-        let normalised = make_copy(CopyKind::Normalised, legacy, &sanitizer);
-        let sanitised = make_copy(CopyKind::Sanitised, legacy, &sanitizer);
+        let normalised = copy_of(NORMALISED, legacy, &sanitizer);
+        let sanitised = copy_of(CopyKind::Sanitised, legacy, &sanitizer);
         assert_ne!(normalised, sanitised);
         let CachedCopy::Clean(html) = &normalised else {
             panic!("a small legacy body is normalised: {normalised:?}");
         };
         assert!(html.contains("text-align: center"), "{html}");
         // The copy is the sanitiser's fixed point (N9).
-        assert_eq!(make_copy(CopyKind::Sanitised, html, &sanitizer), normalised);
+        assert_eq!(copy_of(CopyKind::Sanitised, html, &sanitizer), normalised);
         assert_eq!(
-            make_copy(CopyKind::Normalised, &"<div>".repeat(300), &sanitizer),
+            copy_of(NORMALISED, &"<div>".repeat(300), &sanitizer),
             CachedCopy::Refused(ReadRefusal::ContentTooDeep)
         );
+    }
+
+    #[test]
+    fn a_legacy_body_shows_the_files_of_its_own_record() {
+        let sanitizer = sanitizer();
+        let legacy = r#"<p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA==" alt="Kép"></p>"#;
+        let of_post = |id| {
+            let folder = InlineImageFolder::new(ContentEntity::Posts, id);
+            let kind = CopyKind::Normalised(InlineImages::PlannedIn(folder));
+            make_copy(kind, legacy, &sanitizer)
+        };
+        for id in [7, 8] {
+            let made = of_post(id);
+            // The address that the imported body has, so that a revert to
+            // the legacy version keeps the picture.
+            let address = format!(r#"src="/storage/uploads/posts/{id}/inline-1.gif""#);
+            assert!(made.copy.body().contains(&address), "{made:?}");
+            // The two posts have one cache key for these bytes, so neither
+            // copy may be cached.
+            assert!(made.of_one_record, "{made:?}");
+        }
+        // Without a record there is no file to show, which is no answer for
+        // the record that has one.
+        assert_eq!(
+            make_copy(
+                CopyKind::Normalised(InlineImages::Refused),
+                legacy,
+                &sanitizer
+            ),
+            MadeCopy {
+                copy: CachedCopy::Refused(ReadRefusal::ContentNotNormalisable),
+                of_one_record: true,
+            }
+        );
+        // Every other copy is the same for every record.
+        for (kind, body) in [
+            (NORMALISED, "<center><p>Ünnep</p></center>".to_owned()),
+            (NORMALISED, "<div>".repeat(300)),
+            (CopyKind::Sanitised, legacy.to_owned()),
+            (CopyKind::Sanitised, "<div>".repeat(300)),
+        ] {
+            assert!(
+                !make_copy(kind, &body, &sanitizer).of_one_record,
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
@@ -710,6 +803,13 @@ mod tests {
             ReadRefusal::ContentNotNormalisable
         );
         assert_eq!(
+            ReadRefusal::of_normalise(&NormaliseError::InlineImage(InlineImageError {
+                position: 1,
+                problem: InlineImageProblem::NotImported,
+            })),
+            ReadRefusal::ContentNotNormalisable
+        );
+        assert_eq!(
             ReadRefusal::ALL.map(ReadRefusal::as_str),
             [
                 "content_too_large",
@@ -732,10 +832,10 @@ mod tests {
         );
         assert_ne!(
             cache_key(CopyKind::Sanitised, "<p>a</p>"),
-            cache_key(CopyKind::Normalised, "<p>a</p>")
+            cache_key(NORMALISED, "<p>a</p>")
         );
         assert_eq!(CopyKind::Sanitised.as_str(), "sanitised");
-        assert_eq!(CopyKind::Normalised.as_str(), "normalised");
+        assert_eq!(NORMALISED.as_str(), "normalised");
     }
 
     #[test]
@@ -983,7 +1083,7 @@ mod tests {
             body in "(<p>|</p>|<script>|</script>|<img src=\"x\">|<iframe src=\"https://evil\\.example/\"></iframe>|<b>|[a-z ]{0,8}){0,24}",
         ) {
             let sanitizer = sanitizer();
-            let copy = make_copy(CopyKind::Sanitised, &body, &sanitizer);
+            let copy = copy_of(CopyKind::Sanitised, &body, &sanitizer);
             let CachedCopy::Clean(html) = &copy else {
                 return Err(TestCaseError::fail(format!("a small body is sanitised: {copy:?}")));
             };
@@ -994,7 +1094,7 @@ mod tests {
             prop_assert!(!html.contains("<iframe"), "{}", html);
             prop_assert!(!html.contains("src="), "{}", html);
             prop_assert!(!html.contains("<img"), "{}", html);
-            prop_assert_eq!(make_copy(CopyKind::Sanitised, html, &sanitizer), copy.clone());
+            prop_assert_eq!(copy_of(CopyKind::Sanitised, html, &sanitizer), copy.clone());
         }
 
         #[test]

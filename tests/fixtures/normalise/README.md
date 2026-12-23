@@ -12,7 +12,9 @@ Each fixture is a pair:
 
 The name starts with the step it shows: `n0-` (the parse: character
 references, tag case, line ends), `n1-` (the oEmbed wrappers), `n2-` (the
-bare iframes: YouTube, padlet and other services), `n3-` (`<center>`), `n5-` (legacy
+bare iframes: YouTube, padlet and other services), `n3-` (`<center>`), `n4-`
+(the inline `data:` images: a picture that becomes a file, and the 1×1 pixel
+that a paste left, which is removed), `n5-` (legacy
 presentational markup: the block rules (`p[align]`, `table[align]`, `h5` and
 `h6`, the italic `h2`, `p[lang]`) and the inline marks), `n5b-` (the
 content-v1 layout, so far its image and embed rules: the canonical image
@@ -24,6 +26,10 @@ no step plans), `n8-` (the serialisation: only five character references
 left, double-quoted attributes, void tags without a slash), `n9-` (a
 content-v1 body, which comes out unchanged), or `alt-` (images without alt
 text, which are reported, never changed).
+
+The runner normalises every input as the importer normalises the body of post
+91, so an `n4-` output names files in `/storage/uploads/posts/91/`, and it
+pins the size of the pictures that each `n4-` pair plans.
 
 For every pair the runner checks that the output equals `<name>.out.html`,
 that normalising `<name>.out.html` again returns it with no rule hit and no
@@ -50,7 +56,7 @@ that the editor would still change is listed in the runner's
 fails on an unlisted output with a line feed, tab or form feed in its text,
 which the editor's whitespace rule (editor.md §3.8) never leaves.
 
-The admin's suite loads the `n1-`, `n2-`, `n5b-` and `alt-` outputs into the
+The admin's suite loads the `n1-`, `n2-`, `n4-`, `n5b-` and `alt-` outputs into the
 editor and asserts that it saves each byte for byte
 (`admin/src/rich-text/normaliser-round-trip.test.ts`, data-migration.md
 §12); the other outputs join that test with N5b's structure rules
@@ -70,10 +76,10 @@ runner fails if one of those loses its `\r\n`.
 
 ## Adding a fixture
 
-- Every rule a later slice adds (N4, N5b) gets at least one pair here, with
-  its step as the prefix. The runner pins the exact hits of each `n1-` and
-  `n2-` pair, fails on one that it does not list, and fails when an N1 or N2
-  rule has no pair. It pins the exact hits of each
+- Every rule a later slice adds (N5b's structure rules) gets at least one
+  pair here, with its step as the prefix. The runner pins the exact hits of
+  each `n1-`, `n2-` and `n4-` pair, fails on one that it does not list, and
+  fails when an N1, N2 or N4 rule has no pair. It pins the exact hits of each
   `n5-` pair of the inline marks, fails when another `n5-` pair hits an
   inline-mark rule without being listed there, and fails when an
   inline-mark rule has no pair. It pins the exact hits of every `n5b-` pair
@@ -84,7 +90,8 @@ runner fails if one of those loses its `\r\n`.
   references, upper-case tags typed in source mode, `\r\n` line ends.
   Fixtures are invented markup, never copied from production content
   (`CLAUDE.md`, public-safety rules): video ids, board keys and tracking
-  parameters too.
+  parameters too. The picture of an `n4-` pair is made for it, a few pixels
+  in size.
 - Write the expected output from data-migration.md §7.1 and §7.4 and
   editor.md §3 and §9, not by copying whatever the normaliser printed.
 

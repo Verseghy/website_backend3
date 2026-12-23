@@ -719,14 +719,20 @@ is its specification; each slice adds the step for its own tables.
    resolution, the default, or the source value. Never compare a
    precondition or stop on a defect in the step itself. A rich-text body
    goes through the content write service,
-   `models::content::ContentSanitising::renormalise` (ADR 0013 section 6),
+   `models::content::ContentSanitising::renormalise_legacy` (ADR 0013 section 6),
    never through `domain::normalise::normalise` alone: it runs the
    normaliser with the sanitiser that every write uses, up to N7 and the N9
    checks (`data-migration.md` section 7, its readings in 7.4), and returns
    the refusal, or a `StoredContent` with the body, its search text, its
    policy and its integrity tag, which `post_columns` or `page_columns` puts
    into the active model; without the policy and the tag, every read would
-   sanitise the body again. A NULL body stays NULL and is not passed.
+   sanitise the body again. A NULL body stays NULL and is not passed. Beside
+   the body it returns the files of the inline `data:` images (N4), planned
+   in the folder of the row, which `tasks::import_mysql::inline_images::store`
+   writes: call it once per table, after every row is judged and before the
+   first is written (`data-migration.md` section 4.3), and hand its
+   `InlineImagesPart` to `parts.inline_images`. `renormalise`, without
+   `_legacy`, is for bodies that backend3 stored: it refuses such an image.
    Bring every body to its fixed point before the first row is written, and
    judge them all together: `domain::import_mysql::post_bodies` is the
    model. Its `PostBody` is a row's source with what became of it, its `review` runs

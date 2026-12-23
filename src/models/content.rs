@@ -108,16 +108,16 @@ use tokio::{sync::Semaphore, time::timeout};
 
 use super::_entities::{pages, posts};
 use crate::domain::{
-    content_normalize::{Refusal, diff::unified_diff, diff_labels, renormalise},
+    content_normalize::{Refusal, diff::unified_diff, diff_labels, renormalise_with_images},
     hashing_limits::retry_after_secs,
-    normalise::NormaliseReport,
+    normalise::{InlineImage, InlineImageFolder, InlineImages, NormaliseReport},
     rich_text::{
         AdminWrite, ContentError, POLICY_VERSION, RemovalReport, RemovalRule, SanitizePolicy,
         SanitizedHtml, Sanitizer, check_admin_write, html_to_search_text,
         integrity::{ContentEntity, ContentIntegrity, StoredBody},
         refusal,
         search_text::posts_within_bytes,
-        serve::{CachedCopy, CopyKind, make_copy, verified_html},
+        serve::{CopyKind, MadeCopy, make_copy, verified_html},
     },
 };
 
@@ -425,6 +425,11 @@ pub struct RenormalisedBody {
     /// The unified diff of the stored bytes and the result, when they
     /// differ; `None` when the body is at the fixed point.
     pub diff: Option<String>,
+    /// The files that the body names and that the caller writes before it
+    /// stores the body: the inline images of a legacy body
+    /// ([`ContentSanitising::renormalise_legacy`]). None for a body that
+    /// backend3 stored.
+    pub inline_images: Vec<InlineImage>,
 }
 
 /// The stored body of the record that a copy is made from, with what its
@@ -599,7 +604,7 @@ impl ContentSanitising {
         &self,
         kind: CopyKind,
         body: String,
-    ) -> ModelResult<Result<CachedCopy, Busy>> {
+    ) -> ModelResult<Result<MadeCopy, Busy>> {
         let sanitizer = Arc::clone(&self.sanitizer);
         self.run(move || make_copy(kind, &body, &sanitizer)).await
     }
@@ -617,7 +622,9 @@ impl ContentSanitising {
     /// - `body`: the stored body.
     ///
     /// The normaliser, the tag and the diff each cost a pass over the body
-    /// or more, so none of them runs on the async executor's thread.
+    /// or more, so none of them runs on the async executor's thread. A body
+    /// with an inline `data:` image is refused
+    /// (`crate::domain::content_normalize::renormalise`).
     ///
     /// # Errors
     ///
@@ -628,27 +635,68 @@ impl ContentSanitising {
         id: i64,
         body: String,
     ) -> ModelResult<Result<Renormalised, Busy>> {
+        self.renormalise_with_images(entity, id, body, InlineImages::Refused)
+            .await
+    }
+
+    /// [`Self::renormalise`] of a legacy body, for the import: its inline
+    /// `data:` images become files in the row's folder of the uploads
+    /// (data-migration.md §7.1, N4), planned in
+    /// [`RenormalisedBody::inline_images`] for the import to write.
+    ///
+    /// - `entity`, `id`: the row that the import stores the body in, whose
+    ///   id is the legacy row's.
+    /// - `body`: the body as the legacy database holds it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::renormalise`].
+    pub async fn renormalise_legacy(
+        &self,
+        entity: ContentEntity,
+        id: i64,
+        body: String,
+    ) -> ModelResult<Result<Renormalised, Busy>> {
+        let folder = InlineImageFolder::new(entity, id);
+        self.renormalise_with_images(entity, id, body, InlineImages::PlannedIn(folder))
+            .await
+    }
+
+    /// What [`Self::renormalise`] and [`Self::renormalise_legacy`] share.
+    ///
+    /// - `entity`, `id`, `body`: as for [`Self::renormalise`].
+    /// - `images`: what happens to an inline `data:` image.
+    async fn renormalise_with_images(
+        &self,
+        entity: ContentEntity,
+        id: i64,
+        body: String,
+        images: InlineImages,
+    ) -> ModelResult<Result<Renormalised, Busy>> {
         let sanitizer = Arc::clone(&self.sanitizer);
         let integrity = Arc::clone(&self.integrity);
-        self.run(move || match renormalise(&body, &sanitizer) {
-            Err(refusal) => Renormalised::Refused(refusal),
-            Ok(settled) => {
-                let diff = (settled.html.as_str() != body).then(|| {
-                    let (stored_label, normalised_label) = diff_labels(entity, id);
-                    unified_diff(
-                        &stored_label,
-                        &normalised_label,
-                        &body,
-                        settled.html.as_str(),
-                    )
-                });
-                Renormalised::Settled(Box::new(RenormalisedBody {
-                    stored: StoredContent::for_row(settled.html, integrity, entity, id),
-                    report: settled.report,
-                    diff,
-                }))
-            }
-        })
+        self.run(
+            move || match renormalise_with_images(&body, &sanitizer, images) {
+                Err(refusal) => Renormalised::Refused(refusal),
+                Ok(settled) => {
+                    let diff = (settled.html.as_str() != body).then(|| {
+                        let (stored_label, normalised_label) = diff_labels(entity, id);
+                        unified_diff(
+                            &stored_label,
+                            &normalised_label,
+                            &body,
+                            settled.html.as_str(),
+                        )
+                    });
+                    Renormalised::Settled(Box::new(RenormalisedBody {
+                        stored: StoredContent::for_row(settled.html, integrity, entity, id),
+                        report: settled.report,
+                        diff,
+                        inline_images: settled.inline_images,
+                    }))
+                }
+            },
+        )
         .await
     }
 
@@ -1831,7 +1879,9 @@ mod tests {
             stored,
             report,
             diff,
+            inline_images,
         } = *changed;
+        assert_eq!(inline_images, []);
         assert_eq!(stored.html(), "<p><strong>vastag</strong></p>");
         assert!(verifies(
             &stored.tag(ContentEntity::Posts, 5),
@@ -1872,5 +1922,52 @@ mod tests {
             refusal.reason,
             crate::domain::rich_text::serve::ReadRefusal::ContentTooDeep
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_legacy_body_gives_up_its_inline_images_as_files() {
+        let sanitising = sanitising(1, HANG);
+        // The header of a GIF of 2×1 px, which is all that N4 reads.
+        let body =
+            r#"<p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA==" alt="Kép"></p>"#.to_owned();
+        let settled = sanitising
+            .renormalise_legacy(ContentEntity::Posts, 91, body.clone())
+            .await
+            .expect("no panic")
+            .expect("a permit");
+        let Renormalised::Settled(settled) = settled else {
+            panic!("{settled:?}");
+        };
+        let paths: Vec<_> = settled
+            .inline_images
+            .iter()
+            .map(|image| image.path.as_str())
+            .collect();
+        assert_eq!(paths, ["uploads/posts/91/inline-1.gif"]);
+        let html = settled.stored.html();
+        assert!(
+            html.contains(r#"src="/storage/uploads/posts/91/inline-1.gif""#),
+            "{html}"
+        );
+        assert!(verifies(
+            &settled.stored.tag(ContentEntity::Posts, 91),
+            html,
+            91
+        ));
+
+        // `content_normalize` refuses the same bytes, so they stay stored.
+        let refused = sanitising
+            .renormalise(ContentEntity::Posts, 91, body)
+            .await
+            .expect("no panic")
+            .expect("a permit");
+        let Renormalised::Refused(refusal) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            refusal.reason,
+            crate::domain::rich_text::serve::ReadRefusal::ContentNotNormalisable
+        );
+        assert!(refusal.detail.contains("`data:` address"), "{refusal:?}");
     }
 }

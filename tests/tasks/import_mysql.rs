@@ -138,7 +138,7 @@ impl Paths {
     }
 
     /// The names of the files in the report directory.
-    fn report_files(&self) -> Vec<String> {
+    pub(crate) fn report_files(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.report())
             .expect("list the report directory")
             .map(|entry| {

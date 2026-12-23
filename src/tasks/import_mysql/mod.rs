@@ -55,7 +55,9 @@
 //!    names), the posts ([`posts`], with the gallery, date and
 //!    preview-token rules of §6.1, after D1 and D5 resolve the dates that
 //!    are one day early or the 1970 sentinel, and with the bodies
-//!    normalised by the content write service, §7, which D4 and N7 judge),
+//!    normalised by the content write service, §7, which D4 and N7 judge,
+//!    and their inline images written as files below `storage_root` before
+//!    the first row of `posts`, [`inline_images`]),
 //!    the labels on the posts ([`post_labels`], re-pointed by D8), the
 //!    dishes, canteen days and their dishes ([`canteen`], whose dates become
 //!    Budapest midnights and whose audit values `canteen_audit_local_before`
@@ -98,6 +100,7 @@ pub mod colleagues;
 pub mod events;
 pub mod expected_schema;
 pub mod files;
+pub mod inline_images;
 pub mod labels;
 mod paths;
 pub mod post_labels;
@@ -120,7 +123,7 @@ use loco_rs::{
 use sea_orm::DatabaseConnection;
 use sqlx::MySqlPool;
 
-use self::{resolutions::LoadedResolutions, writer::TableWriter};
+use self::{posts::BodyImport, resolutions::LoadedResolutions, writer::TableWriter};
 use crate::{
     app,
     domain::import_mysql::{
@@ -250,7 +253,8 @@ impl Task for ImportMysql {
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
 /// source, a legacy value that breaks a global rule (§5.3), legacy accounts,
 /// roles or permissions that break a rule of §6.12-§6.15, a defect problem,
-/// N7's among them, or a row that a rule of the target refuses (`apply`), a failed check of
+/// N7's among them, or a row that a rule of the target refuses (`apply`), an
+/// inline image whose path is taken ([`inline_images`]), a failed check of
 /// §10, and the problems that the run collected (`RunProblems`); and any
 /// failed exchange with either database.
 pub async fn run(
@@ -301,7 +305,7 @@ pub async fn run(
             &detector,
             &legacy_posts,
             &links,
-            content,
+            BodyImport { content, options },
             new_preview_token,
             parts,
         ))
