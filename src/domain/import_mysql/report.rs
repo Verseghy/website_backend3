@@ -45,13 +45,22 @@
 //! The third is the table steps' (data-migration.md §10, §11.3): per target
 //! table the row counts, the rows that a rule of the target refuses, the id
 //! its sequence gives next and the outcome of the checks V1, V2 and V3
-//! ([`super::tables`]), and for a table whose rows name files the outcome of
+//! ([`super::tables`]), V4 with the digest of every column and row
+//! ([`super::digests`]), and for a table whose rows name files the outcome of
 //! V7 with every missing one ([`super::files`]). The rows exempted from a
 //! save-time rule are in the Rule hits section.
 //!
+//! **The digests of the rows** (`row_digests`) are what two runs are compared
+//! by, row by row ([`super::compare`]). They are in `summary.json` only,
+//! because nobody reads them. A table whose rows could be guessed from their
+//! digests, one of the accounts, has none, and no digest of a column either:
+//! its outcome is there, and one digest over all three account tables is in
+//! the accounts' part ([`super::digests`] says why).
+//!
 //! The fourth is the accounts step's (data-migration.md §6.12-§6.15): counts
-//! of accounts, roles and grants, the skipped links of the retired permission
-//! and the outcome of V10 ([`super::accounts`]), never a person.
+//! of accounts, roles and grants, the skipped links of the retired permission,
+//! the outcome of V10, V3 of the sequence of `roles` and that digest
+//! ([`super::accounts`]), never a person.
 //!
 //! The fifth is the bodies' (data-migration.md §7.2): how many the normaliser
 //! changed, N7's review, and per body the rules that hit, the unplanned
@@ -72,7 +81,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeMap as _};
 use serde_json::Value;
 
 use super::{
@@ -81,13 +90,13 @@ use super::{
         DefectId, DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef,
         SHOWN_PROBLEMS, id_list,
     },
-    digests::ColumnDigest,
+    digests::{ColumnDigest, DIGEST_FORMAT, RowDetail, RowId, RunValue, TableDigests},
     files::{MissingFile, TableFiles},
     n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     post_bodies::{BodiesPart, BodyFindings},
-    resolutions::BodyRow,
+    resolutions::{BodyRow, FileDigest},
     signoff::{self, DuplicateMenus},
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
@@ -136,11 +145,11 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 wrote, the legacy rows that a resolution dropped, with the row \
                                 that each merged one went into, the rows that a rule of the target \
                                 refuses, the id its sequence gives next, and the checks V1 (row \
-                                count), V2 (ids), V3 (sequence), V4 (column digests; - for a table \
-                                whose step compares none yet), V7 (the files that its rows name \
-                                exist under storage_root; - for a table whose rows name none) and \
-                                V11 (the stored times give back the source's; - for a table whose \
-                                step compares none) of \
+                                count), V2 (ids), V3 (sequence), V4 (every column of the \
+                                rows read back holds what the import computed), V7 (the files \
+                                that its rows name exist under storage_root; - for a table whose \
+                                rows name none) and V11 (the stored times give back the \
+                                source's; - for a table whose step compares none) of \
                                 data-migration.md §10. A join table has no id, so it has - for the \
                                 next id, V2 and V3, and its dropped rows are those that a rule of \
                                 section 6 leaves out. A dry run goes on without a refused row; \
@@ -175,7 +184,8 @@ pub const STEP_SECTIONS: [(&str, &str); 4] = [
     (
         ACCOUNTS,
         "Counts only: users, roles per role, grants, users without a role, dropped orphans (role \
-         assignments of a deleted user), NULL timestamps that became snapshot_at, and V10.",
+         assignments of a deleted user), NULL timestamps that became snapshot_at, V10 and V3 of \
+         the roles' sequence, and one digest over all accounts together.",
     ),
 ];
 
@@ -370,6 +380,9 @@ impl std::error::Error for RunProblems {}
 #[derive(Serialize)]
 struct SummaryJson<'a> {
     report_format: u32,
+    /// The recipe of every digest of a column, a row or the accounts
+    /// ([`DIGEST_FORMAT`]).
+    digest_format: u32,
     task: &'static str,
     outcome: &'static str,
     error: Option<&'a str>,
@@ -739,15 +752,74 @@ struct TableJson {
     /// stopped before it was set and for a join table.
     next_id: Option<i64>,
     /// `passed`, `failed` or `not_run`, by check id; `V2` and `V3` only for
-    /// an entity table, `V4` only for a table whose step compares column
-    /// digests, `V7` only for a table whose rows name files, and `V11` only
+    /// an entity table, `V7` only for a table whose rows name files, and `V11` only
     /// for a table whose step compares its stored times with the source.
     checks: BTreeMap<&'static str, &'static str>,
     /// What V7 looked up, or `null` for a table whose rows name no files.
     files: Option<FilesJson>,
-    /// What V4 compared, column by column, or `null` for a table whose step
-    /// compares no column digests yet. Empty while V4 has not run.
-    digests: Option<Vec<ColumnDigestJson>>,
+    /// Whether the report leaves the digests of the table's rows and columns
+    /// out ([`RowDetail::Sealed`]); `null` while V4 has not run.
+    sealed: Option<bool>,
+    /// The columns of the table's key, in the order in which `row_digests`
+    /// and `differing` give a row's ids; empty while V4 has not run.
+    key: &'static [&'static str],
+    /// What V4 compared, column by column; empty while V4 has not run.
+    digests: Vec<ColumnDigestJson>,
+    /// The digest of every row by its key (`"5"`, `"3,12"` for a join
+    /// table), in key order; `null` for a sealed table and unless V4 passed.
+    row_digests: Option<RowDigestsJson>,
+}
+
+/// The digests of a table's rows, by key: written one after the other, in
+/// the order of the ids, which a map of texts would not keep (`"10"` before
+/// `"9"`).
+struct RowDigestsJson(Vec<(String, FileDigest)>);
+
+impl RowDigestsJson {
+    fn new(rows: &BTreeMap<RowId, FileDigest>) -> Self {
+        Self(
+            rows.iter()
+                .map(|(row, digest)| (row_key(row), *digest))
+                .collect(),
+        )
+    }
+}
+
+impl Serialize for RowDigestsJson {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (row, digest) in &self.0 {
+            map.serialize_entry(row, &digest.to_string())?;
+        }
+        map.end()
+    }
+}
+
+/// A row's key as a member name of `row_digests`: its ids, joined by commas.
+/// Every part is an id, because a table whose key holds another value is
+/// sealed (`DigestRowError::KeyIsNoId`).
+fn row_key(row: &RowId) -> String {
+    let ids: Vec<String> = row.ids().flatten().map(|id| id.to_string()).collect();
+    ids.join(",")
+}
+
+/// A row in the list `differing` of a column: `5` for a key of one id,
+/// `[3, 12]` for a join table's, with `null` for a part that is no id.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RowIdJson {
+    One(i64),
+    Several(Vec<Option<i64>>),
+}
+
+impl RowIdJson {
+    fn new(row: &RowId) -> Self {
+        let ids: Vec<Option<i64>> = row.ids().collect();
+        match ids.as_slice() {
+            [Some(id)] => Self::One(*id),
+            _ => Self::Several(ids),
+        }
+    }
 }
 
 /// V4's outcome for one column.
@@ -758,34 +830,52 @@ struct ColumnDigestJson {
     source: &'static str,
     /// How many rows the digests cover.
     rows: usize,
-    /// How many generated values were left out (data-migration.md §11.2).
+    /// How many values of the run the digests leave out (data-migration.md
+    /// §11.2). V4 compared them all the same.
     generated: usize,
-    /// The SHA-256 of the expected values, 64 hex digits.
-    expected: String,
-    /// The SHA-256 of the values read back.
-    found: String,
+    /// What kind of value those are (`account_pid`), or `null` for none.
+    run_value: Option<&'static str>,
+    /// The SHA-256 of the expected values, 64 hex digits; `null` for a sealed
+    /// table.
+    expected: Option<String>,
+    /// The SHA-256 of the values read back; `null` for a sealed table.
+    found: Option<String>,
     /// `passed` or `failed`.
     outcome: &'static str,
-    /// The first ids whose values differ.
-    differing: Vec<i64>,
-    /// How many ids differ in all.
+    /// The first rows whose values differ.
+    differing: Vec<RowIdJson>,
+    /// How many rows differ in all.
     differing_rows: usize,
 }
 
 impl ColumnDigestJson {
-    fn new(column: &ColumnDigest) -> Self {
+    fn new(column: &ColumnDigest, detail: RowDetail) -> Self {
+        let shown = |digest: FileDigest| match detail {
+            RowDetail::Listed => Some(digest.to_string()),
+            RowDetail::Sealed => None,
+        };
         Self {
             column: column.column,
             source: column.source.as_str(),
             rows: column.rows,
             generated: column.generated,
-            expected: column.expected.to_string(),
-            found: column.found.to_string(),
+            run_value: column.run_value.map(RunValue::as_str),
+            expected: shown(column.expected),
+            found: shown(column.found),
             outcome: column.outcome().as_str(),
-            differing: column.differing.clone(),
+            differing: column.differing.iter().map(RowIdJson::new).collect(),
             differing_rows: column.differing_rows,
         }
     }
+}
+
+/// The columns that V4 compared, for the table with `digests`.
+fn column_digests(digests: &TableDigests) -> Vec<ColumnDigestJson> {
+    digests
+        .columns
+        .iter()
+        .map(|column| ColumnDigestJson::new(column, digests.detail))
+        .collect()
 }
 
 /// What V7 looked up for one table.
@@ -853,13 +943,13 @@ struct ExemptedRowJson {
 
 impl TableJson {
     fn new(report: &TableReport) -> Self {
-        let mut checks = BTreeMap::from([("V1", report.checks.v1.as_str())]);
+        let mut checks = BTreeMap::from([
+            ("V1", report.checks.v1.as_str()),
+            ("V4", report.digests.outcome().as_str()),
+        ]);
         if report.kind == TableKind::Entity {
             checks.insert("V2", report.checks.v2.as_str());
             checks.insert("V3", report.checks.v3.as_str());
-        }
-        if let Some(digests) = &report.digests {
-            checks.insert("V4", digests.outcome().as_str());
         }
         if let Some(files) = &report.files {
             checks.insert("V7", files.outcome.as_str());
@@ -900,10 +990,11 @@ impl TableJson {
             next_id: report.next_id,
             checks,
             files: report.files.as_ref().map(FilesJson::new),
-            digests: report
-                .digests
-                .as_ref()
-                .map(|digests| digests.columns.iter().map(ColumnDigestJson::new).collect()),
+            sealed: (report.digests.outcome() != CheckOutcome::NotRun)
+                .then_some(report.digests.detail == RowDetail::Sealed),
+            key: report.digests.key(),
+            digests: column_digests(&report.digests),
+            row_digests: report.digests.listed_rows().map(RowDigestsJson::new),
         }
     }
 }
@@ -923,6 +1014,19 @@ struct AccountsJson {
     skipped_role_permissions: Vec<RoleLinkJson>,
     /// `passed` or `failed`.
     v10: &'static str,
+    roles_sequence: RolesSequenceJson,
+    /// The SHA-256 over every row of the three account tables together, 64
+    /// hex digits, or `null` unless V4 passed for all of them.
+    digest: Option<String>,
+}
+
+/// V3 of the identity sequence of `roles`.
+#[derive(Serialize)]
+struct RolesSequenceJson {
+    /// The id it gives next, or `null` when the check has not run.
+    next_id: Option<i64>,
+    /// `passed`, `failed` or `not_run`.
+    v3: &'static str,
 }
 
 /// The assignments of one role.
@@ -971,6 +1075,11 @@ impl AccountsJson {
                 })
                 .collect(),
             v10: part.v10.as_str(),
+            roles_sequence: RolesSequenceJson {
+                next_id: part.roles_sequence.next_id,
+                v3: part.roles_sequence.v3.as_str(),
+            },
+            digest: part.digest.map(|digest| digest.to_string()),
         }
     }
 }
@@ -1017,19 +1126,24 @@ impl RunSummary {
     /// `rows`, `dropped` (ids), `dropped_rows` (their number, and all that a
     /// join table has of them), `merged` (the `id` of a dropped row and the
     /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
-    /// `field`, `exemption` and `detail`), `next_id`, `checks` (`V1`, `V2` and
-    /// `V3` for an entity table, only `V1` for a join table, `V4` for a table
-    /// whose step compares column digests, and `V7` for a table whose rows
-    /// name files), `files` (`checked` and `missing`, each with its `row`,
-    /// `field` and `problem`; `null` for the other tables) and `digests` (per
-    /// compared column its `column`, `source`, `rows`, `generated`, the
-    /// SHA-256 digests `expected` and `found`, `outcome`, `differing` and
-    /// `differing_rows`; `null` for the other tables).
+    /// `field`, `exemption` and `detail`), `next_id`, `checks` (`V1` and `V4`,
+    /// `V2` and `V3` for an entity table, `V7` for a table whose rows name
+    /// files and `V11` for one whose times are compared with the source),
+    /// `files` (`checked` and `missing`, each with its `row`, `field` and
+    /// `problem`; `null` for the other tables), `sealed` (whether the digests
+    /// of its rows and columns are left out), `key` (the columns of its key),
+    /// `digests` (per column its `column`, `source`, `rows`, `generated` and
+    /// `run_value`, the SHA-256 digests `expected` and `found`, `null` for a
+    /// sealed table, `outcome`, `differing` and `differing_rows`) and
+    /// `row_digests` (the SHA-256 of every row by its key, `null` for a sealed
+    /// table and unless V4 passed). `digest_format` is the recipe of all these
+    /// digests ([`DIGEST_FORMAT`]).
     /// `accounts` is the accounts step's part, `null` when the run stopped
     /// before it: the counts `source_users`, `users`, `users_without_role`,
     /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
     /// the counts `source`, `dropped_orphans` and `imported`),
-    /// `skipped_role_permissions` (`role` and `permission`) and `v10`.
+    /// `skipped_role_permissions` (`role` and `permission`), `v10`,
+    /// `roles_sequence` (`next_id` and `v3`) and `digest`, over all accounts.
     /// `bodies` is the bodies' part, one object per table whose bodies the
     /// run normalised: `table`, the counts `without_body`, `unchanged`,
     /// `changed` and `refused`, `n7` (`planned`, by rule, `accepted` and
@@ -1053,6 +1167,7 @@ impl RunSummary {
         };
         let summary = SummaryJson {
             report_format: REPORT_FORMAT,
+            digest_format: DIGEST_FORMAT,
             task: TASK_NAME,
             outcome: self.outcome.as_str(),
             error,
@@ -1276,10 +1391,7 @@ impl RunSummary {
                 report.checks.v1.as_str(),
                 &of_entity(report.checks.v2.as_str()),
                 &of_entity(report.checks.v3.as_str()),
-                report
-                    .digests
-                    .as_ref()
-                    .map_or("-", |digests| digests.outcome().as_str()),
+                report.digests.outcome().as_str(),
                 report
                     .files
                     .as_ref()
@@ -1330,7 +1442,7 @@ impl RunSummary {
     }
 
     /// The sub-table of the Tables section with one row per column whose V4
-    /// digests differ and its first differing ids, or nothing when no column
+    /// digests differ and its first differing rows, or nothing when no column
     /// differs.
     fn differing_columns(&self) -> String {
         let differing: Vec<(&str, &ColumnDigest)> = self
@@ -1340,8 +1452,8 @@ impl RunSummary {
             .flat_map(|report| {
                 report
                     .digests
+                    .columns
                     .iter()
-                    .flat_map(|digests| digests.columns.iter())
                     .filter(|column| column.outcome() == CheckOutcome::Failed)
                     .map(move |column| (report.table, column))
             })
@@ -1351,7 +1463,11 @@ impl RunSummary {
         }
         let mut text = "\n| Table | Column | V4 differs in |\n|---|---|---|\n".to_owned();
         for (table, column) in differing {
-            text.push_str(&cells_row(&[table, column.column, &differing_ids(column)]));
+            text.push_str(&cells_row(&[
+                table,
+                column.column,
+                &column.differing_text(),
+            ]));
         }
         text
     }
@@ -1449,7 +1565,8 @@ impl RunSummary {
         let mut text = format!(
             "Users: {} in the source, {} imported, {} without a role. NULL timestamps that became \
              snapshot\\_at: {}. Direct grants: {} in the source, {} imported. Role permissions \
-             skipped because backend3 does not have them: {}. V10: {}.\n\n\
+             skipped because backend3 does not have them: {}. V10: {}. The id that the sequence of \
+             roles gives next: {} (V3: {}). Digest of all accounts: {}.\n\n\
              | Role | Source | Dropped orphans | Imported |\n|---|---|---|---|\n",
             part.source_users,
             part.target.users,
@@ -1463,6 +1580,14 @@ impl RunSummary {
                 skipped.join(", ")
             },
             part.v10.as_str(),
+            part.roles_sequence
+                .next_id
+                .map_or_else(|| "not read".to_owned(), |id| id.to_string()),
+            part.roles_sequence.v3.as_str(),
+            part.digest.map_or_else(
+                || "none, because V4 did not pass for every account table".to_owned(),
+                |digest| digest.to_string()
+            ),
         );
         for role in Role::ALL {
             let counts = role_counts(part, role).map(|count| count.to_string());
@@ -1561,21 +1686,6 @@ fn defect_row(record: &DefectRecord) -> String {
     cells_row(&cells)
 }
 
-/// The rows in which a V4 column differs: `id 2, id 5`, then the count of
-/// the rest, `id 2, id 5 and 3 more`.
-fn differing_ids(column: &ColumnDigest) -> String {
-    let ids: Vec<String> = column
-        .differing
-        .iter()
-        .map(|id| format!("id {id}"))
-        .collect();
-    let more = column.differing_rows.saturating_sub(column.differing.len());
-    match more {
-        0 => ids.join(", "),
-        more => format!("{} and {more} more", ids.join(", ")),
-    }
-}
-
 /// One row of a Markdown table, every cell escaped.
 fn cells_row(cells: &[impl AsRef<str>]) -> String {
     let cells: Vec<String> = cells
@@ -1670,17 +1780,20 @@ mod tests {
     use super::*;
     use crate::domain::import_mysql::{
         accounts::{
-            AccountCounts, LegacyAccounts, USER_PERMISSIONS, USERS, per_role, testing,
-            verify_accounts,
+            AccountCounts, LegacyAccounts, RolesSequence, USER_PERMISSIONS, USERS, per_role,
+            testing, verify_accounts,
         },
         defects::{
             DefectDetector, IndexImage, Instance, NoEntry, Proposal, Subject, Value, Word,
             testing::{Given, N7Body, UnplannedRemovals, any_part},
         },
-        digests::{ColumnSource, TableDigests},
+        digests::{
+            DigestColumn, DigestValue, DigestedTable, ExpectedCell, ExpectedRows, FoundRows,
+            verify_digests,
+        },
         files::FileProblem,
         options::{CanteenAuditLocalBefore, Mode},
-        resolutions::{FileDigest, N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
+        resolutions::{N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
         source_tables::SourceTable,
         tables::{CheckOutcome, Exemption, JoinDrops, TargetRule},
@@ -2015,14 +2128,19 @@ mod tests {
                     "detail": "65 characters, over the limit of 64",
                 }],
                 "next_id": 101,
-                "checks": { "V1": "passed", "V2": "failed", "V3": "not_run" },
+                "checks": {
+                    "V1": "passed", "V2": "failed", "V3": "not_run", "V4": "not_run",
+                },
                 "files": null,
-                "digests": null,
+                "sealed": null,
+                "key": [],
+                "digests": [],
+                "row_digests": null,
             }])
         );
         let markdown = run.to_markdown();
         for part in [
-            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - | - | - |\n",
+            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | not\\_run | - | - |\n",
             "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
              \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
@@ -2339,14 +2457,17 @@ mod tests {
                 }],
                 "exempted": [],
                 "next_id": null,
-                "checks": { "V1": "passed" },
+                "checks": { "V1": "passed", "V4": "not_run" },
                 "files": null,
-                "digests": null,
+                "sealed": null,
+                "key": [],
+                "digests": [],
+                "row_digests": null,
             }])
         );
         let markdown = run.to_markdown();
         for part in [
-            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - | - | - |\n",
+            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | not\\_run | - | - |\n",
             "| user\\_roles | role\\_id 1, model\\_id 5 | FOREIGN KEY user\\_roles\\_user\\_id\\_fkey |\n",
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
@@ -2441,6 +2562,8 @@ mod tests {
                     { "role": "admin", "permission": "edit newsletter" },
                 ],
                 "v10": "passed",
+                "roles_sequence": { "next_id": null, "v3": "not_run" },
+                "digest": null,
             })
         );
         let markdown = run.to_markdown();
@@ -2449,7 +2572,9 @@ mod tests {
                 "\n\nUsers: 3 in the source, 2 imported, 1 without a role. NULL timestamps that \
                  became snapshot\\_at: 5. Direct grants: 2 in the source, 1 imported. Role \
                  permissions skipped because backend3 does not have them: `edit newsletter` of \
-                 secretary, `edit newsletter` of admin. V10: passed.\n\n\
+                 secretary, `edit newsletter` of admin. V10: passed. The id that the sequence of \
+                 roles gives next: not read (V3: not_run). Digest of all accounts: none, because \
+                 V4 did not pass for every account table.\n\n\
                  | Role | Source | Dropped orphans | Imported |\n|---|---|---|---|\n\
                  | writer | 3 | 1 | 2 |\n| secretary | 0 | 0 | 0 |\n| supervisor | 1 | 0 | 1 \
                  |\n| admin | 0 | 0 | 0 |\n"
@@ -2461,6 +2586,33 @@ mod tests {
                 assert!(!text.contains(value), "{value} in {text}");
             }
         }
+    }
+
+    #[test]
+    fn the_accounts_part_shows_the_roles_sequence_and_one_digest() {
+        let mut run = summary(Outcome::Completed);
+        let mut part = accounts_part();
+        part.roles_sequence = RolesSequence {
+            next_id: Some(5),
+            v3: CheckOutcome::Passed,
+        };
+        part.digest = Some(FileDigest([7; 32]));
+        run.parts.accounts = Some(part);
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(
+            json["accounts"]["roles_sequence"],
+            serde_json::json!({ "next_id": 5, "v3": "passed" })
+        );
+        let digest = "07".repeat(32);
+        assert_eq!(json["accounts"]["digest"], digest);
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains(&format!(
+                " V10: passed. The id that the sequence of roles gives next: 5 (V3: passed). \
+                 Digest of all accounts: {digest}.\n"
+            )),
+            "{markdown}"
+        );
     }
 
     /// The photo of author `id`, which is not there.
@@ -2504,7 +2656,7 @@ mod tests {
         let markdown = run.to_markdown();
         for part in [
             "| authors | posts\\_authors | 49 | 0 | 0 | 0 | not set | not\\_run | not\\_run | \
-             not\\_run | - | failed | - |\n",
+             not\\_run | not\\_run | failed | - |\n",
             "\n| Table | Row | Field | Missing file |\n|---|---|---|---|\n\
              | authors | id 5 | image | names a file that is not in authors\\_images/ |\n\
              | authors | id 12 | image | names a file that is not in authors\\_images/ |\n",
@@ -2519,24 +2671,73 @@ mod tests {
         assert_eq!(run.parts.conclude(), Ok(()));
     }
 
-    /// A V4 column of `posts` whose digests are equal, or differ in rows 2,
-    /// 5 and three more.
-    fn column_digest(differs: bool) -> ColumnDigest {
-        let expected = FileDigest([7; 32]);
-        ColumnDigest {
-            column: "images",
-            source: ColumnSource::Transform,
-            rows: 40,
-            generated: 1,
-            expected,
-            found: if differs {
-                FileDigest([8; 32])
+    /// How V4 compares a table with two columns, one of which may hold a
+    /// value of the run (data-migration.md §11.2).
+    const TOKENS: DigestedTable = DigestedTable {
+        table: "posts",
+        key: &["id"],
+        columns: &[
+            DigestColumn::source("id"),
+            DigestColumn::transform("preview_token"),
+        ],
+        detail: RowDetail::Listed,
+    };
+
+    /// [`TOKENS`], sealed.
+    const SEALED: DigestedTable = DigestedTable {
+        detail: RowDetail::Sealed,
+        ..TOKENS
+    };
+
+    /// How V4 compares a join table.
+    const LINKS: DigestedTable = DigestedTable {
+        table: "post_labels",
+        key: &["post_id", "label_id"],
+        columns: &[
+            DigestColumn::source("post_id"),
+            DigestColumn::source("label_id"),
+        ],
+        detail: RowDetail::Listed,
+    };
+
+    /// V4 over the posts 9, 10 and 101 of `table`, the last with a new token,
+    /// of which the rows `tampered` do not hold what was expected.
+    fn token_digests(table: &'static DigestedTable, tampered: &[i64]) -> TableDigests {
+        let mut expected = ExpectedRows::new(table);
+        let mut found = FoundRows::new(table);
+        for id in [9, 10, 101] {
+            let token = DigestValue::text("a token");
+            let cell = if id == 101 {
+                ExpectedCell::Run(RunValue::NewPreviewToken, token.clone())
             } else {
-                expected
-            },
-            differing: if differs { vec![2, 5] } else { Vec::new() },
-            differing_rows: if differs { 5 } else { 0 },
+                token.clone().into()
+            };
+            expected
+                .insert(vec![DigestValue::Integer(id).into(), cell].into())
+                .expect("a row");
+            let stored = if tampered.contains(&id) {
+                DigestValue::text("titok")
+            } else {
+                token
+            };
+            found
+                .insert(&[DigestValue::Integer(id), stored])
+                .expect("a row");
         }
+        verify_digests(&expected, &found).unwrap_or_else(|failure| failure.digests)
+    }
+
+    /// V4 over the links of post 10 with label 4 and of post 9 with label 40.
+    fn link_digests() -> TableDigests {
+        let mut expected = ExpectedRows::new(&LINKS);
+        let mut found = FoundRows::new(&LINKS);
+        for ids in [[10, 4], [9, 40]] {
+            let cells = ids.map(DigestValue::Integer);
+            let row: Vec<ExpectedCell> = cells.iter().cloned().map(Into::into).collect();
+            expected.insert(row.into()).expect("a link");
+            found.insert(&cells).expect("a link");
+        }
+        verify_digests(&expected, &found).expect("equal")
     }
 
     #[test]
@@ -2556,20 +2757,22 @@ mod tests {
         }
         assert_eq!(
             json["tables"][3]["checks"],
-            serde_json::json!({ "V1": "passed", "V2": "failed", "V3": "not_run" })
+            serde_json::json!({
+                "V1": "passed", "V2": "failed", "V3": "not_run", "V4": "not_run",
+            })
         );
         let markdown = run.to_markdown();
         for outcome in ["passed", "failed", "not\\_run"] {
             let row = format!(
                 "| events | events\\_data | 293 | 0 | 0 | 0 | not set | not\\_run | not\\_run \
-                 | not\\_run | - | - | {outcome} |\n"
+                 | not\\_run | not\\_run | - | {outcome} |\n"
             );
             assert!(markdown.contains(&row), "{row} in {markdown}");
         }
         assert!(
             markdown.contains(
                 "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | \
-                 not\\_run | - | - | - |\n"
+                 not\\_run | not\\_run | - | - |\n"
             ),
             "{markdown}"
         );
@@ -2579,48 +2782,125 @@ mod tests {
     fn the_tables_part_shows_v4_and_every_differing_column() {
         let mut run = summary(Outcome::Completed);
         let source = SourceTable::from_name("posts_data").expect("allow-listed");
-        let mut posts = TableReport::new("posts", source, 41);
-        posts.digests = Some(TableDigests {
-            columns: vec![column_digest(false), column_digest(true)],
-        });
-        let mut not_run = TableReport::new("posts", source, 41);
-        not_run.digests = Some(TableDigests::default());
-        run.parts.tables = vec![posts, not_run];
+        let mut posts = TableReport::new("posts", source, 3);
+        posts.digests = token_digests(&TOKENS, &[9, 101]);
+        run.parts.tables = vec![posts];
         let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
-        assert_eq!(json["tables"][0]["checks"]["V4"], "failed");
-        let sevens = "07".repeat(32);
+        let table = &json["tables"][0];
+        assert_eq!(json["digest_format"], DIGEST_FORMAT);
+        assert_eq!(table["checks"]["V4"], "failed");
         assert_eq!(
-            json["tables"][0]["digests"],
-            serde_json::json!([
-                {
-                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
-                    "expected": sevens, "found": sevens, "outcome": "passed",
-                    "differing": [], "differing_rows": 0,
-                },
-                {
-                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
-                    "expected": sevens, "found": "08".repeat(32), "outcome": "failed",
-                    "differing": [2, 5], "differing_rows": 5,
-                },
-            ])
+            (&table["sealed"], &table["key"]),
+            (&serde_json::json!(false), &serde_json::json!(["id"]))
         );
-        assert_eq!(json["tables"][1]["checks"]["V4"], "not_run");
-        assert_eq!(json["tables"][1]["digests"], serde_json::json!([]));
+        // A table that failed lists no row: its digests describe no import.
+        assert_eq!(table["row_digests"], serde_json::Value::Null);
+        let [id, token] = table["digests"].as_array().expect("a list").as_slice() else {
+            panic!("two columns in {table}");
+        };
+        assert_eq!(id["expected"], id["found"]);
+        assert_eq!(
+            serde_json::json!({ "column": "id", "source": "source", "rows": 3, "generated": 0,
+                "run_value": null, "expected": id["found"], "found": id["found"],
+                "outcome": "passed", "differing": [], "differing_rows": 0 }),
+            *id
+        );
+        assert_ne!(token["expected"], token["found"]);
+        assert_eq!(
+            serde_json::json!({ "column": "preview_token", "source": "transform", "rows": 2,
+                "generated": 1, "run_value": "new_preview_token", "expected": token["expected"],
+                "found": token["found"], "outcome": "failed", "differing": [9, 101],
+                "differing_rows": 2 }),
+            *token
+        );
         let markdown = run.to_markdown();
         for part in [
-            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
+            "| posts | posts\\_data | 3 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
              | failed | - | - |\n",
-            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
-             | not\\_run | - | - |\n",
             "\n| Table | Column | V4 differs in |\n|---|---|---|\n\
-             | posts | images | id 2, id 5 and 3 more |\n",
+             | posts | preview\\_token | id 9; id 101 |\n",
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
         }
-        // A column that differs in no more rows than it names has no count.
-        let mut all_named = column_digest(true);
-        all_named.differing_rows = 2;
-        assert_eq!(differing_ids(&all_named), "id 2, id 5");
+        for text in [run.to_json(), markdown] {
+            assert!(!text.contains("titok"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_tables_part_lists_the_digest_of_every_row_by_its_ids() {
+        let mut run = summary(Outcome::Completed);
+        let posts = SourceTable::from_name("posts_data").expect("allow-listed");
+        let links = SourceTable::from_name("posts_pivot_labels_data").expect("allow-listed");
+        let mut listed = TableReport::new("posts", posts, 3);
+        listed.digests = token_digests(&TOKENS, &[]);
+        let mut joined = TableReport::join("post_labels", links, 2, JoinDrops::default());
+        joined.digests = link_digests();
+        run.parts.tables = vec![listed, joined];
+        let text = run.to_json();
+        let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        for (index, rows) in [&["9", "10", "101"][..], &["9,40", "10,4"]]
+            .into_iter()
+            .enumerate()
+        {
+            let table = &json["tables"][index];
+            assert_eq!(table["checks"]["V4"], "passed");
+            let digests = table["row_digests"].as_object().expect("the rows");
+            assert_eq!(digests.len(), rows.len());
+            // In the order of the ids, as numbers.
+            let places: Vec<Option<usize>> = rows
+                .iter()
+                .map(|row| text.find(&format!("\n        \"{row}\": \"")))
+                .collect();
+            assert!(places.iter().all(Option::is_some), "{text}");
+            assert!(places.is_sorted(), "{text}");
+            for row in rows {
+                let digest = digests[*row].as_str().expect("a digest");
+                assert_eq!(digest.len(), 64, "{row}");
+            }
+        }
+        assert!(!run.to_markdown().contains("V4 differs in"));
+    }
+
+    #[test]
+    fn a_sealed_table_shows_its_outcome_and_no_digest() {
+        let mut run = summary(Outcome::Completed);
+        let source = SourceTable::from_name("posts_data").expect("allow-listed");
+        let [passed, failed] = [&[][..], &[10]].map(|tampered| {
+            let mut report = TableReport::new("posts", source, 3);
+            report.digests = token_digests(&SEALED, tampered);
+            report
+        });
+        let digests: Vec<String> = passed
+            .digests
+            .columns
+            .iter()
+            .chain(&failed.digests.columns)
+            .flat_map(|column| [column.expected, column.found])
+            .map(|digest| digest.to_string())
+            .collect();
+        run.parts.tables = vec![passed, failed];
+        let text = run.to_json();
+        let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        for (index, outcome) in ["passed", "failed"].into_iter().enumerate() {
+            let table = &json["tables"][index];
+            assert_eq!(table["checks"]["V4"], outcome);
+            assert_eq!(table["sealed"], true);
+            assert_eq!(table["row_digests"], serde_json::Value::Null);
+            for column in table["digests"].as_array().expect("a list") {
+                assert_eq!(column["expected"], serde_json::Value::Null);
+                assert_eq!(column["found"], serde_json::Value::Null);
+            }
+        }
+        assert_eq!(
+            json["tables"][1]["digests"][1]["differing"],
+            serde_json::json!([10])
+        );
+        for text in [text, run.to_markdown()] {
+            for digest in &digests {
+                assert!(!text.contains(digest), "{digest} in {text}");
+            }
+        }
     }
 
     #[test]
@@ -2743,7 +3023,7 @@ mod tests {
             proptest::option::of(any::<i64>()),
             proptest::option::of(proptest::collection::vec(any_text(), 0..3)),
             any::<bool>(),
-            proptest::option::of(proptest::collection::vec(any::<bool>(), 0..3)),
+            proptest::option::of(proptest::sample::subsequence(vec![9, 10, 101], 0..=3)),
         )
             .prop_map(
                 |(merged, constraints, exempted, next_id, unreadable, join, digests)| {
@@ -2777,9 +3057,9 @@ mod tests {
                             .collect();
                         TableFiles::new(7, missing)
                     });
-                    report.digests = digests.map(|differs| TableDigests {
-                        columns: differs.into_iter().map(column_digest).collect(),
-                    });
+                    if let Some(tampered) = digests {
+                        report.digests = token_digests(&TOKENS, &tampered);
+                    }
                     report
                 },
             )
@@ -3408,7 +3688,7 @@ mod tests {
                     "| Table | Column | V4 differs in |",
                     tables
                         .iter()
-                        .flat_map(|table| table.digests.iter().flat_map(|digests| &digests.columns))
+                        .flat_map(|table| &table.digests.columns)
                         .filter(|column| column.outcome() == CheckOutcome::Failed)
                         .count(),
                 ),

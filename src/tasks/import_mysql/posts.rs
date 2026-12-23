@@ -64,23 +64,22 @@ use sea_orm::ActiveValue::Set;
 use super::{
     row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{Decoded, DigestPlan, EntityRow, EntityTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
 use crate::{
     domain::{
         import_mysql::{
             defects::DefectDetector,
-            digests::{DigestValue, ExpectedRows},
             labels::PostLinks,
             post_bodies::{BodiesPart, BodyOutcome, PostBody, review},
             post_dates::{EarlyDates, PostDates, PostDay, SentinelDates},
-            posts::{DIGEST_COLUMNS, Gallery, LEGACY_TABLE, LegacyPost, PostColumns},
+            posts::{DIGESTS, Gallery, ImportedBody, LEGACY_TABLE, LegacyPost},
             report::ReportParts,
             source_tables::SourceTable,
         },
         posts::PostRevision,
         revision::RevisionSnapshot as _,
-        rich_text::integrity::ContentEntity,
+        rich_text::{integrity::ContentEntity, policy::POLICY_VERSION},
     },
     models::{
         content::{ContentSanitising, Renormalised, StoredContent},
@@ -248,7 +247,7 @@ async fn normalise_bodies<'a>(
 /// In `apply`, the first D1, D5 or N7 problem (an instance that no entry
 /// covers, or an entry whose precondition does not hold), before anything
 /// is written; a body for which the sanitiser had no permit; and every error
-/// of [`TableWriter::write_with_digests`]. A file that is missing is only
+/// of [`TableWriter::write`]. A file that is missing is only
 /// recorded, and fails the run at its end, as a D1, D5 or N7 problem of a
 /// dry run does (`ReportParts::conclude`).
 pub async fn import(
@@ -284,9 +283,8 @@ pub async fn import(
     parts.bodies.push(reported);
     reviewed.map_err(Error::msg)?;
 
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
     table.resolved.extend(dates.resolved());
-    let mut expected = ExpectedRows::new(&DIGEST_COLUMNS);
     for (SourcePost { post, gallery }, body) in source.rows.iter().zip(&bodies) {
         let (imported, exempted) = match post.import(gallery.clone(), &dates, &mut new_token) {
             Ok(imported) => imported,
@@ -303,9 +301,6 @@ pub async fn import(
         }
         table.exempted.extend(exempted);
         table.exempted.extend(body.exemption());
-        expected
-            .insert(post.id.get().into(), post.expected_cells(&imported))
-            .map_err(Error::msg)?;
         let id = i64::from(post.id.get());
         let columns = posts::ActiveModel {
             id: Set(id),
@@ -336,6 +331,13 @@ pub async fn import(
             deleted_by: Set(None),
         };
         let stored = stored.remove(&post.id);
+        let stored_body = stored.as_ref().map(|stored| ImportedBody {
+            html: stored.html(),
+            text: stored.text(),
+            policy: POLICY_VERSION,
+            tag: stored.tag(ContentEntity::Posts, id),
+        });
+        let expected = post.expected_cells(&imported, stored_body.as_ref()).into();
         let row = EntityRow {
             id: post.id,
             // Only the content write service sets a body's columns (ADR 0013
@@ -348,6 +350,7 @@ pub async fn import(
                 links.label_ids(id),
                 stored.as_ref().map(|stored| stored.html().to_owned()),
             ),
+            expected,
         };
         if matches!(body.outcome, BodyOutcome::Normalised { changed: true, .. }) {
             let original = imported.revision_snapshot(links.label_ids(id), post.content.clone());
@@ -356,31 +359,5 @@ pub async fn import(
             table.add(row);
         }
     }
-    let digests: DigestPlan<posts::Model> = DigestPlan {
-        expected,
-        found: found_values,
-    };
-    writer
-        .write_with_digests(table, digests, &mut parts.tables)
-        .await
-}
-
-/// The id of a row read back from `posts`, and its values in the order of
-/// `DIGEST_COLUMNS`, for V4.
-fn found_values(row: &posts::Model) -> (i64, Vec<DigestValue>) {
-    let columns = PostColumns {
-        title: &row.title,
-        color: &row.color,
-        description: row.description.as_deref(),
-        index_image: row.index_image.as_deref(),
-        author_id: row.author_id,
-        images: &row.images,
-        date: row.date.map(|midnight| midnight.to_utc()),
-        featured: row.featured,
-        published: row.published,
-        preview_token: &row.preview_token,
-        created_at: row.created_at.to_utc(),
-        updated_at: row.updated_at.to_utc(),
-    };
-    (row.id, columns.values().to_vec())
+    writer.write(table, None, &mut parts.tables).await
 }

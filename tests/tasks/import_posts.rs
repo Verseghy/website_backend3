@@ -13,7 +13,7 @@
 use std::{fs, path::Path};
 
 use backend3::{
-    domain::{import_mysql::posts::DIGEST_COLUMNS, posts::PostRevision},
+    domain::{import_mysql::posts::DIGESTS, posts::PostRevision},
     models::{activity_log, posts, revisions},
 };
 use chrono::{DateTime, Utc};
@@ -289,18 +289,19 @@ fn assert_posts_report(run: &Run, dry_run: &Run, new_token: &str) {
     );
     // Three index images and five gallery entries.
     assert_eq!(table["files"], json!({ "checked": 8, "missing": [] }));
-    // The legacy token of draft 9 is compared with its legacy value; only
-    // draft 8's new token is left out.
+    // The legacy token of draft 9 is compared with its legacy value; the digests
+    // leave out draft 8's new token and the integrity tag (§11.2).
     let digests = table["digests"].as_array().expect("V4's columns");
-    assert_eq!(digests.len(), DIGEST_COLUMNS.len());
+    assert_eq!(digests.len(), DIGESTS.columns.len());
     for digest in digests {
-        let token = digest["column"] == "preview_token";
+        let of_the_run = match digest["column"].as_str().expect("a name") {
+            // Draft 8's new token, and the tag of the one body, post 5's.
+            "preview_token" | "content_mac" => 1,
+            _ => 0,
+        };
         assert_eq!(
             (&digest["rows"], &digest["generated"]),
-            (
-                &json!(if token { 3 } else { 4 }),
-                &json!(usize::from(token))
-            ),
+            (&json!(4 - of_the_run), &json!(of_the_run)),
             "{digest}"
         );
         assert_eq!(digest["expected"], digest["found"], "{digest}");
@@ -480,8 +481,13 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
             // digests cover the written post alone.
             assert_eq!(table["files"], json!({ "checked": 1, "missing": [] }));
             for digest in table["digests"].as_array().expect("V4's columns") {
-                assert_eq!(digest["rows"], 1, "{digest}");
+                let covered = digest["rows"].as_u64().zip(digest["generated"].as_u64());
+                assert_eq!(covered.map(|(rows, run)| rows + run), Some(1), "{digest}");
             }
+            assert_eq!(
+                table["row_digests"].as_object().map(serde_json::Map::len),
+                Some(1)
+            );
             for text in [&message, &run.summary.to_string(), &run.markdown] {
                 assert!(!text.contains(BAD_TOKEN), "{text}");
             }

@@ -78,6 +78,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
 use super::{
     defects::{Decisions, DefectId, DefectRule, Instance, NoEntry, Proposal, Subject, Value},
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
     options::CanteenAuditLocalBefore,
     resolutions::CanteenDuplicate,
     signoff::{DayMenu, DuplicateMenus},
@@ -87,7 +88,7 @@ use super::{
 };
 use crate::domain::{
     canteen::{CanteenDayRevision, DATE_FIELD, DISH_IDS_FIELD, MIN_DISHES},
-    dishes::{DishCourse, DishRevision, NAME_FIELD, NAME_MAX_CHARS},
+    dishes::{COURSE_FIELD, DishCourse, DishRevision, NAME_FIELD, NAME_MAX_CHARS},
     input::{self, FieldError},
 };
 
@@ -116,6 +117,56 @@ pub const DISH_TIME_COLUMNS: [&str; 2] = [CREATED_AT_FIELD, UPDATED_AT_FIELD];
 /// The columns of `canteen_days` that V11 compares with the source (§10),
 /// in the order of [`LegacyDay::expected_times`].
 pub const DAY_TIME_COLUMNS: [&str; 3] = [DATE_FIELD, CREATED_AT_FIELD, UPDATED_AT_FIELD];
+
+/// How V4 compares `dishes` ([`LegacyDish::expected_cells`]). The rows are
+/// listed in the report: a dish is food on a public menu.
+pub const DISH_DIGESTS: DigestedTable = DigestedTable {
+    table: "dishes",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(NAME_FIELD),
+        DigestColumn::source(COURSE_FIELD),
+        DigestColumn::source(CREATED_AT_FIELD),
+        DigestColumn::source(UPDATED_AT_FIELD),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
+
+/// How V4 compares `canteen_days` ([`LegacyDay::expected_cells`]). The rows are
+/// listed in the report: the canteen's public menus show the days.
+pub const DAY_DIGESTS: DigestedTable = DigestedTable {
+    table: "canteen_days",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::transform(DATE_FIELD),
+        DigestColumn::transform(CREATED_AT_FIELD),
+        DigestColumn::transform(UPDATED_AT_FIELD),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
+
+/// How V4 compares `canteen_day_dishes` ([`PositionedLink::expected_cells`]).
+/// The rows are listed in the report, as those of the two tables they join.
+pub const DAY_DISH_DIGESTS: DigestedTable = DigestedTable {
+    table: "canteen_day_dishes",
+    key: &["canteen_day_id", "dish_id"],
+    columns: &[
+        DigestColumn::source("canteen_day_id"),
+        DigestColumn::source("dish_id"),
+        DigestColumn::transform("position"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `canteen_menus`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +207,21 @@ impl LegacyDish {
             },
             exempted.into_iter().collect(),
         ))
+    }
+
+    /// What V4 expects the dish's row to hold, in the order of
+    /// [`DISH_DIGESTS`]: every value is the legacy row's own.
+    #[must_use]
+    pub fn expected_cells(&self) -> Vec<ExpectedCell> {
+        let mut cells: Vec<ExpectedCell> = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::text(&self.name).into(),
+            DigestValue::Integer(self.course.into()).into(),
+            DigestValue::Instant(self.created_at).into(),
+            DigestValue::Instant(self.updated_at).into(),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
     }
 
     /// The source's side of V11 for this dish, in the order of
@@ -265,6 +331,22 @@ impl LegacyDay {
         ))
     }
 
+    /// What V4 expects the day's row to hold, in the order of
+    /// [`DAY_DIGESTS`].
+    ///
+    /// - `imported`: what [`Self::import`] made of the row.
+    #[must_use]
+    pub fn expected_cells(&self, imported: &ImportedDay) -> Vec<ExpectedCell> {
+        let mut cells: Vec<ExpectedCell> = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::Instant(imported.midnight).into(),
+            DigestValue::Instant(imported.created_at).into(),
+            DigestValue::Instant(imported.updated_at).into(),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
+    }
+
     /// The source's side of V11 for this day, in the order of
     /// [`DAY_TIME_COLUMNS`]: the legacy day's Budapest midnight as a wall
     /// time, and each audit value as [`audit_time`] reads it under `cutoff`.
@@ -341,6 +423,19 @@ pub struct PositionedLink {
     /// The dish's slot within the day, from 0. One from 3 on is the position
     /// CHECK's to refuse; the import never moves a dish to make room.
     pub position: i16,
+}
+
+impl PositionedLink {
+    /// What V4 expects the link's row to hold, in the order of
+    /// [`DAY_DISH_DIGESTS`].
+    #[must_use]
+    pub fn expected_cells(&self) -> Vec<ExpectedCell> {
+        vec![
+            DigestValue::Integer(self.day_id).into(),
+            DigestValue::Integer(self.dish_id).into(),
+            DigestValue::Integer(self.position.into()).into(),
+        ]
+    }
 }
 
 /// The links of every day, positioned, and how many legacy links were left
@@ -691,6 +786,7 @@ mod tests {
         dishes::DishInput,
         import_mysql::{
             defects::{Decision, DefectDetector, DefectOutcome, DefectsPart},
+            digests::testing::row_by_column,
             options::Mode,
             resolutions::{ResolutionFile, parse},
         },
@@ -1810,6 +1906,80 @@ mod tests {
                 let mut sorted = ids.clone();
                 sorted.sort_unstable();
                 prop_assert_eq!(ids, sorted);
+            }
+        }
+    }
+
+    #[test]
+    fn v4_expects_the_rows_of_the_three_canteen_tables() {
+        let at = |text| DigestValue::Instant(instant(text)).into();
+        assert_eq!(
+            row_by_column(&DISH_DIGESTS, dish(" Gulyásleves ", 2).expected_cells()),
+            [
+                ("id", DigestValue::Integer(12).into()),
+                ("name", DigestValue::text(" Gulyásleves ").into()),
+                ("course", DigestValue::Integer(2).into()),
+                ("created_at", at("2019-08-30T06:00:00Z")),
+                ("updated_at", at("2019-08-30T06:00:59Z")),
+            ]
+        );
+        // The day's Budapest midnight; one audit value before the cut-off,
+        // Budapest wall time, and one after it, UTC.
+        let legacy = legacy_day("2022-01-24", "2022-01-19 10:00:00", "2023-05-02 06:15:00");
+        let (imported, _) = legacy.import(cutoff(), vec![1, 2]).expect("imported");
+        assert_eq!(
+            row_by_column(&DAY_DIGESTS, legacy.expected_cells(&imported)),
+            [
+                ("id", DigestValue::Integer(307).into()),
+                ("date", at("2022-01-23T23:00:00Z")),
+                ("created_at", at("2022-01-19T09:00:00Z")),
+                ("updated_at", at("2023-05-02T06:15:00Z")),
+            ]
+        );
+        let link = PositionedLink {
+            day_id: 307,
+            dish_id: 12,
+            position: 2,
+        };
+        assert_eq!(
+            row_by_column(&DAY_DISH_DIGESTS, link.expected_cells()),
+            [
+                ("canteen_day_id", DigestValue::Integer(307).into()),
+                ("dish_id", DigestValue::Integer(12).into()),
+                ("position", DigestValue::Integer(2).into()),
+            ]
+        );
+    }
+
+    proptest! {
+        // Every value of a canteen row is expected in its own column.
+        #[test]
+        fn v4_expects_every_value_of_the_canteen_in_its_column(
+            name in any::<String>(),
+            course in 0_u16..3,
+            days in 0_i64..2000,
+            seconds in 0_i64..60_000_000,
+            ids in proptest::array::uniform2(any::<i64>()),
+            position in 0_i16..3,
+        ) {
+            let row = row_by_column(&DISH_DIGESTS, dish(&name, course).expected_cells());
+            prop_assert_eq!(&row[1].1, &DigestValue::Text(name).into());
+            prop_assert_eq!(&row[2].1, &DigestValue::Integer(course.into()).into());
+
+            let mut legacy = legacy_day("2019-09-02", "2022-02-01 00:00:00", "2022-02-01 00:00:00");
+            legacy.date += TimeDelta::days(days);
+            // From the cut-off on, so UTC: no time is skipped.
+            legacy.updated_at += TimeDelta::seconds(seconds);
+            let (imported, _) = legacy.import(cutoff(), vec![1, 2]).expect("imported");
+            let row = row_by_column(&DAY_DIGESTS, legacy.expected_cells(&imported));
+            prop_assert_eq!(&row[1].1, &DigestValue::Instant(imported.midnight).into());
+            prop_assert_eq!(&row[3].1, &DigestValue::Instant(imported.updated_at).into());
+
+            let [day_id, dish_id] = ids;
+            let link = PositionedLink { day_id, dish_id, position };
+            let row = row_by_column(&DAY_DISH_DIGESTS, link.expected_cells());
+            for ((_, cell), value) in row.iter().zip([day_id, dish_id, position.into()]) {
+                prop_assert_eq!(cell, &DigestValue::Integer(value).into());
             }
         }
     }

@@ -840,17 +840,25 @@ is its specification; each slice adds the step for its own tables.
    step repeats it: the bulk inserts without save hooks, the `import`
    revisions, the one `import` activity entry with the resolution file's
    digest (`LoadedResolutions::digest`, never a second read of the path;
-   section 5.4), the sequence of section 5.1, the checks V1 to V3, V7 and the
-   table's part of the report. `TableWriter::write_with_digests` adds V4
-   (section 10) for a step that hands over a `DigestPlan`: the expected cells
-   of every added row (`domain::import_mysql::digests::ExpectedRows`: a
-   verbatim column's legacy value, a transformed column's output, and a
-   generated value such as a new preview token as `ExpectedCell::Generated`,
-   left out on both sides, section 11.2) and a plain function that gives the
-   same columns of a row read back. List both sides' values through one type,
-   as `domain::import_mysql::posts::PostColumns` does, so that their orders
-   cannot differ. `TableWriter::write_with_times` adds V11 (section 10) for a
-   step that hands over a `TimesPlan`: the legacy value of every compared
+   section 5.4), the sequence of section 5.1, the checks V1 to V4, V7 and the
+   table's part of the report. V4 (section 10) compares every column of every
+   row read back with what the step expects, so a step hands over two things
+   that `EntityTable::new`, `JoinTable::new` and every row ask for: a
+   `DigestedTable` (`domain::import_mysql::digests`), a constant beside the
+   pure transforms that names every column of the table, its key and what the
+   report may show of the rows (`RowDetail`: `Listed`, or `Sealed` for a
+   table whose whole row somebody could try values against, such as an
+   account, section 11.3), and with each row its `ExpectedRow`, one cell per
+   column in the same order, computed from the legacy row and the transforms,
+   never from the active model, as `LegacyEvent::expected_cells` does. The
+   writer refuses a `DigestedTable` that lacks a column of the entity. A value
+   that two runs over one source may store differently (a random one, the
+   time, `snapshot_at`) is an `ExpectedCell::Run`, with a line in
+   `digests::RUN_COLUMNS` and in section 11.2's list; and the table's rows
+   join `tests/tasks/import_determinism.rs`, which imports one source into
+   two databases and fails on a table without a row and on a difference
+   that is not on that list. `TableWriter::write` runs V11 (section 10) too
+   for a step that hands it a `TimesPlan`: the legacy value of every compared
    time of every added row (`domain::import_mysql::times::ExpectedTimes`, a
    `SourceTime::BudapestWall` for an event's start or end, a canteen day's
    date (its midnight) or a `canteen_data` audit value before the run's
@@ -874,9 +882,10 @@ is its specification; each slice adds the step for its own tables.
    A join table goes to `TableWriter::write_links` as a `JoinTable`, after
    the tables it joins. It has neither an id nor revisions (its rows are in
    their parent's snapshot, section 5.4), so the writer inserts the rows,
-   writes the activity entry and checks V1. `JoinTable::new` takes the number
-   of legacy rows that its step decoded from the session's read, one for each
-   row read; each is `add`ed, with its legacy key for a refusal, or counted:
+   writes the activity entry and checks V1 and V4. `JoinTable::new` takes the
+   number of legacy rows that its step decoded from the session's read, one
+   for each row read, and the table's `DigestedTable`; each row is `add`ed,
+   with its legacy key for a refusal and its `ExpectedRow` for V4, or counted:
    by `leave_out` when a rule of section 6 leaves it out (a deleted
    account's role assignment), by `drop_rows` with the defect whose
    resolution drops it with the row it links (D8's collapsed pairs, the
@@ -902,9 +911,8 @@ is its specification; each slice adds the step for its own tables.
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: the writer runs V1 to V3 and V7, and V4 with
-   a `DigestPlan`, and reports the table; add the table to the digests and
-   the other checks of section 10
+5. **Verification and report**: the writer runs V1 to V4 and V7, and V11 with
+   a `TimesPlan`, and reports the table; add the other checks of section 10
    that touch it, and the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that
@@ -1082,7 +1090,8 @@ apart (ADR 0016 §4).
    refuse one of the task's keys that comes twice, which Loco's map of the
    pairs hides by keeping only the last: pass `vars.args()` and the task's
    keys to `task_arguments::repeated_key`, as `create_account`,
-   `import_mysql`, `content_normalize` and `staging_seed` do.
+   `import_mysql`, `compare_import_reports`, `content_normalize` and
+   `staging_seed` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a

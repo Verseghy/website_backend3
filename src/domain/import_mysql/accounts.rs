@@ -27,6 +27,18 @@
 //! **No message and no part of the report shows an account.** They hold ids,
 //! counts and the fixed names of this module, never a name, an address or a
 //! hash (§6.12), and the `Debug` text of a [`LegacyUser`] holds its id only.
+//!
+//! **V4 seals the three tables** ([`RowDetail::Sealed`]): it compares every
+//! column like that of any other table, but the report gets no digest of a row
+//! or a column of them. An account is a name and an address, which can be
+//! tried against a digest, beside a hash; a role or a grant is one of a
+//! handful of possible rows. One digest over the three tables together
+//! ([`AccountsPart::digest`]) lets two runs be compared
+//! ([`super::digests::sealed_digest`]). It names no account that differs.
+//!
+//! **V3 of `roles`** ([`verify_roles_sequence`]): the import reads that table
+//! and never writes it, but its sequence must not give a role id again that
+//! MySQL issued.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,7 +50,9 @@ use chrono::{DateTime, Utc};
 
 use super::{
     defects::SHOWN_PROBLEMS,
-    tables::{CheckOutcome, RowRefusal},
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
+    resolutions::FileDigest,
+    tables::{CheckOutcome, RowRefusal, verify_sequence},
     values::RowKey,
 };
 use crate::domain::{
@@ -153,6 +167,59 @@ pub fn is_legacy_hash(hash: &str) -> bool {
     })
 }
 
+/// How V4 compares `users` ([`LegacyUser::expected_cells`]).
+pub const USER_DIGESTS: DigestedTable = DigestedTable {
+    table: USERS,
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::transform("pid"),
+        DigestColumn::source(EMAIL_FIELD),
+        DigestColumn::source(NAME_FIELD),
+        DigestColumn::source("password_hash"),
+        DigestColumn::transform("must_change_password"),
+        DigestColumn::transform("temp_password_expires_at"),
+        DigestColumn::transform("temp_password_issued_by"),
+        DigestColumn::transform("token_version"),
+        DigestColumn::transform("active"),
+        DigestColumn::transform("last_login_at"),
+        DigestColumn::transform("totp_secret_encrypted"),
+        DigestColumn::transform("totp_enabled_at"),
+        DigestColumn::transform("totp_last_step"),
+        DigestColumn::transform("anonymised_at"),
+        DigestColumn::source("created_at"),
+        DigestColumn::source("updated_at"),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Sealed,
+};
+
+/// How V4 compares `user_roles` ([`Given::role_cells`]).
+pub const USER_ROLE_DIGESTS: DigestedTable = DigestedTable {
+    table: USER_ROLES,
+    key: &["user_id", "role_id"],
+    columns: &[
+        DigestColumn::source("user_id"),
+        // By the role's name, from the code's mapping.
+        DigestColumn::transform("role_id"),
+    ],
+    detail: RowDetail::Sealed,
+};
+
+/// How V4 compares `user_permissions` ([`Given::permission_cells`]).
+pub const USER_PERMISSION_DIGESTS: DigestedTable = DigestedTable {
+    table: USER_PERMISSIONS,
+    key: &["user_id", "permission"],
+    columns: &[
+        DigestColumn::source("user_id"),
+        DigestColumn::transform("permission"),
+    ],
+    detail: RowDetail::Sealed,
+};
+
 /// A row of the legacy `users`. Its `remember_token` is never read (parity
 /// AUTH-02).
 #[derive(Clone, PartialEq, Eq)]
@@ -209,6 +276,50 @@ impl LegacyUser {
     #[must_use]
     pub fn revision_snapshot(&self, grants: &AccountGrants) -> UserRevision {
         UserRevision::of(&self.name, Some(&self.email), true, grants)
+    }
+
+    /// What V4 expects the account's row to hold, in the order of
+    /// [`USER_DIGESTS`]: the legacy values, and the state of an account that
+    /// has never signed in (the module documentation of
+    /// `tasks::import_mysql::accounts`).
+    ///
+    /// - `pid`: the public id that the run gave the account, as text: a value
+    ///   of the run (§11.2).
+    /// - `snapshot_at`: the run's argument, which stands for a NULL
+    ///   timestamp (§5.2).
+    #[must_use]
+    pub fn expected_cells(&self, pid: &str, snapshot_at: DateTime<Utc>) -> Vec<ExpectedCell> {
+        let instant = |instant: Option<DateTime<Utc>>| {
+            instant.map_or_else(
+                || ExpectedCell::snapshot_at(snapshot_at),
+                |instant| DigestValue::Instant(instant).into(),
+            )
+        };
+        let mut cells = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            ExpectedCell::Run(RunValue::AccountPid, DigestValue::text(pid)),
+            DigestValue::text(&self.email).into(),
+            DigestValue::text(&self.name).into(),
+            DigestValue::text(&self.password).into(),
+            // must_change_password, temp_password_expires_at and
+            // temp_password_issued_by.
+            DigestValue::Flag(false).into(),
+            DigestValue::Null.into(),
+            DigestValue::Null.into(),
+            // token_version, active and last_login_at.
+            DigestValue::Integer(0).into(),
+            DigestValue::Flag(true).into(),
+            DigestValue::Null.into(),
+            // The three TOTP columns, then anonymised_at.
+            DigestValue::Null.into(),
+            DigestValue::Null.into(),
+            DigestValue::Null.into(),
+            DigestValue::Null.into(),
+            instant(self.created_at),
+            instant(self.updated_at),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
     }
 
     /// How many of the account's two instants are NULL.
@@ -274,6 +385,30 @@ pub struct Given<T> {
     pub user_id: i64,
     /// The role or permission.
     pub given: T,
+}
+
+impl Given<Role> {
+    /// What V4 expects the `user_roles` row to hold, in the order of
+    /// [`USER_ROLE_DIGESTS`].
+    #[must_use]
+    pub fn role_cells(&self) -> Vec<ExpectedCell> {
+        vec![
+            DigestValue::Integer(self.user_id).into(),
+            DigestValue::Integer(self.given.id()).into(),
+        ]
+    }
+}
+
+impl Given<Permission> {
+    /// What V4 expects the `user_permissions` row to hold, in the order of
+    /// [`USER_PERMISSION_DIGESTS`].
+    #[must_use]
+    pub fn permission_cells(&self) -> Vec<ExpectedCell> {
+        vec![
+            DigestValue::Integer(self.user_id).into(),
+            DigestValue::text(self.given.name()).into(),
+        ]
+    }
 }
 
 /// The legacy accounts once [`LegacyAccounts::check`] has passed them.
@@ -607,7 +742,59 @@ pub struct AccountCounts {
     pub grants: usize,
 }
 
-/// The report's Accounts part (data-migration.md §11.3): counts only.
+/// V3 of the identity sequence of `roles` ([`verify_roles_sequence`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RolesSequence {
+    /// The id that the sequence gives next, read back; `None` until the
+    /// check has run.
+    pub next_id: Option<i64>,
+    /// How V3 ended.
+    pub v3: CheckOutcome,
+}
+
+/// V3 of `roles` failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "refusing to import: {0} (data-migration.md §10). The import does not write `roles`: the \
+     migration that seeds it sets its sequence (ADR 0007 §3)"
+)]
+pub struct RolesSequenceFailure(String);
+
+/// Runs V3 (data-migration.md §10) on the identity sequence of `roles`,
+/// whose rows the migration seeds with backend1's ids and which stays an
+/// identity column (research: DECISIONS R27 (D126)).
+///
+/// - `source`: the legacy rows, whose role ids the sequence must be past, as
+///   the ids of the code's roles.
+/// - `auto_increment`: the `AUTO_INCREMENT` of the legacy `roles`.
+/// - `next_id`: the id that the target's sequence gives next, read back.
+///
+/// Returns the outcome for the report, also of a failed check.
+pub fn verify_roles_sequence(
+    source: &LegacyAccounts,
+    auto_increment: u64,
+    next_id: i64,
+) -> (RolesSequence, Result<(), RolesSequenceFailure>) {
+    let max_id = source
+        .roles
+        .iter()
+        .map(|role| role.id.get().into())
+        .chain(Role::ALL.into_iter().map(Role::id))
+        .max();
+    let verified = verify_sequence("roles", max_id, auto_increment, next_id);
+    let sequence = RolesSequence {
+        next_id: Some(next_id),
+        v3: if verified.is_ok() {
+            CheckOutcome::Passed
+        } else {
+            CheckOutcome::Failed
+        },
+    };
+    (sequence, verified.map_err(RolesSequenceFailure))
+}
+
+/// The report's Accounts part (data-migration.md §11.3): counts, and one
+/// digest over all accounts together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountsPart {
     /// How many accounts the source has.
@@ -629,6 +816,12 @@ pub struct AccountsPart {
     pub target: AccountCounts,
     /// How V10 ended.
     pub v10: CheckOutcome,
+    /// V3 of the sequence of `roles`, which the step fills in.
+    pub roles_sequence: RolesSequence,
+    /// One digest over every row of `users`, `user_roles` and
+    /// `user_permissions` ([`super::digests::sealed_digest`]), which the step
+    /// fills in; `None` until V4 has passed for all three.
+    pub digest: Option<FileDigest>,
 }
 
 /// V10 failed.
@@ -640,7 +833,8 @@ pub struct AccountsFailure {
 }
 
 /// Runs V10 (data-migration.md §10) and builds the Accounts part, which a
-/// failed check has too.
+/// failed check has too, without the two parts that the step fills in: V3 of
+/// `roles` and the digest.
 ///
 /// - `source`: the legacy rows.
 /// - `checked`: what [`LegacyAccounts::check`] made of them.
@@ -724,6 +918,8 @@ pub fn verify_accounts(
         } else {
             CheckOutcome::Failed
         },
+        roles_sequence: RolesSequence::default(),
+        digest: None,
     };
     let result = if failures.is_empty() {
         Ok(())
@@ -815,7 +1011,9 @@ mod tests {
         *,
     };
     use crate::domain::{
-        import_mysql::tables::TargetRule, password_hash::DUMMY_BCRYPT_HASH, users::UserInput,
+        import_mysql::{digests::testing::row_by_column, tables::TargetRule},
+        password_hash::DUMMY_BCRYPT_HASH,
+        users::UserInput,
     };
 
     /// Account 5 is a writer and a supervisor, 6 has no role, 7 is a writer
@@ -1118,6 +1316,9 @@ mod tests {
                 skipped_links: checked.skipped_links.clone(),
                 target: imported(),
                 v10: CheckOutcome::Passed,
+                // The step fills these two in.
+                roles_sequence: RolesSequence::default(),
+                digest: None,
             }
         );
 
@@ -1425,6 +1626,197 @@ mod tests {
             accounts.permissions[0].name.clone_from(&secret);
             let refusal = accounts.check().expect_err("refused").to_string();
             prop_assert!(!refusal.contains(&secret), "{}", refusal);
+        }
+    }
+
+    #[test]
+    fn v4_expects_an_account_that_has_never_signed_in() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().expect("an instant");
+        let snapshot_at = at("2026-10-23T17:01:02Z");
+        let mut account = user(5, "Egy@Example.test");
+        account.updated_at = Some(at("2022-07-01T08:00:00Z"));
+        let row = row_by_column(&USER_DIGESTS, account.expected_cells("a-pid", snapshot_at));
+        assert_eq!(
+            row,
+            [
+                ("id", DigestValue::Integer(5).into()),
+                (
+                    "pid",
+                    ExpectedCell::Run(RunValue::AccountPid, DigestValue::text("a-pid"))
+                ),
+                ("email", DigestValue::text("Egy@Example.test").into()),
+                ("name", DigestValue::text("Próba Elek").into()),
+                ("password_hash", DigestValue::text(DUMMY_BCRYPT_HASH).into()),
+                ("must_change_password", DigestValue::Flag(false).into()),
+                ("temp_password_expires_at", DigestValue::Null.into()),
+                ("temp_password_issued_by", DigestValue::Null.into()),
+                ("token_version", DigestValue::Integer(0).into()),
+                ("active", DigestValue::Flag(true).into()),
+                ("last_login_at", DigestValue::Null.into()),
+                ("totp_secret_encrypted", DigestValue::Null.into()),
+                ("totp_enabled_at", DigestValue::Null.into()),
+                ("totp_last_step", DigestValue::Null.into()),
+                ("anonymised_at", DigestValue::Null.into()),
+                // NULL in the source, so the run's instant.
+                ("created_at", ExpectedCell::snapshot_at(snapshot_at)),
+                (
+                    "updated_at",
+                    DigestValue::Instant(at("2022-07-01T08:00:00Z")).into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn v4_expects_a_role_by_the_codes_id_and_a_grant_by_its_name() {
+        let checked = accounts().check().expect("as expected");
+        let roles: Vec<_> = checked
+            .roles
+            .iter()
+            .map(|role| row_by_column(&USER_ROLE_DIGESTS, role.role_cells()))
+            .collect();
+        let role = |user_id, role: Role| {
+            [
+                ("user_id", DigestValue::Integer(user_id).into()),
+                ("role_id", DigestValue::Integer(role.id()).into()),
+            ]
+        };
+        assert_eq!(
+            roles,
+            [
+                role(5, Role::Writer),
+                role(7, Role::Writer),
+                role(5, Role::Supervisor),
+            ]
+        );
+        let grants: Vec<_> = checked
+            .permissions
+            .iter()
+            .map(|grant| row_by_column(&USER_PERMISSION_DIGESTS, grant.permission_cells()))
+            .collect();
+        let grant = |permission: &str| {
+            [
+                ("user_id", DigestValue::Integer(7).into()),
+                ("permission", DigestValue::text(permission).into()),
+            ]
+        };
+        assert_eq!(grants, [grant("edit events"), grant("edit canteens")]);
+    }
+
+    /// No report may hold a digest of these tables: an address, a role or a
+    /// grant can be tried against it.
+    #[test]
+    fn the_account_tables_are_sealed() {
+        for table in [USER_DIGESTS, USER_ROLE_DIGESTS, USER_PERMISSION_DIGESTS] {
+            assert_eq!(table.detail, RowDetail::Sealed, "{}", table.table);
+        }
+    }
+
+    #[test]
+    fn v3_of_the_roles_looks_at_the_legacy_ids_and_the_codes() {
+        let source = accounts();
+        let (sequence, verified) = verify_roles_sequence(&source, 5, 5);
+        assert_eq!(
+            (sequence, verified),
+            (
+                RolesSequence {
+                    next_id: Some(5),
+                    v3: CheckOutcome::Passed,
+                },
+                Ok(())
+            )
+        );
+        // A role that the old admin created and deleted, and one with a
+        // greater id that is still there.
+        let mut more = accounts();
+        more.roles.push(LegacyName {
+            id: id(8),
+            ..more.roles[0].clone()
+        });
+        for (source, auto_increment, greatest) in [(&source, 7, 4), (&more, 5, 8)] {
+            let (sequence, verified) = verify_roles_sequence(source, auto_increment, 5);
+            assert_eq!(
+                sequence,
+                RolesSequence {
+                    next_id: Some(5),
+                    v3: CheckOutcome::Failed,
+                }
+            );
+            assert_eq!(
+                verified.expect_err("V3").to_string(),
+                format!(
+                    "refusing to import: V3 failed for `roles`: its sequence gives 5 next, but \
+                     the greatest id is {greatest} and the legacy AUTO_INCREMENT is \
+                     {auto_increment} (data-migration.md §10). The import does not write \
+                     `roles`: the migration that seeds it sets its sequence (ADR 0007 §3)"
+                )
+            );
+        }
+        // Without a legacy role the code's own ids count.
+        let none = LegacyAccounts {
+            roles: Vec::new(),
+            ..accounts()
+        };
+        assert!(verify_roles_sequence(&none, 1, 4).1.is_err());
+        assert!(verify_roles_sequence(&none, 1, 5).1.is_ok());
+    }
+
+    proptest! {
+        // The legacy texts are expected byte for byte, a missing instant is
+        // the run's, and the public id is always a value of the run.
+        #[test]
+        fn v4_expects_the_texts_of_an_account_verbatim(
+            texts in proptest::array::uniform4(any::<String>()),
+            created in proptest::option::of(0_i64..2_000_000_000),
+        ) {
+            let [name, email, password, pid] = texts;
+            let created_at = created.map(|at| DateTime::from_timestamp(at, 0).expect("in range"));
+            let account = LegacyUser {
+                name: name.clone(),
+                password: password.clone(),
+                created_at,
+                ..user(5, &email)
+            };
+            let row = row_by_column(
+                &USER_DIGESTS,
+                account.expected_cells(&pid, DateTime::default()),
+            );
+            prop_assert_eq!(
+                &row[1].1,
+                &ExpectedCell::Run(RunValue::AccountPid, DigestValue::Text(pid))
+            );
+            for ((_, cell), text) in row[2..].iter().zip([email, name, password]) {
+                prop_assert_eq!(cell, &DigestValue::Text(text).into());
+            }
+            prop_assert_eq!(
+                &row[15].1,
+                &created_at.map_or_else(
+                    || ExpectedCell::snapshot_at(DateTime::default()),
+                    |at| DigestValue::Instant(at).into()
+                )
+            );
+        }
+
+        // V3 of the roles is V3 of the greatest id that either side has.
+        #[test]
+        fn v3_of_the_roles_passes_exactly_past_every_role(
+            legacy in proptest::collection::vec(1_usize..12, 0..5),
+            auto_increment in 1_u64..14,
+            next_id in 1_i64..14,
+        ) {
+            let mut source = accounts();
+            let template = source.roles[0].clone();
+            source.roles = legacy
+                .iter()
+                .map(|number| LegacyName { id: id(*number), ..template.clone() })
+                .collect();
+            let greatest = legacy.iter().max().copied().unwrap_or(0).max(Role::ALL.len());
+            let (sequence, verified) = verify_roles_sequence(&source, auto_increment, next_id);
+            let past = next_id > i64::try_from(greatest).expect("small")
+                && next_id.unsigned_abs() >= auto_increment;
+            prop_assert_eq!(verified.is_ok(), past);
+            prop_assert_eq!(sequence.v3 == CheckOutcome::Passed, past);
+            prop_assert_eq!(sequence.next_id, Some(next_id));
         }
     }
 }

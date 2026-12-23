@@ -301,12 +301,12 @@ async fn apply_imports_the_bodies_at_their_fixed_point_and_the_labels_after_d8()
 /// and the pair that D8 made equal is a documented drop of V1.
 fn assert_links_table(run: &Run) {
     assert_eq!(
-        run.table("post_labels"),
+        run.table_without_digests("post_labels"),
         json!({
             "table": "post_labels", "source_table": "posts_pivot_labels_data", "source_rows": 5,
             "rows": 4, "dropped": [], "dropped_rows": 1, "merged": [], "refused": [],
-            "exempted": [], "next_id": null, "checks": { "V1": "passed" }, "files": null,
-            "digests": null,
+            "exempted": [], "next_id": null,
+            "checks": { "V1": "passed", "V4": "passed" }, "files": null,
         })
     );
 }

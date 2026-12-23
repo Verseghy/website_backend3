@@ -53,8 +53,10 @@
 //!   V1 to V3 (§4.2, §4.3, §5.1, §5.4, §10);
 //! - [`files`]: V7, the files that the rows of a table name and what the
 //!   report says about a missing one (§10);
-//! - [`digests`]: V4, the column digests: what a step expected a table to
-//!   hold, column by column, against what is read back from it (§10);
+//! - [`digests`]: V4, the digests: what every step expected its table to hold,
+//!   column by column, against what is read back from it, the digests of the
+//!   rows for the report, and the closed list of the values that the run itself
+//!   makes (§10, §11.2);
 //! - [`times`]: V11, the stored times read back against the legacy values:
 //!   an event's start and end, and a canteen day's date and its audit
 //!   values before the cut-off, give back the Budapest wall time to the
@@ -70,6 +72,9 @@
 //!   fewer than two dishes, imported unchanged and listed (§8.1), and the
 //!   source's side of V11;
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
+//! - [`compare`]: V12, the comparison of the reports of two runs, for the task
+//!   `compare_import_reports`: the rows that differ, by table and id, and the
+//!   other members that do, never a value (§10, §11.2, §11.3);
 //! - [`events`]: the events step's row: the start and the end converted
 //!   from Budapest wall time to instants, and the source's side of V11 (§6.9);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
@@ -104,6 +109,7 @@ pub mod accounts;
 pub mod authors;
 pub mod canteen;
 pub mod colleagues;
+pub mod compare;
 pub mod defects;
 pub mod digests;
 pub mod events;

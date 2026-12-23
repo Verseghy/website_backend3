@@ -23,8 +23,8 @@
 //! yet.
 //!
 //! The table writer (`tasks::import_mysql::writer`) reads the written rows
-//! back and calls [`verify_times`], which fails the run at once, like V1 to
-//! V4, naming the table, the columns and the first rows that differ. No
+//! back once for V4 and V11 and calls [`verify_times`], which fails the run
+//! at once, like V1 to V4, naming the table, the columns and the first rows that differ. No
 //! message shows a value: only table and column names and ids (§11.3).
 
 use std::collections::{BTreeMap, BTreeSet};

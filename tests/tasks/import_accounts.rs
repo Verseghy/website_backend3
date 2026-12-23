@@ -321,31 +321,42 @@ async fn assert_history(ctx: &AppContext, hash: &str) {
 /// The three table reports and the Accounts part, which hold counts.
 fn assert_report(run: &Run) {
     assert_eq!(
-        run.table("users"),
+        run.table_without_digests("users"),
         json!({
             "table": "users", "source_table": "users", "source_rows": 3, "rows": 3,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 51, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null, "digests": null,
+            "next_id": 51,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
+            "files": null,
         })
     );
     assert_eq!(
-        run.table("user_roles"),
+        run.table_without_digests("user_roles"),
         json!({
             "table": "user_roles", "source_table": "model_has_roles", "source_rows": 4, "rows": 3,
             "dropped": [], "dropped_rows": 1, "merged": [], "refused": [], "exempted": [],
-            "next_id": null, "checks": { "V1": "passed" }, "files": null, "digests": null,
+            "next_id": null, "checks": { "V1": "passed", "V4": "passed" }, "files": null,
         })
     );
-    assert_eq!(run.table("user_permissions")["rows"], 2);
+    assert_eq!(run.table_without_digests("user_permissions")["rows"], 2);
     let role = |role: &str, source: usize, dropped: usize| {
         json!({
             "role": role, "source": source, "dropped_orphans": dropped,
             "imported": source - dropped,
         })
     };
+    // The digest over every account: the salt of each hash is in it, so it
+    // differs from run to run of this test, and the caller compares it.
+    let mut accounts = run.summary["accounts"].clone();
+    let digest = accounts
+        .as_object_mut()
+        .and_then(|accounts| accounts.remove("digest"));
     assert_eq!(
-        run.summary["accounts"],
+        digest.as_ref().and_then(Value::as_str).map(str::len),
+        Some(64)
+    );
+    assert_eq!(
+        accounts,
         json!({
             "source_users": 3, "users": 3, "users_without_role": 1, "null_timestamps": 3,
             "roles": [
@@ -358,6 +369,8 @@ fn assert_report(run: &Run) {
                 { "role": "admin", "permission": "edit newsletter" },
             ],
             "v10": "passed",
+            // The four roles, and the fixture's AUTO_INCREMENT after them.
+            "roles_sequence": { "next_id": 5, "v3": "passed" },
         })
     );
 }
@@ -668,4 +681,101 @@ async fn an_imported_account_signs_in_is_rehashed_and_gets_the_sliding_session()
         .await;
     })
     .await;
+}
+
+/// data-migration.md §10 V3, of the identity sequence of `roles`, which the
+/// import does not write: a target whose sequence would give a role id again
+/// that MySQL issued fails both modes, naming the table, and the report says
+/// so. The legacy `roles` had a role 7 once, so its `AUTO_INCREMENT` is 8.
+#[tokio::test]
+async fn a_roles_sequence_behind_the_legacy_one_fails_the_run() {
+    let hash = legacy_hash();
+    let rows = format!(
+        "{}ALTER TABLE roles AUTO_INCREMENT = 8;",
+        account(5, "egy@example.test", &hash)
+    );
+    let runs = failed_runs(&rows).await;
+    for run in &runs {
+        assert_eq!(
+            run.error.as_deref(),
+            Some(
+                "refusing to import: V3 failed for `roles`: its sequence gives 5 next, but the \
+                 greatest id is 4 and the legacy AUTO_INCREMENT is 8 (data-migration.md §10). The \
+                 import does not write `roles`: the migration that seeds it sets its sequence \
+                 (ADR 0007 §3)"
+            )
+        );
+        let accounts = &run.summary["accounts"];
+        assert_eq!(
+            accounts["roles_sequence"],
+            json!({ "next_id": 5, "v3": "failed" })
+        );
+        assert_eq!(accounts["v10"], "passed");
+        assert!(
+            run.markdown
+                .contains("The id that the sequence of roles gives next: 5 (V3: failed)."),
+            "{}",
+            run.markdown
+        );
+    }
+}
+
+/// data-migration.md §11.3: the report has no digest of a row or a column of
+/// the three tables, and one digest over all of them, which is then the only
+/// member that shows a change of theirs. So each of the three has its case
+/// here: another name, a role that another account has, and another direct
+/// permission, each with the counts as they were.
+#[tokio::test]
+async fn the_report_seals_the_accounts_under_one_digest() {
+    let hash = legacy_hash();
+    let source = |name: &str, with_role: u32, permission: u32| {
+        format!(
+            "{}{}INSERT INTO model_has_roles (role_id, model_type, model_id) VALUES \
+             (1, 'App\\\\User', {with_role}); \
+             INSERT INTO model_has_permissions (permission_id, model_type, model_id) VALUES \
+             ({permission}, 'App\\\\User', 5);",
+            account(5, "egy@example.test", &hash).replace("Próba Elek", name),
+            account(6, "ketto@example.test", &hash)
+        )
+    };
+    let report = async |rows: String| {
+        let run = with_importable_source(
+            &rows,
+            |ctx, _url| async move { import(&ctx, "apply").await },
+        )
+        .await;
+        assert_eq!(run.error, None);
+        for table in ["users", "user_roles", "user_permissions"] {
+            let table = run.table(table);
+            assert_eq!(table["sealed"], true, "{table}");
+            assert_eq!(table["row_digests"], Value::Null, "{table}");
+        }
+        let mut accounts = run.summary["accounts"].clone();
+        let digest = accounts["digest"].take();
+        (digest, accounts, run.summary["tables"].clone())
+    };
+
+    // Permission 2 is `edit events` and 3 `edit canteens`, two grants that
+    // the import keeps.
+    let (digest, counts, tables) = report(source("Próba Elek", 5, 2)).await;
+    assert_eq!(digest.as_str().map(str::len), Some(64), "{digest}");
+    let again = report(source("Próba Elek", 5, 2)).await;
+    assert_eq!(
+        (&again.0, &again.1, &again.2),
+        (&digest, &counts, &tables),
+        "the same source gives the same report"
+    );
+    for (changed, rows) in [
+        ("a name", source("Próba Éva", 5, 2)),
+        ("the account that has the role", source("Próba Elek", 6, 2)),
+        ("a direct permission", source("Próba Elek", 5, 3)),
+    ] {
+        let other = report(rows).await;
+        assert_ne!(other.0, digest, "{changed}: the digest does not show it");
+        assert_eq!(
+            (&other.1, &other.2),
+            (&counts, &tables),
+            "{changed}: another member shows it too"
+        );
+    }
 }

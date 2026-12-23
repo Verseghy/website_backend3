@@ -12,7 +12,10 @@ use std::{num::NonZeroU32, path::Path};
 use backend3::{
     domain::{
         import_mysql::{
+            accounts::USER_ROLE_DIGESTS,
             defects::DefectId,
+            digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
+            labels::LABEL_DIGESTS,
             options::Mode,
             resolutions::FileDigest,
             source_session::{AutoIncrement, SourceFacts},
@@ -59,6 +62,14 @@ fn snapshot_at() -> DateTime<Utc> {
 /// A complete row for label `number`, as the labels step makes it.
 fn label(number: u32, name: &str) -> EntityRow<labels::ActiveModel, LabelRevision> {
     let color = "#1e88e5".to_owned();
+    let mut expected: Vec<ExpectedCell> = vec![
+        DigestValue::Integer(number.into()).into(),
+        DigestValue::text(name).into(),
+        DigestValue::text(&color).into(),
+        ExpectedCell::snapshot_at(snapshot_at()),
+        ExpectedCell::snapshot_at(snapshot_at()),
+    ];
+    expected.extend(ExpectedCell::unset_audit());
     EntityRow {
         id: id(number),
         row: labels::ActiveModel {
@@ -76,6 +87,7 @@ fn label(number: u32, name: &str) -> EntityRow<labels::ActiveModel, LabelRevisio
             name: name.to_owned(),
             color,
         },
+        expected: expected.into(),
     }
 }
 
@@ -99,7 +111,7 @@ fn table_reading(
         .map(|row| row.id.get())
         .chain(others.iter().copied())
         .map(i64::from);
-    let mut table = EntityTable::new(SourceRows::new(posts_labels(), read));
+    let mut table = EntityTable::new(SourceRows::new(posts_labels(), read), &LABEL_DIGESTS);
     for row in rows {
         table.add(row);
     }
@@ -135,7 +147,7 @@ async fn write(
             // No column of `labels` names a file, so V7 looks for none.
             storage_root: Path::new("no-such-storage-root"),
         }
-        .write(table, &mut reports)
+        .write(table, None, &mut reports)
         .await
     })
     .await;
@@ -650,6 +662,104 @@ async fn a_drop_that_section_10_does_not_document_for_the_table_fails_v1_and_v2(
     .await;
 }
 
+/// data-migration.md §10 V4: one cell that is changed after the write fails
+/// the run at once, in both modes, naming the table, the column and the row,
+/// and never a value. V1 to V3 see nothing of it. Here a trigger changes the
+/// colour of label 2 once its row is written.
+#[tokio::test]
+async fn v4_names_the_row_and_the_column_of_a_cell_that_changed_after_the_write() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared(
+            "CREATE FUNCTION repaint() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = 2 \
+             THEN UPDATE labels SET color = '#abcdef' WHERE id = 2; END IF; RETURN NULL; END $$; \
+             CREATE TRIGGER repaint AFTER INSERT ON labels FOR EACH ROW EXECUTE FUNCTION repaint()",
+        )
+        .await
+        .expect("a trigger");
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let rows = table([label(1, "Hírek"), label(2, "Sport"), label(3, "Zene")]);
+            let (result, report) = write(db, mode, Some(4), rows).await;
+            let message = result.expect_err("V4").to_string();
+            assert_eq!(
+                message,
+                "refusing to import: V4 failed for `labels`: column `color` holds other values \
+                 than the import computed from the source (id 2) (data-migration.md §10)",
+                "{mode:?}"
+            );
+            assert_eq!(report.checks, PASSED, "{mode:?}: V1 to V3 see no change");
+            assert_eq!(report.digests.outcome(), CheckOutcome::Failed, "{mode:?}");
+            assert_eq!(report.digests.listed_rows(), None, "{mode:?}");
+            let differing: Vec<(&str, String)> = report
+                .digests
+                .columns
+                .iter()
+                .filter(|column| column.outcome() == CheckOutcome::Failed)
+                .map(|column| (column.column, column.differing_text()))
+                .collect();
+            assert_eq!(differing, [("color", "id 2".to_owned())], "{mode:?}");
+            assert_eq!(label_ids(db).await, Vec::<i64>::new(), "rolled back");
+        }
+    })
+    .await;
+}
+
+/// V4 compares a value of the run like every other one, although no digest of
+/// the report covers it: a `snapshot_at` that is not the run's fails the run.
+#[tokio::test]
+async fn v4_compares_a_value_of_the_run_that_no_digest_covers() {
+    with_app(|_router, ctx| async move {
+        let mut moved = label(2, "Sport");
+        moved.row.created_at = Set((snapshot_at() + chrono::TimeDelta::seconds(1)).into());
+        let rows = table([label(1, "Hírek"), moved]);
+        let (result, report) = write(&ctx.db, Mode::DryRun, Some(3), rows).await;
+        let message = result.expect_err("V4").to_string();
+        assert!(
+            message.contains("`created_at`") && message.contains("(id 2)"),
+            "{message}"
+        );
+        assert!(!message.contains("2026-10-23"), "{message}");
+        assert_eq!(report.digests.outcome(), CheckOutcome::Failed);
+    })
+    .await;
+}
+
+/// A step cannot forget a column: the writer refuses a [`DigestedTable`] that
+/// lacks one of the target table's, before it writes and also for a table
+/// without rows, which is what the import of an empty source would catch.
+#[tokio::test]
+async fn a_column_that_v4_does_not_compare_stops_the_run() {
+    static WITHOUT_COLOR: DigestedTable = DigestedTable {
+        table: "labels",
+        key: &["id"],
+        columns: &[
+            DigestColumn::source("id"),
+            DigestColumn::source("name"),
+            DigestColumn::transform("created_at"),
+            DigestColumn::transform("updated_at"),
+            DigestColumn::transform("created_by"),
+            DigestColumn::transform("updated_by"),
+            DigestColumn::transform("deleted_at"),
+            DigestColumn::transform("deleted_by"),
+        ],
+        detail: RowDetail::Listed,
+    };
+    with_app(|_router, ctx| async move {
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let empty = EntityTable::new(SourceRows::new(posts_labels(), []), &WITHOUT_COLOR);
+            let (result, report) = write(&ctx.db, mode, Some(1), empty).await;
+            let message = result.expect_err("a column is missing").to_string();
+            assert!(
+                message.contains("`labels`") && message.contains("`color`"),
+                "{mode:?}: {message}"
+            );
+            assert_eq!(report.checks, NOT_RUN, "{mode:?}");
+            assert_eq!(report.digests.outcome(), CheckOutcome::NotRun, "{mode:?}");
+        }
+    })
+    .await;
+}
+
 /// The assignment of the role `role_id` to the account `user_id`.
 fn assignment(role_id: i64, user_id: i64) -> JoinRow<user_roles::ActiveModel> {
     JoinRow {
@@ -658,6 +768,11 @@ fn assignment(role_id: i64, user_id: i64) -> JoinRow<user_roles::ActiveModel> {
             user_id: Set(user_id),
             role_id: Set(role_id),
         },
+        expected: vec![
+            DigestValue::Integer(user_id).into(),
+            DigestValue::Integer(role_id).into(),
+        ]
+        .into(),
     }
 }
 
@@ -684,7 +799,7 @@ async fn write_assignments_dropping(
 ) -> (Result<()>, TableReport) {
     let source = SourceFacts::checked(Vec::new(), None, snapshot_at()).expect("no timestamp");
     let legacy = SourceTable::from_name("model_has_roles").expect("allow-listed");
-    let mut table = JoinTable::new(legacy, source_rows);
+    let mut table = JoinTable::new(legacy, source_rows, &USER_ROLE_DIGESTS);
     drop(&mut table);
     for row in rows {
         table.add(row);
@@ -714,7 +829,7 @@ async fn write_assignments_dropping(
 }
 
 /// A join table over more than one batch: its rows, one activity entry, V1,
-/// and no revision, sequence, V2 or V3 (data-migration.md §5.1, §5.4).
+/// V4, and no revision, sequence, V2 or V3 (data-migration.md §5.1, §5.4).
 #[tokio::test]
 async fn a_join_table_is_written_with_one_entry_and_no_revision() {
     with_app(|_router, ctx| async move {
@@ -729,6 +844,9 @@ async fn a_join_table_is_written_with_one_entry_and_no_revision() {
         let mut expected = TableReport::join("user_roles", legacy, 601, left_out);
         expected.rows = 600;
         expected.checks.v1 = CheckOutcome::Passed;
+        assert_eq!(report.digests.outcome(), CheckOutcome::Passed);
+        assert_eq!(report.digests.listed_rows(), None, "a sealed table");
+        expected.digests.clone_from(&report.digests);
         assert_eq!(report, expected);
         assert_eq!(
             scalar::<i64>(&ctx.db, "SELECT count(*) FROM user_roles").await,
@@ -749,6 +867,39 @@ async fn a_join_table_is_written_with_one_entry_and_no_revision() {
             (&details["source_rows"], &details["rows"]),
             (&json!(601), &json!(600))
         );
+    })
+    .await;
+}
+
+/// V4 of a join table: a link that points elsewhere after the write leaves
+/// V1's count right and fails V4 in both modes, naming the links by the ids of
+/// their key and never the permission or the role by its name.
+#[tokio::test]
+async fn v4_names_the_link_that_changed_after_the_write() {
+    with_app(|_router, ctx| async move {
+        ctx.db
+            .execute_unprepared(
+                "CREATE FUNCTION promote() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF \
+                 NEW.user_id = 7 THEN UPDATE user_roles SET role_id = 4 WHERE user_id = 7; END \
+                 IF; RETURN NULL; END $$; CREATE TRIGGER promote AFTER INSERT ON user_roles FOR \
+                 EACH ROW EXECUTE FUNCTION promote()",
+            )
+            .await
+            .expect("a trigger");
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let rows = [assignment(1, 5), assignment(1, 7)];
+            let (result, report) = write_assignments(&ctx.db, mode, 3, rows).await;
+            let message = result.expect_err("V4").to_string();
+            assert!(
+                message.starts_with("refusing to import: V4 failed for `user_roles`: ")
+                    && message.contains("user_id 7, role_id 1")
+                    && message.contains("user_id 7, role_id 4")
+                    && !message.contains("user_id 5"),
+                "{mode:?}: {message}"
+            );
+            assert_eq!(report.checks.v1, CheckOutcome::Passed, "{mode:?}");
+            assert_eq!(report.digests.outcome(), CheckOutcome::Failed, "{mode:?}");
+        }
     })
     .await;
 }

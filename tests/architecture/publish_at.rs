@@ -13,7 +13,9 @@
 //! The legacy import leaves the column NULL and has to say so, because its
 //! writer refuses a row with an unset column (`tasks::import_mysql::writer`).
 //! So `publish_at: Set(None)` is allowed in the import task, and nothing
-//! else there.
+//! else there. Its check V4 then compares the stored column with that NULL
+//! (data-migration.md §10), for which the posts' column list names it once:
+//! `DigestColumn::transform("publish_at")`, in [`IMPORT_COLUMN_LIST`] alone.
 //!
 //! Limits: a text check, like the rest of `tests/architecture.rs`. A query
 //! that loads whole rows selects the column too, which the check does not
@@ -33,6 +35,9 @@ const DEFINITIONS: &[&str] = &[
     "migration/src/m20261207_200000_posts.rs",
     "src/models/_entities/posts.rs",
 ];
+
+/// The file with the columns of `posts` that the import's check V4 compares.
+const IMPORT_COLUMN_LIST: &str = "src/domain/import_mysql/posts.rs";
 
 /// The lowercase words of one identifier, in snake, camel or upper case:
 /// `PublishAt`, `publishAt` and `PUBLISH_AT` are all `publish`, `at`.
@@ -85,6 +90,23 @@ fn is_set_to_null(pieces: &[Piece], index: usize) -> bool {
     ])
 }
 
+/// Whether the string literal at `pieces[index]` is the whole argument of
+/// `DigestColumn::transform(...)`: the column as V4 compares it with the
+/// value that the import computes, which is NULL on every row.
+fn is_a_compared_column(pieces: &[Piece], index: usize) -> bool {
+    let word = |text: &str| Piece::Word(text.to_owned());
+    index
+        .checked_sub(4)
+        .and_then(|start| pieces.get(start..index))
+        == Some(&[
+            word("DigestColumn"),
+            Piece::PathSep,
+            word("transform"),
+            Piece::Punct('('),
+        ])
+        && pieces.get(index + 1) == Some(&Piece::Punct(')'))
+}
+
 /// The lines of `source` that name the column.
 ///
 /// - `relative`: the file's path below the repository root.
@@ -102,6 +124,7 @@ fn uses(relative: &Path, source: &str) -> Vec<usize> {
             .collect();
     }
     let in_import = relative.starts_with(Path::new("src").join(IMPORT_TASK_DIR));
+    let in_column_list = relative == Path::new(IMPORT_COLUMN_LIST);
     let (pieces, lines): (Vec<Piece>, Vec<usize>) = pieces(source).into_iter().unzip();
     pieces
         .iter()
@@ -111,7 +134,12 @@ fn uses(relative: &Path, source: &str) -> Vec<usize> {
                 names_the_column(name)
                     && !(in_import && name == "publish_at" && is_set_to_null(&pieces, *index))
             }
-            Piece::Literal(text) => names_the_column(text),
+            Piece::Literal(text) => {
+                names_the_column(text)
+                    && !(in_column_list
+                        && text == "publish_at"
+                        && is_a_compared_column(&pieces, *index))
+            }
             Piece::PathSep | Piece::Punct(_) => false,
         })
         .map(|(index, _)| lines[index])
@@ -222,4 +250,24 @@ fn the_import_may_only_set_the_column_to_null() {
         uses(other, "fn f() { ActiveModel { publish_at: Set(None) } }"),
         [1]
     );
+}
+
+#[test]
+fn only_the_imports_column_list_may_name_the_column_to_check_its_null() {
+    let list = Path::new(IMPORT_COLUMN_LIST);
+    let compared = r#"const C: [DigestColumn; 1] = [DigestColumn::transform("publish_at")];"#;
+    assert_eq!(uses(list, compared), [0; 0]);
+    for source in [
+        // The legacy row has no such value.
+        r#"const C: [DigestColumn; 1] = [DigestColumn::source("publish_at")];"#,
+        r#"const C: [Other; 1] = [Other::transform("publish_at")];"#,
+        r#"fn f() { DigestColumn::transform("publish_at IS NULL") }"#,
+        r#"const C: &str = "publish_at";"#,
+        "fn f() { row.publish_at }",
+    ] {
+        assert_eq!(uses(list, source), [1], "{source}");
+    }
+    for path in ["src/domain/import_mysql/pages.rs", "src/models/posts.rs"] {
+        assert_eq!(uses(Path::new(path), compared), [1], "{path}");
+    }
 }

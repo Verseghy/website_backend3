@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     domain::import_mysql::{
-        colleagues::{LEGACY_TABLE, LegacyColleague},
+        colleagues::{DIGESTS, LEGACY_TABLE, LegacyColleague},
         report::ReportParts,
         source_tables::SourceTable,
     },
@@ -89,12 +89,15 @@ pub async fn import(
     source: &Decoded<Vec<LegacyColleague>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(source.read.clone());
+    let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
     let snapshot_at = writer.snapshot_at.fixed_offset();
     for colleague in &source.rows {
         match colleague.import() {
             Ok((snapshot, exempted)) => {
                 table.exempted.extend(exempted);
+                let expected = colleague
+                    .expected_cells(&snapshot, writer.snapshot_at)
+                    .into();
                 table.add(EntityRow {
                     id: colleague.id,
                     row: colleagues::ActiveModel {
@@ -114,10 +117,11 @@ pub async fn import(
                         deleted_by: Set(None),
                     },
                     snapshot,
+                    expected,
                 });
             }
             Err(refused) => table.refuse(colleague.id, refused),
         }
     }
-    writer.write(table, &mut parts.tables).await
+    writer.write(table, None, &mut parts.tables).await
 }

@@ -41,8 +41,11 @@ use std::{
     num::NonZeroU32,
 };
 
+use chrono::{DateTime, Utc};
+
 use super::{
     defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
     resolutions::LabelDuplicate,
     tables::ExemptedRow,
 };
@@ -56,6 +59,38 @@ pub const LEGACY_TABLE: &str = "posts_labels";
 
 /// The legacy join table of posts and labels.
 pub const LEGACY_LINK_TABLE: &str = "posts_pivot_labels_data";
+
+/// How V4 compares `labels` ([`LegacyLabel::expected_cells`]). The rows are
+/// listed in the report: the public label pages show every one.
+pub const LABEL_DIGESTS: DigestedTable = DigestedTable {
+    table: "labels",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(NAME_FIELD),
+        DigestColumn::source(COLOR_FIELD),
+        DigestColumn::transform("created_at"),
+        DigestColumn::transform("updated_at"),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
+
+/// How V4 compares `post_labels` ([`LegacyPostLabel::expected_cells`]). The
+/// label is the import's, because D8 re-points it. The rows are listed: they
+/// hold two ids, which their key shows anyway.
+pub const POST_LABEL_DIGESTS: DigestedTable = DigestedTable {
+    table: "post_labels",
+    key: &["post_id", "label_id"],
+    columns: &[
+        DigestColumn::source("post_id"),
+        DigestColumn::transform("label_id"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `posts_labels`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +135,24 @@ impl LegacyLabel {
             color: self.color.clone(),
         }
     }
+
+    /// What V4 expects the label's row to hold, in the order of
+    /// [`LABEL_DIGESTS`].
+    ///
+    /// - `snapshot_at`: the run's argument, which stands for the timestamps
+    ///   that the legacy table does not have.
+    #[must_use]
+    pub fn expected_cells(&self, snapshot_at: DateTime<Utc>) -> Vec<ExpectedCell> {
+        let mut cells = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::text(&self.name).into(),
+            DigestValue::text(&self.color).into(),
+            ExpectedCell::snapshot_at(snapshot_at),
+            ExpectedCell::snapshot_at(snapshot_at),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
+    }
 }
 
 /// A row of the legacy `posts_pivot_labels_data`: a post carries a label.
@@ -109,6 +162,19 @@ pub struct LegacyPostLabel {
     pub label_id: i64,
     /// The post (`posts_id`).
     pub post_id: i64,
+}
+
+impl LegacyPostLabel {
+    /// What V4 expects the link's row to hold, in the order of
+    /// [`POST_LABEL_DIGESTS`]: the link as [`PostLinks::iter`] gives it, after
+    /// D8.
+    #[must_use]
+    pub fn expected_cells(&self) -> Vec<ExpectedCell> {
+        vec![
+            DigestValue::Integer(self.post_id).into(),
+            DigestValue::Integer(self.label_id).into(),
+        ]
+    }
 }
 
 /// The labels of the legacy posts after D8 (data-migration.md §6.3): every
@@ -356,6 +422,7 @@ mod tests {
     use crate::domain::{
         import_mysql::{
             defects::{DefectDetector, DefectOutcome, DefectsPart},
+            digests::testing::row_by_column,
             options::Mode,
             resolutions::parse,
             tables::Exemption,
@@ -714,6 +781,50 @@ mod tests {
             prop_assert_eq!(
                 labels.iter().map(|label| label.posts).sum::<usize>(),
                 links.iter().filter(|link| link.label_id < 6).count()
+            );
+        }
+    }
+
+    #[test]
+    fn v4_expects_the_label_as_stored_with_the_runs_instants() {
+        let at = "2026-10-23T17:01:02Z".parse().expect("an instant");
+        assert_eq!(
+            row_by_column(
+                &LABEL_DIGESTS,
+                label(" Hírek ", "#A0b1C2").expected_cells(at)
+            ),
+            [
+                ("id", DigestValue::Integer(7).into()),
+                ("name", DigestValue::text(" Hírek ").into()),
+                ("color", DigestValue::text("#A0b1C2").into()),
+                ("created_at", ExpectedCell::snapshot_at(at)),
+                ("updated_at", ExpectedCell::snapshot_at(at)),
+            ]
+        );
+    }
+
+    proptest! {
+        // Any stored text is expected byte for byte, and a link's cells are
+        // its two ids, each in its own column.
+        #[test]
+        fn v4_expects_every_text_and_every_id_of_a_link_verbatim(
+            name in any::<String>(),
+            color in any::<String>(),
+            post_id in any::<i64>(),
+            label_id in any::<i64>(),
+        ) {
+            let row = row_by_column(
+                &LABEL_DIGESTS,
+                label(&name, &color).expected_cells(DateTime::default()),
+            );
+            prop_assert_eq!(&row[1].1, &DigestValue::Text(name).into());
+            prop_assert_eq!(&row[2].1, &DigestValue::Text(color).into());
+            prop_assert_eq!(
+                row_by_column(&POST_LABEL_DIGESTS, link(post_id, label_id).expected_cells()),
+                [
+                    ("post_id", DigestValue::Integer(post_id).into()),
+                    ("label_id", DigestValue::Integer(label_id).into()),
+                ]
             );
         }
     }

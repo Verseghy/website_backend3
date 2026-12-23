@@ -65,10 +65,12 @@
 //! have rendered it. The research counted no entity in the titles but did
 //! not look for tags (ADR 0020, "Context"), so every run checks it.
 //!
-//! V4 ([`super::digests`]) compares every column of [`DIGEST_COLUMNS`] with
-//! what the step computed: the verbatim columns with the legacy row, and the
-//! description, the gallery and the date with their transforms. The bodies
-//! (`content`, `content_text`) are V5's, which comes with its own slice.
+//! V4 ([`super::digests`]) compares every column of [`DIGESTS`] with what the
+//! step computed ([`LegacyPost::expected_cells`]): the verbatim columns with
+//! the legacy row, and the others with their transforms, the body's four
+//! columns with what the content write service made of the legacy body
+//! ([`ImportedBody`]). That the service's output is right is V5's, which
+//! comes with its own slice; V4 says that the row holds it.
 //!
 //! No message shows a stored value: the gallery's refusals and exemptions
 //! name the entry's place, never its file name.
@@ -79,7 +81,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::{
-    digests::{ColumnSource, DigestColumn, DigestValue, ExpectedCell},
+    digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
     post_dates::PostDates,
     tables::{ExemptedRow, Exemption, TargetRule},
     values::RowKey,
@@ -119,39 +121,42 @@ pub const CREATED_AT_COLUMN: &str = "created_at";
 /// The target column of the instant the post was last changed.
 pub const UPDATED_AT_COLUMN: &str = "updated_at";
 
-/// A column that V4 compares with the legacy row's value.
-const fn source(name: &'static str) -> DigestColumn {
-    DigestColumn {
-        name,
-        source: ColumnSource::Source,
-    }
-}
-
-/// A column that V4 compares with the output of a transform.
-const fn transform(name: &'static str) -> DigestColumn {
-    DigestColumn {
-        name,
-        source: ColumnSource::Transform,
-    }
-}
-
-/// The columns of `posts` that V4 compares, in the order of
-/// [`PostColumns::values`]. The bodies are V5's, and the columns that every
-/// imported row sets to NULL (§5.4) come from no legacy value.
-pub const DIGEST_COLUMNS: [DigestColumn; 12] = [
-    source(TITLE_FIELD),
-    source(COLOR_FIELD),
-    transform(DESCRIPTION_FIELD),
-    source(INDEX_IMAGE_FIELD),
-    source(AUTHOR_ID_FIELD),
-    transform(IMAGES_FIELD),
-    transform(DATE_FIELD),
-    source(FEATURED_FIELD),
-    source(PUBLISHED_FIELD),
-    source(PREVIEW_TOKEN_COLUMN),
-    source(CREATED_AT_COLUMN),
-    source(UPDATED_AT_COLUMN),
-];
+/// How V4 compares `posts` ([`LegacyPost::expected_cells`]). The rows are
+/// listed in the report: a published post is public, and a draft's row holds
+/// a body, the names of its image files or a legacy preview token, none of
+/// which anybody can guess (data-migration.md §11.3 weighs a draft without a
+/// body).
+pub const DIGESTS: DigestedTable = DigestedTable {
+    table: "posts",
+    key: &["id"],
+    columns: &[
+        DigestColumn::source("id"),
+        DigestColumn::source(TITLE_FIELD),
+        DigestColumn::source(COLOR_FIELD),
+        DigestColumn::transform(DESCRIPTION_FIELD),
+        DigestColumn::transform("content"),
+        DigestColumn::transform("content_text"),
+        DigestColumn::transform("content_policy"),
+        DigestColumn::transform("content_mac"),
+        DigestColumn::source(INDEX_IMAGE_FIELD),
+        DigestColumn::source(AUTHOR_ID_FIELD),
+        DigestColumn::transform(IMAGES_FIELD),
+        DigestColumn::transform(DATE_FIELD),
+        DigestColumn::source(FEATURED_FIELD),
+        DigestColumn::source(PUBLISHED_FIELD),
+        DigestColumn::source(PREVIEW_TOKEN_COLUMN),
+        // Reserved for scheduled publishing: NULL on every row (ADR 0018
+        // §1.6).
+        DigestColumn::transform("publish_at"),
+        DigestColumn::source(CREATED_AT_COLUMN),
+        DigestColumn::source(UPDATED_AT_COLUMN),
+        DigestColumn::transform("created_by"),
+        DigestColumn::transform("updated_by"),
+        DigestColumn::transform("deleted_at"),
+        DigestColumn::transform("deleted_by"),
+    ],
+    detail: RowDetail::Listed,
+};
 
 /// A row of the legacy `posts_data`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,56 +335,20 @@ pub struct ImportedPost {
     pub updated_at: DateTime<Utc>,
 }
 
-/// The values of the columns that V4 compares, from the import's side or
-/// from a row read back from the table. One type for both sides, so that
-/// the two lists of values cannot differ in their order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PostColumns<'a> {
-    /// `title`.
-    pub title: &'a str,
-    /// `color`.
-    pub color: &'a str,
-    /// `description`.
-    pub description: Option<&'a str>,
-    /// `index_image`.
-    pub index_image: Option<&'a str>,
-    /// `author_id`.
-    pub author_id: Option<i64>,
-    /// `images`, the stored JSON array.
-    pub images: &'a Value,
-    /// `date`, the stored instant.
-    pub date: Option<DateTime<Utc>>,
-    /// `featured`.
-    pub featured: bool,
-    /// `published`.
-    pub published: bool,
-    /// `preview_token`.
-    pub preview_token: &'a str,
-    /// `created_at`.
-    pub created_at: DateTime<Utc>,
-    /// `updated_at`.
-    pub updated_at: DateTime<Utc>,
-}
-
-impl PostColumns<'_> {
-    /// The values, in the order of [`DIGEST_COLUMNS`].
-    #[must_use]
-    pub fn values(&self) -> [DigestValue; DIGEST_COLUMNS.len()] {
-        [
-            DigestValue::Text(self.title.to_owned()),
-            DigestValue::Text(self.color.to_owned()),
-            DigestValue::optional_text(self.description),
-            DigestValue::optional_text(self.index_image),
-            DigestValue::optional_integer(self.author_id),
-            DigestValue::Json(self.images.clone()),
-            DigestValue::optional_instant(self.date),
-            DigestValue::Flag(self.featured),
-            DigestValue::Flag(self.published),
-            DigestValue::Text(self.preview_token.to_owned()),
-            DigestValue::Instant(self.created_at),
-            DigestValue::Instant(self.updated_at),
-        ]
-    }
+/// The four columns of a post's body as the content write service made them
+/// from the legacy body, for V4.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedBody<'a> {
+    /// `content`, the normaliser's and the sanitiser's output.
+    pub html: &'a str,
+    /// `content_text`, its plain-text copy.
+    pub text: &'a str,
+    /// `content_policy`, the sanitiser's policy.
+    pub policy: &'a str,
+    /// `content_mac`, the integrity tag of `html` in the post's row. It is
+    /// made with the deployment's key, so another deployment's import
+    /// stores another one (§11.2).
+    pub tag: String,
 }
 
 impl LegacyPost {
@@ -568,40 +537,54 @@ impl LegacyPost {
             .collect()
     }
 
-    /// What V4 expects the post's row to hold, in the order of
-    /// [`DIGEST_COLUMNS`]: the legacy values of the verbatim columns, and the
-    /// output of the transforms for the others. A new preview token is left
-    /// out (§11.2).
+    /// What V4 expects the post's row to hold, in the order of [`DIGESTS`]:
+    /// the legacy values of the verbatim columns, and the output of the
+    /// transforms for the others. A new preview token and the body's tag are
+    /// values of the run (§11.2).
     ///
     /// - `imported`: what [`Self::import`] made of this post.
+    /// - `body`: what the content write service made of the legacy body;
+    ///   `None` for a post without one, whose body is NULL (D4), with no
+    ///   search text, no policy and no tag.
     #[must_use]
-    pub fn expected_cells(&self, imported: &ImportedPost) -> Vec<ExpectedCell> {
-        let images = imported.gallery.to_json();
-        let columns = PostColumns {
-            title: &self.title,
-            color: &self.color,
-            description: imported.description.as_deref(),
-            index_image: self.index_image.as_deref(),
-            author_id: self.author_id,
-            images: &images,
-            date: imported.midnight,
-            featured: self.featured,
-            published: self.published,
-            preview_token: self.preview_token.as_deref().unwrap_or_default(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
+    pub fn expected_cells(
+        &self,
+        imported: &ImportedPost,
+        body: Option<&ImportedBody<'_>>,
+    ) -> Vec<ExpectedCell> {
+        let preview_token = match (&self.preview_token, &imported.preview_token) {
+            (_, PreviewToken::New(token)) => {
+                ExpectedCell::Run(RunValue::NewPreviewToken, DigestValue::text(token))
+            }
+            (legacy, PreviewToken::Legacy(_)) => {
+                DigestValue::optional_text(legacy.as_deref()).into()
+            }
         };
-        DIGEST_COLUMNS
-            .iter()
-            .zip(columns.values())
-            .map(|(column, value)| {
-                if column.name == PREVIEW_TOKEN_COLUMN && imported.preview_token.is_new() {
-                    ExpectedCell::Generated
-                } else {
-                    ExpectedCell::Value(value)
-                }
-            })
-            .collect()
+        let tag = body.map_or(ExpectedCell::Value(DigestValue::Null), |body| {
+            ExpectedCell::Run(RunValue::ContentMac, DigestValue::text(&body.tag))
+        });
+        let mut cells: Vec<ExpectedCell> = vec![
+            DigestValue::Integer(self.id.get().into()).into(),
+            DigestValue::text(&self.title).into(),
+            DigestValue::text(&self.color).into(),
+            DigestValue::optional_text(imported.description.as_deref()).into(),
+            DigestValue::optional_text(body.map(|body| body.html)).into(),
+            DigestValue::text(body.map_or("", |body| body.text)).into(),
+            DigestValue::optional_text(body.map(|body| body.policy)).into(),
+            tag,
+            DigestValue::optional_text(self.index_image.as_deref()).into(),
+            DigestValue::optional_integer(self.author_id).into(),
+            DigestValue::Json(imported.gallery.to_json()).into(),
+            DigestValue::optional_instant(imported.midnight).into(),
+            DigestValue::Flag(self.featured).into(),
+            DigestValue::Flag(self.published).into(),
+            preview_token,
+            DigestValue::Null.into(),
+            DigestValue::Instant(self.created_at).into(),
+            DigestValue::Instant(self.updated_at).into(),
+        ];
+        cells.extend(ExpectedCell::unset_audit());
+        cells
     }
 }
 
@@ -881,11 +864,12 @@ mod tests {
 
     /// The expected cell of the `date` column, the stored midnight (V4).
     fn date_cell(legacy: &LegacyPost, imported: &ImportedPost) -> ExpectedCell {
-        let date = DIGEST_COLUMNS
+        let date = DIGESTS
+            .columns
             .iter()
             .position(|column| column.name == DATE_FIELD)
             .expect("compared");
-        legacy.expected_cells(imported).swap_remove(date)
+        legacy.expected_cells(imported, None).swap_remove(date)
     }
 
     #[test]
@@ -1392,21 +1376,33 @@ mod tests {
     }
 
     #[test]
-    fn the_expected_cells_hold_the_legacy_values_and_the_transforms_without_a_new_token() {
+    fn the_expected_cells_hold_the_legacy_values_the_transforms_and_the_runs_values() {
         let legacy = LegacyPost {
             images: json!({ "1": name('b', "jpg"), "0": name('a', "jpg") }),
             description: Some(" ".to_owned()),
             ..post()
         };
         let (imported, _) = imported(&legacy).expect("imported");
-        let cells = legacy.expected_cells(&imported);
-        let value = |text: &str| ExpectedCell::Value(DigestValue::Text(text.to_owned()));
+        let body = ImportedBody {
+            html: "<p>Törzs</p>",
+            text: "Törzs",
+            policy: "content-v3",
+            tag: "a tag".to_owned(),
+        };
+        let value = |text: &str| ExpectedCell::Value(DigestValue::text(text));
+        let null = || ExpectedCell::Value(DigestValue::Null);
+        let cells = legacy.expected_cells(&imported, Some(&body));
         assert_eq!(
             cells,
             [
+                ExpectedCell::Value(DigestValue::Integer(legacy.id.get().into())),
                 value(" Ballagás  2019 "),
                 value("#A0b1C2"),
-                ExpectedCell::Value(DigestValue::Null),
+                null(),
+                value("<p>Törzs</p>"),
+                value("Törzs"),
+                value("content-v3"),
+                ExpectedCell::Run(RunValue::ContentMac, DigestValue::text("a tag")),
                 value(&format!("index/{}", name('e', "JPG"))),
                 ExpectedCell::Value(DigestValue::Integer(4)),
                 ExpectedCell::Value(DigestValue::Json(json!([
@@ -1417,68 +1413,49 @@ mod tests {
                 ExpectedCell::Value(DigestValue::Flag(true)),
                 ExpectedCell::Value(DigestValue::Flag(true)),
                 value(&"x".repeat(80)),
+                null(),
                 ExpectedCell::Value(DigestValue::Instant(instant("2019-05-03T08:15:00Z"))),
                 ExpectedCell::Value(DigestValue::Instant(instant("2019-05-04T09:00:30Z"))),
+                null(),
+                null(),
+                null(),
+                null(),
             ]
         );
-        // The row read back gives the same values in the same order.
-        let images = imported.gallery.to_json();
-        let found = PostColumns {
-            title: &imported.title,
-            color: &imported.color,
-            description: imported.description.as_deref(),
-            index_image: imported.index_image.as_deref(),
-            author_id: imported.author_id,
-            images: &images,
-            date: imported.midnight,
-            featured: imported.featured,
-            published: imported.published,
-            preview_token: imported.preview_token.as_str(),
-            created_at: imported.created_at,
-            updated_at: imported.updated_at,
-        };
-        assert_eq!(
-            cells,
-            found.values().map(ExpectedCell::Value).to_vec(),
-            "the found values"
-        );
+        assert_eq!(cells.len(), DIGESTS.columns.len());
 
+        // A draft without a body and without a token: the new token is the
+        // run's, and the body's columns are empty.
         let draft = LegacyPost {
             preview_token: None,
             published: false,
+            content: None,
             ..legacy
         };
         let gallery = draft.gallery().expect("a gallery");
         let (imported, _) = draft
             .import(gallery, &PostDates::default(), || "n".repeat(32))
             .expect("imported");
-        let cells = draft.expected_cells(&imported);
-        let token = DIGEST_COLUMNS
-            .iter()
-            .position(|column| column.name == PREVIEW_TOKEN_COLUMN)
-            .expect("compared");
-        assert_eq!(cells[token], ExpectedCell::Generated);
-        assert_eq!(
-            cells
+        let cells = draft.expected_cells(&imported, None);
+        let cell = |name: &str| {
+            let index = DIGESTS
+                .columns
                 .iter()
-                .filter(|cell| **cell == ExpectedCell::Generated)
-                .count(),
-            1
+                .position(|column| column.name == name)
+                .expect("compared");
+            cells[index].clone()
+        };
+        assert_eq!(
+            cell(PREVIEW_TOKEN_COLUMN),
+            ExpectedCell::Run(
+                RunValue::NewPreviewToken,
+                DigestValue::text(&"n".repeat(32))
+            )
         );
-    }
-
-    #[test]
-    fn every_compared_column_is_named_once_and_only_the_transforms_are_marked_so() {
-        let mut names: Vec<&str> = DIGEST_COLUMNS.iter().map(|column| column.name).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), DIGEST_COLUMNS.len());
-        let transformed: Vec<&str> = DIGEST_COLUMNS
-            .iter()
-            .filter(|column| column.source == ColumnSource::Transform)
-            .map(|column| column.name)
-            .collect();
-        assert_eq!(transformed, [DESCRIPTION_FIELD, IMAGES_FIELD, DATE_FIELD]);
+        assert_eq!(cell("content"), null());
+        assert_eq!(cell("content_text"), value(""));
+        assert_eq!(cell("content_policy"), null());
+        assert_eq!(cell("content_mac"), null());
     }
 
     /// A gallery name of the required form, or one that is not.

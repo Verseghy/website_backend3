@@ -1,5 +1,6 @@
 //! Task tests; `cargo loco generate task` adds a module per task here.
 
+pub(crate) mod compare_import_reports;
 mod content_normalize;
 mod create_account;
 mod enqueue_media_trash_purge;
@@ -16,6 +17,8 @@ mod import_canteen;
 mod import_colleagues;
 #[cfg(feature = "import-mysql")]
 mod import_defects;
+#[cfg(feature = "import-mysql")]
+mod import_determinism;
 #[cfg(feature = "import-mysql")]
 mod import_events;
 #[cfg(feature = "import-mysql")]
