@@ -54,7 +54,7 @@ use crate::{
 };
 
 /// The index image of every published post.
-const INDEX_IMAGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg";
+pub(super) const INDEX_IMAGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg";
 
 /// A body as the legacy editor stored it: letters and a space as entities.
 const ENTITIES: &str = "<p>K&ouml;nyvt&aacute;ri&nbsp;h&iacute;rek &amp; <b>r&oacute;ka</b></p>";
@@ -83,11 +83,11 @@ const SHAPED_IMAGES: &str = concat!(
 const UNPLANNED: &str = r#"<div class="doboz"><p>Doboz</p></div>"#;
 
 /// A legacy post: its id, whether it is published, its title and its body.
-type Row<'a> = (u32, bool, &'a str, Option<&'a str>);
+pub(super) type Row<'a> = (u32, bool, &'a str, Option<&'a str>);
 
 /// The SQL of the author 4 and of `posts`. No body or title may hold an
 /// apostrophe or a backslash.
-fn posts_sql(posts: &[Row<'_>]) -> String {
+pub(super) fn posts_sql(posts: &[Row<'_>]) -> String {
     let mut sql = "INSERT INTO posts_authors (id, name) VALUES (4, 'Próba Író'); ".to_owned();
     for (id, published, title, content) in posts {
         let content = content.map_or("NULL".to_owned(), |body| format!("'{body}'"));
@@ -124,7 +124,7 @@ fn accept(id: u32, body: &str) -> String {
 }
 
 /// Asserts that no run left a row in the target.
-async fn assert_nothing_written(ctx: &AppContext, case: &str) {
+pub(super) async fn assert_nothing_written(ctx: &AppContext, case: &str) {
     for (table, rows) in target_row_counts(&ctx.db).await {
         assert_eq!(rows, 0, "{case}: {table}");
     }
@@ -295,7 +295,7 @@ async fn apply_imports_the_bodies_at_their_fixed_point_and_the_labels_after_d8()
                     "{path}"
                 );
             }
-            Box::pin(assert_content_normalize_finds_nothing(&ctx)).await;
+            Box::pin(assert_content_normalize_finds_nothing(&ctx, 6)).await;
         })
         .await;
     })
@@ -398,7 +398,7 @@ fn assert_sheet_lists(sheet: &str) {
 
 /// V13 (data-migration.md §10): a dry run of `content_normalize` after the
 /// import leaves every body as it is.
-async fn assert_content_normalize_finds_nothing(ctx: &AppContext) {
+pub(super) async fn assert_content_normalize_finds_nothing(ctx: &AppContext, bodies: usize) {
     let report = ScratchDir::new("import-then-normalize");
     let options = NormalizeOptions {
         mode: Mode::DryRun,
@@ -421,7 +421,7 @@ async fn assert_content_normalize_finds_nothing(ctx: &AppContext) {
     let summary: Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(
         summary["totals"]["posts"],
-        json!({ "read": 6, "left": 6, "retag": 0, "rewrite": 0, "refused": 0, "skipped": 0 })
+        json!({ "read": bodies, "left": bodies, "retag": 0, "rewrite": 0, "refused": 0, "skipped": 0 })
     );
 }
 

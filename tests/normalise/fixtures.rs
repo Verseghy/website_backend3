@@ -5,9 +5,11 @@
 //! Each fixture is a pair of files: `<name>.html`, a legacy body, and
 //! `<name>.out.html`, what the normaliser must write for it. Both are read
 //! as bytes, so a trailing newline is part of the fixture. The name starts
-//! with the step it shows (`n0-`, `n1-`, `n2-`, `n3-`, `n5-`, `n5b-`,
-//! `n6-`, `n7-`, `n8-`, `n9-`) or with `alt-` for the images without alt text. For every
-//! pair the runner checks:
+//! with the step it shows (`n0-`, `n1-`, `n2-`, `n3-`, `n4-`, `n5-`, `n5b-`,
+//! `n6-`, `n7-`, `n8-`, `n9-`) or with `alt-` for the images without alt text. Every
+//! pair is normalised as the importer normalises the body of post 91
+//! ([`settle`]), so that an `n4-` pair can turn inline images into files. For
+//! every pair the runner checks:
 //!
 //! - the output equals the expected file, byte for byte;
 //! - the expected file is the normaliser's fixed point: normalising it
@@ -15,8 +17,8 @@
 //!   observations (P4);
 //! - the step the name gives fired: an `n1-` fixture records an N1 hit or
 //!   an unplanned removal (a wrapper that N1 leaves for review), an `n2-`
-//!   fixture an N2 hit, an `n3-` fixture an N3 hit, an `n5-` fixture an N5
-//!   hit, an `n5b-` fixture an N5b hit, an `n6-`
+//!   fixture an N2 hit, an `n3-` fixture an N3 hit, an `n4-` fixture an N4
+//!   hit, an `n5-` fixture an N5 hit, an `n5b-` fixture an N5b hit, an `n6-`
 //!   fixture an N6 hit or a dead-host occurrence, an `n7-` fixture an N7
 //!   hit or an unplanned removal, an `alt-` fixture an image without alt
 //!   text, and an `n0-`, `n8-` or `n9-` fixture no hit at all, because
@@ -45,15 +47,21 @@
 //!
 //! The admin's editor round trip, the third check of N9, reads the same
 //! `.out.html` files (ADR 0013 §10, editor.md §13.4): so far the `n1-`,
-//! `n2-`, `n5b-` and `alt-` ones, in `admin/src/rich-text/normaliser-round-trip.test.ts`; the
+//! `n2-`, `n4-`, `n5b-` and `alt-` ones, in `admin/src/rich-text/normaliser-round-trip.test.ts`; the
 //! rest join it with N5b's structure rules. It must expect the outputs of
 //! [`NOT_YET_EDITOR_FORM`] to change. The fixtures are invented markup,
 //! never production content (CLAUDE.md, public-safety rules).
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use backend3::domain::normalise::{Rule, Step, check_fixed_point, normalise};
-use backend3::domain::rich_text::{Sanitizer, html_to_search_text};
+use backend3::domain::{
+    image_optimise::{Dimensions, ImageFormat, ImageHeader, PixelBudget, inspect},
+    normalise::{
+        InlineImageFolder, InlineImages, NormaliseError, Normalised, Rule, Step, check_fixed_point,
+        normalise, normalise_with_images,
+    },
+    rich_text::{Sanitizer, html_to_search_text, integrity::ContentEntity},
+};
 
 use super::sanitizer;
 use crate::support::repository_root;
@@ -145,7 +153,7 @@ const CRLF_INPUTS: &[&str] = &["n0-upper-case-markup", "n3-center-around-embed"]
 
 /// The name prefixes a fixture may start with.
 const PREFIXES: &[&str] = &[
-    "n0-", "n1-", "n2-", "n3-", "n5-", "n5b-", "n6-", "n7-", "n8-", "n9-", "alt-",
+    "n0-", "n1-", "n2-", "n3-", "n4-", "n5-", "n5b-", "n6-", "n7-", "n8-", "n9-", "alt-",
 ];
 
 /// The directory of the fixtures.
@@ -197,6 +205,13 @@ fn fixtures() -> BTreeMap<String, (String, String)> {
         .collect()
 }
 
+/// Normalises `body` as the importer does for post 91: its inline images
+/// become files of that post (N4).
+fn settle(body: &str, sanitizer: &Sanitizer) -> Result<Normalised, NormaliseError> {
+    let folder = InlineImageFolder::new(ContentEntity::Posts, 91);
+    normalise_with_images(body, sanitizer, InlineImages::PlannedIn(folder))
+}
+
 /// Whether `list` names the fixture `name`.
 fn listed(list: &[(&str, &str)], name: &str) -> bool {
     list.iter().any(|(listed, _)| *listed == name)
@@ -243,7 +258,7 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
     let sanitizer = sanitizer();
     for (name, (input, expected)) in &fixtures {
         let once =
-            normalise(input, &sanitizer).unwrap_or_else(|error| panic!("{name}: refused: {error}"));
+            settle(input, &sanitizer).unwrap_or_else(|error| panic!("{name}: refused: {error}"));
         assert_eq!(&once.html, expected, "{name}: the output changed");
         let again = normalise(expected, &sanitizer)
             .unwrap_or_else(|error| panic!("{name}: the expected output was refused: {error}"));
@@ -268,6 +283,12 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             [],
             "{name}: N7 dropped every width over the bound"
         );
+        assert_eq!(again.inline_images, [], "{name}: `normalise` plans no file");
+        assert_eq!(
+            once.inline_images.is_empty(),
+            !name.starts_with("n4-"),
+            "{name}: only an N4 fixture has inline images"
+        );
 
         let hits = |step| {
             once.report
@@ -285,6 +306,7 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             ),
             Some("n2") => assert!(hits(Step::N2) > 0, "{name}: no N2 hit"),
             Some("n3") => assert!(hits(Step::N3) > 0, "{name}: no N3 hit"),
+            Some("n4") => assert!(hits(Step::N4) > 0, "{name}: no N4 hit"),
             Some("n5") => assert!(hits(Step::N5) > 0, "{name}: no N5 hit"),
             Some("n5b") => assert!(hits(Step::N5b) > 0, "{name}: no N5b hit"),
             Some("n6") => assert!(
@@ -444,7 +466,7 @@ fn the_production_shapes_report_what_the_sign_off_sheet_lists() {
     let fixtures = fixtures();
     let sanitizer = sanitizer();
     let report = |name: &str| {
-        normalise(&fixtures[name].0, &sanitizer)
+        settle(&fixtures[name].0, &sanitizer)
             .expect("a fixture settles")
             .report
     };
@@ -698,6 +720,71 @@ fn each_image_fixture_counts_its_rules() {
 }
 
 #[test]
+fn each_inline_image_fixture_counts_its_rules_and_plans_its_files() {
+    // The exact hits of each `n4-` pair, N5b's among them: it places the
+    // written image like any other.
+    let expected: &[Hits<'_>] = &[
+        (
+            "n4-inline-images-to-files",
+            &[
+                (Rule::InlineImageExtracted, 2),
+                (Rule::ImageParagraphSplit, 1),
+                (Rule::ImageHeightAuto, 1),
+                (Rule::ImageShaped, 2),
+            ],
+        ),
+        (
+            "n4-inline-pixel-removed",
+            &[
+                (Rule::InlineImageExtracted, 1),
+                (Rule::InlinePixelRemoved, 2),
+                (Rule::ImageShaped, 1),
+            ],
+        ),
+    ];
+    assert_hits_of_steps(expected, &[Step::N4]);
+
+    // The files that the bodies name: each once, in document order, with a
+    // number for the written images only and the bytes of a whole picture.
+    let fixtures = fixtures();
+    let files: &[(&str, &[(u32, u32)])] = &[
+        ("n4-inline-images-to-files", &[(2, 2), (3, 1)]),
+        ("n4-inline-pixel-removed", &[(2, 2)]),
+    ];
+    for (name, sizes) in files {
+        let (input, output) = &fixtures[*name];
+        let planned = settle(input, &sanitizer())
+            .expect("a fixture settles")
+            .inline_images;
+        assert_eq!(planned.len(), sizes.len(), "{name}");
+        for (number, (image, (width, height))) in (1..).zip(planned.iter().zip(*sizes)) {
+            assert_eq!(
+                image.path,
+                format!("uploads/posts/91/inline-{number}.png"),
+                "{name}"
+            );
+            assert_eq!(
+                output
+                    .matches(&format!(r#"src="/storage/{}""#, image.path))
+                    .count(),
+                1,
+                "{name}: {output}"
+            );
+            let size = Dimensions::new(*width, *height).expect("a size");
+            assert_eq!(image.dimensions, size, "{name}");
+            assert_eq!(
+                inspect(&image.bytes, PixelBudget::DEFAULT),
+                Ok(ImageHeader {
+                    format: ImageFormat::Png,
+                    dimensions: size,
+                }),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn each_embed_fixture_counts_its_rules() {
     // The exact hits of each `n1-` and `n2-` pair: one per wrapper or
     // iframe, so the run report's counts are those of data-migration.md §7.1
@@ -894,7 +981,7 @@ fn all_hits(
     let (input, _) = fixtures
         .get(name)
         .unwrap_or_else(|| panic!("{name} has no fixture"));
-    normalise(input, sanitizer)
+    settle(input, sanitizer)
         .unwrap_or_else(|error| panic!("{name}: refused: {error}"))
         .report
         .hits()

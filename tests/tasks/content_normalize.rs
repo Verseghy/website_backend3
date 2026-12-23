@@ -942,6 +942,43 @@ async fn a_refused_body_is_left_as_it_is_and_fails_the_run_after_the_others() {
     .await;
 }
 
+/// data-migration.md §7.4: only the import turns inline images into files.
+/// No admin save can store one, so a body that holds one is for a person to
+/// look at: it stays, the run fails, and neither the output nor the report
+/// shows the data.
+#[tokio::test]
+async fn a_stored_inline_image_is_refused_and_no_file_is_written() {
+    with_app(|_router, ctx| async move {
+        // The header of a GIF of 2×1 px.
+        let body = r#"<p>Kép: <img src="data:image/gif;base64,R0lGODlhAgABAAAAAA=="></p>"#;
+        insert_post(&ctx, 1, Some(body), None, None).await;
+        let before = all_posts(&ctx).await;
+        let report = ScratchDir::new("content-normalize-inline-image");
+        let (output, result) = normalize_into(&ctx, Mode::Apply, report.path()).await;
+        let message = result.expect_err("a refused body").to_string();
+        assert!(message.contains("bodies refused: 1"), "{message}");
+        assert!(
+            output.contains("posts 1 (tag missing_tag): refused, content_not_normalisable: ")
+                && output.contains("`data:` address"),
+            "{output}"
+        );
+        assert!(!output.contains("R0lGOD"), "{output}");
+        assert_eq!(all_posts(&ctx).await, before);
+        assert_eq!(history(&ctx).await, (0, 0));
+        assert_eq!(
+            report_files(report.path()),
+            BTreeSet::from([SUMMARY_FILE.to_owned()])
+        );
+        let written = summary(report.path());
+        assert_eq!(
+            written["rows"][0]["refusal"]["reason"],
+            "content_not_normalisable"
+        );
+        assert!(!written.to_string().contains("R0lGOD"), "{written}");
+    })
+    .await;
+}
+
 /// The trashed rows of
 /// [`trashed_rows_are_normalised_like_live_ones_and_stay_in_the_trash`].
 const TRASHED: [(&str, i64); 3] = [("posts", 1), ("posts", 2), ("pages", 3)];

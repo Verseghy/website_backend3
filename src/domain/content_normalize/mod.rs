@@ -44,7 +44,14 @@
 //!   system and its `update` entry ([`Plan::Rewrite`], [`rewrite_details`]).
 //!   A body that the normaliser or the sanitiser refuses keeps its bytes and
 //!   its tag, and the run reports it ([`Plan::Refuse`]; ADR 0013 §5, as
-//!   corrected for D140). Each write is a compare-and-set on the row's
+//!   corrected for D140). A body with an inline `data:` image is one of
+//!   them: only the import turns such a picture into a file
+//!   (data-migration.md §7.1, N4), the sanitiser lets none into a stored
+//!   body, and this task writes nothing below the media root. So a row that
+//!   something else wrote keeps its picture, and the refusal says what to
+//!   do ([`InlineImages::Refused`]), where any other removal that no step
+//!   planned is reported and the run goes on (editor.md §8.3, "Refused
+//!   bodies" and reading 2). Each write is a compare-and-set on the row's
 //!   `updated_at` and bytes as the task read them, so an admin save that
 //!   comes in between wins ([`Step::Skipped`]).
 //! - **The activity log** (ADR 0011 §5): a rewrite's entry holds the
@@ -84,7 +91,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    normalise::{AltState, ImageWithoutAlt, NormaliseReport, WideImage, normalise},
+    normalise::{
+        AltState, ImageWithoutAlt, InlineImage, InlineImages, NormaliseReport, WideImage,
+        normalise_with_images,
+    },
     rich_text::{
         POLICY_VERSION, SanitizedHtml, Sanitizer,
         integrity::{ContentEntity, Verdict},
@@ -347,6 +357,9 @@ pub struct Settled {
     pub html: SanitizedHtml,
     /// What the normaliser changed and observed.
     pub report: NormaliseReport,
+    /// The files that N4 planned for the body's inline images, which it now
+    /// names; none unless [`renormalise_with_images`] was asked for them.
+    pub inline_images: Vec<InlineImage>,
 }
 
 /// Why a stored body could not be brought to the fixed point: it keeps its
@@ -360,6 +373,19 @@ pub struct Refusal {
     pub detail: String,
 }
 
+/// `S(normalise(body))` of a body that backend3 stored:
+/// [`renormalise_with_images`] with [`InlineImages::Refused`], so a body with
+/// an inline `data:` image is refused and keeps its bytes.
+///
+/// - `body`, `sanitizer`: as for [`renormalise_with_images`].
+///
+/// # Errors
+///
+/// As [`renormalise_with_images`].
+pub fn renormalise(body: &str, sanitizer: &Sanitizer) -> Result<Settled, Refusal> {
+    renormalise_with_images(body, sanitizer, InlineImages::Refused)
+}
+
 /// `S(normalise(body))` (ADR 0013 §6, editor.md §8.3). It can keep a CPU
 /// busy for seconds, so the caller runs it on a blocking thread under one of
 /// the sanitiser's permits (`models::content::ContentSanitising`).
@@ -367,6 +393,8 @@ pub struct Refusal {
 /// - `body`: the stored body.
 /// - `sanitizer`: the deployment's sanitiser, the one every write path uses
 ///   (ADR 0013 §5), which the normaliser takes too.
+/// - `images`: what the normaliser does with an inline `data:` image: the
+///   import plans a file for each, and nothing else does.
 ///
 /// The normaliser ends every run with N9, which has checked that the
 /// sanitiser returns its output unchanged; the sanitiser runs once more
@@ -379,8 +407,12 @@ pub struct Refusal {
 /// (`ReadRefusal::of_normalise`), when the sanitiser refuses its output, or
 /// when the sanitiser changes that output after N9 accepted it, which would
 /// be a bug (`ReadRefusal::ContentNotNormalisable`).
-pub fn renormalise(body: &str, sanitizer: &Sanitizer) -> Result<Settled, Refusal> {
-    let normalised = normalise(body, sanitizer).map_err(|error| Refusal {
+pub fn renormalise_with_images(
+    body: &str,
+    sanitizer: &Sanitizer,
+    images: InlineImages,
+) -> Result<Settled, Refusal> {
+    let normalised = normalise_with_images(body, sanitizer, images).map_err(|error| Refusal {
         reason: ReadRefusal::of_normalise(&error),
         detail: error.to_string(),
     })?;
@@ -400,6 +432,7 @@ pub fn renormalise(body: &str, sanitizer: &Sanitizer) -> Result<Settled, Refusal
     Ok(Settled {
         html: checked.html,
         report: normalised.report,
+        inline_images: normalised.inline_images,
     })
 }
 
@@ -1113,8 +1146,13 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::rich_text::{
-        SanitizePolicy, css::values::Hundredths, integrity::Unverified,
+    use crate::domain::{
+        normalise::{InlineImageFolder, normalise},
+        rich_text::{
+            SanitizePolicy,
+            css::values::Hundredths,
+            integrity::{ContentEntity, Unverified},
+        },
     };
 
     /// The sanitiser of content-v1, built once for the tests.
@@ -1461,6 +1499,35 @@ mod tests {
         let refusal = renormalise(&body, &SANITIZER).expect_err("too deep");
         assert_eq!(refusal.reason, ReadRefusal::ContentTooDeep);
         assert!(!refusal.detail.contains("<div>"), "{}", refusal.detail);
+    }
+
+    #[test]
+    fn only_a_body_with_a_folder_gives_its_inline_images_to_the_caller() {
+        // The header of a GIF of 2×1 px, which is all that N4 reads.
+        let body = r#"<p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA=="></p>"#;
+        // The task that maintains stored bodies writes no files, so it says
+        // what to do instead of planning one.
+        let refusal = renormalise(body, &SANITIZER).expect_err("no folder");
+        assert_eq!(refusal.reason, ReadRefusal::ContentNotNormalisable);
+        assert!(refusal.detail.contains("`data:` address"), "{refusal:?}");
+        assert!(!refusal.detail.contains("R0lGOD"), "{refusal:?}");
+
+        let folder = InlineImageFolder::new(ContentEntity::Pages, 50);
+        let settled = renormalise_with_images(body, &SANITIZER, InlineImages::PlannedIn(folder))
+            .expect("a folder");
+        assert_eq!(settled.inline_images.len(), 1);
+        assert_eq!(
+            settled.inline_images[0].path,
+            "uploads/pages/50/inline-1.gif"
+        );
+        assert!(
+            settled
+                .html
+                .as_str()
+                .contains(r#"src="/storage/uploads/pages/50/inline-1.gif""#),
+            "{}",
+            settled.html.as_str()
+        );
     }
 
     #[test]

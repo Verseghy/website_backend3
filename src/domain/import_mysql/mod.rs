@@ -77,6 +77,9 @@
 //!   other members that do, never a value (§10, §11.2, §11.3);
 //! - [`events`]: the events step's row: the start and the end converted
 //!   from Budapest wall time to instants, and the source's side of V11 (§6.9);
+//! - [`inline_images`]: what the report says of the files that the bodies'
+//!   inline images become, and what stops the run when something else is
+//!   under one's path (§7.1 N4, §10 V7);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
 //!   posts after its merges (§6.3);
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
@@ -115,6 +118,7 @@ pub mod digests;
 pub mod events;
 pub mod files;
 pub mod fingerprint;
+pub mod inline_images;
 pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;

@@ -13,7 +13,8 @@
 //! (`crate::domain::rich_text::serve`). The history never sends a stored
 //! body: [`ContentServing::display_copy`] makes the copy that it shows and
 //! that a revert loads, `S(content)`, or `S(normalise(raw))` for an
-//! `import_original` revision.
+//! `import_original` revision, whose inline images show the files that the
+//! import wrote for the record (`InlineImages::PlannedIn`).
 //!
 //! **The work and the wait.** Making a copy can keep a CPU busy for seconds,
 //! so it runs on a blocking thread under one of the sanitiser's permits,
@@ -39,7 +40,10 @@
 //! so it is kept in Loco's cache (`ctx.cache`, ADR 0016 §2) under
 //! `crate::domain::rich_text::serve::cache_key` for
 //! `serve::CACHE_TTL`, when its serialised value is at most
-//! `serve::MAX_CACHED_BYTES`; ADR 0108 records why and what was measured.
+//! `serve::MAX_CACHED_BYTES`; ADR 0108 records why and what was measured. The
+//! exception is the copy of a legacy body with an inline image, which names
+//! files of its own record (`serve::MadeCopy::of_one_record`), so it is made
+//! on every read.
 //! The cache is an optimisation only: a read that finds nothing, or whose
 //! cache fails, makes the copy, and with the `Null` cache, which the test
 //! configuration runs, every read makes it. A failed read of the cache is
@@ -72,6 +76,7 @@ use prometheus_client::{
 
 use super::content::{Busy, ContentSanitising};
 use crate::domain::{
+    normalise::{InlineImageFolder, InlineImages},
     revision::Reason,
     rich_text::{
         integrity::{ContentEntity, StoredBody},
@@ -230,6 +235,21 @@ pub struct RevisionBody<'a> {
     pub content: Option<&'a str>,
 }
 
+/// Where the inline `data:` images of a legacy body went: the folder in
+/// which the import wrote them (data-migration.md §7.1, N4), so that the
+/// display copy shows the picture that the import stored. A revision of a
+/// table without a rich-text body has no such folder.
+///
+/// - `revision`: an `import_original` revision.
+fn inline_images_of(revision: &RevisionBody<'_>) -> InlineImages {
+    ContentEntity::ALL
+        .into_iter()
+        .find(|entity| entity.as_str() == revision.entity_type)
+        .map_or(InlineImages::Refused, |entity| {
+            InlineImages::PlannedIn(InlineImageFolder::new(entity, revision.record_id))
+        })
+}
+
 /// The read path of this process: the content sanitiser and its permits,
 /// the read metrics and the once-log.
 ///
@@ -383,7 +403,7 @@ impl ContentServing {
             }));
         };
         let kind = if revision.reason == Reason::ImportOriginal {
-            CopyKind::Normalised
+            CopyKind::Normalised(inline_images_of(&revision))
         } else {
             CopyKind::Sanitised
         };
@@ -418,7 +438,7 @@ impl ContentServing {
     }
 
     /// The copy of `content`, from the cache or made under a permit and then
-    /// cached when it fits.
+    /// cached when it fits and is the same for every record.
     ///
     /// - `cache`: the application's cache.
     /// - `kind`: which copy.
@@ -438,19 +458,20 @@ impl ContentServing {
                 "the cache could not read a rich-text copy; the copy is made again"
             ),
         }
-        let copy = match self.sanitising.make_copy(kind, content.to_owned()).await? {
-            Ok(copy) => copy,
+        let made = match self.sanitising.make_copy(kind, content.to_owned()).await? {
+            Ok(made) => made,
             Err(busy) => return Ok(Err(busy)),
         };
-        if fits_cache(&copy)
-            && let Err(error) = cache.insert_with_expiry(&key, &copy, CACHE_TTL).await
+        if !made.of_one_record
+            && fits_cache(&made.copy)
+            && let Err(error) = cache.insert_with_expiry(&key, &made.copy, CACHE_TTL).await
         {
             tracing::debug!(
                 error = %error,
                 "the cache did not keep a rich-text copy; the next read makes it again"
             );
         }
-        Ok(Ok(copy))
+        Ok(Ok(made.copy))
     }
 
     /// Whether `key` is logged now: the first time that this process sees

@@ -22,6 +22,7 @@
 use std::{fs, num::NonZeroU32, path::Path};
 
 use backend3::{
+    controllers::admin::content_sanitising,
     domain::import_mysql::{
         defects::DefectDetector,
         labels::PostLinks,
@@ -30,7 +31,7 @@ use backend3::{
         resolutions::{FileDigest, parse},
         tables::{CheckOutcome, TableReport},
     },
-    models::{content::ContentSanitising, posts::new_preview_token},
+    models::posts::new_preview_token,
     tasks::import_mysql::{
         accounts, authors, canteen, colleagues, events, labels, posts, report,
         session::{self, SourceRead},
@@ -152,16 +153,16 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 let mut source = posts::decode(read)?;
                 source.rows.retain(|row| kept(row.post.id));
                 let links = PostLinks::default();
-                let content = ctx
-                    .shared_store
-                    .get::<ContentSanitising>()
-                    .expect("App::after_context registers it");
+                let content = content_sanitising(ctx).expect("App::after_context stores it");
                 posts::import(
                     &writer,
                     &detector,
                     &source,
                     &links,
-                    &content,
+                    posts::BodyImport {
+                        content: &content,
+                        options: &options,
+                    },
                     new_preview_token,
                     &mut parts,
                 )

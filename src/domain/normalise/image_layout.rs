@@ -34,10 +34,10 @@
 //! element that the sanitiser removes with its content (a `template`,
 //! which no reader sees, an `object`, a `video`, a `button`, ...;
 //! [`REMOVED_WITH_CONTENT`]); and one inside foreign content (an `img` in
-//! an SVG `foreignObject`), which N7 removes together with its `svg`. An
-//! inline `data:` image is left for N7 too until N4 joins the pass: N4
-//! runs before N5b and turns every one it keeps into a file path, which
-//! these rules then place like any other (data-migration.md §7.1, N4).
+//! an SVG `foreignObject`), which N7 removes together with its `svg`. The
+//! inline `data:` images are paths by now: N4 runs before N5b and points each
+//! one it keeps at a file of the uploads (`inline_images.rs`), which these
+//! rules then place like any other (data-migration.md §7.1, N4).
 //!
 //! **The shape.** The image keeps its `src` and its `alt`, missing or
 //! blank ones included: the importer never invents alt text, and the
@@ -547,10 +547,11 @@ pub(super) fn is_placeable(node: NodeRef<'_, Node>, policy: &SanitizePolicy) -> 
 }
 
 /// Whether `node` stands outside every element that the sanitiser removes
-/// with its content and every foreign element.
+/// with its content and every foreign element. N4 asks it too, before it
+/// plans a file for an image (`inline_images.rs`).
 ///
 /// - `node`: a node of a parsed body.
-fn stands_in_kept_markup(node: NodeRef<'_, Node>) -> bool {
+pub(super) fn stands_in_kept_markup(node: NodeRef<'_, Node>) -> bool {
     dom::ancestors(node).all(|ancestor| match ancestor.value() {
         // A foreign element has no HTML name, so `svg`, `math` and an
         // HTML element inside their `foreignObject` all fail here.
@@ -847,10 +848,14 @@ enum Emptied {
 /// everything below it has had its turn, and an element that stays, such
 /// as a list item, shows something to the elements above it.
 ///
+/// N4 cleans up after the 1×1 images it removes with it too
+/// (`inline_images.rs`): a removed image leaves its block as a moved one
+/// does.
+///
 /// - `html`: a parsed body, with every medium in its place.
 /// - `left`: the ancestors that moved media left, up to and including
 ///   their top-level blocks.
-fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
+pub(super) fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
     if left.is_empty() {
         return;
     }

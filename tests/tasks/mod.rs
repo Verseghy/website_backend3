@@ -22,6 +22,8 @@ mod import_determinism;
 #[cfg(feature = "import-mysql")]
 mod import_events;
 #[cfg(feature = "import-mysql")]
+mod import_inline_images;
+#[cfg(feature = "import-mysql")]
 mod import_labels;
 #[cfg(feature = "import-mysql")]
 pub(crate) mod import_mysql;

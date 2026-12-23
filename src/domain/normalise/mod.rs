@@ -28,6 +28,9 @@
 //!   bare `YouTube` and padlet iframes turned into the editor's embeds, and
 //!   the wrappers and iframes of any other service into links;
 //! - **N3** (`center.rs`): `<center>` unwrapped into `text-align: center`;
+//! - **N4** (`inline_images.rs`): the inline `data:` images of a legacy body
+//!   planned as files below the uploads, with the `src` pointed there, and
+//!   those of at most 1×1 px removed;
 //! - **N5**, its block rules (`blocks.rs`): `p[align]` to `text-align`,
 //!   `table[align]` dropped, `h5` and `h6` to `h4`, an italic `h2` to
 //!   `<h2><em>`, and `p[lang]` stripped;
@@ -53,14 +56,20 @@
 //! - **N8** (`dom.rs`): html5ever's serialisation, which leaves only
 //!   `&amp; &lt; &gt; &nbsp;` and, in attributes, `&quot;` as references.
 //!
-//! The steps that later slices add slot in where §7.1 orders them: N4
-//! (inline `data:` images) between N3 and N5; the rest of N5b (tables,
-//! tightening and structure) after its image and embed rules. Each step
+//! The rest of N5b (tables, tightening and structure), which later slices
+//! add, slots in after its image and embed rules. Each step
 //! records what it changed for the run report ([`report`]), and the pass also
 //! lists, without changing them, the dead-host occurrences N6 leaves and the
 //! images without alt text (editor.md §9), from the tree that N7 left. It
 //! also records the images wider than content-v1's 2000 px bound whose width
 //! N7 drops (editor.md §16 item 5), from the tree that N7 is given.
+//!
+//! **Inline images.** N4 needs a word from the caller, because a picture that
+//! leaves a body has to become a file, which this module cannot write:
+//! [`normalise_with_images`] takes what to do with them ([`InlineImages`])
+//! and returns the files to write beside the body
+//! ([`Normalised::inline_images`]). [`normalise`] is for a body that can
+//! hold none, one that backend3 stored, and refuses a body with one.
 //!
 //! **The fixed-point loop.** A pass's output is parsed again by the next
 //! reader, and html5ever's markup for a tree does not always parse back
@@ -74,7 +83,7 @@
 //! normalise(x)` (editor.md §13.6, data-migration.md §11.2), holds for
 //! every body the normaliser accepts. The rules only remove what they look
 //! for (the oEmbed wrappers; the iframes of other services; `center`; the
-//! `align` and `lang` attributes, the `h5` and `h6` tag names and the italic
+//! `data:` addresses of N4; the `align` and `lang` attributes, the `h5` and `h6` tag names and the italic
 //! `font-style` of N5's block rules; the legacy marks of its inline rules;
 //! the dead `/storage/` prefixes; what N7's sanitiser removes, whose output
 //! is its own fixed point), or write what they leave alone (N2's canonical
@@ -193,6 +202,7 @@ mod embeds;
 pub mod fixed_point;
 mod image_layout;
 mod images;
+mod inline_images;
 mod invalid_css;
 mod marks;
 pub mod report;
@@ -201,12 +211,17 @@ mod sanitise;
 use std::borrow::Cow;
 
 pub use fixed_point::{FixedPointError, check_fixed_point};
+pub use inline_images::{
+    InlineImage, InlineImageError, InlineImageFolder, InlineImageProblem, InlineImages,
+    MAX_BODY_BYTES, MAX_IMAGE_BYTES,
+};
 pub use report::{
     AltState, DeadHostOccurrence, ImageWithoutAlt, NormaliseReport, Place, Rule, Step,
     UnplannedRemoval, WideImage,
 };
 
 use crate::domain::rich_text::{RemovalReport, SanitizeError, Sanitizer};
+use inline_images::Extraction;
 use report::Observations;
 
 /// The most passes one run makes before it refuses the body. Three, as in
@@ -225,6 +240,11 @@ pub struct Normalised {
     /// What the run changed and observed, and the removals that no step
     /// planned ([`NormaliseReport::unplanned_removals`]).
     pub report: NormaliseReport,
+    /// The files that N4 took out of the body, in the order of their numbers;
+    /// the body names each as `/storage/<path>`. Empty unless the caller
+    /// asked for them ([`InlineImages::PlannedIn`]). Whoever stores the body
+    /// writes them first.
+    pub inline_images: Vec<InlineImage>,
 }
 
 /// Why the normaliser refused a body. Nothing is written for a refused
@@ -258,6 +278,24 @@ pub enum NormaliseError {
         /// What that sanitiser run removed or rewrote.
         report: RemovalReport,
     },
+    /// N4: the body holds an inline `data:` image that cannot become a file,
+    /// or one at all where the caller plans none ([`InlineImages::Refused`]).
+    #[error("{0}")]
+    InlineImage(InlineImageError),
+}
+
+/// Normalises a body that holds no inline `data:` image, such as every body
+/// that backend3 stored: [`normalise_with_images`] with
+/// [`InlineImages::Refused`].
+///
+/// - `raw`, `sanitizer`: as for [`normalise_with_images`].
+///
+/// # Errors
+///
+/// As [`normalise_with_images`], and [`NormaliseError::InlineImage`] when the
+/// body holds an inline image all the same.
+pub fn normalise(raw: &str, sanitizer: &Sanitizer) -> Result<Normalised, NormaliseError> {
+    normalise_with_images(raw, sanitizer, InlineImages::Refused)
 }
 
 /// Normalises one body (see the module documentation): the passes until
@@ -267,18 +305,31 @@ pub enum NormaliseError {
 ///   passed here: it stays NULL (data-migration.md §6.1, D4).
 /// - `sanitizer`: the deployment's sanitiser, the one every write path uses
 ///   (ADR 0013 §5), for N7 and N9. Its policy's limits apply to the body.
+/// - `images`: what N4 does with an inline `data:` image: plan a file for it
+///   in a folder, for a legacy body, or refuse the body.
 ///
 /// # Errors
 ///
+/// - [`NormaliseError::InlineImage`] when N4 cannot turn an inline image into
+///   a file, or may not;
 /// - [`NormaliseError::NotNormalisable`] when the body has not settled after
 ///   [`MAX_PASSES`] passes;
 /// - [`NormaliseError::SanitiseRefused`] when N7's sanitiser refuses it;
 /// - [`NormaliseError::NotSanitiserFixedPoint`] when N9 finds that the
 ///   sanitiser still changes the output.
-pub fn normalise(raw: &str, sanitizer: &Sanitizer) -> Result<Normalised, NormaliseError> {
-    normalise_with(raw, sanitizer, |input, report| {
-        pass(input, sanitizer, report)
-    })
+pub fn normalise_with_images(
+    raw: &str,
+    sanitizer: &Sanitizer,
+    images: InlineImages,
+) -> Result<Normalised, NormaliseError> {
+    // One value for all the passes: the first one plans every file, and the
+    // numbers go on from it if a later parse should bring up another.
+    let mut extraction = Extraction::new(images);
+    let mut normalised = normalise_with(raw, sanitizer, |input, report| {
+        pass(input, sanitizer, &mut extraction, report)
+    })?;
+    normalised.inline_images = extraction.into_planned();
+    Ok(normalised)
 }
 
 /// [`normalise`] with the pass given as an argument: the passes until one
@@ -302,7 +353,11 @@ fn normalise_with(
     let (html, observations) = settle(raw, MAX_PASSES, |input| pass(input, &mut report))?;
     check_sanitiser_fixed_point(&html, sanitizer)?;
     report.observe(observations);
-    Ok(Normalised { html, report })
+    Ok(Normalised {
+        html,
+        report,
+        inline_images: Vec::new(),
+    })
 }
 
 /// Applies `pass` until its output equals its input, at most `max_passes`
@@ -369,20 +424,23 @@ fn check_sanitiser_fixed_point(out: &str, sanitizer: &Sanitizer) -> Result<(), N
 ///
 /// - `input`: the body, or the previous pass's output.
 /// - `sanitizer`: the sanitiser for N7.
+/// - `extraction`: N4's state over the current run.
 /// - `report`: the report of the current run.
 ///
 /// # Errors
 ///
-/// [`NormaliseError::SanitiseRefused`] when N7's sanitiser refuses the
-/// body.
+/// [`NormaliseError::InlineImage`] when N4 refuses an inline image of the
+/// body, and [`NormaliseError::SanitiseRefused`] when N7's sanitiser refuses
+/// the body.
 fn pass(
     input: &str,
     sanitizer: &Sanitizer,
+    extraction: &mut Extraction,
     report: &mut NormaliseReport,
 ) -> Result<(String, Observations), NormaliseError> {
     let mut html = dom::parse(input);
     let unclear_before = unclear_blocks(report);
-    apply_rules(&mut html, report);
+    apply_rules_and_extract(&mut html, extraction, report).map_err(NormaliseError::InlineImage)?;
     // The images whose width is over content-v1's bound, from the tree
     // that N7 is given: N7 drops that width, so its output no longer shows
     // it (`images.rs`).
@@ -400,21 +458,34 @@ fn pass(
     Ok((dom::serialise(&html), observations))
 }
 
-/// The rules of one pass in their order, N1, N2, N3, N5 (its block rules,
-/// then its inline rules), N5b (its image and embed rules) and N6, on the
-/// tree that N0 parsed; they add their hits to `report`. A step of its own,
-/// apart from N7, so that the tests can check what the rules do to a body
-/// deeper than N7's sanitiser accepts (`cost.rs` counts their work on such
-/// bodies): N7 refuses such a body after the rules of the first pass, and
-/// its refusal carries no report.
+/// The rules of one pass in their order, N1, N2, N3, N4, N5 (its block
+/// rules, then its inline rules), N5b (its image and embed rules) and N6, on
+/// the tree that N0 parsed; they add their hits to `report`. A step of its
+/// own, apart from N7, so that the tests can check what the rules do to a
+/// body deeper than N7's sanitiser accepts ([`apply_rules`]): N7 refuses such
+/// a body after the rules of the first pass, and its refusal carries no
+/// report.
 ///
 /// - `html`: the parsed body, edited in place.
+/// - `extraction`: N4's state over the current run.
 /// - `report`: the report of the current run.
-fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
+///
+/// # Errors
+///
+/// The first inline image that N4 refuses.
+fn apply_rules_and_extract(
+    html: &mut scraper::Html,
+    extraction: &mut Extraction,
+    report: &mut NormaliseReport,
+) -> Result<(), InlineImageError> {
     // N1 and N2 before N3: a `center` around an embed is just removed, and
     // the link that they make of any other embed is centred like text.
     embeds::convert_embeds(html, report);
     center::unwrap_centres(html, report);
+    // N4 before N5b, which then places an extracted image like any other,
+    // and before N7, whose size limit a body with a photograph in it would
+    // pass (`inline_images.rs`).
+    extraction.extract(html, report)?;
     // After N3, which reads a paragraph's `align`, counts `h5` and `h6`
     // among the aligned headings and must centre an italic `h2` before N5
     // puts an `em` inside it (`blocks.rs`, "Order").
@@ -429,6 +500,18 @@ fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
     // becomes the plain image paragraph (`image_layout.rs`, "Order").
     image_layout::place_media(html, report);
     dead_host::rewrite_links(html, report);
+    Ok(())
+}
+
+/// [`apply_rules_and_extract`] for a body without an inline image, which the
+/// tests of the rules and of their cost (`cost.rs`) ask for.
+///
+/// - `html`: the parsed body, edited in place.
+/// - `report`: the report of the current run.
+#[cfg(test)]
+fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
+    let mut extraction = Extraction::new(InlineImages::Refused);
+    apply_rules_and_extract(html, &mut extraction, report).expect("a body without inline images");
 }
 
 /// How many blocks N3 and N5 have counted as unclear in the run so far
@@ -446,6 +529,7 @@ mod tests {
     use super::cost::{nested, rules};
     use super::*;
     use crate::domain::rich_text::SanitizePolicy;
+    use crate::domain::rich_text::integrity::ContentEntity;
     use crate::domain::rich_text::search_text::html_to_search_text;
     use proptest::prelude::*;
     use std::sync::LazyLock;
@@ -456,9 +540,27 @@ mod tests {
         Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1 is a valid policy")
     });
 
-    /// [`normalise`] with the content-v1 sanitiser.
+    /// The folder that the tests plan inline images in.
+    const FOLDER: InlineImages =
+        InlineImages::PlannedIn(InlineImageFolder::new(ContentEntity::Posts, 91));
+
+    /// The normaliser as the import runs it over the body of post 91, with
+    /// the content-v1 sanitiser.
     fn run(raw: &str) -> Result<Normalised, NormaliseError> {
-        normalise(raw, &SANITIZER)
+        normalise_with_images(raw, &SANITIZER, FOLDER)
+    }
+
+    /// One pass over `raw`, as [`run`] makes its first.
+    fn one_pass(raw: &str) -> String {
+        let mut extraction = Extraction::new(FOLDER);
+        pass(
+            raw,
+            &SANITIZER,
+            &mut extraction,
+            &mut NormaliseReport::default(),
+        )
+        .expect("a pass over a small body")
+        .0
     }
 
     fn normalised(raw: &str) -> String {
@@ -607,10 +709,7 @@ mod tests {
                 r#"<table style="border-collapse: collapse; max-width: fit-content"><tbody style="display: table-row-group"><tr><td>x</td></tr></tbody></table>"#,
             )
         );
-        let first = pass(raw, &SANITIZER, &mut NormaliseReport::default())
-            .expect("a pass over a small body")
-            .0;
-        assert_eq!(first, once.html, "the first pass settled it");
+        assert_eq!(one_pass(raw), once.html, "the first pass settled it");
         assert_eq!(
             once.report.hits().collect::<Vec<_>>(),
             [(Rule::LockedMarkupAdded, 4)]
@@ -620,6 +719,7 @@ mod tests {
             Ok(Normalised {
                 html: once.html,
                 report: NormaliseReport::default(),
+                inline_images: Vec::new(),
             })
         );
         // Line feeds after `pre`: each parse drops the first one, and N7
@@ -942,7 +1042,7 @@ mod tests {
         for count in [3, 4, 7] {
             let shallower = lists(count);
             assert_eq!(nests_a_link(&shallower), count >= 4, "{shallower:?}");
-            assert!(!nests_a_link(&once(&shallower)), "{shallower:?}");
+            assert!(!nests_a_link(&one_pass(&shallower)), "{shallower:?}");
             let settled = run(&shallower).expect("fewer than sixteen blocks settle");
             assert!(only_five_references(&settled.html), "{:?}", settled.html);
             assert_eq!(
@@ -976,7 +1076,7 @@ mod tests {
         // removal here would send it to review like a `pre`.
         let body = r#"<a href="/x"><ul><li><ul><li><ul><li><h2><center><h2><a href="/x">"#;
         assert!(nests_a_link(body));
-        assert!(!nests_a_link(&once(body)));
+        assert!(!nests_a_link(&one_pass(body)));
         assert!(the_parser_alone_settles(body));
         let out = run(body).expect("N7 settles the headings");
         assert_eq!(out.report.count(Rule::CenterUnwrapped), 1);
@@ -1036,19 +1136,53 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_backend3_stored_is_refused_when_it_holds_an_inline_image() {
+        // `normalise` plans no file, so it must not lose the picture either.
+        let body =
+            r#"<p>a</p><p><img src="data:image/gif;base64,R0lGODlhAgABAAAAAA==" alt="k"></p>"#;
+        let error = normalise(body, &SANITIZER).expect_err("an inline image");
+        assert_eq!(
+            error,
+            NormaliseError::InlineImage(InlineImageError {
+                position: 1,
+                problem: InlineImageProblem::NotImported,
+            })
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("only the import of the legacy bodies"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("R0lGOD"), "{error}");
+        // N9 asks the same of a stored body.
+        assert!(check_fixed_point(body, &SANITIZER).is_err());
+        // The import's own output holds none.
+        let out = run(body).expect("a small picture");
+        assert_eq!(check_fixed_point(&out.html, &SANITIZER), Ok(()));
+        assert_eq!(
+            normalise(&out.html, &SANITIZER).expect("settled").html,
+            out.html
+        );
+    }
+
+    #[test]
     fn an_empty_body_stays_empty() {
         assert_eq!(
             run(""),
             Ok(Normalised {
                 html: String::new(),
                 report: NormaliseReport::default(),
+                inline_images: Vec::new(),
             })
         );
     }
 
     /// Legacy markup: the shapes of data-migration.md §7.1 and §12, the
     /// references `CKEditor` wrote, and tag soup that reaches the parser's
-    /// repair rules (foster parenting, the adoption agency, raw text).
+    /// repair rules (foster parenting, the adoption agency, raw text). The
+    /// inline images are the headers of a GIF of 2×1 px, which N4 plans a
+    /// file for, and of one of 1×1 px, which it removes.
     #[rustfmt::skip]
     const PIECES: &[&str] = &[
         "<p>", "</p>", "<P STYLE=\"text-align: justify\">", "</P>", "<h2>", "</h2>", "<h5>",
@@ -1061,7 +1195,8 @@ mod tests {
         "<a href=\"http://backend.verseghy-gimnazium.net/storage/b.pdf\">", "<a href=\"/x\">",
         "<a href=\"https://backend.verseghy-gimnazium.net/\">", "</a>",
         "<img src=\"https://backend.verseghy-gimnazium.net/storage/uploads/c.jpg\" alt=\"\" />",
-        "<img src=\"/storage/uploads/d.jpg\">", "<img src=\"data:image/jpeg;base64,/9j/AA\" alt=\"K&eacute;p\">",
+        "<img src=\"/storage/uploads/d.jpg\">", "<img src=\"DATA:image/gif;base64,R0lGODlhAgABAAAAAA==\" alt=\"K&eacute;p\">",
+        "<img src=\"data:image/gif;base64,R0lGODlhAQABAAAAAA==\">",
         "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" frameborder=\"0\" allowfullscreen></iframe>",
         "<div data-oembed-url=\"https://youtu.be/AbCdEfGhIjK\"><!-- Iframely -->", "<!-- c -->",
         "<script>x</script>", "<noscript><b>&amp;</b></noscript>", "<svg><p>", "</svg>",
@@ -1104,13 +1239,6 @@ mod tests {
                 .ancestors()
                 .any(|ancestor| dom::html_name(ancestor) == Some("a"))
         })
-    }
-
-    /// The first pass's output, which the second pass parses.
-    fn once(raw: &str) -> String {
-        pass(raw, &SANITIZER, &mut NormaliseReport::default())
-            .expect("a pass over a small body")
-            .0
     }
 
     /// Whether html5ever alone, parsing and serialising with no rule in
@@ -1257,6 +1385,7 @@ mod tests {
                 prop_assert!(!twice.report.has_unplanned_removals(), "{:?}: {:?}", raw, twice.report);
                 prop_assert_eq!(twice.report.dead_host_kept(), once.report.dead_host_kept());
                 prop_assert_eq!(twice.report.images_without_alt(), once.report.images_without_alt());
+                prop_assert_eq!(twice.inline_images, []);
                 // N7 dropped every width over the bound, so none is left to list.
                 prop_assert_eq!(twice.report.wide_images(), []);
             }
@@ -1341,7 +1470,34 @@ mod tests {
             }
         }
 
-        // Two runs over the same body agree byte for byte (V12).
+        // N4 leaves no inline image where N7 keeps it, and plans exactly the
+        // files that the body names, numbered from 1 without a gap; each
+        // address in the body is one of a planned file.
+        #[test]
+        fn every_planned_file_is_numbered_and_named_once(raw in arb_legacy()) {
+            if let Ok(out) = run(&raw) {
+                // Asked of the elements: raw text (`xmp`) may show an address.
+                let html = dom::parse(&out.html);
+                for id in dom::elements_named(&html, "img") {
+                    let image = dom::node(&html, id).value().as_element();
+                    let src = image.and_then(|image| image.attr("src")).unwrap_or_default();
+                    prop_assert!(!src.to_ascii_lowercase().starts_with("data:"), "{:?}", out.html);
+                }
+                prop_assert_eq!(out.report.count(Rule::InlineImageExtracted), out.inline_images.len());
+                let paths: Vec<_> = out.inline_images.iter().map(|image| image.path.clone()).collect();
+                let expected: Vec<_> = (1..=paths.len())
+                    .map(|number| format!("uploads/posts/91/inline-{number}.gif"))
+                    .collect();
+                prop_assert_eq!(&paths, &expected);
+                for path in &paths {
+                    let address = format!("src=\"/storage/{path}\"");
+                    prop_assert_eq!(out.html.matches(&address).count(), 1, "{:?}", out.html);
+                }
+            }
+        }
+
+        // Two runs over the same body agree byte for byte (V12), the planned
+        // files included.
         #[test]
         fn the_normaliser_is_deterministic(raw in arb_legacy()) {
             prop_assert_eq!(run(&raw), run(&raw));

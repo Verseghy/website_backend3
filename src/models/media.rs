@@ -143,12 +143,13 @@ const STAGED_UPLOAD_MODE: u32 = 0o600;
 /// The mode of the stored file, written before the rename because a rename
 /// keeps it: readable by the media server, which runs with backend3's
 /// namespace user id and the volume's group (ADR 0015 §3), and by nobody's
-/// write but backend3's.
-pub(super) const STORED_FILE_MODE: u32 = 0o644;
+/// write but backend3's. The import gives it to the files of the legacy
+/// bodies' inline images too (`tasks::import_mysql::inline_images`).
+pub(crate) const STORED_FILE_MODE: u32 = 0o644;
 
 /// The mode of a folder that an upload or the media library creates below
 /// the root, for the same reason.
-pub(super) const FOLDER_MODE: u32 = 0o755;
+pub(crate) const FOLDER_MODE: u32 = 0o755;
 
 /// The process's one permit to optimise an image (ADR 0015 §7: "A semaphore
 /// allows one optimisation at a time per backend3 process").
@@ -1067,7 +1068,7 @@ fn open_folder(
 /// # Errors
 ///
 /// What failed and the operating system's error.
-pub(super) fn settle_new_folder(
+pub(crate) fn settle_new_folder(
     parent: &OwnedFd,
     created: &OwnedFd,
 ) -> Result<(), (&'static str, Errno)> {
