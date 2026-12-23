@@ -55,7 +55,13 @@ export default defineConfig({
     unstubGlobals: true,
     browser: {
       enabled: true,
-      provider: playwright(),
+      // Playwright starts a headless Chromium without scrollbars. With them,
+      // as on Windows, a scrollbar takes room, which the preview's frame has
+      // to give its page (`BodyPreview.browser.test.tsx`). The other two
+      // engines show none that take room here, and have no such argument.
+      provider: playwright({
+        launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
+      }),
       headless: true,
       // No screenshots: the suite asserts markup, not pixels.
       screenshotFailures: false,

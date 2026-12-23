@@ -472,7 +472,7 @@ The kit's `rich-text-input` block is forked at shadcn-admin-kit@c1503dd into `ad
   - The form is a column of at most 576 px. While the „Tartalom” tab is open, it may take 992 px (`wide` in `admin/src/resources/FormTabs.tsx`), which holds the surface at a 1280 px window beside the open sidebar.
   - "Starts" means the first time the surface is shown: the closed tabs stay mounted, so the editor exists before anyone opens „Tartalom”. The room is measured on the scrolling container, not counted from the window's width, because the sidebar and the padding are in rem. It is measured once per editor; a window made narrower later is the user's to answer with the button.
   - The automatic collapse is undone when the editor goes away, unless the user has opened the sidebar since. „Teljes szélesség” shows and switches the sidebar's own state, so it stays right beside the header's button and the keyboard shortcut. That shortcut, Ctrl+B, is bold while the editor has the focus, and the sidebar then leaves it alone (`admin/src/components/ui/sidebar.tsx`). Below 768 px the sidebar is a sheet over the page and takes no room, so the button is not shown.
-- **Not yet built:** the preview comes with its own slice.
+- **The preview** is the second of the two tabs inside the input's box, „Szerkesztés” and „Előnézet” (§12.1, "As built").
 
 ## 5. Paste pipeline
 
@@ -993,7 +993,7 @@ The fallback router (ADR 0015 §4, `src/controllers/storage.rs`) sets the same h
 
 ### 11.1 Scope and origin
 
-`admin/src/rich-text/vfg-content.css` styles `.vfg-content`, which is put on the ProseMirror root through `editorProps.attributes.class` and on the preview surface (§12). It is a port of **website_frontend2's content rules** (15a): `src/components/PageRenderer.module.scss`, plus the parts of `global.scss` and modern-normalize 3.0.1 that reach into content (website_frontend2@8108c88). `.content` is replaced by `.vfg-content`, and the tokens are resolved to literal values.
+`admin/src/rich-text/vfg-content.css` styles `.vfg-content`, which is put on the ProseMirror root through `editorProps.attributes.class`. The preview (§12) has the site's own compiled stylesheet instead, as §12.1 says. The file is a port of **website_frontend2's content rules** (15a): `src/components/PageRenderer.module.scss`, plus the parts of `global.scss` and modern-normalize 3.0.1 that reach into content (website_frontend2@8108c88). `.content` is replaced by `.vfg-content`, and the tokens are resolved to literal values.
 
 ### 11.2 Reset, editor chrome and list types
 
@@ -1081,13 +1081,13 @@ frontend2's own content quirks are **reproduced on purpose** for HTML that is st
 
 ### 11.5 As built
 
-- **Two files.** `admin/src/rich-text/vfg-content.css` is the look of the site and nothing else: it sets no width or padding of the box, so the preview surfaces of §12 can use it as it is. What only the editor needs is in `admin/src/components/site-rich-text/editing-surface.css`: the page's padding, the rules that keep the lines where the site breaks them (below), the hint of an empty editor, the marks of selected cells and of a selected image, and `white-space-collapse: preserve` in tables, because `nowrap` collapses spaces, and there every engine types U+00A0 for a space at the end of a cell, which a save would store. Their colours are literal, since the page stays white under the dark theme.
+- **Two files.** `admin/src/rich-text/vfg-content.css` is the look of the site and nothing else: it sets no width or padding of the box, so any other surface in the admin's page can use it as it is. What only the editor needs is in `admin/src/components/site-rich-text/editing-surface.css`: the page's padding, the rules that keep the lines where the site breaks them (below), the hint of an empty editor, the marks of selected cells and of a selected image, and `white-space-collapse: preserve` in tables, because `nowrap` collapses spaces, and there every engine types U+00A0 for a space at the end of a cell, which a save would store. Their colours are literal, since the page stays white under the dark theme.
 - **Lines.** An editable root has text styles of its own, with which lines and tables would break elsewhere than on the site: TipTap's `.ProseMirror` rule sets `white-space: break-spaces` and turns the ligatures off, and WebKit gives `contenteditable` a `line-break` and a `-webkit-nbsp-mode`. `editing-surface.css` sets all of them back. The editor has `white-space: pre-wrap` where the site has `normal`, so that typed spaces stay; a space that no longer fits hangs at the end of its line, as on the site, and the next letter starts the new line.
 - **The phone sizes** are switched by `data-vfg-viewport="phone"` on the content's element or around it, never by a media query. „Telefonnézet” sets it and shows a 500 px page, §12.1's phone width, with frontend2's 10 px of padding on both sides.
-- **List types outside the editor.** The attribute `data-vfg-list-type` is the editor's decoration (§4.3 row 1c). A surface that shows stored HTML without the editor sets it on each typed `ol` itself.
+- **List types outside the editor.** The attribute `data-vfg-list-type` is the editor's decoration (§4.3 row 1c). A surface that shows stored HTML with this stylesheet, without the editor, sets it on each typed `ol` itself. The preview of §12 does not: its document has no reset, so an `ol` keeps the marker of its `type`.
 - **Left out of the port:** `h5`, `h6`, `figcaption` and the page's own `.title`, which content-v1 does not hold, and the rules of modern-normalize that say what the reset leaves anyway.
 - **A stored paragraph in a cell** wraps only in an engine that knows `text-wrap: pretty`; Playwright's Firefox does not, and keeps the table's `nowrap`. The site does the same in each engine.
-- **The image node view.** Its wrapper and its image are content to the reset, so they are styled inline. Its chrome has the theme's own background, because its buttons are made for the theme and the page around them is always white. The size presets are its only size control; there is no resize handle. The reset also takes off the ratio that a browser reads from an image's `width` and `height`, so the view sets it inline (`aspect-ratio`), and an image has its place before its file has loaded, as on the site. A surface that shows stored HTML without the editor has to set it too.
+- **The image node view.** Its wrapper and its image are content to the reset, so they are styled inline. Its chrome has the theme's own background, because its buttons are made for the theme and the page around them is always white. The size presets are its only size control; there is no resize handle. The reset also takes off the ratio that a browser reads from an image's `width` and `height`, so the view sets it inline (`aspect-ratio`), and an image has its place before its file has loaded, as on the site. A surface that shows stored HTML with this stylesheet, without the editor, has to set it too; the preview of §12, which has no reset, does not.
 - **Fonts.** `@fontsource/roboto` 5.3.1 (OFL-1.1, allowed for this package only: research: DECISIONS R9 (D16)), its `400.css` and `700.css`, imported by `vfg-content.css`. The admin's build inlines no asset (`build.assetsInlineLimit: 0`): Vite would otherwise write the smallest font files into the stylesheet as `data:` addresses, which the CSP refuses.
 
 ## 12. Preview and revision view
@@ -1098,12 +1098,24 @@ An **„Előnézet”** tab renders the stored HTML through the exact pipeline o
 
 | Option | Pipeline | Default |
 |---|---|---|
-| frontend2 | website_frontend2's `sanitize.ts` with DOMPurify 3.4.14, plus its compiled SCSS. The image-host rewrite points at the admin's own origin, because the host frontend2 rewrites to is retired. | yes: it is the editor's own look |
+| frontend2 | website_frontend2's `sanitize.ts` with DOMPurify 3.5.1 ("As built" below says why not 3.4.14), plus its compiled SCSS, with links that have no address (§12.2, "As built"). The image-host rewrite points at the admin's own origin, because the host frontend2 rewrites to is retired. | yes: it is the editor's own look |
 | „Élő oldal (Angular)” | `processCustomTags`, copied verbatim, plus the Angular content CSS compiled from website_frontend at the commit of the promoted website_frontend REST build (ADR 0003), whose page renderer and content CSS are those of website_frontend@f74c765 (ADR 0013). This is what readers of the live site see. | no |
 
 - Each option has an „asztali” (1280 px) and a „telefon” (500 px) width.
 - The token-gated draft preview link (`/posts/preview/{id}?token=`) of the live site stays the authoritative preview for drafts.
 - **A limitation of the sandbox.** Embedded players do not play in the preview: a nested frame inherits the sandbox of its parent, which forbids scripts (§12.2). The embed's box and position are shown correctly.
+
+**As built** (`admin/src/components/site-rich-text/BodyPreview.tsx` and `admin/src/rich-text/preview/`, parity EDIT-01), with the frontend2 pipeline alone. Three points differ from the text of ADR 0013 §9, DOMPurify's version, the stylesheet and the links; [ADR 0120](adr/0120-the-preview-of-a-body-as-built-dompurify-stylesheet-links.md) records them, and the maintainer's answers:
+
+- **Where it is.** Two tabs stand inside the body editor's box, „Szerkesztés” and „Előnézet”, so the post form and the page form both have it, also for someone who may only read the body. The editor stays mounted behind the preview, and with it the undo history and the cursor. A save that a validator of the body refuses brings „Szerkesztés” back, where the reason is.
+- **What it shows.** The body that the form holds now: the document's `toStoredHtml` once something was changed, otherwise the stored body as `serve_content` sent it. It is not saved first, so it may hold what the server's sanitiser has not seen; §12.2 is made for that. An empty body, a body that is still being read and a body on which the site's steps fail each give a line of text in the frame's place.
+- **The site's own steps.** `frontend2/sanitize.ts` is website_frontend2@8108c88:src/utils/sanitize.ts without its server half, with the window and the image origin as arguments and with the hook registered once. Images point at the admin's own origin.
+- **DOMPurify is 3.5.1, not 3.4.14.** It was the newest release that had been out for more than two weeks, with no open advisory, when this was built (2026-12-22). It cleans every element and attribute of content-v1 as 3.4.14 does: its lists of attributes are the same, and its lists of elements only lack four names that content-v1 does not have (`enterkeyhint`, `exportparts`, `inputmode` and `part`). The version is pinned exactly; Dependabot moves it. `sanitize.test.ts` checks for each version that every golden body of `tests/fixtures/e1/` comes out with the site's own changes and no other.
+- **The compiled stylesheet, not `vfg-content.css`.** `frontend2/site.css` is the site's own SCSS, compiled. `vfg-content.css` holds the same rules as a port for the editor: it undoes the admin's styles, switches the phone sizes with an attribute, and has rules for paragraphs that only the editor's document holds. With the port in the preview, the check of §13.7 would compare the port with itself.
+- **Two widths.** „Asztali (1280 px)” and „Telefon (500 px)” set the frame's own width, which the site's `@media` rules see. The desktop window scrolls sideways in the form's column and begins at the text. The frame is as high as its content, at most 50,000 px, so the form scrolls and not the frame.
+- **Around the body** stand the elements of the site's post page, 960 px with the 700 px column of text; its title, author and pictures are not shown. The site's `/information/<slug>` pages have a box of 930 px, and its `/pages/<slug>` pages one of 960 px; the preview shows 960 px for a page too, as the editor does (§11.3).
+- **A line above the frame** says that links do not open and that videos and Padlets do not play there (§12.2, "As built").
+- **A second renderer** is a second `SiteRenderer` (`preview-document.ts`: a stylesheet and a function from the stored HTML to the page's HTML) and a control that chooses between them. Neither the Angular option nor the revision view is built; each comes with its own slice.
 
 ### 12.2 Isolation rules
 
@@ -1113,6 +1125,15 @@ These rules are shared by the preview and the revision view:
 - **Where the pipelines run.** `processCustomTags`, and DOMPurify for the frontend2 option, run **in the parent**, on an inert `DOMParser` document: no scripts run and no images load. The result is written into the iframe's document. Its `<head>` carries `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'">`.
 - **The admin CSP** of [ADR 0023](adr/0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §6 applies unchanged. `srcdoc` documents inherit it. Its `frame-src` already lists YouTube and Padlet, and `img-src 'self'` covers the `/storage` images on the backend3 host.
 - **What is not ported.** The measurement harness of the research (a replica page that assigns `innerHTML` in its live document) is a prototype of the CSS and the pipeline only. Its injection code is not used.
+
+**As built** for the preview (`preview-document.ts`, `PreviewFrame.tsx`):
+
+- The parent makes the whole document as text, with the meta policy before everything else in its `<head>`, and gives it to the frame as `srcdoc`. Nothing of the body is ever parsed into the admin's page.
+- DOMPurify's result is cleaned as the site cleans it and no further. It keeps every `style`, forms and more that content-v1 refuses, so it is not what protects the admin. The sandbox and the two policies do.
+- What the sandbox and the policies leave: images and fonts of the admin's own origin, and the frames of YouTube and Padlet, whose pages load and run no script. Forms send nothing.
+- **Links have no address.** The site opens every link in a new tab. A plain click on one opens nothing in the frame, which has no `allow-popups`. But a middle click, or a click with Ctrl or Shift, is the browser's own command: in Chromium and Firefox it opens the address in a new tab outside the sandbox, and a root-relative address on the admin's host. The admin is not reached from there, but the preview would do what the line above it denies. So `previewDocument` takes `href` and `xlink:href` off every element after the site's own steps, for every renderer. An `a` that had an address looks the same and gets `role="link"` and `aria-disabled="true"`.
+- The Vite servers of `npm run dev` and `npm run test:browser` send no Content-Security-Policy, so there only the sandbox and the meta policy hold.
+- **Tests.** `admin/e2e/body-preview-engines.spec.ts` shows a hostile body in the built admin, under the policy that the server sends, in Chromium, Firefox and WebKit: once as the preview shows it, and once put into the frame's document as it is, so that a mistake in a renderer or in DOMPurify is covered too. No script runs, no request reaches another host, clicks lead nowhere, no window opens, and the admin's address, cookies and storage stay as they were. As the preview shows it, every link and button also gets a middle click and a click with Ctrl and with Shift; put in as it is, a plain click only, because the sandbox does not stop the others. A control shows first that every part of the same body, and each of these clicks, does act in a page without the protection. `BodyPreview.browser.test.tsx` shows that the sandbox holds without the served policy.
 
 ### 12.3 The revision view
 
@@ -1171,7 +1192,7 @@ The repository is AGPL-3.0-only ([ADR 0012](adr/0012-delivery-review-commits-and
 | `sanitize.ts` and the compiled `PageRenderer` styles, for the frontend2 preview and as the base of `vfg-content.css` | website_frontend2@8108c88 | AGPL-3.0-only (upstream ships only the licence text, with no "or later" notice) | Compatible with this repository's licence. A header in each copied file names website_frontend2@8108c88 and, for modified files, states that the file was modified and when (AGPL-3.0 §5(a)). One `THIRD_PARTY.md` row per file. |
 | The content-relevant rules of modern-normalize 3.0.1 | npm `modern-normalize` | MIT | Notice kept in `vfg-content.css` |
 
-DOMPurify 3.4.14 (MPL-2.0 OR Apache-2.0) and domino 2.1.6 (BSD-2-Clause) are npm dependencies, checked by the admin's licence job, not vendored.
+DOMPurify 3.5.1 (MPL-2.0 OR Apache-2.0; §12.1, "As built") and domino 2.1.6 (BSD-2-Clause) are npm dependencies, checked by the admin's licence job, not vendored.
 
 ### 13.2 Capture matrix for v1
 
@@ -1305,6 +1326,14 @@ As built, these are `admin/src/components/site-rich-text/EditingSurface.browser.
   - Typography-only elements (headings, quotes) are compared only between surfaces 1 and 3.
   - Pixel snapshots are used only within one surface, for regressions.
 - **Weekly drift check, read-only:** a browser opens a live Angular article, injects the same fixtures into its local DOM (nothing is sent back), measures them and compares the result with the replica. This catches a redeploy of the live site.
+
+**As built** (surfaces 1 and 3; the Angular replica and the weekly check come with the Angular preview). `admin/e2e/body-preview-engines.spec.ts` compares the editor with the preview's own frame, which is the frontend2 replica, in Chromium, Firefox and WebKit, for 21 of the editor's golden bodies (`tests/fixtures/e1/`): its tables, among them the Excel and Word ones pasted from the web versions, aligned cells, lists, quotes, headings, images and embeds. Surface 1 is measured while it can be edited, not read-only as the list above has it, because that is the surface that staff type on. The desktop comparison runs in a 1280 × 900 window. In the 500 × 844 one the editor shows its „Telefonnézet” and the preview its phone width. Every table, cell, embed, heading, quote, list and top-level paragraph has the same x, width and height within 1 px, and an image the same place and size. `EditingSurface.browser.test.tsx` compares every element's look and the ends of the lines in both. The Word table with `%` widths joins with the captures of §13.2. The 960 px surface beside the open and the collapsed sidebar is checked by `admin/e2e/editor-surface.spec.ts` (§13.5).
+
+What differs, measured over every golden body, and why these are left out of the comparison:
+
+- **An empty paragraph, heading or cell, and a last `<br>`.** The editor gives each a line to type in. On the site an empty paragraph has no height, and a line break at the end of a paragraph shows nothing. So empty lines that someone types to make room are seen while editing but not on the site; the preview shows that before the body is saved.
+- **A paragraph with an image** is 36 px higher in the editor, which has the bar with the alternative text and the size presets under the image. The image itself has the same place and size.
+- **Square bullets in Firefox** set an item's first line 2 px higher on the site than in the editor.
 
 ## 14. Risks
 

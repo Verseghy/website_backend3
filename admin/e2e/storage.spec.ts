@@ -8,7 +8,7 @@
  * files straight into that root, as a file that reached the volume some
  * other way would sit there: the upload endpoints refuse SVG and HTML.
  *
- * What they show, in Chromium, Firefox and WebKit (the `storage-*` projects
+ * What they show, in Chromium, Firefox and WebKit (the `engine-*` projects
  * of `playwright.config.ts`), each file opened in a fresh page the way a
  * link opens it, as the top-level document:
  *
@@ -116,7 +116,7 @@ function onePagePdf(): Buffer {
 /** How a top-level navigation to a file ended. */
 type Opened = "inline" | "download"
 
-/** The engines of the `storage-*` projects. */
+/** The engines of the `engine-*` projects. */
 type Engine = "chromium" | "firefox" | "webkit"
 
 /** How one engine opened each file, as recorded. */

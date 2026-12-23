@@ -12,8 +12,9 @@
  * the stored body is read and the guard that stands in for the input until
  * then, the hint of an empty editor (§4.3 row 14), the read-only input, the
  * surface's two view buttons (§4.5, §11.3), whose layout
- * `EditingSurface.browser.test.tsx` measures, and Ctrl+B, which is bold in
- * the body and the sidebar's shortcut elsewhere.
+ * `EditingSurface.browser.test.tsx` measures, Ctrl+B, which is bold in the
+ * body and the sidebar's shortcut elsewhere, and the „Előnézet” tab (§12.1),
+ * whose own parts `BodyPreview.test.tsx` covers.
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -292,6 +293,26 @@ async function saved(
  */
 async function changeBody(): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name: H2 }))
+}
+
+/**
+ * Opens one of the body's two views.
+ *
+ * @param name - the view, by its key in `editor.preview`.
+ */
+const openView = (name: "edit" | "preview") =>
+  userEvent.click(screen.getByRole("tab", { name: hu.editor.preview[name] }))
+
+/**
+ * What the preview shows.
+ *
+ * @returns the body's HTML in the frame's document.
+ */
+function previewed(): string | undefined {
+  const frame = screen.getByTitle<HTMLIFrameElement>(hu.editor.preview.frame)
+  return new DOMParser()
+    .parseFromString(frame.srcdoc, "text/html")
+    .querySelector(".content > div")?.innerHTML
 }
 
 describe("SiteRichTextInput", () => {
@@ -751,5 +772,105 @@ describe("SiteRichTextInput", () => {
     expect(viewport()).toBe("phone")
     await save()
     expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+})
+
+describe("the „Előnézet” tab", () => {
+  it("shows the stored body, and saves no body", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+    await openView("preview")
+    expect(previewed()).toBe("<p>Régi hír</p>")
+    // The editor stays, with its document and its undo steps, but unseen.
+    expect(screen.queryByRole("toolbar")).toBeNull()
+    expect(document.querySelectorAll(".vfg-content")).toHaveLength(1)
+    await openView("edit")
+    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+    expect(await surface()).toHaveTextContent("Régi hír")
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("shows a change that is not saved yet, at once", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    const content = await surface()
+    const editor = (content as TiptapEditorHTMLElement).editor
+    // The editor sends the first change to the form at once, and the next one
+    // only a moment later, or when it loses the focus, which a bare click
+    // does not take from it.
+    act(() => {
+      editor?.commands.insertContent("!")
+      editor?.commands.insertContent("?")
+      screen.getByRole("tab", { name: hu.editor.preview.preview }).click()
+    })
+    expect(previewed()).toBe("<p>Régi hír!?</p>")
+  })
+
+  it("shows a loaded version's body", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    await openView("preview")
+    loadRevisionBody("<p>Előző változat</p>")
+    await waitFor(() => {
+      expect(previewed()).toBe("<p>Előző változat</p>")
+    })
+  })
+
+  it("shows a read-only body", async () => {
+    mountInput({ stored: "<p>Régi hír</p>", readOnly: true })
+    await surface()
+    await openView("preview")
+    expect(previewed()).toBe("<p>Régi hír</p>")
+  })
+
+  it.each([
+    ["is read", undefined, hu.editor.preview.reading],
+    ["is empty", "", hu.editor.preview.empty],
+    ["is none", null, hu.editor.preview.empty],
+  ])("says so while the stored body %s", async (_state, stored, message) => {
+    mountInput({ stored })
+    await surface()
+    await openView("preview")
+    expect(screen.getByText(message)).toBeVisible()
+    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+  })
+
+  it("keeps the phone's width of the editing surface, and gives it back", async () => {
+    mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.editor.toolbar.phone })
+    )
+    await openView("preview")
+    expect(screen.getByTitle(hu.editor.preview.frame)).toHaveStyle({
+      width: "500px",
+    })
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: hu.editor.preview.desktop.replace("%{width}", "1280"),
+      })
+    )
+    await openView("edit")
+    expect(
+      screen.getByRole("button", { name: hu.editor.toolbar.phone })
+    ).toHaveAttribute("aria-pressed", "false")
+  })
+
+  it("gives way to the editor when the save refuses the body, each time", async () => {
+    const onSubmit = mountInput({
+      stored: '<p><span style="font-family: Arial">Régi hír</span></p>',
+    })
+    await surface()
+    await changeBody()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await openView("preview")
+      await save()
+      const content = await surface()
+      await waitFor(() => {
+        expect(content).toHaveFocus()
+      })
+    }
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

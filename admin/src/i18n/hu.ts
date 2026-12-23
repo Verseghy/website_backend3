@@ -2183,6 +2183,25 @@ export const hu = {
       full_width: "Teljes szélesség",
       phone: "Telefonnézet",
     },
+    // The two views of the body editor, „Szerkesztés” and „Előnézet”
+    // (editor.md §12.1): the preview's two window widths, what does not work
+    // in its frame, and the lines in the place of a body that it cannot show.
+    preview: {
+      views: "A tartalom nézetei",
+      edit: "Szerkesztés",
+      preview: "Előnézet",
+      widths: "Az előnézet szélessége",
+      desktop: "Asztali (%{width} px)",
+      phone: "Telefon (%{width} px)",
+      inert:
+        "Az előnézetben a hivatkozások nem nyílnak meg, a videók és a Padletek pedig nem működnek: csak a helyük és a méretük látszik.",
+      frame: "A tartalom előnézete",
+      reading: "A tárolt tartalom betöltése folyamatban…",
+      // Also of a body that the server refused, which the warning above names.
+      empty: "Nincs megjeleníthető tartalom.",
+      failed:
+        "Az előnézetet nem sikerült elkészíteni. A szerkesztett tartalom megmaradt, és menthető.",
+    },
     // The palettes of the colour, highlight and cell fill menus (literal hex
     // values, editor.md §4.5) and the font sizes (15c): each entry's name.
     palette: {

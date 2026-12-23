@@ -1,0 +1,326 @@
+/*
+ * site.css: the stylesheet in which website_frontend2 shows a stored body,
+ * for the frame of the editor's preview (editor.md §12.1).
+ *
+ * Why it exists beside `../../vfg-content.css`, which has the same rules: that
+ * file is a port for the editor, with a reset of the admin's own styles, a
+ * marker in place of the window's width and rules for the paragraphs that
+ * only the editor's document has. This one is what the site itself has, in a
+ * document of its own, whose width is the frame's. So the preview shows a
+ * body as the site does also where the port would differ, and the geometry
+ * check (editor.md §13.7) has something to compare the editor with. It is a
+ * copy, not a place to style anything: a change of the site's look comes from
+ * its repository, into both files.
+ *
+ * Derived from website_frontend2 (https://github.com/Verseghy/website_frontend2)
+ * at commit 8108c88ee4bf2a9474e7d542a6a8a46b667ddca1, AGPL-3.0-only, the
+ * licence of this repository (../../../../../LICENSE), compiled with the
+ * site's own Sass (sass-embedded 1.103.1) and the options of its
+ * vite.config.ts:
+ *   - src/scss/global.scss;
+ *   - src/pages/Post.module.scss, the page's column, which
+ *     src/pages/Pages.module.scss has too;
+ *   - src/components/PageRenderer.module.scss.
+ * MODIFIED for website_backend3 on 2026-12-22: the class names have no hash and
+ * no `:global`; of global.scss, `#app` and the tokens that nothing here uses
+ * are left out, and of Post.module.scss all but `.container`; Prettier formats
+ * the file. Nothing else is changed, so a newly compiled file can be compared
+ * line by line.
+ *
+ * The first rules are those of modern-normalize 3.0.1, which the site loads
+ * before its own; their licence notice stands above them. THIRD_PARTY.md at
+ * the repository root has a row for each source.
+ *
+ * The site loads Roboto 400 and 700, upright, from Google Fonts; these are the
+ * same faces from the admin's own address, the only one that its CSP allows
+ * (ADR 0023 §6).
+ */
+@import "@fontsource/roboto/400.css";
+@import "@fontsource/roboto/700.css";
+
+/*
+ * 1. modern-normalize 3.0.1: the rules for the document and for the elements
+ * of content-v1.
+ *
+ * MIT License
+ *
+ * Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+ * Copyright (c) Jonathan Neal
+ * Copyright (c) Nicolas Gallagher
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family:
+    system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji";
+  line-height: 1.15;
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+}
+
+body {
+  margin: 0;
+}
+
+b,
+strong {
+  font-weight: bolder;
+}
+
+sub,
+sup {
+  font-size: 75%;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+sub {
+  bottom: -0.25em;
+}
+
+sup {
+  top: -0.5em;
+}
+
+table {
+  border-color: currentcolor;
+}
+
+/* 2. website_frontend2, src/scss/global.scss. */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+html {
+  font-size: 10px;
+  height: 100%;
+  color-scheme: light;
+}
+
+body {
+  font-size: 1.6rem;
+  font-family: "Roboto", sans-serif;
+  height: 100%;
+}
+
+:root {
+  --color-gray100: #f5f5f5;
+  --color-gray200: #e5e5e5;
+  --color-gray600: #525252;
+  --text-family-content:
+    -apple-system, BlinkMacSystemFont, "Roboto", sans-serif;
+  --text-family-content-heading: var(--text-family-content);
+  --page-padding: 1rem;
+  --content-page-width: 70rem;
+  --content-page-width-wide: 100rem;
+  --blockquote-background: var(--color-gray100);
+  --blockquote-text-color: var(--color-gray600);
+  --blockquote-border-color: var(--color-gray600);
+  --table-background: var(--color-gray100);
+  --table-border-color: var(--color-gray200);
+  --hr-color: var(--color-gray200);
+}
+@media screen and (min-width: 741px) {
+  :root {
+    --page-padding: 2rem;
+  }
+}
+
+/* 3. website_frontend2, src/pages/Post.module.scss. */
+.container {
+  padding-inline: var(--page-padding);
+  margin-inline: auto;
+  max-width: var(--content-page-width-wide);
+}
+
+/* 4. website_frontend2, src/components/PageRenderer.module.scss. */
+.content {
+  font-size: 1.6rem;
+  font-weight: 400;
+  color: #202124;
+  line-height: 1.55;
+  word-break: break-word;
+  font-family: var(--text-family-content);
+}
+@media screen and (min-width: 993px) {
+  .content {
+    font-size: 1.8rem;
+  }
+}
+.content .title {
+  font-weight: 700;
+  font-size: 2.4rem;
+  line-height: 1.2;
+  margin: 3rem auto 2rem;
+  text-wrap: balance;
+}
+@media screen and (min-width: 993px) {
+  .content .title {
+    font-size: 3.6rem;
+  }
+}
+
+.content p {
+  width: min(var(--content-page-width), 100%);
+  margin: 0 auto 2.1rem;
+}
+.content p,
+.content li,
+.content figcaption {
+  text-wrap: pretty;
+}
+.content h1,
+.content h2,
+.content h3,
+.content h4,
+.content h5,
+.content h6 {
+  margin: 2em auto 1.5rem;
+  max-width: var(--content-page-width);
+  font-weight: 700;
+  font-family: var(--text-family-content-heading);
+  text-wrap: balance;
+}
+.content h1 {
+  font-size: 2.1rem;
+}
+@media screen and (min-width: 993px) {
+  .content h1 {
+    font-size: 2.6rem;
+  }
+}
+.content h2 {
+  font-size: 1.7rem;
+}
+@media screen and (min-width: 993px) {
+  .content h2 {
+    font-size: 2.2rem;
+  }
+}
+.content h3 {
+  font-size: 1.5rem;
+}
+@media screen and (min-width: 993px) {
+  .content h3 {
+    font-size: 2rem;
+  }
+}
+.content h4 {
+  font-size: 1.4rem;
+}
+@media screen and (min-width: 993px) {
+  .content h4 {
+    font-size: 1.9rem;
+  }
+}
+.content h5 {
+  font-size: 1.2rem;
+}
+@media screen and (min-width: 993px) {
+  .content h5 {
+    font-size: 1.7rem;
+  }
+}
+.content h6 {
+  font-size: 1rem;
+}
+@media screen and (min-width: 993px) {
+  .content h6 {
+    font-size: 1.5rem;
+  }
+}
+.content blockquote {
+  background: var(--blockquote-background);
+  border-radius: 0.8rem;
+  max-width: var(--content-page-width);
+  padding: 2rem;
+  margin: 0 auto 2.1rem;
+  font-style: italic;
+  color: var(--blockquote-text-color);
+  border-left: 0.2rem solid var(--blockquote-border-color);
+}
+.content table {
+  display: block;
+  overflow-x: auto;
+  white-space: nowrap;
+  max-width: fit-content;
+  margin: 0 auto 2.1rem;
+  background: var(--table-background);
+  padding: 1rem;
+  border-radius: 0.8rem;
+  font-size: 1.6rem;
+  border-collapse: collapse;
+}
+.content table th,
+.content table td {
+  padding: 0.5rem;
+  border-right: 1px solid var(--table-border-color);
+}
+.content table th:last-child,
+.content table td:last-child {
+  border-right: 0;
+}
+.content table tr {
+  border-bottom: 1px solid var(--table-border-color);
+}
+.content table tr:last-child {
+  border-bottom: 0;
+}
+.content table p {
+  margin: 0;
+}
+.content ol,
+.content ul {
+  max-width: var(--content-page-width);
+  margin: 0 auto 2.1rem;
+  list-style-position: outside;
+  padding-left: 2.4rem;
+  box-sizing: border-box;
+}
+.content ol ol,
+.content ol ul,
+.content ul ol,
+.content ul ul {
+  margin-bottom: 0;
+}
+.content a {
+  text-decoration: underline;
+  color: inherit;
+}
+.content hr {
+  max-width: var(--content-page-width);
+  margin: 0 auto;
+  background: var(--hr-color);
+  height: 0.2rem;
+}
+.content img {
+  width: 100%;
+  border-radius: 0.8rem;
+}

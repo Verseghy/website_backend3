@@ -4,7 +4,9 @@
  * cascade and layout jsdom does not compute. In Chromium, Firefox and WebKit,
  * the content looks as website_frontend2 shows it, its lines break where those
  * of the stored body break outside the editor, the chrome of a node view looks
- * as the admin's, and none of it depends on the admin's theme.
+ * as the admin's, and none of it depends on the admin's theme. The preview
+ * (§12.1), which has the site's own stylesheet in a document of its own, looks
+ * the same and breaks its lines at the same places.
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { TiptapEditorHTMLElement } from "@tiptap/core"
@@ -94,6 +96,36 @@ function showStored(
   storedElements.push(element)
   return element
 }
+
+/**
+ * Opens „Előnézet” over the shown body.
+ *
+ * @returns the element of the frame's document that holds the body.
+ */
+async function openPreview(): Promise<HTMLElement> {
+  fireEvent.click(screen.getByRole("tab", { name: hu.editor.preview.preview }))
+  const frame = await screen.findByTitle<HTMLIFrameElement>(
+    hu.editor.preview.frame
+  )
+  return waitFor(() => {
+    const body =
+      frame.contentDocument?.querySelector<HTMLElement>(".content > div")
+    expect(body).toBeTruthy()
+    return body!
+  })
+}
+
+/**
+ * Loads the site's two faces of Roboto, with the Hungarian letters.
+ *
+ * @param target - the document whose text is measured next.
+ */
+const loadRoboto = (target: Document) =>
+  Promise.all(
+    ["400", "700"].map((weight) =>
+      target.fonts.load(`${weight} 18px "Roboto"`, "árvíztűrő")
+    )
+  )
 
 /**
  * The editor of a shown body, for a selection that has no other way in.
@@ -366,13 +398,18 @@ describe("the content as website_frontend2 shows it", () => {
     ])
   })
 
-  it.each(["in the editor", "as stored HTML"])(
+  it.each(["in the editor", "as stored HTML", "in the preview"])(
     "gives every element the site's look, not Tailwind's (%s)",
     async (where) => {
-      const content =
-        where === "in the editor"
-          ? (await showBody(EVERY_ELEMENT)).content
-          : showStored(EVERY_ELEMENT)
+      let content: HTMLElement
+      if (where === "as stored HTML") {
+        content = showStored(EVERY_ELEMENT)
+      } else {
+        ;({ content } = await showBody(EVERY_ELEMENT))
+        if (where === "in the preview") {
+          content = await openPreview()
+        }
+      }
       expect(getComputedStyle(content).fontFamily).toContain("Roboto")
       const look = Object.fromEntries(
         Object.entries(SITE_LOOK).map(([selector, expected]) => {
@@ -395,7 +432,7 @@ describe("the content as website_frontend2 shows it", () => {
   )
 
   it.each(["desktop", "phone"] as const)(
-    "breaks lines and tables where the stored body breaks them outside the editor (%s)",
+    "breaks lines and tables where the stored body breaks them outside the editor and in the preview (%s)",
     async (viewport) => {
       const stored =
         blocks(24, 14, (text) => `<p>${text}</p>`) +
@@ -425,23 +462,28 @@ describe("the content as website_frontend2 shows it", () => {
         viewport === "phone" ? 480 : 960,
         viewport
       )
-      await Promise.all(
-        ["400", "700"].map((weight) =>
-          document.fonts.load(`${weight} 18px "Roboto"`, "árvíztűrő")
-        )
-      )
-      expect(linesOfText(content)).toEqual(linesOfText(site))
+      await loadRoboto(document)
+      const siteLines = linesOfText(site)
+      expect(linesOfText(content)).toEqual(siteLines)
       const widths = (root: HTMLElement) =>
         [...root.querySelectorAll("td")].map(
           (cell) => cell.getBoundingClientRect().width
         )
       const siteWidths = widths(site)
-      const differences = widths(content).map((width, index) =>
-        Math.abs(width - siteWidths[index]!)
-      )
-      expect(differences).toHaveLength(6)
+      /** How far the cells' widths are from the site's, at most. */
+      const difference = (root: HTMLElement) => {
+        const found = widths(root)
+        expect(found).toHaveLength(6)
+        return Math.max(
+          ...found.map((width, index) => Math.abs(width - siteWidths[index]!))
+        )
+      }
       // WebKit's two layouts may differ by a fraction of a pixel.
-      expect(Math.max(...differences)).toBeLessThan(0.5)
+      expect(difference(content)).toBeLessThan(0.5)
+      const preview = await openPreview()
+      await loadRoboto(preview.ownerDocument)
+      expect(linesOfText(preview)).toEqual(siteLines)
+      expect(difference(preview)).toBeLessThan(0.5)
     }
   )
 
