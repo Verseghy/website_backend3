@@ -238,17 +238,29 @@ pub fn server_busy_response(retry_after_secs: u64) -> Response {
 /// default names no parameter, because `invalid_query` is also `q`'s.
 pub const FEATURED_DESCRIPTION: &str = "featured must be true or false";
 
+/// The description of a refused path `{year}`. `invalid_date` is also the
+/// month's code, so each says which of the two is wrong (public-api.md §8).
+pub const YEAR_DESCRIPTION: &str = "year must be between 1 and 9999";
+
+/// The description of a refused path `{month}` (public-api.md §8, whose
+/// example it is).
+pub const MONTH_DESCRIPTION: &str = "month must be between 1 and 12";
+
 /// A parameter that the rules of public-api.md §2.5 refused, as the error
 /// the client gets: the `400` code of the parameter, or `404 not_found` for
 /// a slug or a preview token that no stored one can equal (§2.5, §8). The
 /// description is the code's default, which already names the parameter's
-/// rule, but for two: a cursor's is backend2's text for its mistake (§5.2),
-/// and `featured`'s names it ([`FEATURED_DESCRIPTION`]).
+/// rule, but for the parameters that share their code or have more than one
+/// reason: a cursor's is backend2's text for its mistake (§5.2), and a
+/// year's, a month's and `featured`'s name the parameter
+/// ([`YEAR_DESCRIPTION`], [`MONTH_DESCRIPTION`], [`FEATURED_DESCRIPTION`]).
 impl From<Rejection> for Error {
     fn from(rejection: Rejection) -> Self {
         match rejection {
             Rejection::Id => Self::new(ErrorCode::InvalidId),
             Rejection::Week => Self::new(ErrorCode::InvalidWeek),
+            Rejection::Year => Self::with_description(ErrorCode::InvalidDate, YEAR_DESCRIPTION),
+            Rejection::Month => Self::with_description(ErrorCode::InvalidDate, MONTH_DESCRIPTION),
             Rejection::Limit => Self::new(ErrorCode::InvalidLimit),
             Rejection::Cursor(reason) => {
                 Self::with_description(ErrorCode::InvalidCursor, reason.to_string())
@@ -372,8 +384,21 @@ mod tests {
             Error::from(Rejection::Featured).status(),
             StatusCode::BAD_REQUEST
         );
-        // The table above covers every rejection there is.
-        assert_eq!(Rejection::CHECK_ORDER.len(), 7);
+        // A year and a month share one code, and each names itself (§8).
+        for (rejection, text) in [
+            (Rejection::Year, "year must be between 1 and 9999"),
+            (Rejection::Month, "month must be between 1 and 12"),
+        ] {
+            let error = Error::from(rejection);
+            assert_eq!(
+                error,
+                Error::with_description(ErrorCode::InvalidDate, text),
+                "{rejection:?}"
+            );
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{rejection:?}");
+        }
+        // The checks above cover every rejection there is.
+        assert_eq!(Rejection::CHECK_ORDER.len(), 9);
         assert_eq!(
             Error::from(Rejection::Week).description,
             "isoYear must be between 1 and 9999 and isoWeek must exist in that year"

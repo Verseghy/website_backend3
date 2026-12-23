@@ -1,6 +1,6 @@
-//! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts` (§7.1)
-//! and `GET /api/v1/posts/{id}` (§7.3) read, each with the authors and
-//! labels its posts name:
+//! The post fixtures of public-api.md §17.1 that `GET /api/v1/posts` (§7.1),
+//! `GET /api/v1/posts/{id}` (§7.3), the author routes (§7.4) and the archive
+//! (§7.6, §7.7) read, each with the authors and labels its posts name:
 //!
 //! | Fixture | Rows |
 //! |---|---|
@@ -13,6 +13,10 @@
 //! | `Label counts` | post [`NO_LABELS`] without labels, and post [`SIX_LABELS`] with the six labels of [`SIX_LABEL_IDS`], linked out of order, and linked to their twins too |
 //! | `Trashed label` | post [`TRASHED_LABEL_POST`] with the live label [`KEPT_LABEL`] and the label [`TRASHED_LABEL`], which is in the trash |
 //! | `Trashed posts` | the published post [`TRASHED_PUBLISHED`] and the draft [`TRASHED_DRAFT`], both in the trash, the draft with its preview token |
+//! | `Month edges` | posts [`MONTH_EDGE_IDS`] on [`MONTH_EDGE_DATES`], the first and last days of months around a new year; their ids are in neither the order of the dates nor its reverse |
+//! | `Trashed author` | the author [`TRASHED_AUTHOR`] and the published post [`TRASHED_AUTHOR_POST`], the author's only one, both in the trash |
+//! | `Busy author and label` | posts [`BUSY_IDS`] on [`BUSY_DATES`], all by [`BUSY_AUTHOR`] and with the label [`BUSY_LABEL`], two of them on one day and one backdated; and the author's draft [`BUSY_DRAFT`], newer than all of them, with the label too |
+//! | `Author without posts` | the author [`IDLE_AUTHOR`], whom no post names |
 //! | `Draft with legacy token` | the draft [`LEGACY_DRAFT`] with an 80-character token of letters and digits ([`legacy_token`]) |
 //!
 //! The rules of `super` hold: the rows are written through the models on
@@ -22,8 +26,8 @@
 //! gets its soft-deleted twin; a post's twin gets a preview token of its
 //! own ([`twin_token`]), because `posts_preview_token_key` counts the
 //! trashed rows too. The rows in the trash that a fixture's shape needs
-//! (the trashed label, the trashed posts) are written in the trash below
-//! the twin range, which `super::load` allows.
+//! (the trashed label, the trashed posts, the trashed author) are written in
+//! the trash below the twin range, which `super::load` allows.
 //!
 //! **Bodies** are stored as the content write service stores them, tagged
 //! for their row, so that the read path serves them verbatim
@@ -141,7 +145,7 @@ pub const BACKDATED_AUTHOR: i64 = 171;
 /// The calendar day of [`BACKDATED_NEWER`], in summer time.
 pub const BACKDATED_NEWER_DATE: &str = "2026-10-20";
 /// The calendar day of [`BACKDATED`], in winter time and older than every
-/// other fixture post's.
+/// other fixture post's but two of the `Month edges`.
 pub const BACKDATED_DATE: &str = "2026-01-15";
 
 /// The three published posts on one day (`Same-day posts`), by id.
@@ -164,13 +168,58 @@ pub const FEATURED_DRAFT_DATE: &str = "2026-09-12";
 /// The author of the `Featured posts`.
 pub const FEATURED_AUTHOR: i64 = 191;
 
+/// The four published posts of `Month edges`, in the order of
+/// [`MONTH_EDGE_DATES`]: a list ordered by id alone, either way, would not
+/// be in the order of the dates.
+pub const MONTH_EDGE_IDS: [i64; 4] = [202, 204, 201, 203];
+/// The calendar days of [`MONTH_EDGE_IDS`], in the same order: the last day
+/// of a year, the first and last days of January, and the first day of
+/// February. All are in winter time, when a day starts at 23:00 UTC of the
+/// day before.
+pub const MONTH_EDGE_DATES: [&str; 4] = ["2025-12-31", "2026-01-01", "2026-01-31", "2026-02-01"];
+/// The author of the `Month edges` posts.
+pub const MONTH_EDGES_AUTHOR: i64 = 201;
+
+/// The author in the trash (`Trashed author`).
+pub const TRASHED_AUTHOR: i64 = 211;
+/// The only post of [`TRASHED_AUTHOR`], published and in the trash too.
+pub const TRASHED_AUTHOR_POST: i64 = 211;
+
+/// The five published posts of [`BUSY_AUTHOR`] with [`BUSY_LABEL`] (`Busy
+/// author and label`), in the order of [`BUSY_DATES`], which is the order of
+/// a public list.
+pub const BUSY_IDS: [i64; 5] = [222, 225, 221, 223, 224];
+/// The calendar days of [`BUSY_IDS`], in the same order. The second and the
+/// third post share the day of the `Same-day posts`, whose ids are lower; the
+/// last is backdated, with a higher id than the one before it.
+pub const BUSY_DATES: [&str; 5] = [
+    "2026-10-08",
+    SAME_DAY_DATE,
+    SAME_DAY_DATE,
+    "2026-09-07",
+    "2026-03-20",
+];
+/// The draft of [`BUSY_AUTHOR`], also with [`BUSY_LABEL`].
+pub const BUSY_DRAFT: i64 = 226;
+/// The calendar day of [`BUSY_DRAFT`], newer than every one of
+/// [`BUSY_DATES`], so that a list that let drafts through would show it
+/// first.
+pub const BUSY_DRAFT_DATE: &str = "2026-10-12";
+/// The author of [`BUSY_IDS`] and [`BUSY_DRAFT`].
+pub const BUSY_AUTHOR: i64 = 221;
+/// The label of [`BUSY_IDS`] and [`BUSY_DRAFT`].
+pub const BUSY_LABEL: i64 = 221;
+
+/// The author whom no post names (`Author without posts`).
+pub const IDLE_AUTHOR: i64 = 231;
+
 /// The colour of every fixture post.
 pub const POST_COLOR: &str = "#1e88e5";
 
 /// The index image that the posts without a set one store.
 pub const INDEX_IMAGE: &str = "index/fedcba98765432100123456789abcdef.jpg";
 
-/// The calendar day of every fixture post but [`GALLERY`], in summer time.
+/// The calendar day of the posts without a set one, in summer time.
 pub const DATE: &str = "2026-09-01";
 
 /// The calendar day of [`GALLERY`], in winter time.
@@ -336,6 +385,23 @@ async fn write_author(
     Ok(())
 }
 
+/// Writes author `id` in the trash, without a twin: it is a trashed row
+/// itself.
+///
+/// - `writer`: the fixtures' writer.
+/// - `id`: the author's id.
+async fn write_trashed_author(writer: &FixtureWriter<'_>, id: i64) -> Result<(), DbErr> {
+    authors::ActiveModel {
+        id: Set(id),
+        name: Set(author_name(id)),
+        deleted_at: Set(Some(twin_deleted_at().fixed_offset())),
+        ..Default::default()
+    }
+    .insert(writer.db())
+    .await?;
+    Ok(())
+}
+
 /// Writes label `id`, with its twin when it is live.
 ///
 /// - `writer`: the fixtures' writer.
@@ -449,6 +515,86 @@ pub fn load_featured_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
         )
         .await
     })
+}
+
+/// `Month edges`: a published post on each of [`MONTH_EDGE_DATES`], the days
+/// on which an archive month starts or ends.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_month_edges<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, MONTH_EDGES_AUTHOR, None, None).await?;
+        for (id, date) in MONTH_EDGE_IDS.into_iter().zip(MONTH_EDGE_DATES) {
+            write_post(
+                writer,
+                Post {
+                    date,
+                    ..Post::new(id, MONTH_EDGES_AUTHOR)
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// `Trashed author`: an author in the trash whose only post is in the trash
+/// too, as the admin leaves them (ADR 0011 §3: an author is trashed only
+/// after its posts).
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_trashed_author<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_trashed_author(writer, TRASHED_AUTHOR).await?;
+        write_post(
+            writer,
+            Post {
+                trashed: true,
+                ..Post::new(TRASHED_AUTHOR_POST, TRASHED_AUTHOR)
+            },
+        )
+        .await
+    })
+}
+
+/// `Busy author and label`: an author and a label with five published posts
+/// each, the same five, which are more than a page of the tests' `limit=2`,
+/// and a newer draft of both.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, BUSY_AUTHOR, None, None).await?;
+        write_label(writer, BUSY_LABEL, false).await?;
+        for (id, date) in BUSY_IDS.into_iter().zip(BUSY_DATES) {
+            write_post(
+                writer,
+                Post {
+                    date,
+                    ..Post::new(id, BUSY_AUTHOR)
+                },
+            )
+            .await?;
+            link(writer, id, BUSY_LABEL).await?;
+        }
+        write_post(
+            writer,
+            Post {
+                date: BUSY_DRAFT_DATE,
+                published: false,
+                ..Post::new(BUSY_DRAFT, BUSY_AUTHOR)
+            },
+        )
+        .await?;
+        link(writer, BUSY_DRAFT, BUSY_LABEL).await
+    })
+}
+
+/// `Author without posts`: a live author whom no post names.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_author_without_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(write_author(writer, IDLE_AUTHOR, None, None))
 }
 
 /// `Empty body`: a published post without a body, and one with an empty

@@ -5,9 +5,9 @@
 //!
 //! The figures are counted in SQL, never from rows read into the process. A
 //! post's month is that of its date in Budapest, so the query names the zone
-//! (ADR 0010 point 10), while the window's bounds are instants that Rust made
-//! of the calendar (point 5), which the index `posts_published_date_id_idx`
-//! serves.
+//! (`super::MONTH_SQL`, which the archive groups by too; ADR 0010 point 10),
+//! while the window's bounds are instants that Rust made of the calendar
+//! (point 5), which the index `posts_published_date_id_idx` serves.
 
 use loco_rs::model::ModelResult;
 use sea_orm::{
@@ -18,15 +18,12 @@ use sea_orm::{
 
 use super::{
     super::{authors, labels, list_page},
-    Column, Entity, Model,
+    Column, Entity, MONTH_SQL, Model,
 };
 use crate::domain::dashboard::{
     NamedCount, PostStatistics, RANKING_ROWS, Ranking, StatisticsWindow, WAITING_DRAFT_ROWS,
     WaitingDraft, WaitingDrafts,
 };
-
-/// The first day of the calendar month of `posts.date` in Budapest, a `date`.
-const MONTH_SQL: &str = "(date_trunc('month', posts.date AT TIME ZONE 'Europe/Budapest'))::date";
 
 /// How many posts a group holds.
 const POSTS_SQL: &str = "COUNT(*)";

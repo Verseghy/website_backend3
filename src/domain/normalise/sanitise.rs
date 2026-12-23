@@ -12,8 +12,8 @@
 //! file accepts it (§8.2; `domain::import_mysql::n7_review`). The earlier
 //! steps plan most removals by rewriting the legacy markup into content-v1
 //! before N7 sees it (a bare `YouTube` iframe becomes the canonical embed in
-//! N2, a table loses its width in N5b), so a removal that is unplanned today
-//! may become planned when the step for it lands.
+//! N2, a table is to lose its width in N5b), so a removal that is unplanned
+//! today may become planned when the step for it lands.
 //!
 //! **Every change is recorded.** data-migration.md §10 V5(b) checks that a
 //! row without a rule hit kept its DOM, so whatever N7 changes in a body
@@ -26,11 +26,12 @@
 //!
 //! The planned removals outside `style` are data ([`PLANNED_REMOVALS`]): the
 //! table attributes content-v1 drops (`border`, `cellspacing`,
-//! `cellpadding`), an iframe's `tabindex`, `scrolling` and `style`,
-//! comments, and a `script` left after N1. The sanitiser's re-spellings of
-//! other attributes are counted too: a link's `target` replaced by `_blank`
-//! ([`Rule::LinkTargetReplaced`]), and any other value it re-spells or
-//! default it leaves out ([`Rule::AttributeRespelled`]).
+//! `cellpadding`), an iframe's `tabindex`, `scrolling` and `style` (on an
+//! iframe that N1 and N2 leave for review, since they take all three off the
+//! embeds), comments, and a `script` left after N1. The sanitiser's
+//! re-spellings of other attributes are counted too: a link's `target`
+//! replaced by `_blank` ([`Rule::LinkTargetReplaced`]), and any other value
+//! it re-spells or default it leaves out ([`Rule::AttributeRespelled`]).
 //!
 //! The rest of N7's plan is about `style` values, which the sanitiser
 //! reports per attribute, not per declaration, so this module reads every

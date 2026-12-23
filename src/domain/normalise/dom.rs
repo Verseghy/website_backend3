@@ -250,6 +250,21 @@ pub(super) fn unwrap(html: &mut Html, id: NodeId) {
     node.detach();
 }
 
+/// Puts the node `other` in the place of the node `id`, which is removed
+/// with everything else below it.
+///
+/// - `html`: a parsed body.
+/// - `id`: a node below the body's root.
+/// - `other`: another node of the tree, below `id` or elsewhere but not
+///   above it.
+pub(super) fn replace(html: &mut Html, id: NodeId, other: NodeId) {
+    visit(1);
+    let mut node = node_mut(html, id);
+    // `insert_id_before` detaches `other` from its old parent first.
+    node.insert_id_before(other);
+    node.detach();
+}
+
 /// Moves the nodes `run`, siblings in document order, into a new element
 /// that takes the place of the first of them, and returns the new
 /// element's id.
@@ -333,6 +348,33 @@ pub(super) fn remove_attribute(element: &mut Element, name: &str) -> Option<StrT
         .iter()
         .position(|(attribute, _)| attribute.ns == ns!() && &*attribute.local == name)?;
     Some(element.attrs.remove(at).1)
+}
+
+/// Gives `element` the attribute `name` with `value`, or removes it for
+/// `None`, and returns whether that changed anything.
+///
+/// - `element`: the element to change.
+/// - `name`: the attribute's name, in no namespace.
+/// - `value`: its new value, or `None` to remove it.
+pub(super) fn put_attribute(element: &mut Element, name: &str, value: Option<&str>) -> bool {
+    if element.attr(name) == value {
+        return false;
+    }
+    match value {
+        Some(value) => set_attribute(element, name, value),
+        None => {
+            remove_attribute(element, name);
+        }
+    }
+    true
+}
+
+/// Removes the node `id` from the tree, with everything below it.
+///
+/// - `html`: a parsed body.
+/// - `id`: a node of it.
+pub(super) fn detach(html: &mut Html, id: NodeId) {
+    node_mut(html, id).detach();
 }
 
 /// Whether the `style` attribute value `style` holds no declaration text at
@@ -496,6 +538,19 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_node_goes_with_the_rest_of_its_content() {
+        let mut html = parse("<p>a</p><div>x<span><em>b</em></span>y</div><p>c</p>");
+        let div = elements_named(&html, "div")[0];
+        let em = elements_named(&html, "em")[0];
+        replace(&mut html, div, em);
+        assert_eq!(serialise(&html), "<p>a</p><em>b</em><p>c</p>");
+        // A node from elsewhere in the tree leaves its old place.
+        let first = elements_named(&html, "p")[0];
+        replace(&mut html, em, first);
+        assert_eq!(serialise(&html), "<p>a</p><p>c</p>");
+    }
+
+    #[test]
     fn wrapping_moves_a_run_into_a_new_element() {
         let mut html = parse("<div>a<b>b</b>c<hr></div>");
         let div = elements_named(&html, "div")[0];
@@ -580,6 +635,26 @@ mod tests {
             Some(None)
         );
         assert_eq!(serialise(&html), r#"<svg><a xlink:href="/x"></a></svg>"#);
+    }
+
+    #[test]
+    fn an_attribute_is_put_only_when_it_changes() {
+        let mut p = new_element(local_name!("p"), &[("class", "a")]);
+        assert!(!put_attribute(&mut p, "class", Some("a")));
+        assert!(put_attribute(&mut p, "class", Some("b")));
+        assert!(put_attribute(&mut p, "id", Some("")));
+        assert_eq!((p.attr("class"), p.attr("id")), (Some("b"), Some("")));
+        assert!(put_attribute(&mut p, "class", None));
+        assert!(!put_attribute(&mut p, "class", None));
+        assert_eq!(p.attr("class"), None);
+    }
+
+    #[test]
+    fn a_detached_node_goes_with_its_content() {
+        let mut html = parse("<p>a</p><div>x<em>b</em></div>");
+        let div = elements_named(&html, "div")[0];
+        detach(&mut html, div);
+        assert_eq!(serialise(&html), "<p>a</p>");
     }
 
     #[test]

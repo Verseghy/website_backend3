@@ -119,7 +119,7 @@ fn list_path(query: &str) -> String {
 
 /// `value` encoded for a query string, as a client encodes a cursor's `#`
 /// (`%23`, public-api.md §5.2).
-fn encoded(value: &str) -> String {
+pub(super) fn encoded(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
@@ -164,7 +164,7 @@ async fn page_of(server: &TestServer, query: &str) -> Value {
 }
 
 /// The ids of a page's items, in order.
-fn ids_of(page: &Value) -> Vec<i64> {
+pub(super) fn ids_of(page: &Value) -> Vec<i64> {
     page["items"]
         .as_array()
         .expect("items")

@@ -33,6 +33,13 @@
 //! - **The page info** (§5.4): `endCursor` is the cursor of the last item,
 //!   `hasPreviousPage` whether older posts of the list exist; an empty page
 //!   is `{"items":[],"pageInfo":{"endCursor":null,"hasPreviousPage":false}}`.
+//! - **What the other lists share.** Every paged post list (§5.1) checks its
+//!   paging with [`Paging`] and answers its page through [`PostPages`], so
+//!   they differ only in the [`VisibleList`] that they read. A list under one
+//!   record, as an author's (`super::authors`), reads its path and its query
+//!   with [`record_list_request`] and asks for the live record first
+//!   ([`found`]). An archive month, which is not paged, makes its items with
+//!   [`post_items`].
 //!
 //! **One post** answers one [`PostDetail`]. The rules, and where each comes
 //! from:
@@ -127,7 +134,10 @@
 use axum::extract::{RawQuery, rejection::PathRejection};
 use loco_rs::prelude::*;
 
-use super::{caching, media::public_media};
+use super::{
+    caching,
+    media::{PublicMedia, public_media},
+};
 use crate::{
     controllers::{
         admin::content_serving,
@@ -148,12 +158,12 @@ use crate::{
             authors::{Author, AuthorRef},
             error::{Error as PublicError, ErrorCode, server_busy_response},
             labels::Label,
-            posts::{PageInfo, PostDetail, PostList, PostListQuery, PostSummary},
+            posts::{FeaturedQuery, PageInfo, PostDetail, PostList, PostPageQuery, PostSummary},
         },
     },
     models::{
         authors, labels,
-        posts::{self, VisibleList, VisiblePostPage, VisiblePostSummaryRow},
+        posts::{self, VisibleList, VisiblePostPage, VisiblePostSummaryRow, VisiblePosts},
     },
 };
 
@@ -200,19 +210,20 @@ mod kind {
 
 /// The absolute URL of a stored entity image, or `None` when the value
 /// names no file (public-api.md §2.3, DEC-5d), with a warning that names
-/// the post and the row the value is stored on, the first time the process
+/// the row the value is stored on, and the post, the first time the process
 /// meets it.
 ///
 /// - `base`: `media.public_base_url`.
 /// - `warnings`: the once-log of the row warnings.
-/// - `post_id`: the post whose answer holds the image, for the warning.
+/// - `post_id`: the post whose answer holds the image, for the warning;
+///   `None` in an author's own answer, whose warning has no `post_id`.
 /// - `row`: the row that stores the value and the kind of its warning.
 /// - `folder`: the image's folder.
 /// - `stored`: the column's value, `None` when it is NULL.
 fn image_url(
     base: &BaseUrl,
     warnings: &RowWarnings,
-    post_id: i64,
+    post_id: Option<i64>,
     row: RowWarning,
     folder: EntityImageFolder,
     stored: Option<&str>,
@@ -227,7 +238,7 @@ fn image_url(
                     id = row.id,
                     folder = folder.path(),
                     %error,
-                    "a stored image of a public post names no file; answering none"
+                    "a stored image of a public answer names no file; answering none"
                 );
             }
         })
@@ -302,14 +313,32 @@ fn post_detail(
         images: images.urls,
         // DEC-5a: a post without a body answers the empty body.
         content: content.unwrap_or_default(),
-        author: author.map(|author| Author {
-            image: author_image_url(base, warnings, id, &author),
-            id: author.id,
-            name: author.name,
-            description: author.description,
-        }),
+        author: author.map(|author| wire_author(base, warnings, Some(id), author)),
         labels: wire_labels(labels),
     })
+}
+
+/// The wire form of a live author with the introduction (public-api.md
+/// §6.4): the author's own answer (§7.4), and the author of a post's detail
+/// (§6.2). These four members are all that is public of the stored row.
+///
+/// - `base`: `media.public_base_url`.
+/// - `warnings`: the once-log of the row warnings.
+/// - `post_id`: the post whose answer names the author, for the warning;
+///   `None` in the author's own answer.
+/// - `author`: the live author.
+pub(super) fn wire_author(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    post_id: Option<i64>,
+    author: authors::Model,
+) -> Author {
+    Author {
+        image: author_image_url(base, warnings, post_id, &author),
+        id: author.id,
+        name: author.name,
+        description: public_description(author.description.as_deref()).map(str::to_owned),
+    }
 }
 
 /// The absolute URL of a post's index image, or `None` when the stored
@@ -328,7 +357,7 @@ fn index_image_url(
     image_url(
         base,
         warnings,
-        post_id,
+        Some(post_id),
         RowWarning {
             table: POSTS,
             id: post_id,
@@ -341,17 +370,18 @@ fn index_image_url(
 
 /// The absolute URL of an author's picture, or `None` when the author has
 /// none or its stored value names no file, with a warning on the author's
-/// row, so that it is logged once for all of the author's posts
-/// ([`image_url`]).
+/// row, so that it is logged once for the author's own answer and all of
+/// the author's posts ([`image_url`]).
 ///
 /// - `base`: `media.public_base_url`.
 /// - `warnings`: the once-log of the row warnings.
-/// - `post_id`: the post whose answer names the author, for the warning.
-/// - `author`: the post's live author.
+/// - `post_id`: the post whose answer names the author, for the warning;
+///   `None` in the author's own answer.
+/// - `author`: the live author.
 fn author_image_url(
     base: &BaseUrl,
     warnings: &RowWarnings,
-    post_id: i64,
+    post_id: Option<i64>,
     author: &authors::Model,
 ) -> Option<String> {
     image_url(
@@ -458,12 +488,44 @@ fn post_summary(
         description: public_description(post.description.as_deref()).map(str::to_owned),
         color: post.color,
         author: author.map(|author| AuthorRef {
-            image: author_image_url(base, warnings, id, &author),
+            image: author_image_url(base, warnings, Some(id), &author),
             id: author.id,
             name: author.name,
         }),
         labels: wire_labels(labels),
     })
+}
+
+/// The wire forms of the posts of a list, in its order (public-api.md §6.1):
+/// the items of a paged list and of an archive month alike.
+///
+/// - `base`: `media.public_base_url`, the start of every media URL.
+/// - `warnings`: the once-log of the row warnings.
+/// - `posts`: the posts that the model read, with their live authors and
+///   labels.
+///
+/// # Errors
+///
+/// An internal error that names the post, for a stored date that
+/// [`post_summary`] refuses.
+pub(super) fn post_items(
+    base: &BaseUrl,
+    warnings: &RowWarnings,
+    posts: VisiblePosts,
+) -> Result<Vec<PostSummary>> {
+    let VisiblePosts {
+        rows,
+        authors,
+        mut labels,
+    } = posts;
+    rows.into_iter()
+        .map(|post| {
+            let live = post.author_id.and_then(|id| authors.get(&id).cloned());
+            let author = answered_author(warnings, post.id, post.author_id, live);
+            let labels = labels.remove(&post.id).unwrap_or_default();
+            post_summary(base, warnings, post, author, labels)
+        })
+        .collect()
 }
 
 /// The wire form of one page of a post list (public-api.md §5.4, §6.3).
@@ -476,24 +538,11 @@ fn post_summary(
 /// # Errors
 ///
 /// An internal error that names the post, for a stored date that
-/// [`post_summary`] refuses, and for a last post whose id no cursor can
+/// [`post_items`] refuses, and for a last post whose id no cursor can
 /// carry, above 2^53 − 1, which no stored post reaches.
 fn post_list(base: &BaseUrl, warnings: &RowWarnings, page: VisiblePostPage) -> Result<PostList> {
-    let VisiblePostPage {
-        rows,
-        authors,
-        mut labels,
-        has_older,
-    } = page;
-    let items = rows
-        .into_iter()
-        .map(|post| {
-            let live = post.author_id.and_then(|id| authors.get(&id).cloned());
-            let author = answered_author(warnings, post.id, post.author_id, live);
-            let labels = labels.remove(&post.id).unwrap_or_default();
-            post_summary(base, warnings, post, author, labels)
-        })
-        .collect::<Result<Vec<PostSummary>>>()?;
+    let VisiblePostPage { posts, has_older } = page;
+    let items = post_items(base, warnings, posts)?;
     let end_cursor = items
         .last()
         .map(|last| {
@@ -517,14 +566,40 @@ fn post_list(base: &BaseUrl, warnings: &RowWarnings, page: VisiblePostPage) -> R
     })
 }
 
-/// The checked query of the post list (public-api.md §7.1): the limit, the
-/// position that the page starts below and which posts it holds.
+/// The checked paging of a post list, the same for every paged one
+/// (public-api.md §5, §7.1): the limit, and the position that the page starts
+/// below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ListRequest {
+pub(super) struct Paging {
     /// The most posts that the page holds.
     limit: Limit,
     /// The `before` cursor, `None` for the first page.
     before: Option<Cursor>,
+}
+
+impl Paging {
+    /// Checks the paging parameters of a query, in the order of
+    /// public-api.md §8: `limit`, then `before`, each from its first value
+    /// (`domain::v1_params`).
+    ///
+    /// - `query`: the request's decoded query.
+    ///
+    /// # Errors
+    ///
+    /// The [`Rejection`] of the first of the two that is refused.
+    fn check(query: &Query) -> std::result::Result<Self, Rejection> {
+        let limit = v1_params::limit(query.first(LIMIT_PARAM))?;
+        let before = v1_params::before(query.first(BEFORE_PARAM))?;
+        Ok(Self { limit, before })
+    }
+}
+
+/// The checked query of the post list (public-api.md §7.1): its paging and
+/// which posts it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListRequest {
+    /// The page of the list.
+    paging: Paging,
     /// Every visible post, or the featured ones.
     list: VisibleList,
 }
@@ -540,18 +615,112 @@ struct ListRequest {
 /// The [`Rejection`] of the first parameter in that order that is refused.
 fn list_request(raw: Option<&str>) -> std::result::Result<ListRequest, Rejection> {
     let query = Query::parse(raw);
-    let limit = v1_params::limit(query.first(LIMIT_PARAM))?;
-    let before = v1_params::before(query.first(BEFORE_PARAM))?;
+    let paging = Paging::check(&query)?;
     let list = if v1_params::featured(query.first(FEATURED_PARAM))? {
         VisibleList::Featured
     } else {
         VisibleList::All
     };
-    Ok(ListRequest {
-        limit,
-        before,
-        list,
-    })
+    Ok(ListRequest { paging, list })
+}
+
+/// The id of a path `{id}` (public-api.md §2.5).
+///
+/// - `id`: the segment as text, or why axum could not decode it
+///   (percent-encoded bytes that are not UTF-8), which is not digits either.
+///
+/// # Errors
+///
+/// [`Rejection::Id`] for anything but digits of an id's range.
+pub(super) fn path_id(
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> std::result::Result<i64, Rejection> {
+    let Path(raw) = id.map_err(|_| Rejection::Id)?;
+    v1_params::id(&raw)
+}
+
+/// The checked request of a list of the posts under one record, as an
+/// author's (public-api.md §7.4): the record's id, then the paging, in the
+/// order of §8. Such a list has no `featured` (DEC-8), which is ignored like
+/// every other parameter (§2.1).
+///
+/// - `id`: the path segment, as [`path_id`] takes it.
+/// - `raw`: the request's query string, undecoded, or `None` without one.
+///
+/// # Errors
+///
+/// The [`Rejection`] of the first parameter in that order that is refused.
+pub(super) fn record_list_request(
+    id: std::result::Result<Path<String>, PathRejection>,
+    raw: Option<&str>,
+) -> std::result::Result<(i64, Paging), Rejection> {
+    Ok((path_id(id)?, Paging::check(&Query::parse(raw))?))
+}
+
+/// The row that a live-row finder read, or `None` when it found none, so
+/// that a missing row, one in the trash and one that is not published get the
+/// same `404` (public-api.md §3).
+///
+/// - `read`: what the finder answered.
+///
+/// # Errors
+///
+/// Every other error of the finder.
+pub(super) fn found<T>(read: ModelResult<T>) -> Result<Option<T>> {
+    match read {
+        Ok(row) => Ok(Some(row)),
+        Err(ModelError::EntityNotFound) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// What a page of any paged post list is answered with, beside the database:
+/// the handles that its items need. A handler takes them before its first
+/// query, so that a missing one is a `500` on every request and not only on
+/// a page that has posts.
+pub(super) struct PostPages {
+    /// The start of every media URL.
+    media: PublicMedia,
+    /// The once-log of the row warnings.
+    warnings: RowWarnings,
+}
+
+impl PostPages {
+    /// The handles of this app context.
+    ///
+    /// - `ctx`: the request's app context.
+    ///
+    /// # Errors
+    ///
+    /// An internal error that names the handle that the context lacks.
+    pub(super) fn of(ctx: &AppContext) -> Result<Self> {
+        Ok(Self {
+            media: public_media(ctx)?,
+            warnings: row_warnings(ctx)?,
+        })
+    }
+
+    /// The `200` with one page of `list` (public-api.md §5.4), its page info
+    /// computed within the list.
+    ///
+    /// - `db`: the connection to read with.
+    /// - `list`: which visible posts the list holds.
+    /// - `paging`: the checked paging of the request.
+    ///
+    /// # Errors
+    ///
+    /// A database error, and the internal errors of [`keyset`] and
+    /// [`post_list`].
+    pub(super) async fn answer(
+        &self,
+        db: &DatabaseConnection,
+        list: VisibleList,
+        paging: Paging,
+    ) -> HandlerResult {
+        let before = paging.before.map(keyset).transpose()?;
+        let page = posts::Model::find_live_visible_page(db, list, before, paging.limit).await?;
+        caching::cacheable_json(&post_list(&self.media.base, &self.warnings, page)?)
+    }
 }
 
 /// The stored values that a cursor's page starts below
@@ -614,11 +783,7 @@ async fn live_author(
 ) -> Result<Option<authors::Model>> {
     let live = match post.author_id {
         None => None,
-        Some(author_id) => match authors::Model::find_live_by_id(db, author_id).await {
-            Ok(author) => Some(author),
-            Err(ModelError::EntityNotFound) => None,
-            Err(error) => return Err(error.into()),
-        },
+        Some(author_id) => found(authors::Model::find_live_by_id(db, author_id).await)?,
     };
     Ok(answered_author(warnings, post.id, post.author_id, live))
 }
@@ -651,7 +816,7 @@ async fn live_author(
     path = LIST_ROUTE,
     tag = "posts",
     operation_id = "listPosts",
-    params(PostListQuery),
+    params(PostPageQuery, FeaturedQuery),
     responses(
         (status = 200, description = "One page of the posts.", body = PostList),
         (
@@ -675,13 +840,9 @@ pub(crate) async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery)
         Ok(request) => request,
         Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
     };
-    // The handles first, so that a missing one is a 500 before any query.
-    let media = public_media(&ctx)?;
-    let warnings = row_warnings(&ctx)?;
-    let before = request.before.map(keyset).transpose()?;
-    let page =
-        posts::Model::find_live_visible_page(&ctx.db, request.list, before, request.limit).await?;
-    caching::cacheable_json(&post_list(&media.base, &warnings, page)?)
+    PostPages::of(&ctx)?
+        .answer(&ctx.db, request.list, request.paging)
+        .await
 }
 
 /// One published post: everything that the post's page shows.
@@ -752,12 +913,7 @@ pub(crate) async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> HandlerResult {
-    // A path value that axum cannot decode into UTF-8 is not digits either
-    // (`domain::v1_params`).
-    let id = id
-        .map_err(|_| Rejection::Id)
-        .and_then(|Path(raw)| v1_params::id(&raw));
-    let id = match id {
+    let id = match path_id(id) {
         Ok(id) => id,
         Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
     };
@@ -765,12 +921,8 @@ pub(crate) async fn show(
     let media = public_media(&ctx)?;
     let warnings = row_warnings(&ctx)?;
     let serving = content_serving(&ctx)?;
-    let post = match posts::Model::find_live_visible_by_id(&ctx.db, id).await {
-        Ok(post) => post,
-        Err(ModelError::EntityNotFound) => {
-            return Ok(PublicError::new(ErrorCode::NotFound).into_response());
-        }
-        Err(error) => return Err(error.into()),
+    let Some(post) = found(posts::Model::find_live_visible_by_id(&ctx.db, id).await)? else {
+        return Ok(PublicError::new(ErrorCode::NotFound).into_response());
     };
     let author = live_author(&ctx.db, &warnings, &post).await?;
     let labels = labels::Model::find_live_of_posts(&ctx.db, &[post.id])
@@ -922,9 +1074,11 @@ mod tests {
         has_older: bool,
     ) -> VisiblePostPage {
         VisiblePostPage {
-            rows,
-            authors: [(3, author(Some("c.png")))].into_iter().collect(),
-            labels: labels.into_iter().collect(),
+            posts: VisiblePosts {
+                rows,
+                authors: [(3, author(Some("c.png")))].into_iter().collect(),
+                labels: labels.into_iter().collect(),
+            },
             has_older,
         }
     }
@@ -1102,14 +1256,17 @@ mod tests {
     #[test]
     fn the_list_query_is_checked_in_the_order_of_section_8() {
         let first_page = list_request(None).expect("no query");
-        assert_eq!(first_page.limit.get(), 20);
-        assert_eq!(first_page.before, None);
+        assert_eq!(first_page.paging.limit.get(), 20);
+        assert_eq!(first_page.paging.before, None);
         assert_eq!(first_page.list, VisibleList::All);
         let next =
             list_request(Some("featured=true&limit=2&before=2026-02-13%236&x=y")).expect("a query");
-        assert_eq!(next.limit.get(), 2);
+        assert_eq!(next.paging.limit.get(), 2);
         assert_eq!(
-            next.before.map(|cursor| cursor.to_string()).as_deref(),
+            next.paging
+                .before
+                .map(|cursor| cursor.to_string())
+                .as_deref(),
             Some("2026-02-13#6")
         );
         assert_eq!(next.list, VisibleList::Featured);
@@ -1119,7 +1276,7 @@ mod tests {
         );
         // The first value of a repeated parameter counts (§2.5).
         assert_eq!(
-            list_request(Some("limit=3&limit=0")).map(|request| request.limit.get()),
+            list_request(Some("limit=3&limit=0")).map(|request| request.paging.limit.get()),
             Ok(3)
         );
         for (raw, rejection) in [
@@ -1143,6 +1300,89 @@ mod tests {
         ] {
             assert_eq!(list_request(Some(raw)), Err(rejection), "{raw}");
         }
+    }
+
+    #[test]
+    fn a_record_s_list_is_checked_id_first_then_its_paging_without_featured() {
+        let segment = |text: &str| Ok(Path(text.to_owned()));
+        let (id, paging) =
+            record_list_request(segment("007"), Some("before=2026-02-13%236&limit=2"))
+                .expect("a request");
+        assert_eq!((id, paging.limit.get()), (7, 2));
+        assert_eq!(
+            paging.before.map(|cursor| cursor.to_string()).as_deref(),
+            Some("2026-02-13#6")
+        );
+        // DEC-8: no such parameter, so a value that `/posts` refuses is
+        // ignored.
+        let first_page = record_list_request(segment("7"), Some("featured=yes"));
+        assert_eq!(first_page, record_list_request(segment("7"), None));
+        assert_eq!(
+            first_page.map(|(id, paging)| (id, paging.limit.get(), paging.before)),
+            Ok((7, 20, None))
+        );
+        for (id, raw, rejection) in [
+            ("x", "limit=0&before=x", Rejection::Id),
+            ("0", "", Rejection::Id),
+            ("7", "before=x&limit=0", Rejection::Limit),
+            (
+                "7",
+                "before=x",
+                Rejection::Cursor(crate::domain::cursor::CursorError::WrongFormat),
+            ),
+        ] {
+            assert_eq!(
+                record_list_request(segment(id), Some(raw)),
+                Err(rejection),
+                "{id}?{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finder_s_missing_row_is_none_and_its_other_errors_stay_errors() {
+        assert_eq!(found(Ok(5)).expect("a row"), Some(5));
+        assert_eq!(
+            found::<i64>(Err(ModelError::EntityNotFound)).expect("no row"),
+            None
+        );
+        let error = found::<i64>(Err(ModelError::msg("no connection"))).expect_err("a failure");
+        assert!(error.to_string().contains("no connection"), "{error}");
+    }
+
+    #[test]
+    fn an_author_is_answered_alike_in_a_post_and_alone_with_one_warning() {
+        let log = warnings();
+        let stored = authors::Model {
+            description: Some("Első sor.\nMásodik.".to_owned()),
+            created_by: Some(41),
+            updated_by: Some(42),
+            ..author(Some("a b.png"))
+        };
+        let alone = wire_author(&base(), &log, None, stored.clone());
+        assert_eq!(
+            serde_json::to_value(&alone).expect("serializes"),
+            json!({
+                "id": 3,
+                "name": "Szerkesztőség",
+                "description": "Első sor.\nMásodik.",
+                "image": "https://media.example.org/storage/authors_images/a%20b.png"
+            }),
+            "the four public members and no other column"
+        );
+        assert_eq!(wire_author(&base(), &log, Some(612), stored), alone);
+        assert!(!noted(&log, AUTHORS, 3, kind::AUTHOR_IMAGE));
+        // A picture that names no file is noted on the author's row, under
+        // the kind that the author's posts note it under, and an empty
+        // introduction is none (§2.1).
+        let broken = warnings();
+        let unusable = authors::Model {
+            description: Some(String::new()),
+            ..author(Some("../c.png"))
+        };
+        let unusable = wire_author(&base(), &broken, None, unusable);
+        assert_eq!((unusable.image, unusable.description), (None, None));
+        assert!(noted(&broken, AUTHORS, 3, kind::AUTHOR_IMAGE));
     }
 
     #[test]

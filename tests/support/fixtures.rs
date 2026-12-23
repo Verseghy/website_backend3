@@ -127,6 +127,10 @@ pub const FIXTURES: &[Fixture] = &[
         load: posts::load_featured_posts,
     },
     Fixture {
+        name: "Month edges",
+        load: posts::load_month_edges,
+    },
+    Fixture {
         name: "Empty body",
         load: posts::load_empty_body,
     },
@@ -145,6 +149,18 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Trashed label",
         load: posts::load_trashed_label,
+    },
+    Fixture {
+        name: "Trashed author",
+        load: posts::load_trashed_author,
+    },
+    Fixture {
+        name: "Busy author and label",
+        load: posts::load_busy_author_and_label,
+    },
+    Fixture {
+        name: "Author without posts",
+        load: posts::load_author_without_posts,
     },
     Fixture {
         name: "Draft with legacy token",

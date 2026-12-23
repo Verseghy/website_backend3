@@ -24,6 +24,9 @@
 //! - **N0** (`dom.rs`): html5ever's fragment parse, the sanitiser's own,
 //!   which decodes every character reference, lower-cases tag names and
 //!   normalises line ends and void tags;
+//! - **N1** and **N2** (`embeds.rs`): the legacy oEmbed wrappers and the
+//!   bare `YouTube` and padlet iframes turned into the editor's embeds, and
+//!   the wrappers and iframes of any other service into links;
 //! - **N3** (`center.rs`): `<center>` unwrapped into `text-align: center`;
 //! - **N5**, its block rules (`blocks.rs`): `p[align]` to `text-align`,
 //!   `table[align]` dropped, `h5` and `h6` to `h4`, an italic `h2` to
@@ -32,13 +35,13 @@
 //!   `ins`, `strike` and `del` renamed to `strong`, `em`, `u` and `s`, `big`
 //!   unwrapped, `span.marker` turned into a yellow highlight, and
 //!   `span[dir]` unwrapped (a marker span loses only its `dir`);
-//! - **N5b**, its image rules (`image_layout.rs`): every image that N7
-//!   keeps in the canonical image paragraph, alone at the top level, its
-//!   float removed, its legacy height turned into `height: auto` with the
-//!   ratio in its `width` and `height` attributes, and its width kept; an
-//!   image in a paragraph's running text splits the paragraph, and one
-//!   anywhere else moves in front of its top-level block, without a link
-//!   around it;
+//! - **N5b**, its image and embed rules (`image_layout.rs`): every image
+//!   that N7 keeps in the canonical image paragraph, alone at the top level,
+//!   its float removed, its legacy height turned into `height: auto` with the
+//!   ratio in its `width` and `height` attributes, and its width kept, and
+//!   every embed in the marker paragraph of its provider; an image or embed
+//!   in a paragraph's running text splits the paragraph, and one anywhere
+//!   else moves in front of its top-level block, without a link around it;
 //! - **N6** (`dead_host.rs`): `src` and `href` on the dead host's
 //!   `/storage/` rewritten to root-relative `/storage/`;
 //! - **N7** (`sanitise.rs`): the sanitiser that every write uses, given as
@@ -50,15 +53,14 @@
 //! - **N8** (`dom.rs`): html5ever's serialisation, which leaves only
 //!   `&amp; &lt; &gt; &nbsp;` and, in attributes, `&quot;` as references.
 //!
-//! The steps that later slices add slot in where §7.1 orders them: N1 and
-//! N2 (legacy embeds) between N0 and N3; N4 (inline `data:` images)
-//! between N3 and N5; the rest of N5b (tables, tightening and structure)
-//! after its image rules. Each step records what it changed for the
-//! run report ([`report`]), and the pass also lists, without changing them,
-//! the dead-host occurrences N6 leaves and the images without alt text
-//! (editor.md §9), from the tree that N7 left. It also records the images
-//! wider than content-v1's 2000 px bound whose width N7 drops (editor.md
-//! §16 item 5), from the tree that N7 is given.
+//! The steps that later slices add slot in where §7.1 orders them: N4
+//! (inline `data:` images) between N3 and N5; the rest of N5b (tables,
+//! tightening and structure) after its image and embed rules. Each step
+//! records what it changed for the run report ([`report`]), and the pass also
+//! lists, without changing them, the dead-host occurrences N6 leaves and the
+//! images without alt text (editor.md §9), from the tree that N7 left. It
+//! also records the images wider than content-v1's 2000 px bound whose width
+//! N7 drops (editor.md §16 item 5), from the tree that N7 is given.
 //!
 //! **The fixed-point loop.** A pass's output is parsed again by the next
 //! reader, and html5ever's markup for a tree does not always parse back
@@ -71,17 +73,18 @@
 //! returns it with no rule hits: P4, `normalise(normalise(x)) ==
 //! normalise(x)` (editor.md §13.6, data-migration.md §11.2), holds for
 //! every body the normaliser accepts. The rules only remove what they look
-//! for (`center`; the `align` and `lang` attributes, the `h5` and `h6` tag
-//! names and the italic `font-style` of N5's block rules; the legacy marks
-//! of its inline rules; the dead `/storage/` prefixes; what N7's sanitiser
-//! removes, whose output is its own fixed point), or write what they leave
-//! alone (N5b's canonical image paragraph), so the passes after the
-//! first only re-parse. A body that is still changing after the last pass
-//! is refused with [`NormaliseError::NotNormalisable`], and the import
-//! treats that like a failed N9 check (data-migration.md §4.2). Before N7
-//! ran in the pass, that refused a `plaintext` element, whose end tag the
-//! serialiser writes and no parser reads, a `pre` or `listing` whose
-//! content starts with three or more line feeds (each parse drops one),
+//! for (the oEmbed wrappers; the iframes of other services; `center`; the
+//! `align` and `lang` attributes, the `h5` and `h6` tag names and the italic
+//! `font-style` of N5's block rules; the legacy marks of its inline rules;
+//! the dead `/storage/` prefixes; what N7's sanitiser removes, whose output
+//! is its own fixed point), or write what they leave alone (N2's canonical
+//! iframe, N5b's canonical paragraphs), so the passes after the first only
+//! re-parse. A body that is still changing after the last pass is refused
+//! with [`NormaliseError::NotNormalisable`], and the import treats that like
+//! a failed N9 check (data-migration.md §4.2). Before N7 ran in the pass,
+//! that refused a `plaintext` element, whose end tag the serialiser writes
+//! and no parser reads, a `pre` or `listing` whose content starts with three
+//! or more line feeds (each parse drops one),
 //! and tag soup that leaves a link inside another link: a link left open
 //! around deeply nested lists and headings with another link inside them,
 //! where each parse's adoption agency moves a copy of the outer link at
@@ -127,11 +130,12 @@
 //! "Cost"). The other rules are linear: N5's block rules plan every edit in
 //! one walk, the `em` and `i` inside nested italic headings included
 //! (`blocks.rs`, "Cost"), and its inline rules look at each element once
-//! (`marks.rs`, "Cost"). N5b's image rules walk each image's ancestors
-//! once, so they grow with the number of images times their depth, like
-//! the parse, move each node of a split paragraph once, and remove what
-//! the moves leave empty in one walk over the body after the last move
-//! (`image_layout.rs`, "Cost"). The normaliser has no limit of its own,
+//! (`marks.rs`, "Cost"), as N1 and N2 do (`embeds.rs`, "Cost"). N5b's
+//! image and embed rules walk the ancestors of each image and embed once,
+//! so they grow with the number of these times their depth, like the parse,
+//! move each node of a split paragraph once, and remove what the moves leave
+//! empty in one walk over the body after the last move (`image_layout.rs`,
+//! "Cost"). The normaliser has no limit of its own,
 //! which is acceptable only because of its two inputs: the import's is the
 //! fixed legacy dump, and backend3's own bodies, which `content_normalize`
 //! reads, hold no `center` and are bounded by the sanitiser's size,
@@ -185,6 +189,7 @@ mod center;
 mod cost;
 mod dead_host;
 mod dom;
+mod embeds;
 pub mod fixed_point;
 mod image_layout;
 mod images;
@@ -395,17 +400,20 @@ fn pass(
     Ok((dom::serialise(&html), observations))
 }
 
-/// The rules of one pass in their order, N3, N5 (its block rules, then its
-/// inline rules), N5b (its image rules) and N6, on the tree that N0 parsed;
-/// they add their hits to `report`. A step of its own, apart from N7, so
-/// that the tests can check what the rules do to a body deeper than N7's
-/// sanitiser accepts (`cost.rs` counts their work on such bodies): N7
-/// refuses such a body after the rules of the first pass, and its refusal
-/// carries no report.
+/// The rules of one pass in their order, N1, N2, N3, N5 (its block rules,
+/// then its inline rules), N5b (its image and embed rules) and N6, on the
+/// tree that N0 parsed; they add their hits to `report`. A step of its own,
+/// apart from N7, so that the tests can check what the rules do to a body
+/// deeper than N7's sanitiser accepts (`cost.rs` counts their work on such
+/// bodies): N7 refuses such a body after the rules of the first pass, and
+/// its refusal carries no report.
 ///
 /// - `html`: the parsed body, edited in place.
 /// - `report`: the report of the current run.
 fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
+    // N1 and N2 before N3: a `center` around an embed is just removed, and
+    // the link that they make of any other embed is centred like text.
+    embeds::convert_embeds(html, report);
     center::unwrap_centres(html, report);
     // After N3, which reads a paragraph's `align`, counts `h5` and `h6`
     // among the aligned headings and must centre an italic `h2` before N5
@@ -416,10 +424,10 @@ fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
     // not also counted as `i_to_em` (`marks.rs`, "After N3 and N5's block
     // rules").
     marks::map_marks(html, report);
-    // N5b's image rules, after N5: the marks around an image are
+    // N5b's image and embed rules, after N5: the marks around an image are
     // content-v1's by then, and N3's centred paragraph around an image
     // becomes the plain image paragraph (`image_layout.rs`, "Order").
-    image_layout::shape_images(html, report);
+    image_layout::place_media(html, report);
     dead_host::rewrite_links(html, report);
 }
 
@@ -495,6 +503,21 @@ mod tests {
     }
 
     #[test]
+    fn a_wrappers_link_is_centred_like_the_text_beside_it() {
+        // N1 runs before N3, which leaves an oEmbed wrapper beside other
+        // content uncentred.
+        let raw =
+            r#"<center>sz&ouml;veg<div data-oembed-url="https://a.example/1">k</div></center>"#;
+        let out = run(raw).expect("a body that settles");
+        assert_eq!(
+            out.html,
+            r#"<p style="text-align: center">szöveg</p><p style="text-align: center"><a href="https://a.example/1" target="_blank" rel="noopener noreferrer">k</a></p>"#
+        );
+        assert_eq!(out.report.count(Rule::OembedToLink), 1);
+        assert!(!out.report.has_unplanned_removals(), "{:?}", out.report);
+    }
+
+    #[test]
     fn the_rules_run_in_one_pass_and_report() {
         let raw = concat!(
             "<center>\n<p><iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\"></iframe></p>\n</center>",
@@ -504,14 +527,14 @@ mod tests {
             r#"<table border="1"><tr><td style="border-top: 1px solid black">y<!-- z --></td></tr></table>"#,
         );
         let out = run(raw).expect("a body that settles");
-        // N7 gives the iframe, the link, the table and its `tbody` what
-        // content-v1 always writes on them; adding is no removal, but it is
-        // a planned change, counted per element. N5b has already given the
-        // image its locked declarations.
+        // N7 gives the link, the table and its `tbody` what content-v1
+        // always writes on them; adding is no removal, but it is a planned
+        // change, counted per element. N2 has already given the iframe its
+        // forced attributes, and N5b the image its locked declarations.
         assert_eq!(
             out.html,
             concat!(
-                "\n<p><iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>\n",
+                "\n<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>\n",
                 r#"<h2 style="text-align: center">Cím</h2>"#,
                 r#"<p><img src="/storage/uploads/posts/12/a.jpg" style="display: block; height: auto; margin: 0 auto; max-width: 100%"></p>"#,
                 r#"<p><a href="https://backend.verseghy-gimnazium.net/admin" target="_blank" rel="noopener noreferrer">x</a></p>"#,
@@ -521,12 +544,14 @@ mod tests {
         assert_eq!(
             out.report.hits().collect::<Vec<_>>(),
             [
+                (Rule::YoutubeIframeShaped, 1),
                 (Rule::CenterUnwrapped, 2),
                 (Rule::CenterBlockAligned, 1),
                 (Rule::ImageShaped, 1),
+                (Rule::EmbedWrapped, 1),
                 (Rule::DeadHostLinkRewritten, 1),
                 (Rule::NamedColourToHex, 1),
-                (Rule::LockedMarkupAdded, 4),
+                (Rule::LockedMarkupAdded, 3),
                 (Rule::TableBorderDropped, 1),
                 (Rule::CommentRemoved, 1),
             ]

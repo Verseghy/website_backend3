@@ -11,9 +11,327 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.7.0"
+    "version": "1.9.0"
   },
   "paths": {
+    "/api/v1/archive": {
+      "get": {
+        "tags": [
+          "archive"
+        ],
+        "summary": "The months that have published posts, the newest first.",
+        "description": "One row for each calendar month (Europe/Budapest) in which at least one\npublished post has its date, with the number of those posts. A month\nwithout posts is not listed. The posts of a listed month are at\n`/api/v1/archive/{year}/{month}`, with the row's `year` and `month`.",
+        "operationId": "listArchiveMonths",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The months that have published posts, the newest first; `[]` while no post is published.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveMonth"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/archive/{year}/{month}": {
+      "get": {
+        "tags": [
+          "archive"
+        ],
+        "summary": "The published posts of one month, the newest first.",
+        "description": "Every published post whose date lies in the calendar month, from its first\nday to its last, by date, and of two posts of one day the one with the\nhigher id first. A plain array, not paged; a month without posts is `[]`.\nEach item is the card of a post list; the post's body and gallery are in\n`/api/v1/posts/{id}`. A year outside 1 to 9999 or a month outside 1 to 12\nis `400 invalid_date`.",
+        "operationId": "listArchiveMonthPosts",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "The calendar year, 1 to 9999.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 9999,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "month",
+            "in": "path",
+            "description": "The month of that year: 1 for January to 12 for December.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 12,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The month's published posts, the newest first; `[]` for a month without any.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PostSummary"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`invalid_date`: `year` is not 1 to 9999, or `month` is not 1 to 12.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/authors/{id}": {
+      "get": {
+        "tags": [
+          "authors"
+        ],
+        "summary": "One author: the name, the introduction and the picture.",
+        "description": "Only an author that the site shows is answered; any other id answers\n`404`. The author's posts are at `/api/v1/authors/{id}/posts`. The\npicture's URL is absolute and percent-encoded.",
+        "operationId": "getAuthor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The author's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are\nallowed.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The author.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Author"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "The id is not a positive integer up to 2^53 − 1 (`invalid_id`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No author has the id (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/authors/{id}/posts": {
+      "get": {
+        "tags": [
+          "authors"
+        ],
+        "summary": "The published posts of one author, a page at a time.",
+        "description": "The posts that are published under the author, the newest first: by\ndate, and on one date the post with the higher id first, each with the\nfields of its card, as `/api/v1/posts` lists them. A page holds at most\n`limit` posts. For the next, older page, send the page's\n`pageInfo.endCursor` back as `before`, percent-encoded (`#` is `%23`),\nwith the same `limit`: `pageInfo.hasPreviousPage` is `true` while older\nposts of the author follow and `false` on the author's last page. An author\nwithout a published post, and a page with no post left, answer\n`{\"items\": [], \"pageInfo\": {\"endCursor\": null, \"hasPreviousPage\": false}}`;\nan id for which `/api/v1/authors/{id}` answers `404` answers `404` here\ntoo. Media URLs are absolute and percent-encoded.",
+        "operationId": "listAuthorPosts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The author's id: ASCII digits, from 1 to 2^53 − 1; leading zeros are\nallowed.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many posts the page holds at most: 1 to 100; 20 when it is not\ngiven. Anything else is `400 invalid_limit`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `pageInfo.endCursor` of the page before, to get the next, older\npage: only posts older than that page's last post are listed. Leave it\nout for the first page. A value that cannot be read as a cursor is\n`400 invalid_cursor`; a cursor stays usable after its post has\nchanged or gone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the author's posts.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostList"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "The id is not a positive integer up to 2^53 − 1 (`invalid_id`), `limit` is not an integer from 1 to 100 (`invalid_limit`), or `before` cannot be read as a cursor (`invalid_cursor`). The first of them, in this order, is reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No author has the id (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
       "get": {
         "tags": [
@@ -428,6 +746,37 @@ expression: document
   },
   "components": {
     "schemas": {
+      "ArchiveMonth": {
+        "type": "object",
+        "description": "One calendar month that has published posts, with their number.",
+        "required": [
+          "year",
+          "month",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many published posts have their date in this month, at least 1.",
+            "minimum": 1
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The month of that year: 1 for January to 12 for December.",
+            "maximum": 12,
+            "minimum": 1
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The calendar year.",
+            "maximum": 9999,
+            "minimum": 1
+          }
+        }
+      },
       "Author": {
         "type": "object",
         "description": "An author: the person or group that posts are published under, such as\na club or the editorial team, with a short introduction and a picture.",

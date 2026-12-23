@@ -5,16 +5,18 @@
 //! Each fixture is a pair of files: `<name>.html`, a legacy body, and
 //! `<name>.out.html`, what the normaliser must write for it. Both are read
 //! as bytes, so a trailing newline is part of the fixture. The name starts
-//! with the step it shows (`n0-`, `n3-`, `n5-`, `n5b-`, `n6-`, `n7-`,
-//! `n8-`, `n9-`) or with `alt-` for the images without alt text. For every
+//! with the step it shows (`n0-`, `n1-`, `n2-`, `n3-`, `n5-`, `n5b-`,
+//! `n6-`, `n7-`, `n8-`, `n9-`) or with `alt-` for the images without alt text. For every
 //! pair the runner checks:
 //!
 //! - the output equals the expected file, byte for byte;
 //! - the expected file is the normaliser's fixed point: normalising it
 //!   again returns it with no rule hit, no unplanned removal and the same
 //!   observations (P4);
-//! - the step the name gives fired: an `n3-` fixture records an N3 hit, an
-//!   `n5-` fixture an N5 hit, an `n5b-` fixture an N5b hit, an `n6-`
+//! - the step the name gives fired: an `n1-` fixture records an N1 hit or
+//!   an unplanned removal (a wrapper that N1 leaves for review), an `n2-`
+//!   fixture an N2 hit, an `n3-` fixture an N3 hit, an `n5-` fixture an N5
+//!   hit, an `n5b-` fixture an N5b hit, an `n6-`
 //!   fixture an N6 hit or a dead-host occurrence, an `n7-` fixture an N7
 //!   hit or an unplanned removal, an `alt-` fixture an image without alt
 //!   text, and an `n0-`, `n8-` or `n9-` fixture no hit at all, because
@@ -23,8 +25,10 @@
 //!   (data-migration.md §10, V5(c)): the input and the expected file have
 //!   the same search text (ADR 0020 §2), which keeps every text node in
 //!   document order, separates blocks and collapses white space, so the
-//!   whitespace rule of N5b keeps it too. N1, which inserts the text of the
-//!   links it makes, adds the first exception;
+//!   whitespace rule of N5b keeps it too. The one exception is the link of
+//!   N1 and N2: a wrapper that showed no text, or a bare iframe of another
+//!   service, becomes a link whose text is its address
+//!   ([`INSERTED_LINK_TEXT`]);
 //! - N7's unplanned removals are exactly those of the fixtures listed in
 //!   [`UNPLANNED`]: a fixture whose removals a later step will plan, or
 //!   one whose removals no step plans, so that the import stops on it until
@@ -40,8 +44,8 @@
 //!   repository's `.gitattributes` also turns conversion off for them).
 //!
 //! The admin's editor round trip, the third check of N9, reads the same
-//! `.out.html` files (ADR 0013 §10, editor.md §13.4): so far the `n5b-` and
-//! `alt-` ones, in `admin/src/rich-text/normaliser-round-trip.test.ts`; the
+//! `.out.html` files (ADR 0013 §10, editor.md §13.4): so far the `n1-`,
+//! `n2-`, `n5b-` and `alt-` ones, in `admin/src/rich-text/normaliser-round-trip.test.ts`; the
 //! rest join it with N5b's structure rules. It must expect the outputs of
 //! [`NOT_YET_EDITOR_FORM`] to change. The fixtures are invented markup,
 //! never production content (CLAUDE.md, public-safety rules).
@@ -49,8 +53,9 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use backend3::domain::normalise::{Rule, Step, check_fixed_point, normalise};
-use backend3::domain::rich_text::{SanitizePolicy, Sanitizer, html_to_search_text};
+use backend3::domain::rich_text::{Sanitizer, html_to_search_text};
 
+use super::sanitizer;
 use crate::support::repository_root;
 
 /// Fixtures whose N7 makes removals that no step plans, with why: the
@@ -58,9 +63,9 @@ use crate::support::repository_root;
 /// fixture must have none.
 const UNPLANNED: &[(&str, &str)] = &[
     (
-        "n3-center-around-embed",
-        "N2 replaces the bare YouTube iframe's legacy attributes (frameborder) with the editor's \
-         YouTube node",
+        "n1-oembed-refused-id",
+        "no step plans them: the wrapper of a video whose id is not 11 characters, which the \
+         editor refuses too, so an editor looks for the video (D132, D326)",
     ),
     (
         "n5-mark-attributes-for-review",
@@ -85,6 +90,19 @@ const UNPLANNED: &[(&str, &str)] = &[
          (editor.md §16 item 5, reading (e))",
     ),
     (
+        "n7-iframe-scrolling-dropped",
+        "no step plans them: the iframe itself, whose video id content-v1 refuses; N1 and N2 take \
+         the attribute off every embed that stays",
+    ),
+    (
+        "n7-iframe-style-dropped",
+        "no step plans them: the iframe itself, as for `n7-iframe-scrolling-dropped`",
+    ),
+    (
+        "n7-iframe-tabindex-dropped",
+        "no step plans them: the iframe itself, as for `n7-iframe-scrolling-dropped`",
+    ),
+    (
         "n7-unplanned-removals",
         "no step plans them: Word's wrapper, classes, margin and font, which an editor reviews \
          before the import may drop them (N7-accept)",
@@ -101,8 +119,24 @@ const NOT_YET_EDITOR_FORM: &[(&str, &str)] = &[
     ),
     (
         "n3-center-around-embed",
-        "N2 turns the bare YouTube iframe into the editor's YouTube node, and N5b's whitespace \
-         rule removes the line feeds between the blocks",
+        "N5b's whitespace rule removes the line feeds between the blocks",
+    ),
+];
+
+/// The fixtures in which N1 or N2 inserted an address as the text of its
+/// link, because the wrapper or the iframe showed none, with each inserted
+/// text: V5(c)'s one exception (data-migration.md §10).
+const INSERTED_LINK_TEXT: &[(&str, &[&str])] = &[
+    (
+        "n1-oembed-iframe-of-other-host",
+        &[" https://video.example.org/v/42?a=1&b=2"],
+    ),
+    (
+        "n2-iframe-of-other-host",
+        &[
+            " https://terkep.example.org/embed?hely=Próba&zoom=15",
+            " https://video.example.org/player/42",
+        ],
     ),
 ];
 
@@ -111,7 +145,7 @@ const CRLF_INPUTS: &[&str] = &["n0-upper-case-markup", "n3-center-around-embed"]
 
 /// The name prefixes a fixture may start with.
 const PREFIXES: &[&str] = &[
-    "n0-", "n3-", "n5-", "n5b-", "n6-", "n7-", "n8-", "n9-", "alt-",
+    "n0-", "n1-", "n2-", "n3-", "n5-", "n5b-", "n6-", "n7-", "n8-", "n9-", "alt-",
 ];
 
 /// The directory of the fixtures.
@@ -163,10 +197,6 @@ fn fixtures() -> BTreeMap<String, (String, String)> {
         .collect()
 }
 
-fn sanitizer() -> Sanitizer {
-    Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1 is a valid policy")
-}
-
 /// Whether `list` names the fixture `name`.
 fn listed(list: &[(&str, &str)], name: &str) -> bool {
     list.iter().any(|(listed, _)| *listed == name)
@@ -182,6 +212,24 @@ fn text_with_line_breaks(html: &str) -> Vec<String> {
         .filter_map(|node| node.value().as_text().map(|text| text.to_string()))
         .filter(|text| text.contains(['\n', '\t', '\u{c}', '\r']))
         .collect()
+}
+
+/// Fails when a reader of `expected` reads another text than one of
+/// `input`, but for the addresses that N1 and N2 insert
+/// ([`INSERTED_LINK_TEXT`]; V5(c)).
+fn assert_text_kept(name: &str, input: &str, expected: &str) {
+    let inserted = INSERTED_LINK_TEXT
+        .iter()
+        .find_map(|(listed, texts)| (*listed == name).then_some(*texts))
+        .unwrap_or_default();
+    assert_eq!(
+        inserted
+            .iter()
+            .fold(html_to_search_text(expected), |text, address| text
+                .replacen(address, "", 1)),
+        html_to_search_text(input),
+        "{name}: the text a reader reads changed (V5(c))"
+    );
 }
 
 #[test]
@@ -231,6 +279,11 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             Some("n0" | "n8" | "n9") => {
                 assert!(!once.report.has_hits(), "{name}: {:?}", once.report);
             }
+            Some("n1") => assert!(
+                hits(Step::N1) > 0 || once.report.has_unplanned_removals(),
+                "{name}: N1 neither changed nor left anything"
+            ),
+            Some("n2") => assert!(hits(Step::N2) > 0, "{name}: no N2 hit"),
             Some("n3") => assert!(hits(Step::N3) > 0, "{name}: no N3 hit"),
             Some("n5") => assert!(hits(Step::N5) > 0, "{name}: no N5 hit"),
             Some("n5b") => assert!(hits(Step::N5b) > 0, "{name}: no N5b hit"),
@@ -249,11 +302,7 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             _ => panic!("{name}: the name starts with no step"),
         }
 
-        assert_eq!(
-            html_to_search_text(expected),
-            html_to_search_text(input),
-            "{name}: the text a reader reads changed (V5(c))"
-        );
+        assert_text_kept(name, input, expected);
 
         match UNPLANNED.iter().find(|(listed, _)| listed == name) {
             None => assert!(
@@ -414,7 +463,11 @@ fn the_production_shapes_report_what_the_sign_off_sheet_lists() {
     let embed = report("n3-center-around-embed");
     assert_eq!(
         embed.hits().collect::<Vec<_>>(),
-        [(Rule::CenterUnwrapped, 1)]
+        [
+            (Rule::YoutubeIframeShaped, 1),
+            (Rule::CenterUnwrapped, 1),
+            (Rule::EmbedWrapped, 1)
+        ]
     );
     let n3 = |name: &str| {
         let report = report(name);
@@ -476,14 +529,95 @@ fn the_production_shapes_report_what_the_sign_off_sheet_lists() {
     }
 }
 
+/// A fixture's name and the exact rule hits of its input.
+type Hits<'a> = (&'a str, &'a [(Rule, usize)]);
+
+/// The `n5b-` pairs of the embeds with their hits: N2's for the iframe, and
+/// one of N5b per embed and rule.
+const PLACED_EMBEDS: &[Hits<'_>] = &[
+    (
+        "n5b-embed-in-text",
+        &[
+            (Rule::YoutubeIframeShaped, 1),
+            (Rule::EmbedParagraphSplit, 1),
+        ],
+    ),
+    (
+        "n5b-embed-in-cell-list-and-quote",
+        &[
+            (Rule::YoutubeIframeShaped, 2),
+            (Rule::PadletIframeShaped, 1),
+            (Rule::EmbedMovedBeforeBlock, 3),
+        ],
+    ),
+    (
+        "n5b-embed-in-heading-and-link",
+        &[
+            (Rule::YoutubeIframeShaped, 1),
+            (Rule::PadletIframeShaped, 1),
+            (Rule::EmbedMovedBeforeBlock, 2),
+            (Rule::EmbedLinkDropped, 1),
+        ],
+    ),
+    (
+        "n5b-embed-marker-dropped",
+        &[
+            (Rule::YoutubeIframeShaped, 1),
+            (Rule::EmbedMovedBeforeBlock, 1),
+            (Rule::EmbedMarkerDropped, 1),
+        ],
+    ),
+    (
+        "n5b-embed-beside-image",
+        &[
+            (Rule::YoutubeIframeShaped, 1),
+            (Rule::CenterUnwrapped, 1),
+            (Rule::CenterRunWrapped, 1),
+            (Rule::ImageWrapped, 1),
+            (Rule::ImageHeightAuto, 1),
+            (Rule::ImageShaped, 1),
+            (Rule::EmbedWrapped, 1),
+        ],
+    ),
+];
+
+/// Fails unless each fixture of `expected` has exactly the hits given with
+/// it, every fixture named after one of `steps` is in `expected`, and every
+/// rule of `steps` has a fixture there.
+fn assert_hits_of_steps(expected: &[Hits<'_>], steps: &[Step]) {
+    let fixtures = fixtures();
+    let sanitizer = sanitizer();
+    for (name, hits) in expected {
+        assert_eq!(all_hits(&fixtures, &sanitizer, name), *hits, "{name}");
+    }
+    for step in steps {
+        let prefix = format!("{}-", step.as_str().to_lowercase());
+        for name in fixtures.keys().filter(|name| name.starts_with(&prefix)) {
+            assert!(
+                expected.iter().any(|(listed, _)| listed == name),
+                "{name}: list its hits in this test"
+            );
+        }
+    }
+    for rule in Rule::ALL
+        .into_iter()
+        .filter(|rule| steps.contains(&rule.step()))
+    {
+        assert!(
+            expected
+                .iter()
+                .any(|(_, hits)| hits.iter().any(|(hit, _)| *hit == rule)),
+            "{rule:?} has no fixture"
+        );
+    }
+}
+
 #[test]
 fn each_image_fixture_counts_its_rules() {
     // The exact hits of each `n5b-` pair: one per image and rule, so the
     // run report's N5b counts are image counts (data-migration.md §7.1,
     // "7 floated images", "about 11 images inside headings, inline
     // formatting or links").
-    let fixtures = fixtures();
-    let sanitizer = sanitizer();
     let sized = [(Rule::ImageHeightAuto, 1), (Rule::ImageShaped, 1)];
     let moved = |count| {
         [
@@ -492,7 +626,7 @@ fn each_image_fixture_counts_its_rules() {
             (Rule::ImageShaped, count),
         ]
     };
-    let expected: &[(&str, &[(Rule, usize)])] = &[
+    let images: &[Hits<'_>] = &[
         ("n5b-image-legacy-size", &sized),
         ("n5b-image-wide", &sized),
         ("n5b-image-without-alt", &sized),
@@ -560,28 +694,43 @@ fn each_image_fixture_counts_its_rules() {
             ],
         ),
     ];
-    for (name, hits) in expected {
-        assert_eq!(all_hits(&fixtures, &sanitizer, name), *hits, "{name}");
-    }
-    // Every `n5b-` pair is listed here, and every N5b rule has a pair.
-    let listed: Vec<_> = expected.iter().map(|(name, _)| *name).collect();
-    for name in fixtures.keys().filter(|name| name.starts_with("n5b-")) {
-        assert!(
-            listed.contains(&name.as_str()),
-            "{name}: list its hits in this test"
-        );
-    }
-    for rule in Rule::ALL
-        .into_iter()
-        .filter(|rule| rule.step() == Step::N5b)
-    {
-        assert!(
-            expected
-                .iter()
-                .any(|(_, hits)| hits.iter().any(|(hit, _)| *hit == rule)),
-            "{rule:?} has no fixture"
-        );
-    }
+    assert_hits_of_steps(&[images, PLACED_EMBEDS].concat(), &[Step::N5b]);
+}
+
+#[test]
+fn each_embed_fixture_counts_its_rules() {
+    // The exact hits of each `n1-` and `n2-` pair: one per wrapper or
+    // iframe, so the run report's counts are those of data-migration.md §7.1
+    // ("8 wrappers", "13 posts").
+    let wrapped = |rule, count| [(rule, count), (Rule::EmbedWrapped, count)];
+    let linked = [(Rule::OembedToLink, 1), (Rule::LockedMarkupAdded, 1)];
+    let expected: &[Hits<'_>] = &[
+        ("n1-oembed-youtube", &wrapped(Rule::OembedToYoutube, 1)),
+        ("n1-oembed-padlet", &wrapped(Rule::OembedToPadlet, 1)),
+        ("n1-oembed-other-service", &linked),
+        ("n1-oembed-iframe-of-other-host", &linked),
+        // Left as it is: N7's removals are unplanned, which are no hits.
+        ("n1-oembed-refused-id", &[]),
+        ("n2-youtube-iframe", &wrapped(Rule::YoutubeIframeShaped, 2)),
+        (
+            "n2-youtube-list-and-title",
+            &wrapped(Rule::YoutubeIframeShaped, 2),
+        ),
+        (
+            "n2-youtube-options-dropped",
+            &[
+                (Rule::YoutubeIframeShaped, 1),
+                (Rule::EmbedOptionsDropped, 1),
+                (Rule::EmbedWrapped, 1),
+            ],
+        ),
+        ("n2-padlet-iframe", &wrapped(Rule::PadletIframeShaped, 1)),
+        (
+            "n2-iframe-of-other-host",
+            &[(Rule::IframeToLink, 2), (Rule::LockedMarkupAdded, 2)],
+        ),
+    ];
+    assert_hits_of_steps(expected, &[Step::N1, Step::N2]);
 }
 
 #[test]
