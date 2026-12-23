@@ -1,0 +1,122 @@
+/**
+ * The document of the preview's frame (editor.md §12): a stored body as one
+ * public site shows it, with the rules that keep it apart from the admin.
+ *
+ * Why it is a document of its own: the site's stylesheet needs the site's own
+ * page around it, down to the font size of its `<html>` and a window of the
+ * site's width, and the body may be one that nobody has cleaned yet. The
+ * editor may have pasted it a moment ago, and only a save sends it through
+ * the server's sanitiser. So it is never put into the admin's page
+ * (editor.md §1.2, D5).
+ *
+ * How it is kept apart, from the outside in (editor.md §12.2):
+ *   1. the frame's sandbox, {@link PREVIEW_SANDBOX}: no script, no form, no
+ *      window that a page opens, no way to move the admin's page;
+ *   2. the admin's Content-Security-Policy, which a `srcdoc` document
+ *      inherits (ADR 0023 §6): images, styles and fonts from the admin's own
+ *      address only, frames from the embed providers only. The Vite dev
+ *      server sends none, so only a built admin has this one;
+ *   3. the document's own policy, {@link PREVIEW_CSP};
+ *   4. links without an address ({@link withoutLinkTargets}): the sandbox
+ *      stops a plain click on a link, but not the browser's own "open in a
+ *      new tab";
+ *   5. the site's own cleaning, which its {@link SiteRenderer} does.
+ */
+
+/**
+ * The sandbox of the preview's frame. `allow-same-origin` lets the admin
+ * measure the frame's document. Never add `allow-scripts` to it: a script in
+ * a frame that has both can take the sandbox off (editor.md §12.2).
+ */
+export const PREVIEW_SANDBOX = "allow-same-origin"
+
+/** The policy that the frame's document sets for itself (editor.md §12.2). */
+export const PREVIEW_CSP = "script-src 'none'; object-src 'none'"
+
+/** Finds the element around the whole page, whose height is the frame's. */
+export const PREVIEW_PAGE = "[data-preview-page]"
+
+/**
+ * The room above and below the body, which the site's page fills with its
+ * title and footer. `flow-root` keeps the first and the last margin inside
+ * the element, so that its height is the whole page's.
+ */
+const PAGE_STYLES = `${PREVIEW_PAGE} { display: flow-root; padding-block: 20px; }`
+
+/** How one public site shows a stored body. */
+export interface SiteRenderer {
+  /** The site's stylesheet, as text. */
+  readonly styles: string
+  /**
+   * The site's own steps over a body.
+   *
+   * @param stored - the stored HTML.
+   * @param host - the admin's own document, for the parser of its window and
+   *   for its origin, which serves the images under `/storage` (ADR 0015
+   *   §3). The body never goes into it: a renderer works on the parser's
+   *   documents, in which nothing runs and nothing is fetched.
+   * @returns the HTML of the site's page around and with the body.
+   */
+  readonly render: (stored: string, host: Document) => string
+}
+
+/**
+ * Takes the address off every link of a page, so that nothing in the preview
+ * leads anywhere.
+ *
+ * Why: the preview says that links do not open. In a frame without
+ * `allow-popups` a plain click opens nothing, but in Chromium and Firefox a
+ * middle click, or a click with Ctrl or Shift, is the browser's own command
+ * and opens the address in a new tab, outside the sandbox. A root-relative
+ * address would even open on the admin's host, not on the site's. Without an
+ * address there is nothing to open, by the mouse, the keyboard or the
+ * context menu. The site styles `a`, not `a:link`, so a link looks the same.
+ *
+ * It is done here and not in a renderer, so that it holds for every site.
+ *
+ * @param html - the HTML of the site's page.
+ * @param host - the admin's own document, which only makes the inert one that
+ *   the HTML is parsed in: it has no window, so nothing in it runs or loads.
+ * @returns the same HTML without the addresses. An `a` that had one keeps the
+ *   role of a link, one that is disabled, for a screen reader.
+ */
+function withoutLinkTargets(html: string, host: Document): string {
+  // Beside the inert document's tree, not in it: there, an element's `name`
+  // could hide a function of the document.
+  const page = host.implementation.createHTMLDocument("").createElement("div")
+  page.innerHTML = html
+  // Every element, not only `a`: an `area`, a link of an SVG (`xlink:href`)
+  // and, in Firefox and WebKit, any MathML element lead somewhere too.
+  for (const link of page.querySelectorAll("[*|href]")) {
+    link.removeAttribute("href")
+    link.removeAttribute("xlink:href")
+    if (link.localName === "a") {
+      link.setAttribute("role", "link")
+      link.setAttribute("aria-disabled", "true")
+    }
+  }
+  return page.innerHTML
+}
+
+/**
+ * Makes the frame's document.
+ *
+ * @param renderer - the site.
+ * @param stored - the stored HTML.
+ * @param host - the admin's own document (see {@link SiteRenderer.render}).
+ * @returns the document, for the frame's `srcdoc`.
+ */
+export function previewDocument(
+  renderer: SiteRenderer,
+  stored: string,
+  host: Document
+): string {
+  const page = withoutLinkTargets(renderer.render(stored, host), host)
+  // The policy comes first: it holds only for what stands after it.
+  return (
+    '<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8">' +
+    `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">` +
+    `<style>${renderer.styles}</style><style>${PAGE_STYLES}</style></head>` +
+    `<body><div data-preview-page>${page}</div></body></html>`
+  )
+}

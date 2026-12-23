@@ -913,6 +913,16 @@ ADR 0005 (bindings) before changing anything here.
   `vfg-content.css` declares Roboto in 400 and 700; declare no other Roboto
   face anywhere, least of all an italic one, which would replace the slant
   that the site shows.
+- **The preview of a body (editor.md §12).** `src/rich-text/preview/` shows a
+  body in a frame with `sandbox="allow-same-origin"`. Never add
+  `allow-scripts` to it, never loosen its document's policy, and never put a
+  body into the admin's own page: a preview shows what the server's sanitiser
+  has not seen. A renderer's cleaning is the site's look, not a protection.
+  Links in it have no address (`previewDocument` takes it off): the sandbox
+  does not stop a middle click from opening one.
+  `frontend2/site.css` and `frontend2/sanitize.ts` are copies of
+  website_frontend2's; a change of the site's look goes into both `site.css`
+  and `vfg-content.css`.
 - **Fonts and images are files.** `build.assetsInlineLimit` is 0, because the
   CSP refuses the `data:` addresses that Vite writes for small ones;
   `src/recorder/production-bundle.test.ts` checks the build.
@@ -942,7 +952,7 @@ npm run test:browser  # the paste and editing surface tests in Chromium, Firefox
 npm run licenses    # the production-dependency licence check
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
-npm run e2e         # Playwright: the admin in Chromium, /storage in Chromium, Firefox and WebKit
+npm run e2e         # Playwright: the admin in Chromium, /storage and the preview's isolation in Chromium, Firefox and WebKit
 ```
 
 `npm run e2e` needs backend3 already running with `LOCO_ENV=e2e` and serving
@@ -1034,12 +1044,18 @@ server's, or, while that is not set, `config/e2e.yaml`'s default,
 `backend3_e2e` on `localhost:5432`, and refuses one that is not local. A run
 on a database of its own sets the same `DATABASE_URL` for the server and for
 `npm run e2e`.
-`e2e/storage.spec.ts` opens files under `/storage` in all
-three engines, so it needs
-`npx playwright install --with-deps chromium firefox webkit`, and it does not
-use that guard: the scripts a sandboxed file tries to run are reported as
-exactly those errors, which is what it tests. It imports `unguardedTest` of
-`e2e/fixtures.ts`, the same cleanup of request handlers without the guard.
+Two specs run in all three engines, in the `engine-*` projects of
+`playwright.config.ts`, so they need
+`npx playwright install --with-deps chromium firefox webkit`:
+`e2e/storage.spec.ts` opens files under `/storage`, and
+`e2e/body-preview-engines.spec.ts` shows hostile bodies in the body editor's
+preview and compares its geometry with the editor's (editor.md §12.2, §13.7).
+The tests of hostile files and bodies do not use that guard: what the browser
+stops is reported as exactly those errors, which is what they test. They
+import `unguardedTest` of `e2e/fixtures.ts`, the same cleanup of request
+handlers without the guard. The guard itself ignores one line, the browser's
+report of a script that a sandboxed frame did not run, because Playwright puts
+a script of its own into every frame, the preview's too.
 
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and
@@ -1053,6 +1069,7 @@ same files also run under jsdom with `npm test`. A `*.browser.test.tsx` file
 runs only in the browsers: it measures the layout and the cascade of the
 admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
-the body editor's surface). Its tests import `@/index.css` themselves. `vitest` and
+the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
+preview's frame). Its tests import `@/index.css` themselves. `vitest` and
 `@vitest/browser-playwright` move together: vitest names the plugin's exact
 version as its peer (one Dependabot group).

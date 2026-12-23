@@ -71,7 +71,27 @@ the reset takes off: `data-vfg-list-type` on each typed `ol`, which the editor
 sets as a decoration (`extensions/site-lists.ts`), and an inline
 `aspect-ratio` on each image with a `width` and a `height`, which the image's
 view sets (`views/SiteImageView.tsx`). What only the editor adds is in
-`../components/site-rich-text/editing-surface.css`.
+`../components/site-rich-text/editing-surface.css`. The preview does not use
+this stylesheet (below).
+
+## The preview
+
+`preview/` makes the document of the body editor's „Előnézet” (editor.md §12):
+a stored body as the public site shows it, in a sandboxed frame, because the
+body may not have been through the server's sanitiser yet.
+`../components/site-rich-text/BodyPreview.tsx` is the tab around it.
+
+| Module                  | What it is                                                                                                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preview-document.ts`   | `previewDocument(renderer, stored, host)`, the frame's `srcdoc`, without the links' addresses; the frame's sandbox and the document's policy; `SiteRenderer`, what a public site gives |
+| `PreviewFrame.tsx`      | the frame at a site window's width, as high as its content, measured from outside                                                                                                      |
+| `frontend2/renderer.ts` | `frontend2Renderer`, website_frontend2 as a `SiteRenderer`                                                                                                                             |
+| `frontend2/sanitize.ts` | the site's own steps over a body (DOMPurify, the image host, the links), copied from website_frontend2                                                                                 |
+| `frontend2/site.css`    | the site's own stylesheet, compiled, copied from website_frontend2 and never edited for looks                                                                                          |
+
+What protects the admin is the frame and its policies, never a renderer's
+cleaning. `../../e2e/body-preview-engines.spec.ts` checks both with a hostile
+body in three engines, and compares the preview's geometry with the editor's.
 
 ## The stored-HTML serialiser
 

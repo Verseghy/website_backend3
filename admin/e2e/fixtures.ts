@@ -18,6 +18,12 @@
  * still fails on every other console error, a `401` of any other path
  * included. The default is none, so a signed-in test fails on any of them.
  *
+ * One line is always ignored, the one about a script that a sandboxed frame
+ * did not run: Playwright puts its own script into every frame, also into the
+ * body editor's preview and the players in it, whose sandbox runs none
+ * (editor.md §12.2). Without Playwright the browser writes no such line for a
+ * body without scripts.
+ *
  * Both `test`s of this file also remove a test's request handlers before its
  * browser context closes (`unguardedTest`, below), so every spec takes its
  * `test` from here, never from `@playwright/test`.
@@ -55,6 +61,10 @@ declare global {
 /** Chromium's log line for a request that got an HTTP error answer. */
 const FAILED_RESOURCE =
   /^Failed to load resource: the server responded with a status of (\d{3})\b/
+
+/** Chromium's and WebKit's line for a script in a sandbox without scripts. */
+const SANDBOXED_SCRIPT =
+  /^Blocked script execution in '[^']*' because the document's frame is sandboxed/
 
 /**
  * Whether a console error is one of the HTTP error answers a test expects.
@@ -168,6 +178,7 @@ export const test = unguardedTest.extend<{
       page.on("console", (message) => {
         if (
           message.type() === "error" &&
+          !SANDBOXED_SCRIPT.test(message.text()) &&
           !isExpectedHttpError(
             message.text(),
             message.location().url,

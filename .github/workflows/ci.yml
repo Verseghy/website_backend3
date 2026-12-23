@@ -383,7 +383,7 @@ jobs:
         # The paste tests run in Chromium, Firefox and WebKit too, and the
         # editing surface's tests only there (editor.md §13.5): Vitest's
         # browser mode drives Playwright's browsers, the same three that the
-        # E2E job installs for admin/e2e/storage.spec.ts.
+        # E2E job installs for its two specs in three engines.
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: The paste and editing surface tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
@@ -513,11 +513,12 @@ jobs:
         # development, test and e2e; production refuses `db seed`.
         run: target/debug/backend3-cli db seed
       - name: Install the Playwright browsers
-        # Chromium for the admin suite, and all three engines for
-        # admin/e2e/storage.spec.ts: files under /storage, which this server
-        # serves with the fallback router (config/e2e.yaml), opened in
-        # Chromium, Firefox and WebKit (editor.md §13 P9). `chromium` installs
-        # both the headless shell and the full build that spec runs in. The
+        # Chromium for the admin suite, and all three engines for two specs:
+        # admin/e2e/storage.spec.ts, files under /storage, which this server
+        # serves with the fallback router (config/e2e.yaml; editor.md §13
+        # P9), and admin/e2e/body-preview-engines.spec.ts, hostile bodies in
+        # the body editor's preview (editor.md §12.2). `chromium` installs
+        # both the headless shell and the full build those specs run in. The
         # Admin test job installs the same three for the paste and the
         # editing surface tests (editor.md §13.5).
         working-directory: admin

@@ -44,7 +44,9 @@
  *
  * The body stands on the editing surface (`EditingSurface.tsx`), 960 px wide
  * and styled as website_frontend2 shows it, whatever the admin's theme and
- * window are (editor.md §11).
+ * window are (editor.md §11). „Előnézet”, the tab beside „Szerkesztés” above
+ * it, shows the same body, with the changes that are not saved yet, as the
+ * public site does (`BodyPreview.tsx`, §12.1).
  *
  * `requireImageAlt` and `noPendingUploads` (§4.5) come with the alt blocker
  * and the uploads, later units.
@@ -53,6 +55,7 @@
  * not read the stored body yet, so that a version loaded meanwhile is not
  * saved past the editor either.
  */
+import { Tabs } from "@base-ui/react/tabs"
 import { AlertTriangle } from "lucide-react"
 import { FieldTitle, useInput, useNotify, type Validator } from "ra-core"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
@@ -71,6 +74,7 @@ import {
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
 
+import { BodyPreview } from "./BodyPreview"
 import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
 import type { MeasureImage } from "./MediaButtons"
 import { REFUSAL_REASONS } from "./refusal-reasons"
@@ -113,6 +117,9 @@ const AS_IS = (value: unknown) => value
  * or answered with the tick.
  */
 type EmptyCopyQuestion = "none" | "asked" | "answered"
+
+/** The two views of the body, each a tab. */
+type BodyView = "edit" | "preview"
 
 /**
  * Refuses a body in the form while the stored body is not known: the
@@ -257,6 +264,7 @@ export function SiteRichTextInput({
   // How the body is seen, not what it is: neither goes into the form.
   const room = useSurfaceRoom()
   const [phone, setPhone] = useState(false)
+  const [view, setView] = useState<BodyView>("edit")
 
   // Asked only while the document is empty (once something is typed, the
   // save no longer empties the body), and only over a stored body that
@@ -278,10 +286,23 @@ export function SiteRichTextInput({
     storedRef.current = stored
   }, [refusal, acknowledged, emptyOverBody, emptyCopy, stored])
 
-  // react-hook-form focuses the first refused input through its `ref`.
+  // react-hook-form focuses the first refused input through its `ref`: the
+  // editor, which has to be shown first while the preview is. A new object
+  // each time, so that a second refusal moves the focus again.
+  const [focusAsked, setFocusAsked] = useState<object>()
   useEffect(() => {
-    ref({ focus: () => editor?.commands.focus() })
-  }, [ref, editor])
+    ref({
+      focus: () => {
+        setView("edit")
+        setFocusAsked({})
+      },
+    })
+  }, [ref])
+  useEffect(() => {
+    if (focusAsked !== undefined) {
+      editor?.commands.focus()
+    }
+  }, [focusAsked, editor])
 
   return (
     <FormField id={id} name={name}>
@@ -362,26 +383,65 @@ export function SiteRichTextInput({
           }
         }}
       >
-        {editor === null ? null : (
-          <SiteToolbar
-            editor={editor}
-            disabled={readOnly}
-            measureImage={measureImage}
-            onNotice={onNotice}
-            view={
-              <SurfaceButtons
-                room={room}
+        <Tabs.Root
+          value={view}
+          onValueChange={(opened: BodyView) => {
+            // The preview shows the form's value, which the editor's last
+            // change reaches a moment later.
+            flush()
+            setView(opened)
+          }}
+        >
+          <Tabs.List
+            aria-label={t("editor.preview.views")}
+            className="flex gap-1 border-b border-border px-1"
+          >
+            {(["edit", "preview"] as const).map((name) => (
+              <Tabs.Tab
+                key={name}
+                value={name}
+                className="border-b-2 border-transparent px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-active:border-primary data-active:text-foreground"
+              >
+                {t(`editor.preview.${name}`)}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+          {/* Mounted while the preview is shown: the editor holds the
+              document, its undo steps and the cursor. */}
+          <Tabs.Panel value="edit" keepMounted className="outline-none">
+            {editor === null ? null : (
+              <SiteToolbar
+                editor={editor}
+                disabled={readOnly}
+                measureImage={measureImage}
+                onNotice={onNotice}
+                view={
+                  <SurfaceButtons
+                    room={room}
+                    phone={phone}
+                    onPhoneChange={setPhone}
+                  />
+                }
+              />
+            )}
+            <EditingSurface
+              editor={editor}
+              containerRef={room.containerRef}
+              phone={phone}
+            />
+          </Tabs.Panel>
+          <Tabs.Panel value="preview" className="outline-none">
+            {/* `editor.view` is there once the editor has been shown. */}
+            {view === "edit" || editor === null ? null : (
+              <BodyPreview
+                html={held ?? (stored === null ? "" : stored)}
+                document={editor.view.dom.ownerDocument}
                 phone={phone}
                 onPhoneChange={setPhone}
               />
-            }
-          />
-        )}
-        <EditingSurface
-          editor={editor}
-          containerRef={room.containerRef}
-          phone={phone}
-        />
+            )}
+          </Tabs.Panel>
+        </Tabs.Root>
       </div>
       <InputHelperText helperText={helperText} />
       <FormError />

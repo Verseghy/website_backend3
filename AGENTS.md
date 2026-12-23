@@ -314,7 +314,7 @@ npm test               # Vitest unit tests (vitest run)
 npm run test:browser   # the paste and editing surface tests in Chromium, Firefox and WebKit (Vitest browser mode; Playwright's browsers first)
 npm run licenses       # licence check of the production dependencies
 npm run clean-room     # no @react-admin/ (Enterprise) package in package.json or the lockfile
-npm run e2e            # Playwright against http://localhost:5150: the admin in Chromium, /storage in three engines
+npm run e2e            # Playwright against http://localhost:5150: the admin in Chromium, /storage and the body preview in three engines
 ```
 
 `npm run e2e` expects backend3 to be running already with `LOCO_ENV=e2e`,
@@ -346,12 +346,14 @@ and `admin/e2e/media.spec.ts`, `admin/e2e/media-rename-move.spec.ts` and `admin/
 `admin/e2e/banners.spec.ts` writes the one image that its banners name, which
 it never removes, so that a banner left by an interrupted run keeps it.
 `admin/e2e/storage.spec.ts` writes its files there too and opens them in
-Chromium, Firefox and WebKit (editor.md §13 P9, §16.1), so the browsers come
+Chromium, Firefox and WebKit (editor.md §13 P9, §16.1), and
+`admin/e2e/body-preview-engines.spec.ts` shows hostile bodies in the body
+editor's preview in the same three (editor.md §12.2), so the browsers come
 first:
 `npx playwright install --with-deps chromium firefox webkit` (CI's jobs run it
 through `scripts/ci/install-browsers.sh`, which puts a time limit on a slow
 Ubuntu mirror). Playwright's WebKit needs Ubuntu's libraries; on another
-distribution, run the `storage-webkit` project inside the official Playwright
+distribution, run the `engine-webkit` project inside the official Playwright
 image of the locked version (`mcr.microsoft.com/playwright:v<version>-noble`)
 with the host network.
 

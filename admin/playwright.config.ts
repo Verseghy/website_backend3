@@ -21,22 +21,25 @@ import { defineConfig, devices } from "@playwright/test"
  * only after every test of the `chromium` project has passed, and each of them
  * runs its tests one after another (`mode: "serial"`).
  *
- * `e2e/storage.spec.ts`, the files under `/storage` (editor.md §13 P9), runs
- * in all three engines instead, in its own three projects, each with its PDF
- * viewer on, as in the browsers people use: Playwright's default Chromium is
+ * Two files run in all three engines instead (`ENGINE_SPECS`), in the three
+ * `engine-*` projects: `e2e/storage.spec.ts`, the files under `/storage`
+ * (editor.md §13 P9), and `e2e/body-preview-engines.spec.ts`, the isolation
+ * and the geometry of the body editor's preview (editor.md §12.2, §13.7).
+ * Each project has its PDF viewer on for the first of them, as in the
+ * browsers people use: Playwright's default Chromium is
  * the headless shell, which has no PDF viewer, so the full Chromium build runs
  * it (`channel: "chromium"`, new headless mode); and Playwright's Firefox
  * turns pdf.js off by default (`pdfjs.disabled`), so the project turns it back
  * on. Playwright's WebKit for Linux has no PDF viewer at all. CI installs all
- * three (`npx playwright install --with-deps`). It signs in to nothing, so a
- * sign-out cannot touch it, and it runs beside the admin projects.
+ * three (`npx playwright install --with-deps`). The two sign in to nothing,
+ * so a sign-out cannot touch them, and they run beside the admin projects.
  */
 
 /** The spec files whose tests end the seed account's sessions. */
 const SIGN_OUT_SPECS = /[/\\]sign-out\.spec\.ts$/
 
-/** The spec that runs in all three engines, and only in them. */
-const STORAGE_SPEC = /storage\.spec\.ts$/
+/** The specs that run in all three engines, and only in these projects. */
+const ENGINE_SPECS = /[/\\](body-preview-engines|storage)\.spec\.ts$/
 
 export default defineConfig({
   testDir: "./e2e",
@@ -55,7 +58,7 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
-      testIgnore: [SIGN_OUT_SPECS, STORAGE_SPEC],
+      testIgnore: [SIGN_OUT_SPECS, ENGINE_SPECS],
     },
     {
       name: "sign-out",
@@ -65,21 +68,21 @@ export default defineConfig({
       dependencies: ["chromium"],
     },
     {
-      name: "storage-chromium",
-      testMatch: STORAGE_SPEC,
+      name: "engine-chromium",
+      testMatch: ENGINE_SPECS,
       use: { ...devices["Desktop Chrome"], channel: "chromium" },
     },
     {
-      name: "storage-firefox",
-      testMatch: STORAGE_SPEC,
+      name: "engine-firefox",
+      testMatch: ENGINE_SPECS,
       use: {
         ...devices["Desktop Firefox"],
         launchOptions: { firefoxUserPrefs: { "pdfjs.disabled": false } },
       },
     },
     {
-      name: "storage-webkit",
-      testMatch: STORAGE_SPEC,
+      name: "engine-webkit",
+      testMatch: ENGINE_SPECS,
       use: { ...devices["Desktop Safari"] },
     },
   ],
