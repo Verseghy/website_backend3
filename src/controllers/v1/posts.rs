@@ -1,9 +1,9 @@
 //! The posts of the public read API: `GET /api/v1/posts`, the newest
 //! published posts a page at a time (public-api.md §5, §6.1, §7.1; parity
 //! PUB-01, POS-H02), `GET /api/v1/posts/search`, those that contain a term
-//! (§7.2, parity PUB-02), and `GET /api/v1/posts/{id}`, one published post
-//! with everything its page shows (§6.2, §7.3; parity POS-H02, POS-H17,
-//! POS-H18, PUB-03).
+//! (§7.2, parity PUB-02), and `GET /api/v1/posts/{id}`, one published post,
+//! or a draft in preview, with everything its page shows (§6.2, §7.3; parity
+//! POS-H02, POS-H08, POS-H12, POS-H17, POS-H18, PUB-03).
 //!
 //! **The list** answers one [`PostList`]. Its rules, and where each comes
 //! from:
@@ -76,23 +76,32 @@
 //! - **The id** (§2.5): ASCII digits from 1 to 2^53 − 1, leading zeros
 //!   allowed, checked by `domain::v1_params::id` before any query; anything
 //!   else is `400 invalid_id` (§8).
-//! - **Visibility** (§3): a post is answered only while it is published and
-//!   not in the trash, the rule of `domain::public_posts`, which the model's
-//!   finder `posts::Model::find_live_visible_by_id` reads with. A draft, a
-//!   trashed post and a missing id answer the same `404 not_found`, so the
-//!   answer never tells a draft from a missing post.
-//! - **No preview yet.** §7.3's `token`, the draft preview, comes with its
-//!   own slice. Until then the operation does not document it, and a `token`
-//!   is an unknown parameter that the handler ignores (§2.1), as every
-//!   other unknown parameter is: a draft is never answered, and a published
-//!   post is answered with or without one. The second is a known gap
-//!   against §3 and §7.3 ("A published post is never returned when a token
-//!   is given"), which the preview's slice closes with its token rows. It
-//!   is not closed here by answering `404` to every `token`: the global
-//!   suite (`tests/support/public_samples.rs`) checks each parameter that an
-//!   operation documents through a value that the route accepts, which no
-//!   `token` is before drafts are served, and sends `token` as an unknown
-//!   parameter to every operation that does not document it.
+//! - **Visibility** (§3): without a `token`, a post is answered only while
+//!   it is published and not in the trash, the rule of `domain::public_posts`,
+//!   which the model's finder `posts::Model::find_live_visible_by_id` reads
+//!   with. A draft, a trashed post and a missing id answer the same `404
+//!   not_found`, so the answer never tells a draft from a missing post.
+//! - **The preview** (§3, §7.3). A `token` in the query, also an empty one or
+//!   one without `=`, asks for a draft: `posts::Model::find_live_preview_by_id`
+//!   finds the post only while it is unpublished, not in the trash and its
+//!   stored token equals the given one byte for byte. Everything else is the
+//!   `404` of a missing post, byte for byte, so that no answer tells a wrong
+//!   token from an old one, a published post, a trashed one or a missing id:
+//!   the page of a published post is its public address, not its old link.
+//!   The first of repeated tokens counts (§2.1), and one that no stored token
+//!   can equal (over 255 characters, or with U+0000) is refused by
+//!   `domain::v1_params::token` without a query, after the id's `400` (§8).
+//!   The two answers share the rest of the handler, and [`Shown`] names
+//!   which of them it makes: a draft may have no date, which shows today's
+//!   day in Budapest by the application's clock, no author and no index
+//!   image, which are `null`, and none of the three is a defect.
+//! - **The token is a secret** (ADR 0023 §9): whoever holds it reads the
+//!   draft. No error, warning or metric here repeats it, and
+//!   `crate::controllers::logger` keeps it out of the span that Loco puts
+//!   around every line of the request.
+//! - **Not counted** (§15): no read is counted yet. The slice that adds the
+//!   counter leaves a preview out of it, which [`Shown`] tells apart from the
+//!   answer of a published post.
 //! - **The body** goes through the read path of stored rich text,
 //!   `ContentServing::serve_content` (editor.md §8.2, ADR 0013 §6, ADR 0108),
 //!   never the raw column: a body whose integrity tag verifies under the
@@ -116,7 +125,10 @@
 //!   post always has one: the admin requires it, the table's CHECK backs it,
 //!   and an author's delete is refused while posts have it. A row that
 //!   breaks that anyway (an author trashed outside the admin) answers
-//!   `author: null` with a warning, as §3 filters the trash on every table.
+//!   `author: null` with a warning, as §3 filters the trash on every table. A
+//!   draft may have no author, which is no defect and logs nothing; one whose
+//!   author is in the trash is as wrong as a published post's (ADR 0011 §3)
+//!   and answers `null` with the warning.
 //! - **Media URLs** are absolute (§2.3, parity MEDIA-02):
 //!   `{media.public_base_url}/{disk}/{path}`, each segment percent-encoded
 //!   (`domain::public_media`), from the handle that `App::after_context`
@@ -137,9 +149,13 @@
 //!   (`CalendarDate`, ADR 0010). A published post always has one (the
 //!   table's CHECK); a row without one, or with a date that is no midnight,
 //!   is a defect in the stored data and answers `500`, logged with the
-//!   post's id, rather than a guessed day.
+//!   post's id, rather than a guessed day. A draft without one shows today's
+//!   day in Budapest, the day that the admin's form offers for it (§4, §7.3).
 //! - **Caching** is that of every public `200` (§9): `no-cache` and the weak
-//!   `ETag` of the body (`super::caching::cacheable_json`). The copy of a
+//!   `ETag` of the body (`super::caching::cacheable_json`). A preview is
+//!   `no-store` without an `ETag` (`super::caching::preview_json`), as every
+//!   error is `no-store`, so nothing of a request with a token stays in a
+//!   cache, and `If-None-Match` changes nothing in its answer. The copy of a
 //!   body that does not verify may come from Loco's in-memory cache for up
 //!   to 60 seconds, keyed by the stored body's hash (ADR 0108), so an edit
 //!   is still answered on the next request.
@@ -161,6 +177,7 @@
 //! the ids `listPosts`, `searchPosts` and `getPost`.
 
 use axum::extract::{RawQuery, rejection::PathRejection};
+use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
 
 use super::{
@@ -168,6 +185,7 @@ use super::{
     media::{PublicMedia, public_media},
 };
 use crate::{
+    app::clock,
     controllers::{
         admin::content_serving,
         error::HandlerResult,
@@ -175,12 +193,14 @@ use crate::{
     },
     domain::{
         base_url::BaseUrl,
+        budapest,
         cursor::{Cursor, Keyset},
         media_rules::EntityImageFolder,
         public_media::entity_media_url,
         public_posts::{GalleryProblem, gallery, public_description},
         v1_params::{
             self, BEFORE_PARAM, FEATURED_PARAM, LIMIT_PARAM, Limit, Query, Rejection, SEARCH_PARAM,
+            TOKEN_PARAM,
         },
     },
     dtos::{
@@ -191,7 +211,7 @@ use crate::{
             labels::Label,
             posts::{
                 FeaturedQuery, PageInfo, PostDetail, PostList, PostPageQuery, PostSummary,
-                SearchQuery,
+                PreviewQuery, SearchQuery,
             },
         },
     },
@@ -298,12 +318,60 @@ const fn gallery_kind(problem: &GalleryProblem) -> &'static str {
     }
 }
 
-/// The wire form of a visible post (public-api.md §6.2).
+/// Which of the two answers of `GET /api/v1/posts/{id}` a request gets
+/// (public-api.md §7.3): they differ in the finder, in what the row may lack
+/// and in the caching (§9), and share everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// A published post, for a request without a token.
+    Published,
+    /// A draft, opened with its preview token.
+    Preview {
+        /// Today's day in Budapest, which a draft without a date shows: the
+        /// date that the admin's form offers for it (§4, §7.3).
+        today: CalendarDate,
+    },
+}
+
+impl Shown {
+    /// The preview answered at `now`.
+    ///
+    /// - `now`: the instant of the application's clock.
+    ///
+    /// # Errors
+    ///
+    /// An internal error for an instant that has no calendar day of the
+    /// years 0001 to 9999 in Budapest.
+    fn preview(now: DateTime<Utc>) -> Result<Self> {
+        let today = budapest::today(now).map_err(Error::wrap)?;
+        let today = CalendarDate::new(today).map_err(Error::wrap)?;
+        Ok(Self::Preview { today })
+    }
+
+    /// The day that the answer shows as the post's date.
+    ///
+    /// - `id`: the post's id, for the error.
+    /// - `stored`: `posts.date`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`calendar_date`]; only a draft may lack a date.
+    fn date(self, id: i64, stored: Option<DateTimeWithTimeZone>) -> Result<CalendarDate> {
+        match (self, stored) {
+            (Self::Preview { today }, None) => Ok(today),
+            (Self::Published, None) | (_, Some(_)) => calendar_date(id, stored),
+        }
+    }
+}
+
+/// The wire form of a visible post, or of a draft in preview (public-api.md
+/// §6.2, §7.3).
 ///
 /// - `base`: `media.public_base_url`, the start of every media URL.
 /// - `warnings`: the once-log of the row warnings, for the stored
 ///   values that the answer cannot send as stored.
-/// - `post`: the post's row, read with the visibility rule.
+/// - `shown`: which of the two the post is.
+/// - `post`: the post's row, read with the rule of `shown`.
 /// - `author`: the post's live author, or `None` when it has none.
 /// - `labels`: the post's live labels, the highest id first.
 /// - `content`: the body that the read path answered, `None` for a post
@@ -311,20 +379,21 @@ const fn gallery_kind(problem: &GalleryProblem) -> &'static str {
 ///
 /// # Errors
 ///
-/// An internal error that names the post's id when its stored date is
-/// missing, or is no Budapest midnight of the years 0001 to 9999: a defect
-/// in the stored data, which the table's CHECKs rule out for a published
-/// post, reported and never guessed at.
+/// An internal error that names the post's id when the stored date of a
+/// published post is missing, or that of any post is no Budapest midnight of
+/// the years 0001 to 9999: a defect in the stored data, which the table's
+/// CHECKs rule out, reported and never guessed at.
 fn post_detail(
     base: &BaseUrl,
     warnings: &RowWarnings,
+    shown: Shown,
     post: posts::VisiblePostRow,
     author: Option<authors::Model>,
     labels: Vec<labels::Model>,
     content: Option<String>,
 ) -> Result<PostDetail> {
     let id = post.id;
-    let date = calendar_date(id, post.date)?;
+    let date = shown.date(id, post.date)?;
     let index_image = index_image_url(base, warnings, id, post.index_image.as_deref());
     let images = gallery(base, &post.images);
     // Every problem of the gallery is logged at the first sighting of its
@@ -340,7 +409,7 @@ fn post_detail(
             tracing::warn!(
                 post_id = id,
                 %problem,
-                "the stored gallery of a public post cannot be answered as it is"
+                "the stored gallery of a post cannot be answered as it is"
             );
         }
     }
@@ -463,7 +532,8 @@ pub(super) fn wire_label(label: labels::Model) -> Label {
 /// The author that a post's answer names: its live author, or `None`, with
 /// a warning the first time the process meets the post so, when the post
 /// has no author or its author is in the trash or gone, which the admin's
-/// rules prevent for a published post (public-api.md §3, DEC-5e).
+/// rules prevent for a published post (public-api.md §3, DEC-5e). A draft
+/// without an author does not come here ([`live_author`]).
 ///
 /// - `warnings`: the once-log of the row warnings.
 /// - `post_id`: the post.
@@ -499,7 +569,7 @@ fn answered_author(
         tracing::warn!(
             post_id,
             author_id,
-            "the author of a public post is in the trash; answering none"
+            "the author of a live post is in the trash; answering none"
         );
     }
     live
@@ -691,6 +761,30 @@ fn search_request(raw: Option<&str>) -> std::result::Result<ListRequest, Rejecti
     })
 }
 
+/// The checked request of one post (public-api.md §7.3), in the order of §8:
+/// the id, then the preview token, from its first value. Every other
+/// parameter is ignored (§2.1).
+///
+/// - `id`: the path segment, as [`path_id`] takes it.
+/// - `raw`: the request's query string, undecoded, or `None` without one.
+///
+/// Returns the id and the token, `None` for a request without one. A token
+/// that is present is a token, also an empty one: it asks for a preview.
+///
+/// # Errors
+///
+/// [`Rejection::Id`] for a refused id, whatever the token, and otherwise
+/// [`Rejection::Token`] for a token that no stored one can equal.
+fn post_request(
+    id: std::result::Result<Path<String>, PathRejection>,
+    raw: Option<&str>,
+) -> std::result::Result<(i64, Option<String>), Rejection> {
+    let id = path_id(id)?;
+    let query = Query::parse(raw);
+    let token = v1_params::token(query.first(TOKEN_PARAM))?;
+    Ok((id, token.map(str::to_owned)))
+}
+
 /// The id of a path `{id}` (public-api.md §2.5).
 ///
 /// - `id`: the segment as text, or why axum could not decode it
@@ -865,10 +959,12 @@ fn calendar_date(id: i64, date: Option<DateTimeWithTimeZone>) -> Result<Calendar
 
 /// The post's live author, or `None` when it has none or its author is in
 /// the trash or gone, which the admin's rules prevent (public-api.md §3),
-/// with the warning of [`answered_author`].
+/// with the warning of [`answered_author`]. Only a draft may have no author,
+/// which is no defect and logs nothing (§7.3).
 ///
 /// - `db`: the connection to read with.
 /// - `warnings`: the once-log of the row warnings.
+/// - `shown`: whether the post is a published one or a draft in preview.
 /// - `post`: the post's row.
 ///
 /// # Errors
@@ -877,11 +973,13 @@ fn calendar_date(id: i64, date: Option<DateTimeWithTimeZone>) -> Result<Calendar
 async fn live_author(
     db: &DatabaseConnection,
     warnings: &RowWarnings,
+    shown: Shown,
     post: &posts::VisiblePostRow,
 ) -> Result<Option<authors::Model>> {
-    let live = match post.author_id {
-        None => None,
-        Some(author_id) => found(authors::Model::find_live_by_id(db, author_id).await)?,
+    let live = match (shown, post.author_id) {
+        (Shown::Preview { .. }, None) => return Ok(None),
+        (Shown::Published, None) => None,
+        (_, Some(author_id)) => found(authors::Model::find_live_by_id(db, author_id).await)?,
     };
     Ok(answered_author(warnings, post.id, post.author_id, live))
 }
@@ -997,22 +1095,28 @@ pub(crate) async fn search(
         .await
 }
 
-/// One published post: everything that the post's page shows.
+/// One post: everything that the post's page shows.
 ///
 /// The post's card fields (title, description, colour, date, index image,
 /// author and labels) with its body, its gallery and its author's
-/// introduction. Only a published post is answered; any other id, a draft's
-/// included, answers `404`. The body is HTML that the server has sanitised,
-/// to be shown as it is. Media URLs are absolute and percent-encoded.
+/// introduction. Without `token` only a published post is answered; any
+/// other id, a draft's included, answers `404`. With `token`, the preview
+/// of a draft, only the draft that the token belongs to is answered; a wrong
+/// or replaced token, and every token of a published post, answer the same
+/// `404`. A draft may have no author and no index image, and one without a
+/// date shows today's. A preview must not be stored: it is `no-store` and
+/// has no `ETag`. The body is HTML that the server has sanitised, to be
+/// shown as it is. Media URLs are absolute and percent-encoded.
 // The doc comment above is published as the operation's summary and
 // description (docs/design/openapi-spike.md §3, rule 5), so the Rust-only
 // notes are here. `pub(crate)`: `PublicApi` lists it, `routes` mounts it.
 //
-// Errors: a refused id is `400 invalid_id` and an id that no visible post has
-// `404`, both answered here as the public `Error`, never as a `loco_rs::Error`
-// (which Loco would log as a server failure). A database failure, a missing
-// handle, a panicked sanitiser run and a stored date that is no midnight are
-// `500`s through `?`, logged by `crate::controllers::error`.
+// The query is taken as the raw string, as the list's is. Errors: a refused
+// id is `400 invalid_id`, and an id that no visible post has, or a token that
+// opens nothing, `404`, both answered here as the public `Error`, never as a
+// `loco_rs::Error` (which Loco would log as a server failure). A database
+// failure, a missing handle, a panicked sanitiser run and a stored date that
+// is no midnight are `500`s through `?`, logged by `crate::controllers::error`.
 #[utoipa::path(
     get,
     path = ROUTE,
@@ -1027,9 +1131,14 @@ pub(crate) async fn search(
             minimum = 1,
             maximum = 9_007_199_254_740_991_i64
         ),
+        PreviewQuery,
     ),
     responses(
-        (status = 200, description = "The post.", body = PostDetail),
+        (
+            status = 200,
+            description = "The published post, or the draft that `token` opens.",
+            body = PostDetail
+        ),
         (
             status = 400,
             description = "The id is not a positive integer up to 2^53 − 1 (`invalid_id`).",
@@ -1037,7 +1146,9 @@ pub(crate) async fn search(
         ),
         (
             status = 404,
-            description = "No published post has the id (`not_found`).",
+            description = "Without `token`: no published post has the id. With `token`: no draft \
+                           has the id and this token. The answer is the same for all of these \
+                           (`not_found`).",
             body = PublicError
         ),
         (
@@ -1064,19 +1175,32 @@ pub(crate) async fn search(
 pub(crate) async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
+    RawQuery(raw): RawQuery,
 ) -> HandlerResult {
-    let id = match path_id(id) {
-        Ok(id) => id,
+    let (id, token) = match post_request(id, raw.as_deref()) {
+        Ok(request) => request,
         Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
     };
     // The handles first, so that a missing one is a 500 before any query.
     let media = public_media(&ctx)?;
     let warnings = row_warnings(&ctx)?;
     let serving = content_serving(&ctx)?;
-    let Some(post) = found(posts::Model::find_live_visible_by_id(&ctx.db, id).await)? else {
+    // A token asks for a draft and nothing else (§7.3): each kind of answer
+    // has its own finder, and no published post is looked for with a token.
+    let (shown, read) = match token {
+        None => (
+            Shown::Published,
+            posts::Model::find_live_visible_by_id(&ctx.db, id).await,
+        ),
+        Some(token) => (
+            Shown::preview(clock(&ctx)?.now())?,
+            posts::Model::find_live_preview_by_id(&ctx.db, id, &token).await,
+        ),
+    };
+    let Some(post) = found(read)? else {
         return Ok(PublicError::new(ErrorCode::NotFound).into_response());
     };
-    let author = live_author(&ctx.db, &warnings, &post).await?;
+    let author = live_author(&ctx.db, &warnings, shown, &post).await?;
     let labels = labels::Model::find_live_of_posts(&ctx.db, &[post.id])
         .await?
         .remove(&post.id)
@@ -1093,14 +1217,11 @@ pub(crate) async fn show(
         Ok(served) => served.content,
         Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
     };
-    caching::cacheable_json(&post_detail(
-        &media.base,
-        &warnings,
-        post,
-        author,
-        labels,
-        content,
-    )?)
+    let detail = post_detail(&media.base, &warnings, shown, post, author, labels, content)?;
+    match shown {
+        Shown::Published => caching::cacheable_json(&detail),
+        Shown::Preview { .. } => caching::preview_json(&detail),
+    }
 }
 
 #[cfg(test)]
@@ -1605,6 +1726,7 @@ mod tests {
         let detail = post_detail(
             &base(),
             &warnings(),
+            Shown::Published,
             row(),
             Some(author(Some("c.png"))),
             vec![label(12), label(1)],
@@ -1650,6 +1772,7 @@ mod tests {
         let detail = post_detail(
             &base(),
             &warnings(),
+            Shown::Published,
             post,
             Some(author(Some("../c.png"))),
             Vec::new(),
@@ -1663,8 +1786,16 @@ mod tests {
         assert_eq!(value["content"], "", "DEC-5a");
         assert_eq!(value["author"]["image"], Value::Null);
         assert_eq!(value["labels"], json!([]));
-        let without_author =
-            post_detail(&base(), &warnings(), row(), None, Vec::new(), None).expect("a detail");
+        let without_author = post_detail(
+            &base(),
+            &warnings(),
+            Shown::Published,
+            row(),
+            None,
+            Vec::new(),
+            None,
+        )
+        .expect("a detail");
         assert_eq!(without_author.author, None);
     }
 
@@ -1675,6 +1806,7 @@ mod tests {
         post_detail(
             &base(),
             &clean,
+            Shown::Published,
             row(),
             Some(author(Some("c.png"))),
             Vec::new(),
@@ -1701,6 +1833,7 @@ mod tests {
         let detail = post_detail(
             &base(),
             &broken,
+            Shown::Published,
             post,
             Some(author(Some("x\\y.png"))),
             Vec::new(),
@@ -1723,6 +1856,7 @@ mod tests {
         post_detail(
             &base(),
             &not_an_array,
+            Shown::Published,
             posts::VisiblePostRow {
                 images: json!("a.jpg"),
                 ..row()
@@ -1757,6 +1891,7 @@ mod tests {
         let missing = post_detail(
             &base(),
             &warnings(),
+            Shown::Published,
             posts::VisiblePostRow {
                 date: None,
                 ..row()
@@ -1772,21 +1907,116 @@ mod tests {
             .with_ymd_and_hms(2026, 9, 1, 12, 0, 0)
             .single()
             .expect("an instant");
-        let not_midnight = post_detail(
-            &base(),
-            &warnings(),
-            posts::VisiblePostRow {
-                date: Some(noon),
-                ..row()
-            },
-            None,
-            Vec::new(),
-            None,
-        )
-        .expect_err("no midnight");
-        assert!(
-            not_midnight.to_string().contains("post 612"),
-            "{not_midnight}"
-        );
+        // A draft may lack a date, but a stored one that is no midnight is as
+        // wrong in a draft as in a published post.
+        for shown in [Shown::Published, preview()] {
+            let not_midnight = post_detail(
+                &base(),
+                &warnings(),
+                shown,
+                posts::VisiblePostRow {
+                    date: Some(noon),
+                    ..row()
+                },
+                None,
+                Vec::new(),
+                None,
+            )
+            .expect_err("no midnight");
+            assert!(
+                not_midnight.to_string().contains("post 612"),
+                "{shown:?}: {not_midnight}"
+            );
+        }
+    }
+
+    /// A preview on 2026-11-02.
+    fn preview() -> Shown {
+        Shown::Preview {
+            today: "2026-11-02".parse().expect("a day"),
+        }
+    }
+
+    #[test]
+    fn a_draft_without_date_image_or_body_shows_today_null_and_the_empty_text() {
+        let log = warnings();
+        let bare = posts::VisiblePostRow {
+            date: None,
+            index_image: None,
+            author_id: None,
+            ..row()
+        };
+        let detail =
+            post_detail(&base(), &log, preview(), bare, None, Vec::new(), None).expect("a detail");
+        assert_eq!(detail.date.to_string(), "2026-11-02");
+        assert_eq!(detail.index_image, None);
+        assert_eq!(detail.author, None);
+        assert_eq!(detail.content, "");
+        // A draft may lack all of them, so none is a defect to log.
+        for kind in [kind::INDEX_IMAGE, kind::NO_AUTHOR, kind::AUTHOR_TRASHED] {
+            assert!(!noted(&log, POSTS, 612, kind), "{kind}");
+        }
+        // A stored date is shown as it is, never today's.
+        let dated =
+            post_detail(&base(), &log, preview(), row(), None, Vec::new(), None).expect("a detail");
+        assert_eq!(dated.date.to_string(), "2026-09-01");
+    }
+
+    #[test]
+    fn the_day_of_a_preview_is_the_budapest_day_of_the_clock() {
+        // Budapest is two hours ahead of UTC in summer and one in winter, so
+        // its midnights are 22:00 and 23:00 UTC.
+        for (now, day) in [
+            ("2026-07-14T21:59:59Z", "2026-07-14"),
+            ("2026-07-14T22:00:00Z", "2026-07-15"),
+            ("2026-12-31T22:59:59Z", "2026-12-31"),
+            ("2026-12-31T23:00:00Z", "2027-01-01"),
+        ] {
+            let shown = Shown::preview(now.parse().expect("an instant")).expect("a day");
+            assert_eq!(
+                shown,
+                Shown::Preview {
+                    today: day.parse().expect("a day")
+                },
+                "{now}"
+            );
+        }
+        // An instant outside the years of the wire has no day to show.
+        assert!(Shown::preview(DateTime::<Utc>::MAX_UTC).is_err());
+    }
+
+    #[test]
+    fn one_posts_request_is_checked_id_first_and_takes_the_first_token() {
+        let request = |id: &str, raw: Option<&str>| post_request(Ok(Path(id.to_owned())), raw);
+        for raw in [None, Some(""), Some("limit=5&Token=Ab1&tokens=Ab1")] {
+            assert_eq!(request("0612", raw), Ok((612, None)), "{raw:?}");
+        }
+        // §7.3: a token that is present asks for a preview, whatever it is.
+        for (raw, token) in [
+            ("token=Ab1", "Ab1"),
+            ("token=", ""),
+            ("token", ""),
+            ("x=y&%74oken=Ab1&token=Cd2", "Ab1"),
+            ("token=&token=Ab1", ""),
+            // Form decoding (§2.1): `+` and `%20` are a space, `%2B` a plus.
+            ("token=a+b", "a b"),
+            ("token=a%20b", "a b"),
+            ("token=a%2Bb", "a+b"),
+        ] {
+            assert_eq!(
+                request("612", Some(raw)),
+                Ok((612, Some(token.to_owned()))),
+                "{raw}"
+            );
+        }
+        // §8: a refused id is a 400 whatever the token, and a token that no
+        // stored one can equal is a wrong one.
+        let long = format!("token={}", "a".repeat(256));
+        for raw in ["token=Ab1", "token=%00", &long] {
+            assert_eq!(request("0", Some(raw)), Err(Rejection::Id), "{raw}");
+        }
+        for raw in ["token=%00", "token=%00&token=Ab1", &long] {
+            assert_eq!(request("612", Some(raw)), Err(Rejection::Token), "{raw}");
+        }
     }
 }

@@ -632,6 +632,12 @@ Rules:
 
 Tests: a published post by id; an unpublished post without a token gives `404`; the right token gives the draft; a wrong token, an empty token and the token of another draft give `404`; a published post with its old token gives `404`; a trashed draft with its token gives `404`; a legacy 80-character token works; headers on preview responses.
 
+As built (`src/controllers/v1/posts.rs`):
+
+- Every `404` of a token is the `404` of a missing post, byte for byte, so the answer never tells a wrong token from a replaced one, a published post, a trashed one or a missing id. The id, the state and the token are one condition of one query, in which PostgreSQL compares the token's bytes.
+- The token is a secret. Loco's log span holds a request's whole address on every line that the request logs, so `src/controllers/logger.rs` shows Loco's logger the address of a preview with `token=redacted` as its query ([ADR 0023](adr/0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §9).
+- A draft without a date, an author or an index image logs no warning. One whose author is in the trash, which the admin refuses ([ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §3), answers `author: null` with the warning that a published post logs.
+
 ### 7.4 `GET /authors/{id}` and `GET /authors/{id}/posts`
 
 Serve `/search/author/:id`. The Angular site uses only the post list; `/authors/{id}` exists because GraphQL exposed `author(id)` and a page heading may want it.
@@ -1065,6 +1071,8 @@ The admin dashboard shows self-hosted traffic counts: backend3 counts public API
 | Never stored | IP addresses, user agents, referrers or any identifier. No cookie is read or set, and the response is identical whether or not it was counted. |
 | Request path | Counting adds no database write and no failure mode to the read. Increments build up in process memory and are flushed every 60 seconds and at shutdown with an additive upsert; a crash may lose at most one interval, which is acceptable for statistics. |
 | Meaning | API reads, not visitors. The Angular site usually fetches a post twice per page view (once during server-side rendering and once in the browser after hydration), and crawlers are counted. The dashboard labels the numbers accordingly. |
+
+No counter exists yet. The preview was built first (7.3), so the slice that adds the counter leaves it out: in the handler of `GET /posts/{id}`, `Shown::Preview` is the answer that is not counted.
 
 ## 16. Specification tests
 

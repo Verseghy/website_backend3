@@ -1,11 +1,11 @@
 //! The posts of the public read API: `PostDetail`, the answer of
 //! `GET /api/v1/posts/{id}` (public-api.md §6.2, §7.3), and `PostList`, the
 //! envelope of every paged post list, with its `PostSummary` items and its
-//! `PageInfo` (§5.4, §6.1, §6.3), and the query parameters of those lists as
-//! the document describes them: `PostPageQuery`, the paging that every one of
-//! them has (§5), `FeaturedQuery`, the filter of `GET /api/v1/posts` alone
-//! (§7.1, DEC-8), and `SearchQuery`, the term of `GET /api/v1/posts/search`
-//! (§7.2).
+//! `PageInfo` (§5.4, §6.1, §6.3), and the query parameters as the document
+//! describes them: `PostPageQuery`, the paging that every one of those lists
+//! has (§5), `FeaturedQuery`, the filter of `GET /api/v1/posts` alone (§7.1,
+//! DEC-8), `SearchQuery`, the term of `GET /api/v1/posts/search` (§7.2), and
+//! `PreviewQuery`, the token that opens a draft (§7.3).
 //!
 //! The members are the allow-list of ADR 0005: the fields of §6.1 and §6.2,
 //! in the order of their examples, and nothing else of the stored row.
@@ -157,8 +157,27 @@ pub struct SearchQuery {
     pub q: String,
 }
 
-/// A published post with everything its page shows: the card's fields, the
-/// body, the gallery and the author's introduction.
+/// The preview token of `GET /api/v1/posts/{id}` (public-api.md §7.3).
+// For the document only, as `PostPageQuery` is. No length: a token of any
+// other form is a wrong token, `404` and never `400`, so the document
+// promises no form.
+#[derive(Debug, Clone, PartialEq, Eq, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PreviewQuery {
+    /// The preview token of a draft, exactly as the preview link that the
+    /// admin gives out has it, percent-encoded. With a token only the draft
+    /// that it belongs to is answered, and anything else is `404`: a wrong,
+    /// replaced or empty token, and every token of a published post, for
+    /// which the parameter is left out. The token is a secret: whoever has it
+    /// can read the draft until the link is replaced or the post is
+    /// published.
+    #[param(example = "Pr0baT0kenAzElonezethez")]
+    pub token: Option<String>,
+}
+
+/// A post with everything its page shows: the card's fields, the body, the
+/// gallery and the author's introduction. A published post, or a draft in
+/// preview, which may lack what a published post always has.
 // The members are in the order of public-api.md §6.2's example, the order
 // serde writes them in; the schema lists properties by name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -178,11 +197,14 @@ pub struct PostDetail {
     // The pattern of the table's CHECK `posts_color_format`.
     #[schema(pattern = r"^#[0-9A-Fa-f]{6}$")]
     pub color: String,
-    /// The post's date.
+    /// The post's date. In the preview of a draft without one, today's.
+    // §7.3: today in Budapest, so the field is never `null`.
     pub date: CalendarDate,
     /// The absolute URL of the post's index image, the picture of its card.
-    /// A published post always has one.
-    // §6.1: `null` only in a draft's preview, which comes with its own slice.
+    /// A published post always has one; it is `null` in the preview of a
+    /// draft without one.
+    // §6.1: also `null` for a stored value that names no file, answered with
+    // a warning (DEC-5d).
     #[schema(required = true)]
     pub index_image: Option<String>,
     /// The absolute URLs of the gallery's files, in the order the editor gave
@@ -193,9 +215,9 @@ pub struct PostDetail {
     /// when the post has no body.
     pub content: String,
     /// The author the post is published under. A published post always has
-    /// one.
-    // §6.1, DEC-5e: `null` only in a draft's preview without an author, or
-    // with a warning in the log for a row that breaks the rule.
+    /// one; it is `null` in the preview of a draft without one.
+    // §6.1, DEC-5e: also `null`, with a warning in the log, for a row that
+    // breaks the rule.
     #[schema(required = true)]
     pub author: Option<Author>,
     /// The post's labels, the label with the highest id first; `[]` when it
@@ -571,6 +593,17 @@ mod tests {
         assert_eq!(limit["maximum"], 100);
         assert_eq!(limit["default"], 20);
         assert_eq!(filter[0]["schema"]["default"], false);
+        // The preview token is optional and promises no form: one of another
+        // form is a wrong token, not a refused parameter (§7.3, §8).
+        let preview = documented(PreviewQuery::into_params(|| None));
+        assert_eq!(names(&preview), ["token"]);
+        assert_eq!(preview[0]["in"], "query");
+        assert_ne!(preview[0]["required"], true);
+        for limit in ["minLength", "maxLength", "pattern"] {
+            assert_eq!(preview[0]["schema"][limit], Value::Null, "{limit}");
+        }
+        let description = preview[0]["description"].as_str().expect("a description");
+        assert!(description.contains("secret"), "{description}");
     }
 
     /// A day of the years the form writes, as the stored dates are.
