@@ -4,10 +4,11 @@
 //!
 //! Each test runs the code on a shape for which a simpler version of it
 //! would take time in proportion to the square of the body; the "Cost"
-//! sections of `center.rs`, `blocks.rs`, `marks.rs` and `image_layout.rs`
-//! say how the rules avoid that. A limit in seconds guards it badly: one
-//! that good code keeps on a busy CI runner lets quadratic code pass on a
-//! fast machine. `src/domain/` may not read a clock anyway (ADR 0008).
+//! sections of `embeds.rs`, `center.rs`, `blocks.rs`, `marks.rs` and
+//! `image_layout.rs` say how the rules avoid that. A limit in seconds
+//! guards it badly: one that good code keeps on a busy CI runner lets
+//! quadratic code pass on a fast machine. `src/domain/` may not read a
+//! clock anyway (ADR 0008).
 //!
 //! **What is counted.** A *visit*: one node that a walk or a single step
 //! comes to, that is fetched by its id or that is moved to another parent,
@@ -306,6 +307,56 @@ fn many_images_in_spans_leave_their_block_in_one_clean_up() {
             assert_eq!(out, format!("{images}<div>{spans}szöveg</div>"));
             assert_eq!(report.count(Rule::ImageMovedBeforeBlock), pieces);
             assert_eq!(report.count(Rule::ImageShaped), pieces);
+        },
+    );
+}
+
+#[test]
+fn many_legacy_embeds_are_read_and_placed_once() {
+    // One walk finds the wrappers, one reads each of them and one finds the
+    // bare iframes, where each link made of one looks at the words up to its
+    // neighbours only; the embeds of one paragraph then split it in one go,
+    // like its images (`embeds.rs` and `image_layout.rs`, "Cost").
+    let wrapper = concat!(
+        r#"<div data-oembed-url="https://youtu.be/AbCdEfGhIjK"><div><!-- c -->"#,
+        r#"<iframe src="https://www.youtube.com/embed/AbCdEfGhIjK?rel=0"></iframe></div></div>"#,
+        r#"<div data-oembed-url="https://video.example.org/1"><blockquote>x</blockquote></div>"#,
+    );
+    let iframe = concat!(
+        r#" a <iframe src="https://padlet.com/embed/proba"></iframe>"#,
+        r#"<iframe src="https://video.example.org/1"></iframe><!-- c -->b"#,
+    );
+    assert_linear(
+        |pieces| format!("{}<p>{}</p>", wrapper.repeat(pieces), iframe.repeat(pieces)),
+        |raw, pieces| {
+            let out = whole(raw);
+            assert_eq!(out.report.count(Rule::OembedToYoutube), pieces);
+            assert_eq!(out.report.count(Rule::OembedToLink), pieces);
+            assert_eq!(out.report.count(Rule::PadletIframeShaped), pieces);
+            assert_eq!(out.report.count(Rule::IframeToLink), pieces);
+            assert_eq!(out.report.count(Rule::EmbedWrapped), pieces);
+            assert_eq!(out.report.count(Rule::EmbedParagraphSplit), pieces);
+        },
+    );
+}
+
+#[test]
+fn a_wrapper_deep_in_other_wrappers_is_read_once() {
+    // Only the outermost wrapper is read, so a wrapper in a wrapper in a
+    // wrapper is not walked again for each of them. On the rules alone: N1
+    // leaves such a wrapper for N7's review.
+    assert_linear(
+        |pieces| {
+            nested(
+                r#"<div data-oembed-url="https://video.example.org/1">"#,
+                "</div>",
+                pieces,
+            )
+        },
+        |raw, _| {
+            let (out, report) = rules(raw);
+            assert_eq!(out, raw);
+            assert!(!report.has_hits());
         },
     );
 }

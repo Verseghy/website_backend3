@@ -125,6 +125,28 @@ export default defineConfig([
     },
   },
   {
+    // The image build type-checks a copy of admin/ alone (Containerfile),
+    // and `npm run typecheck` in a full checkout does not see the
+    // difference: a test that imports one of the repository's fixtures
+    // passes every check of a PR and breaks the image. A test reads such a
+    // file when it runs, with readFileSync or import.meta.glob.
+    files: ["src/**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/tests/**"],
+              message:
+                "The image build has no tests/ beside admin/: read the file when the test runs (readFileSync or import.meta.glob).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // ADR 0021 §7 "No literals": every UI string comes from src/i18n/hu.ts.
     files: ["src/**/*.tsx"],
     ignores: ["src/i18n/**", "src/**/*.test.tsx", "src/test/**"],

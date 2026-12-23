@@ -1,6 +1,7 @@
-//! N5b, its image rules: every image becomes the canonical image paragraph
-//! of content-v1 (data-migration.md §7.1 and §7.4, editor.md §3.7, §5.2
-//! step 11a and §9, ADR 0017 §2 step 6, decision 15b).
+//! N5b, its image and embed rules: every image becomes the canonical image
+//! paragraph of content-v1, and every embed stands in its own canonical
+//! paragraph (data-migration.md §7.1 and §7.4, editor.md §3.7, §5.2 step 11a
+//! and §9, ADR 0017 §2 step 6, decision 15b).
 //!
 //! content-v1 stores an image in exactly one shape, a paragraph of its own
 //! at the top level of the body (editor.md §3.7):
@@ -194,6 +195,28 @@
 //! image in a mark (`<p><strong><img></strong></p>`) ends up the same
 //! either way.
 //!
+//! **Embeds.** The iframes that N1 and N2 wrote (`embeds.rs`) are placed by
+//! the same rules, in one go with the images, so that an image and an embed
+//! that leave one block keep their order, as the editor's own media placement
+//! keeps it (editor.md §5.2 step 11a; data-migration.md §7.1, N5b (2)). Two
+//! things differ:
+//!
+//! - the paragraph of an embed carries the marker of its provider
+//!   (`data-youtube-video`, `data-padlet-embed`; editor.md §3.7), and no
+//!   other paragraph does: a marker without its iframe, which the sanitiser
+//!   keeps, would not come back from the editor, so it goes
+//!   ([`Rule::EmbedMarkerDropped`]), also from a paragraph whose embed moved
+//!   out of its inline formatting;
+//! - the iframe has its canonical attributes from N1 and N2 already, so
+//!   these rules only place it, under rules of its own
+//!   ([`Rule::EmbedWrapped`], [`Rule::EmbedParagraphSplit`],
+//!   [`Rule::EmbedMovedBeforeBlock`], [`Rule::EmbedLinkDropped`]).
+//!
+//! An iframe whose address content-v1 refuses is left where it is, as such an
+//! image is, and so is an oEmbed wrapper that the moves empty: N1 left it for
+//! review, and its address would go with it. What follows says "image" for
+//! both kinds.
+//!
 //! **Order.** The image rules run after N5, so the marks they see are
 //! content-v1's (`strong` for `b`, the italic heading's `em`), and after N3,
 //! whose centred paragraph around an image (`<center><img></center>`
@@ -236,6 +259,7 @@ use scraper::{Html, Node};
 use super::blocks;
 use super::dead_host;
 use super::dom;
+use super::embeds::{self, Provider};
 use super::marks::without_class;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::declarations::{self, Component, Declaration};
@@ -368,32 +392,141 @@ impl Bounds {
     }
 }
 
-/// Applies N5b's image rules (see the module documentation) to every image
-/// of `html`, in document order, and counts what they changed in `report`.
+/// What N5b gives a paragraph of its own at the top level: an image or an
+/// embed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Media {
+    /// An image that N7 keeps ([`is_placeable`]).
+    Image,
+    /// An iframe that N1 and N2 wrote, whose paragraph carries the marker of
+    /// its provider.
+    Embed(Provider),
+}
+
+impl Media {
+    /// What `node` is, or `None` for a node that N5b does not place: any
+    /// other element, and an image or iframe that N7 removes, with its
+    /// surroundings or for its `src`.
+    ///
+    /// - `node`: a node of a parsed body, after N2.
+    /// - `policy`: the sanitiser's policy, whose rules judge the `src`.
+    fn of(node: NodeRef<'_, Node>, policy: &SanitizePolicy) -> Option<Self> {
+        if is_placeable(node, policy) {
+            Some(Self::Image)
+        } else {
+            embeds::provider(node, policy)
+                .filter(|_| stands_in_kept_markup(node))
+                .map(Self::Embed)
+        }
+    }
+
+    /// The marker attribute of the medium's paragraph; an image's has none.
+    const fn marker(self) -> Option<&'static str> {
+        match self {
+            Self::Image => None,
+            Self::Embed(provider) => Some(provider.marker()),
+        }
+    }
+
+    /// Writes the medium's marker on `paragraph` and removes any other, and
+    /// returns whether that changed it.
+    ///
+    /// - `paragraph`: the medium's own paragraph.
+    fn mark(self, paragraph: &mut Element) -> bool {
+        let mut changed = false;
+        for provider in Provider::ALL {
+            let marker = provider.marker();
+            let value = (self.marker() == Some(marker)).then_some("");
+            changed |= dom::put_attribute(paragraph, marker, value);
+        }
+        changed
+    }
+
+    /// The rule for a medium that got its paragraph where it stood.
+    const fn wrapped(self) -> Rule {
+        match self {
+            Self::Image => Rule::ImageWrapped,
+            Self::Embed(_) => Rule::EmbedWrapped,
+        }
+    }
+
+    /// The rule for a medium that split the text of its paragraph.
+    const fn split(self) -> Rule {
+        match self {
+            Self::Image => Rule::ImageParagraphSplit,
+            Self::Embed(_) => Rule::EmbedParagraphSplit,
+        }
+    }
+
+    /// The rule for a medium that moved in front of its top-level block.
+    const fn moved(self) -> Rule {
+        match self {
+            Self::Image => Rule::ImageMovedBeforeBlock,
+            Self::Embed(_) => Rule::EmbedMovedBeforeBlock,
+        }
+    }
+
+    /// The rule for a medium that lost the link around it.
+    const fn unlinked(self) -> Rule {
+        match self {
+            Self::Image => Rule::ImageLinkDropped,
+            Self::Embed(_) => Rule::EmbedLinkDropped,
+        }
+    }
+}
+
+/// Applies N5b's image and embed rules (see the module documentation) to
+/// every image and embed of `html`, in document order, and counts what they
+/// changed in `report`.
 ///
 /// - `html`: a parsed body, after N5.
 /// - `report`: the report of the current run.
-pub(super) fn shape_images(html: &mut Html, report: &mut NormaliseReport) {
+pub(super) fn place_media(html: &mut Html, report: &mut NormaliseReport) {
     let bounds = Bounds::of_policy();
     let policy = SanitizePolicy::content_v1();
-    // Taken before any edit: a move or a split never removes an image, and
-    // an image keeps its id wherever it goes.
-    let images: Vec<NodeId> = dom::elements_named(html, "img")
-        .into_iter()
-        .filter(|&id| is_placeable(dom::node(html, id), &policy))
+    // Taken before any edit: a move or a split never removes a medium, and
+    // it keeps its id wherever it goes. One list for both kinds, so that
+    // two of them that leave one block keep their order.
+    let media: Vec<(NodeId, Media)> = dom::descendants(*html.root_element())
+        .filter_map(|node| Some((node.id(), Media::of(node, &policy)?)))
         .collect();
-    // The ancestors that the moved images left, which may show nothing any
-    // more. They are removed in one walk once every image has its place
+    // The ancestors that the moved media left, which may show nothing any
+    // more. They are removed in one walk once every medium has its place
     // ("Cost" in the module documentation). Until then an emptied mark
     // stays where it was: a later split walks past it as past any empty
     // inline element, and counts it as showing nothing, so the result is
     // the same as removing it at once.
     let mut left = HashSet::new();
-    for image in images {
-        place(html, image, &policy, &mut left, report);
-        dom::edit_element(html, image, |element| shape(element, &bounds, report));
+    for &(id, medium) in &media {
+        place(html, id, medium, &policy, &mut left, report);
+        if medium == Media::Image {
+            dom::edit_element(html, id, |element| shape(element, &bounds, report));
+        }
     }
     remove_emptied(html, &left);
+    drop_stray_markers(html, &media, report);
+}
+
+/// Removes an embed's marker from every paragraph that is not the own
+/// paragraph of a placed embed (see "Embeds" in the module documentation).
+///
+/// - `html`: a parsed body, with every medium in its place.
+/// - `media`: its images and embeds.
+/// - `report`: the report of the current run.
+fn drop_stray_markers(html: &mut Html, media: &[(NodeId, Media)], report: &mut NormaliseReport) {
+    let own: HashSet<NodeId> = media
+        .iter()
+        .filter(|(_, medium)| matches!(medium, Media::Embed(_)))
+        .filter_map(|(id, _)| dom::parent(dom::node(html, *id)).map(|parent| parent.id()))
+        .collect();
+    for paragraph in dom::elements_named(html, "p") {
+        // An image's paragraph has no marker, so its `mark` removes both.
+        if !own.contains(&paragraph)
+            && dom::edit_element(html, paragraph, |p| Media::Image.mark(p)) == Some(true)
+        {
+            report.record(Rule::EmbedMarkerDropped);
+        }
+    }
 }
 
 /// Whether `node` is an image that N5b places and shapes (see "Which
@@ -410,14 +543,22 @@ pub(super) fn is_placeable(node: NodeRef<'_, Node>, policy: &SanitizePolicy) -> 
             .as_element()
             .and_then(|image| image.attr("src"))
             .is_some_and(|src| keeps_src(src, policy))
-        && dom::ancestors(node).all(|ancestor| match ancestor.value() {
-            // A foreign element has no HTML name, so `svg`, `math` and an
-            // HTML element inside their `foreignObject` all fail here.
-            Node::Element(_) => {
-                dom::html_name(ancestor).is_some_and(|name| !REMOVED_WITH_CONTENT.contains(&name))
-            }
-            _ => true,
-        })
+        && stands_in_kept_markup(node)
+}
+
+/// Whether `node` stands outside every element that the sanitiser removes
+/// with its content and every foreign element.
+///
+/// - `node`: a node of a parsed body.
+fn stands_in_kept_markup(node: NodeRef<'_, Node>) -> bool {
+    dom::ancestors(node).all(|ancestor| match ancestor.value() {
+        // A foreign element has no HTML name, so `svg`, `math` and an
+        // HTML element inside their `foreignObject` all fail here.
+        Node::Element(_) => {
+            dom::html_name(ancestor).is_some_and(|name| !REMOVED_WITH_CONTENT.contains(&name))
+        }
+        _ => true,
+    })
 }
 
 /// Whether the sanitiser keeps an image whose `src` is `src` once N6 has
@@ -433,51 +574,62 @@ fn keeps_src(src: &str, policy: &SanitizePolicy) -> bool {
     url_rules::image_src(policy, dead_host::rewritten(src).unwrap_or(src)).is_some()
 }
 
-/// Puts the image `image` into its own paragraph at the top level (see
+/// Puts the image or embed `id` into its own paragraph at the top level (see
 /// "The place" in the module documentation).
 ///
 /// - `html`: a parsed body.
-/// - `image`: a placeable image of it.
-/// - `policy`: the sanitiser's policy, which tells the placeable images.
-/// - `left`: the ancestors that moved images left, for [`remove_emptied`].
+/// - `id`: a medium of it.
+/// - `medium`: which kind it is.
+/// - `policy`: the sanitiser's policy, which tells the media.
+/// - `left`: the ancestors that moved media left, for [`remove_emptied`].
 /// - `report`: the report of the current run.
 fn place(
     html: &mut Html,
-    image: NodeId,
+    id: NodeId,
+    medium: Media,
     policy: &SanitizePolicy,
     left: &mut HashSet<NodeId>,
     report: &mut NormaliseReport,
 ) {
     let root = dom::content(html);
-    let node = dom::node(html, image);
+    let node = dom::node(html, id);
     let parent = dom::parent(node)
-        .expect("an image of the body has a parent")
+        .expect("a medium of the body has a parent")
         .id();
     if parent == root {
-        dom::wrap(html, &[image], dom::new_element(local_name!("p"), &[]));
-        report.record(Rule::ImageWrapped);
+        dom::wrap(html, &[id], own_paragraph(medium));
+        report.record(medium.wrapped());
         return;
     }
     let top = dom::ancestors(node)
         .find(|ancestor| dom::parent(*ancestor).is_some_and(|above| above.id() == root))
-        .expect("an image below the top level lies inside a top-level node")
+        .expect("a medium below the top level lies inside a top-level node")
         .id();
     if parent == top && dom::html_name(dom::node(html, top)) == Some("p") {
         split_paragraph(html, top, policy, left, report);
     } else {
-        move_before(html, image, top, left, report);
+        move_before(html, id, medium, top, left, report);
     }
 }
 
-/// Splits the top-level paragraph `paragraph` at every image that is its
-/// child, and gives each its own paragraph (see "In a top-level
+/// A new paragraph for `medium`, with the marker of an embed.
+///
+/// - `medium`: what the paragraph will hold.
+fn own_paragraph(medium: Media) -> Element {
+    let mut paragraph = dom::new_element(local_name!("p"), &[]);
+    medium.mark(&mut paragraph);
+    paragraph
+}
+
+/// Splits the top-level paragraph `paragraph` at every image and embed that
+/// is its child, and gives each its own paragraph (see "In a top-level
 /// paragraph's running text" in the module documentation). A paragraph that
-/// is already the canonical image paragraph is left alone.
+/// is already the canonical one of its medium is left alone.
 ///
 /// - `html`: a parsed body.
-/// - `paragraph`: a `p` at the top level that has an image as a child.
-/// - `policy`: the sanitiser's policy, which tells the placeable images.
-/// - `left`: the ancestors that moved images left; one of them that shows
+/// - `paragraph`: a `p` at the top level that has a medium as a child.
+/// - `policy`: the sanitiser's policy, which tells the media.
+/// - `left`: the ancestors that moved media left; one of them that shows
 ///   nothing is read as already gone, as [`remove_emptied`] removes it.
 /// - `report`: the report of the current run.
 fn split_paragraph(
@@ -487,16 +639,16 @@ fn split_paragraph(
     left: &HashSet<NodeId>,
     report: &mut NormaliseReport,
 ) {
-    // The children between the images: one segment more than images. An
-    // emptied mark that an earlier image left here stays in the paragraph
+    // The children between the media: one segment more than media. An
+    // emptied mark that an earlier medium left here stays in the paragraph
     // and out of every segment: it is removed at the end, and a paragraph
-    // that holds nothing else beside its image is already the image's own,
+    // that holds nothing else beside its medium is already the medium's own,
     // as it would be had the mark gone at once.
-    let mut images = Vec::new();
+    let mut media = Vec::new();
     let mut segments = vec![Vec::new()];
     for child in dom::children_of(dom::node(html, paragraph)) {
-        if is_placeable(child, policy) {
-            images.push(child.id());
+        if let Some(medium) = Media::of(child, policy) {
+            media.push((child.id(), medium));
             segments.push(Vec::new());
         } else if (!left.contains(&child.id()) || shows(child))
             && let Some(segment) = segments.last_mut()
@@ -509,19 +661,23 @@ fn split_paragraph(
         .as_element()
         .expect("a paragraph is an element")
         .clone();
-    // The paragraph of an image that shows nothing beside it: the old one
-    // without its alignment, which the centred image shows anyway. Its
-    // other attributes stay for N7's review (D168).
+    // The paragraph of a medium that shows nothing beside it: the old one
+    // without its alignment, which the centred medium shows anyway, and with
+    // an embed's marker. Its other attributes stay for N7's review (D168).
     let mut lone = element.clone();
     let aligned = cut_alignment(&mut lone);
-    if !aligned && images.len() == 1 && segments.iter().all(Vec::is_empty) {
+    if let [(_, medium)] = media[..]
+        && !medium.mark(&mut lone)
+        && !aligned
+        && segments.iter().all(Vec::is_empty)
+    {
         return;
     }
     for (index, segment) in segments.iter().enumerate() {
         if index > 0 {
             trim(html, segment, Side::Start);
         }
-        if index < images.len() {
+        if index < media.len() {
             trim(html, segment, Side::End);
         }
     }
@@ -540,35 +696,43 @@ fn split_paragraph(
         .iter()
         .map(|segment| segment.iter().any(|&id| shows(dom::node(html, id))))
         .collect();
-    let rule = if shown.contains(&true) {
-        Rule::ImageParagraphSplit
-    } else {
-        Rule::ImageWrapped
-    };
+    let splits = shown.contains(&true);
+    // A half holds text and no embed, so it keeps the paragraph's
+    // attributes without an embed's marker.
+    let mut half = element;
+    if Media::Image.mark(&mut half) {
+        dom::edit_element(html, paragraph, |first| Media::Image.mark(first));
+    }
     let mut anchor = paragraph;
-    for (index, &image) in images.iter().enumerate() {
+    for (index, &(id, medium)) in media.iter().enumerate() {
         // In a split, the halves keep the paragraph's attributes, so the
-        // image's own paragraph has none.
-        let own = if rule == Rule::ImageWrapped {
-            lone.clone()
+        // medium's own paragraph has none but its marker.
+        let own = if splits {
+            own_paragraph(medium)
         } else {
-            dom::new_element(local_name!("p"), &[])
+            let mut own = lone.clone();
+            medium.mark(&mut own);
+            own
         };
         anchor = insert_after(html, anchor, own);
-        dom::append(html, anchor, &[image]);
-        report.record(rule);
+        dom::append(html, anchor, &[id]);
+        report.record(if splits {
+            medium.split()
+        } else {
+            medium.wrapped()
+        });
         let after = &segments[index + 1];
         if shown[index + 1] {
-            anchor = insert_after(html, anchor, element.clone());
+            anchor = insert_after(html, anchor, half.clone());
             dom::append(html, anchor, after);
         } else {
             for &id in after {
-                detach(html, id);
+                dom::detach(html, id);
             }
         }
     }
     if !shown[0] {
-        detach(html, paragraph);
+        dom::detach(html, paragraph);
     }
 }
 
@@ -605,25 +769,27 @@ fn cut_alignment(paragraph: &mut Element) -> bool {
     true
 }
 
-/// Moves the image `image` into a new paragraph in front of the top-level
+/// Moves the medium `id` into a new paragraph in front of the top-level
 /// block `top`, drops a link around it, and notes in `left` the ancestors
 /// it left, which may show nothing any more (see "Anywhere else" in the
 /// module documentation).
 ///
 /// - `html`: a parsed body.
-/// - `image`: a placeable image below `top`.
+/// - `id`: a medium below `top`.
+/// - `medium`: which kind it is.
 /// - `top`: the top-level node that holds it.
-/// - `left`: the ancestors that moved images left, for [`remove_emptied`].
+/// - `left`: the ancestors that moved media left, for [`remove_emptied`].
 /// - `report`: the report of the current run.
 fn move_before(
     html: &mut Html,
-    image: NodeId,
+    id: NodeId,
+    medium: Media,
     top: NodeId,
     left: &mut HashSet<NodeId>,
     report: &mut NormaliseReport,
 ) {
     let mut linked = false;
-    for ancestor in dom::ancestors(dom::node(html, image)) {
+    for ancestor in dom::ancestors(dom::node(html, id)) {
         linked |= is_link(ancestor);
         left.insert(ancestor.id());
         if ancestor.id() == top {
@@ -631,12 +797,12 @@ fn move_before(
         }
     }
     let paragraph = dom::node_mut(html, top)
-        .insert_before(Node::Element(dom::new_element(local_name!("p"), &[])))
+        .insert_before(Node::Element(own_paragraph(medium)))
         .id();
-    dom::append(html, paragraph, &[image]);
-    report.record(Rule::ImageMovedBeforeBlock);
+    dom::append(html, paragraph, &[id]);
+    report.record(medium.moved());
     if linked {
-        report.record(Rule::ImageLinkDropped);
+        report.record(medium.unlinked());
     }
 }
 
@@ -657,7 +823,7 @@ fn is_link(node: NodeRef<'_, Node>) -> bool {
 enum Emptied {
     /// The node stays; whether a reader sees anything of it.
     Stays(bool),
-    /// An element that a moved image left and that shows nothing: it goes,
+    /// An element that a moved medium left and that shows nothing: it goes,
     /// with what is left inside it.
     Goes,
     /// The paragraph a list item needs in front of its lists: it stays,
@@ -668,7 +834,9 @@ enum Emptied {
 /// Removes every node of `left` that is an inline element, a paragraph, a
 /// `div`, a heading or a caption and shows nothing any more (see "Anywhere
 /// else" in the module documentation), except a list item's paragraph in
-/// front of the item's lists, which stays, emptied ([`opens_list_item`]).
+/// front of the item's lists, which stays, emptied ([`opens_list_item`]),
+/// and a legacy oEmbed wrapper, whose address an editor has to look at
+/// ([`embeds::is_wrapper`]).
 ///
 /// One walk over the body, from the inside out, asks each node once and
 /// keeps the answer, so the white space and the empty marks that many
@@ -679,8 +847,8 @@ enum Emptied {
 /// everything below it has had its turn, and an element that stays, such
 /// as a list item, shows something to the elements above it.
 ///
-/// - `html`: a parsed body, with every image in its place.
-/// - `left`: the ancestors that moved images left, up to and including
+/// - `html`: a parsed body, with every medium in its place.
+/// - `left`: the ancestors that moved media left, up to and including
 ///   their top-level blocks.
 fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
     if left.is_empty() {
@@ -701,6 +869,7 @@ fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
                     let name = dom::html_name(node);
                     let inline = name.is_some_and(|name| INLINE_WRAPPERS.contains(&name));
                     let removable = left.contains(&id)
+                        && !embeds::is_wrapper(node)
                         && name.is_some_and(|name| inline || EMPTIED_BLOCKS.contains(&name));
                     if !inline && !removable {
                         // Any other element shows something, even empty.
@@ -728,10 +897,10 @@ fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
             Emptied::Stays(shown) => {
                 showing.insert(id, shown);
             }
-            Emptied::Goes => detach(html, id),
+            Emptied::Goes => dom::detach(html, id),
             Emptied::Kept => {
                 for child in dom::children(html, id) {
-                    detach(html, child);
+                    dom::detach(html, child);
                 }
                 showing.insert(id, true);
             }
@@ -819,7 +988,7 @@ fn trim(html: &mut Html, run: &[NodeId], side: Side) {
                     break;
                 }
                 if kept.is_empty() {
-                    detach(html, id);
+                    dom::detach(html, id);
                 } else {
                     let kept = StrTendril::from(kept);
                     set_text(html, id, kept);
@@ -857,7 +1026,7 @@ fn trim(html: &mut Html, run: &[NodeId], side: Side) {
         if visible {
             kept.insert(id);
         } else {
-            detach(html, id);
+            dom::detach(html, id);
         }
     }
 }
@@ -1180,13 +1349,13 @@ fn shape(image: &mut Element, bounds: &Bounds, report: &mut NormaliseReport) {
         format!("{}; {}", target.style, legacy.unplanned)
     };
     let changed = [
-        put(image, "width", width.as_deref()),
-        put(
+        dom::put_attribute(image, "width", width.as_deref()),
+        dom::put_attribute(
             image,
             "height",
             target.height.map(|height| height.to_string()).as_deref(),
         ),
-        put(image, "style", Some(style.as_str())),
+        dom::put_attribute(image, "style", Some(style.as_str())),
     ];
     if floated {
         report.record(Rule::ImageFloatRemoved);
@@ -1257,25 +1426,6 @@ fn size_attribute(value: &str, bounds: &Bounds) -> Option<u32> {
         .filter(|&number| (bounds.min_size..=MAX_WHOLE_PX).contains(&number))
 }
 
-/// Sets the attribute `name` of `element` to `value`, or removes it for
-/// `None`, and returns whether that changed it.
-///
-/// - `element`: the element to change.
-/// - `name`: the attribute's name, in no namespace.
-/// - `value`: its new value, or `None` to remove it.
-fn put(element: &mut Element, name: &str, value: Option<&str>) -> bool {
-    if element.attr(name) == value {
-        return false;
-    }
-    match value {
-        Some(value) => dom::set_attribute(element, name, value),
-        None => {
-            dom::remove_attribute(element, name);
-        }
-    }
-    true
-}
-
 /// Whether the node `id` is still a child of `parent`.
 ///
 /// - `html`: a parsed body.
@@ -1294,14 +1444,6 @@ fn insert_after(html: &mut Html, anchor: NodeId, element: Element) -> NodeId {
     dom::node_mut(html, anchor)
         .insert_after(Node::Element(element))
         .id()
-}
-
-/// Removes the node `id` from the tree, with everything below it.
-///
-/// - `html`: a parsed body.
-/// - `id`: a node of it.
-fn detach(html: &mut Html, id: NodeId) {
-    dom::node_mut(html, id).detach();
 }
 
 /// Replaces the content of the text node `id` with `text`.
@@ -1339,7 +1481,7 @@ mod tests {
     fn n5b(body: &str) -> (String, NormaliseReport) {
         let mut html = dom::parse(body);
         let mut report = NormaliseReport::default();
-        shape_images(&mut html, &mut report);
+        place_media(&mut html, &mut report);
         (dom::serialise(&html), report)
     }
 
@@ -2526,6 +2668,188 @@ mod tests {
         }
     }
 
+    /// The iframe of a `YouTube` video as N2 leaves it, as far as these rules
+    /// read it: its address.
+    const VIDEO: &str =
+        r#"<iframe src="https://www.youtube-nocookie.com/embed/AbCdEfGhIjK"></iframe>"#;
+
+    /// The iframe of a board, likewise.
+    const BOARD: &str = r#"<iframe src="https://padlet.com/embed/proba"></iframe>"#;
+
+    /// [`VIDEO`] in its canonical paragraph.
+    fn video() -> String {
+        format!(r#"<p data-youtube-video="">{VIDEO}</p>"#)
+    }
+
+    /// [`BOARD`] in its canonical paragraph.
+    fn board() -> String {
+        format!(r#"<p data-padlet-embed="">{BOARD}</p>"#)
+    }
+
+    #[test]
+    fn an_embed_gets_the_marker_paragraph_of_its_provider() {
+        for (body, hits_expected) in [
+            (format!("{VIDEO}{BOARD}"), 2),
+            (format!("<p>{VIDEO}{BOARD}</p>"), 2),
+            (format!("<p> {VIDEO}\n</p><p><!-- c -->{BOARD}</p>"), 2),
+            (
+                format!(
+                    r#"<p style="text-align: center">{VIDEO}</p><p data-youtube-video="">{BOARD}</p>"#
+                ),
+                2,
+            ),
+        ] {
+            let (out, report) = n5b(&body);
+            assert_eq!(out, format!("{}{}", video(), board()), "{body}");
+            assert_eq!(
+                hits(&report),
+                [(Rule::EmbedWrapped, hits_expected)],
+                "{body}"
+            );
+        }
+        for body in [video(), board()] {
+            assert_eq!(n5b(&body), (body.clone(), NormaliseReport::default()));
+        }
+        // The paragraph's other attributes stay for N7's review (D168).
+        assert_eq!(
+            n5b(&format!(r#"<p class="x">{VIDEO}</p>"#)).0,
+            format!(r#"<p data-youtube-video="" class="x">{VIDEO}</p>"#)
+        );
+    }
+
+    #[test]
+    fn an_embed_in_running_text_splits_the_paragraph() {
+        let (out, report) = n5b(&format!(
+            r#"<p style="text-align: justify">Előtte {VIDEO} utána</p>"#
+        ));
+        assert_eq!(
+            out,
+            format!(
+                r#"<p style="text-align: justify">Előtte</p>{}<p style="text-align: justify">utána</p>"#,
+                video()
+            )
+        );
+        assert_eq!(hits(&report), [(Rule::EmbedParagraphSplit, 1)]);
+        // A marker stays with the embed only: the halves of the paragraph
+        // that had it, and an image's paragraph, lose it.
+        assert_eq!(
+            n5b(&format!(r#"<p data-youtube-video="">a{VIDEO}b</p>"#)).0,
+            format!("<p>a</p>{}<p>b</p>", video())
+        );
+        let image = without_size("a");
+        assert_eq!(
+            n5b(&image.replace("<p>", r#"<p data-padlet-embed="">"#)).0,
+            image
+        );
+    }
+
+    #[test]
+    fn an_embed_elsewhere_moves_before_the_top_level_block() {
+        for (body, left) in [
+            (format!("<h2>Cím{VIDEO}</h2>"), "<h2>Cím</h2>"),
+            (
+                format!("<p><strong>a{VIDEO}</strong></p>"),
+                "<p><strong>a</strong></p>",
+            ),
+            (
+                format!("<ul><li>a</li><li>{VIDEO}</li></ul>"),
+                "<ul><li>a</li><li></li></ul>",
+            ),
+            (
+                format!("<blockquote><p>a</p><p>{VIDEO}</p></blockquote>"),
+                "<blockquote><p>a</p></blockquote>",
+            ),
+            (
+                format!("<table><tbody><tr><td>{VIDEO}</td></tr></tbody></table>"),
+                "<table><tbody><tr><td></td></tr></tbody></table>",
+            ),
+            (format!("<div data-youtube-video=\"\">{VIDEO}</div>"), ""),
+        ] {
+            let (out, report) = n5b(&body);
+            assert_eq!(out, format!("{}{left}", video()), "{body}");
+            assert_eq!(hits(&report), [(Rule::EmbedMovedBeforeBlock, 1)], "{body}");
+        }
+        let (out, report) = n5b(&format!(r#"<p><a href="/x">{BOARD}</a></p>"#));
+        assert_eq!(out, board());
+        assert_eq!(
+            hits(&report),
+            [
+                (Rule::EmbedMovedBeforeBlock, 1),
+                (Rule::EmbedLinkDropped, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn only_an_embeds_own_paragraph_keeps_a_marker() {
+        // The sanitiser keeps the marker of a paragraph without an iframe,
+        // but the editor would not write it back.
+        let dropped = |count| (Rule::EmbedMarkerDropped, count);
+        let moved = (Rule::EmbedMovedBeforeBlock, 1);
+        for (body, expected, rules) in [
+            (
+                format!(r#"<p data-youtube-video="">a<strong>b{VIDEO}</strong></p>"#),
+                format!("{}<p>a<strong>b</strong></p>", video()),
+                vec![moved, dropped(1)],
+            ),
+            (
+                format!(r#"<ul><li><p data-youtube-video="">a{VIDEO}</p></li></ul>"#),
+                format!("{}<ul><li><p>a</p></li></ul>", video()),
+                vec![moved, dropped(1)],
+            ),
+            (
+                r#"<p data-youtube-video="" class="x">a</p><p data-padlet-embed="">b</p>"#
+                    .to_owned(),
+                r#"<p class="x">a</p><p>b</p>"#.to_owned(),
+                vec![dropped(2)],
+            ),
+        ] {
+            let (out, report) = n5b(&body);
+            assert_eq!(out, expected, "{body}");
+            assert_eq!(hits(&report), rules, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_emptied_oembed_wrapper_stays_for_review() {
+        let wrapper = |content: &str| {
+            format!(r#"<div data-oembed-url="https://a.example/1"><p>{content}</p></div>"#)
+        };
+        assert_eq!(
+            n5b(&wrapper(&format!("{VIDEO}{BOARD}"))).0,
+            format!(
+                r#"{}{}<div data-oembed-url="https://a.example/1"></div>"#,
+                video(),
+                board()
+            )
+        );
+    }
+
+    #[test]
+    fn images_and_embeds_keep_their_order() {
+        let image = format!(r#"<img src="{SRC}" alt="a">"#);
+        let placed = format!("{}{}{}", video(), without_size("a"), board());
+        for (open, close, left) in [
+            ("", "", ""),
+            ("<p>", "</p>", ""),
+            ("<ul><li>", "</li></ul>", "<ul><li></li></ul>"),
+        ] {
+            let body = format!("{open}{VIDEO}{image}{BOARD}{close}");
+            assert_eq!(n5b(&body).0, format!("{placed}{left}"), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_iframe_that_n7_removes_is_left_where_it_is() {
+        for body in [
+            r#"<p>a<iframe src="https://www.youtube.com/embed/rovid"></iframe>b</p>"#.to_owned(),
+            "<h2><iframe></iframe></h2>".to_owned(),
+            format!("<p>a<object>{VIDEO}</object></p>"),
+        ] {
+            assert_eq!(n5b(&body), (body.clone(), NormaliseReport::default()));
+        }
+    }
+
     #[test]
     fn a_body_with_images_is_not_refused() {
         // The moves and splits make no tag soup of their own.
@@ -2545,6 +2869,7 @@ mod tests {
         "<img src=\"/storage/uploads/b.jpg\" class=\"left\" style=\"float: right; width: 2400px; height: 10px\">",
         "<img src=\"/storage/uploads/c.jpg\" align=\"left\" width=\"350\" height=\"495\">",
         "<IMG SRC=\"/storage/uploads/d.jpg\" STYLE=\"width: 300pt\" />", "<img alt=\"forrás nélkül\">",
+        "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\"></iframe>", "<iframe src=\"https://padlet.com/embed/proba\"></iframe>",
         "<img src=\"https://example.com/e.jpg\" style=\"float: left\">",
         "<p>", "</p>", "<p style=\"text-align: center\">", "<h2>", "</h2>", "<a href=\"/x\">", "</a>",
         "<strong>", "</strong>", "<b>", "</b>", "<span style=\"color: #c00000\">", "</span>",
@@ -2598,6 +2923,10 @@ mod tests {
             Rule::ImageFloatRemoved,
             Rule::ImageHeightAuto,
             Rule::ImageShaped,
+            Rule::EmbedWrapped,
+            Rule::EmbedParagraphSplit,
+            Rule::EmbedMovedBeforeBlock,
+            Rule::EmbedLinkDropped,
         ] {
             assert!(seen.contains(&rule), "{rule:?} never fired");
         }

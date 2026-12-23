@@ -39,18 +39,24 @@ use std::fmt::{self, Write as _};
 use crate::domain::rich_text::RemovalRule;
 use crate::domain::rich_text::css::values::Hundredths;
 
-/// A step of data-migration.md §7.1 that records rule hits. The steps that
-/// later slices add (N1, N2 and N4) join this list with their rules, and
-/// N5b's table and structure rules join [`Step::N5b`].
+/// A step of data-migration.md §7.1 that records rule hits. N4, which a
+/// later slice adds, joins this list with its rules, and N5b's table and
+/// structure rules join [`Step::N5b`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
+    /// N1: the legacy oEmbed wrappers turned into the editor's embeds or
+    /// into links.
+    N1,
+    /// N2: the bare embed iframes given the editor's markup, and those of
+    /// other services turned into links.
+    N2,
     /// N3: `<center>` unwrapped into `text-align: center`.
     N3,
     /// N5: legacy presentational markup mapped onto content-v1: its block
     /// rules, then its inline rules, the legacy marks.
     N5,
-    /// N5b: the content-v1 layout (decision 15b), so far its image rules:
-    /// every image in the canonical image paragraph.
+    /// N5b: the content-v1 layout (decision 15b), so far its image and embed
+    /// rules: every image and embed in its canonical paragraph.
     N5b,
     /// N6: links to the dead host rewritten to root-relative.
     N6,
@@ -63,6 +69,8 @@ impl Step {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::N1 => "N1",
+            Self::N2 => "N2",
             Self::N3 => "N3",
             Self::N5 => "N5",
             Self::N5b => "N5b",
@@ -75,6 +83,31 @@ impl Step {
 /// A rule that changed a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
+    /// N1: a `div[data-oembed-url]` around a `YouTube` iframe became the
+    /// editor's `YouTube` embed; counted once per wrapper.
+    OembedToYoutube,
+    /// N1: a `div[data-oembed-url]` around a padlet iframe became the
+    /// editor's padlet embed.
+    OembedToPadlet,
+    /// N1: a `div[data-oembed-url]` of another service became a paragraph
+    /// with a link to the embedded address. A reader saw the content on the
+    /// page before, so the report lists the body for review.
+    OembedToLink,
+    /// N2: a bare `YouTube` iframe got the editor's markup (editor.md §3.7):
+    /// its canonical address, size, style and forced attributes, and a title
+    /// if it had none of its own; counted once per iframe.
+    YoutubeIframeShaped,
+    /// N2: a bare padlet iframe got the editor's markup.
+    PadletIframeShaped,
+    /// N2: a bare iframe of another service became a link to its address. A
+    /// reader saw the content on the page before, so the report lists the
+    /// body for review.
+    IframeToLink,
+    /// N1 and N2: the address of a `YouTube` embed held a playback option
+    /// that content-v1 does not keep (`controls=0`, `autoplay=1`, `end`,
+    /// `loop` or `playlist`), so the video plays differently now; counted
+    /// once per embed, for review (ADR 0043, D134).
+    EmbedOptionsDropped,
     /// N3: a `center` element was removed and its content kept in its
     /// place; counted once per `center`.
     CenterUnwrapped,
@@ -200,6 +233,25 @@ pub enum Rule {
     /// included, an unreadable declaration or `width` attribute) N5b leaves
     /// in place for N7's review instead (reading (f), D168).
     ImageSizingDropped,
+    /// N5b: an embed that stood at the top level outside a paragraph, or in a
+    /// top-level paragraph beside nothing a reader sees, or without the
+    /// marker or with an alignment, now stands alone in the marker paragraph
+    /// of its provider (editor.md §3.7). The old paragraph's other attributes
+    /// stay for N7's review, as an image's do ([`Self::ImageWrapped`]).
+    EmbedWrapped,
+    /// N5b: an embed in the running text of a top-level paragraph split the
+    /// paragraph, as an image does ([`Self::ImageParagraphSplit`]).
+    EmbedParagraphSplit,
+    /// N5b: an embed inside a heading, a link, inline formatting, a cell, a
+    /// list item, a quote or any other element moved into its own paragraph
+    /// in front of the top-level block that held it.
+    EmbedMovedBeforeBlock,
+    /// N5b: a link held an embed that moved out of it; counted for review.
+    EmbedLinkDropped,
+    /// N5b: a paragraph that is no embed's own, such as one whose embed moved
+    /// out of its inline formatting, lost an embed's marker, which the editor
+    /// would not write back; counted once per paragraph.
+    EmbedMarkerDropped,
     /// N6: a `src` or `href` on the dead host's `/storage/` was rewritten to
     /// the root-relative `/storage/` path.
     DeadHostLinkRewritten,
@@ -260,7 +312,9 @@ pub enum Rule {
     /// N7: a table's `cellpadding` attribute was removed; cells fall back
     /// to the sites' 5 px.
     TableCellpaddingDropped,
-    /// N7: an iframe's `tabindex` attribute was removed.
+    /// N7: an iframe's `tabindex` attribute was removed. N1 and N2 take it
+    /// off every embed they write, so this and the next two count only the
+    /// iframes that they leave for N7 to remove.
     IframeTabindexDropped,
     /// N7: an iframe's `scrolling` attribute was removed.
     IframeScrollingDropped,
@@ -275,7 +329,14 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order of [`Ord`].
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 60] = [
+        Self::OembedToYoutube,
+        Self::OembedToPadlet,
+        Self::OembedToLink,
+        Self::YoutubeIframeShaped,
+        Self::PadletIframeShaped,
+        Self::IframeToLink,
+        Self::EmbedOptionsDropped,
         Self::CenterUnwrapped,
         Self::CenterBlockAligned,
         Self::CenterRunWrapped,
@@ -306,6 +367,11 @@ impl Rule {
         Self::ImageHeightAuto,
         Self::ImageShaped,
         Self::ImageSizingDropped,
+        Self::EmbedWrapped,
+        Self::EmbedParagraphSplit,
+        Self::EmbedMovedBeforeBlock,
+        Self::EmbedLinkDropped,
+        Self::EmbedMarkerDropped,
         Self::DeadHostLinkRewritten,
         Self::NamedColourToHex,
         Self::BorderSideToNone,
@@ -330,6 +396,11 @@ impl Rule {
     #[must_use]
     pub const fn step(self) -> Step {
         match self {
+            Self::OembedToYoutube | Self::OembedToPadlet | Self::OembedToLink => Step::N1,
+            Self::YoutubeIframeShaped
+            | Self::PadletIframeShaped
+            | Self::IframeToLink
+            | Self::EmbedOptionsDropped => Step::N2,
             Self::CenterUnwrapped
             | Self::CenterBlockAligned
             | Self::CenterRunWrapped
@@ -359,7 +430,12 @@ impl Rule {
             | Self::ImageFloatRemoved
             | Self::ImageHeightAuto
             | Self::ImageShaped
-            | Self::ImageSizingDropped => Step::N5b,
+            | Self::ImageSizingDropped
+            | Self::EmbedWrapped
+            | Self::EmbedParagraphSplit
+            | Self::EmbedMovedBeforeBlock
+            | Self::EmbedLinkDropped
+            | Self::EmbedMarkerDropped => Step::N5b,
             Self::DeadHostLinkRewritten => Step::N6,
             Self::NamedColourToHex
             | Self::BorderSideToNone
@@ -385,6 +461,13 @@ impl Rule {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::OembedToYoutube => "oembed_to_youtube",
+            Self::OembedToPadlet => "oembed_to_padlet",
+            Self::OembedToLink => "oembed_to_link",
+            Self::YoutubeIframeShaped => "youtube_iframe_shaped",
+            Self::PadletIframeShaped => "padlet_iframe_shaped",
+            Self::IframeToLink => "iframe_to_link",
+            Self::EmbedOptionsDropped => "embed_options_dropped",
             Self::CenterUnwrapped => "center_unwrapped",
             Self::CenterBlockAligned => "center_block_aligned",
             Self::CenterRunWrapped => "center_run_wrapped",
@@ -415,6 +498,11 @@ impl Rule {
             Self::ImageHeightAuto => "image_height_auto",
             Self::ImageShaped => "image_shaped",
             Self::ImageSizingDropped => "image_sizing_dropped",
+            Self::EmbedWrapped => "embed_wrapped",
+            Self::EmbedParagraphSplit => "embed_paragraph_split",
+            Self::EmbedMovedBeforeBlock => "embed_moved_before_block",
+            Self::EmbedLinkDropped => "embed_link_dropped",
+            Self::EmbedMarkerDropped => "embed_marker_dropped",
             Self::DeadHostLinkRewritten => "dead_host_link_rewritten",
             Self::NamedColourToHex => "named_colour_to_hex",
             Self::BorderSideToNone => "border_side_to_none",
@@ -748,6 +836,13 @@ mod tests {
         assert_eq!(
             steps,
             [
+                ("oembed_to_youtube", "N1"),
+                ("oembed_to_padlet", "N1"),
+                ("oembed_to_link", "N1"),
+                ("youtube_iframe_shaped", "N2"),
+                ("padlet_iframe_shaped", "N2"),
+                ("iframe_to_link", "N2"),
+                ("embed_options_dropped", "N2"),
                 ("center_unwrapped", "N3"),
                 ("center_block_aligned", "N3"),
                 ("center_run_wrapped", "N3"),
@@ -778,6 +873,11 @@ mod tests {
                 ("image_height_auto", "N5b"),
                 ("image_shaped", "N5b"),
                 ("image_sizing_dropped", "N5b"),
+                ("embed_wrapped", "N5b"),
+                ("embed_paragraph_split", "N5b"),
+                ("embed_moved_before_block", "N5b"),
+                ("embed_link_dropped", "N5b"),
+                ("embed_marker_dropped", "N5b"),
                 ("dead_host_link_rewritten", "N6"),
                 ("named_colour_to_hex", "N7"),
                 ("border_side_to_none", "N7"),
