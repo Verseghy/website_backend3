@@ -955,6 +955,7 @@ Run from `admin/`, with the Node.js major in `.node-version`:
 ```sh
 npm ci
 npm run lint        # ESLint, including the local/ rules of eslint-rules/
+npm run format:check  # Prettier; `npm run format` rewrites the files it names
 npm run typecheck   # tsc -b --noEmit over the app, the scripts and the E2E suite
 npm test            # Vitest: unit tests, i18n completeness checks, licence-policy tests
 npm run test:browser  # the paste and editing surface tests in Chromium, Firefox and WebKit (below)

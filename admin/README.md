@@ -28,8 +28,9 @@ licences (see `../THIRD_PARTY.md`).
 
 Commands, rules and the gate are in `CLAUDE.md`. In short: `npm ci`, then
 `npm run dev` (Vite on port 5173, proxying `/api` and `/storage` to a local
-backend3 on port 5150), `npm run lint`, `npm run typecheck`, `npm test`,
-`npm run licenses`, `npm run clean-room`, `npm run build` and `npm run e2e`.
+backend3 on port 5150), `npm run lint`, `npm run format:check`,
+`npm run typecheck`, `npm test`, `npm run licenses`, `npm run clean-room`,
+`npm run build` and `npm run e2e`.
 The E2E tests sign in with the seed account (`../AGENTS.md`, "The seed
 account"), which `LOCO_ENV=e2e cargo loco db seed` creates.
 
