@@ -1,6 +1,6 @@
 # 0023. Operations: hardening, rate limits, monitoring, backups, secrets
 
-- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md) (2026-12-08), by [0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) (2026-12-09), by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) (2026-12-10) and by [0112](0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (2026-12-21)
+- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md) (2026-12-08), by [0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) (2026-12-09), by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) (2026-12-10), by [0112](0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (2026-12-21) and by [0134](0134-the-cut-over-s-rotation-and-the-freeze-after-a-leak.md) (2026-12-23)
 - Decision questions: Q35, Q36, Q32a, Q32b (the backup dump option), Q33
 
 ## Context
