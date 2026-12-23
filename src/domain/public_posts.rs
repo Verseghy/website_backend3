@@ -12,7 +12,8 @@
 //!   through a rule of its own (§7.3), never through this one.
 //! - **The description** ([`public_description`]): absent or empty, it is
 //!   `null` on the wire (§6.1), because the cards hide the paragraph when it
-//!   is falsy and an empty string would read as a value.
+//!   is falsy and an empty string would read as a value. An author's
+//!   introduction follows the same rule (§2.1).
 //! - **The gallery** ([`gallery`]): the stored JSON array of file names
 //!   (`posts_images/<name>`), as absolute media URLs in stored order (§2.3,
 //!   §6.2). A stored value that is not an array of strings is answered as
@@ -69,13 +70,14 @@ impl PostState {
     }
 }
 
-/// The description that the public API sends for a stored one: `None`
-/// (`null`) when the post has none or an empty one (public-api.md §6.1), the
-/// stored text, line breaks included, otherwise.
+/// The description that the public API sends for a stored one, a post's or
+/// its author's: `None` (`null`) when there is none or an empty one
+/// (public-api.md §2.1, §6.1), the stored text, line breaks included,
+/// otherwise.
 ///
-/// - `stored`: `posts.description`. The admin stores an empty description
-///   as NULL (parity SHR-09), so an empty string comes only from a row
-///   written outside it.
+/// - `stored`: `posts.description` or `authors.description`. The admin
+///   stores an empty description as NULL (parity SHR-09), so an empty string
+///   comes only from a row written outside it.
 #[must_use]
 pub fn public_description(stored: Option<&str>) -> Option<&str> {
     stored.filter(|text| !text.is_empty())

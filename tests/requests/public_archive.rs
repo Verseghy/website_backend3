@@ -26,7 +26,10 @@
 //! methods, unknown and repeated parameters, `304`) are the global suite's,
 //! `tests/requests/public_global.rs`. Every value is invented.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 use axum::http::{
     StatusCode,
@@ -44,6 +47,7 @@ use backend3::{
     },
     domain::{etag::weak_etag, v1_params::Limit},
 };
+use loco_rs::app::AppContext;
 use serde_json::{Value, json};
 
 use super::admin_posts_write::write;
@@ -87,21 +91,22 @@ fn month_path(year: &str, month: &str) -> String {
         .replace("{month}", month)
 }
 
-/// Asserts what every `200` of the two routes carries (public-api.md §9,
-/// §16.2): JSON, `no-cache`, the weak `ETag` of exactly its body and the
-/// CORS header, and an array that matches the operation's declared schema
-/// with no twin in it; and returns its items.
+/// Asserts what every cacheable `200` of a public route carries
+/// (public-api.md §9, §16.2): JSON, `no-cache`, the weak `ETag` of exactly
+/// its body and the CORS header, and a body that matches the operation's
+/// declared schema with no twin in it; and returns the body. The author
+/// routes' tests use it too.
 ///
 /// - `server`: the test server.
 /// - `response`: the answer.
 /// - `route`: the route's template, which names its operation.
 /// - `context`: what a failure names.
-async fn assert_answer(
+pub(super) async fn assert_cacheable(
     server: &TestServer,
     response: &TestResponse,
     route: &str,
     context: &str,
-) -> Vec<Value> {
+) -> Value {
     assert_eq!(
         response.status_code(),
         StatusCode::OK,
@@ -128,7 +133,20 @@ async fn assert_answer(
     let document = served_document(server).await;
     assert_matches_operation(&document, route, StatusCode::OK, &body, context);
     assert_eq!(twin_ids_in(&body), Vec::<String>::new(), "{context}");
-    match body {
+    body
+}
+
+/// [`assert_cacheable`] for the two routes here, whose answers are arrays;
+/// returns the items.
+///
+/// - `server`, `response`, `route`, `context`: as there.
+async fn assert_answer(
+    server: &TestServer,
+    response: &TestResponse,
+    route: &str,
+    context: &str,
+) -> Vec<Value> {
+    match assert_cacheable(server, response, route, context).await {
         Value::Array(items) => items,
         other => panic!("{context}: not an array: {other}"),
     }
@@ -142,7 +160,12 @@ async fn assert_answer(
 /// - `path`: the request path.
 /// - `route`: the route's template, which names its operation.
 /// - `context`: what a failure names.
-async fn assert_internal_error(server: &TestServer, path: &str, route: &str, context: &str) {
+pub(super) async fn assert_internal_error(
+    server: &TestServer,
+    path: &str,
+    route: &str,
+    context: &str,
+) {
     let response = public_get(server, path).await;
     assert_eq!(
         response.status_code(),
@@ -580,14 +603,44 @@ async fn a_database_failure_is_a_500_without_internal_details() {
     .await;
 }
 
+/// Runs `test` with a server of the public routes whose context reads
+/// through a pool of its own on the test's database, and with the SQL of
+/// every statement that this pool sent, which [`statements_of`] reads. The
+/// pool is closed before the harness drops the database.
+///
+/// - `ctx`: the app context of the test's own database.
+/// - `test`: the test body; it gets the server and the record.
+pub(super) async fn with_counted_server<F, Fut>(ctx: &AppContext, test: F)
+where
+    F: FnOnce(TestServer, Arc<Mutex<Vec<String>>>) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let uri = ctx.config.database.uri.clone();
+    with_second_pool(&uri, 1, |mut pool| async move {
+        let statements: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = Arc::clone(&statements);
+        pool.set_metric_callback(move |info| {
+            record
+                .lock()
+                .expect("not poisoned")
+                .push(info.statement.sql.clone());
+        });
+        let mut counted = ctx.clone();
+        counted.db = pool;
+        let server = probe_server(&counted, backend3::controllers::v1::routes());
+        test(server, statements).await;
+    })
+    .await;
+}
+
 /// The SQL of each statement that one `GET` of `path` sent through the
 /// counted pool, which `statements` records; the call empties it first.
 ///
-/// - `server`: the server whose context reads through the counted pool.
-/// - `statements`: what the pool's metric callback records.
+/// - `server`: the server of [`with_counted_server`].
+/// - `statements`: the record of [`with_counted_server`].
 /// - `path`: the request path.
 /// - `status`: the status that the answer must have.
-async fn statements_of(
+pub(super) async fn statements_of(
     server: &TestServer,
     statements: &Mutex<Vec<String>>,
     path: &str,
@@ -603,22 +656,7 @@ async fn statements_of(
 async fn the_number_of_queries_does_not_depend_on_the_number_of_posts() {
     with_server(|_server, ctx| async move {
         fixtures::load(&ctx.db, &POST_FIXTURES).await;
-        // A pool of the test's database whose every statement is recorded,
-        // under a copy of the context that reads through it. It is closed
-        // before the harness drops the database.
-        let uri = ctx.config.database.uri.clone();
-        with_second_pool(&uri, 1, |mut pool| async move {
-            let statements: Arc<Mutex<Vec<String>>> = Arc::default();
-            let record = Arc::clone(&statements);
-            pool.set_metric_callback(move |info| {
-                record
-                    .lock()
-                    .expect("not poisoned")
-                    .push(info.statement.sql.clone());
-            });
-            let mut counted = ctx.clone();
-            counted.db = pool;
-            let server = probe_server(&counted, backend3::controllers::v1::routes());
+        with_counted_server(&ctx, |server, statements| async move {
             // The index counts in the database, in one query.
             let sent = statements_of(&server, &statements, INDEX_ROUTE, StatusCode::OK).await;
             assert_eq!(sent.len(), 1, "{sent:#?}");

@@ -4,10 +4,11 @@
 //!
 //! An answer never fails on a stored value that backend3 would not have
 //! written: it answers `null` or `[]`, or leaves the value out, and logs a
-//! warning that names the row. The public post and the public list of posts
+//! warning that names the row. The public post and the public lists of posts
 //! do so for an image value that names no file and for a post without a live
-//! author, and the post also for a gallery that is no array of strings
-//! (`v1::posts`; public-api.md §2.3, §6.2, DEC-5d, DEC-5f). The admin's post,
+//! author, the post also for a gallery that is no array of strings, and the
+//! public author for its picture (`v1::posts`, `v1::authors`; public-api.md
+//! §2.3, §6.2, DEC-5d, DEC-5f). The admin's post,
 //! colleague and author answers do so for an image value that names no file
 //! (`admin::posts`, whose gallery may hold several, `admin::colleagues`,
 //! `admin::authors`). Such a row stays as it is until someone fixes it, so a
@@ -48,13 +49,14 @@ use crate::domain::rich_text::serve::{OnceLog, Sighting};
 /// public answers, its own and the list's, which share their kinds, log at
 /// most three on the post's row (its index image, one of its gallery's two
 /// kinds and one of its author's two) and one on its author's row (the
-/// author's picture); the admin takes one key on each post's, author's and
-/// colleague's row ([`ADMIN_IMAGE`]), whatever the number of a post's bad
-/// images. The legacy site holds 576 posts, 49 authors and 70 colleagues
-/// (data-migration.md §6.1, §6.4, §6.5): four keys a post, two an author and
-/// one a colleague are about 2,500, so the bound holds a site more than six
-/// times that size. A key is 40 bytes on a 64-bit target, and a hash set of
-/// 16,384 of them has 32,768 slots of 41 bytes, about 1.3 MB.
+/// author's picture), which the author's own public answer shares; the admin
+/// takes one key on each post's, author's and colleague's row
+/// ([`ADMIN_IMAGE`]), whatever the number of a post's bad images. The legacy
+/// site holds 576 posts, 49 authors and 70 colleagues (data-migration.md
+/// §6.1, §6.4, §6.5): four keys a post, two an author and one a colleague are
+/// about 2,500, so the bound holds a site more than six times that size. A key
+/// is 40 bytes on a 64-bit target, and a hash set of 16,384 of them has 32,768
+/// slots of 41 bytes, about 1.3 MB.
 pub const ROW_WARNING_CAPACITY: usize = 16_384;
 
 /// The kind of the admin's warning about a post's, an author's or a

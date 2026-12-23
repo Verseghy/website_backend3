@@ -3,6 +3,7 @@
 //! visible finders of the public read API read published live posts only
 //! (public-api.md §3), a page of a public list starts below its keyset in
 //! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
+//! also a page of one author's posts (§7.4),
 //! the archive counts and lists each visible post in the Budapest month of its
 //! day, also around the clock changes (§7.6, §7.7; POS-H03),
 //! an admin list orders, searches and filters them
@@ -321,6 +322,26 @@ async fn a_visible_page_starts_below_its_keyset_in_date_then_id_order_with_live_
         assert_eq!(
             visible_page(db, VisibleList::Featured, None, "1").await,
             (vec![10], false)
+        );
+        // An author's posts: the flag within them, although author 2 has the
+        // older post 12 between them. Post 14 is a draft, 15 is in the trash.
+        assert_eq!(
+            visible_page(db, VisibleList::Author(1), None, "2").await,
+            (vec![10, 11], true)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::Author(1), Some("2026-09-01#12"), "2").await,
+            (vec![11, 13], false)
+        );
+        // Whether the author is live is the caller's question: author 2 is in
+        // the trash.
+        assert_eq!(
+            visible_page(db, VisibleList::Author(2), None, "1").await,
+            (vec![12], false)
+        );
+        assert_eq!(
+            visible_page(db, VisibleList::Author(3), None, "1").await,
+            (vec![], false)
         );
         // Nothing below the cursor: an empty page without authors or labels.
         let empty = read_visible_page(db, VisibleList::All, Some("2026-01-01#99"), "5").await;

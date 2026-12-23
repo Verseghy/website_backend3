@@ -51,6 +51,7 @@ use std::collections::BTreeSet;
 
 use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
+    authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
     canteen::ROUTE as CANTEEN_WEEK_ROUTE,
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
@@ -138,6 +139,18 @@ pub struct RouteSamples {
     pub rows: Rows,
 }
 
+/// Why the `limit` of a paged post list cannot show how `+` is decoded.
+const LIMIT_SPACED: Spaced = Spaced::Unobservable(
+    "limit accepts ASCII digits only, so a space and a plus sign are both refused with the same \
+     400 invalid_limit",
+);
+
+/// Why the `before` of a paged post list cannot show how `+` is decoded.
+const CURSOR_SPACED: Spaced = Spaced::Unobservable(
+    "a cursor holds no space: a space or a plus sign makes its day no day or its id no id, which \
+     are refused with the same 400 invalid_cursor and the same description",
+);
+
 /// The samples of every `/api/v1` route. A public endpoint slice adds the
 /// entry of each route it adds, with the §17.1 fixtures its values refer to.
 pub const ROUTE_SAMPLES: &[RouteSamples] = &[
@@ -178,10 +191,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
                 path: None,
                 accepted: "2",
                 other: "0",
-                spaced: Spaced::Unobservable(
-                    "limit accepts ASCII digits only, so a space and a plus sign are both refused \
-                     with the same 400 invalid_limit",
-                ),
+                spaced: LIMIT_SPACED,
             },
             QuerySample {
                 name: "before",
@@ -189,11 +199,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
                 path: None,
                 accepted: "2026-10-20#171",
                 other: "2026-10-20",
-                spaced: Spaced::Unobservable(
-                    "a cursor holds no space: a space or a plus sign makes its day no day or its \
-                     id no id, which are refused with the same 400 invalid_cursor and the same \
-                     description",
-                ),
+                spaced: CURSOR_SPACED,
             },
             QuerySample {
                 name: "featured",
@@ -220,6 +226,44 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[("id", "132")],
         query: &[],
         fixtures: &["Label counts"],
+        rows: Rows::Twinned,
+    },
+    // One author (public-api.md §7.4): `fixtures::posts::BUSY_AUTHOR`, who
+    // has a trashed twin. Not the author of `Gallery`, whose post is newer
+    // than the one that the samples of the post list start with. No query
+    // parameters.
+    RouteSamples {
+        route: AUTHOR_ROUTE,
+        path: &[("id", "221")],
+        query: &[],
+        fixtures: &["Busy author and label"],
+        rows: Rows::Twinned,
+    },
+    // An author's posts (public-api.md §7.4): `limit=2` of the five of
+    // `fixtures::posts::BUSY_AUTHOR`, each with its twin. The cursor of the
+    // newest, `BUSY_IDS[0]`, gives the two of one day below it.
+    RouteSamples {
+        route: AUTHOR_POSTS_ROUTE,
+        path: &[("id", "221")],
+        query: &[
+            QuerySample {
+                name: "limit",
+                in_base: true,
+                path: None,
+                accepted: "2",
+                other: "0",
+                spaced: LIMIT_SPACED,
+            },
+            QuerySample {
+                name: "before",
+                in_base: false,
+                path: None,
+                accepted: "2026-10-08#222",
+                other: "2026-10-08",
+                spaced: CURSOR_SPACED,
+            },
+        ],
+        fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
     },
     // The archive's months (public-api.md §7.6): no parameters. A row is a
