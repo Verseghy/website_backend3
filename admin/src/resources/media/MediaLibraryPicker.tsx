@@ -15,6 +15,7 @@ import { useState, type ReactElement } from "react"
 
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaKind } from "@/bindings/MediaKind"
+import { repeatsEnter } from "@/components/popup-focus/popup-focus"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -171,7 +172,15 @@ export function MediaLibraryPicker({
   const t = useT()
   return (
     <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent
+        className="sm:max-w-xl"
+        onKeyDown={(event) => {
+          // The Enter that opened the dialog is still down: it picks nothing.
+          if (repeatsEnter(event)) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t("media.picker.title")}</DialogTitle>
         </DialogHeader>

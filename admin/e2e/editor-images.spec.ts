@@ -21,7 +21,12 @@ import { fileURLToPath } from "node:url"
 
 import type { Locator, Page, Response } from "@playwright/test"
 
-import { openBody } from "./body-editor.ts"
+import {
+  describeImage,
+  openBody,
+  savedBody,
+  storedImage,
+} from "./body-editor.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
 import { noticeWith } from "./sonner-notices.ts"
@@ -114,63 +119,9 @@ async function handOver(
   )
 }
 
-/**
- * Gives an image of the text the alternative text without which no save takes
- * it.
- *
- * @param page - the test's page.
- * @param image - the image.
- * @param alt - its alternative text.
- */
-async function describeImage(
-  page: Page,
-  image: Locator,
-  alt: string
-): Promise<void> {
-  await image
-    .getByRole("button", { name: "Alternatív szöveg", exact: true })
-    .click()
-  const dialog = page.getByRole("dialog", {
-    name: "A kép alternatív szövege",
-  })
-  await dialog.getByRole("textbox", { name: "Alternatív szöveg" }).fill(alt)
-  await dialog.getByRole("button", { name: "Mentés", exact: true }).click()
-  await expect(dialog).toBeHidden()
-}
-
 /** Whether a response answers an image upload of the editor. */
 const isUpload = (response: Response) =>
   new URL(response.url()).pathname.endsWith("/editor-images")
-
-/**
- * Saves the form with „Mentés és szerkesztés”.
- *
- * @param page - the test's page.
- * @param resource - the record's path below the admin API.
- * @returns the body that the save sent, which the server stored as it was.
- */
-async function savedBody(page: Page, resource: string): Promise<unknown> {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === `/api/admin/${resource}` &&
-      response.request().method() === "PUT"
-  )
-  await page
-    .getByRole("button", { name: "Mentés és szerkesztés", exact: true })
-    .click()
-  const response = await answer
-  expect(response.status()).toBe(200)
-  // A drift from what the editor sent would answer `normalized`.
-  expect(await response.json()).not.toHaveProperty("normalized")
-  const { content } = response.request().postDataJSON() as { content?: unknown }
-  const served = await page.request.get(`/api/admin/${resource}/content`)
-  expect(await served.json()).toEqual({ content })
-  return content
-}
-
-/** The stored image of an address, `width` px wide. */
-const image = (src: string, alt: string, width: number, height: number) =>
-  `<p><img src="${src}" alt="${alt}" width="${width}" height="${height}" style="display: block; height: auto; margin: 0 auto; max-width: 100%; width: ${width}px"></p>`
 
 /**
  * Opens the body of a new draft and types a paragraph.
@@ -212,7 +163,7 @@ test("an image chosen with the button is stored with the post and in the media l
 
   await describeImage(page, body, "Az iskola udvara")
   expect(await savedBody(page, `posts/${id}`)).toBe(
-    `<p>Az udvar:</p>${image(src, "Az iskola udvara", 41, 67)}`
+    `<p>Az udvar:</p>${storedImage(src, "Az iskola udvara", 41, 67)}`
   )
 
   // The media library has the file under the post's folder, and knows the
@@ -311,7 +262,7 @@ test("an image dropped from the disk into a page goes into its folder", async ({
   await describeImage(page, images.first(), "Ősz")
   await describeImage(page, images.last(), "Tél")
   expect(await savedBody(page, `pages/${id}`)).toBe(
-    `<p>Az udvar:</p>${image(second, "Ősz", 1, 1)}${image(first, "Tél", 1, 1)}`
+    `<p>Az udvar:</p>${storedImage(second, "Ősz", 1, 1)}${storedImage(first, "Tél", 1, 1)}`
   )
 
   // The page shows them after a reload.
