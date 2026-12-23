@@ -6,13 +6,14 @@
  * `DishPicker.tsx` applies them when its holder asks for keyboard entry
  * (`keyboardEntry`).
  *
- * What the ADR decides and what it leaves open: ADR 0018 §4.2 ("Keyboard")
- * says that Tab moves through the slots row by row and that Enter picks the
- * highlighted dish, and §4.3 that the dish picker is a type-ahead. Neither
- * says how a search is opened or a dish taken off from the keyboard. That
- * typing on a slot opens its search, that Delete and Backspace take its dish
- * off, and that the dish's „×” is no Tab stop are choices of the slice that
- * built this, which the ADR does not state.
+ * What decides them: ADR 0018 §4.2 ("Keyboard") says that Tab moves through
+ * the slots row by row and that Enter picks the highlighted dish, and §4.3
+ * that the dish picker is a type-ahead. That typing on a slot opens its
+ * search, that Delete and Backspace take its dish off, that the dish's „×”
+ * is no Tab stop, and that a saved day's link „Szerkesztés” stays one is the
+ * maintainer's answer "Keep all four as built" (research: DECISIONS R80
+ * (D364)), which §4.2's editorial note records: another key for one of them
+ * needs a new answer.
  *
  * Why the slot's button needs rules of its own: each slot is a button that
  * opens the dish picker's popup, whose search box takes the typing and whose
@@ -36,8 +37,9 @@
  *   never a character, except AltGr's characters (Windows reports AltGr as
  *   Ctrl and Alt together).
  *
- * One rule holds for every dish slot, the single-day form's too: a held
- * Enter acts once ({@link repeatsEnter}).
+ * One rule holds for every dish slot, the single-day form's too, and for the
+ * record picker and the calendar: a held Enter acts once (`repeatsEnter` of
+ * `src/components/popup-focus/popup-focus.ts`).
  */
 
 /**
@@ -66,26 +68,6 @@ export interface SlotKeyPress {
   readonly altGraph: boolean
   /** Whether an input method is composing a character meanwhile. */
   readonly isComposing: boolean
-}
-
-/**
- * Whether a key press is the repeat of an Enter that is held down, which a
- * slot ignores on its button and in its search box. The first press picks
- * the highlighted dish and gives the focus back to the button; a repeat
- * would press that button, and the next one would pick the first dish of the
- * new, empty search in place of the chosen one.
- *
- * @param press - the key press, as a `KeyboardEvent` has it.
- * @returns `true` for every Enter after the first while the key is down.
- */
-export function repeatsEnter({
-  key,
-  repeat,
-}: {
-  readonly key: string
-  readonly repeat: boolean
-}): boolean {
-  return repeat && key === "Enter"
 }
 
 /** What a slot is like when a key is pressed on its button. */

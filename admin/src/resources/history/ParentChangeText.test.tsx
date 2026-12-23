@@ -16,9 +16,7 @@ import { ParentChangeText, parentName } from "./ParentChangeText"
 describe("parentName", () => {
   it("names the top level, a parent by its name, and one without a name by its id", () => {
     expect(parentName(null, "felső szint")).toBe("felső szint")
-    expect(parentName({ id: 4, name: "Rólunk" }, "felső szint")).toBe(
-      "Rólunk"
-    )
+    expect(parentName({ id: 4, name: "Rólunk" }, "felső szint")).toBe("Rólunk")
     expect(parentName({ id: 12, name: null }, "felső szint")).toBe("#12")
   })
 

@@ -17,13 +17,7 @@
  * against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -43,6 +37,12 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+
+/**
+ * The admin's clock: 2026-12-21 in Budapest, the month that the calendar
+ * opens on over an empty field.
+ */
+const NOW = Date.parse("2026-12-21T10:00:00Z")
 
 /**
  * An invented notice, which the home page shows until 12:00 on Christmas
@@ -177,7 +177,7 @@ function mount(
         queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
-        now={() => 0}
+        now={() => NOW}
         sessionExpiry={sessionExpiry}
       />
     ),
@@ -211,12 +211,15 @@ const priorityButton = (name: string) => screen.getByRole("radio", { name })
 /**
  * Picks a day in the calendar of the end.
  *
- * @param day - the day, `YYYY-MM-DD`.
+ * @param day - the day's name in the calendar, such as
+ *   „2026. december 31., csütörtök”, in the month that it opens on.
  */
-function pickDay(day: string): void {
-  const calendar =
-    document.querySelector<HTMLInputElement>('input[type="date"]')
-  fireEvent.change(calendar as HTMLInputElement, { target: { value: day } })
+async function pickDay(day: string): Promise<void> {
+  await userEvent.click(screen.getByRole("button", { name: /^Látható eddig/ }))
+  await userEvent.click(await screen.findByRole("button", { name: day }))
+  await waitFor(() => {
+    expect(screen.queryByRole("grid")).toBeNull()
+  })
 }
 
 /**
@@ -307,7 +310,7 @@ describe("creating a notice", () => {
   it("sends no link and no end for empty ones, and a picked day to its last minute", async () => {
     const { saves } = mount("/admin/notices/create")
     await userEvent.type(await messageInput(), "Szünet")
-    pickDay("2026-12-31")
+    await pickDay("2026. december 31., csütörtök")
     expect(endInput()).toHaveValue("2026. 12. 31. 23:59")
     await click(save_and_edit)
     await waitFor(() => {

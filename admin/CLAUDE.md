@@ -348,11 +348,16 @@ ADR 0005 (bindings) before changing anything here.
   the slot's course under its label. Another control in a row goes after its
   slots, never between them. The slot's other keys (typing opens the search,
   Delete or Backspace take the dish off, whose „×” is no Tab stop there) are
-  choices that the ADR does not state; they and the pure rules are in
-  `src/resources/dishes/slot-keys.ts`. The dish picker gives the focus back to
-  its button itself when a dish is chosen or Escape closes the popup: Base UI
-  does so only once the popup has faded out, and a Tab pressed before that is
-  lost. A browser test of it must not wait between the two keys. An
+  confirmed as built (ADR 0018 §4.2's editorial note; research: DECISIONS
+  R80 (D364)); their pure rules are in `src/resources/dishes/slot-keys.ts`.
+  A popup that a choice closes (the record picker, the dish picker, the
+  calendar of the date inputs) gives the focus back to its button itself when
+  something is chosen or Escape closes it, and it and its button ignore the
+  repeats of a held Enter, with `returnFocus` and `repeatsEnter` of
+  `src/components/popup-focus/popup-focus.ts`: Base UI gives the focus back
+  only once the popup has faded out, so a Tab pressed before that is lost, and
+  a held Enter then opens the popup again and chooses something else. A
+  browser test of it must not wait between the two keys. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long
@@ -434,7 +439,7 @@ ADR 0005 (bindings) before changing anything here.
   a save), holds `YYYY-MM-DD HH:MM:SS` or nothing, and gives a day picked in
   the calendar the time that the field holds, or its `pickedTime` (00:00 for
   a start, 23:59 for an end: a whole-day event, parity EVT-03); that calendar
-  is still the browser's own, in its language and with its first weekday. Whether
+  is the same as `DateInput`'s, and picks a day, never a time. Whether
   Budapest's clocks show a time is the server's question
   (`field_invalid_time`).
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice

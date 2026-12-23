@@ -1,5 +1,5 @@
 /**
- * The days of the admin's own calendar, which `DateInput` opens (ADR 0021
+ * The days of the admin's own calendar, which the date inputs open (ADR 0021
  * §5: a week starts on Monday): a month laid out as weeks from Monday to
  * Sunday, the moves of the keyboard among its days, and the day of an
  * instant in Budapest.

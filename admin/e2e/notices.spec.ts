@@ -70,14 +70,16 @@ function writtenMessage(): string {
  *
  * @param page - the test's page.
  * @returns the message's textarea, the link's and the end's text inputs,
- *   the invisible calendar behind the end, and a priority's radio button.
+ *   the end's calendar button, the calendar that it opens, and a priority's
+ *   radio button.
  */
 function inputs(page: Page) {
   return {
     message: page.getByRole("textbox", { name: /^Üzenet/ }),
     link: page.getByRole("textbox", { name: /^Link/ }),
     end: page.getByRole("textbox", { name: /^Látható eddig/ }),
-    endCalendar: page.locator('input[type="date"]'),
+    endOpener: page.getByRole("button", { name: /^Látható eddig/ }),
+    calendar: page.getByRole("dialog", { name: "Dátum kiválasztása" }),
     priority: (name: string) => page.getByRole("radio", { name, exact: true }),
   }
 }
@@ -263,7 +265,7 @@ test.describe("the notices", () => {
     page,
   }) => {
     const unique = writtenMessage()
-    const { message, link, end, endCalendar } = inputs(page)
+    const { message, link, end, endOpener, calendar } = inputs(page)
     await openCreate(page, unique)
     await message.fill(unique)
     await link.fill("www.example.org")
@@ -285,9 +287,15 @@ test.describe("the notices", () => {
     await expect(end).toHaveAccessibleDescription(new RegExp(SKIPPED_TIME))
     await expect(page).toHaveURL(/\/admin\/notices\/create$/)
 
-    // A day picked in the calendar gets its last minute.
-    await end.fill("")
-    await endCalendar.fill("2027-03-28")
+    // A day picked in the calendar over a field that holds no time gets its
+    // last minute, also the day on which the clocks change. The day typed
+    // alone names no time, but the calendar opens on it.
+    await end.fill("2027. 03. 28.")
+    await endOpener.click()
+    await calendar
+      .getByRole("button", { name: "2027. március 28., vasárnap" })
+      .click()
+    await expect(calendar).toBeHidden()
     await expect(end).toHaveValue("2027. 03. 28. 23:59")
     expect(await save(page, "POST")).toMatchObject({
       status: 201,

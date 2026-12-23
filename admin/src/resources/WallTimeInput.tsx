@@ -18,12 +18,13 @@
  * The field is a text input, as `DateInput`'s is. Its seconds show only when
  * they are not zero, so a legacy time with a picker second is saved as it
  * is unless the editor types another one. The calendar button opens the
- * browser's own day calendar, through an invisible native date input behind
- * the field, not a date and time one, whose popup would show the browser's
- * clock: a picked day keeps the time that the field holds, or takes
- * `pickedTime`, such as 00:00 for a start and 23:59 for an end, the times of
- * a whole-day event (parity EVT-03). The button has the field's label as
- * its name.
+ * admin's own calendar (`src/components/day-calendar/`), as `DateInput`'s
+ * does, in Hungarian with weeks from Monday (ADR 0021 §5), whatever the
+ * browser's language. It picks a day only, never a time: a picked day keeps
+ * the time that the field holds, or takes `pickedTime`, such as 00:00 for a
+ * start and 23:59 for an end, the times of a whole-day event (parity EVT-03).
+ * So a day on which Budapest's clocks change is picked as any other. The
+ * button has the field's label as its name.
  *
  * The form only ever gets a wall time or nothing from here, never a text
  * that names no time. While a time is half typed, the form keeps the one it
@@ -34,7 +35,6 @@
  * `field_invalid_time` at the field, and an end before the start as
  * `event.ends_before_start`, both in Hungarian (SHR-18).
  */
-import { CalendarIcon } from "lucide-react"
 import {
   FieldTitle,
   ValidationError,
@@ -47,11 +47,12 @@ import { useId, useRef, useState } from "react"
 
 import { FormField, FormLabel } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
-import { Button } from "@/components/ui/button"
+import { DayCalendarButton } from "@/components/day-calendar/DayCalendar"
 import { Input } from "@/components/ui/input"
 import {
   formatWallTimeInput,
   isWallTime,
+  parseDay,
   parseWallTime,
   wallTimeOnDay,
 } from "@/i18n/dates"
@@ -128,7 +129,6 @@ export function WallTimeInput({
 }: WallTimeInputProps) {
   const resource = useResourceContext()
   const labelId = useId()
-  const picker = useRef<HTMLInputElement>(null)
 
   // The typed text twice: the state is what the field shows, and the ref is
   // what the validator reads, because react-hook-form validates inside
@@ -223,31 +223,13 @@ export function WallTimeInput({
         />
       </FormLabel>
       <div className="relative w-60">
-        {/* Behind the field, so the calendar opens under it. Out of the tab
-            order and hidden from a screen reader: the button opens it. A
-            date input, not a date and time one, whose popup would show the
-            browser's clock. */}
-        <input
-          ref={picker}
-          type="date"
-          aria-hidden="true"
-          tabIndex={-1}
-          className="pointer-events-none absolute inset-0 opacity-0"
-          value={current?.slice(0, 10) ?? ""}
-          onChange={(event) => {
-            const wall = wallTimeOnDay(event.target.value, current, pickedTime)
-            keep(undefined)
-            give(wall ?? "")
-          }}
-          disabled={isDisabled}
-        />
         {/* Not in the kit's FormControl, which knows only the form's own
             errors. */}
         <Input
           ref={ref}
           id={id}
           name={name}
-          className="relative pr-9"
+          className="pr-9"
           autoComplete="off"
           aria-required={isRequired}
           aria-invalid={error !== undefined}
@@ -268,20 +250,19 @@ export function WallTimeInput({
           }}
           disabled={isDisabled}
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
+        <DayCalendarButton
+          labelledBy={labelId}
           className="absolute inset-y-0 right-0"
-          aria-labelledby={labelId}
-          aria-haspopup="dialog"
+          // The day that the field shows: that of its time, or a day typed
+          // without one, which the form does not hold.
+          selected={current?.slice(0, 10) ?? parseDay(text)}
           disabled={isDisabled}
-          onClick={() => {
-            picker.current?.showPicker()
+          onPick={(day) => {
+            const wall = wallTimeOnDay(day, current, pickedTime)
+            keep(undefined)
+            give(wall ?? "")
           }}
-        >
-          <CalendarIcon />
-        </Button>
+        />
       </div>
       <InputHelperText helperText={helperText} />
       {error !== undefined && (

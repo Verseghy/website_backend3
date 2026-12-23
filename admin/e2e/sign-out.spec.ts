@@ -705,6 +705,14 @@ test.describe("turning two-factor sign-in on and off", () => {
   test("a recovery code signs in once, a new set voids the old one, and a recovery code turns it off", async ({
     page,
   }) => {
+    // The server's hashing takes most of this test's time, and no step can go:
+    // each of the five recovery codes that it tries costs ten Argon2id
+    // verifications, whatever the code (`src/domain/recovery_codes.rs`), each
+    // of the two sets ten hashes, and seven steps check the password. That is
+    // most of the 22 seconds that it takes on a slow machine, and on a loaded
+    // one it took 33, more than the default of 30, so it gets three times
+    // that.
+    test.slow()
     await signIn(page)
     const { secret, codes } = await turnOn(page)
 

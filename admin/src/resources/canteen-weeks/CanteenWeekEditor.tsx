@@ -44,9 +44,10 @@
  * after which the focus is back on the slot. Each slot's button is therefore
  * the slot's one Tab stop, in the page's order of the rows and their slots;
  * a row's day link follows its third slot. How a search is opened by typing
- * and a dish taken off with a key is the picker's (`keyboardEntry`);
- * `src/resources/dishes/slot-keys.ts` has the rules, and says which of them
- * the ADR leaves open. Each slot shows its course under its label, „Fogás:
+ * and a dish taken off with a key is the picker's (`keyboardEntry`):
+ * `src/resources/dishes/slot-keys.ts` has the rules. Those keys, and the day
+ * link as a Tab stop, are confirmed as built (research: DECISIONS R80
+ * (D364)). Each slot shows its course under its label, „Fogás:
  * Leves”, the course filter that „Fogás” in its search switches
  * (`showCourse`; ADR 0018 §4.2, "Slots"). A help line above the rows says
  * all this.

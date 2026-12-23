@@ -30,7 +30,7 @@ import {
   type GetManyParams,
 } from "ra-core"
 import { useState } from "react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { keyMessage, refusalError } from "@/api/error-envelope"
 import type { DishCourse } from "@/bindings/DishCourse"
@@ -42,6 +42,7 @@ import type {
 } from "@/data-provider/dish-picker-methods"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import { fadePopupsForever } from "@/test/fading-popups"
 
 import {
   DishPickerControl,
@@ -439,37 +440,10 @@ describe("choosing a dish", () => {
 })
 
 describe("a popup that fades out", () => {
-  // jsdom runs no animation, so Base UI would take the popup away at once.
-  // Here its fading never ends, and the popup stays as it is in a browser
-  // for the first moments after it closed.
-  const { prototype } = Element
-  const original = Object.getOwnPropertyDescriptor(prototype, "getAnimations")
-
-  /** Lets every element's animation run without an end. */
-  const fadeForever = () => {
-    Object.defineProperty(prototype, "getAnimations", {
-      configurable: true,
-      value: () => [
-        {
-          finished: new Promise<never>(() => undefined),
-          effect: null,
-        },
-      ],
-    })
-  }
-
-  afterEach(() => {
-    if (original === undefined) {
-      Reflect.deleteProperty(prototype, "getAnimations")
-    } else {
-      Object.defineProperty(prototype, "getAnimations", original)
-    }
-  })
-
   it.each(SLOTS)(
     "has given the focus back to the button of $where already, after Enter, a click and Escape",
     async ({ grid }) => {
-      fadeForever()
+      fadePopupsForever()
       const user = userEvent.setup()
       const { onChange } = mount(null, {}, "main_dish", grid)
       await user.click(opener(picker.choose))
@@ -505,7 +479,7 @@ describe("a popup that fades out", () => {
   )
 
   it("leaves the focus where the editor has moved it when an inline create is answered later", async () => {
-    fadeForever()
+    fadePopupsForever()
     const user = userEvent.setup()
     let answer: () => void = () => undefined
     const { onChange } = mount(

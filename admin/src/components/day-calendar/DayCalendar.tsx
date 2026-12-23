@@ -1,20 +1,24 @@
 /**
  * The admin's own calendar, in Hungarian with weeks from Monday to Sunday
- * (ADR 0021 §5), which `DateInput` opens from its calendar button in place
- * of the browser's own popup: that one followed the browser's language and
- * first weekday, Sunday in an American English browser.
+ * (ADR 0021 §5), which `DateInput` and `WallTimeInput` open from their
+ * calendar button in place of the browser's own popup: that one followed the
+ * browser's language and first weekday, Sunday in an American English
+ * browser.
  *
  * - `DayCalendarButton` is the button and its popup, a dialog of Base UI's
  *   popover, as the record picker's (`src/resources/RecordPicker.tsx`): it
  *   opens on the field's day, or without one on today's day in Budapest by
  *   the clock of `CalendarClock.tsx`, closes on Escape or a click outside,
- *   and gives the focus back to the button.
+ *   and gives the focus back to the button, at once when a day is picked or
+ *   Escape closes it, so that a Tab pressed right after goes on to the next
+ *   field (`src/components/popup-focus/popup-focus.ts`).
  * - `DayCalendar` is the month: a grid of its days under the weekdays, with
  *   the months before and after it. The keyboard works as in the date
  *   picker dialog of the WAI-ARIA Authoring Practices: the arrows move by a
  *   day or a week, Home and End to Monday and Sunday, Page Up and Page Down
- *   by a month, with Shift by a year, and Enter or Space picks the day.
- *   Only the focused day is in the tab order, after the month buttons.
+ *   by a month, with Shift by a year, and Enter or Space picks the day,
+ *   once however long Enter is held down. Only the focused day is in the tab
+ *   order, after the month buttons.
  *
  * Every word comes from `app.form.calendar` of `hu.ts` (ADR 0048), never
  * from `Intl`, whose month and weekday names follow the browser's data. The
@@ -30,6 +34,7 @@ import {
   type Ref,
 } from "react"
 
+import { repeatsEnter, returnFocus } from "@/components/popup-focus/popup-focus"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -121,6 +126,11 @@ export function DayCalendar({
     setFocused(shiftMonths(focused, months))
   }
   const onKeyDown = (event: KeyboardEvent) => {
+    // The Enter that opened the calendar is still down: it picks nothing.
+    if (repeatsEnter(event)) {
+      event.preventDefault()
+      return
+    }
     // The browser's and the desktop's own shortcuts, such as Alt and an
     // arrow for the page before this one, are not the calendar's.
     if (event.altKey || event.ctrlKey || event.metaKey) {
@@ -265,6 +275,8 @@ export function DayCalendarButton({
   // new day. Kept while it is open.
   const [initial, setInitial] = useState<string>()
   const focusedDay = useRef<HTMLButtonElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const day =
     typeof selected === "string" && isCalendarDay(selected)
       ? selected
@@ -272,16 +284,27 @@ export function DayCalendarButton({
   return (
     <Popover
       open={isOpen}
-      onOpenChange={(open) => {
+      onOpenChange={(open, { reason }) => {
         if (open) {
           setInitial(day ?? today())
+        } else if (reason === "escape-key") {
+          // Only for Escape: a press outside the popup keeps its target, and
+          // Tab out of the popup moves the focus itself.
+          returnFocus(popup.current, trigger.current)
         }
         setOpen(open)
       }}
     >
       <PopoverTrigger
+        ref={trigger}
         aria-labelledby={labelledBy}
         disabled={disabled}
+        onKeyDown={(event) => {
+          // The Enter that picked is still down: it opens nothing.
+          if (repeatsEnter(event)) {
+            event.preventDefault()
+          }
+        }}
         render={
           <Button
             type="button"
@@ -294,6 +317,7 @@ export function DayCalendarButton({
         <CalendarIcon />
       </PopoverTrigger>
       <PopoverContent
+        ref={popup}
         align="end"
         aria-label={t("app.form.calendar.label")}
         className="w-auto p-3"
@@ -305,6 +329,7 @@ export function DayCalendarButton({
             initial={initial}
             focusedDayRef={focusedDay}
             onPick={(picked) => {
+              returnFocus(popup.current, trigger.current)
               setOpen(false)
               onPick(picked)
             }}
