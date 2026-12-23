@@ -26,6 +26,8 @@ The maintainer answered on 2026-12-08, with the recommended option:
 - **The action.** `media_folder_create` joins the media actions of ADR 0011 §5, before `media_upload`. Its Hungarian name is „Mappa létrehozása”.
 - **The entry.** It is built like every media entry: the account, the request id, and in `details` the `old_path`, `new_path` and `size`. A new folder has no old path and no size, so both are `null`. It has no label and no client address.
 
+Editorial note (2026-12-23, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): "a new folder" means one that somebody creates in the media library, which is what D190 asked about. The first image that the rich-text editor uploads for a post or a page also makes that record's folder ([editor.md](../editor.md) §10.1). That folder gets no `media_folder_create` entry; the upload's `media_upload` entry holds the path with the folder. The register asked about it, and the maintainer answered on 2026-12-23, with the recommended option: "Only the picture's entry, as built" (research: DECISIONS R87 (D394)). The same holds for §2 and for "What must be true in code and tests" below.
+
 ### 2. What this amends
 
 | Amended text of ADR 0011 | Change |
