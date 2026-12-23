@@ -170,6 +170,8 @@ const REFERENCE_RESOURCES: readonly MediaReferenceResource[] = [
   "posts",
   "pages",
   "menu_items",
+  "notices",
+  "events",
 ]
 
 /**

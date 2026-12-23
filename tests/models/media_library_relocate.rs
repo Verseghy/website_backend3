@@ -715,6 +715,7 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
                 date: None,
                 place: None,
                 trashed,
+                blocks: false,
             });
             expected_pages.push(Reference {
                 table: ReferenceTable::Pages,
@@ -723,6 +724,7 @@ async fn references_are_the_posts_and_pages_that_name_the_entry_in_any_spelling(
                 date: None,
                 place: None,
                 trashed,
+                blocks: false,
             });
         }
         expected.extend(expected_pages);

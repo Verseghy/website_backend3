@@ -1510,8 +1510,8 @@ export const hu = {
       no_extension:
         "Ennek a fájlnak nincs kiterjesztése, ezért az új nevében sem lehet pont.",
       submit: "Átnevezés",
-      // When posts, pages or menu items name the file: the press confirms
-      // the warning.
+      // When something only links to the file: the press confirms the
+      // warning.
       submit_anyway: "Átnevezés így is",
       done: "Az átnevezés megtörtént.",
     },
@@ -1531,37 +1531,51 @@ export const hu = {
       done: "Az áthelyezés megtörtént.",
     },
     // The records that name the file, or a file of the folder, read when the
-    // dialog opens (ADR 0015 §5). Release 1 rewrites no link in a post, a
-    // page or a menu item, so the warning says so; a Diáktoll issue and a
-    // partner banner keep the file (`blocked_…`).
+    // dialog opens (ADR 0015 §5). Release 1 rewrites no link, so the
+    // warning says so; a Diáktoll issue and a partner banner that use the file
+    // keep it (`blocked_…`).
     references: {
       loading: "Megnézzük, hol szerepel…",
       file: "Ez a fájl %{count} helyen szerepel.",
       folder: "A mappa fájljai %{count} helyen szerepelnek.",
+      // These name the places that the server reads: of a notice only its
+      // link, not its message (ADR 0015 §5).
       none_file:
-        "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel, és Diáktoll-szám vagy partnerbanner sem használja.",
+        "Ez a fájl egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepel.",
       none_folder:
-        "A mappa fájljai egyetlen bejegyzésben, oldalon és menüpontban sem szerepelnek, és Diáktoll-szám vagy partnerbanner sem használja őket.",
+        "A mappa fájljai egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepelnek.",
       blocked_file:
         "Ezt a fájlt Diáktoll-szám vagy partnerbanner használja, ezért nem nevezhető át, nem helyezhető át és nem törölhető:",
       blocked_folder:
         "A mappa egyik fájlját Diáktoll-szám vagy partnerbanner használja, ezért a mappa nem nevezhető át, nem helyezhető át és nem törölhető:",
       blocked_hint:
         "Előbb válassz ott másik fájlt. Ha a lomtárban van, állítsd vissza, vagy töröld véglegesen.",
+      // Under the records above that keep the file, those that only link to
+      // it (research: DECISIONS R81 (D366)).
+      linked_file:
+        "Ezek csak hivatkoznak a fájlra, a műveletet nem akadályozzák:",
+      linked_folder:
+        "Ezek csak hivatkoznak a mappa fájljaira, a műveletet nem akadályozzák:",
       not_rewritten:
         "A hivatkozásokat a rendszer nem írja át: ezeken a helyeken a régi cím marad, amely ezután nem vezet sehova, amíg kézzel ki nem javítod.",
       failed:
         "Nem sikerült megnézni, hol szerepel. A hivatkozásokat a rendszer így sem írja át.",
-      // One place; `title` is the record's title, a menu item's name or a
-      // banner's alternative text. An issue's `date` is written as ADR 0021
-      // §5 says, and a banner's `place` is that of the banners' list, which
-      // shows none for one in the trash.
+      // One place; `title` is the record's title, a menu item's name, a
+      // banner's alternative text or the start of a notice's message. An
+      // issue's `date` is written as ADR 0021 §5 says, and a banner's `place`
+      // is that of the banners' list, which shows none for one in the trash.
+      // `banners` is one whose image is the file, `banner_links` one whose
+      // „Link” field points at it; a banner may be both.
       diaktoll_issues: "Diáktoll-szám: %{date} „%{title}”",
       banners: "Partnerbanner: %{place}. „%{title}”",
       banners_unplaced: "Partnerbanner: „%{title}”",
       posts: "Bejegyzés: %{title}",
       pages: "Oldal: %{title}",
       menu_items: "Menüpont: %{title}",
+      notices: "Értesítés: %{title}",
+      banner_links: "Partnerbanner linkje: %{place}. „%{title}”",
+      banner_links_unplaced: "Partnerbanner linkje: „%{title}”",
+      events: "Esemény: %{title}",
       // `place` is one of the above.
       trashed: "%{place} (a lomtárban)",
     },
@@ -1581,17 +1595,18 @@ export const hu = {
       consequence_many:
         "Az elemek a médiatár lomtárába kerülnek, a mappák a teljes tartalmukkal; onnan visszaállíthatók. Amíg ott vannak, a fájlok címe nem működik.",
       submit: "Törlés",
-      // When posts, pages or menu items name an entry: the press confirms
-      // the warning.
+      // When something only links to an entry: the press confirms the
+      // warning.
       submit_anyway: "Törlés így is",
       // The entries that stay; `records` is their places of `references`.
       kept: "Ezek a helyükön maradnak, mert Diáktoll-szám vagy partnerbanner használja őket:",
       kept_entry: "%{path} (%{records})",
-      references: "Ezek szerepelnek bejegyzésben, oldalon vagy menüpontban:",
+      references:
+        "Ezek bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben vagy partnerbanner linkjében szerepelnek, de ez nem akadálya a törlésnek:",
       // `path` is the entry's, `count` the number of its places.
       references_entry: "%{path}: %{count} helyen",
       references_none:
-        "A kijelölt elemek egyetlen bejegyzésben, oldalon és menüpontban sem szerepelnek, és Diáktoll-szám vagy partnerbanner sem használja őket.",
+        "A kijelölt elemek egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepelnek.",
       references_failed:
         "Nem sikerült minden elemről megnézni, hol szerepel. A hivatkozásokat a rendszer így sem írja át.",
       // One delete takes at most `max` paths (`MAX_STEP_RECORDS`).
@@ -1668,13 +1683,13 @@ export const hu = {
         "Az elemek a korábbi változataikkal együtt törlődnek. Ezt nem lehet visszavonni.",
       done_many: "%{count} elem véglegesen törölve.",
       refused: "Nem sikerült véglegesen törölni:",
-      // An item of the media trash has no earlier versions, and the posts,
-      // pages and menu items that name it stay as they are, while a Diáktoll
-      // issue or a partner banner keeps it (ADR 0111 §4).
+      // An item of the media trash has no earlier versions, and the links to
+      // it stay as they are, while a Diáktoll issue or a partner banner that
+      // uses it keeps it (ADR 0111 §4).
       media_consequence:
-        "Az elem (mappa esetén a teljes tartalmával) végleg törlődik a tárhelyről, kivéve, ha Diáktoll-szám vagy partnerbanner használja. A bejegyzések, oldalak és menüpontok, amelyek hivatkoznak rá, nem változnak. Ezt nem lehet visszavonni.",
+        "Az elem (mappa esetén a teljes tartalmával) végleg törlődik a tárhelyről, kivéve, ha Diáktoll-szám vagy partnerbanner használja. A rá mutató hivatkozások (bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben vagy partnerbanner linkjében) nem változnak. Ezt nem lehet visszavonni.",
       media_consequence_many:
-        "Az elemek (a mappák a teljes tartalmukkal) végleg törlődnek a tárhelyről, kivéve azokat, amelyeket Diáktoll-szám vagy partnerbanner használ. A bejegyzések, oldalak és menüpontok, amelyek hivatkoznak rájuk, nem változnak. Ezt nem lehet visszavonni.",
+        "Az elemek (a mappák a teljes tartalmukkal) végleg törlődnek a tárhelyről, kivéve azokat, amelyeket Diáktoll-szám vagy partnerbanner használ. A rájuk mutató hivatkozások (bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben vagy partnerbanner linkjében) nem változnak. Ezt nem lehet visszavonni.",
       // An account's permanent delete is its anonymisation (ADR 0011 §6): the
       // row stays, named by its id, so that what the account did keeps its
       // author; the person's data, the account's own earlier versions and

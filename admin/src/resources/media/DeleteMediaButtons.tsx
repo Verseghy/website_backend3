@@ -11,10 +11,11 @@
  *   reads before its button acts. An entry that a Diáktoll issue or a partner
  *   banner names stays, by the server's rule: the dialog of one says so and
  *   its button stays off, and the dialog of several names those entries with
- *   their records and deletes the others. With posts, pages or menu items, it
- *   names them, says that no link is rewritten, and the button says „Törlés
- *   így is”: pressing it is the confirmation. A read that fails says so and
- *   leaves the delete possible: the server decides.
+ *   their records and deletes the others. With records that only link to an
+ *   entry, posts, menu items or events for example, it says so and that no
+ *   link is rewritten, and the button says „Törlés így is”: pressing it is
+ *   the confirmation. A read that fails says so and leaves the delete
+ *   possible: the server decides.
  * - The delete of several entries asks one question with their number and
  *   sends one request; the server takes each path on its own (ADR 0110). Its
  *   notice is the bulk delete's of every list (`DeleteSelectedButton.tsx`,
@@ -200,8 +201,8 @@ interface ManyReferencesProps {
 /**
  * The warning of a delete of several entries: while the places are read,
  * the entries that stay with the records that keep them, the others that
- * posts, pages or menu items name with the number of places, or that a read
- * failed.
+ * only links lead to with the number of places, or that a read failed. An
+ * entry that stays is not counted among the others: its links go on working.
  *
  * @param props - see {@link ManyReferencesProps}.
  * @returns the warning.

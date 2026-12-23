@@ -8,8 +8,13 @@
  *   (`media.named_by_issues`, `media.named_by_banners`), so the dialog says
  *   so first, names the records, and its button stays off (`blocked`). The
  *   answer says which records these are (`blocks`), never this file.
- * - A post, a page or a menu item only links to it: „Ez a fájl N helyen
- *   szerepel.”, with the sentence that release 1 rewrites none of the links.
+ * - A post, a page, a menu item, a notice, a partner banner by the link
+ *   behind it or an event only links to it: „Ez a fájl N helyen szerepel.”,
+ *   with the sentence that release 1 rewrites none of the links (research:
+ *   DECISIONS R81 (D366)).
+ * - When both kinds name the file, both are listed, apart: what keeps it,
+ *   and what only links to it and is no obstacle. One banner can be in both,
+ *   and is named by its link in the second, „Partnerbanner linkje”.
  * - The places are read when the dialog opens (the dialogs mount their form
  *   only while open) and never kept after it closes, so they are those of
  *   that moment, a post saved since the list loaded included.
@@ -29,6 +34,8 @@ import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { formatDay } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
+import { cn } from "@/lib/utils"
+import { truncateText } from "@/resources/truncate-text"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
 
@@ -123,8 +130,27 @@ export function hasReferences(read: ReferencesRead): boolean {
 }
 
 /**
+ * The message that names a banner: by its image, which keeps the file, or by
+ * the link behind it, and without a place when it is in the trash.
+ *
+ * @param reference - the banner's `blocks` and `place`.
+ * @returns the key below `media.references`.
+ */
+function bannerKey({
+  blocks,
+  place,
+}: Pick<MediaReferenceResponse, "blocks" | "place">) {
+  if (blocks) {
+    return place === null ? "banners_unplaced" : "banners"
+  }
+  return place === null ? "banner_links_unplaced" : "banner_links"
+}
+
+/**
  * Names a record as its own list does: an issue by its date and title, a
- * banner by its place and alternative text, the others by their title.
+ * banner by its place and alternative text, a notice by its message, cut as
+ * its list cuts it, since it may be a thousand characters long, and the
+ * others by their title.
  *
  * @returns the function that names one record, with „(a lomtárban)” for one
  *   in the trash.
@@ -133,23 +159,26 @@ export function useReferenceName(): (
   reference: MediaReferenceResponse
 ) => string {
   const t = useT()
-  return ({ resource, title, date, place, trashed }) => {
-    const name =
-      resource === "banners" && place === null
-        ? t("media.references.banners_unplaced", { title })
-        : t(`media.references.${resource}`, {
-            title,
-            date: date === null ? "" : formatDay(date),
-            place: place ?? "",
-          })
+  return ({ resource, title, date, place, trashed, blocks }) => {
+    const key = resource === "banners" ? bannerKey({ blocks, place }) : resource
+    const name = t(`media.references.${key}`, {
+      title: resource === "notices" ? truncateText(title) : title,
+      date: date === null ? "" : formatDay(date),
+      place: place ?? "",
+    })
     return trashed ? t("media.references.trashed", { place: name }) : name
   }
 }
 
 /** Props of the list of records. */
 interface ReferenceListProps {
-  /** The records, in the answer's order. */
+  /** The records of one kind, in the answer's order, each there once. */
   readonly references: readonly MediaReferenceResponse[]
+  /**
+   * Whether another list stands beside it: each then scrolls in half the
+   * height, so that the dialog, which does not scroll, stays as high.
+   */
+  readonly half?: boolean
 }
 
 /**
@@ -158,10 +187,15 @@ interface ReferenceListProps {
  * @param props - see {@link ReferenceListProps}.
  * @returns the list.
  */
-function ReferenceList({ references }: ReferenceListProps) {
+function ReferenceList({ references, half = false }: ReferenceListProps) {
   const nameOf = useReferenceName()
   return (
-    <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
+    <ul
+      className={cn(
+        "list-disc overflow-y-auto pl-5 wrap-anywhere",
+        half ? "max-h-20" : "max-h-40"
+      )}
+    >
       {references.map((reference) => (
         <li key={`${reference.resource}-${reference.id}`}>
           {nameOf(reference)}
@@ -181,8 +215,9 @@ export interface MediaReferencesProps {
 
 /**
  * The warning: while the places are read, what was found, or that the read
- * failed. Records that keep the entry stand alone: nothing is left behind
- * while the step cannot happen.
+ * failed. Under the records that keep the entry come those that only link to
+ * it, as no obstacle: the sentence that their links are not rewritten waits
+ * for the time when the step can happen.
  *
  * @param props - see {@link MediaReferencesProps}.
  * @returns the warning.
@@ -191,6 +226,7 @@ export function MediaReferences({ read, folder }: MediaReferencesProps) {
   const t = useT()
   const places = read.data
   const blocking = blockingReferences(read)
+  const linking = places?.filter(({ blocks }) => !blocks) ?? []
   // Always there, so that a screen reader announces the answer when it
   // arrives inside the open dialog.
   return (
@@ -216,8 +252,20 @@ export function MediaReferences({ read, folder }: MediaReferencesProps) {
                 : "media.references.blocked_file"
             )}
           </p>
-          <ReferenceList references={blocking} />
+          <ReferenceList references={blocking} half={linking.length > 0} />
           <p>{t("media.references.blocked_hint")}</p>
+          {linking.length === 0 ? null : (
+            <>
+              <p className="font-medium">
+                {t(
+                  folder
+                    ? "media.references.linked_folder"
+                    : "media.references.linked_file"
+                )}
+              </p>
+              <ReferenceList references={linking} half />
+            </>
+          )}
         </>
       ) : (
         <>

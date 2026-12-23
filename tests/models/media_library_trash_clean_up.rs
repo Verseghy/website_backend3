@@ -48,7 +48,7 @@ use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter a
 use serde_json::{Value, json};
 
 use super::{
-    media_library_references::{banner, issue},
+    media_library_references::{banner, issue, linking_records},
     media_library_relocate::{tree, volume},
     media_library_trash::{entries, lock_inserts, logged, trash, trash_items},
     media_library_upload::run_into_lock,
@@ -306,6 +306,10 @@ async fn an_item_that_a_record_still_needs_stays_until_none_does() {
         let other = deleted(&ctx, &volume, "README").await;
         let of_issue = issue(&ctx, "Az őszi szám", "uploads/diaktoll/szám.pdf", "", false).await;
         let of_banner = banner(&ctx, "Partner", "uploads/docs/belső/b.pdf", 0, true).await;
+        // What only links to an item keeps none: this one goes at once, and
+        // the folder as soon as the banner's image is another.
+        linking_records(&ctx, "/storage/uploads/README", 1).await;
+        linking_records(&ctx, "/storage/uploads/docs/bels%C5%91/b.pdf", 2).await;
         let now = later(&ctx).await;
 
         for purged in [vec![other], Vec::new()] {

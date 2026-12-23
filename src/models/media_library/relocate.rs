@@ -79,9 +79,10 @@
 //! which „Csere” put there meanwhile is not renamed in its place, and whether
 //! the new name is still free in both Unicode forms.
 //!
-//! Release 1 rewrites no link in a post, a page or a menu item: the admin
-//! shows those that name the entry before the rename or the move, and the
-//! activity entry keeps both paths.
+//! Release 1 rewrites no link, in a post, a page, a menu item or anywhere
+//! else: the admin shows the records that link to the entry before the
+//! rename or the move (`super::references::references_of`), and the activity
+//! entry keeps both paths.
 
 use std::{io, os::fd::OwnedFd};
 

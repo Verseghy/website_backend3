@@ -226,7 +226,7 @@ impl<'de> Deserialize<'de> for MediaMoveRequest {
 pub enum MediaReferenceResource {
     /// A Diáktoll issue, whose PDF or cover is the file.
     DiaktollIssues,
-    /// A partner banner, whose image is the file.
+    /// A partner banner, whose image is the file or whose link points at it.
     Banners,
     /// A post, whose body names the file.
     Posts,
@@ -234,13 +234,18 @@ pub enum MediaReferenceResource {
     Pages,
     /// A menu item, whose link points at the file.
     MenuItems,
+    /// A notice of the home page, whose link points at the file.
+    Notices,
+    /// An event, whose description names the file.
+    Events,
 }
 
 /// A record that names an entry of the library, or for a folder a file in it
 /// (ADR 0015 §5, "References"). One that `blocks` holds the file's path in a
 /// field, and a rename, a move or a delete is refused while it does; the
 /// others only link to the file, and are left pointing at the old address,
-/// since release 1 rewrites no link.
+/// since release 1 rewrites no link. A partner banner whose image and link
+/// both name the entry comes twice, once with `blocks` and once without.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct MediaReferenceResponse {
@@ -249,8 +254,9 @@ pub struct MediaReferenceResponse {
     /// The record's id.
     #[ts(type = "number")]
     pub id: i64,
-    /// What the admin calls it: a post's, a page's or an issue's title, a
-    /// banner's alternative text, a menu item's name.
+    /// What the admin calls it: a post's, a page's, an event's or an issue's
+    /// title, a banner's alternative text, a menu item's name, a notice's
+    /// message.
     pub title: String,
     /// An issue's calendar day; `null` for every other record.
     pub date: Option<CalendarDate>,
@@ -261,7 +267,8 @@ pub struct MediaReferenceResponse {
     /// Whether it is in the trash.
     pub trashed: bool,
     /// Whether the entry can be neither renamed nor moved nor deleted while
-    /// this record names it.
+    /// this record names it. `false` for a banner that names it by the link
+    /// behind it, as for every other link.
     pub blocks: bool,
 }
 
@@ -719,6 +726,8 @@ mod tests {
             (MediaReferenceResource::Posts, "posts"),
             (MediaReferenceResource::Pages, "pages"),
             (MediaReferenceResource::MenuItems, "menu_items"),
+            (MediaReferenceResource::Notices, "notices"),
+            (MediaReferenceResource::Events, "events"),
         ] {
             assert_eq!(
                 serde_json::to_value(MediaReferenceResponse {

@@ -75,8 +75,10 @@ export interface MediaMethods {
   /**
    * The records, live and in the trash, that name the file, or for a folder
    * a file in it: the Diáktoll issues and partner banners that keep it where
-   * it is (`blocks`), and the posts, pages and menu items that link to it, by
-   * its address raw or percent-encoded. Writes nothing. The server answers
+   * it is (`blocks`), and what only links to it, by its address raw or
+   * percent-encoded: posts, pages, menu items, notices, partner banners by
+   * the link behind them, and events. A banner may be both, and comes twice
+   * then. Writes nothing. The server answers
    * `404 not_found` for an entry that is not there and asks for
    * `manage media`.
    */
@@ -104,8 +106,8 @@ export interface MediaMethods {
    * Moves the files and folders into the media trash, a folder whole, each
    * on its own, and answers what became of each, in their order: its trash
    * id, or the refusal that left it where it was, such as a Diáktoll issue
-   * that names the file. Nothing rewrites the posts, pages and menu items
-   * that link to an entry; the dialog warns of them first.
+   * that names the file. Nothing rewrites the records that link to an
+   * entry; the dialog warns of them first.
    */
   deleteMedia: (
     resource: string,

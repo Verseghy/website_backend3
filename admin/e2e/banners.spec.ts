@@ -7,8 +7,9 @@
  * own order; and a banner deleted from the list, brought back with
  * „Visszavonás”, which puts it last, restored from the list's „Lomtár”, and
  * deleted for good from the global trash; and the image of a banner, which
- * the media library neither moves nor deletes (parity FILE-01; research:
- * DECISIONS R68 (D314), R70 (D332)).
+ * the media library neither moves nor deletes, and says so apart from the
+ * banner's own link, which it only warns of (parity FILE-01; research:
+ * DECISIONS R68 (D314), R70 (D332), R81 (D366)).
  *
  * It needs the seed account, an admin, and writes banners of its own, which
  * it deletes for good after each test. The image of every banner it writes is
@@ -123,10 +124,15 @@ async function placeOf(page: Page, alt: string): Promise<number> {
  * @param page - the signed-in page, whose `fetch` sends the session cookie
  *   and the admin's `Origin`.
  * @param alts - the banners' alternative texts.
+ * @param link - what every one of them links to.
  */
-async function createBanners(page: Page, alts: string[]): Promise<void> {
+async function createBanners(
+  page: Page,
+  alts: string[],
+  link = "/pages/partnereink"
+): Promise<void> {
   const created = await page.evaluate(
-    async ({ alts, image }) => {
+    async ({ alts, image, link }) => {
       const answers: { status: number; id: number }[] = []
       for (const alt of alts) {
         const response = await fetch("/api/admin/banners", {
@@ -135,7 +141,7 @@ async function createBanners(page: Page, alts: string[]): Promise<void> {
           body: JSON.stringify({
             image,
             alt,
-            link: "/pages/partnereink",
+            link,
             height: null,
             visible: true,
           }),
@@ -147,7 +153,7 @@ async function createBanners(page: Page, alts: string[]): Promise<void> {
       }
       return answers
     },
-    { alts, image: IMAGE }
+    { alts, image: IMAGE, link }
   )
   written.push(...created.map(({ id }) => id))
   expect(created.map(({ status }) => status)).toEqual(alts.map(() => 201))
@@ -354,12 +360,17 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
   await expect(row).toHaveCount(0)
 })
 
-test("the media library neither moves nor deletes the image of a banner, and names the banner", async ({
+test("the media library neither moves nor deletes the image of a banner, and names the banner for it and for its link", async ({
   page,
 }) => {
   await signIn(page)
   const banner = uniqueAlt("képe marad")
-  await createBanners(page, [banner])
+  // A banner that also links to its own image, on the public website.
+  await createBanners(
+    page,
+    [banner],
+    `https://verseghy-gimnazium.net/storage/uploads/${FOLDER}/${encodeURIComponent(FILE)}`
+  )
   await page.goto("/admin/banners")
   const place = await placeOf(page, banner)
 
@@ -370,9 +381,15 @@ test("the media library neither moves nor deletes the image of a banner, and nam
   await expect(reason).toContainText(
     "Ezt a fájlt Diáktoll-szám vagy partnerbanner használja"
   )
+  await expect(reason).toContainText(
+    "Ezek csak hivatkoznak a fájlra, a műveletet nem akadályozzák:"
+  )
   await expect(
     reason.getByRole("listitem").filter({ hasText: banner })
-  ).toHaveText(`Partnerbanner: ${place}. „${banner}”`)
+  ).toHaveText([
+    `Partnerbanner: ${place}. „${banner}”`,
+    `Partnerbanner linkje: ${place}. „${banner}”`,
+  ])
   // Another folder is open, so only the banner keeps the button off.
   await dialog.getByRole("button", { name: "Vissza a szülőmappába" }).click()
   await expect(dialog).toContainText("Ide kerül: uploads")

@@ -10,10 +10,10 @@
  *
  * The permanent delete asks first and names the records. For accounts it
  * says that they stay, anonymised (ADR 0011 §6; `purgeConsequence`), and for
- * items of the media trash that the posts, pages and menu items that link to
- * them stay as they are, and that a Diáktoll issue or a partner banner keeps
- * its file (ADR 0111 §4). A restore asks nothing, as in the resources' own
- * lists (`TrashButtons.tsx`).
+ * items of the media trash that the records that only link to them stay as
+ * they are, and that a Diáktoll issue or a partner banner that uses one keeps
+ * it (ADR 0111 §4). A restore asks nothing, as in the resources' own lists
+ * (`TrashButtons.tsx`).
  */
 import { ArchiveRestore } from "lucide-react"
 import type { ReactNode } from "react"

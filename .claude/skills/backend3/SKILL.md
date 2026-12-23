@@ -1975,8 +1975,16 @@ research: DECISIONS R68 (D314), R70 (D332)). A new table needs all of these:
   `media.references.<resource>` (`MediaReferences.tsx`; both messages are in
   `admin/src/i18n/hu.ts`).
 
-A text that links to files, as `menu_items.link` does, joins `references_of`
-alone, which the dialogs warn from.
+A column that only links to files, as `menu_items.link` or
+`events.description` does, joins `references_of` alone, which the dialogs warn
+from and no step asks (ADR 0015 §5; research: DECISIONS R81 (D366)): one call
+of `linking` with the patterns of `domain::media_references` for how the
+column holds an address (`like_patterns` for HTML, `link_patterns` for a bare
+link, `text_patterns` for plain text), a `ReferenceTable` and a
+`MediaReferenceResource` for a new table, and its line in
+`media.references.<resource>`. `blocks` is then `false`; a table that is there
+for both reasons, as `banners` is, has a text for each (`bannerKey` in
+`MediaReferences.tsx`).
 
 The choices of one filter may have a route of their own when the list they
 come from asks for another permission: `GET /activity/actors`

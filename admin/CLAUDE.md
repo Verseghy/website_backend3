@@ -113,8 +113,9 @@ ADR 0005 (bindings) before changing anything here.
   `createListOrderHandlers`, and `getMediaReferences`, the records that
   name a file of the media library, or a file of a folder, which the dialogs
   of „Átnevezés”, „Áthelyezés” and „Törlés” read when they open: a Diáktoll
-  issue or a partner banner (`blocks`) keeps the button off, and a post, a
-  page or a menu item warns, and
+  issue or a partner banner's image (`blocks`) keeps the button off, and
+  what only links to the file, a post, a menu item, a notice, a partner
+  banner's own link or an event for example, warns, and
   `renameMedia` and `moveMedia`, which answer the entry under its new path,
   and `deleteMedia`, which moves entries into the media trash and answers
   each one's trash id or refusal (`src/data-provider/media-methods.ts`),

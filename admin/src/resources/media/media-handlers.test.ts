@@ -205,6 +205,8 @@ describe("parseMediaReference", () => {
     POST,
     { ...POST, resource: "pages", trashed: true },
     { ...POST, resource: "menu_items" },
+    { ...POST, resource: "notices" },
+    { ...POST, resource: "events", trashed: true },
     {
       ...POST,
       resource: "diaktoll_issues",
@@ -212,6 +214,7 @@ describe("parseMediaReference", () => {
       blocks: true,
     },
     { ...POST, resource: "banners", place: 2, blocks: true },
+    { ...POST, resource: "banners", place: 2 },
   ])("reads one of $resource with exactly the binding's fields", (record) => {
     expect(parseMediaReference({ ...record, slug: "x" })).toEqual(record)
   })
@@ -219,7 +222,7 @@ describe("parseMediaReference", () => {
   it.each([
     ["no object", "posts"],
     ["null", null],
-    ["an unknown resource", { ...POST, resource: "events" }],
+    ["an unknown resource", { ...POST, resource: "dishes" }],
     ["a resource every object has", { ...POST, resource: "toString" }],
     ["an id that is not a whole number", { ...POST, id: 1.5 }],
     ["an id given as text", { ...POST, id: "7" }],
@@ -257,7 +260,7 @@ describe("the rename, the move and the references", () => {
 
   it("refuse an answer with an unreadable reference", async () => {
     const { dataProvider } = provider(200, {
-      data: [{ ...POST, resource: "events" }],
+      data: [{ ...POST, resource: "dishes" }],
       total: 1,
     })
     await expect(

@@ -7,9 +7,9 @@
 //! and the records that name one,
 //! `GET /api/admin/media/references?path=`, which the admin shows before a
 //! rename, a move or a delete: the Diáktoll issues and the partner banners,
-//! which refuse it, and the posts, the pages and the menu items, which it
-//! warns of, since release 1 rewrites no link
-//! (`crate::models::media_library::references`).
+//! which refuse it, and the posts, the pages, the menu items, the notices,
+//! the partner banners' own links and the events, which it warns of, since
+//! release 1 rewrites no link (`crate::models::media_library::references`).
 //! (`super::media` is what every upload endpoint shares, the entity images'
 //! too.)
 //!
@@ -309,10 +309,11 @@ pub async fn create_folder(
 /// trash, that name the file or folder `path`, which the rename, the move and
 /// the delete show before they change it (ADR 0015 §5, "References"): first
 /// the Diáktoll issues and the partner banners, which refuse the change
-/// (`blocks`), then the posts, the pages and the menu items that link to it.
-/// The list is answered whole, as a folder is, to every holder of `manage
-/// media`, whatever else the account may see (research: DECISIONS R68
-/// (D316)).
+/// (`blocks`), then what only links to it: the posts, the pages, the menu
+/// items, the notices, the partner banners by the link behind them and the
+/// events (research: DECISIONS R81 (D366)). The list is answered whole, as a
+/// folder is, to every holder of `manage media`, whatever else the account
+/// may see (research: DECISIONS R68 (D316)).
 ///
 /// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.
@@ -372,6 +373,8 @@ fn reference_response(reference: Reference) -> Result<MediaReferenceResponse> {
             ReferenceTable::Posts => MediaReferenceResource::Posts,
             ReferenceTable::Pages => MediaReferenceResource::Pages,
             ReferenceTable::MenuItems => MediaReferenceResource::MenuItems,
+            ReferenceTable::Notices => MediaReferenceResource::Notices,
+            ReferenceTable::Events => MediaReferenceResource::Events,
         },
         id: reference.id,
         title: reference.title,
@@ -382,7 +385,7 @@ fn reference_response(reference: Reference) -> Result<MediaReferenceResponse> {
             .map_err(Error::wrap)?,
         place: reference.place,
         trashed: reference.trashed,
-        blocks: reference.table.blocks(),
+        blocks: reference.blocks,
     })
 }
 

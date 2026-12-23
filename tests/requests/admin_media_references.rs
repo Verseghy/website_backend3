@@ -1,9 +1,10 @@
 //! The Diáktoll issues and the partner banners that keep a file of the media
-//! library where it is, and the menu items that link to one, over HTTP (ADR
-//! 0015 §5, ADR 0111 §1, §4; research: DECISIONS R68 (D314), R70 (D332);
-//! parity FILE-01, NEW-05): the `409` of the rename, the move, the delete,
-//! the permanent delete and the global trash's, with the records in its
-//! params, and the list that tells the dialogs of it before. The bodies of
+//! library where it is, and the menu items, notices, partner banners and
+//! events that only link to one, over HTTP (ADR 0015 §5, ADR 0111 §1, §4;
+//! research: DECISIONS R68 (D314), R70 (D332), R81 (D366); parity FILE-01,
+//! NEW-05): the `409` of the rename, the move, the delete, the permanent
+//! delete and the global trash's, with the records in its params, and the
+//! list that tells the dialogs of it before. The bodies of
 //! posts and pages are in `admin_media_relocate.rs`, and the matching has its
 //! own tests (`tests/models/media_library_references.rs`). Every record is
 //! invented and every test has a media volume of its own.
@@ -229,6 +230,122 @@ async fn the_references_say_which_records_refuse_and_list_menu_links() {
                 "{path}"
             );
         }
+    })
+    .await;
+}
+
+/// One record of each kind that only links to `uploads/docs/logó.png` or, the
+/// second banner, holds it too: a notice, an event in the trash, a banner
+/// whose link leads to the file, and one whose image and link both name it.
+const LINKS: &str = "\
+    INSERT INTO notices (id, message, link, priority) VALUES \
+    (70, 'Megújult a logónk', '/storage/uploads/docs/log%C3%B3.png', 'high'); \
+    INSERT INTO events (id, title, description, color, starts_at, ends_at, deleted_at) VALUES \
+    (80, 'Logóavató', 'A logó: https://verseghy-gimnazium.net/storage/uploads/docs/logó.png.', \
+    '#1e88e5', '2026-12-14 08:00:00 Europe/Budapest', '2026-12-14 09:00:00 Europe/Budapest', \
+    CURRENT_TIMESTAMP); \
+    INSERT INTO banners (id, image, alt, link, position) VALUES \
+    (52, 'uploads/más.png', 'Próba Zrt.', '/storage/uploads/docs/logó.png', 0), \
+    (53, 'uploads/docs/logó.png', 'Példa Kft.', '/storage/uploads/docs/log%c3%b3.png?v=2', 1)";
+
+/// The answer's row of a record that has neither a day nor a place.
+fn row(resource: &str, id: i64, title: &str, trashed: bool) -> Value {
+    json!({
+        "resource": resource, "id": id, "title": title, "date": null, "place": null,
+        "trashed": trashed, "blocks": false
+    })
+}
+
+#[tokio::test]
+async fn the_references_list_notices_banner_links_and_events_as_a_warning() {
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let uploads = volume.settings().root.join("uploads");
+        fs::write(uploads.join("docs/logó.png"), "logó").expect("write");
+        write(&ctx, LINKS).await;
+        // An account that may open none of these records sees their names all
+        // the same (research: DECISIONS R68 (D316)).
+        let manager = [Permission::ManageMedia];
+        let user = account_with(&ctx, "mediatar@example.test", &[], &manager, |_| {}).await;
+        let banner = |id: i64, title: &str, place: i64, blocks: bool| {
+            json!({
+                "resource": "banners", "id": id, "title": title, "date": null,
+                "place": place, "trashed": false, "blocks": blocks
+            })
+        };
+        let data = json!([
+            banner(53, "Példa Kft.", 2, true),
+            row("notices", 70, "Megújult a logónk", false),
+            banner(52, "Próba Zrt.", 1, false),
+            banner(53, "Példa Kft.", 2, false),
+            row("events", 80, "Logóavató", true),
+        ]);
+        for path in ["uploads%2Fdocs%2Flog%C3%B3.png", "uploads%2Fdocs"] {
+            let path = format!("/api/admin/media/references?path={path}");
+            let response = call(&server, &ctx, Method::GET, &path, Some(&user)).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.json::<Value>(),
+                json!({"total": 5, "data": data}),
+                "{path}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn no_step_is_refused_for_a_notice_a_banner_link_or_an_event() {
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let uploads = volume.settings().root.join("uploads");
+        fs::create_dir_all(uploads.join("cél")).expect("create");
+        fs::write(uploads.join("docs/logó.png"), "logó").expect("write");
+        fs::write(uploads.join("a.pdf"), "a").expect("write");
+        // The file as it is named before the steps and after each of them.
+        write(&ctx, LINKS).await;
+        write(
+            &ctx,
+            "UPDATE banners SET image = 'uploads/más.png'; \
+             INSERT INTO notices (message, link, priority) VALUES \
+             ('Átnevezve', '/storage/uploads/docs/logo.png', 'low'), \
+             ('Áthelyezve', '/storage/uploads/c%C3%A9l/logo.png', 'low'), \
+             ('Másik', 'https://verseghy-gimnazium.net/storage/uploads/a.pdf', 'low')",
+        )
+        .await;
+        let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+        for (route, body) in [
+            (
+                RENAME,
+                json!({"path": "uploads/docs/logó.png", "name": "logo.png"}),
+            ),
+            (
+                MOVE,
+                json!({"path": "uploads/docs/logo.png", "folder": "uploads/cél"}),
+            ),
+        ] {
+            let response = post_json(&server, &ctx, route, &admin, &body).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{route}");
+        }
+        // Several at once: a file and a folder, each named by a notice.
+        let body = json!({"paths": ["uploads/a.pdf", "uploads/cél"]});
+        let deleted = post_json(&server, &ctx, DELETE, &admin, &body).await;
+        assert_eq!(deleted.status_code(), StatusCode::OK);
+        let results = deleted.json::<Value>()["results"].clone();
+        for index in [0, 1] {
+            assert_eq!(results[index]["refusal"], Value::Null, "{results}");
+        }
+        assert!(!uploads.join("a.pdf").exists() && !uploads.join("cél").exists());
+        // For good, one by its own route and one from the global trash.
+        let id = |index: usize| results[index]["id"].as_i64().expect("deleted");
+        let purge = format!("/api/admin/media/{}/purge", id(0));
+        let purged = call(&server, &ctx, Method::POST, &purge, Some(&admin)).await;
+        assert_eq!(purged.status_code(), StatusCode::NO_CONTENT);
+        let records = json!({"records": [{"resource": "media", "id": id(1)}]});
+        let purged = bulk_step(&server, &ctx, "purge", &admin, &records).await;
+        let results = purged.json::<Value>()["results"].clone();
+        assert_eq!(results[0]["refusal"], Value::Null, "{results}");
+        assert_eq!(media_entries(&ctx).await, 6);
     })
     .await;
 }

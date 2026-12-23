@@ -50,12 +50,26 @@
 //! the model (`models::media_library::references`) looks for in every post
 //! and page, live and trashed.
 //!
-//! **A menu item's link** (`menu_items.link`) may point at a library file
-//! too, a downloadable form for example, in the same spellings
+//! **A link** of a menu item, a home-page notice or a partner banner
+//! (`menu_items.link`, `notices.link`, `banners.link`) may point at a
+//! library file too, a downloadable form for example, in the same spellings
 //! ([`link_patterns`]). The column holds the bare address, not HTML, so
 //! nothing is escaped in it and a file's name also ends where the link ends.
 //! It is listed and never refuses anything, as a post is (research: DECISIONS
-//! R68 (D314)).
+//! R68 (D314) for the menu items, R81 (D366) for the others).
+//!
+//! **An event's description** (`events.description`) is plain text, in which
+//! an address stands bare among words, in the same spellings
+//! ([`text_patterns`]; R81 (D366)). Nothing closes it there as the `"` of an
+//! attribute does, so a file's name ends at the end of the text, at a space
+//! (a no-break one too), a tab or a line break, or at a mark that closes a
+//! sentence, a quotation or a bracket; [`TEXT_MARKS`] lists them all. `a.pdf`
+//! is found before the full stop of a sentence and before the full stops
+//! typed for an ellipsis, and neither in `a.pdf.zip` nor in `a.pdfx`. Before
+//! any other character, a rarer kind of space for example, it is not found. A
+//! raw name with a space may go on after what looks like its end, as
+//! `a.pdf (1).pdf` does after `a.pdf`: such an event is listed for both files,
+//! which a warning may do.
 //!
 //! **Diáktoll issues and partner banners** name a file otherwise: a column
 //! holds its path below `media.root`, byte for byte
@@ -65,7 +79,10 @@
 //! date and title ([`issue_label`]), a banner by its place and alternative
 //! text ([`banner_label`]).
 
-use std::{borrow::Cow, fmt::Write as _};
+use std::{
+    borrow::Cow,
+    fmt::{Display, Write as _},
+};
 
 use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -216,6 +233,25 @@ pub fn address(path: &UploadsPath, spelling: Spelling, case: HexCase) -> String 
     address
 }
 
+/// The distinct texts of the address of `path` in every [`Spelling`], in the
+/// order of [`Spelling::ALL`], upper-case before lower-case.
+///
+/// - `path`: a path of the library.
+/// - `held`: how the column holds an address: [`attribute_text`] in HTML,
+///   and as it is in a link or a plain text.
+fn distinct_addresses(path: &UploadsPath, held: fn(&str) -> String) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for spelling in Spelling::ALL {
+        for case in [HexCase::Upper, HexCase::Lower] {
+            let text = held(&address(path, spelling, case));
+            if !found.contains(&text) {
+                found.push(text);
+            }
+        }
+    }
+    found
+}
+
 /// Every distinct spelling of the address of `path` that a stored body may
 /// hold, as it stands in the body's HTML (the module documentation lists
 /// them), in the order of [`Spelling::ALL`], upper-case before lower-case.
@@ -223,16 +259,7 @@ pub fn address(path: &UploadsPath, spelling: Spelling, case: HexCase) -> String 
 /// - `path`: a path of the library.
 #[must_use]
 pub fn spellings(path: &UploadsPath) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for spelling in Spelling::ALL {
-        for case in [HexCase::Upper, HexCase::Lower] {
-            let text = attribute_text(&address(path, spelling, case));
-            if !found.contains(&text) {
-                found.push(text);
-            }
-        }
-    }
-    found
+    distinct_addresses(path, attribute_text)
 }
 
 /// What the looked-for path is, which decides where its name may end.
@@ -289,32 +316,93 @@ pub fn like_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
         .collect()
 }
 
+/// What follows a file's address in a link, as the ends of `LIKE` patterns:
+/// the end of the link, or the start of a query or a fragment.
+const LINK_ENDS: [&str; 3] = ["", "?%", "#%"];
+
+/// What closes a file's address in a plain text: a space, a line break, a tab
+/// or a no-break space, the start of a query or a fragment, and the marks that
+/// end a clause, a quotation or a bracket. The quotation marks are those that
+/// close „…”, „…“, »…«, «…», ‘…’ and ‚…‘, and the straight ones. A full stop is
+/// not one of them, since a file's name may hold one ([`text_ends`]), and none
+/// is a wildcard of `LIKE`.
+const TEXT_MARKS: [char; 25] = [
+    ' ', '\n', '\r', '\t', '\u{a0}', '?', '#', ',', ';', ':', '!', '…', '"', '”', '“', '»', '«',
+    '\'', '’', '‘', ')', ']', '}', '<', '>',
+];
+
+/// What follows a file's address in a plain text, as the ends of `LIKE`
+/// patterns: the end of the text or one of [`TEXT_MARKS`], with or without
+/// the full stop of a sentence before it, or two full stops, with which an
+/// ellipsis typed as full stops starts and no file extension does.
+fn text_ends() -> Vec<String> {
+    ["", "."]
+        .into_iter()
+        .flat_map(|stop| {
+            let marks = TEXT_MARKS.iter().map(move |mark| format!("{stop}{mark}%"));
+            std::iter::once(stop.to_owned()).chain(marks)
+        })
+        .chain(std::iter::once("..%".to_owned()))
+        .collect()
+}
+
+/// The SQL `LIKE` pattern of every text that holds an address of the library,
+/// which each text that matches a pattern of [`like_patterns`],
+/// [`link_patterns`] or [`text_patterns`] matches too: `uploads` has one
+/// spelling. The model asks for it first, because a path has a hundred
+/// patterns and more in a plain text, and few texts hold any such address.
+#[must_use]
+pub fn library_pattern() -> String {
+    format!("%{STORAGE_PREFIX}/{}/%", UploadsPath::root())
+}
+
+/// The SQL `LIKE` patterns, with `\` as their escape character, that find the
+/// address of `path` in a column without HTML, in every spelling of
+/// [`address`]: root-relative or on any host, as [`like_patterns`] finds it
+/// in a body.
+///
+/// - `path`: a path of the library below `uploads/`.
+/// - `named`: whether `path` is a file or a folder, whose address `/` and a
+///   file's name follow.
+/// - `file_ends`: what may follow a file's address, as the ends of patterns.
+fn address_patterns<E: Display>(
+    path: &UploadsPath,
+    named: Named,
+    file_ends: impl IntoIterator<Item = E>,
+) -> Vec<String> {
+    let ends: Vec<String> = match named {
+        Named::File => file_ends.into_iter().map(|end| end.to_string()).collect(),
+        Named::Folder => vec!["/%".to_owned()],
+    };
+    distinct_addresses(path, str::to_owned)
+        .iter()
+        .map(|address| like_literal(address))
+        .flat_map(|literal| ends.iter().map(move |end| format!("%{literal}{end}")))
+        .collect()
+}
+
 /// The SQL `LIKE` patterns, with `\` as their escape character, of which the
-/// link of a menu item matches one when it points at `path`, or at a file
-/// below it, in one of the spellings of [`address`]: root-relative or on any
-/// host, as [`like_patterns`] finds them in a body.
+/// link of a menu item, a notice or a partner banner matches one when it
+/// points at `path`, or at a file below it, in one of the spellings of
+/// [`address`].
 ///
 /// - `path`: a path of the library below `uploads/`.
 /// - `named`: whether `path` is a file or a folder.
 #[must_use]
 pub fn link_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
-    let mut patterns: Vec<String> = Vec::new();
-    for spelling in Spelling::ALL {
-        for case in [HexCase::Upper, HexCase::Lower] {
-            let literal = like_literal(&address(path, spelling, case));
-            let ends: &[&str] = match named {
-                Named::File => &["", "?%", "#%"],
-                Named::Folder => &["/%"],
-            };
-            for end in ends {
-                let pattern = format!("%{literal}{end}");
-                if !patterns.contains(&pattern) {
-                    patterns.push(pattern);
-                }
-            }
-        }
-    }
-    patterns
+    address_patterns(path, named, LINK_ENDS)
+}
+
+/// The SQL `LIKE` patterns, with `\` as their escape character, of which a
+/// plain text, an event's description, matches one when it holds the address
+/// of `path`, or of a file below it, in one of the spellings of [`address`].
+/// [`TEXT_MARKS`] says where a file's name ends in it.
+///
+/// - `path`: a path of the library below `uploads/`.
+/// - `named`: whether `path` is a file or a folder.
+#[must_use]
+pub fn text_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
+    address_patterns(path, named, text_ends())
 }
 
 /// The SQL `LIKE` pattern, with `\` as its escape character, of the stored
@@ -633,10 +721,10 @@ mod tests {
         }
     }
 
-    /// Whether `link` matches one of `patterns`, as PostgreSQL's `LIKE`
-    /// decides it for the two shapes of [`link_patterns`]: a literal at the
-    /// end of the text, or anywhere in it.
-    fn link_matches(link: &str, patterns: &[String]) -> bool {
+    /// Whether `text` matches one of `patterns`, as PostgreSQL's `LIKE`
+    /// decides it for the two shapes of [`link_patterns`] and
+    /// [`text_patterns`]: a literal at the end of the text, or anywhere in it.
+    fn text_matches(text: &str, patterns: &[String]) -> bool {
         patterns.iter().any(|pattern| {
             let mut literals = vec![String::new()];
             let mut characters = pattern.chars();
@@ -652,8 +740,8 @@ mod tests {
                 }
             }
             match literals.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                ["", end] => link.ends_with(end),
-                ["", inside, ""] => link.contains(inside),
+                ["", end] => text.ends_with(end),
+                ["", inside, ""] => text.contains(inside),
                 _ => panic!("another shape: {pattern}"),
             }
         })
@@ -669,7 +757,7 @@ mod tests {
             "/storage/uploads/docs/a%26b_1.doc#page=3",
             "https://verseghy-gimnazium.net/storage/uploads/docs/a&b_1.doc",
         ] {
-            assert!(link_matches(link, &file), "{link}");
+            assert!(text_matches(link, &file), "{link}");
         }
         for link in [
             "/storage/uploads/docs/a&b_1.docx",
@@ -679,14 +767,108 @@ mod tests {
             "/docs/a&b_1.doc",
             "/",
         ] {
-            assert!(!link_matches(link, &file), "{link}");
+            assert!(!text_matches(link, &file), "{link}");
         }
         let folder = link_patterns(&path("uploads/docs"), Named::Folder);
         assert_eq!(folder, ["%/storage/uploads/docs/%"]);
-        assert!(link_matches("/storage/uploads/docs/b/c.pdf", &folder));
+        assert!(text_matches("/storage/uploads/docs/b/c.pdf", &folder));
         for link in ["/storage/uploads/docs", "/storage/uploads/docs2/a.pdf"] {
-            assert!(!link_matches(link, &folder), "{link}");
+            assert!(!text_matches(link, &folder), "{link}");
         }
+    }
+
+    #[test]
+    fn a_link_has_each_spelling_once_with_each_end() {
+        let plain = path("uploads/a_b.pdf");
+        assert_eq!(
+            link_patterns(&plain, Named::File),
+            [
+                "%/storage/uploads/a\\_b.pdf",
+                "%/storage/uploads/a\\_b.pdf?%",
+                "%/storage/uploads/a\\_b.pdf#%",
+            ]
+        );
+        let accented = path("uploads/kép.pdf");
+        assert_eq!(
+            link_patterns(&accented, Named::Folder),
+            [
+                "%/storage/uploads/kép.pdf/%",
+                "%/storage/uploads/k\\%C3\\%A9p.pdf/%",
+                "%/storage/uploads/k\\%c3\\%a9p.pdf/%",
+            ]
+        );
+    }
+
+    /// Every mark after which a plain text may go on, written out here and not
+    /// read from [`TEXT_MARKS`], so that a mark lost there fails the tests.
+    const CLOSING_MARKS: [&str; 25] = [
+        " ", "\n", "\r", "\t", "\u{a0}", "?", "#", ",", ";", ":", "!", "…", "\"", "”", "“", "»",
+        "«", "'", "’", "‘", ")", "]", "}", "<", ">",
+    ];
+
+    #[test]
+    fn a_text_may_go_on_after_a_mark_or_the_full_stop_of_a_sentence() {
+        let file = text_patterns(&path("uploads/a.pdf"), Named::File);
+        for mark in CLOSING_MARKS {
+            for stop in ["", "."] {
+                for after in ["", "és más"] {
+                    let text = format!("Lap: /storage/uploads/a.pdf{stop}{mark}{after}");
+                    assert!(text_matches(&text, &file), "{text:?}");
+                }
+            }
+        }
+        for rest in ["", ".", "..", "...", "... és más", "...)"] {
+            let text = format!("Lap: /storage/uploads/a.pdf{rest}");
+            assert!(text_matches(&text, &file), "{text:?}");
+        }
+        // Nothing else is an end, and the only wildcard is a pattern's last
+        // character.
+        assert_eq!(text_ends().len(), 2 * (CLOSING_MARKS.len() + 1) + 1);
+        assert!(!text_ends().iter().any(|end| end == ".%"));
+        assert!(
+            !TEXT_MARKS
+                .iter()
+                .any(|mark| matches!(mark, '%' | '_' | '\\' | '.'))
+        );
+        assert_eq!(library_pattern(), "%/storage/uploads/%");
+    }
+
+    #[test]
+    fn a_text_names_a_file_among_words_and_a_folder_before_a_slash() {
+        let file = text_patterns(&path("uploads/docs/a&b_1.doc"), Named::File);
+        for text in [
+            "/storage/uploads/docs/a&b_1.doc",
+            "Jelentkezési lap: /storage/uploads/docs/a%26b_1.doc",
+            "A lap (https://verseghy-gimnazium.net/storage/uploads/docs/a&b_1.doc) kitöltve.",
+            "Innen: „/storage/uploads/docs/a&b_1.doc”, a portán.",
+            "Lap: /storage/uploads/docs/a&b_1.doc\nHatáridő: péntek",
+            "Lap: /storage/uploads/docs/a&b_1.doc\r\nHatáridő: péntek",
+            "Lap: /storage/uploads/docs/a&b_1.doc.",
+            "Lap: /storage/uploads/docs/a&b_1.doc. Határidő: péntek",
+            "(Lap: /storage/uploads/docs/a&b_1.doc.)",
+            "Lap: /storage/uploads/docs/a&b_1.doc?v=2 és más",
+            "Lap: /storage/uploads/docs/a&b_1.doc#page=3",
+        ] {
+            assert!(text_matches(text, &file), "{text}");
+        }
+        for text in [
+            "Lap: /storage/uploads/docs/a&b_1.docx",
+            "Lap: /storage/uploads/docs/a&b_1.doc.zip",
+            "Lap: /storage/uploads/docs/a&b_1.doc-2",
+            "Lap: /storage/uploads/docs/a&bX1.doc",
+            "Lap: /storage/uploads/a&b_1.doc",
+            "Lap: a&b_1.doc",
+        ] {
+            assert!(!text_matches(text, &file), "{text}");
+        }
+        let folder = text_patterns(&path("uploads/docs"), Named::Folder);
+        assert_eq!(folder, ["%/storage/uploads/docs/%"]);
+        assert!(text_matches(
+            "Lap: /storage/uploads/docs/b/c.pdf, péntekig",
+            &folder
+        ));
+        assert!(!text_matches("/storage/uploads/docs2/a.pdf", &folder));
+        assert!(!text_matches("Minden itt: /storage/uploads/docs.", &folder));
     }
 
     #[test]
@@ -805,11 +987,63 @@ mod tests {
             let Ok(path) = UploadsPath::parse(&text) else { return Ok(()); };
             let case = if lower { HexCase::Lower } else { HexCase::Upper };
             let link = format!("{}{end}", address(&path, spelling, case));
-            prop_assert!(link_matches(&link, &link_patterns(&path, Named::File)), "{}", link);
+            prop_assert!(text_matches(&link, &link_patterns(&path, Named::File)), "{}", link);
             let parent = path.parent().expect("a folder");
-            prop_assert!(link_matches(&link, &link_patterns(&parent, Named::Folder)), "{}", link);
+            prop_assert!(text_matches(&link, &link_patterns(&parent, Named::Folder)), "{}", link);
             let longer = UploadsPath::parse(&format!("{text}x")).expect("still a path");
-            prop_assert!(!link_matches(&link, &link_patterns(&longer, Named::File)), "{}", link);
+            prop_assert!(!text_matches(&link, &link_patterns(&longer, Named::File)), "{}", link);
+        }
+
+        #[test]
+        fn a_text_with_an_address_in_any_spelling_names_its_file_and_its_folder(
+            folder in segment(),
+            stem in segment(),
+            spelling in proptest::sample::select(Spelling::ALL.to_vec()),
+            lower in any::<bool>(),
+            before in "[a-zA-Zéő:(„ ]{0,12}",
+            stop in proptest::sample::select(vec!["", "."]),
+            mark in proptest::option::weighted(
+                0.9,
+                proptest::sample::select(CLOSING_MARKS.to_vec()),
+            ),
+            after in "[a-zA-Zéő.,_% ]{0,12}",
+        ) {
+            let name = format!("uploads/{folder}/{stem}.pdf");
+            let Ok(path) = UploadsPath::parse(&name) else { return Ok(()); };
+            let case = if lower { HexCase::Lower } else { HexCase::Upper };
+            let written = address(&path, spelling, case);
+            // Words may follow a mark; without one the text ends there.
+            let rest = mark.map_or_else(
+                || stop.to_owned(),
+                |mark| format!("{stop}{mark}{after}"),
+            );
+            let text = format!("{before}{written}{rest}");
+            prop_assert!(text_matches(&text, &text_patterns(&path, Named::File)), "{}", text);
+            let parent = path.parent().expect("a folder");
+            prop_assert!(text_matches(&text, &text_patterns(&parent, Named::Folder)), "{}", text);
+            // A name that goes on is another file's.
+            let longer = format!("{before}{written}x{rest}");
+            prop_assert!(!text_matches(&longer, &text_patterns(&path, Named::File)), "{}", longer);
+        }
+
+        #[test]
+        fn no_pattern_finds_a_text_that_the_librarys_does_not(
+            folder in segment(),
+            name in segment(),
+            named in proptest::sample::select(vec![Named::File, Named::Folder]),
+        ) {
+            let Ok(path) = UploadsPath::parse(&format!("uploads/{folder}/{name}")) else {
+                return Ok(());
+            };
+            let library = library_pattern();
+            let library = library.trim_matches('%');
+            for pattern in like_patterns(&path, named)
+                .into_iter()
+                .chain(link_patterns(&path, named))
+                .chain(text_patterns(&path, named))
+            {
+                prop_assert!(pattern[1..].starts_with(library), "{}", pattern);
+            }
         }
 
         #[test]

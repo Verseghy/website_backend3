@@ -4,4 +4,4 @@
  * The resource of a record that names an entry of the library: the ra-core
  * resource whose edit page opens it.
  */
-export type MediaReferenceResource = "diaktoll_issues" | "banners" | "posts" | "pages" | "menu_items";
+export type MediaReferenceResource = "diaktoll_issues" | "banners" | "posts" | "pages" | "menu_items" | "notices" | "events";
