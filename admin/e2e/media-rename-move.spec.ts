@@ -4,12 +4,14 @@
  * renamed and moved where no post names it, and a file and a folder where a
  * post does, whose warning names the post and says that no link is
  * rewritten, as release 1 rewrites none: the post still names the old
- * address afterwards.
+ * address afterwards; and a file whose address an event's description holds,
+ * which the event warns of and does not keep (research: DECISIONS R81
+ * (D366)).
  *
  * Each test works in a folder of its own below the E2E server's `uploads/`,
  * as `media.spec.ts` does, so they run in parallel. The post that a test
  * writes through the API, with the page's session, is deleted for good
- * after it (`written-posts.ts`).
+ * after it (`written-posts.ts`), and so is the event (`written-events.ts`).
  */
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
@@ -20,6 +22,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { purgeEvents, writtenEventTitle } from "./written-events.ts"
 import { purgePosts, writtenPostTitle } from "./written-posts.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
@@ -32,6 +35,9 @@ let folder: string
 
 /** The ids of the posts that the running test has written. */
 let written: number[] = []
+
+/** The ids of the events that the running test has written. */
+let writtenEvents: number[] = []
 
 test.beforeAll(createMediaRoot)
 
@@ -50,6 +56,9 @@ test.afterEach(async ({ page }) => {
   const ids = written
   written = []
   await purgePosts(page, ids)
+  const events = writtenEvents
+  writtenEvents = []
+  await purgeEvents(page, events)
   await rm(path.join(UPLOADS, folder), { recursive: true })
 })
 
@@ -139,7 +148,7 @@ async function writeLinkingDraft(
 }
 
 /**
- * The posts and pages that the server finds for a path, by title.
+ * The records that the server finds for a path, by title.
  *
  * @param page - the signed-in page.
  * @param below - the path below the test's folder.
@@ -162,7 +171,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
 
   await page.getByRole("button", { name: "Átnevezés: Meghívó 1.pdf" }).click()
   await expect(dialog).toContainText(
-    "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
+    "Ez a fájl egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepel."
   )
   await expect(dialog).toContainText(
     "A kiterjesztés nem változhat: az új név is „.pdf” végű legyen."
@@ -182,7 +191,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
     .getByRole("button", { name: "Áthelyezés: Meghívó 2026.pdf" })
     .click()
   await expect(dialog).toContainText(
-    "Ez a fájl egyetlen bejegyzésben, oldalon és menüpontban sem szerepel"
+    "Ez a fájl egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepel."
   )
   await expect(
     dialog.getByRole("button", { name: "Áthelyezés ide" })
@@ -244,4 +253,38 @@ test("a file and a folder that a post names are renamed and moved after the warn
   expect(await referencesOf(page, "cél", "archív")).toEqual([])
   await writeFile(path.join(UPLOADS, folder, "Meghívó 1.pdf"), "invented")
   expect(await referencesOf(page, "Meghívó 1.pdf")).toEqual([title])
+})
+
+test("a file that an event points at is renamed after the warning, which the event does not stop", async ({
+  page,
+}) => {
+  await signIn(page)
+  const title = writtenEventTitle()
+  const created = await page.request.post("/api/admin/events", {
+    // A write with the session cookie needs the admin's origin (ADR 0044).
+    headers: { Origin: new URL(page.url()).origin },
+    data: {
+      title,
+      description: `Tudnivalók: https://verseghy-gimnazium.net${address("Meghívó 1.pdf")}.`,
+      color: "#1E88E5",
+      starts_at: "2026-11-20 08:00:00",
+      ends_at: "2026-11-20 09:30:00",
+    },
+  })
+  expect(created.status()).toBe(201)
+  writtenEvents.push(((await created.json()) as { id: number }).id)
+
+  await page.goto(`/admin/media?path=uploads/${encodeURIComponent(folder)}`)
+  await page.getByRole("button", { name: "Átnevezés: Meghívó 1.pdf" }).click()
+  const dialog = page.getByRole("dialog")
+  const warning = dialog.getByRole("status")
+  await expect(warning).toContainText("Ez a fájl 1 helyen szerepel.")
+  await expect(warning.getByRole("listitem")).toHaveText([`Esemény: ${title}`])
+  await dialog
+    .getByRole("textbox", { name: "Az új név" })
+    .fill("Meghívó 2026.pdf")
+  await dialog.getByRole("button", { name: "Átnevezés így is" }).click()
+  await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+  expect(await exists("Meghívó 2026.pdf")).toBe(true)
+  expect(await referencesOf(page, "Meghívó 2026.pdf")).toEqual([])
 })

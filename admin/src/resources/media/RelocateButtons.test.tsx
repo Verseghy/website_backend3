@@ -75,6 +75,28 @@ const PLACES: MediaReferenceResponse[] = [
   { ...PLACE, resource: "menu_items", id: 5, title: "Dokumentumok" },
 ]
 
+/**
+ * A notice with a long message, the links of a live and of a trashed banner,
+ * and an event, which link an entry too.
+ */
+const MORE_PLACES: MediaReferenceResponse[] = [
+  {
+    ...PLACE,
+    resource: "notices",
+    id: 3,
+    title: "A beiratkozáshoz szükséges nyomtatvány letölthető a honlapról.",
+  },
+  { ...PLACE, resource: "banners", id: 50, title: "Példa Kft.", place: 2 },
+  {
+    ...PLACE,
+    resource: "banners",
+    id: 51,
+    title: "Minta Bt.",
+    trashed: true,
+  },
+  { ...PLACE, resource: "events", id: 9, title: "Nyílt nap", trashed: true },
+]
+
 /** The records that keep an entry where it is, and a post that links it. */
 const KEEPERS: MediaReferenceResponse[] = [
   {
@@ -272,6 +294,18 @@ beforeEach(() => {
   toast.dismiss()
 })
 
+/**
+ * The lines of a list.
+ *
+ * @param list - the list, or an element with one.
+ * @returns the text of each line, in their order.
+ */
+function itemsOf(list: HTMLElement): (string | null)[] {
+  return within(list)
+    .getAllByRole("listitem")
+    .map((item) => item.textContent)
+}
+
 describe("answeredReferences", () => {
   it("reads the places, and the empty answer of a sign-out as none", () => {
     expect(answeredReferences(PLACES)).toEqual(PLACES)
@@ -333,11 +367,7 @@ describe("„Átnevezés”", () => {
     expect(
       await within(warning).findByText("Ez a fájl 3 helyen szerepel.")
     ).toBeInTheDocument()
-    expect(
-      within(warning)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual([
+    expect(itemsOf(warning)).toEqual([
       "Bejegyzés: Meghívó a szalagavatóra",
       "Oldal: Felvételi (a lomtárban)",
       "Menüpont: Dokumentumok",
@@ -354,27 +384,63 @@ describe("„Átnevezés”", () => {
     expect(sent).toHaveLength(1)
   })
 
-  it("names the issues and banners that keep the file, and offers no rename", async () => {
+  it("names notices, banner links and events, and renames all the same", async () => {
     const { sent } = mountAdmin(
       "/admin/media?path=uploads/posts",
       undefined,
-      () => json(200, { data: KEEPERS, total: 4 })
+      () => json(200, { data: MORE_PLACES, total: 4 })
+    )
+    const dialog = await openDialog("Átnevezés: Meghivo.pdf")
+    const warning = within(dialog).getByRole("status")
+    expect(
+      await within(warning).findByText("Ez a fájl 4 helyen szerepel.")
+    ).toBeInTheDocument()
+    // The message is cut as in the notices' list.
+    expect(itemsOf(warning)).toEqual([
+      "Értesítés: A beiratkozáshoz szükséges nyomtatvány l…",
+      "Partnerbanner linkje: 2. „Példa Kft.”",
+      "Partnerbanner linkje: „Minta Bt.” (a lomtárban)",
+      "Esemény: Nyílt nap (a lomtárban)",
+    ])
+    expect(warning).toHaveTextContent(hu.media.references.not_rewritten)
+    expect(warning).not.toHaveTextContent(hu.media.references.blocked_hint)
+
+    const input = within(dialog).getByRole("textbox", { name: "Az új név" })
+    await userEvent.clear(input)
+    await userEvent.type(input, "Meghivo-2026.pdf")
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Átnevezés így is" })
+    )
+    expect(await screen.findByText(hu.media.rename.done)).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+  })
+
+  it("names the issues and banners that keep the file, apart from what only links to it, and offers no rename", async () => {
+    // The first banner keeps the file by its image, and links to it too.
+    const { sent } = mountAdmin(
+      "/admin/media?path=uploads/posts",
+      undefined,
+      () => json(200, { data: [...KEEPERS, MORE_PLACES[1]], total: 5 })
     )
     const dialog = await openDialog("Átnevezés: Meghivo.pdf")
     const warning = within(dialog).getByRole("status")
     expect(
       await within(warning).findByText(hu.media.references.blocked_file)
     ).toBeInTheDocument()
-    // The post is no reason, and nothing is left behind without a rename.
     expect(
-      within(warning)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual([
+      within(warning).getByText(hu.media.references.linked_file)
+    ).toBeInTheDocument()
+    const [keeping, linking] = within(warning).getAllByRole("list")
+    expect(itemsOf(keeping)).toEqual([
       "Diáktoll-szám: 2026. 12. 14. „Téli szám”",
       "Partnerbanner: 2. „Példa Kft.”",
       "Partnerbanner: „Minta Bt.” (a lomtárban)",
     ])
+    expect(itemsOf(linking)).toEqual([
+      "Bejegyzés: Meghívó a szalagavatóra",
+      "Partnerbanner linkje: 2. „Példa Kft.”",
+    ])
+    // Nothing is left behind without a rename.
     expect(warning).toHaveTextContent(hu.media.references.blocked_hint)
     expect(warning).not.toHaveTextContent(hu.media.references.not_rewritten)
     // Enter sends nothing either.

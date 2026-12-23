@@ -214,12 +214,13 @@ pub async fn restore(
 
 /// `POST /api/admin/media/{id}/purge`, „Végleges törlés”: deletes the item
 /// with the trash id `id` for good, with its `media_purge` entry, and answers
-/// `204 No Content`. No reference of a post, a page or a menu item is
-/// checked: one that still names the file keeps a broken link (ADR 0111 §4;
-/// research: DECISIONS R70 (D331)). A file that a Diáktoll issue or a partner
-/// banner still names is kept, as the delete, the rename and the move keep it
-/// (R70 (D332), "Refuse both, as for a rename"; R68 (D314)): the answer is
-/// then `409 media.named_by_issues` or `media.named_by_banners`.
+/// `204 No Content`. No record that only links to the file is checked, a
+/// post, a page or a menu item for example: it keeps a broken link (ADR 0111
+/// §4; research: DECISIONS R70 (D331), R81 (D366)). A file that a Diáktoll
+/// issue or a partner banner still uses is kept, as the delete, the rename
+/// and the move keep it (R70 (D332), "Refuse both, as for a rename"; R68
+/// (D314)): the answer is then `409 media.named_by_issues` or
+/// `media.named_by_banners`.
 ///
 /// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.

@@ -4,14 +4,23 @@
 //! "References", as amended there for D314; ADR 0111 §1, §4; parity FILE-01,
 //! NEW-05).
 //!
-//! **Two kinds of records.** A Diáktoll issue (its PDF or its cover) and a
-//! partner banner (its image) hold the file's path in a column, and release 1
-//! rewrites none: once the file is gone from that path, the home page shows
+//! **Two kinds of references.** A Diáktoll issue (its PDF or its cover) and
+//! a partner banner (its image) hold the file's path in a column, and release
+//! 1 rewrites none: once the file is gone from that path, the home page shows
 //! a missing image and the issue a dead PDF. So they keep the file where it
-//! is ([`ReferenceTable::blocks`]; "Refuse for Diáktoll issues and banners;
-//! list menu links", research: DECISIONS R68 (D314); "Refuse both, as for a
+//! is ([`Reference::blocks`]; "Refuse for Diáktoll issues and banners; list
+//! menu links", research: DECISIONS R68 (D314); "Refuse both, as for a
 //! rename", R70 (D332)). A post, a page or a menu item only links to the
-//! file, so it is listed for the editor and refuses nothing.
+//! file, and so does a home-page notice, a partner banner by the link behind
+//! it, or an event by its description: it is listed for the editor and
+//! refuses nothing ("List them as a warning, block nothing", R81 (D366)).
+//! One banner can do both, by its image and by its link: it is then listed
+//! twice, once for each.
+//!
+//! **Only the first kind is read for a step.** [`holders`] is all that a
+//! rename, a move, a delete, a permanent delete and the 30-day clean-up ask,
+//! so no link can refuse, delay or change one. [`references_of`], the admin's
+//! list, alone reads the links.
 //!
 //! **A record in the trash counts too**, in both kinds, as a trashed canteen
 //! day keeps a dish from its permanent delete: its restore would bring back a
@@ -23,8 +32,9 @@
 //! entry's or lies below it (`media_references::names_path`), whether or not
 //! the file is there: a record may be saved with an image that is missing
 //! (`controllers::admin::banners`), and moving its folder away would keep
-//! the file from ever coming back to that path. For a body and a menu link,
-//! an address in one of the spellings of `crate::domain::media_references`.
+//! the file from ever coming back to that path. For a body, a link and an
+//! event's description, an address in one of the spellings of
+//! `crate::domain::media_references`.
 //!
 //! **A permanent delete** asks for the former path of the item, and counts
 //! only a record that still needs a file of the item ([`check_item_unneeded`]):
@@ -54,7 +64,16 @@
 //! [`Keeper`] of its own. The matches on [`Keeper`] and [`ReferenceTable`]
 //! name every variant, so the code does not compile until the new one has its
 //! error code (`controllers::admin::media_library::in_use_envelope`) and its
-//! place in the list; its label is made in [`holders`], beside its row.
+//! resource in the list; its label is made in [`holders`], beside its row.
+//! Another column that only links to library files joins [`references_of`].
+//!
+//! **What the list costs.** A `LIKE` with a wildcard at its start reads every
+//! row, and the delete of several entries asks for the list once per entry,
+//! 100 at most (ADR 0110). The posts' bodies are nearly all of that cost. The
+//! menu items, the notices, the banners and the events are few and short, so
+//! each has a plain query of its own; [`names_any`] keeps the many patterns
+//! of an event's description away from the rows that hold no address of the
+//! library, and most bodies too.
 
 use chrono::NaiveDate;
 use loco_rs::model::{ModelError, ModelResult};
@@ -74,22 +93,23 @@ use crate::{
         budapest,
         media_paths::UploadsPath,
         media_references::{
-            Named, banner_label, below_pattern, issue_label, like_patterns, link_patterns,
-            names_path,
+            Named, banner_label, below_pattern, issue_label, library_pattern, like_patterns,
+            link_patterns, names_path, text_patterns,
         },
         trash::{Dependents, MAX_NAMED_DEPENDENTS},
     },
-    models::_entities::{banners, diaktoll_issues, menu_items, pages, posts},
+    models::_entities::{banners, diaktoll_issues, events, menu_items, notices, pages, posts},
     settings::MediaSettings,
 };
 
 /// Which table names an entry of the library, in the order in which
-/// [`references_of`] lists them.
+/// [`references_of`] lists them; the banners that only link to it come after
+/// the notices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReferenceTable {
     /// `diaktoll_issues`, by the PDF or the cover.
     DiaktollIssues,
-    /// `banners`, by the image.
+    /// `banners`, by the image or by the link behind it.
     Banners,
     /// `posts`, by the body.
     Posts,
@@ -97,18 +117,10 @@ pub enum ReferenceTable {
     Pages,
     /// `menu_items`, by the link.
     MenuItems,
-}
-
-impl ReferenceTable {
-    /// Whether such a record keeps its file where it is (the module
-    /// documentation says why); the others only warn.
-    #[must_use]
-    pub const fn blocks(self) -> bool {
-        match self {
-            Self::DiaktollIssues | Self::Banners => true,
-            Self::Posts | Self::Pages | Self::MenuItems => false,
-        }
-    }
+    /// `notices`, by the link.
+    Notices,
+    /// `events`, by the description.
+    Events,
 }
 
 /// The kind of a record that keeps its file where it is, in the order in
@@ -124,7 +136,7 @@ pub enum Keeper {
 }
 
 impl Keeper {
-    /// The table of such a record, one that [`ReferenceTable::blocks`].
+    /// The table of such a record.
     #[must_use]
     pub const fn table(self) -> ReferenceTable {
         match self {
@@ -134,15 +146,17 @@ impl Keeper {
     }
 }
 
-/// A record that names an entry of the library.
+/// A record that names an entry of the library, once for each kind of
+/// reference that it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     /// The record's table.
     pub table: ReferenceTable,
     /// Its id.
     pub id: i64,
-    /// What the admin calls it: a post's, a page's or an issue's title, a
-    /// banner's alternative text, a menu item's name.
+    /// What the admin calls it: a post's, a page's, an event's or an issue's
+    /// title, a banner's alternative text, a menu item's name, a notice's
+    /// message.
     pub title: String,
     /// An issue's calendar day; `None` for every other record.
     pub date: Option<NaiveDate>,
@@ -151,6 +165,9 @@ pub struct Reference {
     pub place: Option<i64>,
     /// Whether it is in the trash.
     pub trashed: bool,
+    /// Whether it keeps the file where it is, as a [`Holder`]; otherwise it
+    /// only links to it (the module documentation says why).
+    pub blocks: bool,
 }
 
 /// The records of one kind that keep an entry where it is.
@@ -196,6 +213,23 @@ pub(super) struct Holder {
     label: String,
     /// The stored paths, at least one.
     paths: Vec<String>,
+}
+
+/// A banner as a reference to an entry.
+///
+/// - `banner`: the stored banner, live or in the trash.
+/// - `blocks`: `true` for its image, `false` for the link behind it.
+fn banner_reference(banner: banners::Model, blocks: bool) -> Reference {
+    let trashed = banner.deleted_at.is_some();
+    Reference {
+        table: ReferenceTable::Banners,
+        id: banner.id,
+        title: banner.alt,
+        date: None,
+        place: (!trashed).then(|| i64::from(banner.position) + 1),
+        trashed,
+        blocks,
+    }
 }
 
 /// The condition that `column` holds the path of `path` or of a file below
@@ -254,6 +288,7 @@ pub(super) async fn holders(
                 date: Some(date),
                 place: None,
                 trashed: issue.deleted_at.is_some(),
+                blocks: true,
             },
             paths: std::iter::once(issue.pdf)
                 .chain(issue.cover_image)
@@ -262,21 +297,13 @@ pub(super) async fn holders(
         });
     }
     found.extend(shown.into_iter().map(|banner| {
-        let trashed = banner.deleted_at.is_some();
-        let place = (!trashed).then(|| i64::from(banner.position) + 1);
-        let keeper = Keeper::Banner;
+        let paths = vec![banner.image.clone()];
+        let reference = banner_reference(banner, true);
         Holder {
-            keeper,
-            label: banner_label(place, &banner.alt),
-            reference: Reference {
-                table: keeper.table(),
-                id: banner.id,
-                title: banner.alt,
-                date: None,
-                place,
-                trashed,
-            },
-            paths: vec![banner.image],
+            keeper: Keeper::Banner,
+            label: banner_label(reference.place, &reference.title),
+            reference,
+            paths,
         }
     }));
     Ok(found)
@@ -395,15 +422,24 @@ fn needs_item(
 /// The condition that `column` matches one of `patterns`, `LIKE` patterns
 /// whose escape character is `\`.
 ///
-/// - `column`: a body's or a link's column.
-/// - `patterns`: the patterns of `media_references::like_patterns` or
-///   `link_patterns`.
+/// It asks for `media_references::library_pattern` too, which every pattern
+/// implies. PostgreSQL checks the cheaper of two conditions first, so a row
+/// without any address of the library costs one `LIKE` and not one per
+/// pattern, each of which would read a long body back from its compressed
+/// storage again.
+///
+/// - `column`: the column of a body, a link or a plain text.
+/// - `patterns`: the patterns of `media_references::like_patterns`,
+///   `link_patterns` or `text_patterns`.
 fn names_any<C: ColumnTrait>(column: C, patterns: &[String]) -> Condition {
-    patterns
+    let any = patterns
         .iter()
         .fold(Condition::any(), |condition, pattern| {
             condition.add(column.like(LikeExpr::new(pattern.as_str()).escape('\\')))
-        })
+        });
+    Condition::all()
+        .add(column.like(library_pattern()))
+        .add(any)
 }
 
 /// The records of `table`, live and in the trash, whose `text` matches one
@@ -443,6 +479,7 @@ async fn linking<E: EntityTrait>(
             date: None,
             place: None,
             trashed,
+            blocks: false,
         })
         .collect())
 }
@@ -450,7 +487,9 @@ async fn linking<E: EntityTrait>(
 /// The records, live and in the trash, that name the file or folder at
 /// `path` (the module documentation says how): first those that keep it
 /// where it is, the Diáktoll issues and the partner banners, then those that
-/// only link to it, the posts, the pages and the menu items, each by id.
+/// only link to it, the posts, the pages, the menu items, the notices, the
+/// partner banners by the link behind them and the events, each by id. A
+/// banner whose image and link both name it is there twice.
 ///
 /// Its name is no method's of the standard library, for the architecture
 /// test of the public API (`super::trash::find_trashed_path` says why).
@@ -486,6 +525,7 @@ pub async fn references_of(
     .await?;
     let bodies = like_patterns(path, named);
     let links = link_patterns(path, named);
+    let texts = text_patterns(path, named);
     let read = async {
         let mut found: Vec<Reference> = holders(db, path)
             .await?
@@ -507,6 +547,27 @@ pub async fn references_of(
             let columns = [Id, Name, Link, DeletedAt];
             linking::<menu_items::Entity>(db, ReferenceTable::MenuItems, columns, &links).await?
         });
+        found.extend({
+            use notices::Column::{DeletedAt, Id, Link, Message};
+            let columns = [Id, Message, Link, DeletedAt];
+            linking::<notices::Entity>(db, ReferenceTable::Notices, columns, &links).await?
+        });
+        // Whole rows, for the place that names a banner in its list.
+        let linked = banners::Entity::find()
+            .filter(names_any(banners::Column::Link, &links))
+            .order_by_asc(banners::Column::Id)
+            .all(db)
+            .await?;
+        found.extend(
+            linked
+                .into_iter()
+                .map(|banner| banner_reference(banner, false)),
+        );
+        found.extend({
+            use events::Column::{DeletedAt, Description, Id, Title};
+            let columns = [Id, Title, Description, DeletedAt];
+            linking::<events::Entity>(db, ReferenceTable::Events, columns, &texts).await?
+        });
         ModelResult::Ok(found)
     };
     read.await.map_err(RelocateError::Query)
@@ -527,26 +588,53 @@ mod tests {
                 date: None,
                 place: None,
                 trashed: false,
+                blocks: true,
             },
             label: format!("„Név {id}”"),
             paths: vec!["uploads/a.pdf".to_owned()],
         }
     }
 
-    #[test]
-    fn only_issues_and_banners_keep_a_file_where_it_is() {
-        for (table, blocks) in [
-            (ReferenceTable::DiaktollIssues, true),
-            (ReferenceTable::Banners, true),
-            (ReferenceTable::Posts, false),
-            (ReferenceTable::Pages, false),
-            (ReferenceTable::MenuItems, false),
-        ] {
-            assert_eq!(table.blocks(), blocks, "{table:?}");
+    /// An invented banner at the 0-based position 1.
+    fn stored_banner(trashed: bool) -> banners::Model {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-14T08:00:00+01:00").expect("valid");
+        banners::Model {
+            created_at: at,
+            updated_at: at,
+            id: 7,
+            image: "uploads/a.png".to_owned(),
+            alt: "Példa Kft.".to_owned(),
+            link: "/storage/uploads/a.png".to_owned(),
+            height: None,
+            position: 1,
+            visible: true,
+            created_by: None,
+            updated_by: None,
+            deleted_at: trashed.then_some(at),
+            deleted_by: None,
         }
-        // Every kind of record in a refusal is one that blocks.
-        for keeper in [Keeper::DiaktollIssue, Keeper::Banner] {
-            assert!(keeper.table().blocks(), "{keeper:?}");
+    }
+
+    #[test]
+    fn a_banner_is_named_alike_by_its_image_and_by_its_link() {
+        for blocks in [true, false] {
+            let live = banner_reference(stored_banner(false), blocks);
+            assert_eq!(
+                live,
+                Reference {
+                    table: ReferenceTable::Banners,
+                    id: 7,
+                    title: "Példa Kft.".to_owned(),
+                    date: None,
+                    place: Some(2),
+                    trashed: false,
+                    blocks,
+                }
+            );
+            // One in the trash has no place in the list.
+            let trashed = banner_reference(stored_banner(true), blocks);
+            assert_eq!((trashed.place, trashed.trashed), (None, true));
+            assert_eq!(trashed.blocks, blocks);
         }
     }
 

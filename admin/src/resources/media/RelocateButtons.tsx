@@ -7,10 +7,11 @@
  *   behind the `edit` gate; the server asks for the same permission.
  * - Each dialog reads, when it opens, the records that name the entry, and
  *   waits for that read before its button acts (`./MediaReferences.tsx`).
- *   While a Diáktoll issue or a partner banner names it, the dialog says so
- *   and the button stays off. With posts, pages or menu items, the warning
- *   says „Ez a fájl N helyen szerepel.”, names them and says that no link is
- *   rewritten, and the button says „… így is”.
+ *   While a Diáktoll issue or a partner banner uses it, the dialog says so
+ *   and the button stays off. With records that only link to it, posts, menu
+ *   items or events for example, the warning says „Ez a fájl N helyen
+ *   szerepel.”, names them and says that no link is rewritten, and the button
+ *   says „… így is”.
  * - The server owns the rules: a refusal (`media.name_taken`,
  *   `media.extension_changed`, `media.move_into_itself`, `media.fixed_folder`
  *   of the Diáktoll issues' PDF folder, …) is shown in the dialog, which

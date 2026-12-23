@@ -26,8 +26,9 @@
 //! has no file at that path ("As built: only while the record still needs
 //! it", research: DECISIONS R81 (D365)); `super::references`, "A permanent
 //! delete", says why. The 30-day clean-up keeps such an item by the same rule
-//! (D367). A post, a page or a menu item that links to it refuses neither
-//! (D331).
+//! (D367). A record that only links to it, a post, a page, a menu item, a
+//! notice, a partner banner by the link behind it or an event, refuses
+//! neither (R70 (D331), R81 (D366)).
 //!
 //! The records are asked last, once the entry or the item is found and held
 //! open, so that one that is gone is answered as gone. A database query then

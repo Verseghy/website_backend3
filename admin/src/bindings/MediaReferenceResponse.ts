@@ -7,7 +7,8 @@ import type { MediaReferenceResource } from "./MediaReferenceResource";
  * (ADR 0015 §5, "References"). One that `blocks` holds the file's path in a
  * field, and a rename, a move or a delete is refused while it does; the
  * others only link to the file, and are left pointing at the old address,
- * since release 1 rewrites no link.
+ * since release 1 rewrites no link. A partner banner whose image and link
+ * both name the entry comes twice, once with `blocks` and once without.
  */
 export type MediaReferenceResponse = { 
 /**
@@ -19,8 +20,9 @@ resource: MediaReferenceResource,
  */
 id: number, 
 /**
- * What the admin calls it: a post's, a page's or an issue's title, a
- * banner's alternative text, a menu item's name.
+ * What the admin calls it: a post's, a page's, an event's or an issue's
+ * title, a banner's alternative text, a menu item's name, a notice's
+ * message.
  */
 title: string, 
 /**
@@ -38,6 +40,7 @@ place: number | null,
 trashed: boolean, 
 /**
  * Whether the entry can be neither renamed nor moved nor deleted while
- * this record names it.
+ * this record names it. `false` for a banner that names it by the link
+ * behind it, as for every other link.
  */
 blocks: boolean, };

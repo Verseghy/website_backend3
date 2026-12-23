@@ -102,6 +102,12 @@ const BANNER: MediaReferenceResponse = {
   blocks: true,
 }
 
+/** The references of {@link MountOptions.linked}: two that refuse nothing. */
+const LINKS: MediaReferenceResponse[] = [
+  { ...BANNER, blocks: false },
+  { ...POST, resource: "events", id: 9, title: "Nyílt nap" },
+]
+
 /** What the server holds besides the fixed folders. */
 interface MountOptions {
   /** The account's actions on `media`. */
@@ -110,6 +116,8 @@ interface MountOptions {
   readonly referenced?: readonly string[]
   /** The paths that one banner, {@link BANNER}, names. */
   readonly kept?: readonly string[]
+  /** The paths that the link of {@link BANNER} and an event name. */
+  readonly linked?: readonly string[]
   /** The items of the trash, the oldest first. */
   readonly trashed?: readonly MediaTrashEntryResponse[]
   /** How many files the folder `uploads/sok` holds. */
@@ -130,6 +138,7 @@ function mountAdmin(
     actions = ["list", "create", "edit", "delete", "restore"],
     referenced = [],
     kept = [],
+    linked = [],
     trashed = [],
     many = 0,
   }: MountOptions = {}
@@ -239,6 +248,7 @@ function mountAdmin(
       const data = [
         ...(kept.includes(path) ? [BANNER] : []),
         ...(referenced.includes(path) ? [POST] : []),
+        ...(linked.includes(path) ? LINKS : []),
       ]
       return json(200, { data, total: data.length })
     }
@@ -458,6 +468,50 @@ describe("„Törlés” of a row", () => {
     expect(sent).toEqual([])
   })
 
+  it("deletes a file that a banner's link and an event name, after the warning", async () => {
+    const { sent } = mountAdmin("/admin/media", { linked: ["uploads/a.pdf"] })
+    const dialog = await openDialog("Törlés: a.pdf")
+    expect(
+      await within(dialog).findByText("Ez a fájl 2 helyen szerepel.")
+    ).toBeInTheDocument()
+    expect(dialog).toHaveTextContent("Partnerbanner linkje: 2. „Példa Kft.”")
+    expect(dialog).toHaveTextContent("Esemény: Nyílt nap")
+    expect(dialog).not.toHaveTextContent(hu.media.references.blocked_hint)
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Törlés így is" })
+    )
+    expect(
+      await screen.findByText("A lomtárba került: „uploads/a.pdf”.")
+    ).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+  })
+
+  it("says of one banner that its image keeps the file and its link does not", async () => {
+    mountAdmin("/admin/media", {
+      kept: ["uploads/docs"],
+      linked: ["uploads/docs"],
+    })
+    const dialog = await openDialog("Törlés: docs")
+    const warning = within(dialog).getByRole("status")
+    expect(
+      await within(warning).findByText(hu.media.references.blocked_folder)
+    ).toBeInTheDocument()
+    expect(
+      within(warning).getByText(hu.media.references.linked_folder)
+    ).toBeInTheDocument()
+    expect(
+      within(warning)
+        .getAllByRole("list")
+        .map((list) => list.textContent)
+    ).toEqual([
+      "Partnerbanner: 2. „Példa Kft.”",
+      "Partnerbanner linkje: 2. „Példa Kft.”Esemény: Nyílt nap",
+    ])
+    expect(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    ).toBeDisabled()
+  })
+
   it("is offered only with the delete action, and the trash with restore", async () => {
     mountAdmin("/admin/media", { actions: ["list", "create", "edit"] })
     await screen.findByRole("button", { name: "URL másolása: a.pdf" })
@@ -470,6 +524,7 @@ describe("„Törlés” of the ticked rows", () => {
   it("asks once, moves what it may, names the refused and undoes the rest", async () => {
     const { sent } = mountAdmin("/admin/media", {
       referenced: ["uploads/b.pdf"],
+      linked: ["uploads/b.pdf"],
     })
     await tick("a\\.pdf")
     await tick("b\\.pdf")
@@ -482,7 +537,7 @@ describe("„Törlés” of the ticked rows", () => {
     expect(
       await within(dialog).findByText(hu.media.delete.references)
     ).toBeInTheDocument()
-    expect(dialog).toHaveTextContent("uploads/b.pdf: 1 helyen")
+    expect(dialog).toHaveTextContent("uploads/b.pdf: 3 helyen")
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Törlés így is" })
     )
@@ -508,6 +563,7 @@ describe("„Törlés” of the ticked rows", () => {
     const { sent } = mountAdmin("/admin/media", {
       kept: ["uploads/b.pdf"],
       referenced: ["uploads/b.pdf"],
+      linked: ["uploads/b.pdf"],
     })
     await tick("a\\.pdf")
     await tick("b\\.pdf")
@@ -522,7 +578,8 @@ describe("„Törlés” of the ticked rows", () => {
       "uploads/b.pdf (Partnerbanner: 2. „Példa Kft.”)"
     )
     expect(dialog).toHaveTextContent(hu.media.references.blocked_hint)
-    // The link of the kept entry is no reason to ask again.
+    // The links to the kept entry go on working: no reason to ask again.
+    expect(dialog).not.toHaveTextContent(hu.media.delete.references)
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Törlés" })
     )

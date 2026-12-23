@@ -35,7 +35,7 @@
 
 ADR 0056 §3 holds as it is: the question gives the number of entries (or the path when there is one) and, read when it opens, the entries that posts or pages name with the number of their places (ADR 0015 §5, References; its button says „Törlés így is” then); the notice gives what moved, with one „Visszavonás” that restores those items by their trash ids, the last one first, and names each refused entry with the reason.
 
-Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the question names menu items beside posts and pages, and names apart the entries that stay because a Diáktoll issue or a partner banner names them (research: DECISIONS R68 (D314), R70 (D332); [ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md) §5, the note on "References").
+Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the question names menu items beside posts and pages, and names apart the entries that stay because a Diáktoll issue or a partner banner names them (research: DECISIONS R68 (D314), R70 (D332); [ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md) §5, the note on "References"). It counts notices, partner banners' own links and events among the places of the others (research: DECISIONS R81 (D366)).
 
 ### 4. What this amends
 

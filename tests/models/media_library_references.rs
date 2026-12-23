@@ -3,8 +3,9 @@
 //! research: DECISIONS R68 (D314), R70 (D332); parity FILE-01, NEW-05): a
 //! Diáktoll issue's PDF and cover and a partner banner's image, live or in
 //! the trash, keep their file, and a folder that holds it, from a rename, a
-//! move, a delete and a permanent delete, and a menu item's link only shows
-//! in the list. The bodies of posts and pages are in
+//! move, a delete and a permanent delete, and the link of a menu item, a
+//! notice or a partner banner and an event's description only show in the
+//! list (R81 (D366)). The bodies of posts and pages are in
 //! `media_library_relocate.rs`. A step asks for the records between its
 //! first look at the volume and its rename, so another request can change
 //! the volume meanwhile: the last tests hold that query back with a lock on
@@ -134,6 +135,65 @@ async fn menu_item(ctx: &AppContext, name: &str, link: &str, place: i32, trashed
     .await
 }
 
+/// Stores an invented notice with `link` and returns its id.
+async fn notice(ctx: &AppContext, message: &str, link: &str, trashed: bool) -> i64 {
+    let deleted = deleted_at(trashed);
+    insert(
+        ctx,
+        &format!(
+            "INSERT INTO notices (message, link, priority, deleted_at) VALUES \
+             ('{message}', '{link}', 'low', {deleted}) RETURNING id"
+        ),
+    )
+    .await
+}
+
+/// Stores an invented banner of another image, at the 0-based `position`,
+/// with `link` behind it, and returns its id.
+async fn linked_banner(
+    ctx: &AppContext,
+    alt: &str,
+    link: &str,
+    position: i32,
+    trashed: bool,
+) -> i64 {
+    let id = banner(ctx, alt, "uploads/partnerek/más.png", position, trashed).await;
+    run(
+        ctx,
+        &format!("UPDATE banners SET link = '{link}' WHERE id = {id}"),
+    )
+    .await;
+    id
+}
+
+/// Stores an invented event of 2026-12-14 with `description` and returns its
+/// id.
+async fn event(ctx: &AppContext, title: &str, description: &str, trashed: bool) -> i64 {
+    let deleted = deleted_at(trashed);
+    insert(
+        ctx,
+        &format!(
+            "INSERT INTO events (title, description, color, starts_at, ends_at, deleted_at) VALUES \
+             ('{title}', '{description}', '#1e88e5', '2026-12-14 08:00:00 Europe/Budapest', \
+             '2026-12-14 09:00:00 Europe/Budapest', {deleted}) RETURNING id"
+        ),
+    )
+    .await
+}
+
+/// Stores one record of every kind that only links to the file at `address`,
+/// live and in the trash: a menu item, a notice, a partner banner by the link
+/// behind it and an event. The menu item and the banner get the 0-based
+/// `position`, which no other live one may have.
+pub(super) async fn linking_records(ctx: &AppContext, address: &str, position: i32) {
+    for trashed in [false, true] {
+        menu_item(ctx, "Logó", address, position, trashed).await;
+        notice(ctx, "Megjelent a logó", address, trashed).await;
+        linked_banner(ctx, "Minta Bt.", address, position, trashed).await;
+        event(ctx, "Logópályázat", &format!("A logó: {address}."), trashed).await;
+    }
+}
+
 /// Checks that a rename, a move and a delete of `target` are each refused
 /// for the records of the kind `keeper` that `labels` name, and change
 /// nothing: no entry of the volume, no trash, no activity entry.
@@ -253,7 +313,7 @@ async fn a_banners_image_stays_where_it_is_with_its_folder() {
 }
 
 #[tokio::test]
-async fn records_of_other_files_and_menu_items_refuse_nothing() {
+async fn records_of_other_files_and_every_kind_of_link_refuse_nothing() {
     with_app(|_router, ctx| async move {
         let (volume, uploads) = volume_with_named_files();
         let settings = volume.settings();
@@ -271,7 +331,19 @@ async fn records_of_other_files_and_menu_items_refuse_nothing() {
             let place = i32::try_from(place).expect("few");
             banner(&ctx, "Másik", image, place, false).await;
         }
-        menu_item(&ctx, "Logó", "/storage/uploads/logók/a_b.png", 0, false).await;
+        // Every link names the entry at each of its places below.
+        for (address, place) in [
+            ("logók/a_b.png", 10),
+            ("logók/c.png", 11),
+            ("üres/c.png", 12),
+        ] {
+            linking_records(&ctx, &format!("/storage/uploads/{address}"), place).await;
+        }
+        let named = async |target: &str| {
+            references_of(&ctx.db, settings, &path(target))
+                .await
+                .expect("read")
+        };
         let renamed = rename(
             &ctx.db,
             Actor::System,
@@ -283,16 +355,33 @@ async fn records_of_other_files_and_menu_items_refuse_nothing() {
         .await
         .expect("renamed");
         assert_eq!(renamed.path.as_str(), "uploads/logók/c.png");
-        delete(
+        assert_eq!(named("uploads/logók/c.png").await.len(), 8);
+        let moved = move_entry(
             &ctx.db,
             Actor::System,
             None,
             settings,
             &path("uploads/logók/c.png"),
+            &path("uploads/üres"),
+        )
+        .await
+        .expect("moved");
+        assert_eq!(moved.path.as_str(), "uploads/üres/c.png");
+        // The folder whole: a link to a file in it refuses nothing either.
+        assert_eq!(named("uploads/üres").await.len(), 8);
+        let folder = delete(
+            &ctx.db,
+            Actor::System,
+            None,
+            settings,
+            &path("uploads/üres"),
         )
         .await
         .expect("deleted");
-        assert!(!uploads.join("logók/c.png").exists());
+        assert!(!uploads.join("üres").exists());
+        purge(&ctx.db, Actor::System, None, settings, folder)
+            .await
+            .expect("purged");
     })
     .await;
 }
@@ -353,8 +442,8 @@ async fn an_item_that_a_record_still_needs_is_not_deleted_for_good() {
         assert_eq!(refused.keeper, Keeper::DiaktollIssue);
         assert_eq!(refused.records.names, ["2026. 12. 14. „Téli szám”"]);
         run(&ctx, "UPDATE diaktoll_issues SET cover_image = NULL").await;
-        // A menu item's link refuses nothing.
-        menu_item(&ctx, "Logó", "/storage/uploads/logók/a_b.png", 0, false).await;
+        // What only links to it refuses nothing.
+        linking_records(&ctx, "/storage/uploads/logók/a_b.png", 0).await;
         purge(&ctx.db, Actor::System, None, settings, cover)
             .await
             .expect("purged");
@@ -647,6 +736,7 @@ async fn the_list_has_what_refuses_first_and_menu_links_in_every_spelling() {
                 date: None,
                 place: None,
                 trashed,
+                blocks: false,
             });
         }
         for (place, link) in [
@@ -675,6 +765,7 @@ async fn the_list_has_what_refuses_first_and_menu_links_in_every_spelling() {
                 date: chrono::NaiveDate::from_ymd_opt(2026, 12, 14),
                 place: None,
                 trashed: true,
+                blocks: true,
             },
             Reference {
                 table: ReferenceTable::Banners,
@@ -683,6 +774,7 @@ async fn the_list_has_what_refuses_first_and_menu_links_in_every_spelling() {
                 date: None,
                 place: Some(1),
                 trashed: false,
+                blocks: true,
             },
             Reference {
                 table: ReferenceTable::Banners,
@@ -691,6 +783,7 @@ async fn the_list_has_what_refuses_first_and_menu_links_in_every_spelling() {
                 date: None,
                 place: None,
                 trashed: true,
+                blocks: true,
             },
         ];
         let expected: Vec<Reference> = blocking.into_iter().chain(expected).collect();
@@ -705,6 +798,147 @@ async fn the_list_has_what_refuses_first_and_menu_links_in_every_spelling() {
             .expect("read");
         assert_eq!(found[..3], expected[..3]);
         assert_eq!(found.len(), expected.len() + 2);
+    })
+    .await;
+}
+
+/// The spellings of the address of `uploads/logók/a_b.png` that a link or a
+/// plain text may hold, each with whether the record that holds it below is
+/// in the trash.
+const SPELLINGS: [(&str, bool); 5] = [
+    ("/storage/uploads/logók/a_b.png", false),
+    ("/storage/uploads/log%C3%B3k/a_b.png", true),
+    ("/storage/uploads/log%c3%b3k/a_b.png?v=2", false),
+    (
+        "https://verseghy-gimnazium.net/storage/uploads/log%C3%B3k/a_b.png#x",
+        true,
+    ),
+    (
+        "https://verseghy-gimnazium.net/storage/uploads/logók/a_b.png",
+        false,
+    ),
+];
+
+/// Addresses that lead elsewhere than to `uploads/logók/a_b.png`; the first
+/// two lead to another file of its folder.
+const OTHER_ADDRESSES: [&str; 4] = [
+    "/storage/uploads/logók/a_b.png2",
+    "/storage/uploads/logók/aXb.png",
+    "/storage/uploads/logók2/a_b.png",
+    "/logók/a_b.png",
+];
+
+#[tokio::test]
+async fn notices_banner_links_and_events_are_listed_in_every_spelling() {
+    with_app(|_router, ctx| async move {
+        let (volume, _uploads) = volume_with_named_files();
+        let settings = volume.settings();
+        let reference = |table, id, title: &str, trashed| Reference {
+            table,
+            id,
+            title: title.to_owned(),
+            date: None,
+            place: None,
+            trashed,
+            blocks: false,
+        };
+        let (mut notices, mut banners, mut events) = (Vec::new(), Vec::new(), Vec::new());
+        for (place, (address, trashed)) in SPELLINGS.into_iter().enumerate() {
+            let position = i32::try_from(place).expect("few");
+            let id = notice(&ctx, "Új szabályzat", address, trashed).await;
+            notices.push(reference(
+                ReferenceTable::Notices,
+                id,
+                "Új szabályzat",
+                trashed,
+            ));
+            let id = linked_banner(&ctx, "Példa Kft.", address, position, trashed).await;
+            banners.push(Reference {
+                place: (!trashed).then(|| i64::from(position) + 1),
+                ..reference(ReferenceTable::Banners, id, "Példa Kft.", trashed)
+            });
+            // Among words, at the end of the text, and before an ellipsis
+            // typed as full stops in a quotation.
+            for text in [
+                format!("Jelentkezés (lásd: {address}), péntekig."),
+                format!("Jelentkezés:\n{address}"),
+                format!("A felhívás: „Jelentkezés itt: {address}...“"),
+            ] {
+                let id = event(&ctx, "Nyílt nap", &text, trashed).await;
+                events.push(reference(ReferenceTable::Events, id, "Nyílt nap", trashed));
+            }
+        }
+        for (place, address) in OTHER_ADDRESSES.into_iter().enumerate() {
+            let position = i32::try_from(place + 10).expect("few");
+            notice(&ctx, "Más", address, false).await;
+            linked_banner(&ctx, "Más", address, position, false).await;
+            event(&ctx, "Más", &format!("Lásd: {address}."), false).await;
+        }
+        // Without a link or a description there is nothing to read.
+        run(
+            &ctx,
+            "INSERT INTO notices (message, priority) VALUES ('Link nélkül', 'low'); \
+             INSERT INTO events (title, color, starts_at, ends_at) VALUES \
+             ('Leírás nélkül', '#1e88e5', CURRENT_TIMESTAMP(0), CURRENT_TIMESTAMP(0))",
+        )
+        .await;
+
+        let expected: Vec<Reference> = [notices, banners, events].concat();
+        let found = references_of(&ctx.db, settings, &path("uploads/logók/a_b.png"))
+            .await
+            .expect("read");
+        assert_eq!(found, expected);
+        // The folder is named by the same records, and by those that link to
+        // its other files.
+        let found = references_of(&ctx.db, settings, &path("uploads/logók"))
+            .await
+            .expect("read");
+        assert_eq!(found.len(), expected.len() + 2 * 3);
+        assert!(expected.iter().all(|reference| found.contains(reference)));
+        assert!(found.iter().all(|reference| !reference.blocks));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_banner_whose_image_and_link_name_the_file_is_listed_for_both() {
+    with_app(|_router, ctx| async move {
+        let (volume, _uploads) = volume_with_named_files();
+        let settings = volume.settings();
+        let file = "uploads/logók/a_b.png";
+        let id = banner(&ctx, "Példa Kft.", file, 0, false).await;
+        run(
+            &ctx,
+            "UPDATE banners SET link = '/storage/uploads/log%C3%B3k/a_b.png'",
+        )
+        .await;
+        let named = |blocks| Reference {
+            table: ReferenceTable::Banners,
+            id,
+            title: "Példa Kft.".to_owned(),
+            date: None,
+            place: Some(1),
+            trashed: false,
+            blocks,
+        };
+        for target in [file, "uploads/logók"] {
+            let found = references_of(&ctx.db, settings, &path(target))
+                .await
+                .expect("read");
+            assert_eq!(found, [named(true), named(false)], "{target}");
+            // The refusal names it once, for its image.
+            let labels = ["1. „Példa Kft.”"];
+            assert_stays(&ctx, &volume, target, Keeper::Banner, (&[id], &labels)).await;
+        }
+        // With another image its link alone refuses nothing.
+        run(&ctx, "UPDATE banners SET image = 'uploads/más.png'").await;
+        let found = references_of(&ctx.db, settings, &path(file))
+            .await
+            .expect("read");
+        assert_eq!(found, [named(false)]);
+        delete(&ctx.db, Actor::System, None, settings, &path(file))
+            .await
+            .expect("deleted");
     })
     .await;
 }
