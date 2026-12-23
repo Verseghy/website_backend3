@@ -2,11 +2,21 @@
  * The date and time input of an event's start and end in ra-core's form
  * (ADR 0010, ADR 0021 §5): it shows and reads the Hungarian form on the
  * 24-hour clock, gives the form the API's `YYYY-MM-DD HH:MM:SS`, never
- * converts the time, and never lets a text that names no time be saved. On
- * the event form it is tested in `events/EventForm.test.tsx`. jsdom has no
- * calendar popup, so `showPicker` is a stub.
+ * converts the time, and never lets a text that names no time be saved; and
+ * its calendar button opens the admin's own calendar
+ * (`src/components/day-calendar/`, whose keyboard and words are tested
+ * there), whose picked day keeps the field's time. On the event form it is
+ * tested in `events/EventForm.test.tsx`, and in a browser in
+ * `e2e/event-forms.spec.ts`.
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -14,8 +24,9 @@ import {
   ResourceContextProvider,
   required,
 } from "ra-core"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
+import { CalendarClockProvider } from "@/components/day-calendar/CalendarClock"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 
@@ -27,8 +38,12 @@ const LABEL = hu.resources.events.fields.starts_at
 /** The error of a text that names no time. */
 const INVALID = hu.app.form.invalid_wall_time
 
+/** The browser's clock in every test: 2026-12-21 in Budapest. */
+const NOW = Date.parse("2026-12-21T10:00:00Z")
+
 /**
- * Mounts a form with one date and time input and a save button.
+ * Mounts a form with one date and time input and a save button, under the
+ * layout's calendar clock at {@link NOW}.
  *
  * @param wall - the form's initial value.
  * @param props - further props of the input.
@@ -40,12 +55,18 @@ function mountForm(wall: unknown, props: Partial<WallTimeInputProps> = {}) {
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
     >
-      <ResourceContextProvider value="events">
-        <Form record={{ starts_at: wall }} onSubmit={onSubmit}>
-          <WallTimeInput source="starts_at" pickedTime="00:00:00" {...props} />
-          <button type="submit">{hu.ra.action.save}</button>
-        </Form>
-      </ResourceContextProvider>
+      <CalendarClockProvider now={() => NOW}>
+        <ResourceContextProvider value="events">
+          <Form record={{ starts_at: wall }} onSubmit={onSubmit}>
+            <WallTimeInput
+              source="starts_at"
+              pickedTime="00:00:00"
+              {...props}
+            />
+            <button type="submit">{hu.ra.action.save}</button>
+          </Form>
+        </ResourceContextProvider>
+      </CalendarClockProvider>
     </CoreAdminContext>
   )
   return onSubmit
@@ -54,9 +75,26 @@ function mountForm(wall: unknown, props: Partial<WallTimeInputProps> = {}) {
 /** The text field. */
 const field = () => screen.getByRole("textbox", { name: new RegExp(LABEL) })
 
-/** The invisible native date input behind the field. */
-const native = () =>
-  document.querySelector<HTMLInputElement>('input[type="date"]')
+/** The field's calendar button. */
+const opener = () => screen.getByRole("button", { name: LABEL })
+
+/**
+ * Opens the calendar with its button.
+ *
+ * @returns the calendar's dialog.
+ */
+async function openCalendar() {
+  await userEvent.click(opener())
+  return screen.findByRole("dialog", { name: hu.app.form.calendar.label })
+}
+
+/**
+ * A day's button of the open calendar.
+ *
+ * @param name - its name, such as „2026. október 24., szombat”.
+ * @returns the button.
+ */
+const day = (name: string) => screen.getByRole("button", { name })
 
 /** Presses the save button. */
 const save = () =>
@@ -74,20 +112,6 @@ async function saved(onSubmit: ReturnType<typeof mountForm>): Promise<unknown> {
   })
   return (onSubmit.mock.calls[0]?.[0] as Record<string, unknown>).starts_at
 }
-
-/**
- * Picks a day in the browser's calendar.
- *
- * @param day - the day, `YYYY-MM-DD`.
- */
-function pick(day: string): void {
-  fireEvent.change(native() as HTMLInputElement, { target: { value: day } })
-}
-
-afterEach(() => {
-  // The stub of the calendar test; jsdom has no `showPicker` of its own.
-  Reflect.deleteProperty(HTMLInputElement.prototype, "showPicker")
-})
 
 describe("WallTimeInput", () => {
   it("shows the form's wall time in the Hungarian form on the 24-hour clock, whatever the browser's language", () => {
@@ -232,47 +256,71 @@ describe("WallTimeInput", () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
-  it("opens the browser's day calendar from a button named like the field, and keeps the time", async () => {
-    const showPicker = vi.fn()
-    Object.defineProperty(HTMLInputElement.prototype, "showPicker", {
-      configurable: true,
-      value: showPicker,
-    })
+  it("shows a value that is no wall time as it is", () => {
+    mountForm("holnap")
+    expect(field()).toHaveValue("holnap")
+  })
+})
+
+describe("the calendar of WallTimeInput", () => {
+  it("opens the admin's calendar on the field's day from a button named like the field, and keeps the time", async () => {
     const onSubmit = mountForm("2026-10-24 14:05:52")
-    // A day calendar, not a date and time one, which would show the
-    // browser's clock.
-    expect(native()).toHaveValue("2026-10-24")
-    expect(native()).toHaveAttribute("tabindex", "-1")
-    expect(document.querySelector('input[type="datetime-local"]')).toBeNull()
+    // No hidden input of the browser's own pickers, whose popups follow the
+    // browser's language and clock.
+    expect(
+      document.querySelector('input[type="date"], input[type="datetime-local"]')
+    ).toBeNull()
+    expect(opener()).toHaveAttribute("aria-haspopup", "dialog")
 
-    await userEvent.click(screen.getByRole("button", { name: LABEL }))
-    expect(showPicker).toHaveBeenCalledTimes(1)
-    expect(showPicker.mock.contexts[0]).toBe(native())
+    const dialog = await openCalendar()
+    expect(within(dialog).getByRole("grid")).toHaveAccessibleName(
+      "2026. október"
+    )
+    expect(
+      within(dialog)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent)
+    ).toEqual(["H", "K", "Sze", "Cs", "P", "Szo", "V"])
+    const held = day("2026. október 24., szombat")
+    expect(held.closest("td")).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => {
+      expect(held).toHaveFocus()
+    })
 
-    pick("2026-12-06")
-    expect(field()).toHaveValue("2026. 12. 06. 14:05:52")
+    // A week later, with the keyboard.
+    await userEvent.keyboard("{ArrowDown}{Enter}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(field()).toHaveValue("2026. 10. 31. 14:05:52")
+    expect(opener()).toHaveFocus()
     await save()
-    expect(await saved(onSubmit)).toBe("2026-12-06 14:05:52")
+    expect(await saved(onSubmit)).toBe("2026-10-31 14:05:52")
   })
 
   it("keeps a typed time that the form has not saved yet", async () => {
     const onSubmit = mountForm(undefined)
     await userEvent.type(field(), "2026. 10. 24. 9:30")
-    pick("2026-12-06")
-    expect(field()).toHaveValue("2026. 12. 06. 09:30")
+    await openCalendar()
+    await userEvent.click(day("2026. október 5., hétfő"))
+    expect(field()).toHaveValue("2026. 10. 05. 09:30")
     await save()
-    expect(await saved(onSubmit)).toBe("2026-12-06 09:30:00")
+    expect(await saved(onSubmit)).toBe("2026-10-05 09:30:00")
   })
 
   it.each([
     ["the start", "00:00:00", "2026. 12. 06. 00:00", "2026-12-06 00:00:00"],
     ["the end", "23:59:00", "2026. 12. 06. 23:59", "2026-12-06 23:59:00"],
   ])(
-    "gives a day picked for an empty field the whole-day time of %s (EVT-03)",
+    "opens on today's Budapest day over an empty field, and gives a picked day the whole-day time of %s (EVT-03)",
     async (_which, pickedTime, shown, wall) => {
       const onSubmit = mountForm(undefined, { pickedTime })
-      expect(native()).toHaveValue("")
-      pick("2026-12-06")
+      const dialog = await openCalendar()
+      await waitFor(() => {
+        expect(day("2026. december 21., hétfő")).toHaveFocus()
+      })
+      expect(dialog.querySelector('td[aria-selected="true"]')).toBeNull()
+      await userEvent.click(day("2026. december 6., vasárnap"))
       expect(field()).toHaveValue(shown)
       await save()
       expect(await saved(onSubmit)).toBe(wall)
@@ -287,15 +335,126 @@ describe("WallTimeInput", () => {
     await userEvent.type(field(), "x")
     await userEvent.tab()
     expect(screen.getByText(INVALID)).toBeVisible()
-    pick("2026-12-06")
+    await openCalendar()
+    await userEvent.click(day("2026. december 6., vasárnap"))
     expect(field()).toHaveValue("2026. 12. 06. 23:59")
     expect(screen.queryByText(INVALID)).toBeNull()
     await save()
     expect(await saved(onSubmit)).toBe("2026-12-06 23:59:00")
   })
 
-  it("shows a value that is no wall time as it is", () => {
-    mountForm("holnap")
-    expect(field()).toHaveValue("holnap")
+  it("opens on a day that was typed without a time", async () => {
+    mountForm("2026-10-24 14:05:00")
+    await userEvent.clear(field())
+    await userEvent.type(field(), "2027. 3. 5.")
+    await openCalendar()
+    await waitFor(() => {
+      expect(day("2027. március 5., péntek")).toHaveFocus()
+    })
+  })
+
+  it.each([
+    // The clocks go forward: 02:30 does not exist on the last Sunday of
+    // March. Only the server knows that, and refuses it at the field.
+    [
+      "2026-03-28 02:30:00",
+      "2026. március 29., vasárnap",
+      "2026-03-29 02:30:00",
+    ],
+    ["2026-03-29 23:59:00", "2026. március 30., hétfő", "2026-03-30 23:59:00"],
+    [
+      "2026-03-30 00:00:00",
+      "2026. március 29., vasárnap",
+      "2026-03-29 00:00:00",
+    ],
+    // The clocks go back: 02:30 exists twice on the last Sunday of October,
+    // and the server takes the earlier one.
+    [
+      "2026-10-24 02:30:00",
+      "2026. október 25., vasárnap",
+      "2026-10-25 02:30:00",
+    ],
+    ["2026-10-25 23:59:00", "2026. október 26., hétfő", "2026-10-26 23:59:00"],
+    [
+      "2026-10-26 00:00:00",
+      "2026. október 25., vasárnap",
+      "2026-10-25 00:00:00",
+    ],
+  ])(
+    "from %s picks %s as it is, at the same time, across a change of the clocks",
+    async (wall, name, expected) => {
+      const onSubmit = mountForm(wall)
+      await openCalendar()
+      await userEvent.click(day(name))
+      await save()
+      expect(await saved(onSubmit)).toBe(expected)
+    }
+  )
+
+  it.each([
+    ["1848-03-15 08:00:00", "1848. március 15., szerda", "1848-03-16 08:00:00"],
+    [
+      "1969-12-31 23:59:00",
+      "1969. december 31., szerda",
+      "1970-01-01 23:59:00",
+    ],
+    [
+      "9999-12-30 12:00:00",
+      "9999. december 30., csütörtök",
+      "9999-12-31 12:00:00",
+    ],
+  ])(
+    "opens on the day of %s, before 1970 or far ahead, and picks the next one",
+    async (wall, name, next) => {
+      const onSubmit = mountForm(wall)
+      await openCalendar()
+      await waitFor(() => {
+        expect(day(name)).toHaveFocus()
+      })
+      await userEvent.keyboard("{ArrowRight}{Enter}")
+      await save()
+      expect(await saved(onSubmit)).toBe(next)
+    }
+  )
+
+  it.each([
+    ["Escape", () => userEvent.keyboard("{ArrowRight}{Escape}")],
+    ["a click outside", () => userEvent.click(document.body)],
+  ])(
+    "keeps what the field holds, to the second, and shows no error when %s closes it without a choice",
+    async (_how, close) => {
+      const onSubmit = mountForm("2026-09-01 00:00:52")
+      await openCalendar()
+      await waitFor(() => {
+        expect(day("2026. szeptember 1., kedd")).toHaveFocus()
+      })
+      await close()
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull()
+      })
+      expect(field()).toHaveValue("2026. 09. 01. 00:00:52")
+      expect(field()).toBeValid()
+      await save()
+      expect(await saved(onSubmit)).toBe("2026-09-01 00:00:52")
+    }
+  )
+
+  it("puts nothing into an empty field when it closes without a choice", async () => {
+    const onSubmit = mountForm(undefined)
+    await openCalendar()
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(field()).toHaveValue("")
+    await save()
+    expect((await saved(onSubmit)) ?? null).toBeNull()
+  })
+
+  it("stays closed while the field is disabled", async () => {
+    mountForm("2026-10-24 14:05:00", { disabled: true })
+    expect(opener()).toBeDisabled()
+    await userEvent.click(opener())
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 })

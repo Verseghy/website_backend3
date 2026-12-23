@@ -13,7 +13,6 @@ import { describe, expect, it } from "vitest"
 import {
   CLEAR_KEYS,
   CLEAR_KEY_SHORTCUTS,
-  repeatsEnter,
   searchTextAfter,
   slotKeyAction,
   typesCharacter,
@@ -180,25 +179,6 @@ describe("a key pressed on a slot's button", () => {
       })
     }
     expect(CLEAR_KEY_SHORTCUTS).toBe("Delete Backspace")
-  })
-})
-
-describe("a held key", () => {
-  it("is a repeated Enter only for an Enter after the first", () => {
-    expect(repeatsEnter({ key: "Enter", repeat: false })).toBe(false)
-    expect(repeatsEnter({ key: "Enter", repeat: true })).toBe(true)
-  })
-
-  it("is never one for another key, held or not", () => {
-    fc.assert(
-      fc.property(
-        fc.oneof(oneCodePoint, keyName).filter((key) => key !== "Enter"),
-        fc.boolean(),
-        (key, repeat) => {
-          expect(repeatsEnter({ key, repeat })).toBe(false)
-        }
-      )
-    )
   })
 })
 

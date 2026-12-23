@@ -1,9 +1,11 @@
 /**
  * The admin's calendar in jsdom: its Hungarian words and Monday-first
  * columns, the keyboard of the WAI-ARIA date picker, the month buttons, and
- * the popup of `DayCalendarButton` with the day it opens on. Its use in a
- * form is in `src/resources/DateInput.test.tsx`, and in a real browser in
- * `e2e/canteen-day-form.spec.ts` and `e2e/users.spec.ts`.
+ * the popup of `DayCalendarButton` with the day it opens on, the focus that
+ * is back on the button at once, and a held Enter. Its use in a form is in
+ * `src/resources/DateInput.test.tsx` and `WallTimeInput.test.tsx`, and in a
+ * real browser in `e2e/canteen-day-form.spec.ts`, `e2e/event-forms.spec.ts`
+ * and `e2e/users.spec.ts`.
  */
 import {
   fireEvent,
@@ -15,10 +17,11 @@ import {
 import userEvent from "@testing-library/user-event"
 import { CoreAdminContext } from "ra-core"
 import { useId, useState, type ReactNode } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import { fadePopupsForever } from "@/test/fading-popups"
 
 import { CalendarClockProvider, FALLBACK_DAY } from "./CalendarClock"
 import { DayCalendar, DayCalendarButton } from "./DayCalendar"
@@ -338,6 +341,69 @@ describe("DayCalendarButton", () => {
     await userEvent.click(opener())
     await screen.findByRole("dialog")
     expect(grid()).toHaveAccessibleName("2026. október")
+  })
+
+  it.each([
+    ["Enter picks a day", "{ArrowDown}{Enter}", "2026-10-31"],
+    ["Escape closes it", "{Escape}", "2026-10-24"],
+  ])(
+    "has given the focus back already when %s, while the popup fades out",
+    async (_how, keys, held) => {
+      fadePopupsForever()
+      mountButton("2026-10-24", Date.parse("2026-12-21T10:00:00Z"))
+      await userEvent.click(opener())
+      await waitFor(() => {
+        expect(focused()).toBe(day("2026. október 24., szombat"))
+      })
+      await userEvent.keyboard(keys)
+      // The popup is still there, and no longer holds the focus.
+      expect(grid()).toBeInTheDocument()
+      expect(opener()).toHaveFocus()
+      expect(screen.getByRole("status")).toHaveTextContent(held)
+    }
+  )
+
+  it("leaves the focus on what a click outside it chose", async () => {
+    mountButton("2026-10-24", Date.parse("2026-12-21T10:00:00Z"))
+    const elsewhere = document.createElement("input")
+    document.body.append(elsewhere)
+    onTestFinished(() => {
+      elsewhere.remove()
+    })
+    await userEvent.click(opener())
+    await screen.findByRole("dialog")
+    await userEvent.click(elsewhere)
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(elsewhere).toHaveFocus()
+    expect(screen.getByRole("status")).toHaveTextContent("2026-10-24")
+  })
+
+  it("opens and picks once however long Enter is held", async () => {
+    const user = userEvent.setup()
+    mountButton("2026-10-24", Date.parse("2026-12-21T10:00:00Z"))
+    opener().focus()
+    await user.keyboard("{Enter>8}")
+    const from = await screen.findByRole("button", {
+      name: "2026. október 24., szombat",
+    })
+    await waitFor(() => {
+      expect(from).toHaveFocus()
+    })
+    // Still held down, now on the day. By hand: user-event starts each of
+    // its calls with a press that is no repeat. fireEvent answers false for
+    // an event whose default, the button's press, was prevented.
+    expect(fireEvent.keyDown(from, { key: "Enter", repeat: true })).toBe(false)
+    expect(from).toHaveFocus()
+
+    // The next press of its own picks, and its repeats open nothing.
+    await user.keyboard("{/Enter}{ArrowRight}{Enter>8/}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(screen.getByRole("status")).toHaveTextContent("2026-10-25")
+    expect(opener()).toHaveFocus()
   })
 
   it("cannot be opened while the field is disabled", async () => {

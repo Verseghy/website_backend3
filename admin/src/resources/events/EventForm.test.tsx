@@ -12,13 +12,7 @@
  * `e2e/event-forms.spec.ts` against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -38,6 +32,12 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+
+/**
+ * The admin's clock: 2026-12-21 in Budapest, the month that the calendar
+ * opens on over an empty field.
+ */
+const NOW = Date.parse("2026-12-21T10:00:00Z")
 
 /**
  * An invented event whose end has a legacy picker second (ADR 0010,
@@ -172,7 +172,7 @@ function mount(
         queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
-        now={() => 0}
+        now={() => NOW}
         sessionExpiry={sessionExpiry}
       />
     ),
@@ -200,13 +200,17 @@ const endInput = () => screen.getByRole("textbox", { name: /^Vége/ })
 /**
  * Picks a day in the calendar of the start or the end.
  *
- * @param which - 0 for the start, 1 for the end.
- * @param day - the day, `YYYY-MM-DD`.
+ * @param field - the start of the field's label, which names its calendar
+ *   button too.
+ * @param day - the day's name in the calendar, such as
+ *   „2026. december 1., kedd”, in the month that it opens on.
  */
-function pickDay(which: 0 | 1, day: string): void {
-  const calendar =
-    document.querySelectorAll<HTMLInputElement>('input[type="date"]')[which]
-  fireEvent.change(calendar as HTMLInputElement, { target: { value: day } })
+async function pickDay(field: RegExp, day: string): Promise<void> {
+  await userEvent.click(screen.getByRole("button", { name: field }))
+  await userEvent.click(await screen.findByRole("button", { name: day }))
+  await waitFor(() => {
+    expect(screen.queryByRole("grid")).toBeNull()
+  })
 }
 
 /**
@@ -295,8 +299,8 @@ describe("creating an event", () => {
     const { saves } = mount("/admin/events/create")
     await userEvent.type(await titleInput(), "Cukrászati próbanap")
     await userEvent.type(colourInput(), "#43A047")
-    pickDay(0, "2026-12-01")
-    pickDay(1, "2026-12-01")
+    await pickDay(/^Kezdete/, "2026. december 1., kedd")
+    await pickDay(/^Vége/, "2026. december 1., kedd")
     expect(startInput()).toHaveValue("2026. 12. 01. 00:00")
     expect(endInput()).toHaveValue("2026. 12. 01. 23:59")
     await click(save_and_back)
@@ -385,7 +389,7 @@ describe("editing an event", () => {
   it("keeps the time of a newly picked day", async () => {
     const { saves } = mount("/admin/events/7")
     await titleInput()
-    pickDay(0, "2026-10-23")
+    await pickDay(/^Kezdete/, "2026. október 23., péntek")
     expect(startInput()).toHaveValue("2026. 10. 23. 19:00")
     await click(save_and_edit)
     await waitFor(() => {

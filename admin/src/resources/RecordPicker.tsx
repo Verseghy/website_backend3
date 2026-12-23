@@ -27,6 +27,13 @@
  *   {@link RecordPickerControl} is the same field over a value that its
  *   caller holds, for one item of a list input that is one value of the form
  *   (a canteen day's dish slots).
+ *
+ * The keyboard: Enter chooses the highlighted record, once however long it is
+ * held down; on one record that closes the popup, and Escape closes any. The
+ * focus is then back on the field's button at once, so that a Tab pressed
+ * right after goes on to the next field
+ * (`src/components/popup-focus/popup-focus.ts` says why Base UI's own return
+ * comes too late).
  */
 import { keepPreviousData } from "@tanstack/react-query"
 import { CheckIcon, XIcon } from "lucide-react"
@@ -44,6 +51,7 @@ import { get, useFormState } from "react-hook-form"
 
 import { FormError, FormField, FormLabel } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
+import { repeatsEnter, returnFocus } from "@/components/popup-focus/popup-focus"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -216,9 +224,13 @@ function Search({
   )
 
   const choose = (record: NamedRecord) => {
-    if (!isStale) {
-      onChoose(record)
-      // The next term replaces this one.
+    if (isStale) {
+      return
+    }
+    onChoose(record)
+    if (multiple) {
+      // The next term replaces this one. One record closes the popup, and the
+      // focus is back on the field's button by now.
       input.current?.focus()
       input.current?.select()
     }
@@ -229,7 +241,8 @@ function Search({
       return
     }
     event.preventDefault()
-    if (offered.length === 0) {
+    // A held Enter would take the record of several off again, and on again.
+    if (offered.length === 0 || repeatsEnter(event)) {
       return
     }
     if (step === undefined) {
@@ -382,6 +395,7 @@ export function RecordPickerControl({
   const labelId = useId()
   const actionId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const [isOpen, setOpen] = useState(false)
   // The names of the records picked here, until the server has answered them.
   const [picked, setPicked] = useState<readonly NamedRecord[]>([])
@@ -434,6 +448,7 @@ export function RecordPickerControl({
     setPicked((known) => [...known, record])
     if (!multiple) {
       give([record.id])
+      returnFocus(popup.current, trigger.current)
       setOpen(false)
     } else if (ids.includes(record.id)) {
       remove(record.id)
@@ -494,7 +509,17 @@ export function RecordPickerControl({
           ))}
         </ul>
       )}
-      <Popover open={isOpen} onOpenChange={setOpen}>
+      <Popover
+        open={isOpen}
+        onOpenChange={(next, { reason }) => {
+          if (!next && reason === "escape-key") {
+            // Only for Escape: a press outside the popup keeps its target,
+            // and Tab out of the popup moves the focus itself.
+            returnFocus(popup.current, trigger.current)
+          }
+          setOpen(next)
+        }}
+      >
         <PopoverTrigger
           ref={(button: HTMLButtonElement | null) => {
             trigger.current = button
@@ -506,6 +531,12 @@ export function RecordPickerControl({
           aria-describedby={describedBy === "" ? undefined : describedBy}
           disabled={disabled}
           onBlur={onBlur}
+          onKeyDown={(event) => {
+            // The Enter that chose is still down: it opens nothing.
+            if (repeatsEnter(event)) {
+              event.preventDefault()
+            }
+          }}
           render={
             <Button
               type="button"
@@ -516,7 +547,12 @@ export function RecordPickerControl({
         >
           <span id={actionId}>{t(action)}</span>
         </PopoverTrigger>
-        <PopoverContent align="start" aria-labelledby={labelId} className="p-0">
+        <PopoverContent
+          ref={popup}
+          align="start"
+          aria-labelledby={labelId}
+          className="p-0"
+        >
           <Search
             reference={reference}
             nameField={nameField}

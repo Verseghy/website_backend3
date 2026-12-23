@@ -45,9 +45,10 @@
  * included, and Enter chooses it, once however long it is held down. The
  * list is a `listbox` of `group`s, each named by its course. When a dish is
  * chosen, and when Escape closes the popup, the focus goes back to the slot's
- * button at once. Base UI's popover gives it back too, but only when the
- * popup has faded out: a Tab pressed before that would move inside the
- * closing popup and be lost, and the next dish would go into the same slot.
+ * button at once, not only when the popup has faded out, as Base UI's popover
+ * gives it back: a Tab pressed before that would be lost, and the next dish
+ * would go into the same slot
+ * (`src/components/popup-focus/popup-focus.ts`).
  *
  * The week editor's grid asks for two things more (ADR 0018 §4.2); the
  * single-day form has neither:
@@ -56,7 +57,7 @@
  *   one Tab stop, so Tab moves from slot to slot, row by row; a character
  *   typed on it opens the search with that character, and Delete or
  *   Backspace take the dish off, whose „×” is then no Tab stop
- *   (`./slot-keys.ts`, which also says which of this the ADR leaves open).
+ *   (`./slot-keys.ts`; confirmed as built, research: DECISIONS R80 (D364)).
  *   The search box's text is therefore kept here, not in the popup: the
  *   popup moves the focus into its box a frame after it opens, and the
  *   characters typed meanwhile reach the button.
@@ -101,6 +102,7 @@ import type { DishPickerOption } from "@/bindings/DishPickerOption"
 import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
 import { FormError, FormField, FormLabel } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
+import { repeatsEnter, returnFocus } from "@/components/popup-focus/popup-focus"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -124,7 +126,6 @@ import {
 } from "./dish-handlers"
 import {
   CLEAR_KEY_SHORTCUTS,
-  repeatsEnter,
   searchTextAfter,
   slotKeyAction,
 } from "./slot-keys"
@@ -824,25 +825,15 @@ export function DishPickerControl({
     }
   }
 
-  /**
-   * Gives the focus back to the slot's button as the popup closes. Base UI
-   * does so only once the popup has faded out and is gone; a Tab pressed
-   * before that would go to „Fogás” in the closing popup, and the focus would
-   * then return to this slot, where the next dish would replace this one.
-   * Only while the popup holds the focus: an inline create may be answered
-   * after the editor has moved on, whose focus stays where it is.
-   */
-  const returnFocus = () => {
-    if (popup.current?.contains(document.activeElement) === true) {
-      // Without a scroll, as Base UI's own return.
-      trigger.current?.focus({ preventScroll: true })
-    }
-  }
   const choose = (dish: PickedDish) => {
     setPicked((before) => [...before, dish])
     setSwitched(undefined)
     onChange(dish.id)
-    returnFocus()
+    // Now, not once the popup has faded out: a Tab pressed before that would
+    // go to „Fogás” in the closing popup, and the next dish would replace
+    // this one. An inline create may be answered after the editor has moved
+    // on, whose focus stays where it is.
+    returnFocus(popup.current, trigger.current)
     setOpen(false)
   }
   /**
@@ -960,7 +951,7 @@ export function DishPickerControl({
           } else if (reason === "escape-key") {
             // Only for Escape: a press outside the popup keeps its target,
             // and Tab out of the popup moves the focus itself.
-            returnFocus()
+            returnFocus(popup.current, trigger.current)
           }
           setOpen(next)
         }}

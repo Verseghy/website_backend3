@@ -1388,8 +1388,8 @@ export const hu = {
       // The week editor's keyboard: Tab from slot to slot, row by row, and
       // Enter on the highlighted dish (ADR 0018 §4.2, "Keyboard"); typing on
       // a slot, Delete and Backspace as
-      // `src/resources/dishes/slot-keys.ts` has them; and where the slot's
-      // course is switched.
+      // `src/resources/dishes/slot-keys.ts` has them (research: DECISIONS
+      // R80 (D364)); and where the slot's course is switched.
       keyboard:
         "Billentyűzettel: a Tab mezőről mezőre lép, sorról sorra. Ha egy mezőben gépelni kezdesz, megnyílik a keresés; a nyilakkal léphetsz a találatok között, az Enter a kiemelt ételt választja ki. A Delete vagy a Backspace kiüríti a mezőt. A mező fogását a keresésnél állíthatod át.",
       // The notice of a week save that the server stored.

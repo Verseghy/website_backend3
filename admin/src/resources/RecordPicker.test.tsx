@@ -2,13 +2,21 @@
  * The record picker in ra-core's form over a stub data provider (parity
  * POS-F01, POS-H11; ADR 0011 §3, ADR 0020): what it asks the server, what it
  * offers and in which order, what it gives the form, and how it shows a record
- * that is in the trash; and `RecordPickerControl`, the same field over a value
- * that its caller holds: what it gives the holder, which refusal it shows and
- * what it hands the holder's ref. In the post form it is tested in
- * `posts/PostForm.test.tsx`, and in a browser in `e2e/post-forms.spec.ts`.
+ * that is in the trash; that the focus is back on its button at once and a
+ * held Enter chooses once; and `RecordPickerControl`, the same field over a
+ * value that its caller holds: what it gives the holder, which refusal it
+ * shows and what it hands the holder's ref. In the post form it is tested in
+ * `posts/PostForm.test.tsx`, and in a browser in `e2e/post-forms.spec.ts` and
+ * `e2e/record-picker.spec.ts`.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -23,6 +31,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import { fadePopupsForever } from "@/test/fading-popups"
 
 import {
   RecordPicker,
@@ -432,6 +441,95 @@ describe("RecordPicker with one record", () => {
   })
 })
 
+describe("the keyboard of a popup that closes", () => {
+  /** Waits until the search box has the focus and Enter would choose. */
+  const answered = async () => {
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveFocus()
+      expect(screen.getAllByRole("option")).not.toHaveLength(0)
+      expect(screen.getByRole("listbox")).toHaveAttribute("aria-busy", "false")
+    })
+  }
+
+  it("has given the focus back to the field's button already, after Enter, a click and Escape, while the popup fades out", async () => {
+    fadePopupsForever()
+    const user = userEvent.setup()
+    mount(null, { props: { multiple: false } })
+    await user.click(opener(picker.choose))
+    await answered()
+    await user.keyboard("{Enter}")
+    expect(chosen()).toEqual(["cukor"])
+    // The popup is still there, and no longer holds the focus.
+    expect(screen.getByRole("combobox")).toBeInTheDocument()
+    expect(opener(picker.replace)).toHaveFocus()
+
+    await user.click(opener(picker.replace))
+    await answered()
+    await user.click(screen.getByRole("option", { name: "őz" }))
+    expect(chosen()).toEqual(["őz"])
+    expect(screen.getByRole("combobox")).toBeInTheDocument()
+    expect(opener(picker.replace)).toHaveFocus()
+
+    await user.keyboard("{Enter}")
+    await answered()
+    await user.keyboard("{Escape}")
+    expect(chosen()).toEqual(["őz"])
+    expect(screen.getByRole("combobox")).toBeInTheDocument()
+    expect(opener(picker.replace)).toHaveFocus()
+  })
+
+  it("does so after Escape on several records, whose popup Enter leaves open", async () => {
+    fadePopupsForever()
+    const user = userEvent.setup()
+    mount([])
+    await user.click(opener())
+    await answered()
+    await user.keyboard("{Enter}")
+    expect(chosen()).toEqual(["cukor"])
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    await user.keyboard("{Escape}")
+    expect(screen.getByRole("combobox")).toBeInTheDocument()
+    expect(opener()).toHaveFocus()
+  })
+
+  it.each([
+    ["one record", false],
+    ["several records", true],
+  ])(
+    "chooses once however long Enter is held on %s",
+    async (_what, multiple) => {
+      const user = userEvent.setup()
+      const { onSubmit } = mount(multiple ? [] : null, { props: { multiple } })
+      const button = opener(multiple ? picker.add : picker.choose)
+      button.focus()
+      // Held on the button: it only opens the popup.
+      await user.keyboard("{Enter>8}")
+      await answered()
+      // Still held down, now in the search box. By hand: user-event starts
+      // each of its calls with a press that is no repeat.
+      fireEvent.keyDown(screen.getByRole("combobox"), {
+        key: "Enter",
+        repeat: true,
+      })
+      expect(chosen()).toEqual([])
+
+      // The second record, so that a second choice, of the first one, shows;
+      // an even number of presses, which would take one of several off again.
+      await user.keyboard("{/Enter}{ArrowDown}{Enter>8/}")
+      expect(chosen()).toEqual(["csiga"])
+      if (multiple) {
+        expect(screen.getByRole("combobox")).toHaveFocus()
+        await user.keyboard("{Escape}")
+      }
+      await waitFor(() => {
+        expect(screen.queryByRole("combobox")).toBeNull()
+      })
+      expect(button).toHaveFocus()
+      expect(await saved(onSubmit)).toEqual(multiple ? [6] : 6)
+    }
+  )
+})
+
 describe("the field", () => {
   it("is described by its help text", () => {
     mount([], {
@@ -632,7 +730,9 @@ describe("RecordPickerControl", () => {
       expect(chosen()).toEqual(["őz"])
     })
     expect(opener(picker.replace)).not.toHaveAccessibleDescription()
-    await userEvent.click(screen.getByRole("button", { name: hu.ra.action.save }))
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.ra.action.save })
+    )
     await waitFor(() => {
       expect(opener(picker.replace)).toHaveAccessibleDescription(
         hu.errors.field_unavailable_record

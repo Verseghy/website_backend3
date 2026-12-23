@@ -3,14 +3,17 @@
  * ADR 0010, ADR 0021 §5): an event created with its start and end typed as
  * Budapest wall times in the Hungarian form, saved and shown back unchanged,
  * then edited, with the history showing both versions' times; a whole-day
- * event made with the calendar, 00:00 to 23:59; and a time that the clocks
- * skip when summer time starts and an end before the start, refused by the
- * server at their inputs in Hungarian.
+ * event made with the calendar, 00:00 to 23:59, with the keyboard alone, in
+ * Hungarian with Monday first; the calendar closed without a choice; and a
+ * time that the clocks skip when summer time starts and an end before the
+ * start, refused by the server at their inputs in Hungarian, while an hour
+ * that the clocks show twice is saved as typed.
  *
  * The browser runs in American English and in New York's time zone, so a
  * screen that used the browser's own date and time input, or converted a
  * wall time with the browser's zone, would show `10/24/2026, 7:00 PM` or a
- * time hours off, and would save another instant than the one typed.
+ * time hours off, and would save another instant than the one typed; and the
+ * browser's own calendar would be in English, with Sunday first.
  *
  * It needs the seed account. Each test's event is deleted for good when the
  * test ends (`written-events.ts`), and a test ends only once its page has
@@ -51,8 +54,8 @@ test.use({
  * The form's inputs.
  *
  * @param page - the test's page.
- * @returns the four text inputs, the textarea, and the two invisible
- *   calendars behind the start and the end.
+ * @returns the four text inputs, the textarea, the calendar buttons of the
+ *   start and the end, and the calendar that they open.
  */
 function inputs(page: Page) {
   return {
@@ -62,8 +65,9 @@ function inputs(page: Page) {
     color: page.getByRole("textbox", { name: "Szín", exact: true }),
     start: page.getByRole("textbox", { name: /^Kezdete/ }),
     end: page.getByRole("textbox", { name: /^Vége/ }),
-    startCalendar: page.locator('input[type="date"]').nth(0),
-    endCalendar: page.locator('input[type="date"]').nth(1),
+    startOpener: page.getByRole("button", { name: /^Kezdete/ }),
+    endOpener: page.getByRole("button", { name: /^Vége/ }),
+    calendar: page.getByRole("dialog", { name: "Dátum kiválasztása" }),
   }
 }
 
@@ -218,19 +222,79 @@ test.describe("the event forms", () => {
     ])
   })
 
-  test("make a whole-day event with the calendar, 00:00 to 23:59 (EVT-03)", async ({
+  test("make a whole-day event with the calendar and the keyboard alone, 00:00 to 23:59 (EVT-03)", async ({
     page,
   }) => {
     const unique = writtenEventTitle()
-    const { title, color, start, end, startCalendar, endCalendar } =
+    const { title, color, start, end, startOpener, endOpener, calendar } =
       inputs(page)
     await openCreate(page, unique)
     await title.fill(unique)
     await color.fill("#43A047")
-    // The calendar popup is the browser's own; its input takes the day.
-    await startCalendar.fill("2026-12-01")
-    await endCalendar.fill("2026-12-01")
+
+    // A time typed for the start puts the calendar on its day, the day on
+    // which Budapest's clocks go back. The button follows the field.
+    await start.fill("2026. 10. 25. 02:30")
+    await start.press("Tab")
+    await expect(startOpener).toBeFocused()
+    await page.keyboard.press("Enter")
+    await expect(calendar.getByRole("grid")).toHaveAccessibleName(
+      "2026. október"
+    )
+    await expect(calendar.getByRole("columnheader")).toHaveText([
+      "H",
+      "K",
+      "Sze",
+      "Cs",
+      "P",
+      "Szo",
+      "V",
+    ])
+    const focused = calendar.locator("button:focus")
+    await expect(focused).toHaveAccessibleName("2026. október 25., vasárnap")
+    await expect(calendar.locator('td[aria-selected="true"]')).toHaveText("25")
+
+    // Closed without a choice, with a Tab right after Escape, with no wait
+    // between them: the text stays, and the focus goes on from the button,
+    // not from the closing calendar.
+    await page.keyboard.press("ArrowRight")
+    await expect(focused).toHaveAccessibleName("2026. október 26., hétfő")
+    await page.keyboard.press("Escape")
+    await page.keyboard.press("Tab")
+    await expect(end).toBeFocused()
+    await expect(calendar).toBeHidden()
+    await expect(end).toBeFocused()
+    await expect(start).toHaveValue("2026. 10. 25. 02:30")
+
+    // A day typed alone names no time, but the calendar opens on it, and the
+    // picked day takes the time of a whole-day event.
+    await start.fill("2026. 11. 30.")
+    await start.press("Tab")
+    await page.keyboard.press("Enter")
+    await expect(focused).toHaveAccessibleName("2026. november 30., hétfő")
+    await page.keyboard.press("ArrowRight")
+    await expect(focused).toHaveAccessibleName("2026. december 1., kedd")
+    // Tab right after Enter, too.
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Tab")
+    await expect(end).toBeFocused()
+    await expect(calendar).toBeHidden()
+    await expect(end).toBeFocused()
     await expect(start).toHaveValue("2026. 12. 01. 00:00")
+
+    await end.fill("2026. 12. 01.")
+    await end.press("Tab")
+    await expect(endOpener).toBeFocused()
+    await page.keyboard.press("Enter")
+    await expect(focused).toHaveAccessibleName("2026. december 1., kedd")
+    // Held down: every `down` after the first is a repeat of the key, which
+    // opens nothing again.
+    await page.keyboard.down("Enter")
+    await expect(calendar).toBeHidden()
+    await expect(endOpener).toBeFocused()
+    await page.keyboard.down("Enter")
+    await page.keyboard.up("Enter")
+    await expect(calendar).toBeHidden()
     await expect(end).toHaveValue("2026. 12. 01. 23:59")
     expect(await save(page, GO_ON, "POST")).toMatchObject({
       status: 201,
@@ -243,16 +307,22 @@ test.describe("the event forms", () => {
     })
   })
 
-  test("refuse a time that the clocks skip and an end before the start, at their inputs", async ({
+  test("refuse a time that the clocks skip and an end before the start, at their inputs, and save an hour that they show twice", async ({
     page,
   }) => {
     const unique = writtenEventTitle()
-    const { title, color, start, end } = inputs(page)
+    const { title, color, start, end, startOpener, calendar } = inputs(page)
     await openCreate(page, unique)
     await title.fill(unique)
     await color.fill("#1E88E5")
-    // 02:30 on the last Sunday of March does not exist in Budapest.
-    await start.fill("2026. 03. 29. 02:30")
+    // 02:30 on the last Sunday of March does not exist in Budapest. The
+    // calendar offers the day and keeps the time: the server alone knows.
+    await start.fill("2026. 03. 28. 02:30")
+    await startOpener.click()
+    await calendar
+      .getByRole("button", { name: "2026. március 29., vasárnap" })
+      .click()
+    await expect(start).toHaveValue("2026. 03. 29. 02:30")
     await end.fill("2026. 03. 29. 04:00")
     expect(await save(page, GO_ON, "POST")).toMatchObject({
       status: 422,
@@ -278,5 +348,18 @@ test.describe("the event forms", () => {
         ends_at: "2026-03-29 04:00:00",
       },
     })
+
+    // 02:30 on the last Sunday of October exists twice: the server takes the
+    // earlier one (ADR 0010), and the form shows the time as it was typed.
+    await start.fill("2026. 10. 25. 02:30")
+    await end.fill("2026. 10. 25. 03:00")
+    expect(await save(page, GO_ON, "PUT")).toMatchObject({
+      status: 200,
+      body: {
+        starts_at: "2026-10-25 02:30:00",
+        ends_at: "2026-10-25 03:00:00",
+      },
+    })
+    await expect(start).toHaveValue("2026. 10. 25. 02:30")
   })
 })
