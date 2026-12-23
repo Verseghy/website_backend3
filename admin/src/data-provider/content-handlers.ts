@@ -2,10 +2,11 @@
  * The handlers that every resource with a rich-text body shares, so far the
  * posts and the pages (parity POS-C02, PAGE-02, EDIT-01; editor.md §4.5,
  * §7.7, §8.2): `getContent`, the record's body as the body editor loads it
- * (`GET <path>/<id>/content`, `serve_content`), and the `update` around the
- * resource's own, which notes what each stored save left as the record's
- * body (`./saved-bodies.ts`) and answers the record without the canary's
- * stored body. A slice registers them with one call of
+ * (`GET <path>/<id>/content`, `serve_content`), `uploadEditorImage`, an image
+ * for that body (`POST <path>/<id>/editor-images`, §10.1), and the `update`
+ * around the resource's own, which notes what each stored save left as the
+ * record's body (`./saved-bodies.ts`) and answers the record without the
+ * canary's stored body. A slice registers them with one call of
  * {@link createContentHandlers}, after `createWriteHandlers`, whose answers
  * it reads with {@link withStoredContent}.
  *
@@ -18,10 +19,12 @@
  */
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { ContentResponse } from "@/bindings/ContentResponse"
+import type { EditorImageResponse } from "@/bindings/EditorImageResponse"
 
 import type { ResourceHandlers } from "./data-provider"
 import {
   UnreadableAnswerError,
+  isCount,
   isRecord,
   recordPath,
   requestJson,
@@ -74,6 +77,26 @@ export function parseContent(value: unknown): ContentResponse | undefined {
   }
   return isContentRefusal(refusal) && content === ""
     ? { content, refusal }
+    : undefined
+}
+
+/**
+ * Reads the answer of an image upload.
+ *
+ * @param value - the body of the upload route.
+ * @returns the address and the size, or `undefined` when a member is missing
+ *   or has another type. Whether a body may name the address is the editor's
+ *   check (`src/rich-text/extensions/pending-images.ts`).
+ */
+export function parseEditorImage(
+  value: unknown
+): EditorImageResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { src, width, height } = value
+  return typeof src === "string" && isCount(width) && isCount(height)
+    ? { src, width, height }
     : undefined
 }
 
@@ -158,8 +181,10 @@ export interface ContentHandlersOptions {
  *
  * @param options - see {@link ContentHandlersOptions}.
  * @returns `getContent`, which reads `<path>/<id>/content` with the caller's
- *   signal and rejects an answer that {@link parseContent} cannot read with
- *   `UnreadableAnswerError`, and `update`, which calls the resource's own,
+ *   signal, and `uploadEditorImage`, which posts the file to
+ *   `<path>/<id>/editor-images` as the form's part `file`; both reject an
+ *   answer that {@link parseContent} or {@link parseEditorImage} cannot read
+ *   with `UnreadableAnswerError`. And `update`, which calls the resource's own,
  *   notes what the stored save left as the record's body (`noteSavedBody`)
  *   before ra-core hears of the save, and answers the record without
  *   `storedContent`. A refused save rejects as the resource's own does,
@@ -167,7 +192,9 @@ export interface ContentHandlersOptions {
  */
 export function createContentHandlers(
   options: ContentHandlersOptions
-): Required<Pick<ResourceHandlers, "getContent" | "update">> {
+): Required<
+  Pick<ResourceHandlers, "getContent" | "uploadEditorImage" | "update">
+> {
   const { resource, path, update, sentBody } = options
   return {
     async update(params, context) {
@@ -195,6 +222,25 @@ export function createContentHandlers(
       const target = `${recordPath(path, id)}/content`
       const { status, body } = await requestJson(context, target, signal)
       const data = parseContent(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
+    async uploadEditorImage({ id, file, signal }, context) {
+      const target = `${recordPath(path, id)}/editor-images`
+      const payload = new FormData()
+      payload.set("file", file)
+      const { status, body } = await requestJson(
+        context,
+        target,
+        signal,
+        payload
+      )
+      const data = parseEditorImage(body)
       if (data === undefined) {
         throw new UnreadableAnswerError(
           `${context.apiBaseUrl}${target}`,

@@ -270,6 +270,63 @@ describe("createContentHandlers", () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  describe("uploadEditorImage", () => {
+    const IMAGE = {
+      src: "/storage/uploads/pages/7/az%20udvar.png",
+      width: 1400,
+      height: 700,
+    }
+    const file = new File(["x"], "az udvar.png", { type: "image/png" })
+
+    it("sends the image as the form's one part and answers its address and size", async () => {
+      const { signal } = new AbortController()
+      const { data, fetch } = provider({ body: IMAGE, status: 201 })
+      await expect(
+        data.uploadEditorImage("pages", { id: 7, file, signal })
+      ).resolves.toEqual({ data: IMAGE })
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        "/api/admin/pages/7/editor-images",
+        expect.objectContaining({ method: "POST", signal })
+      )
+      const form = fetch.mock.calls[0]?.[1]?.body as FormData
+      expect([...form.keys()]).toEqual(["file"])
+      expect(form.get("file")).toMatchObject({
+        name: "az udvar.png",
+        type: "image/png",
+      })
+    })
+
+    it("rejects with the server's refusal", async () => {
+      const { data } = provider({
+        body: {
+          error: "image_corrupt",
+          description: "English text",
+          field: "file",
+          params: { format: "PNG" },
+        },
+        status: 422,
+      })
+      await expect(
+        data.uploadEditorImage("pages", { id: 7, file })
+      ).rejects.toMatchObject({ status: 422, message: "errors.image_corrupt" })
+    })
+
+    it.each([
+      null,
+      { ...IMAGE, src: null },
+      { ...IMAGE, width: "1400" },
+      { ...IMAGE, height: -1 },
+    ])("refuses the answer %j", async (body) => {
+      const { data } = provider({ body, status: 201 })
+      await expect(
+        data.uploadEditorImage("pages", { id: 7, file })
+      ).rejects.toMatchObject({
+        name: "UnreadableAnswerError",
+        url: "/api/admin/pages/7/editor-images",
+      })
+    })
+  })
+
   it("notes a sent body under the resource, which the server stored as it was", async () => {
     const { data, update } = provider()
     const values = { ...VALUES, content: "<p>Új</p>" }

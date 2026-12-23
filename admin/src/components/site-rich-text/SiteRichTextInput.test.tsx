@@ -13,17 +13,32 @@
  * then, the hint of an empty editor (§4.3 row 14), the read-only input, the
  * surface's two view buttons (§4.5, §11.3), whose layout
  * `EditingSurface.browser.test.tsx` measures, Ctrl+B, which is bold in the
- * body and the sidebar's shortcut elsewhere, and the „Előnézet” tab (§12.1),
- * whose own parts `BodyPreview.test.tsx` covers.
+ * body and the sidebar's shortcut elsewhere, the images uploaded into the
+ * body, which hold back a save while they are under way (§5.4), and the
+ * „Előnézet” tab (§12.1), whose own parts `BodyPreview.test.tsx` covers.
  */
-import { act, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  createEvent,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { TiptapEditorHTMLElement } from "@tiptap/core"
-import { CoreAdminContext, Form, ResourceContextProvider } from "ra-core"
+import {
+  CoreAdminContext,
+  Form,
+  ResourceContextProvider,
+  useNotificationContext,
+  type AuthProvider,
+} from "ra-core"
 import { useEffect, useState } from "react"
 import { useFormContext, type UseFormReturn } from "react-hook-form"
 import { describe, expect, it, vi } from "vitest"
 
+import { keyMessage } from "@/api/error-envelope"
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { LOADED_REVISION } from "@/data-provider/loaded-revision"
@@ -33,6 +48,11 @@ import {
   ConfirmedRefusalContext,
   type ConfirmedRefusal,
 } from "@/resources/history/LoadedRevision"
+import {
+  ImageUploadError,
+  type UploadedImage,
+  type UploadImage,
+} from "@/rich-text/extensions/pending-images"
 import { renderHungarian } from "@/test/render"
 
 import { SiteRichTextInput, UnreadRichTextGuard } from "./SiteRichTextInput"
@@ -63,6 +83,16 @@ function FormHandle({
   return null
 }
 
+/** Shows the keys of the notices, which the layout's own part translates. */
+function Notices() {
+  const { notifications } = useNotificationContext()
+  return (
+    <p data-testid="notices">
+      {notifications.map(({ message }) => String(message)).join(" ")}
+    </p>
+  )
+}
+
 /** Shows the state of the layout's sidebar, which the kit's own part shows. */
 function SidebarState() {
   return <p data-testid="sidebar-state">{useSidebar().state}</p>
@@ -90,27 +120,36 @@ function loadRevisionBody(value: string | null | undefined): void {
  * Mounts a post form with the body editor and a save button.
  *
  * @param options - `stored`: the served body; `refusal`: why it was refused;
- *   `readOnly`: the input's prop. The record is a post without a body
- *   member, as `PostResponse` is. The input stands in the layout's sidebar
- *   provider, as every screen does.
+ *   `readOnly`, `uploadImage`: the input's props; `canAccess`: what the
+ *   account may do, everything when left out. The record is a post without a
+ *   body member, as `PostResponse` is. The input stands in the layout's
+ *   sidebar provider, as every screen does.
  * @returns the form's `onSubmit` stub.
  */
 function mountInput({
   stored,
   refusal,
   readOnly,
+  uploadImage,
+  canAccess,
 }: {
   readonly stored: string | null | undefined
   readonly refusal?: ContentRefusal
   readonly readOnly?: boolean
+  readonly uploadImage?: UploadImage
+  readonly canAccess?: AuthProvider["canAccess"]
 }) {
   const onSubmit = vi.fn()
   renderHungarian(
     <CoreAdminContext
+      authProvider={
+        canAccess === undefined ? undefined : ({ canAccess } as AuthProvider)
+      }
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
     >
       <SidebarProvider>
         <SidebarState />
+        <Notices />
         <ResourceContextProvider value="posts">
           <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
             <SiteRichTextInput
@@ -120,6 +159,8 @@ function mountInput({
               stored={stored}
               refusal={refusal}
               readOnly={readOnly}
+              uploadImage={uploadImage}
+              measureImage={() => Promise.reject(new Error("no layout"))}
             />
             <FormHandle
               onForm={(context) => {
@@ -872,5 +913,133 @@ describe("the „Előnézet” tab", () => {
       })
     }
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+})
+
+describe("an image dropped into the body", () => {
+  const T = hu.editor.image
+  const PNG = new File(
+    [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])],
+    "udvar.png",
+    { type: "image/png" }
+  )
+  const IMAGE =
+    '<p><img src="/storage/uploads/posts/7/udvar.png" width="700" height="525" style="display: block; height: auto; margin: 0 auto; max-width: 100%; width: 700px"></p>'
+
+  /** Mounts the input over a request that the test answers. */
+  function mountUploads(canAccess?: AuthProvider["canAccess"]) {
+    const requests: {
+      readonly resolve: (image: UploadedImage) => void
+      readonly reject: (error: Error) => void
+    }[] = []
+    const onSubmit = mountInput({
+      stored: "<p>Régi hír</p>",
+      canAccess,
+      uploadImage: () =>
+        new Promise((resolve, reject) => {
+          requests.push({ resolve, reject })
+        }),
+    })
+    return { onSubmit, requests }
+  }
+
+  /** Drops the image below the text: jsdom has no layout, so no position. */
+  async function drop(): Promise<void> {
+    const content = await surface()
+    const editor = (content as TiptapEditorHTMLElement).editor
+    vi.spyOn(editor!.view, "posAtCoords").mockReturnValue(null)
+    const event = createEvent.drop(content, {
+      dataTransfer: { files: [PNG], types: ["Files"], getData: () => "" },
+    })
+    fireEvent(content, event)
+    expect(event.defaultPrevented).toBe(true)
+  }
+
+  it("holds back the save until it is stored, and then goes with it", async () => {
+    const { onSubmit, requests } = mountUploads()
+    await drop()
+    expect(await screen.findByText(T.uploading)).toBeVisible()
+    await waitFor(() => expect(requests).toHaveLength(1))
+    // The body without the image is the stored one, and still no save goes:
+    // it would leave the image out without a word.
+    expect(form?.getValues("content")).toBeUndefined()
+    await save()
+    expect(await screen.findByText(T.upload_running)).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    requests[0]?.resolve({
+      src: "/storage/uploads/posts/7/udvar.png",
+      width: 1400,
+      height: 1050,
+    })
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBe(`<p>Régi hír</p>${IMAGE}`)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(T.upload_running)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe(`<p>Régi hír</p>${IMAGE}`)
+  })
+
+  it("that failed says why, holds back nothing and is in no save", async () => {
+    const { onSubmit, requests } = mountUploads()
+    await drop()
+    await waitFor(() => expect(requests).toHaveLength(1))
+    await save()
+    expect(await screen.findByText(T.upload_running)).toBeVisible()
+    requests[0]?.reject(
+      new ImageUploadError(
+        keyMessage("errors.image_corrupt", { format: "PNG" })
+      )
+    )
+    expect(
+      await screen.findByText(
+        hu.errors.image_corrupt.replace("%{format}", "PNG")
+      )
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(screen.queryByText(T.upload_running)).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("is refused at once for an account without the media library", async () => {
+    const canAccess = vi.fn<NonNullable<AuthProvider["canAccess"]>>(
+      ({ resource }) => Promise.resolve(resource !== "media")
+    )
+    const { onSubmit, requests } = mountUploads(canAccess)
+    await surface()
+    await waitFor(() => {
+      expect(canAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ resource: "media", action: "list" })
+      )
+    })
+    // The answer reaches the editor with the next render.
+    await act(() => new Promise((resolve) => setTimeout(resolve)))
+    await drop()
+    expect(screen.getByTestId("notices")).toHaveTextContent(
+      "editor.image.no_permission"
+    )
+    expect(screen.queryByText(T.uploading)).toBeNull()
+    expect(requests).toEqual([])
+    // Nor is the button there, whose files take the same path.
+    expect(
+      screen.queryByRole("button", { name: hu.editor.toolbar.image })
+    ).toBeNull()
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("is refused with a notice before the record's first save", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await drop()
+    expect(screen.getByTestId("notices")).toHaveTextContent(
+      "editor.image.after_first_save"
+    )
+    expect(screen.queryByText(T.uploading)).toBeNull()
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
   })
 })

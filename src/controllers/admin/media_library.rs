@@ -130,7 +130,9 @@ use crate::{
             self, Entry, LibraryError,
             references::{InUse, Keeper, Reference, ReferenceTable, references_of},
             relocate::{self, RelocateError},
-            upload::{StoreError, StoredFile, Target, Uploader, receive_file, store_file},
+            upload::{
+                MissingFolder, StoreError, StoredFile, Target, Uploader, receive_file, store_file,
+            },
         },
     },
     settings::{MediaSettings, Settings},
@@ -693,6 +695,7 @@ async fn store_upload(
 
     let target = Target {
         folder,
+        missing_folder: MissingFolder::Refuse,
         name: name.clone(),
         on_conflict: query.on_conflict(),
     };

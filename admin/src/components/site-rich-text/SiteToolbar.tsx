@@ -44,12 +44,14 @@ import type { ReactElement, ReactNode } from "react"
 
 import { useT } from "@/i18n/keys"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
+import type { UploadFiles } from "@/rich-text/extensions/pending-images"
 import { CREATABLE_HEADING_LEVELS } from "@/rich-text/extensions/site-heading"
 import { CONTENT_V1_POLICY } from "@/rich-text/policy"
 
+import type { MeasureImage } from "./body-image"
 import { LinkPopover } from "./LinkPopover"
 import { ListOptions } from "./ListOptions"
-import { MediaButtons, type MeasureImage } from "./MediaButtons"
+import { MediaButtons } from "./MediaButtons"
 import { TableMenu } from "./TableMenu"
 import { ToolbarButton } from "./toolbar-button"
 import { FONT_SIZES, HIGHLIGHTS, TEXT_COLOURS } from "./toolbar-values"
@@ -63,6 +65,8 @@ export interface SiteToolbarProps {
   readonly disabled: boolean
   /** Reads an image's natural size (tests pass their own). */
   readonly measureImage?: MeasureImage
+  /** The editor's upload path; left out for a record never saved. */
+  readonly uploadFiles?: UploadFiles
   /** Shows a notice of a toolbar action by its `editor.*` key. */
   readonly onNotice: NotifyEditor
   /**
@@ -121,6 +125,7 @@ export function SiteToolbar({
   editor,
   disabled,
   measureImage,
+  uploadFiles,
   onNotice,
   view,
 }: SiteToolbarProps) {
@@ -326,6 +331,7 @@ export function SiteToolbar({
           editor={editor}
           disabled={disabled}
           measure={measureImage}
+          uploadFiles={uploadFiles}
           onNotice={onNotice}
         />
         <TableMenu editor={editor} disabled={disabled} />

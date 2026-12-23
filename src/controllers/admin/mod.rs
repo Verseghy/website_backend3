@@ -77,6 +77,7 @@ pub mod credentials;
 pub mod dashboard;
 pub mod diaktoll;
 pub mod dishes;
+pub mod editor_images;
 pub mod events;
 pub mod history;
 pub mod labels;

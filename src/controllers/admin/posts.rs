@@ -821,7 +821,7 @@ async fn upload(
 }
 
 /// A live post whose images the account may change, asked before the body is
-/// read.
+/// read, and by `super::editor_images` for an image of the post's body.
 ///
 /// - `db`: the pool.
 /// - `grants`: the account's roles and extra grants.
@@ -831,7 +831,7 @@ async fn upload(
 ///
 /// The `404` and the `403` of [`upload_index_image`], and
 /// [`ImageFailure::Record`] when the database fails.
-async fn unlocked_post(
+pub(super) async fn unlocked_post(
     db: &DatabaseConnection,
     grants: &AccountGrants,
     id: Option<i64>,

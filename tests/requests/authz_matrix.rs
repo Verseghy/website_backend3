@@ -133,7 +133,8 @@ fn the_matrix_holds_each_role_no_role_each_grant_and_each_all_but_one_set() {
 /// Every requirement a route can declare, with the "or" of ADR 0007 §4 as
 /// the labels' reads declare it, as one permission, across a role's edge
 /// (`edit posts` or `edit canteens`), and as the empty list that lets
-/// nobody in.
+/// nobody in; and the "both" of the editor's image upload, across a role's
+/// edge, and as the empty list.
 fn requirements() -> Vec<Requirement> {
     [
         Requirement::Public,
@@ -143,6 +144,9 @@ fn requirements() -> Vec<Requirement> {
         Requirement::AnyPermission(&[Permission::EditMenu]),
         Requirement::AnyPermission(&[Permission::EditPosts, Permission::EditCanteens]),
         Requirement::AnyPermission(&[]),
+        Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]),
+        Requirement::AllPermissions(&[Permission::EditPosts, Permission::EditCanteens]),
+        Requirement::AllPermissions(&[]),
     ]
     .into_iter()
     .chain(Permission::ALL.into_iter().map(Requirement::Permission))
@@ -183,6 +187,17 @@ fn what_the_matrix_expects_follows_adr_0007() {
     assert!(!MatrixSubject::Role(Role::Secretary).admits(label_reads));
     assert!(!Nothing.admits(label_reads));
     assert!(!MatrixSubject::Role(Role::Admin).admits(Requirement::AnyPermission(&[])));
+    // editor.md §10.1: an image for a post's body needs `edit posts` and
+    // `manage media`, which a writer has; one of them is not enough.
+    let upload = Requirement::AllPermissions(&[Permission::EditPosts, Permission::ManageMedia]);
+    assert!(MatrixSubject::Role(Role::Writer).admits(upload));
+    assert!(!MatrixSubject::Role(Role::Secretary).admits(upload));
+    for either in [Permission::EditPosts, Permission::ManageMedia] {
+        assert!(!Grant(either).admits(upload));
+        assert!(!AllBut(either).admits(upload));
+    }
+    assert!(AllBut(Permission::EditPages).admits(upload));
+    assert!(!MatrixSubject::Role(Role::Admin).admits(Requirement::AllPermissions(&[])));
     // The expectation, computed from the account's definition, agrees with
     // the guard's own check on every pair; the matrix walk then checks the
     // guard's whole path (grants stored, read, checked and answered).

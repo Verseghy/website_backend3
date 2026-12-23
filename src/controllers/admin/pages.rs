@@ -235,7 +235,7 @@ fn links(ctx: &AppContext) -> Result<PageLinks> {
 /// cannot name one (the public API's id rule).
 ///
 /// - `id`: the path's id, as text, or why axum could not read it.
-fn page_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
+pub(super) fn page_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 

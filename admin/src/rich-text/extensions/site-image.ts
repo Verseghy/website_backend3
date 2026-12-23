@@ -27,8 +27,9 @@
  *   (the natural size scaled to the display width), so the box is known
  *   before the image loads;
  * - `uploadState` (`pending` or `failed`) and `localKey`, which the image
- *   uploads keep while a file is on its way (§4.3 row 13); neither is
- *   stored.
+ *   uploads keep while a file is on its way (§4.3 row 13,
+ *   `pending-images.ts`); neither is stored, and nor is an image without a
+ *   `src`, which only such an upload has (`toStoredHtml`).
  *
  * The stored `height` is computed from the stored `width`, the display
  * width rounded to a whole pixel, and the ratio: a body loads back with the
@@ -51,7 +52,11 @@ import { ReactNodeViewRenderer } from "@tiptap/react"
 
 import { canonicalStyle } from "../css/canonical-style"
 import type { NaturalImage, SiteImageAttributes } from "../image-attributes"
-import { IMAGE_COLUMN_WIDTH, imageSize } from "../image-attributes"
+import {
+  imageSize,
+  naturalSizeAttributes,
+  SITE_IMAGE_NODE,
+} from "../image-attributes"
 import { imageSrc } from "../media-src"
 import type { RichTextPolicy } from "../policy"
 import { requireAttributeRule, requireStyleGrammar } from "../policy"
@@ -65,8 +70,7 @@ import {
 import { MEDIA_GROUP } from "./site-document"
 import { readIntegerAttribute } from "./site-lists"
 
-/** The node's name in the schema. */
-export const SITE_IMAGE_NODE = "siteImage"
+export { SITE_IMAGE_NODE }
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -241,8 +245,7 @@ export function createSiteImage(policy: RichTextPolicy) {
             const attrs: SiteImageAttributes = {
               src,
               alt: image.alt,
-              displayWidth: Math.min(image.width, IMAGE_COLUMN_WIDTH),
-              ratio: image.height / image.width,
+              ...naturalSizeAttributes(image),
               uploadState: null,
               localKey: null,
             }

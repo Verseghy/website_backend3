@@ -1,6 +1,6 @@
 /**
- * `ImageUploads`, the file drops of the site schema (editor.md §4.3 rows 12
- * and 13, §5.4; ADR 0013 §4).
+ * `ImageUploads`, the file drops and the image uploads of the site schema
+ * (editor.md §4.3 rows 12 and 13, §5.4; ADR 0013 §4).
  *
  * A file dropped from disk is an upload like one chosen with the image
  * button (research: DECISIONS 15f). The browser's own reaction to a dropped
@@ -28,20 +28,33 @@
  * that can be edited only, so this extension does in a read-only one, and
  * refuses the files there.
  *
- * **The upload path is a stub.** `uploadFiles` is where the image upload
- * (§10.1) plugs in, with its file type check, the pending images and the
- * request. Until then, and in an editor that passes none, a dropped file is
- * refused with `editor.image.upload_failed`. Nothing from a paste ever gets
- * here.
+ * **The upload path** is the option `uploadFiles`, which
+ * `createUploadFiles` of `pending-images.ts` makes for the image button and
+ * the drops of one editor. An editor that passes none refuses a dropped file
+ * with `editor.image.upload_failed`. Nothing from a paste ever gets here.
+ *
+ * The extension keeps the editor's uploads in its storage and looks after
+ * their nodes (`pending-images.ts`): it writes how an upload ended into a node
+ * that an undo or a redo brought back, ends an upload whose node is gone, or
+ * whose editor is, and follows the places where an insertion cut a paragraph.
  */
 import { Extension } from "@tiptap/core"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import { Plugin, PluginKey } from "@tiptap/pm/state"
+import { Plugin } from "@tiptap/pm/state"
 import type { EditorView } from "@tiptap/pm/view"
 
 import type { EditorNotice, NotifyEditor } from "./editor-notice"
 import { isMediaPlace } from "./embed-frame"
 import { afterTopLevelBlock } from "./media-after-block"
+import {
+  cancelUploads,
+  IMAGE_UPLOADS_KEY,
+  mapImageCuts,
+  settlePendingImages,
+  type ImageUploadMap,
+  type ImageUploadsState,
+  type UploadFiles,
+} from "./pending-images"
 
 /** The extension's name. */
 export const IMAGE_UPLOADS_EXTENSION = "imageUploads"
@@ -49,28 +62,23 @@ export const IMAGE_UPLOADS_EXTENSION = "imageUploads"
 /** The notice of a dropped file that cannot be uploaded. */
 export const UPLOAD_FAILED: EditorNotice = "editor.image.upload_failed"
 
-/** The files of one drop, for the image button's upload path. */
-export interface FileUpload {
-  /** The editor the files were dropped on. */
-  readonly view: EditorView
-  /** The files, of any type: the upload path checks them. */
-  readonly files: readonly File[]
-  /** Where their images go, a place for media (`isMediaPlace`). */
-  readonly pos: number
+/** What the extension keeps for its editor. */
+export interface ImageUploadsStorage {
+  /** The editor's uploads, running and ended. */
+  readonly uploads: ImageUploadMap
 }
 
-/**
- * The image button's upload path.
- *
- * @param upload - the files and where their images go.
- */
-export type UploadFiles = (upload: FileUpload) => void
+declare module "@tiptap/core" {
+  interface Storage {
+    imageUploads: ImageUploadsStorage
+  }
+}
 
 /** What {@link createImageUploads} is built from. */
 export interface ImageUploadsOptions {
   /** Shows a notice of the editor to the staff member. */
   readonly notify: NotifyEditor
-  /** The upload path. Default: the stub, which refuses every file. */
+  /** The upload path. Default: every file is refused with a notice. */
   readonly uploadFiles?: UploadFiles
 }
 
@@ -137,11 +145,13 @@ export function createImageUploads(options: ImageUploadsOptions) {
     }
     event.preventDefault()
     if (!hasHtml && view.editable) {
+      const pos = fileDropPosition(view.state.doc, place?.pos ?? null)
       uploadFiles({
         view,
         // A copy: the browser empties the transfer when the event ends.
         files: [...transfer.files],
-        pos: fileDropPosition(view.state.doc, place?.pos ?? null),
+        pos,
+        below: place !== null && place.pos !== pos,
       })
     }
     return true
@@ -159,13 +169,39 @@ export function createImageUploads(options: ImageUploadsOptions) {
     return true
   }
 
-  return Extension.create({
+  return Extension.create<object, ImageUploadsStorage>({
     name: IMAGE_UPLOADS_EXTENSION,
 
+    // Called for each editor, so two editors never share their uploads.
+    addStorage() {
+      return { uploads: new Map() }
+    },
+
+    onDestroy() {
+      cancelUploads(this.storage.uploads)
+    },
+
     addProseMirrorPlugins() {
+      const { uploads } = this.storage
       return [
-        new Plugin({
-          key: new PluginKey(IMAGE_UPLOADS_EXTENSION),
+        new Plugin<ImageUploadsState>({
+          key: IMAGE_UPLOADS_KEY,
+          state: {
+            init: () => ({ uploads, cuts: new Map() }),
+            apply: (tr, { cuts }) => ({
+              uploads,
+              cuts: mapImageCuts(cuts, tr),
+            }),
+          },
+          appendTransaction: (_transactions, _before, state) =>
+            settlePendingImages(state, uploads),
+          view: () => ({
+            update: ({ state }, before) => {
+              if (state.doc !== before.doc) {
+                cancelUploads(uploads, state.doc)
+              }
+            },
+          }),
           props: {
             handleDOMEvents: {
               dragenter: refuseWhenReadOnly,

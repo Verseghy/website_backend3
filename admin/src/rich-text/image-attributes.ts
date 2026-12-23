@@ -1,9 +1,9 @@
 /**
  * The image node's attributes and the rules on them that both the node
  * (`extensions/site-image.ts`) and its editor view (`views/SiteImageView.tsx`)
- * read (editor.md §4.3 row 8): the width presets, the missing-alt rule and
- * the stored size. A module of its own, so that the node and the view do not
- * import each other.
+ * read (editor.md §4.3 row 8): the node's name, the width presets, the
+ * missing-alt rule and the stored size. A module of its own, so that the node
+ * and the view do not import each other.
  */
 
 /**
@@ -11,6 +11,9 @@
  * of the 700 px column (editor.md §4.3 row 8).
  */
 export const IMAGE_WIDTH_PRESETS = [175, 350, 525, 700] as const
+
+/** The image node's name in the schema. */
+export const SITE_IMAGE_NODE = "siteImage"
 
 /** The widest preset, the column's width. */
 export const IMAGE_COLUMN_WIDTH = 700
@@ -44,6 +47,26 @@ export interface NaturalImage {
   readonly width: number
   /** The natural height in px. */
   readonly height: number
+}
+
+/**
+ * How an image is shown before anyone chose a width: at its natural width, at
+ * most the column's, with its natural aspect ratio.
+ *
+ * @param size - the natural width and height in px, both positive.
+ * @returns the node's `displayWidth` and `ratio`.
+ */
+export function naturalSizeAttributes({
+  width,
+  height,
+}: Pick<NaturalImage, "width" | "height">): {
+  readonly displayWidth: number
+  readonly ratio: number
+} {
+  return {
+    displayWidth: Math.min(width, IMAGE_COLUMN_WIDTH),
+    ratio: height / width,
+  }
 }
 
 /**

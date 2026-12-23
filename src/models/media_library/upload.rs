@@ -13,6 +13,12 @@
 //!    it came), renames the file into its folder and writes the
 //!    `media_upload` entry.
 //!
+//! An image that the editor uploads into the body of a post or a page
+//! (editor.md §10.1) is stored by the same second step: the endpoint receives
+//! it as any other image (`crate::models::media::receive_image`), and only
+//! its [`Target`] differs, whose folder is the record's own and is created
+//! with its first image ([`MissingFolder::Create`]).
+//!
 //! **Nothing is overwritten silently.** What happens to a name that the
 //! folder already has is the editor's choice, [`OnConflict`]. Two names that
 //! differ only in their Unicode form are one name (`media_paths::same_name`),
@@ -104,11 +110,26 @@ const OLE_BLOCK: usize = 64 * 1024;
 /// folder between its look and its rename.
 const PLACE_ATTEMPTS: usize = 20;
 
+/// What an upload does when its folder does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingFolder {
+    /// It is refused with [`LibraryError::NotFound`]: an editor chose the
+    /// folder in the media library, and somebody has moved or deleted it
+    /// since. Only `uploads/` itself is created.
+    Refuse,
+    /// The folder and those on the way to it are created, with no activity
+    /// entry of their own: backend3 named the folder, after the record that
+    /// the image is for ([`UploadsPath::of_body`]).
+    Create,
+}
+
 /// Where an upload goes.
 #[derive(Debug, Clone)]
 pub struct Target {
     /// The folder.
     pub folder: UploadsPath,
+    /// What to do when the folder does not exist.
+    pub missing_folder: MissingFolder,
     /// The file's name.
     pub name: FileName,
     /// What to do when the folder already has the name.
@@ -136,6 +157,14 @@ enum Content {
     Image(ReceivedImage),
     /// A document.
     Document(Received),
+}
+
+impl From<ReceivedImage> for ReceivedFile {
+    /// An image that arrived through an endpoint which takes images only, by
+    /// the rules and with the refusals of `media::receive_image`.
+    fn from(image: ReceivedImage) -> Self {
+        Self(Content::Image(image))
+    }
 }
 
 /// A stored upload.
@@ -333,9 +362,11 @@ fn zip_office(received: &mut Received) -> io::Result<Option<Office>> {
 ///
 /// - `db`: the database, for the activity entry.
 /// - `uploader`: who uploads.
-/// - `received`: the upload from [`receive_file`], received under the same
-///   name as `target`'s.
-/// - `target`: where it goes.
+/// - `received`: the upload from [`receive_file`], or an image from
+///   `media::receive_image`, received under the same name as `target`'s.
+/// - `target`: where it goes. A folder that is created for it stays when the
+///   upload fails after that: it is empty, and the next upload to the record
+///   uses it.
 /// - `media`, `images`, `gate`: as `media::store_entity_image` takes them.
 ///
 /// # Errors
@@ -357,10 +388,19 @@ pub async fn store_file(
     };
     let dir = blocking_store({
         let target = target.clone();
-        move || {
-            let dir = volume.open_to_add(&target.folder)?;
-            volume.slot(&dir, &target)?;
-            Ok(dir)
+        move || match target.missing_folder {
+            MissingFolder::Refuse => {
+                let dir = volume.open_to_add(&target.folder)?;
+                volume.slot(&dir, &target)?;
+                Ok(Some(dir))
+            }
+            // Only whether something is in the way. The folder is created
+            // once the image has passed the optimiser, so that a refused one
+            // leaves no empty folder behind.
+            MissingFolder::Create => {
+                volume.open_own(&target.folder, false)?;
+                Ok(None)
+            }
         }
     })
     .await?;
@@ -387,6 +427,7 @@ pub async fn store_file(
                     treatment: optimised.treatment,
                     optimise_time: optimised.time,
                 };
+                let dir = volume.folder_of(dir, &target)?;
                 let placement = volume.place(dir, optimised.staged, &target, &trash_dir)?;
                 Ok((placement, received_bytes, optimised.bytes, Some(facts)))
             })
@@ -403,6 +444,7 @@ pub async fn store_file(
                         path: upload.staged.path.clone(),
                         source: errno.into(),
                     })?;
+                let dir = volume.folder_of(dir, &target)?;
                 let placement = volume.place(dir, upload.staged, &target, &trash_dir)?;
                 Ok((placement, upload.bytes, upload.bytes, None))
             })
@@ -463,6 +505,26 @@ enum Slot {
 }
 
 impl Volume {
+    /// The open folder that a staged file goes into: the one that was opened
+    /// before the optimiser ran, or the record's own, created when it is
+    /// missing ([`MissingFolder::Create`]).
+    ///
+    /// - `opened`: the folder, if it is open already.
+    /// - `target`: the upload's target.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::open_own`].
+    fn folder_of(&self, opened: Option<OwnedFd>, target: &Target) -> Result<OwnedFd, LibraryError> {
+        match opened {
+            Some(dir) => Ok(dir),
+            // Always a folder: with `create`, no missing one is reported.
+            None => self
+                .open_own(&target.folder, true)?
+                .ok_or(LibraryError::NotFound),
+        }
+    }
+
     /// The name that `target` asks for, by what the folder holds now.
     ///
     /// - `dir`: the open folder.
@@ -959,6 +1021,7 @@ mod tests {
         };
         let target = Target {
             folder: UploadsPath::root(),
+            missing_folder: MissingFolder::Refuse,
             name: FileName::parse("a.pdf").expect("a name"),
             on_conflict: OnConflict::Replace,
         };

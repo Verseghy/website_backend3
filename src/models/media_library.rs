@@ -29,7 +29,9 @@
 //!   before the commit, as an upload's file is ([`upload`] names the gaps that
 //!   remain). A folder that another request has filled by then stays. An
 //!   `uploads/` that is created on the way is no editor's folder and has no
-//!   entry.
+//!   entry, and neither has the folder of a post's or a page's images
+//!   ([`upload::MissingFolder::Create`]), which no editor named either: the
+//!   upload's own entry holds its path.
 //! - **An undo knows its entry by a descriptor it holds.** Every guard that
 //!   undoes a change on the volume (a new folder here, an upload, a rename, a
 //!   move or a step of the media trash) acts only on the entry that its
@@ -105,6 +107,15 @@ const PIN_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLO
 /// What the operator reads when `uploads` is there but is no folder.
 const UPLOADS_NO_FOLDER: &str = "the media library's top folder is a file or a symbolic link; \
                                  replace it with a folder";
+
+/// What the operator reads when a file or a link has the name of a folder
+/// that an upload needs on its way.
+const FOLDER_IN_THE_WAY: &str = "a file or a symbolic link has the name of a folder that the \
+                                 editor's image uploads need; rename it or move it away";
+
+/// How often [`Volume::open_or_create`] starts again because another request
+/// created or removed the folder between its two steps.
+const CREATE_ATTEMPTS: usize = 20;
 
 /// A folder or a file of the media library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,6 +427,80 @@ impl Volume {
         self.open(root, folder)
     }
 
+    /// Opens the folder that an upload names itself, a record's, creating it
+    /// and the folders on the way to it where they are missing.
+    ///
+    /// - `folder`: the folder's path.
+    /// - `create`: `false` only looks: `None` then says that a folder is
+    ///   missing, and nothing has changed.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Storage`] also when a file or a symbolic link is in
+    /// the way. Unlike in [`Volume::open`], no editor chose this path, so
+    /// "not found" would send the uploader after a folder that nobody asked
+    /// for: it is the operator's to mend, or a library user's to rename.
+    fn open_own(
+        &self,
+        folder: &UploadsPath,
+        create: bool,
+    ) -> Result<Option<OwnedFd>, LibraryError> {
+        let mut on_the_way: Vec<_> =
+            std::iter::successors(Some(folder.clone()), UploadsPath::parent).collect();
+        on_the_way.reverse();
+        let mut dir = self.open_root()?;
+        for path in &on_the_way {
+            dir = match self.open_or_create(&dir, path, create)? {
+                Some(next) => next,
+                None => return Ok(None),
+            };
+        }
+        Ok(Some(dir))
+    }
+
+    /// One step of [`Volume::open_own`]: opens the last segment of `path` in
+    /// its open parent.
+    ///
+    /// - `parent`: the open parent of `path`.
+    /// - `path`: the folder's path.
+    /// - `create`: whether a missing folder is created, or `None` is
+    ///   returned.
+    fn open_or_create(
+        &self,
+        parent: &OwnedFd,
+        path: &UploadsPath,
+        create: bool,
+    ) -> Result<Option<OwnedFd>, LibraryError> {
+        for _ in 0..CREATE_ATTEMPTS {
+            match at::openat(parent, path.name(), FOLDER_FLAGS, Mode::empty()) {
+                Ok(folder) => return Ok(Some(folder)),
+                Err(Errno::NOENT) if !create => return Ok(None),
+                Err(Errno::NOENT) => match self.create(parent, path) {
+                    Ok(folder) => return Ok(Some(folder)),
+                    // Another upload to the same record was faster: open the
+                    // folder that it made.
+                    Err(LibraryError::NameTaken) => {}
+                    Err(error) => return Err(error),
+                },
+                Err(errno @ (Errno::NOTDIR | Errno::LOOP)) => {
+                    return Err(self.failed(FOLDER_IN_THE_WAY, Some(path), errno));
+                }
+                Err(errno) => {
+                    return Err(self.failed(
+                        "cannot open a media library folder",
+                        Some(path),
+                        errno,
+                    ));
+                }
+            }
+        }
+        Err(self.failed(
+            "a media library folder kept coming and going while an upload created it",
+            Some(path),
+            Errno::AGAIN,
+        ))
+    }
+
     /// Creates a folder, and gives it its mode and its place on the disk. When
     /// that fails, the folder is removed again: nobody would record it.
     ///
@@ -655,6 +740,8 @@ mod tests {
         fs,
         os::unix::fs::symlink,
         path::{Path, PathBuf},
+        sync::Barrier,
+        thread,
     };
 
     use super::*;
@@ -681,6 +768,42 @@ mod tests {
     impl Drop for Folder {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// Whole uploads seldom meet here, because the optimiser hands over one
+    /// file at a time: a test over `upload::store_file` passes without the
+    /// second look of [`Volume::open_or_create`]. Callers that start together
+    /// do meet.
+    #[test]
+    fn everyone_who_creates_a_record_s_folder_at_once_gets_it() {
+        const CALLERS: usize = 6;
+        let folder = Folder::new("race");
+        let volume = Volume {
+            root: folder.path.clone(),
+        };
+        for record in 1..=32 {
+            let path = UploadsPath::parse(&format!("uploads/posts/{record}")).expect("a path");
+            let start = Barrier::new(CALLERS);
+            let numbers: Vec<_> = thread::scope(|scope| {
+                let callers: Vec<_> = (0..CALLERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            let opened = volume.open_own(&path, true).expect("no error");
+                            at::fstat(opened.expect("a folder")).expect("fstat").st_ino
+                        })
+                    })
+                    .collect();
+                callers
+                    .into_iter()
+                    .map(|caller| caller.join().expect("no panic"))
+                    .collect()
+            });
+            assert!(
+                numbers.iter().all(|number| *number == numbers[0]),
+                "{record}"
+            );
         }
     }
 

@@ -29,6 +29,7 @@ mod admin_dish_picker;
 mod admin_dishes;
 mod admin_dishes_trash;
 mod admin_dishes_write;
+mod admin_editor_images;
 mod admin_entity_images;
 mod admin_events;
 mod admin_events_trash;

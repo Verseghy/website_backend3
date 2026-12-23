@@ -2099,8 +2099,28 @@ export const hu = {
       alt_label: "Alternatív szöveg",
       sizes: "Képméret",
       size_preset: "%{width} px",
+      // The dialog of the toolbar's image button (editor.md §5.4) with its
+      // two tabs, and the placeholder of an upload in the text.
+      dialog_title: "Kép beszúrása",
+      tab_upload: "Feltöltés",
+      tab_library: "Médiatár",
+      upload_hint:
+        "JPEG, PNG, GIF vagy WebP kép. A médiatárba kerül, ahol később is megtalálod.",
+      choose_file: "Kép kiválasztása",
+      after_first_save: "Képfeltöltés az első mentés után lehetséges.",
+      // Refuses a file dropped by an account that is not offered the image
+      // button either.
+      no_permission:
+        "Képet csak „Médiatár kezelése” jogosultsággal lehet feltölteni.",
       uploading: "Feltöltés folyamatban…",
+      upload_cancel: "Feltöltés megszakítása",
+      upload_remove: "Eltávolítás",
       upload_failed: "A kép feltöltése nem sikerült.",
+      upload_cancelled:
+        "A kép feltöltése megszakadt. Ha mégis szükség van rá, töltsd fel újra!",
+      // Refuses the save while a file is on its way.
+      upload_running:
+        "Egy kép feltöltése még tart. Várd meg, amíg befejeződik, vagy szakítsd meg, és utána ments!",
     },
     youtube: {
       title: "YouTube-videó beillesztése",
@@ -2172,7 +2192,7 @@ export const hu = {
       blockquote: "Idézet",
       rule: "Vízszintes vonal",
       link: "Hivatkozás",
-      image: "Kép a médiatárból",
+      image: "Kép",
       video: "YouTube-videó",
       padlet: "Padlet",
       table: "Táblázat",
@@ -2274,7 +2294,7 @@ export const hu = {
       wrap: "Sortörés a cellában be/ki",
       delete: "Táblázat törlése",
     },
-    // The image button's media library tab (editor.md §5.4): a file that
+    // The image dialog's media library tab (editor.md §5.4): a file that
     // the image rule refuses can go in as a link instead.
     media: {
       not_an_image:

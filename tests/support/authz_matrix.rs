@@ -180,10 +180,13 @@ impl MatrixSubject {
     /// own-account route admit every signed-in account; the `admin` role
     /// only the admin (an extra grant never gives it, ADR 0007 §2); a
     /// permission the accounts whose role grants it (ADR 0007 §2's matrix)
-    /// or whose extra grants name it (§3); and an "or" of ADR 0007 §4
+    /// or whose extra grants name it (§3); an "or" of ADR 0007 §4
     /// ([`Requirement::AnyPermission`], such as the labels' reads for the
     /// post form's picker) the accounts that hold at least one of its
-    /// permissions in either way, so an empty list admits nobody.
+    /// permissions in either way, so an empty list admits nobody; and a route
+    /// on two rows of ADR 0007 §4 ([`Requirement::AllPermissions`], such as
+    /// the editor's image upload) the accounts that hold each of them, where
+    /// an empty list, a mistake, admits nobody too.
     #[must_use]
     pub fn admits(self, requirement: Requirement) -> bool {
         match requirement {
@@ -191,6 +194,9 @@ impl MatrixSubject {
             Requirement::AdminRole => self == Self::Role(Role::Admin),
             Requirement::Permission(needed) => self.holds(needed),
             Requirement::AnyPermission(any_of) => any_of.iter().any(|needed| self.holds(*needed)),
+            Requirement::AllPermissions(all_of) => {
+                !all_of.is_empty() && all_of.iter().all(|needed| self.holds(*needed))
+            }
         }
     }
 
