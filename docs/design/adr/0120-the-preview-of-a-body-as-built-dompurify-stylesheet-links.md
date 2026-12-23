@@ -1,7 +1,7 @@
 # 0120. The preview of a body as built: DOMPurify, stylesheet, links
 
-- Status: Proposed (2026-12-22)
-- Decision questions: Q1 to Q3 (end of the Context), on three places where the preview of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §9 is built differently from the text of that section. The change that builds the preview proposes them and is not merged before the maintainer has answered ([ADR 0001](0001-record-architecture-decisions.md) §6). If they are accepted, this ADR amends the first and the fourth bullet of ADR 0013 §9.
+- Status: Accepted (2026-12-23)
+- Decision questions: Q1 to Q3 (end of the Context), on three places where the preview of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §9 is built differently from the text of that section. The change that builds the preview was built as proposed here while the questions were open. The maintainer answered all three on 2026-12-23, each with the recommended option, as items D372 to D374 of the third decision register (research: DECISIONS R85 (D372 to D374)); each answer stands under its question. It amends the first and the fourth bullet of ADR 0013 §9.
 
 ## Context
 
@@ -17,11 +17,14 @@
 
 **Links in the frame, measured** in the built admin on 2026-12-22 with Playwright 1.66.0. A plain click on a link of the preview opens nothing in Chromium, Firefox and WebKit. A middle click, and a click with Ctrl or Shift, is the browser's own command: Chromium and Firefox then open the address in a new tab outside the sandbox, without an opener, so the admin is not reached. A root-relative address, such as `/pages/x`, opens on the admin's host and not on the site's, because the frame has the admin's base address.
 
-The change that builds the preview asks the maintainer:
+The change that builds the preview asked the maintainer:
 
 - **Q1, DOMPurify.** "The preview cleans a body with DOMPurify 3.5.1, pinned exactly, instead of the 3.4.14 that ADR 0013 §9 names. Later versions come with the admin's ordinary dependency updates, as long as every golden body comes out with the site's own changes and no other. Keep it?"
+  - Answered on 2026-12-23: "Keep 3.5.1, as built" (research: DECISIONS R85 (D372)).
 - **Q2, the stylesheet.** "The preview has website_frontend2's own compiled stylesheet, as the fourth bullet of ADR 0013 §9 says, and not `vfg-content.css`, which its first bullet puts on the preview surface. Keep it?"
+  - Answered on 2026-12-23: "The website's own stylesheet, as built" (research: DECISIONS R85 (D373)).
 - **Q3, links.** "Links in the preview look as on the site but have no address, so nothing opens them, a middle click included. Keep it?"
+  - Answered on 2026-12-23: "Links open nothing, as built" (research: DECISIONS R85 (D374)).
 
 ## Decision
 
@@ -71,7 +74,7 @@ Everything else in ADR 0013 holds.
 
 ## References
 
-- Amends, once accepted: [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §9, its first and fourth bullets
+- Amends: [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §9, its first and fourth bullets
 - Related: ADR 0013 §8; [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0023](0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §6; [editor.md](../editor.md) §11.5, §12.1, §12.2, §13.7
 - website_frontend2@8108c88:src/utils/sanitize.ts, src/components/PageRenderer.module.scss
 - dompurify@3.4.14 and dompurify@3.5.1: dist/purify.es.mjs (the lists of allowed elements and attributes)
