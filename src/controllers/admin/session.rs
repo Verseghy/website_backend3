@@ -798,6 +798,7 @@ mod tests {
                 "serve_storage": false,
             },
             "public_site_url": "http://localhost",
+            "staging_seed": { "enabled": false },
         })))
         .expect("valid settings");
         assert_eq!(SessionLimits::new(&settings).absolute.secs(), 9000);

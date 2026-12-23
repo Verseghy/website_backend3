@@ -27,5 +27,6 @@ mod precheck;
 mod public_site_url;
 mod queue_table;
 mod session_secret;
+mod staging_seed;
 mod task_arguments;
 mod vacuum_truncate;

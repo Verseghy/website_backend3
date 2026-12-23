@@ -988,3 +988,30 @@ fn every_config_bounds_the_migrations_lock_wait_alike() {
         }
     }
 }
+
+#[test]
+fn the_staging_seed_is_off_in_every_committed_config() {
+    // ADR 0113 §2: only staging's manifests turn the task on. Staging runs
+    // config/production.yaml too, so that file reads the switch from the
+    // environment, with a default that is off; the local files write it out.
+    for environment in local_environments() {
+        let settings = Settings::from_section(load(&environment).settings.as_ref())
+            .unwrap_or_else(|error| panic!("{environment}: {error}"));
+        assert!(!settings.staging_seed.enabled, "{environment}");
+    }
+    for (file, value) in [
+        ("config/development.yaml", "false"),
+        ("config/test.yaml", "false"),
+        ("config/e2e.yaml", "false"),
+        (
+            "config/production.yaml",
+            r#"<%= get_env(name="STAGING_SEED_ENABLED", default="false") %>"#,
+        ),
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        let expected = format!("\n  staging_seed:\n    enabled: {value}\n");
+        assert!(source.contains(&expected), "{file}");
+        // Written once, so nothing later in the file turns it on.
+        assert_eq!(source.matches("staging_seed:").count(), 1, "{file}");
+    }
+}

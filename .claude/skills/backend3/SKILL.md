@@ -1070,7 +1070,7 @@ apart (ADR 0016 §4).
    refuse one of the task's keys that comes twice, which Loco's map of the
    pairs hides by keeping only the last: pass `vars.args()` and the task's
    keys to `task_arguments::repeated_key`, as `create_account`,
-   `import_mysql` and `content_normalize` do.
+   `import_mysql`, `content_normalize` and `staging_seed` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
@@ -1095,7 +1095,9 @@ apart (ADR 0016 §4).
    volume itself, `orphan_sweep`, runs by hand in a backend3 pod, which
    mounts it, never as a `CronJob`, and it too only lists the files and
    leaves their removal to the `DeleteOwnedFiles` job (research: DECISIONS
-   R31 (D141)).
+   R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
+   runs by hand too, in staging's backend3 pod and never on production
+   (ADR 0113).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with

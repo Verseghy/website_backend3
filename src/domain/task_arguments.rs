@@ -19,8 +19,8 @@
 //! `mode:dry-run mode:apply` reads as `mode:apply` there. A task that must
 //! refuse such a run also reads the arguments as they were typed
 //! (`Vars::args`) and asks [`repeated_key`], the one reading of that rule,
-//! which `domain::create_account`, `domain::import_mysql::options` and
-//! `domain::content_normalize` share.
+//! which `domain::create_account`, `domain::import_mysql::options`,
+//! `domain::content_normalize` and `domain::staging_seed` share.
 
 /// The names of Loco's `task` subcommand: its own and its alias (loco-rs 1.4.0
 /// `src/cli.rs`, `Commands::Task`).

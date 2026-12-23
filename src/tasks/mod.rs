@@ -40,6 +40,11 @@
 //! reports and writes its report and nothing else, and `mode:apply` writes
 //! the new tags, and the new bodies with their revisions, each only while
 //! its row is still the one it read, so a second run writes nothing.
+//!
+//! `staging_seed` runs by hand only, in staging's backend3 pod after the
+//! go-live step, and fills an empty database with invented content. It never
+//! runs on production: four guards each refuse by themselves (ADR 0113 §2).
+//! A second run is refused, because the first one's content is there.
 
 pub mod content_normalize;
 pub mod create_account;
@@ -51,3 +56,4 @@ pub mod orphan_sweep;
 pub mod purge_login_throttle;
 pub mod rebuild_search_text;
 pub mod rich_text_manifest;
+pub mod staging_seed;

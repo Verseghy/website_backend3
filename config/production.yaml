@@ -71,7 +71,9 @@
 # (default false; true only for the /storage fallback of ADR 0015 §4),
 # CONTENT_MAC_PREVIOUS_KEY (default empty, no previous key; during a key
 # rotation the key that was current before, which still verifies until
-# content_normalize has re-tagged every body, editor.md §8.3; below), and
+# content_normalize has re-tagged every body, editor.md §8.3; below),
+# STAGING_SEED_ENABLED (default false; true only in staging's manifests, never
+# in production's: the switch of the staging_seed task, ADR 0113; below), and
 # IMPORT_SOURCE_DATABASE_URL, the legacy MySQL source of the import_mysql
 # task (below; unset, empty or `disabled` outside the cut-over window and
 # the rehearsals, data-migration.md §4.1).
@@ -418,3 +420,10 @@ settings:
   # backend3 hands out (ADR 0015 §5, "Copy URL"), never media.public_base_url.
   # No default, and quoted, escaped and checked like public_base_url above.
   public_site_url: "<%= get_env(name='PUBLIC_SITE_URL') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>"
+  # The staging_seed task (ADR 0113), which fills an empty staging database
+  # with invented content. Staging runs this file too, so only its manifests
+  # set STAGING_SEED_ENABLED=true; production's never set it. The switch is
+  # one guard of four: with it on, the task still refuses production's
+  # addresses, an unconfirmed run and a database that holds a row.
+  staging_seed:
+    enabled: <%= get_env(name="STAGING_SEED_ENABLED", default="false") %>
