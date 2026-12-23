@@ -222,6 +222,13 @@ impl<A, S> EntityTable<A, S> {
         self.refused.push((id, rule));
     }
 
+    /// Whether the step refused a row ([`Self::refuse`]), so that `apply`
+    /// stops before it writes the table.
+    #[must_use]
+    pub const fn has_refused(&self) -> bool {
+        !self.refused.is_empty()
+    }
+
     /// Records that a resolution drops a legacy row (D6), which is therefore
     /// not written. V1 and V2 take it off the rows that the session read only
     /// when data-migration.md §10 documents a drop by `by` for the table

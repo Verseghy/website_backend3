@@ -62,15 +62,17 @@
 //! the outcome of V10, V3 of the sequence of `roles` and that digest
 //! ([`super::accounts`]), never a person.
 //!
-//! The fifth is the bodies' (data-migration.md §7.2): how many the normaliser
-//! changed, N7's review, and per body the rules that hit, the unplanned
-//! removals, the dead-host occurrences, the images without alternative text
-//! and the wide ones ([`super::post_bodies`]). It is in the Rule hits section
-//! with the exempted rows.
+//! The fifth is the bodies' (data-migration.md §7.2), the posts' and then the
+//! pages': how many the normaliser changed, N7's review, and per body the
+//! rules that hit, the unplanned removals, the dead-host occurrences, the
+//! images without alternative text and the wide ones ([`super::bodies`]). It
+//! is in the Rule hits section with the exempted rows.
 //!
 //! The sixth, the Files section, is the bodies' too: every inline image that
 //! became a file, with its path, size, SHA-256 and pixels, and V7 over these
-//! files ([`super::inline_images`]).
+//! files ([`super::inline_images`]). It is one part for the whole run, over
+//! the posts and the pages together: a run that stops between the two says
+//! which table it did not get to, and its V7 has not run.
 //!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in either part (ADR 0047), and any run whose rows name
@@ -90,17 +92,17 @@ use serde_json::Value;
 
 use super::{
     accounts::AccountsPart,
+    bodies::{BodiesPart, BodyFindings, tables_left},
     defects::{
         DefectId, DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef,
         SHOWN_PROBLEMS, id_list,
     },
     digests::{ColumnDigest, DIGEST_FORMAT, RowDetail, RowId, RunValue, TableDigests},
     files::{MissingFile, TableFiles},
-    inline_images::InlineImagesPart,
+    inline_images::{ExtractedImage, InlineImagesPart, v7_of_all},
     n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
-    post_bodies::{BodiesPart, BodyFindings},
     resolutions::{BodyRow, FileDigest},
     signoff::{self, DuplicateMenus},
     source_session::SourceFacts,
@@ -111,8 +113,7 @@ use crate::domain::{
     authz::Role,
     content_normalize::{alt_state_name, rule_counts, width_px},
     normalise::{NormaliseReport, Place},
-    posts::PostRevision,
-    revision::RevisionSnapshot as _,
+    rich_text::integrity::ContentEntity,
 };
 
 /// The version of the `summary.json` layout.
@@ -262,12 +263,12 @@ pub struct ReportParts {
     /// §3, [`signoff::DuplicateMenus`]).
     pub duplicate_menus: DuplicateMenus,
     /// What became of the bodies, one part per table that has any, in the
-    /// order the steps ran: so far the posts' ([`super::post_bodies`]).
+    /// order the steps ran: the posts', then the pages' ([`super::bodies`]).
     pub bodies: Vec<BodiesPart>,
     /// The files that the bodies' inline images become
-    /// ([`super::inline_images`]), or `None` when the run stopped before it
-    /// had normalised the bodies.
-    pub inline_images: Option<InlineImagesPart>,
+    /// ([`super::inline_images`]), one part per table whose bodies the run
+    /// normalised, in the same order; the report shows them as one.
+    pub inline_images: Vec<InlineImagesPart>,
 }
 
 impl ReportParts {
@@ -430,12 +431,14 @@ struct InlineImageJson {
 }
 
 impl InlineImagesJson {
-    fn new(part: &InlineImagesPart) -> Self {
-        Self {
-            v7: part.v7.as_str(),
-            files: part
-                .files
+    /// The files of every table's part together, or `None` for a run that
+    /// stopped before it had normalised a body.
+    fn new(parts: &[InlineImagesPart]) -> Option<Self> {
+        (!parts.is_empty()).then(|| Self {
+            v7: v7_of_all(parts).as_str(),
+            files: parts
                 .iter()
+                .flat_map(|part| &part.files)
                 .map(|file| InlineImageJson {
                     path: file.path.clone(),
                     bytes: file.bytes,
@@ -444,7 +447,7 @@ impl InlineImagesJson {
                     height: file.dimensions.height(),
                 })
                 .collect(),
-        }
+        })
     }
 }
 
@@ -525,7 +528,7 @@ struct BodyRefusalJson {
 impl BodiesJson {
     fn new(part: &BodiesPart) -> Self {
         Self {
-            table: part.table,
+            table: part.table.as_str(),
             without_body: part.without_body,
             unchanged: part.unchanged,
             changed: part.changed,
@@ -538,13 +541,7 @@ impl BodiesJson {
 
 impl N7Json {
     fn new(summary: &N7Summary) -> Self {
-        let ids = |rows: &[BodyRow]| {
-            rows.iter()
-                .map(|row| match row {
-                    BodyRow::Post(id) | BodyRow::Page(id) => id.get(),
-                })
-                .collect()
-        };
+        let ids = |rows: &[BodyRow]| rows.iter().map(|row| row.id().get()).collect();
         Self {
             planned: summary
                 .planned
@@ -1203,8 +1200,10 @@ impl RunSummary {
     /// `dead_host` (`place`, `count` and `excerpt`), `images_without_alt`
     /// (`position`, `src` and `alt`), `wide_images` (`position`, `src` and
     /// `width_px`) and `refusal` (`reason` and `detail`, or `null`).
-    /// `inline_images` is the files of the bodies' inline images, `null` when
-    /// the run stopped before the bodies: `v7` and `files`, each with its
+    /// `inline_images` is the files of the inline images of the posts' and
+    /// then the pages' bodies, `null` when the run stopped before the bodies:
+    /// `v7`, which is `not_run` for a run that stopped between the two tables
+    /// ([`super::inline_images::v7_of_all`]), and `files`, each with its
     /// `path` below `storage_root`, `bytes`, `sha256`, `width` and `height`.
     /// Equal summaries give equal bytes.
     ///
@@ -1233,7 +1232,7 @@ impl RunSummary {
             tables: self.parts.tables.iter().map(TableJson::new).collect(),
             accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
             bodies: self.parts.bodies.iter().map(BodiesJson::new).collect(),
-            inline_images: self.parts.inline_images.as_ref().map(InlineImagesJson::new),
+            inline_images: InlineImagesJson::new(&self.parts.inline_images),
             not_migrated: NOT_MIGRATED_TABLES
                 .iter()
                 .map(|row| NotMigratedJson {
@@ -1310,26 +1309,49 @@ impl RunSummary {
 
     /// The files of the bodies' inline images, for the Files section: their
     /// number with V7's outcome, then a table of them, or a line that says
-    /// that the run did not get to them.
+    /// that the run did not get to them, or not to those of one table.
     fn inline_images(&self) -> String {
-        let Some(part) = &self.parts.inline_images else {
+        let parts = &self.parts.inline_images;
+        if parts.is_empty() {
             return "The run stopped before it had taken the inline images out of the bodies.\n"
                 .to_owned();
-        };
+        }
+        let files: Vec<&ExtractedImage> = parts.iter().flat_map(|part| &part.files).collect();
         let mut text = format!(
             "Inline images of the bodies that became files: {}. V7, each file is there with the \
              bytes of its data: address: {}. A dry run writes and checks them in a temporary \
              folder of the report directory, never below storage_root.\n",
-            part.files.len(),
-            part.v7.as_str(),
+            files.len(),
+            v7_of_all(parts).as_str(),
         );
-        if part.files.is_empty() {
+        for table in tables_left(parts.iter().map(|part| part.table)) {
+            // Writing into a `String` cannot fail.
+            let _ = writeln!(
+                text,
+                "The run stopped before it had taken the inline images out of the bodies of \
+                 {table}, so V7 has not run over them."
+            );
+        }
+        // The posts' part alone says so with V7's outcome; beside a table whose
+        // files passed, the reader has to hear which files have not.
+        for part in parts
+            .iter()
+            .filter(|part| parts.len() > 1 && part.v7 == CheckOutcome::NotRun)
+        {
+            let _ = writeln!(
+                text,
+                "The run stopped before it had written the files of the bodies of {}, so V7 has \
+                 not run over them.",
+                part.table.as_str()
+            );
+        }
+        if files.is_empty() {
             return text;
         }
         text.push_str(
             "\n| File below storage_root | Bytes | SHA-256 | Pixels |\n|---|---|---|---|\n",
         );
-        for file in &part.files {
+        for file in files {
             text.push_str(&cells_row(&[
                 file.path.clone(),
                 file.bytes.to_string(),
@@ -1585,8 +1607,8 @@ impl RunSummary {
 
     /// The bodies of each table, for the Rule hits section: the counts, N7's
     /// planned changes and refusals, and one table row per finding of a body.
-    /// A run without them says so, so that its silence is never read as
-    /// "nothing found".
+    /// A run without them, or without those of one table, says so, so that
+    /// its silence is never read as "nothing found".
     fn bodies(&self) -> String {
         if self.parts.bodies.is_empty() {
             return "\nThe run stopped before it had normalised the bodies.\n".to_owned();
@@ -1597,7 +1619,7 @@ impl RunSummary {
             let _ = write!(
                 text,
                 "\nBodies of {}: {} unchanged, {} changed, {} refused. Rows without a body: {}. ",
-                escape_cell(part.table),
+                escape_cell(part.table.as_str()),
                 part.unchanged,
                 part.changed,
                 part.refused,
@@ -1632,6 +1654,12 @@ impl RunSummary {
                 let _ = writeln!(text, "- {}", escape_cell(&refusal.to_string()));
             }
             text.push_str(&findings_table(part));
+        }
+        for table in tables_left(self.parts.bodies.iter().map(|part| part.table)) {
+            let _ = writeln!(
+                text,
+                "\nThe run stopped before it had normalised the bodies of {table}."
+            );
         }
         text
     }
@@ -1697,7 +1725,7 @@ impl RunSummary {
             self.parts
                 .bodies
                 .iter()
-                .find(|part| part.table == PostRevision::ENTITY_TYPE)
+                .find(|part| part.table == ContentEntity::Posts)
                 .map(BodiesPart::sign_off_lists)
                 .as_ref(),
         )
@@ -1714,7 +1742,7 @@ fn findings_table(part: &BodiesPart) -> String {
     for body in &part.findings {
         for (finding, details) in body_findings(body) {
             text.push_str(&cells_row(&[
-                part.table,
+                part.table.as_str(),
                 &format!("id {}", body.id),
                 finding,
                 &details,
@@ -1871,7 +1899,8 @@ mod tests {
             testing, verify_accounts,
         },
         defects::{
-            DefectDetector, IndexImage, Instance, NoEntry, Proposal, Subject, Value, Word,
+            DefectDetector, IndexImage, Instance, NoEntry, Proposal, PublicPath, Subject, Value,
+            Word,
             testing::{Given, N7Body, UnplannedRemovals, any_part},
         },
         digests::{
@@ -1890,10 +1919,10 @@ mod tests {
         content_normalize::{Refusal, renormalise},
         image_optimise::Dimensions,
         import_mysql::{
-            inline_images::ExtractedImage,
-            post_bodies::{BodyOutcome, PostBody, review},
-            resolutions::ResolutionFile,
+            bodies::{BodyOutcome, LegacyBody, review},
+            resolutions::{BodyRow, ResolutionFile},
         },
+        normalise::InlineImage,
         owned_files::FILE_OWNERS,
         rich_text::{SanitizePolicy, Sanitizer, serve::ReadRefusal},
     };
@@ -2266,8 +2295,17 @@ mod tests {
             dimensions: Dimensions::new(300, number).expect("a size"),
         };
         InlineImagesPart {
+            table: ContentEntity::Posts,
             files: vec![file(1, b""), file(2, b"abc")],
             v7: CheckOutcome::Passed,
+        }
+    }
+
+    /// The pages' part of a run that has written and checked their files.
+    fn page_images_part(images: &[InlineImage]) -> InlineImagesPart {
+        InlineImagesPart {
+            v7: CheckOutcome::Passed,
+            ..InlineImagesPart::new(ContentEntity::Pages, images)
         }
     }
 
@@ -2275,7 +2313,7 @@ mod tests {
     fn the_files_part_lists_every_extracted_image() {
         let mut run = summary(Outcome::Completed);
         assert_eq!(parsed(&run)["inline_images"], serde_json::Value::Null);
-        run.parts.inline_images = Some(inline_images_part());
+        run.parts.inline_images = vec![inline_images_part(), page_images_part(&[])];
         assert_eq!(
             parsed(&run)["inline_images"],
             serde_json::json!({
@@ -2308,15 +2346,117 @@ mod tests {
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
         }
+        assert!(!markdown.contains("The run stopped before it had taken"));
         // Bodies without an inline image have an empty part, not a missing
         // one.
-        run.parts.inline_images = Some(InlineImagesPart::new(&[]));
+        run.parts.inline_images = vec![
+            InlineImagesPart::new(ContentEntity::Posts, &[]),
+            InlineImagesPart::new(ContentEntity::Pages, &[]),
+        ];
         let markdown = run.to_markdown();
         assert!(
             markdown.contains("\nInline images of the bodies that became files: 0. V7,"),
             "{markdown}"
         );
         assert!(!markdown.contains("| File below storage_root |"));
+        assert!(!markdown.contains("The run stopped before it had taken"));
+    }
+
+    #[test]
+    fn the_files_part_is_one_for_the_posts_and_the_pages() {
+        // The posts' files come first, then the pages', under one V7.
+        let page_image = InlineImage {
+            path: "uploads/pages/7/inline-1.png".to_owned(),
+            bytes: b"abc".to_vec(),
+            sha256: FileDigest::of(b"abc").0,
+            dimensions: Dimensions::new(4, 3).expect("a size"),
+        };
+        let mut run = summary(Outcome::Completed);
+        run.parts.inline_images = vec![inline_images_part(), page_images_part(&[page_image])];
+        let json = parsed(&run);
+        assert_eq!(json["inline_images"]["v7"], "passed");
+        let paths: Vec<&str> = json["inline_images"]["files"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|file| file["path"].as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "uploads/posts/91/inline-1.png",
+                "uploads/posts/91/inline-2.png",
+                "uploads/pages/7/inline-1.png",
+            ]
+        );
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains("\nInline images of the bodies that became files: 3. V7,"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("| uploads/pages/7/inline-1.png | 3 | "),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn a_run_that_stops_between_the_posts_and_the_pages_says_so() {
+        // The posts' files are written and checked, the pages' bodies were
+        // never read by the normaliser: V7 has not run for the whole part.
+        let mut run = summary(Outcome::Failed {
+            message: "stopped".to_owned(),
+        });
+        run.parts.inline_images = vec![inline_images_part()];
+        run.parts.bodies = vec![bodies_part()];
+        let json = parsed(&run);
+        assert_eq!(json["inline_images"]["v7"], "not_run");
+        assert_eq!(
+            json["inline_images"]["files"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let markdown = run.to_markdown();
+        for part in [
+            "files: 2. V7, each file is there with the bytes of its data: address: not_run. ",
+            "\nThe run stopped before it had taken the inline images out of the bodies of pages, \
+             so V7 has not run over them.\n\n| File below storage_root |",
+            "\nThe run stopped before it had normalised the bodies of pages.\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+        assert!(!markdown.contains("the bodies of posts."), "{markdown}");
+
+        // The pages' files are planned, but a rule stopped the run before
+        // they were written.
+        run.parts.inline_images.push(InlineImagesPart {
+            v7: CheckOutcome::NotRun,
+            ..page_images_part(&[])
+        });
+        assert_eq!(parsed(&run)["inline_images"]["v7"], "not_run");
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains(
+                "\nThe run stopped before it had written the files of the bodies of pages, so V7 \
+                 has not run over them.\n\n| File below storage_root |"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("out of the bodies of"), "{markdown}");
+        assert!(
+            !markdown.contains("files of the bodies of posts"),
+            "{markdown}"
+        );
+    }
+
+    /// The body of the published post `id`.
+    fn legacy_body(id: u32, source: Option<&str>, outcome: BodyOutcome) -> LegacyBody<'_> {
+        let id = NonZeroU32::new(id).expect("a row id");
+        LegacyBody {
+            row: BodyRow::Post(id),
+            path: Some(PublicPath::Post(id)),
+            source,
+            outcome,
+        }
     }
 
     /// The posts' bodies: 11 with N7's unplanned removal of a `div` and an
@@ -2351,18 +2491,14 @@ mod tests {
             normalised("<p>Szöveg</p>"),
             (None, BodyOutcome::NoBody),
         ];
-        let bodies: Vec<PostBody<'_>> = (11..)
+        let bodies: Vec<LegacyBody<'_>> = (11..)
             .zip(rows)
-            .map(|(id, (source, outcome))| PostBody {
-                id: NonZeroU32::new(id).expect("a row id"),
-                published: true,
-                source,
-                outcome,
-            })
+            .map(|(id, (source, outcome))| legacy_body(id, source, outcome))
             .collect();
-        let mut part = BodiesPart::new("posts", &bodies);
+        let mut part = BodiesPart::new(ContentEntity::Posts, &bodies);
         part.n7 = review(
             &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
+            ContentEntity::Posts,
             &bodies,
             &mut DefectsPart::default(),
         )
@@ -2380,19 +2516,16 @@ mod tests {
         let source = "<p \u{1b}c=\"\">\u{1b}[2J\u{9b}31m backend.verseghy-gimnazium.net</p>\
                       <p><img src=\"/storage/uploads/a\u{9b}\u{7f}.jpg\" width=\"2400\"></p>";
         let settled = renormalise(source, &sanitizer).expect("a small body settles");
-        let bodies = [PostBody {
-            id: NonZeroU32::new(5).expect("a row id"),
-            published: true,
-            source: Some(source),
-            outcome: BodyOutcome::Normalised {
-                changed: settled.html.as_str() != source,
-                report: settled.report,
-            },
-        }];
+        let outcome = BodyOutcome::Normalised {
+            changed: settled.html.as_str() != source,
+            report: settled.report,
+        };
+        let bodies = [legacy_body(5, Some(source), outcome)];
         let mut run = summary(Outcome::Completed);
-        let mut part = BodiesPart::new("posts", &bodies);
+        let mut part = BodiesPart::new(ContentEntity::Posts, &bodies);
         part.n7 = review(
             &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
+            ContentEntity::Posts,
             &bodies,
             &mut run.parts.defects,
         )
@@ -3649,7 +3782,7 @@ mod tests {
                             accounts,
                             duplicate_menus: DuplicateMenus::default(),
                             bodies: bodies.into_iter().collect(),
-                            inline_images,
+                            inline_images: inline_images.into_iter().collect(),
                         },
                     }
                 },
@@ -3873,7 +4006,11 @@ mod tests {
                 ),
                 (
                     "| File below storage_root | Bytes | SHA-256 | Pixels |",
-                    run.parts.inline_images.iter().map(|part| part.files.len()).sum(),
+                    run.parts
+                        .inline_images
+                        .iter()
+                        .map(|part| part.files.len())
+                        .sum(),
                 ),
                 (
                     "| Role | Source | Dropped orphans | Imported |",

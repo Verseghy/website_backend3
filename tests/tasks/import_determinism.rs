@@ -51,9 +51,10 @@ use crate::support::with_app_at;
 const INDEX_IMAGE: &str = "0123456789abcdef0123456789abcdef.jpg";
 
 /// Rows for every table that the import writes, with a row for each value of
-/// the run: an account without timestamps, a post without a preview token
-/// and one with a body. One body is rewritten, so that a post has both
-/// import revisions; two labels have one name, which D8 merges.
+/// the run: an account without timestamps, a post without a preview token,
+/// and a post and a page with a body. A body of each is rewritten, so that a
+/// post and a page have both import revisions; two labels have one name,
+/// which D8 merges.
 fn legacy_rows() -> String {
     let hash = bcrypt::hash_with_result("egy jelszó 2026", 10)
         .expect("bcrypt hash")
@@ -91,7 +92,11 @@ fn legacy_rows() -> String {
          updated_at) VALUES (7, '2026-06-14 10:00:00', '2026-06-14 12:00:00', 'Évzáró', NULL, \
          '#444444', '2026-05-01 10:00:00', '2026-05-01 10:00:00'); \
          INSERT INTO colleagues_data (id, name, jobs, category) VALUES \
-         (9, 'Próba Tanár', 'magyar', 1);"
+         (9, 'Próba Tanár', 'magyar', 1); \
+         INSERT INTO pages (id, template, name, title, slug, content, extras, created_at, \
+         updated_at) VALUES (13, 'page', 'Házirend <-- új', 'Házirend', 'hazirend', \
+         '<p>H&aacute;zirend</p>', '{{\"meta_title\": null, \"meta_keywords\": null, \
+         \"meta_description\": null}}', '2020-01-08 09:00:00', '2023-05-04 10:20:30');"
     )
 }
 

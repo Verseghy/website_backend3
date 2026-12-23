@@ -65,6 +65,9 @@
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
 //! - [`authors`]: the authors step's row (§6.4);
+//! - [`bodies`]: the bodies of the posts and the pages (§7): D4 and N7 as
+//!   rules of the detector, the refusal and the exemption of a body, and what
+//!   the report and the sign-off sheet say about each;
 //! - [`canteen`]: the canteen steps' rows: the dishes, with their course
 //!   code (§6.6), the days, with the date as its Budapest midnight and the
 //!   audit values read by `canteen_audit_local_before` (§5.2, §6.7), the
@@ -82,12 +85,13 @@
 //!   under one's path (§7.1 N4, §10 V7);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
 //!   posts after its merges (§6.3);
+//! - [`pages`]: the pages step's row (§6.10): the assertions on the columns
+//!   that the import drops, the internal note, a slug that is no address or
+//!   that two pages share, D10, the pages linked from nowhere, which the
+//!   editors may import as hidden (§8.1), and the source's side of V11;
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
 //!   token, the title without a tag and the exemptions of a legacy post
 //!   (§6.1);
-//! - [`post_bodies`]: the bodies of the posts (§7): D4 and N7 as rules of
-//!   the detector, the refusal and the exemption of a body, and what the
-//!   report and the sign-off sheet say about each;
 //! - [`post_dates`]: D1 and D5, the defects of a legacy post's date (§8.1),
 //!   as rules of the detector, and the day that the posts step writes once
 //!   they are decided;
@@ -110,6 +114,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod bodies;
 pub mod canteen;
 pub mod colleagues;
 pub mod compare;
@@ -123,7 +128,7 @@ pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;
-pub mod post_bodies;
+pub mod pages;
 pub mod post_dates;
 pub mod posts;
 pub mod report;
