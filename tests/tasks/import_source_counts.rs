@@ -14,18 +14,19 @@
 //! refuses in a dry run, in every step, and D8's merge of two labels.
 //!
 //! These are the accounts' `users`, the authors, the labels, the posts, the
-//! dishes, the canteen days, the events, the colleagues and the pages: every
-//! entity step on this branch. The join tables' V1 counts the decoded rows of the
-//! session's read (`writer::JoinTable::new`). Every name and address is
-//! invented.
+//! dishes, the canteen days, the events, the colleagues, the pages and the menu
+//! items: every entity step of the import. The join tables' V1 counts the decoded
+//! rows of the session's read (`writer::JoinTable::new`). Every name and address
+//! is invented.
 
-use std::{fs, num::NonZeroU32, path::Path};
+use std::{collections::BTreeSet, fs, num::NonZeroU32, path::Path};
 
 use backend3::{
     controllers::admin::content_sanitising,
     domain::import_mysql::{
         defects::DefectDetector,
         labels::PostLinks,
+        menu_items::{LegacyMenuItem, Menu},
         options::{CanteenAuditLocalBefore, ImportOptions, Mode},
         report::ReportParts,
         resolutions::{FileDigest, parse},
@@ -35,7 +36,7 @@ use backend3::{
     tasks::import_mysql::{
         accounts, authors,
         bodies::BodyImport,
-        canteen, colleagues, events, labels, pages, posts, report,
+        canteen, colleagues, events, labels, menu_items, pages, posts, report,
         session::{self, SourceRead},
         target::in_import_transaction,
         writer::TableWriter,
@@ -63,6 +64,7 @@ enum Step {
     Events,
     Colleagues,
     Pages,
+    MenuItems,
 }
 
 impl Step {
@@ -78,6 +80,7 @@ impl Step {
             Self::Events => "events",
             Self::Colleagues => "colleagues",
             Self::Pages => "pages",
+            Self::MenuItems => "menu_items",
         }
     }
 }
@@ -200,6 +203,11 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 source.rows.pages.retain(|page| kept(page.id));
                 pages::import(&writer, &detector, &source, bodies, &mut parts).await
             }
+            Step::MenuItems => {
+                let mut source = menu_items::decode(read)?;
+                source.rows = menu_of(&source.rows, kept);
+                menu_items::import(&writer, &detector, &source, &[], &mut parts).await
+            }
         }
     })
     .await
@@ -212,6 +220,33 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
             .map_err(|problems| loco_rs::Error::Message(problems.to_string()))
     });
     finish(&options, step, parts, result)
+}
+
+/// The menu of the items of `menu` whose ids `kept` keeps, made again from
+/// their legacy rows, because a checked menu gives no item away. No item may
+/// link a page, and only its name may refuse a row.
+fn menu_of(menu: &Menu, kept: impl Fn(NonZeroU32) -> bool) -> Menu {
+    let rows: Vec<LegacyMenuItem> = menu
+        .items()
+        .iter()
+        .filter(|item| kept(item.id))
+        .map(|item| {
+            let target = item.target.as_ref().expect("a known kind with its link");
+            LegacyMenuItem {
+                id: item.id,
+                name: item.name.clone(),
+                kind: Some(target.kind().as_str().to_owned()),
+                link: target.link().map(ToOwned::to_owned),
+                page_id: target.page_id(),
+                parent_id: item.parent.map(|parent| parent.get().into()),
+                lft: item.lft,
+                created_at: item.created_at,
+                updated_at: item.updated_at,
+                deleted_at: None,
+            }
+        })
+        .collect();
+    Menu::new(&rows, &BTreeSet::new()).expect("the menu without the lost row")
 }
 
 /// Writes the report of a run that ended in `step` with `result`, as the task
@@ -475,6 +510,24 @@ async fn the_pages_are_checked_against_the_pages_read() {
     assert_counts_the_read(
         Step::Pages,
         &rows,
+        2,
+        2,
+        &[],
+        "1 rows, expected 2 (3 in the source, 0 dropped by a resolution, 1 refused)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_menu_items_are_checked_against_the_menu_read() {
+    // Item 6's name is blank; every item has its place.
+    let rows = "INSERT INTO menu_items (id, name, type, link, lft) VALUES \
+                (1, 'Egyik', 'internal_link', '/egy', 1), \
+                (2, 'Másik', 'internal_link', '/ketto', 2), \
+                (6, ' ', 'internal_link', '/harom', 3);";
+    assert_counts_the_read(
+        Step::MenuItems,
+        rows,
         2,
         2,
         &[],

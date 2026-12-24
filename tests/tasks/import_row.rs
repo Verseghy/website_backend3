@@ -180,7 +180,9 @@ async fn the_legacy_column_types_decode() {
          INSERT INTO colleagues_data (id, name, jobs, category) VALUES (7, NULL, 'tanár', 1), \
          (8, 'Próba Péter', NULL, 65535), (9, 'Más Mária', NULL, NULL); \
          INSERT INTO posts_data (id, title, color, images, created_at, updated_at, featured, \
-         published) VALUES (9, 'Hír', '#000000', '[]', '2021-01-01', '2021-01-01', 2, 1);",
+         published) VALUES (9, 'Hír', '#000000', '[]', '2021-01-01', '2021-01-01', 2, 1); \
+         INSERT INTO menu_items (id, name, lft) VALUES (2, 'Egy', 4294967295), (3, 'Kettő', 0), \
+         (4, 'Három', NULL);",
         |url| async move {
             let source = task_pool(&url);
             let read = async |name: &str, columns: &[&str]| {
@@ -223,6 +225,21 @@ async fn the_legacy_column_types_decode() {
                     })
                     .collect();
             assert_eq!(codes, [Some(1), Some(u16::MAX), None]);
+
+            // A number that is no id: 0 and the greatest are read as they are.
+            let places: Vec<Option<u32>> =
+                select_rows(&source, "menu_items", &["id", "lft"], &["id"])
+                    .await
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .iter()
+                    .map(|row| {
+                        LegacyRow::new(table("menu_items"), row, &["id"])
+                            .expect("a key")
+                            .optional_number("lft")
+                            .expect("int unsigned")
+                    })
+                    .collect();
+            assert_eq!(places, [Some(u32::MAX), Some(0), None]);
 
             let row = read("posts_data", &["id", "featured", "published"]).await;
             let post = LegacyRow::new(table("posts_data"), &row, &["id"]).expect("a key");

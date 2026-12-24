@@ -15,12 +15,14 @@
 //! shows that it did not.
 //!
 //! So far the events step runs it, over their start, end and audit
-//! instants, and the canteen steps, over the dishes' audit instants and
+//! instants, the canteen steps, over the dishes' audit instants and
 //! each canteen day's date, a Budapest midnight, and audit values, which
 //! the run's `canteen_audit_local_before` reads as Budapest wall time or as
-//! UTC (§5.2). V11's other parts that §10 lists (the UTC columns of the
-//! other tables and the Budapest midnights of `posts.date`) are not checked
-//! yet.
+//! UTC (§5.2), the pages step, over the audit instants, and the menu step,
+//! over the audit instants of the items, whose NULLs become the run's
+//! `snapshot_at`. V11's other parts that §10 lists (the UTC columns of
+//! `users` and `posts` and the Budapest midnights of `posts.date`) are not
+//! checked yet.
 //!
 //! The table writer (`tasks::import_mysql::writer`) reads the written rows
 //! back once for V4 and V11 and calls [`verify_times`], which fails the run

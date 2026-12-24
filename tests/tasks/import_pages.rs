@@ -5,7 +5,7 @@
 //!
 //! - A dry run and `apply` over a page whose body holds HTML entities, one at
 //!   its fixed point with a note in its name, one that a signed entry hides,
-//!   with an inline image, one that only a menu item in the trash links, as
+//!   with an inline image, one that nothing links and no entry hides, as
 //!   large as the largest legacy page, one with an empty body, and one that
 //!   only the website's own templates link, with an image without alternative
 //!   text: the stored columns with their integrity tag, the revisions, the
@@ -160,22 +160,27 @@ fn pages_sql(rows: &[Row<'_>]) -> String {
     sql
 }
 
-/// The SQL of live menu items: a `page_link` to each page of `ids`, and an
-/// `internal_link` to each path of `paths`, which still names the page 1 that
-/// the old edit form left there (data-migration.md §6.11).
+/// The SQL of top-level menu items: a `page_link` to each page of `ids`, and
+/// an `internal_link` to each path of `paths`, which still names the page 1
+/// that the old edit form left there (data-migration.md §6.11). Each has a
+/// place, `lft`, so D9 has nothing to ask.
 fn menu_sql(ids: &[u32], paths: &[&str]) -> String {
     let mut sql = String::new();
+    let mut place = 0;
     for id in ids {
+        place += 1;
         let _ = write!(
             sql,
-            "INSERT INTO menu_items (name, type, page_id) VALUES ('Menüpont', 'page_link', {id}); "
+            "INSERT INTO menu_items (name, type, page_id, lft) VALUES \
+             ('Menüpont', 'page_link', {id}, {place}); "
         );
     }
     for path in paths {
+        place += 1;
         let _ = write!(
             sql,
-            "INSERT INTO menu_items (name, type, link, page_id) VALUES \
-             ('Menüpont', 'internal_link', '{path}', 1); "
+            "INSERT INTO menu_items (name, type, link, page_id, lft) VALUES \
+             ('Menüpont', 'internal_link', '{path}', 1, {place}); "
         );
     }
     sql
@@ -255,8 +260,7 @@ fn largest_body() -> (String, String) {
 
 /// The rows of the whole import, with `images` as page 7's body and `largest`
 /// as page 8's: pages 3 and 11 are linked by a `page_link`, 5 by its path, 13
-/// by the footer of the website alone, 8 by a menu item in the trash, which
-/// is no link, and 7 by nothing.
+/// by the footer of the website alone, and 7 and 8 by nothing.
 fn whole_rows<'a>(images: &'a str, largest: &'a str) -> [Row<'a>; 6] {
     [
         Row::new(3, "Házirend", "hazirend", ENTITIES),
@@ -283,8 +287,6 @@ fn whole_rows<'a>(images: &'a str, largest: &'a str) -> [Row<'a>; 6] {
 /// The menu of [`whole_rows`].
 fn whole_menu() -> String {
     menu_sql(&[3, 11], &["/information/szakkorok-2020"])
-        + "INSERT INTO menu_items (name, type, page_id, deleted_at) VALUES \
-           ('Régi menüpont', 'page_link', 8, '2023-06-01 08:00:00'); "
 }
 
 /// The stored pages, by id.
@@ -780,9 +782,21 @@ async fn rows_that_a_rule_of_the_target_refuses_are_named_with_their_rule() {
             let paths = Paths::new();
             let run = import(&ctx, &url, "dry-run", "", &paths).await;
             let message = run.error.clone().expect("a refused row fails the dry run");
+            // The five pages, and the menu item of each: no page is there for
+            // its foreign key.
             assert!(
-                message.starts_with("a rule of the target refuses 5 rows"),
+                message.starts_with("a rule of the target refuses 10 rows"),
                 "{message}"
+            );
+            let refused_items: Vec<Value> = run.table("menu_items")["refused"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|refusal| refusal["rule"].clone())
+                .collect();
+            assert_eq!(
+                refused_items,
+                vec![json!("FOREIGN KEY menu_items_page_id_fkey"); 5]
             );
             for (id, rule) in refusals {
                 let line = format!("\n- `pages` id {id} is refused by {rule}");

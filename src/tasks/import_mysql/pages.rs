@@ -18,8 +18,8 @@
 //! 2. **D10** (§8.1): the pages that neither an item of the legacy menu nor
 //!    the website's own templates link to go on the sign-off sheet; one that a
 //!    signed `[[page_hidden]]` entry lists is imported as hidden, and every
-//!    other page as published. The menu items themselves come with their own
-//!    step.
+//!    other page as published. The links are read from the same rows of the
+//!    legacy menu that the menu step then imports ([`super::menu_items`]).
 //! 3. **The bodies**: normalised, reported and reviewed (N7).
 //! 4. **The rules of the row**: a title that a save would refuse, a slug that
 //!    is no address or that several pages have, and a body that the
@@ -47,9 +47,10 @@ use crate::{
     domain::{
         import_mysql::{
             defects::DefectDetector,
+            menu_items::LEGACY_TABLE as LEGACY_MENU,
             pages::{
-                DIGESTS, HiddenPages, LEGACY_MENU_TABLE, LEGACY_TABLE, LegacyPage, MenuLink,
-                MenuLinks, PageFacts, SharedSlugs, TIME_COLUMNS, Unlinked, check_dropped_columns,
+                DIGESTS, HiddenPages, LEGACY_TABLE, LegacyPage, MenuLink, MenuLinks, PageFacts,
+                SharedSlugs, TIME_COLUMNS, Unlinked, check_dropped_columns,
             },
             report::ReportParts,
             source_tables::SourceTable,
@@ -73,9 +74,6 @@ pub const COLUMNS: [&str; 10] = [
     "updated_at",
     "deleted_at",
 ];
-
-/// The columns of `menu_items` that D10 reads.
-pub const MENU_COLUMNS: [&str; 5] = ["id", "type", "link", "page_id", "deleted_at"];
 
 /// The legacy pages, decoded, with what the legacy menu links to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,9 +120,9 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>> {
         .collect::<Result<Vec<_>>>()?;
     check_dropped_columns(&pages).map_err(Error::msg)?;
 
-    let menu_table = SourceTable::from_name(LEGACY_MENU_TABLE).map_err(Error::msg)?;
+    let menu_table = SourceTable::from_name(LEGACY_MENU).map_err(Error::msg)?;
     let links = read
-        .menu_links
+        .menu_items
         .iter()
         .map(|row| {
             let row = LegacyRow::new(menu_table, row, &["id"])?;

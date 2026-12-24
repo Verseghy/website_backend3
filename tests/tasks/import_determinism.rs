@@ -1,6 +1,6 @@
 //! V12 (data-migration.md §10, §11.2, §12): two imports of one source write
 //! the same data, and their reports say so. The runs here cover every table
-//! that the import writes so far, on two or three fresh databases.
+//! that the import writes, on two or three fresh databases.
 //!
 //! **A new value of the run is caught here.** The test compares every column
 //! of every table that the import writes, the history included, between two
@@ -9,8 +9,8 @@
 //! `tests/domain/import_run_values.rs` holds that list to the table of
 //! §11.2). So a step that starts to store a random or real-time value fails
 //! this test until the value is listed, and a listed one that no longer
-//! differs fails it too. A step for another table adds its rows to
-//! [`legacy_rows`], with a row for each value of the run that it stores.
+//! differs fails it too. A table that gains a value of the run adds a row
+//! with it to [`legacy_rows`].
 //!
 //! The rows are invented.
 
@@ -51,10 +51,11 @@ use crate::support::with_app_at;
 const INDEX_IMAGE: &str = "0123456789abcdef0123456789abcdef.jpg";
 
 /// Rows for every table that the import writes, with a row for each value of
-/// the run: an account without timestamps, a post without a preview token,
-/// and a post and a page with a body. A body of each is rewritten, so that a
-/// post and a page have both import revisions; two labels have one name,
-/// which D8 merges.
+/// the run: an account and a menu item without timestamps, a post without a
+/// preview token, and a post and a page with a body. A body of each is
+/// rewritten, so that a post and a page have both import revisions; two
+/// labels have one name, which D8 merges, and two menu items have no place,
+/// which D9 orders.
 fn legacy_rows() -> String {
     let hash = bcrypt::hash_with_result("egy jelszó 2026", 10)
         .expect("bcrypt hash")
@@ -96,7 +97,12 @@ fn legacy_rows() -> String {
          INSERT INTO pages (id, template, name, title, slug, content, extras, created_at, \
          updated_at) VALUES (13, 'page', 'Házirend <-- új', 'Házirend', 'hazirend', \
          '<p>H&aacute;zirend</p>', '{{\"meta_title\": null, \"meta_keywords\": null, \
-         \"meta_description\": null}}', '2020-01-08 09:00:00', '2023-05-04 10:20:30');"
+         \"meta_description\": null}}', '2020-01-08 09:00:00', '2023-05-04 10:20:30'); \
+         INSERT INTO menu_items (id, name, type, link, page_id, parent_id, lft, created_at, \
+         updated_at) VALUES (4, 'Csoport', 'page_link', NULL, 13, NULL, 1, \
+         '2020-01-08 09:00:00', '2023-05-04 10:20:30'), (9, 'Később', 'internal_link', '/kesobb', \
+         1, 4, NULL, NULL, NULL), (7, 'Még később', 'internal_link', '/meg-kesobb', NULL, 4, \
+         NULL, '2023-06-01 08:00:00', '2023-06-01 08:00:00');"
     )
 }
 
@@ -234,7 +240,7 @@ async fn two_imports_of_one_source_differ_only_in_the_listed_values_of_the_run()
     with_legacy_rows(&legacy_rows(), |url| async move {
         let paths = Paths::new();
         write_index_image(&paths);
-        write_merge(&paths);
+        write_resolutions(&paths);
         let [dry_run, first, second] =
             ["dry-run", "first", "second"].map(|name| paths.new_report(name));
         let files = (&paths, &url, &dry_run, &first);
@@ -275,6 +281,7 @@ async fn two_imports_of_one_source_differ_only_in_the_listed_values_of_the_run()
         );
         assert_eq!(one.summary["tables"], two.summary["tables"]);
         assert_eq!(one.summary["accounts"], two.summary["accounts"]);
+        assert_eq!(one.summary["menu"], two.summary["menu"]);
 
         // The nightly rehearsal's comparison, and that of two databases.
         compare(&dry_run, &first).await.expect("dry run and apply");
@@ -294,7 +301,7 @@ async fn another_snapshot_and_key_change_only_the_listed_values() {
     assert_ne!(rows, changed);
     let paths = Paths::new();
     write_index_image(&paths);
-    write_merge(&paths);
+    write_resolutions(&paths);
     let [rehearsal, cutover, edited] =
         ["rehearsal", "cutover", "edited"].map(|name| paths.new_report(name));
     let files = (&paths, &rehearsal, &cutover, &edited);
@@ -336,11 +343,13 @@ fn write_index_image(paths: &Paths) {
     fs::write(folder.join(INDEX_IMAGE), b"an image").expect("an index image");
 }
 
-/// Writes the resolution file with D8's merge of the two equal names.
-fn write_merge(paths: &Paths) {
+/// Writes the resolution file with D8's merge of the two equal names and D9's
+/// order of the two menu items without a place.
+fn write_resolutions(paths: &Paths) {
     fs::write(
         paths.resolutions(),
-        "version = 1\n[[label_duplicate]]\nexpect_ids = [1, 2]\nkeep = 1\n",
+        "version = 1\n[[label_duplicate]]\nexpect_ids = [1, 2]\nkeep = 1\n\
+         [[menu_unpositioned]]\nparent_id = 4\nexpect_null_lft = [7, 9]\nserved_order = [9, 7]\n",
     )
     .expect("resolutions.toml");
 }

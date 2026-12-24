@@ -13,6 +13,7 @@ mod image_optimise;
 mod image_optimise_jpeg;
 mod image_optimise_png;
 mod image_optimise_webp_gif;
+mod import_menu_order;
 mod import_not_migrated;
 mod import_resolutions;
 mod import_run_values;

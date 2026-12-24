@@ -26,6 +26,8 @@ mod import_inline_images;
 #[cfg(feature = "import-mysql")]
 mod import_labels;
 #[cfg(feature = "import-mysql")]
+mod import_menu_items;
+#[cfg(feature = "import-mysql")]
 pub(crate) mod import_mysql;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_session;

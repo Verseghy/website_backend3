@@ -1249,8 +1249,7 @@ mod tests {
     }
 
     /// `IMPORT_TARGET_TABLES` lists the tables that the legacy import may
-    /// write, those that it has a step for and those whose step is still to
-    /// come. A registered column of a table outside that list would hold its
+    /// write. A registered column of a table outside that list would hold its
     /// folder back for good, since no import ever writes the table's
     /// `import` entry: such a slice must decide how its folder is ever
     /// swept, and this test says so. That the importer has the step, and

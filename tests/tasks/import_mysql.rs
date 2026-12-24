@@ -9,7 +9,8 @@
 //! entry of each table, and its source session finds no timestamp. Runs over
 //! synthetic rows are in the test file of each table step
 //! (`import_accounts.rs`, `import_authors.rs`, `import_labels.rs`,
-//! `import_posts.rs`, `import_events.rs`, `import_colleagues.rs`). The tests
+//! `import_posts.rs`, `import_canteen.rs`, `import_events.rs`,
+//! `import_colleagues.rs`, `import_pages.rs`, `import_menu_items.rs`). The tests
 //! of refusals before the task lock use a URL on the discard port, where
 //! nothing listens: they never connect. Each test sets the source in its own
 //! copy of the app context, because config/test.yaml configures none.
@@ -35,7 +36,7 @@ use backend3::{
         import_mysql::{
             accounts, authors, canteen, colleagues,
             digests::{DigestedTable, RowDetail},
-            events, labels,
+            events, labels, menu_items,
             not_migrated::NOT_MIGRATED_TABLES,
             options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
             pages, posts,
@@ -221,7 +222,7 @@ impl Run {
 }
 
 /// The `DigestedTable` of every table that the import writes.
-pub(crate) const DIGESTED_TABLES: [&DigestedTable; 13] = [
+pub(crate) const DIGESTED_TABLES: [&DigestedTable; 14] = [
     &accounts::USER_DIGESTS,
     &accounts::USER_ROLE_DIGESTS,
     &accounts::USER_PERMISSION_DIGESTS,
@@ -235,6 +236,7 @@ pub(crate) const DIGESTED_TABLES: [&DigestedTable; 13] = [
     &events::DIGESTS,
     &colleagues::DIGESTS,
     &pages::DIGESTS,
+    &menu_items::DIGESTS,
 ];
 
 /// The `tables` of `summary`, each as [`without_digests`] gives it.
@@ -435,7 +437,39 @@ fn empty_tables() -> Value {
             },
             "files": null,
         },
+        {
+            "table": "menu_items", "source_table": "menu_items", "source_rows": 0, "rows": 0,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
+        },
     ])
+}
+
+/// How the sign-off sheet of a run over an empty source ends: every defect
+/// that a detector looked for, in the order of data-migration.md §8.1, with no
+/// case, then the two lists of the posts' bodies without a post.
+fn empty_sheet_end() -> String {
+    format!(
+        "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
+         ## D4: Bejegyzések törzsszöveg nélkül\n\n{none}\n\n\
+         ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
+         ## D6: Többször szereplő menzanapok\n\n{none}\n\n\
+         ## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{none}\n\n\
+         ## D8: Többször szereplő címkenevek\n\n{none}\n\n\
+         ## D9: Menüpontok sorrendi hely nélkül\n\n{none}\n\n\
+         ## D10: Oldalak, amelyekre sehonnan nem mutat hivatkozás\n\n{none}\n\n\
+         ## N7: Nem tervezett törlések a törzsszöveg HTML-tisztításakor\n\n{none}\n\n\
+         ## {dead_host}\n\n{no_post}\n\n## {without_alt}\n\n{no_post}\n",
+        complete = signoff::COMPLETE,
+        none = signoff::NO_INSTANCE,
+        dead_host = signoff::DEAD_HOST_HEADING,
+        without_alt = signoff::WITHOUT_ALT_HEADING,
+        no_post = signoff::NO_POST
+    )
 }
 
 #[tokio::test]
@@ -500,22 +534,31 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // D8, then the posts' four, then D6, D7 and D10 ran over the empty
-            // tables, in the order of their steps, so the Defects part is complete
-            // without a record, and the sheet says for each, in the order of
-            // §8.1, that no case was found. The two lists of the bodies follow,
-            // empty too.
+            // D8, then the posts' four, then D6, D7, D10 and D9 ran over the
+            // empty tables, in the order of their steps, so the Defects part is
+            // complete without a record, and the sheet says for each, in the
+            // order of §8.1, that no case was found. The two lists of the
+            // bodies follow, empty too.
             assert_eq!(
                 summary["defects"],
                 json!({
                     "complete": true, "uncovered": 0, "refused": 0,
-                    "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7", "D10"],
+                    "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7", "D10", "D9"],
                     "records": [],
                 }),
                 "{mode}"
             );
+            // The menu step ran over no item, and V9 with it.
+            assert_eq!(
+                summary["menu"],
+                json!({
+                    "unpositioned": [], "cleared_page_ids": [], "null_timestamps": 0,
+                    "v9": "passed",
+                }),
+                "{mode}"
+            );
             assert!(
-                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7, D10. Instances: 0 ("),
+                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7, D10, D9. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -524,25 +567,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 sheet.contains("adatbázisának 2026-10-23T17:01:02Z időpontú pillanatképében"),
                 "{sheet}"
             );
-            assert!(
-                sheet.ends_with(&format!(
-                    "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
-                     ## D4: Bejegyzések törzsszöveg nélkül\n\n{none}\n\n\
-                     ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
-                     ## D6: Többször szereplő menzanapok\n\n{none}\n\n\
-                     ## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{none}\n\n\
-                     ## D8: Többször szereplő címkenevek\n\n{none}\n\n\
-                     ## D10: Oldalak, amelyekre sehonnan nem mutat hivatkozás\n\n{none}\n\n\
-                     ## N7: Nem tervezett törlések a törzsszöveg HTML-tisztításakor\n\n{none}\n\n\
-                     ## {dead_host}\n\n{no_post}\n\n## {without_alt}\n\n{no_post}\n",
-                    complete = signoff::COMPLETE,
-                    none = signoff::NO_INSTANCE,
-                    dead_host = signoff::DEAD_HOST_HEADING,
-                    without_alt = signoff::WITHOUT_ALT_HEADING,
-                    no_post = signoff::NO_POST
-                )),
-                "{sheet}"
-            );
+            assert!(sheet.ends_with(&empty_sheet_end()), "{sheet}");
         }
     })
     .await;
@@ -1119,7 +1144,7 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
         let owners = owner_tables(FILE_OWNERS);
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 13)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 14)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());

@@ -795,8 +795,11 @@ is its specification; each slice adds the step for its own tables.
    and only with `tasks::import_mysql::source::select_rows`, the source
    query layer: it reads only the 17 tables of the allow-list in
    `src/domain/import_mysql/source_tables.rs` and refuses any other table,
-   the newsletter's first (NWS-01), before it sends anything. It selects
-   the columns of the table's entry in
+   the newsletter's first (NWS-01), before it sends anything. The one
+   other read, `select_rows_in_physical_order`, has no `ORDER BY` and takes
+   `menu_items` alone, whose stored order is what the live site serves
+   (section 6.11, ADR 0018 §3.6); no other step reads or needs that order.
+   Both select the columns of the table's entry in
    `src/tasks/import_mysql/expected_schema.rs`, which the session's
    fingerprint has checked. Its errors carry no part of the source URL.
    Only `src/tasks/import_mysql/source.rs` and `session.rs` build or send a

@@ -21,8 +21,8 @@
 //!   [`SourceTable`], which only this module can create; [`SourceSelect`]
 //!   refuses a name that is not on the list, with a message that names the
 //!   table, before the task sends anything to the source
-//!   (`tasks::import_mysql::source::select_rows`, the one function that
-//!   sends it);
+//!   (`tasks::import_mysql::source::select_rows` and
+//!   `select_rows_in_physical_order`, the two functions that send one);
 //! - only `src/tasks/import_mysql/source.rs` and the source session,
 //!   `src/tasks/import_mysql/session.rs`, build or send a statement to the
 //!   source: `tests/architecture.rs` fails when another file of the import
@@ -36,6 +36,12 @@
 //!   files in the PR that adds it, so that review checks this. Under `LOCK
 //!   TABLES` the session can read only the tables it locked, so the lock
 //!   keeps the other tables unread as well.
+//!
+//! Every read names its order, so that two runs read the rows alike
+//! ([`SourceSelect::new`]). One table is the exception, because its order is
+//! what the import reads: `menu_items`, whose rows without a position the live
+//! site shows in the order in which MySQL stores them
+//! ([`SourceSelect::in_physical_order`], data-migration.md §6.11).
 //!
 //! The source account itself may read every legacy table (data-migration.md
 //! §3.3 grants `SELECT` on the whole database), so this list, not the
@@ -195,6 +201,16 @@ pub enum SourceQueryError {
         /// The table's name.
         table: &'static str,
     },
+    /// A table whose rows the import reads by their key, not in the order in
+    /// which MySQL stores them.
+    #[error(
+        "refusing to read the legacy table `{table}` in its physical row order: the import reads \
+         only `{PHYSICAL_ORDER_TABLE}` so (data-migration.md §6.11); name an ORDER BY column"
+    )]
+    NotInPhysicalOrder {
+        /// The table's name.
+        table: &'static str,
+    },
     /// A column name that cannot be written into the statement as it is.
     #[error(
         "refusing to read the legacy table `{table}`: {identifier:?} is not a column name the \
@@ -209,10 +225,47 @@ pub enum SourceQueryError {
     },
 }
 
+/// The one legacy table that the import reads in its physical row order
+/// ([`SourceSelect::in_physical_order`]).
+pub const PHYSICAL_ORDER_TABLE: &str = "menu_items";
+
+/// The plain identifiers `names` as a list for a statement, each in backticks.
+fn quoted(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Checks `names`, the columns that a read of `table` writes into its
+/// statement.
+///
+/// - `table`: the table, for the message.
+/// - `names`: the column names.
+///
+/// # Errors
+///
+/// [`SourceQueryError::BadIdentifier`] with the first name that is not a
+/// plain identifier.
+fn check_identifiers<'a>(
+    table: SourceTable,
+    names: impl IntoIterator<Item = &'a &'a str>,
+) -> Result<(), SourceQueryError> {
+    match names.into_iter().find(|name| !is_plain_identifier(name)) {
+        Some(identifier) => Err(SourceQueryError::BadIdentifier {
+            table: table.0,
+            identifier: (*identifier).to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// A `SELECT` of one allow-listed legacy table, checked and rendered.
 ///
-/// The fields are private and [`SourceSelect::new`] checks every part, so a
-/// value of this type is a statement the import may send.
+/// The fields are private and [`SourceSelect::new`] and
+/// [`SourceSelect::in_physical_order`] check every part, so a value of this
+/// type is a statement the import may send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSelect {
     table: SourceTable,
@@ -244,29 +297,44 @@ impl SourceSelect {
         if order_by.is_empty() {
             return Err(SourceQueryError::Unordered { table: table.0 });
         }
-        if let Some(identifier) = columns
-            .iter()
-            .chain(order_by)
-            .find(|name| !is_plain_identifier(name))
-        {
-            return Err(SourceQueryError::BadIdentifier {
-                table: table.0,
-                identifier: (*identifier).to_owned(),
-            });
-        }
-        let quoted = |names: &[&str]| {
-            names
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        check_identifiers(table, columns.iter().chain(order_by))?;
         let sql = format!(
             "SELECT {} FROM `{}` ORDER BY {}",
             quoted(columns),
             table.0,
             quoted(order_by)
         );
+        Ok(Self { table, sql })
+    }
+
+    /// Checks and renders `SELECT <columns> FROM <table>`, without an
+    /// `ORDER BY`: the rows come in the order in which the source stores them,
+    /// which is what the live site shows for the menu items without a position
+    /// (data-migration.md §6.11, step 1).
+    ///
+    /// - `table`: the legacy table; only [`PHYSICAL_ORDER_TABLE`] is read so.
+    /// - `columns`: the columns to read, in the order the rows hold them.
+    ///   **Name every column of the table.** A `MyISAM` table returns its rows
+    ///   in physical order when MySQL scans its data file, and MySQL scans it
+    ///   when no index holds all the columns that a statement asks for. A read
+    ///   of the primary key alone could be answered from its index, in id
+    ///   order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::new`], with
+    /// [`SourceQueryError::NotInPhysicalOrder`] for any other allow-listed
+    /// table in the place of the missing order.
+    pub fn in_physical_order(table: &str, columns: &[&str]) -> Result<Self, SourceQueryError> {
+        let table = SourceTable::from_name(table)?;
+        if table.0 != PHYSICAL_ORDER_TABLE {
+            return Err(SourceQueryError::NotInPhysicalOrder { table: table.0 });
+        }
+        if columns.is_empty() {
+            return Err(SourceQueryError::NoColumns { table: table.0 });
+        }
+        check_identifiers(table, columns)?;
+        let sql = format!("SELECT {} FROM `{}`", quoted(columns), table.0);
         Ok(Self { table, sql })
     }
 
@@ -451,6 +519,50 @@ mod tests {
         );
     }
 
+    /// Only the menu is read without an order, and its statement has none.
+    #[test]
+    fn only_the_menu_is_read_in_its_physical_order() {
+        let select = SourceSelect::in_physical_order("menu_items", &["id", "lft"])
+            .expect("the menu's own order");
+        assert_eq!(select.sql(), "SELECT `id`, `lft` FROM `menu_items`");
+        assert_eq!(select.table().name(), "menu_items");
+        for table in SOURCE_TABLES {
+            if table.name() == PHYSICAL_ORDER_TABLE {
+                continue;
+            }
+            assert_eq!(
+                SourceSelect::in_physical_order(table.name(), &["id"]),
+                Err(SourceQueryError::NotInPhysicalOrder {
+                    table: table.name()
+                })
+            );
+        }
+        assert_eq!(
+            SourceSelect::in_physical_order("pages", &["id"])
+                .expect_err("refused")
+                .to_string(),
+            "refusing to read the legacy table `pages` in its physical row order: the import \
+             reads only `menu_items` so (data-migration.md §6.11); name an ORDER BY column"
+        );
+        assert!(matches!(
+            SourceSelect::in_physical_order("newsletter", &["email"]),
+            Err(SourceQueryError::Table(TableRefusal::LeftBehind { .. }))
+        ));
+        assert_eq!(
+            SourceSelect::in_physical_order("menu_items", &[]),
+            Err(SourceQueryError::NoColumns {
+                table: "menu_items"
+            })
+        );
+        assert_eq!(
+            SourceSelect::in_physical_order("menu_items", &["id", "lft, rgt"]),
+            Err(SourceQueryError::BadIdentifier {
+                table: "menu_items",
+                identifier: "lft, rgt".to_owned(),
+            })
+        );
+    }
+
     /// A plain identifier.
     fn identifier() -> impl Strategy<Value = String> {
         "[A-Za-z_][A-Za-z0-9_]{0,63}"
@@ -503,6 +615,22 @@ mod tests {
         }
 
         #[test]
+        fn a_read_in_physical_order_renders_its_columns_and_no_order(
+            columns in proptest::collection::vec(identifier(), 1..8),
+        ) {
+            let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+            let ordered = SourceSelect::new(PHYSICAL_ORDER_TABLE, &columns, &["id"])
+                .expect("plain identifiers");
+            let select = SourceSelect::in_physical_order(PHYSICAL_ORDER_TABLE, &columns)
+                .expect("plain identifiers");
+            // The same statement but for its end.
+            prop_assert_eq!(
+                Some(select.sql()),
+                ordered.sql().strip_suffix(" ORDER BY `id`")
+            );
+        }
+
+        #[test]
         fn a_column_with_any_other_character_is_refused(
             table in proptest::sample::select(SOURCE_TABLES.to_vec()),
             prefix in "[A-Za-z_]{1,10}",
@@ -515,6 +643,13 @@ mod tests {
             } else {
                 (vec![identifier.as_str()], vec!["id"])
             };
+            prop_assert_eq!(
+                SourceSelect::in_physical_order(PHYSICAL_ORDER_TABLE, &["id", &identifier]),
+                Err(SourceQueryError::BadIdentifier {
+                    table: PHYSICAL_ORDER_TABLE,
+                    identifier: identifier.clone(),
+                })
+            );
             prop_assert_eq!(
                 SourceSelect::new(table.name(), &columns, &order_by),
                 Err(SourceQueryError::BadIdentifier { table: table.name(), identifier: identifier.clone() })

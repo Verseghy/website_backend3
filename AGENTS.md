@@ -209,7 +209,7 @@ entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
-(`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
+(`src/tasks/import_mysql/writer.rs`): `users`, `user_roles` and
 `user_permissions` from the legacy accounts, `authors` from `posts_authors`,
 `labels` from `posts_labels`, whose duplicate names D8 merges as the
 resolution list says, `posts` from `posts_data`
@@ -248,14 +248,25 @@ their instants by ADR 0010 point 6, the repeated autumn hour taking summer
 time and a time that the spring change skips refusing its row on its
 field), `colleagues` from `colleagues_data`, whose category code
 outside 0 to 4 refuses its row (`src/tasks/import_mysql/colleagues.rs`),
-and `pages` from the legacy `pages` (`src/tasks/import_mysql/pages.rs`: a
+`pages` from the legacy `pages` (`src/tasks/import_mysql/pages.rs`: a
 value in one of the three columns that the import drops stops both modes
 before the first table, the name becomes the internal note where it differs
 from the title, slugs stay byte for byte, one that is no address or that
 several pages have refusing its rows, the bodies go the way of the posts',
 and D10's pages, those that neither the legacy menu nor the website's own
 templates link, are listed on the sign-off sheet and imported as published
-unless their `[[page_hidden]]` entry hides them):
+unless their `[[page_hidden]]` entry hides them), and `menu_items` from the
+legacy `menu_items` (`src/tasks/import_mysql/menu_items.rs`: the items stand
+in the order that the live site serves, D9's items, those without `lft`,
+first in their level and in the order in which the source stores them, so the
+session reads that one table without an `ORDER BY` and nothing may sort its
+rows on the way to the rule; `apply` goes on only while a
+`[[menu_unpositioned]]` entry pins exactly their order; a row that breaks a
+rule about the shape of the menu, such as a third level or a `page_link`
+without its page, stops both modes before the first table, while an unknown
+kind or a link that a save refuses refuses only its row, and with it the items
+under it; `page_id` stays on a `page_link` alone; and V9 compares the stored
+menu with the entries and the source's rows):
 bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
@@ -266,9 +277,9 @@ column of the rows read back with the cells that the step computed from the
 legacy rows and fails at once
 (`src/domain/import_mysql/digests.rs`; the writer takes no row without
 those cells and refuses a step that leaves a column out), V11 for a step
-that hands over the legacy values of its times (a `TimesPlan`, so far for
-`dishes`, `canteen_days`, `events` and `pages`), which reads every stored start,
-end, day and audit instant back
+that hands over the legacy values of its times (a `TimesPlan`, for `dishes`,
+`canteen_days`, `events`, `pages` and `menu_items`), which reads every stored
+start, end, day and audit instant back
 and fails at once unless it gives back the legacy value to the second
 (`src/domain/import_mysql/times.rs`), and V7, which looks below
 `storage_root` for every file that a row names in a column of `FILE_OWNERS`

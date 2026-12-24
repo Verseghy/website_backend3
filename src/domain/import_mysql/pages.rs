@@ -49,13 +49,15 @@
 //! precondition is the page's `updated_at` at the sign-off. Two kinds of links
 //! count:
 //!
-//! - **The menu's.** The menu itself comes with its own step, so the rule
-//!   reads the links from the legacy `menu_items` ([`MenuLinks`]): a
-//!   `page_link` names the page's id, and an `internal_link` the page's path,
-//!   `/information/<slug>` or `/pages/<slug>`, the two addresses at which the
-//!   site serves every page (ADR 0018, Context). An `internal_link` keeps the
-//!   `page_id` that the old edit form left there (§6.11), so its `page_id`
-//!   counts for nothing. A menu item in the trash links nothing.
+//! - **The menu's**, which the rule reads from the legacy `menu_items`
+//!   ([`MenuLinks`]), the rows that the menu step imports after the pages
+//!   ([`super::menu_items`]): a `page_link` names the page's id, and an
+//!   `internal_link` the page's path, `/information/<slug>` or
+//!   `/pages/<slug>`, the two addresses at which the site serves every page
+//!   (ADR 0018, Context). An `internal_link` keeps the `page_id` that the old
+//!   edit form left there (§6.11), so its `page_id` counts for nothing. A menu
+//!   item in the trash links nothing here, and stops the run before its first
+//!   table (§6.11).
 //! - **The website's own** ([`SITE_LINKED_SLUGS`]), which are in its templates
 //!   and not in the source. Those pages must stay published (public-api.md
 //!   §3), so the rule never lists them, and an entry that would hide one is a
@@ -100,9 +102,6 @@ use crate::domain::{
 
 /// The legacy table of the pages.
 pub const LEGACY_TABLE: &str = "pages";
-
-/// The legacy table of the menu items, of which D10 reads the links.
-pub const LEGACY_MENU_TABLE: &str = "menu_items";
 
 /// The slugs of the pages that the website's own templates link to, from its
 /// header, its footer and the partner banners of its home page: the list of
