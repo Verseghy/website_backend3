@@ -28,7 +28,9 @@
 //! `SourceFacts::checked`, the only way to build the session's facts, so
 //! no run gets past the session without it. After it, and still under the
 //! lock, [`read`] reads every row of the tables that the steps import, with
-//! `source::select_rows` on [`SourceSession::connection`], and the groups of
+//! `source::select_rows` on [`SourceSession::connection`] (the menu's with
+//! `source::select_rows_in_physical_order`, because their stored order is the
+//! order that the live site shows, data-migration.md §6.11), and the groups of
 //! labels with equal names ([`SourceSession::label_groups`]), so every step
 //! works on one state of the source; the steps decode the rows after the
 //! session ([`SourceRead`]). Only the decoding of the session's own answers
@@ -54,8 +56,8 @@ use sqlx::{
 use super::{
     accounts, authors, canteen, colleagues, events,
     expected_schema::EXPECTED_SCHEMA,
-    labels, pages, posts,
-    source::{select_rows, source_error},
+    labels, menu_items, pages, posts,
+    source::{select_rows, select_rows_in_physical_order, source_error},
 };
 use crate::domain::import_mysql::{
     accounts::{
@@ -68,8 +70,9 @@ use crate::domain::import_mysql::{
     events::LEGACY_TABLE as LEGACY_EVENTS,
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
+    menu_items::LEGACY_TABLE as LEGACY_MENU,
     options::{CanteenAuditLocalBefore, ImportOptions},
-    pages::{LEGACY_MENU_TABLE, LEGACY_TABLE as LEGACY_PAGES},
+    pages::LEGACY_TABLE as LEGACY_PAGES,
     posts::LEGACY_TABLE as LEGACY_POSTS,
     source_session::{
         self, AutoIncrement, SESSION_SETTINGS, SOURCE_TIMESTAMPS, SourceFacts, SourceTimestamp,
@@ -178,6 +181,18 @@ impl SourceSession {
         select_rows(self.connection(), table, columns, columns).await
     }
 
+    /// Every row of the legacy menu, every column, in the order in which the
+    /// source stores the rows, which is the order in which the live site shows
+    /// the items without a position (`source::select_rows_in_physical_order`,
+    /// data-migration.md §6.11).
+    ///
+    /// # Errors
+    ///
+    /// Those of `source::select_rows_in_physical_order`.
+    async fn menu(&mut self) -> Result<Vec<MySqlRow>> {
+        select_rows_in_physical_order(self.connection(), LEGACY_MENU, &menu_items::COLUMNS).await
+    }
+
     /// Every allow-listed table's `AUTO_INCREMENT`, the next id MySQL would
     /// issue, in the order of `SOURCE_TABLES` (data-migration.md §5.1).
     ///
@@ -267,7 +282,8 @@ impl SourceSession {
 }
 
 /// What one source session read: its facts, and the rows of every table that
-/// a step imports, each in primary-key order, not decoded yet.
+/// a step imports, not decoded yet, each in primary-key order but for the
+/// menu's, which are in the order in which the source stores them.
 pub struct SourceRead {
     /// What the session established about the source.
     pub facts: SourceFacts,
@@ -308,9 +324,12 @@ pub struct SourceRead {
     pub colleagues: Vec<MySqlRow>,
     /// `pages`, with the columns of `pages::COLUMNS`: every column.
     pub pages: Vec<MySqlRow>,
-    /// `menu_items`, with the columns of `pages::MENU_COLUMNS`: which pages
-    /// the legacy menu links to, for the pages step's D10.
-    pub menu_links: Vec<MySqlRow>,
+    /// `menu_items`, with the columns of `menu_items::COLUMNS`: every column.
+    /// **In the order in which the source stores the rows**
+    /// (`source::select_rows_in_physical_order`): nothing sorts them on their
+    /// way to the menu step, whose positions come from this order. The pages
+    /// step reads from the same rows which pages the menu links to (D10).
+    pub menu_items: Vec<MySqlRow>,
 }
 
 /// Reads what the import needs from the source in one locked session:
@@ -377,9 +396,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             .rows_by_id(LEGACY_COLLEAGUES, &colleagues::COLUMNS)
             .await?;
         let pages = session.rows_by_id(LEGACY_PAGES, &pages::COLUMNS).await?;
-        let menu_links = session
-            .rows_by_id(LEGACY_MENU_TABLE, &pages::MENU_COLUMNS)
-            .await?;
+        let menu_items = session.menu().await?;
         Ok(SourceRead {
             facts,
             users,
@@ -399,7 +416,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             events,
             colleagues,
             pages,
-            menu_links,
+            menu_items,
         })
     }
     .await;

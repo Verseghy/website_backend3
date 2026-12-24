@@ -63,7 +63,9 @@
 //! D10's table has a paragraph above it ([`section_text`]): its rule reads the
 //! menu and the website's own links, not those in the texts, so a post or
 //! another page may still link a listed page, and the editors hear that before
-//! they hide one.
+//! they hide one. D9's has one too: its rows are the menu items of one
+//! menücsoport, whose order is what the editors approve, so the paragraph says
+//! how to compare it with the live site.
 //!
 //! After the defects come two lists that are no defects ([`BodyLists`], ADR
 //! 0114, data-migration.md §7.1, §13 item 4): the posts whose body still
@@ -171,6 +173,22 @@ pub const UNLINKED_PAGES_TEXT: &str = "Ezekre az oldalakra nem mutat sem menüpo
                                        import mindegyiket közzétéve veszi át, kivéve azokat, \
                                        amelyekről a szerkesztők azt kérik, hogy rejtettek \
                                        legyenek.";
+
+/// What stands above the table of D9, whose rows are the menu items without a
+/// position of one menücsoport, or of the top level: that the proposed
+/// resolution is their order, and how the editors compare it with the live
+/// site (data-migration.md §6.11; awaiting the maintainer).
+pub const UNPOSITIONED_ITEMS_TEXT: &str = "Ezeknek a menüpontoknak a jelenlegi adatbázisban nincs \
+                                           rögzített helyük, ezért az élő honlap a menücsoportjuk \
+                                           elején, a többi menüpont előtt mutatja őket. Minden sor \
+                                           egy menücsoport vagy a felső szint ilyen \
+                                           menüpontjait sorolja fel. A javasolt megoldás a \
+                                           menüpontok sorrendje: az import ebben a sorrendben \
+                                           teszi őket a menücsoport elejére. A szerkesztők az élő \
+                                           honlapon ellenőrzik, hogy a menüpontok ott is ebben a \
+                                           sorrendben állnak-e. A megnyitandó oldalak ugyanezt a \
+                                           sorrendet követik; az a menüpont, amely nem \
+                                           információs oldalra mutat, nem szerepel köztük.";
 
 /// The line for a run that reached its end after one or more detectors.
 pub const COMPLETE: &str =
@@ -379,8 +397,8 @@ pub struct BodyLists {
 /// has the defect, or holds another fix than the one signed) is the
 /// maintainer's to fix, and an N7 entry that is no longer needed the
 /// maintainer's to remove, so only the report lists them. The D6 table is
-/// followed by the menus of each of its dates ([`menus_block`]), and the D10
-/// table comes after what its rule reads ([`section_text`]). The two
+/// followed by the menus of each of its dates ([`menus_block`]), and the D9 and
+/// D10 tables come after a paragraph of their own ([`section_text`]). The two
 /// lists of the bodies come last ([`bodies_block`]).
 #[must_use]
 pub fn render(
@@ -602,6 +620,7 @@ pub const fn table_head(defect: DefectId) -> &'static str {
 #[must_use]
 pub const fn section_text(defect: DefectId) -> Option<&'static str> {
     match defect {
+        DefectId::D9 => Some(UNPOSITIONED_ITEMS_TEXT),
         DefectId::D10 => Some(UNLINKED_PAGES_TEXT),
         DefectId::D1
         | DefectId::D2
@@ -611,7 +630,6 @@ pub const fn section_text(defect: DefectId) -> Option<&'static str> {
         | DefectId::D6
         | DefectId::D7
         | DefectId::D8
-        | DefectId::D9
         | DefectId::N7 => None,
     }
 }
@@ -709,6 +727,9 @@ fn value_text(defect: DefectId, value: &Value) -> String {
             || null_text(defect).to_owned(),
             |day| Value::Date(day).to_string(),
         ),
+        // The order of the menu items, as the ids stand in the first column:
+        // the two cells show one list.
+        Value::ServedOrder(ids) => id_list(ids),
         Value::Id(_)
         | Value::Ids(_)
         | Value::Date(_)
@@ -749,6 +770,7 @@ mod tests {
             PublicPath, Subject,
             testing::{N7Body, UnplannedRemovals, any_part},
         },
+        menu_items::{Level, Unpositioned},
         options::Mode,
         pages::{PageFacts, Unlinked},
         post_dates::{EarlyDates, PostDay, SentinelDates},
@@ -926,6 +948,55 @@ mod tests {
             empty.ends_with(&format!("{section}{NO_INSTANCE}\n")),
             "{empty}"
         );
+    }
+
+    /// A level of the menu under `parent` with the items `unpositioned`, each
+    /// linking the page `oldal-<id>` but for `own_link`.
+    fn level(parent: Option<u32>, unpositioned: &[u32], own_link: Option<u32>) -> Level {
+        Level {
+            parent: parent.map(id),
+            unpositioned: unpositioned.iter().copied().map(id).collect(),
+            numbered: vec![id(99)],
+            paths: unpositioned
+                .iter()
+                .filter(|item| Some(**item) != own_link)
+                .filter_map(|item| PageSlug::new(&format!("oldal-{item}")))
+                .map(PublicPath::Page)
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_items_without_a_position_stand_in_the_order_that_the_editors_approve() {
+        let signed = parse(
+            "version = 1\n[[menu_unpositioned]]\nparent_id = 41\nexpect_null_lft = [42, 43, \
+             44]\nserved_order = [42, 44, 43]\n",
+        )
+        .expect("a valid synthetic file");
+        let sheet = |levels: &[Level]| {
+            let mut part = DefectsPart::default();
+            DefectDetector::new(Mode::DryRun, &signed)
+                .run(&Unpositioned, levels, &mut part)
+                .expect("a dry run goes on");
+            let _ = part.conclude();
+            render(snapshot(), &part, &DuplicateMenus::default(), None)
+        };
+        // The top level is not signed: its order is the source's.
+        let listed = sheet(&[
+            level(None, &[51, 50], None),
+            level(Some(41), &[42, 44, 43], Some(44)),
+        ]);
+        let section = "\n## D9: Menüpontok sorrendi hely nélkül\n\n";
+        assert!(
+            listed.ends_with(&format!(
+                "{section}{UNPOSITIONED_ITEMS_TEXT}\n\n| Azonosítók | Megnyitás az élő honlapon | \
+                 Javasolt megoldás |\n|---|---|---|\n| 51, 50 | /information/oldal-51, \
+                 /information/oldal-50 | 51, 50 |\n| 42, 44, 43 | /information/oldal-42, \
+                 /information/oldal-43 | 42, 44, 43 |\n"
+            )),
+            "{listed}"
+        );
+        assert_eq!(first_refused(&listed, &DuplicateMenus::default()), None);
     }
 
     #[test]
@@ -1232,6 +1303,11 @@ mod tests {
                 assert_eq!(value_text(defect, &value), value.to_string());
             }
         }
+        // An order of menu items, as the ids stand in the row's first cell.
+        assert_eq!(
+            value_text(DefectId::D9, &Value::ServedOrder(vec![id(30), id(26)])),
+            "30, 26"
+        );
     }
 
     #[test]
@@ -1286,21 +1362,6 @@ mod tests {
         );
         assert_eq!(NO_INSTANCE, "Az import nem talált ilyen esetet.");
         assert_eq!(
-            DefectId::ALL
-                .map(section_text)
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>(),
-            [
-                "Ezekre az oldalakra nem mutat sem menüpont, sem a honlap fejlécének, láblécének \
-                 vagy partnerbannereinek állandó hivatkozása. Az import a szövegekben lévő \
-                 hivatkozásokat nem vizsgálja, ezért egy bejegyzés vagy egy másik oldal \
-                 szövegéből még vezethet hivatkozás egy ilyen oldalra. Az oldalak a címükön \
-                 jelenleg is megnyithatók, ezért az import mindegyiket közzétéve veszi át, kivéve \
-                 azokat, amelyekről a szerkesztők azt kérik, hogy rejtettek legyenek."
-            ]
-        );
-        assert_eq!(
             DATE_TABLE_HEAD,
             "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt \
              megoldás |\n|---|---|---|---|\n"
@@ -1320,6 +1381,33 @@ mod tests {
             STOPPED_FIRST,
             "Az import leállt, mielőtt akár egyetlen adathibát is ellenőrzött volna, ezért a \
              lapon nincs eset; a leállás okát a futás jelentése írja le."
+        );
+    }
+
+    #[test]
+    fn every_paragraph_above_a_table_is_hungarian() {
+        // Literals, as in the test above, for the same reason.
+        assert_eq!(
+            DefectId::ALL
+                .map(section_text)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            [
+                "Ezeknek a menüpontoknak a jelenlegi adatbázisban nincs rögzített helyük, ezért az \
+                 élő honlap a menücsoportjuk elején, a többi menüpont előtt mutatja őket. Minden \
+                 sor egy menücsoport vagy a felső szint ilyen menüpontjait sorolja fel. A javasolt \
+                 megoldás a menüpontok sorrendje: az import ebben a sorrendben teszi őket a \
+                 menücsoport elejére. A szerkesztők az élő honlapon ellenőrzik, hogy a menüpontok \
+                 ott is ebben a sorrendben állnak-e. A megnyitandó oldalak ugyanezt a sorrendet \
+                 követik; az a menüpont, amely nem információs oldalra mutat, nem szerepel köztük.",
+                "Ezekre az oldalakra nem mutat sem menüpont, sem a honlap fejlécének, láblécének \
+                 vagy partnerbannereinek állandó hivatkozása. Az import a szövegekben lévő \
+                 hivatkozásokat nem vizsgálja, ezért egy bejegyzés vagy egy másik oldal \
+                 szövegéből még vezethet hivatkozás egy ilyen oldalra. Az oldalak a címükön \
+                 jelenleg is megnyithatók, ezért az import mindegyiket közzétéve veszi át, kivéve \
+                 azokat, amelyekről a szerkesztők azt kérik, hogy rejtettek legyenek.",
+            ]
         );
     }
 
@@ -1679,7 +1767,7 @@ mod tests {
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
         text == null_text(defect)
-            || is_id_list(&text) && !text.contains(',')
+            || is_id_list(&text) && (defect == DefectId::D9 || !text.contains(','))
             || text
                 .strip_prefix('[')
                 .and_then(|rest| rest.strip_suffix(']'))
@@ -1896,6 +1984,12 @@ mod tests {
         // D10's text stays in its section.
         assert!(allowed(Some(DefectId::D10), UNLINKED_PAGES_TEXT));
         assert!(!allowed(d2, UNLINKED_PAGES_TEXT));
+        assert!(allowed(Some(DefectId::D9), UNPOSITIONED_ITEMS_TEXT));
+        assert!(!allowed(d2, UNPOSITIONED_ITEMS_TEXT));
+        // D9's resolution is an order of items; no other defect's is.
+        let order = "| 42, 44 | - | 42, 44 |";
+        assert!(allowed(Some(DefectId::D9), order));
+        assert!(!allowed(d2, order));
         assert!(allowed(
             Some(DefectId::D10),
             "| 5 | /information/oldal-5 | rejtett |"

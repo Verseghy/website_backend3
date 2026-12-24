@@ -34,7 +34,7 @@
 //!
 //! [`run`] is where the import steps go, one slice at a time (ADR 0025
 //! class d). It runs in one transaction on the target, which `apply`
-//! commits and `dry-run` rolls back ([`target`]), and so far:
+//! commits and `dry-run` rolls back ([`target`]):
 //!
 //! 1. checks that the target's `roles` and its `user_permissions` CHECK
 //!    agree with the code, which the import maps the legacy roles and
@@ -47,9 +47,10 @@
 //!    steps import ([`session`]);
 //! 4. decodes the rows of every step, before any is written ([`row`]: a value
 //!    that breaks a global rule of §5.3, a post's gallery of a shape that
-//!    §6.1 does not know, or a page that breaks an assertion of §6.10 about a
-//!    column that the import drops, stops the run), and runs the table
-//!    steps in the insert order of data-migration.md §4.3, so far the accounts
+//!    §6.1 does not know, a page that breaks an assertion of §6.10 about a
+//!    column that the import drops, or a menu that breaks a rule of §6.11
+//!    about its shape, stops the run), and runs the table
+//!    steps in the insert order of data-migration.md §4.3: the accounts
 //!    with their roles and grants ([`accounts`], with V10, and V3 of the
 //!    sequence of `roles`), the authors
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
@@ -65,14 +66,16 @@
 //!    reads, with D7, the days with fewer than two dishes, listed and
 //!    imported unchanged), the events ([`events`], whose Budapest wall times
 //!    become instants by ADR 0010 point 6), the colleagues
-//!    ([`colleagues`], whose photos V7 looks for) and the pages ([`pages`],
+//!    ([`colleagues`], whose photos V7 looks for), the pages ([`pages`],
 //!    whose bodies go the way of the posts', with D10, the pages linked from
-//!    nowhere, which the editors may import as hidden). A step builds the
+//!    nowhere, which the editors may import as hidden) and, last, the menu
+//!    ([`menu_items`], in the order that the live site serves, which D9 pins
+//!    for the items without a position and V9 checks). A step builds the
 //!    target rows with pure functions and hands them to the shared [`writer`],
 //!    which writes them with their revisions and activity entry, sets the
 //!    sequence, runs the checks V1 to V4 (and V11 for the dishes, the canteen
-//!    days, the events and the pages), and looks for the files that the rows
-//!    name below `storage_root` (V7, [`files`]);
+//!    days, the events, the pages and the menu), and looks for the files that
+//!    the rows name below `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -80,14 +83,18 @@
 //!    data-migration.md §4.2, §11.1); a missing file fails both modes here
 //!    (§10).
 //!
-//! The other table steps follow. Each brings the defect rules of its tables,
-//! as the labels step brings D8, the posts step D1, D4, D5 and N7, the canteen
-//! step D6 and D7 and the pages step D10 and, for its own bodies, N7 again,
-//! and runs them through the run's one `DefectDetector`, built from its mode
-//! and the validated resolution file (`domain::import_mysql::defects`). Until
-//! they arrive their tables stay empty. The rows of a legacy table are read with
+//! Every table that the import writes has its step. Each brings the defect
+//! rules of its tables, as the labels step brings D8, the posts step D1, D4, D5
+//! and N7, the canteen step D6 and D7, the pages step D10 and, for its own
+//! bodies, N7 again, and the menu step D9, and runs them through the run's one
+//! `DefectDetector`, built from its mode and the validated resolution file
+//! (`domain::import_mysql::defects`). D2 and D3 have no rule yet: until they
+//! do, a rule of the target refuses a published post without an author or an
+//! index image ([`posts`]). The rows of a legacy table are read with
 //! [`source::select_rows`] on the session's connection, the source query
-//! layer, which reads only the tables of the source allow-list
+//! layer (the menu's with [`source::select_rows_in_physical_order`], because
+//! the order in which they are stored is imported too), which reads only the
+//! tables of the source allow-list
 //! (`domain::import_mysql::source_tables`; the newsletter is never read,
 //! NWS-01). `tests/architecture.rs` fails when a file of this module other
 //! than `source.rs` and `session.rs` builds or sends a statement to the
@@ -106,6 +113,7 @@ pub mod expected_schema;
 pub mod files;
 pub mod inline_images;
 pub mod labels;
+pub mod menu_items;
 pub mod pages;
 mod paths;
 pub mod post_labels;
@@ -245,24 +253,23 @@ impl Task for ImportMysql {
 /// source session ([`session::read`]), the table steps, and, last, the
 /// conclusion of the run, which fails a dry run that collected a problem
 /// (ADR 0047) and any run that misses a file (V7). `apply` commits it,
-/// `dry-run` rolls it back, and a failed run always rolls back. The other
-/// table steps come in the slices that follow (ADR 0025 class d), run their
-/// defect rules through the same [`DefectDetector`], and each adds its part
-/// of the report.
+/// `dry-run` rolls it back, and a failed run always rolls back. Every step
+/// runs its defect rules through the same [`DefectDetector`] and adds its
+/// part of the report.
 ///
 /// # Errors
 ///
-/// The refusals of data-migration.md §4.2 that the steps so far make: a
+/// The refusals of data-migration.md §4.2 that the steps make: a
 /// `roles` table or a permission CHECK that differs from the code, a
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
 /// source, a legacy value that breaks a global rule (§5.3), a page that breaks
-/// an assertion of §6.10 about a column that the import drops, legacy accounts,
-/// roles or permissions that break a rule of §6.12-§6.15, a defect problem,
-/// N7's among them, or a row that a rule of the target refuses (`apply`), an
-/// inline image whose path is taken ([`inline_images`]), a failed check of
-/// §10, and the problems that the run collected (`RunProblems`); and any
-/// failed exchange with either database.
+/// an assertion of §6.10 about a column that the import drops, a menu that
+/// breaks a rule of §6.11 about its shape, legacy accounts, roles or permissions
+/// that break a rule of §6.12-§6.15, a defect problem, N7's among them, or a row
+/// that a rule of the target refuses (`apply`), an inline image whose path is
+/// taken ([`inline_images`]), a failed check of §10, and the problems that the
+/// run collected (`RunProblems`); and any failed exchange with either database.
 pub async fn run(
     source_db: &MySqlPool,
     target_db: &DatabaseConnection,
@@ -298,6 +305,7 @@ pub async fn run(
         let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
         let legacy_pages = pages::decode(&read)?;
+        let legacy_menu = menu_items::decode(&read)?;
         // In the insert order of data-migration.md §4.3.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
@@ -336,6 +344,15 @@ pub async fn run(
             BodyImport { content, options },
             parts,
         ))
+        .await?;
+        // After the pages, which its items link to.
+        menu_items::import(
+            &writer,
+            &detector,
+            &legacy_menu,
+            &legacy_pages.rows.pages,
+            parts,
+        )
         .await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),

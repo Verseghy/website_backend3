@@ -89,9 +89,9 @@
 //! `sqlx`, the import's MySQL driver. Inside it, only the files of
 //! `SOURCE_STATEMENT_FILES` name sqlx's statement and connection API (the
 //! constants below) or call a `connect` function. So every read of a legacy
-//! table goes through `select_rows` and its allow-list, which keeps the
-//! newsletter unread, and every source pool through `connect_options` and
-//! its source guard.
+//! table goes through `select_rows`, or `select_rows_in_physical_order` for
+//! the menu, and their allow-list, which keeps the newsletter unread, and
+//! every source pool through `connect_options` and its source guard.
 //!
 //! An eighth check, in [`admin_mounts`], covers all of `src/` too: only the
 //! admin route table (`src/controllers/admin/routes.rs`) builds `/api/admin`
@@ -1206,10 +1206,11 @@ fn src_reaches_the_legacy_source_only_through_the_source_layer() {
         report.is_empty(),
         "Reach the legacy MySQL source only through `tasks::import_mysql::source` \
          (data-migration.md §3.3; NWS-01; ADR 0024 §4, layer 3): a step reads a legacy table \
-         with `select_rows`, which reads only the tables of the source allow-list, on the \
-         connection of the source session (`tasks::import_mysql::session`). A new kind of \
-         statement goes into a file of SOURCE_STATEMENT_FILES in tests/architecture.rs and \
-         names its tables from `SOURCE_TABLES`:\n{}",
+         with `select_rows` (the menu's with `select_rows_in_physical_order`), which reads only \
+         the tables of the source allow-list, on the connection of the source session \
+         (`tasks::import_mysql::session`). A new kind of statement goes into a file of \
+         SOURCE_STATEMENT_FILES in tests/architecture.rs and names its tables from \
+         `SOURCE_TABLES`:\n{}",
         report.join("\n")
     );
 }

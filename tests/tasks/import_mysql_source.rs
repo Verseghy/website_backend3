@@ -9,7 +9,8 @@
 //! -d mysql`; the CI Test job starts it before the tests), with the legacy
 //! schema of `tests/fixtures/legacy/schema.sql` and no rows, through its
 //! account `loco`, which has the cut-over account's grants. They only read,
-//! so they run in parallel on the one source.
+//! so they run in parallel on the one source. The test of the menu's stored
+//! order has a database with rows of its own (`with_legacy_rows`).
 
 use std::{
     fmt::{self, Write as _},
@@ -24,9 +25,16 @@ use backend3::{
     domain::import_mysql::{
         source::SourceDatabaseUrl, source_guard::COMPOSE_SOURCE_URL, source_tables::SOURCE_TABLES,
     },
-    tasks::import_mysql::source::{connect_options, pool, select_rows},
+    tasks::import_mysql::{
+        expected_schema::EXPECTED_SCHEMA,
+        menu_items,
+        source::{connect_options, pool, select_rows, select_rows_in_physical_order},
+    },
 };
-use sqlx::{MySqlPool, Row, mysql::MySqlPoolOptions};
+use sqlx::{
+    MySqlPool, Row,
+    mysql::{MySqlPoolOptions, MySqlRow},
+};
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
@@ -34,6 +42,7 @@ use tracing::{
     subscriber::Interest,
 };
 
+use super::legacy_rows::with_legacy_rows;
 use crate::support::{ConnectionProbe, time_limit};
 
 /// The legacy tables that the import never reads, with a name that no
@@ -102,6 +111,92 @@ async fn a_read_of_a_table_off_the_allow_list_is_refused_before_anything_is_sent
          source could be opened in time: check that the source is running and reachable"
     );
     assert!(probe.was_connected(), "the allowed read never connected");
+}
+
+/// Only the menu is read in its physical order; no other table is, not even an
+/// allow-listed one (data-migration.md §6.11).
+#[tokio::test]
+async fn a_read_in_physical_order_of_another_table_is_refused_before_anything_is_sent() {
+    let probe = ConnectionProbe::bind("127.0.0.1");
+    let source = probe_pool(&probe);
+    for table in REFUSED.into_iter().chain(["pages", "users"]) {
+        let message = select_rows_in_physical_order(&source, table, &["id", "email"])
+            .await
+            .expect_err(table)
+            .to_string();
+        assert!(
+            message.starts_with("refusing to read ") && message.contains(table),
+            "{table}: {message}"
+        );
+    }
+    assert!(
+        !probe.was_connected(),
+        "a refused read connected to the source"
+    );
+}
+
+/// The menu step reads every column of the table, or MySQL might answer from
+/// an index, in the index's order (`menu_items::COLUMNS`).
+#[test]
+fn the_menu_is_read_with_every_column_of_the_expected_schema() {
+    let expected: Vec<&str> = EXPECTED_SCHEMA
+        .iter()
+        .find(|table| table.table == "menu_items")
+        .expect("the expected DDL of the menu")
+        .columns
+        .iter()
+        .map(|column| column.name)
+        .collect();
+    assert_eq!(menu_items::COLUMNS.to_vec(), expected);
+}
+
+/// data-migration.md §6.11, step 1: a real `MyISAM` table answers the menu's
+/// read in the order in which it stores the rows, which here is neither the
+/// order of the ids nor that of the inserts, as in a table where new rows took
+/// the places of deleted ones. The read of the other tables sorts the same
+/// rows by id, and a read of the id alone comes from the primary key's index,
+/// in its order, which is why the menu is read with every column.
+#[tokio::test]
+async fn the_menu_answers_in_the_order_in_which_the_table_stores_the_rows() {
+    // The test's account may delete no row, but `ALTER TABLE ... ORDER BY`
+    // stores the rows of a `MyISAM` table again, in the order it names.
+    let rows: String = [(1, 40), (2, 50), (5, 10), (7, 20), (9, 30)]
+        .map(|(id, place)| {
+            format!(
+                "INSERT INTO menu_items (id, name, type, link, rgt) VALUES ({id}, 'Pont {id}', \
+                 'internal_link', '/p/{id}', {place}); "
+            )
+        })
+        .concat()
+        + "ALTER TABLE menu_items ORDER BY rgt;";
+    with_legacy_rows(&rows, |url| async move {
+        let source = task_pool(&url);
+        let engine: String = sqlx::query_scalar(
+            "SELECT CAST(ENGINE AS CHAR) FROM information_schema.TABLES WHERE TABLE_SCHEMA = \
+             DATABASE() AND TABLE_NAME = 'menu_items'",
+        )
+        .fetch_one(&source)
+        .await
+        .expect("the engine");
+        assert_eq!(engine, "MyISAM");
+
+        let ids =
+            |rows: Vec<MySqlRow>| -> Vec<u32> { rows.iter().map(|row| row.get("id")).collect() };
+        let stored = select_rows_in_physical_order(&source, "menu_items", &menu_items::COLUMNS)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(ids(stored), [5, 7, 9, 1, 2]);
+        let sorted = select_rows(&source, "menu_items", &menu_items::COLUMNS, &["id"])
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(ids(sorted), [1, 2, 5, 7, 9]);
+        let from_the_index = select_rows_in_physical_order(&source, "menu_items", &["id"])
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(ids(from_the_index), [1, 2, 5, 7, 9]);
+        source.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]

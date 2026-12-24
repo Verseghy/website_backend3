@@ -21,7 +21,7 @@
 //! other field is the same when the dump and the other arguments are.
 //!
 //! The report grows with the import: each step adds its part (defects, rule
-//! hits, diffs, files, accounts, row counts and checks), and until a step
+//! hits, diffs, files, accounts, menu, row counts and checks), and until a step
 //! fills a section, the Markdown says so instead of leaving it blank, so an
 //! empty section is never read as "nothing found". [`REPORT_FORMAT`] changes
 //! only when a field of `summary.json` is renamed or removed; new fields are
@@ -74,6 +74,11 @@
 //! the posts and the pages together: a run that stops between the two says
 //! which table it did not get to, and its V7 has not run.
 //!
+//! The seventh is the menu step's (data-migration.md §6.11): every item
+//! without a legacy position with the one that it gets, the items whose
+//! `page_id` became NULL, the NULL timestamps that became `snapshot_at`, and
+//! V9 ([`super::menu_items`]). It holds ids and positions, and no name.
+//!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in either part (ADR 0047), and any run whose rows name
 //! a missing file (V7, data-migration.md §10).
@@ -84,6 +89,7 @@
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
+    num::NonZeroU32,
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -100,6 +106,7 @@ use super::{
     digests::{ColumnDigest, DIGEST_FORMAT, RowDetail, RowId, RunValue, TableDigests},
     files::{MissingFile, TableFiles},
     inline_images::{ExtractedImage, InlineImagesPart, v7_of_all},
+    menu_items::MenuPart,
     n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
@@ -172,10 +179,13 @@ const FILES: &str = "Files";
 /// The section of [`STEP_SECTIONS`] that the accounts step fills.
 const ACCOUNTS: &str = "Accounts";
 
+/// The section of [`STEP_SECTIONS`] that the menu step fills.
+const MENU: &str = "Menu";
+
 /// The sections that the import steps fill, each with what it will hold
 /// (data-migration.md §11.3), in the order the Markdown report shows them,
 /// after the Tables section.
-pub const STEP_SECTIONS: [(&str, &str); 4] = [
+pub const STEP_SECTIONS: [(&str, &str); 5] = [
     (
         RULE_HITS,
         "Per row, the hits of N1-N7 (N5b included), the unplanned removals of N7, the occurrences \
@@ -196,6 +206,12 @@ pub const STEP_SECTIONS: [(&str, &str); 4] = [
         "Counts only: users, roles per role, grants, users without a role, dropped orphans (role \
          assignments of a deleted user), NULL timestamps that became snapshot_at, V10 and V3 of \
          the roles' sequence, and one digest over all accounts together.",
+    ),
+    (
+        MENU,
+        "Every menu item without a legacy position with the position that it gets, the items whose \
+         page_id became NULL because they link no page, NULL timestamps that became snapshot_at, \
+         and V9.",
     ),
 ];
 
@@ -256,6 +272,9 @@ pub struct ReportParts {
     /// What the accounts step imported, as counts, or `None` when the run
     /// stopped before it had written the accounts.
     pub accounts: Option<AccountsPart>,
+    /// What the menu step did with the values that it does not copy, or `None`
+    /// when the run stopped before that step.
+    pub menu: Option<MenuPart>,
     /// The menus of the canteen days that share a date, which the canteen
     /// step hands over before D6 runs: the sign-off sheet shows those of its
     /// D6 dates beside each other, and neither `report.md` nor
@@ -408,6 +427,7 @@ struct SummaryJson<'a> {
     defects: DefectsJson,
     tables: Vec<TableJson>,
     accounts: Option<AccountsJson>,
+    menu: Option<MenuJson>,
     bodies: Vec<BodiesJson>,
     inline_images: Option<InlineImagesJson>,
     not_migrated: Vec<NotMigratedJson>,
@@ -1138,6 +1158,44 @@ fn role_counts(part: &AccountsPart, role: Role) -> [usize; 3] {
         .map(|counts| counts.get(&role).copied().unwrap_or_default())
 }
 
+/// `summary.json`'s `menu` object: ids, positions and a count.
+#[derive(Serialize)]
+struct MenuJson {
+    unpositioned: Vec<PlacedItemJson>,
+    cleared_page_ids: Vec<u32>,
+    null_timestamps: usize,
+    /// `passed`, `failed` or `not_run`.
+    v9: &'static str,
+}
+
+/// A menu item without a legacy position, and the one that it gets.
+#[derive(Serialize)]
+struct PlacedItemJson {
+    id: u32,
+    /// The item that it stands under, `null` on the top level.
+    parent_id: Option<u32>,
+    position: i32,
+}
+
+impl MenuJson {
+    fn new(part: &MenuPart) -> Self {
+        Self {
+            unpositioned: part
+                .unpositioned
+                .iter()
+                .map(|item| PlacedItemJson {
+                    id: item.id.get(),
+                    parent_id: item.parent.map(NonZeroU32::get),
+                    position: item.position,
+                })
+                .collect(),
+            cleared_page_ids: part.cleared_page_ids.iter().map(|id| id.get()).collect(),
+            null_timestamps: part.null_instants,
+            v9: part.v9.as_str(),
+        }
+    }
+}
+
 /// One row of `summary.json`'s `not_migrated` list.
 #[derive(Serialize)]
 struct NotMigratedJson {
@@ -1191,6 +1249,11 @@ impl RunSummary {
     /// the counts `source`, `dropped_orphans` and `imported`),
     /// `skipped_role_permissions` (`role` and `permission`), `v10`,
     /// `roles_sequence` (`next_id` and `v3`) and `digest`, over all accounts.
+    /// `menu` is the menu step's part, `null` when the run stopped before it:
+    /// `unpositioned`, one object per item without a legacy position (`id`,
+    /// `parent_id`, `null` on the top level, and the `position` that it gets),
+    /// `cleared_page_ids`, the ids of the items whose `page_id` became NULL,
+    /// `null_timestamps`, a count, and `v9`.
     /// `bodies` is the bodies' part, one object per table whose bodies the
     /// run normalised: `table`, the counts `without_body`, `unchanged`,
     /// `changed` and `refused`, `n7` (`planned`, by rule, `accepted` and
@@ -1231,6 +1294,7 @@ impl RunSummary {
             defects: DefectsJson::new(&self.parts.defects),
             tables: self.parts.tables.iter().map(TableJson::new).collect(),
             accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
+            menu: self.parts.menu.as_ref().map(MenuJson::new),
             bodies: self.parts.bodies.iter().map(BodiesJson::new).collect(),
             inline_images: InlineImagesJson::new(&self.parts.inline_images),
             not_migrated: NOT_MIGRATED_TABLES
@@ -1292,6 +1356,7 @@ impl RunSummary {
                 }
                 FILES => self.inline_images(),
                 ACCOUNTS => self.accounts(),
+                MENU => self.menu(),
                 _ => [NO_STEP_YET, "\n"].concat(),
             };
             markdown.push_str(&["\n## ", title, "\n\n", holds, "\n\n", &reported].concat());
@@ -1712,6 +1777,42 @@ impl RunSummary {
         text
     }
 
+    /// The text of the Menu section: the count, the cleared `page_id`s and V9,
+    /// and a table of the items without a legacy position, or a line that says
+    /// the run stopped before the menu.
+    fn menu(&self) -> String {
+        let Some(part) = &self.parts.menu else {
+            return "The run stopped before it had imported the menu; the error above says why.\n"
+                .to_owned();
+        };
+        let cleared = if part.cleared_page_ids.is_empty() {
+            "none".to_owned()
+        } else {
+            id_list(&part.cleared_page_ids)
+        };
+        let mut text = format!(
+            "Items without a legacy position: {}. Items whose page\\_id became NULL: {cleared}. \
+             NULL timestamps that became snapshot\\_at: {}. V9, the stored menu is in the served \
+             order: {}.\n",
+            part.unpositioned.len(),
+            part.null_instants,
+            escape_cell(part.v9.as_str()),
+        );
+        if !part.unpositioned.is_empty() {
+            text.push_str("\n| Item | Parent | Position |\n|---|---|---|\n");
+        }
+        for item in &part.unpositioned {
+            text.push_str(&cells_row(&[
+                &item.id.to_string(),
+                &item
+                    .parent
+                    .map_or_else(|| "top level".to_owned(), |id| id.to_string()),
+                &item.position.to_string(),
+            ]));
+        }
+        text
+    }
+
     /// The contents of `signoff.md`, the editors' sign-off sheet
     /// ([`signoff::render`]): the run's `snapshot_at`, every instance of its
     /// Defects part, the menus of its D6 dates and, for a run that
@@ -1908,6 +2009,7 @@ mod tests {
             verify_digests,
         },
         files::FileProblem,
+        menu_items::PlacedItem,
         options::{CanteenAuditLocalBefore, Mode},
         resolutions::{N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
@@ -2008,6 +2110,7 @@ mod tests {
             "\"defects\"",
             "\"tables\"",
             "\"accounts\"",
+            "\"menu\"",
             "\"inline_images\"",
             "\"not_migrated\"",
         ]
@@ -2168,6 +2271,7 @@ mod tests {
             "Diffs",
             "Files",
             "Accounts",
+            "Menu",
             "Not migrated",
         ] {
             let at = markdown
@@ -2176,11 +2280,11 @@ mod tests {
             assert!(at > last, "{title} out of order");
             last = at;
         }
-        // The Files and Accounts sections say themselves that the run did
-        // not reach them.
+        // The Files, Accounts and Menu sections say themselves that the run
+        // did not reach them.
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 2
+            STEP_SECTIONS.len() - 3
         );
         assert!(
             markdown.contains(
@@ -2282,7 +2386,81 @@ mod tests {
         }
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 3
+            STEP_SECTIONS.len() - 4
+        );
+    }
+
+    /// The Menu part of a run over items 50 and 42 without a position, the
+    /// first on the top level and the second under 41, and two that lose a
+    /// `page_id`.
+    fn menu_part(v9: CheckOutcome) -> MenuPart {
+        let id = |number: u32| NonZeroU32::new(number).expect("a row id");
+        MenuPart {
+            unpositioned: vec![
+                PlacedItem {
+                    id: id(50),
+                    parent: None,
+                    position: 0,
+                },
+                PlacedItem {
+                    id: id(42),
+                    parent: Some(id(41)),
+                    position: 0,
+                },
+            ],
+            cleared_page_ids: vec![id(43), id(44)],
+            null_instants: 3,
+            v9,
+        }
+    }
+
+    #[test]
+    fn the_menu_part_shows_ids_and_positions_and_v9() {
+        let mut run = summary(Outcome::Completed);
+        assert_eq!(parsed(&run)["menu"], serde_json::Value::Null);
+        assert!(run.to_markdown().contains(
+            "\nThe run stopped before it had imported the menu; the error above says why.\n"
+        ));
+
+        run.parts.menu = Some(menu_part(CheckOutcome::Passed));
+        assert_eq!(
+            parsed(&run)["menu"],
+            serde_json::json!({
+                "unpositioned": [
+                    { "id": 50, "parent_id": null, "position": 0 },
+                    { "id": 42, "parent_id": 41, "position": 0 },
+                ],
+                "cleared_page_ids": [43, 44],
+                "null_timestamps": 3,
+                "v9": "passed",
+            })
+        );
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains(
+                "\nItems without a legacy position: 2. Items whose page\\_id became NULL: 43, 44. \
+                 NULL timestamps that became snapshot\\_at: 3. V9, the stored menu is in the served \
+                 order: passed.\n\n| Item | Parent | Position |\n|---|---|---|\n| 50 | top level | \
+                 0 |\n| 42 | 41 | 0 |\n"
+            ),
+            "{markdown}"
+        );
+
+        // A menu that has none of them says so, and shows no empty table.
+        run.parts.menu = Some(MenuPart {
+            unpositioned: Vec::new(),
+            cleared_page_ids: Vec::new(),
+            null_instants: 0,
+            v9: CheckOutcome::NotRun,
+        });
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains(
+                "\nItems without a legacy position: 0. Items whose page\\_id became NULL: none. \
+                 NULL timestamps that became snapshot\\_at: 0. V9, the stored menu is in the served \
+                 order: not\\_run.\n\n## Not migrated\n"
+            ),
+            "{markdown}"
         );
     }
 
@@ -3748,6 +3926,7 @@ mod tests {
                 any_part(),
                 proptest::collection::vec(any_table(), 0..3),
                 proptest::option::of(Just(accounts_part())),
+                proptest::option::of(Just(menu_part(CheckOutcome::Failed))),
                 proptest::option::of(Just(bodies_part())),
                 proptest::option::of(Just(inline_images_part())),
             ),
@@ -3760,7 +3939,7 @@ mod tests {
                     cutoff,
                     (started_at, finished_at),
                     message,
-                    (source, defects, tables, accounts, bodies, inline_images),
+                    (source, defects, tables, accounts, menu, bodies, inline_images),
                 )| {
                     RunSummary {
                         options: ImportOptions {
@@ -3780,6 +3959,7 @@ mod tests {
                             defects,
                             tables,
                             accounts,
+                            menu,
                             duplicate_menus: DuplicateMenus::default(),
                             bodies: bodies.into_iter().collect(),
                             inline_images: inline_images.into_iter().collect(),
@@ -3924,7 +4104,7 @@ mod tests {
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
                 STEP_SECTIONS.len()
-                    - 2
+                    - 3
                     - usize::from(!run.parts.tables.is_empty() || !run.parts.bodies.is_empty())
             );
 
@@ -3958,8 +4138,8 @@ mod tests {
             // The wider tables, each there only when it has a row: the
             // Defects table, the target tables, the merged rows, the refused
             // rows, the missing files, the exempted rows, the findings of the
-            // bodies, the inline images and the roles. Every row is one line with all of its
-            // cells.
+            // bodies, the inline images, the roles and the menu items. Every
+            // row is one line with all of its cells.
             let tables = &run.parts.tables;
             for (head, rows) in [
                 (
@@ -4015,6 +4195,10 @@ mod tests {
                 (
                     "| Role | Source | Dropped orphans | Imported |",
                     run.parts.accounts.iter().map(|_| Role::ALL.len()).sum(),
+                ),
+                (
+                    "| Item | Parent | Position |",
+                    run.parts.menu.iter().map(|part| part.unpositioned.len()).sum(),
                 ),
             ] {
                 let cells = unescaped_pipes(head) - 1;

@@ -85,6 +85,9 @@
 //!   under one's path (§7.1 N4, §10 V7);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
 //!   posts after its merges (§6.3);
+//! - [`menu_items`]: the menu step's rules (§6.11): the checks of the whole
+//!   menu, the served order with D9, the row, the report's Menu part, V9 and
+//!   the source's side of V11;
 //! - [`pages`]: the pages step's row (§6.10): the assertions on the columns
 //!   that the import drops, the internal note, a slug that is no address or
 //!   that two pages share, D10, the pages linked from nowhere, which the
@@ -125,6 +128,7 @@ pub mod files;
 pub mod fingerprint;
 pub mod inline_images;
 pub mod labels;
+pub mod menu_items;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;

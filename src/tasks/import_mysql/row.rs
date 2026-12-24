@@ -172,6 +172,20 @@ impl<'r> LegacyRow<'r> {
         self.required(column)
     }
 
+    /// The number in the `int unsigned` column `column`, unchanged, or `None`
+    /// for NULL: `menu_items.lft`, the item's place in the nested set, which
+    /// is no id of a row and which only orders the items (data-migration.md
+    /// §6.11).
+    ///
+    /// - `column`: an `int unsigned` column that admits NULL.
+    ///
+    /// # Errors
+    ///
+    /// A column that is missing or of another type.
+    pub fn optional_number(&self, column: &'static str) -> Result<Option<u32>> {
+        self.value(column)
+    }
+
     /// The instant in the `TIMESTAMP` column `column`, or `None` for NULL,
     /// which the step replaces with `snapshot_at` and counts in the report
     /// (data-migration.md §5.2).

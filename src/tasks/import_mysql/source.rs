@@ -13,8 +13,10 @@
 //! [`pool`] takes only that type, so no pool reaches a source that the guard
 //! has not accepted.
 //!
-//! [`select_rows`] is the source query layer: every read of a legacy table
-//! goes through it, and it reads only the tables of the source allow-list
+//! [`select_rows`] is the source query layer, with
+//! [`select_rows_in_physical_order`] for the one table whose stored order is
+//! what the import reads, the menu: every read of a legacy table goes through
+//! one of the two, and they read only the tables of the source allow-list
 //! (`domain::import_mysql::source_tables`). A read of any other table, the
 //! newsletter's subscriber list first of all (NWS-01), is refused before
 //! anything is sent to the source. This file and `session.rs`, the locked
@@ -160,10 +162,58 @@ where
     E: MySqlExecutor<'e>,
 {
     let select = SourceSelect::new(table, columns, order_by).map_err(Error::msg)?;
+    fetch(executor, &select).await
+}
+
+/// Reads `columns` of every row of the legacy table `table`, in the order in
+/// which the source stores the rows: a `SELECT` without an `ORDER BY`. Only
+/// the menu is read so, because the live site shows its items without a
+/// position in this order (data-migration.md §6.11, step 1).
+///
+/// - `executor`: the one connection of the locked source session. The lock
+///   keeps the order from changing under the import: `MyISAM` writes a new row
+///   into the place of a deleted one.
+/// - `table`: the legacy table (`SourceSelect::in_physical_order` accepts
+///   `menu_items` only).
+/// - `columns`: every column of the table, in the order each row holds them,
+///   so that MySQL reads the data file and not an index
+///   (`SourceSelect::in_physical_order` says why).
+///
+/// The caller keeps the rows in the order it gets them.
+///
+/// # Errors
+///
+/// The refusal of any other table, which names it, or a failed read,
+/// described by [`source_error`].
+pub async fn select_rows_in_physical_order<'e, E>(
+    executor: E,
+    table: &str,
+    columns: &[&str],
+) -> Result<Vec<MySqlRow>>
+where
+    E: MySqlExecutor<'e>,
+{
+    let select = SourceSelect::in_physical_order(table, columns).map_err(Error::msg)?;
+    fetch(executor, &select).await
+}
+
+/// Sends `select` and collects its rows, in the order in which the source
+/// answers them.
+///
+/// - `executor`: the pool or connection to send it on.
+/// - `select`: the checked statement.
+///
+/// # Errors
+///
+/// A failed read, described by [`source_error`], which names the table.
+async fn fetch<'e, E>(executor: E, select: &SourceSelect) -> Result<Vec<MySqlRow>>
+where
+    E: MySqlExecutor<'e>,
+{
     // sqlx 0.9 takes only `&'static str` as SQL unless the caller asserts
-    // that a built string is safe. This one is: `SourceSelect::new` writes
-    // only an allow-listed table name and plain identifiers (letters,
-    // digits, underscores), each in backticks, and no value at all.
+    // that a built string is safe. This one is: `SourceSelect` writes only an
+    // allow-listed table name and plain identifiers (letters, digits,
+    // underscores), each in backticks, and no value at all.
     sqlx::query(sqlx::AssertSqlSafe(select.sql()))
         .fetch_all(executor)
         .await

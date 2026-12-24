@@ -429,6 +429,11 @@ pub enum Value {
     /// Several legacy ids. A precondition compares them as a set
     /// ([`Self::matches`]); they are shown in the order given.
     Ids(Vec<NonZeroU32>),
+    /// The menu items of one level that have no position, in the order in
+    /// which they are served: D9's precondition. The order is what the entry
+    /// signs, so two of them are equal only as sequences (data-migration.md
+    /// §6.11, step 2). They are shown as [`Self::Ids`] are.
+    ServedOrder(Vec<NonZeroU32>),
     /// A calendar day.
     Date(NaiveDate),
     /// A post's calendar day with whether the post is published: D5's
@@ -458,7 +463,8 @@ impl Value {
     /// Whether this found value meets the precondition `expected`: equal
     /// values, where two [`Self::Ids`] are equal as sets, because a
     /// precondition such as D6's `expect_ids` names every row on a date in
-    /// whatever order the editors listed them.
+    /// whatever order the editors listed them. Two [`Self::ServedOrder`]s are
+    /// not: there the order is the point.
     ///
     /// - `expected`: the entry's precondition.
     #[must_use]
@@ -484,7 +490,7 @@ impl fmt::Display for Value {
         match self {
             Self::Null => f.write_str("none"),
             Self::Id(id) => write!(f, "{id}"),
-            Self::Ids(ids) => write!(f, "[{}]", id_list(ids)),
+            Self::Ids(ids) | Self::ServedOrder(ids) => write!(f, "[{}]", id_list(ids)),
             Self::Date(date) => write!(f, "{}", date.format("%Y-%m-%d")),
             Self::PostDate { date, published } => {
                 match date {
@@ -816,8 +822,10 @@ impl SignedEntry for MenuUnpositioned {
         Subject::MenuLevel(self.parent_id)
     }
 
+    /// The signed order. The file's validation makes it a permutation of
+    /// `expect_null_lft`, so it pins these items and their order in one.
     fn expected(&self) -> Value {
-        Value::Ids(self.expect_null_lft.clone())
+        Value::ServedOrder(self.served_order.clone())
     }
 }
 
@@ -1186,7 +1194,10 @@ impl DefectRecord {
             .found
             .as_ref()
             .map_or_else(|| "no such row".to_owned(), ToString::to_string);
-        if let Some(problem) = self.state_change_problem(&found) {
+        if let Some(problem) = self
+            .state_change_problem(&found)
+            .or_else(|| self.served_order_problem())
+        {
             return Some(problem);
         }
         match (self.outcome, &self.entry) {
@@ -1277,6 +1288,69 @@ impl DefectRecord {
                 "{defect} {subject}: an entry of the resolution file does not match the source \
                  (the source has {found}) (data-migration.md §8.2)"
             )),
+        }
+    }
+
+    /// The message of a D9 entry whose items or whose order the source does not
+    /// have any more. `None` for every other record.
+    ///
+    /// The generic messages name one field of the entry with its value, and
+    /// D9's precondition is two of them: `expect_null_lft`, the items, and
+    /// `served_order`, their order (data-migration.md §8.2). So the message
+    /// says which one failed, with the items sorted by id where it is about
+    /// `expect_null_lft`, whose order means nothing. For the order, it says
+    /// that the live site decides: it is either the menu that changed or the
+    /// copy of the database that stores its rows in another order.
+    fn served_order_problem(&self) -> Option<String> {
+        let entry = self.entry.as_ref()?;
+        let Value::ServedOrder(signed) = &entry.expected else {
+            return None;
+        };
+        let found = match &self.found {
+            Some(Value::ServedOrder(found)) => Some(found),
+            Some(_) => return None,
+            None => None,
+        };
+        let items = |ids: &[NonZeroU32]| ids.iter().copied().collect::<BTreeSet<_>>();
+        let listed = |ids: &[NonZeroU32]| id_list(&items(ids).into_iter().collect::<Vec<_>>());
+        let level = format!("{} {}", self.defect, self.subject);
+        let name = entry.name();
+        match (self.outcome, found) {
+            (DefectOutcome::Changed, Some(found)) if items(signed) == items(found) => {
+                Some(format!(
+                    "{level}: the precondition of {name} does not hold: served_order is [{}], but \
+                     the source returns these items in the order [{}]. If the live site shows the \
+                     source's order, the menu changed since the sign-off: sign the entry again. If \
+                     it still shows the signed order, this copy of the database stores the rows in \
+                     another order than the live one: load the dump again as it is \
+                     (data-migration.md §6.11, §8.2)",
+                    id_list(signed),
+                    id_list(found)
+                ))
+            }
+            (DefectOutcome::Changed, Some(found)) => Some(format!(
+                "{level}: the precondition of {name} does not hold: expect_null_lft is [{}], but \
+                 the items without a position are [{}] in the source. The menu changed since the \
+                 sign-off: sign the entry again with the order that the live site shows now \
+                 (data-migration.md §6.11, §8.2)",
+                listed(signed),
+                listed(found)
+            )),
+            (DefectOutcome::Stale, Some(_)) => Some(format!(
+                "{level}: {name} covers it, but the {} rule no longer finds it: expect_null_lft is \
+                 [{}], and the source has no item without a position there. The menu changed since \
+                 the sign-off: remove the entry (data-migration.md §6.11, §8.2)",
+                self.defect,
+                listed(signed)
+            )),
+            (DefectOutcome::Stale, None) => Some(format!(
+                "{level}: {name} covers it, but the {} rule no longer finds it: expect_null_lft is \
+                 [{}], and the source has no such parent. The menu changed since the sign-off: \
+                 remove the entry (data-migration.md §6.11, §8.2)",
+                self.defect,
+                listed(signed)
+            )),
+            _ => None,
         }
     }
 
@@ -2987,7 +3061,10 @@ expect_content_sha256 = \"{digest}\"
                     Value::Ids(vec![id(398), id(393)])
                 ),
                 (Subject::LabelGroup(id(4)), Value::Ids(vec![id(9), id(4)])),
-                (Subject::MenuLevel(None), Value::Ids(vec![id(26), id(29)])),
+                (
+                    Subject::MenuLevel(None),
+                    Value::ServedOrder(vec![id(29), id(26)])
+                ),
                 (Subject::Page(id(12)), Value::Instant(instant)),
                 (Subject::Page(id(50)), Value::Sha256([0xab; 32])),
             ]
@@ -3123,6 +3200,91 @@ expect_content_sha256 = \"{digest}\"
         assert!(Value::Null.matches(&Value::Null));
         assert!(!Value::Id(id(7)).matches(&Value::Null));
         assert!(!Value::Id(id(7)).matches(&Value::Ids(vec![id(7)])));
+    }
+
+    /// The items of a menu level meet D9's precondition only in the signed
+    /// order, which is what the entry is for (data-migration.md §6.11).
+    #[test]
+    fn a_served_order_meets_a_precondition_only_as_a_sequence() {
+        let order = |ids: &[u32]| Value::ServedOrder(ids.iter().map(|n| id(*n)).collect());
+        let signed = order(&[42, 44, 43]);
+        assert_eq!(signed.to_string(), "[42, 44, 43]");
+        assert!(signed.matches(&signed));
+        assert!(!order(&[42, 43, 44]).matches(&signed));
+        assert!(!order(&[42, 44]).matches(&signed));
+        assert!(!order(&[]).matches(&signed));
+        assert!(order(&[]).matches(&order(&[])));
+        // The same ids as a set are another kind of precondition.
+        assert!(!Value::Ids(vec![id(42), id(44), id(43)]).matches(&signed));
+    }
+
+    /// A D9 entry names the part of its precondition that does not hold: the
+    /// items, or only their order, about which the live site decides.
+    #[test]
+    fn a_menu_level_that_changed_names_the_items_or_their_order() {
+        let order = |ids: &[u32]| Value::ServedOrder(ids.iter().map(|n| id(*n)).collect());
+        let record = |found: Option<&[u32]>, outcome| DefectRecord {
+            defect: DefectId::D9,
+            subject: Subject::MenuLevel(Some(id(41))),
+            outcome,
+            rows: Vec::new(),
+            paths: Vec::new(),
+            found: found.map(order),
+            entry: Some(EntryRef {
+                section: Section::MenuUnpositioned,
+                index: 2,
+                expected: order(&[42, 44, 43]),
+            }),
+            proposed: None,
+        };
+        assert_eq!(
+            record(Some(&[42, 43, 44]), DefectOutcome::Changed)
+                .problem()
+                .as_deref(),
+            Some(
+                "D9 menu parent 41: the precondition of menu_unpositioned[2] does not hold: \
+                 served_order is [42, 44, 43], but the source returns these items in the order \
+                 [42, 43, 44]. If the live site shows the source's order, the menu changed since \
+                 the sign-off: sign the entry again. If it still shows the signed order, this copy \
+                 of the database stores the rows in another order than the live one: load the dump \
+                 again as it is (data-migration.md §6.11, §8.2)"
+            )
+        );
+        assert_eq!(
+            record(Some(&[45, 42, 43]), DefectOutcome::Changed)
+                .problem()
+                .as_deref(),
+            Some(
+                "D9 menu parent 41: the precondition of menu_unpositioned[2] does not hold: \
+                 expect_null_lft is [42, 43, 44], but the items without a position are [42, 43, \
+                 45] in the source. The menu changed since the sign-off: sign the entry again with \
+                 the order that the live site shows now (data-migration.md §6.11, §8.2)"
+            )
+        );
+        // A level whose items all have a position now or are gone, and a
+        // parent that is gone. The ids stand as an editor lists them in
+        // `expect_null_lft`, not in the signed order.
+        assert_eq!(
+            record(Some(&[]), DefectOutcome::Stale).problem().as_deref(),
+            Some(
+                "D9 menu parent 41: menu_unpositioned[2] covers it, but the D9 rule no longer \
+                 finds it: expect_null_lft is [42, 43, 44], and the source has no item without a \
+                 position there. The menu changed since the sign-off: remove the entry \
+                 (data-migration.md §6.11, §8.2)"
+            )
+        );
+        assert_eq!(
+            record(None, DefectOutcome::Stale).problem().as_deref(),
+            Some(
+                "D9 menu parent 41: menu_unpositioned[2] covers it, but the D9 rule no longer \
+                 finds it: expect_null_lft is [42, 43, 44], and the source has no such parent. The \
+                 menu changed since the sign-off: remove the entry (data-migration.md §6.11, §8.2)"
+            )
+        );
+        assert_eq!(
+            record(Some(&[42, 43, 44]), DefectOutcome::Covered).problem(),
+            None
+        );
     }
 
     /// A post's date as D5's precondition: the same day on a post in the
@@ -3498,6 +3660,20 @@ expect_content_sha256 = \"{digest}\"
             prop_assert!(as_value(&left).matches(&as_value(&left)));
         }
 
+        /// The order of a menu level is a precondition as a sequence, also
+        /// where the same ids would match as a set.
+        #[test]
+        fn a_served_order_matches_exactly_its_own_sequence(
+            left in collection::vec(1_u32..5, 0..5),
+            right in collection::vec(1_u32..5, 0..5),
+        ) {
+            let as_value = |ids: &[u32]| Value::ServedOrder(ids.iter().map(|n| id(*n)).collect());
+            prop_assert_eq!(as_value(&left).matches(&as_value(&right)), left == right);
+            let mut reversed = left.clone();
+            reversed.reverse();
+            prop_assert_eq!(as_value(&reversed).matches(&as_value(&left)), reversed == left);
+        }
+
         #[test]
         fn a_value_shows_without_line_breaks_or_markdown_structure(
             number in 1_u32..,
@@ -3513,6 +3689,7 @@ expect_content_sha256 = \"{digest}\"
                 Value::Null,
                 Value::Id(id(number)),
                 Value::Ids(numbers.iter().map(|n| id(*n)).collect()),
+                Value::ServedOrder(numbers.iter().map(|n| id(*n)).collect()),
                 Value::Date(day),
                 Value::Instant(instant),
                 Value::Sha256(digest),
@@ -3552,11 +3729,12 @@ expect_content_sha256 = \"{digest}\"
             sentinels in testing::any_sentinels(),
             listed in testing::any_listed(),
             images in testing::any_index_images(),
+            levels in testing::any_menu_levels(),
             hidden in testing::any_hidden(),
             bodies in testing::any_bodies(),
             signed in testing::any_file(),
         ) {
-            // One rule per policy: D1 and D5 need an entry for every
+            // One rule per policy: D1, D5 and D9 need an entry for every
             // instance, D4 has none, D10's are optional, D3's pin a fix made
             // in the source, and N7's accept their instance and are listed as
             // no longer needed once the rule stops finding an unchanged row.
@@ -3564,6 +3742,7 @@ expect_content_sha256 = \"{digest}\"
             judged_by_policy(&sentinels, &[], &signed)?;
             judged_by_policy(&listed, &[], &signed)?;
             judged_by_policy(&images, &[], &signed)?;
+            judged_by_policy(&levels, &[], &signed)?;
             judged_by_policy(&hidden, &[], &signed)?;
             judged_by_policy(&bodies, &[], &signed)?;
         }
@@ -3575,6 +3754,7 @@ expect_content_sha256 = \"{digest}\"
             Value::Null => "null",
             Value::Id(_) => "id",
             Value::Ids(_) => "ids",
+            Value::ServedOrder(_) => "served order",
             Value::Date(_) => "date",
             Value::PostDate { .. } => "post date",
             Value::Instant(_) => "instant",
@@ -3630,6 +3810,7 @@ expect_content_sha256 = \"{digest}\"
             "null",
             "id",
             "ids",
+            "served order",
             "date",
             "post date",
             "instant",
@@ -3650,6 +3831,7 @@ expect_content_sha256 = \"{digest}\"
                 DefectId::D5,
                 DefectId::D6,
                 DefectId::D8,
+                DefectId::D9,
                 DefectId::D10,
                 DefectId::N7
             ]
@@ -3896,8 +4078,9 @@ pub(crate) mod testing {
     use crate::domain::import_mysql::{
         options::Mode,
         resolutions::{
-            BodyRow, CanteenDuplicate, FileDigest, LabelDuplicate, N7Accept, PageHidden,
-            PostDateShift, PostIndexImage, PostSentinelDate, ResolutionFile, SENTINEL_DATE,
+            BodyRow, CanteenDuplicate, FileDigest, LabelDuplicate, MenuUnpositioned, N7Accept,
+            PageHidden, PostDateShift, PostIndexImage, PostSentinelDate, ResolutionFile,
+            SENTINEL_DATE,
         },
     };
 
@@ -3958,8 +4141,8 @@ pub(crate) mod testing {
     }
 
     /// A rule that finds exactly the instances it was given, for the
-    /// defect whose entries are `E` (D1, D3, D4, D5, D6, D8, D10 or N7); an
-    /// entry resolves its instance to its own precondition, and is shown so.
+    /// defect whose entries are `E` (D1, D3, D4, D5, D6, D8, D9, D10 or N7);
+    /// an entry resolves its instance to its own precondition, and is shown so.
     #[derive(Debug)]
     pub struct Given<E> {
         /// The instances [`DefectRule::detect`] returns.
@@ -4014,6 +4197,7 @@ pub(crate) mod testing {
     given_rule!(NoEntry, DefectId::D4);
     given_rule!(CanteenDuplicate, DefectId::D6);
     given_rule!(LabelDuplicate, DefectId::D8);
+    given_rule!(MenuUnpositioned, DefectId::D9);
     given_rule!(PageHidden, DefectId::D10);
     given_rule!(N7Accept, DefectId::N7);
 
@@ -4225,6 +4409,50 @@ pub(crate) mod testing {
         })
     }
 
+    /// The menu level `seed` names: the top level for 0, otherwise the items
+    /// under item `seed`.
+    fn level(seed: u32) -> Option<NonZeroU32> {
+        NonZeroU32::new(seed)
+    }
+
+    /// Any unpositioned items of a few menu levels, by the seed of the level
+    /// ([`level`]): one to three of the level's own three, in any order, so
+    /// that a found list is often an entry's, or an entry's in another order.
+    fn any_level_items() -> impl Strategy<Value = BTreeMap<u32, Vec<NonZeroU32>>> {
+        collection::btree_map(
+            0_u32..4,
+            sample::subsequence(vec![1_u32, 2, 3], 1..=3).prop_shuffle(),
+            0..4,
+        )
+        .prop_map(|levels| {
+            levels
+                .into_iter()
+                .map(|(seed, items)| {
+                    let items = items.into_iter().map(|item| id(10 * (seed + 1) + item));
+                    (seed, items.collect())
+                })
+                .collect()
+        })
+    }
+
+    /// Any D9 instances: menu levels with items without a position, in the
+    /// order in which they are served, which is the default, and what the rule
+    /// reads for a level that it does not find: no such item, or no level.
+    pub fn any_menu_levels() -> impl Strategy<Value = Given<MenuUnpositioned>> {
+        (any_level_items(), any::<bool>()).prop_map(|(levels, there)| {
+            let instances = levels
+                .into_iter()
+                .map(|(seed, items)| {
+                    let order = Value::ServedOrder(items.clone());
+                    Instance::new(Subject::MenuLevel(level(seed)), order.clone())
+                        .with_rows(items)
+                        .with_proposed(proposal(order))
+                })
+                .collect();
+            Given::new(instances, there.then(|| Value::ServedOrder(Vec::new())))
+        })
+    }
+
     /// Any D10 instances: pages with or without a slug of the legacy shape,
     /// each with any word as its default (D10's is `published`; the others
     /// put every word on the synthetic sheets), and what the rule reads for
@@ -4287,7 +4515,7 @@ pub(crate) mod testing {
             })
     }
 
-    /// Any D1, D3, D5, D6, D8, D10 and N7 entries over the same ids, dates,
+    /// Any D1, D3, D5, D6, D8, D9, D10 and N7 entries over the same ids, dates,
     /// instants, images and digests as the instances, so some match, some
     /// do not and some cover nothing. D1's and D5's ids are apart, as the
     /// validation of a real file keeps them.
@@ -4298,11 +4526,12 @@ pub(crate) mod testing {
             collection::btree_map(1_u32..30, 0_usize..IMAGES.len(), 0..4),
             collection::btree_map(0_i64..20, collection::btree_set(1_u32..2_000, 2..4), 0..3),
             any_label_ids(),
+            any_level_items(),
             collection::btree_map(1_u32..60, 0_i64..1_000, 0..3),
             collection::btree_map(0_u32..20, any::<u8>(), 0..4),
         )
             .prop_map(
-                |(shifts, sentinels, images, duplicates, labels, hidden, accepted)| {
+                |(shifts, sentinels, images, duplicates, labels, levels, hidden, accepted)| {
                     ResolutionFile {
                         post_date_shift: shifts
                             .into_iter()
@@ -4343,6 +4572,14 @@ pub(crate) mod testing {
                                 keep: id(lowest),
                             })
                             .collect(),
+                        menu_unpositioned: levels
+                            .into_iter()
+                            .map(|(seed, items)| MenuUnpositioned {
+                                parent_id: level(seed),
+                                expect_null_lft: items.iter().copied().rev().collect(),
+                                served_order: items,
+                            })
+                            .collect(),
                         page_hidden: hidden
                             .into_iter()
                             .map(|(page, seconds)| PageHidden {
@@ -4363,12 +4600,12 @@ pub(crate) mod testing {
             )
     }
 
-    /// Any part that a run of the eight synthetic rules can leave: any
+    /// Any part that a run of the nine synthetic rules can leave: any
     /// instances of D1 (posts), D5 (drafts and published posts), D3 (posts),
-    /// D4 (posts, no section), D6 (canteen dates), D8 (label groups), D10
-    /// (pages, with or without a slug) and N7 (post and page bodies), any
-    /// entries of their sections that match some and miss others, either
-    /// mode, and either a run that reached its end or one that stopped.
+    /// D4 (posts, no section), D6 (canteen dates), D8 (label groups), D9 (menu
+    /// levels), D10 (pages, with or without a slug) and N7 (post and page
+    /// bodies), any entries of their sections that match some and miss others,
+    /// either mode, and either a run that reached its end or one that stopped.
     pub fn any_part() -> impl Strategy<Value = DefectsPart> {
         (
             (
@@ -4378,7 +4615,7 @@ pub(crate) mod testing {
                 any_listed(),
             ),
             (any_duplicates(), any_label_groups()),
-            (any_hidden(), any_bodies()),
+            (any_menu_levels(), any_hidden(), any_bodies()),
             any_file(),
             any::<bool>(),
             any::<bool>(),
@@ -4387,7 +4624,7 @@ pub(crate) mod testing {
                 |(
                     (dates, sentinels, images, listed),
                     (duplicates, labels),
-                    (hidden, bodies),
+                    (levels, hidden, bodies),
                     file,
                     apply,
                     ends,
@@ -4405,6 +4642,7 @@ pub(crate) mod testing {
                         .and_then(|_| detector.run(&listed, &[], &mut part))
                         .and_then(|_| detector.run(&duplicates, &[], &mut part))
                         .and_then(|_| detector.run(&labels, &[], &mut part))
+                        .and_then(|_| detector.run(&levels, &[], &mut part))
                         .and_then(|_| detector.run(&hidden, &[], &mut part))
                         .and_then(|_| detector.run(&bodies, &[], &mut part));
                     if ran.is_ok() && ends {

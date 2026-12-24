@@ -434,7 +434,7 @@ const fn run_column(table: &'static str, column: &'static str, value: RunValue) 
 /// `tests/tasks/import_determinism.rs` imports one source into two fresh
 /// databases and fails on any other column that differs. So a new generated
 /// value needs a line here and in §11.2.
-pub const RUN_COLUMNS: [RunColumn; 15] = [
+pub const RUN_COLUMNS: [RunColumn; 17] = [
     run_column("users", "pid", RunValue::AccountPid),
     run_column("posts", "preview_token", RunValue::NewPreviewToken),
     run_column("posts", "content_mac", RunValue::ContentMac),
@@ -451,6 +451,8 @@ pub const RUN_COLUMNS: [RunColumn; 15] = [
     run_column("labels", "updated_at", RunValue::SnapshotAt),
     run_column("colleagues", "created_at", RunValue::SnapshotAt),
     run_column("colleagues", "updated_at", RunValue::SnapshotAt),
+    run_column("menu_items", "created_at", RunValue::SnapshotAt),
+    run_column("menu_items", "updated_at", RunValue::SnapshotAt),
 ];
 
 /// What the import expects one cell to hold.
