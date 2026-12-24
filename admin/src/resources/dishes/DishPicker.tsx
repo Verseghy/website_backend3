@@ -116,6 +116,7 @@ import type { DishInPickerParams } from "@/data-provider/dish-picker-methods"
 import { formatDay } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import {
   DISHES_RESOURCE,
@@ -437,10 +438,11 @@ function DishSearch({
     ...PICKER_QUERY,
     enabled: isOpen,
   })
+  const { isClosed: isCreating, press: pressCreate } = usePressOnce()
   // The course goes in with the name, so that a refusal is read with the
   // course that the create asked for, whatever the slot shows when it comes
   // (the chosen dish's record can arrive meanwhile and move the slot's course).
-  const create = useMutation({
+  const { mutate: create } = useMutation({
     mutationFn: async (params: DishInPickerParams) => {
       const { data } = await dataProvider.createDishInPicker(
         DISHES_RESOURCE,
@@ -489,7 +491,7 @@ function DishSearch({
     setHighlightedKey(undefined)
   }
   const choose = (entry: PickerEntry) => {
-    if (create.isPending) {
+    if (isCreating) {
       return
     }
     switch (entry.kind) {
@@ -499,9 +501,19 @@ function DishSearch({
         }
         return
       case "create":
-        if (!isStale) {
-          setFailure(undefined)
-          create.mutate({ name: entry.name, course })
+        // A popup that is closed fades out, and its options with it.
+        if (!isStale && isOpen) {
+          pressCreate((end) => {
+            setFailure(undefined)
+            create(
+              { name: entry.name, course },
+              {
+                onSettled: (_dish, error) => {
+                  end(error)
+                },
+              }
+            )
+          })
         }
         return
       case "existing":
@@ -555,7 +567,7 @@ function DishSearch({
   })
 
   let status: MessageKey | undefined
-  if (create.isPending) {
+  if (isCreating) {
     status = "resources.dishes.picker.creating"
   } else if (answer.isError) {
     status = "app.form.picker.failed"
@@ -597,7 +609,7 @@ function DishSearch({
       {/* The course stays while an inline create runs: its refusal says that
           this course has the name, and is shown under the course it is about. */}
       <fieldset
-        disabled={create.isPending}
+        disabled={isCreating}
         className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pt-1 text-sm"
       >
         <legend className="float-left mr-2 font-medium">
@@ -626,7 +638,7 @@ function DishSearch({
         id={listId}
         role="listbox"
         aria-label={t("app.form.picker.offered")}
-        aria-busy={isStale || create.isPending}
+        aria-busy={isStale || isCreating}
         className={cn("max-h-80 overflow-y-auto", isStale && "opacity-50")}
       >
         {groups.map((group) => (

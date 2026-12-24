@@ -232,7 +232,7 @@ Source: research: SYNTHESIS §3.5.
 
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
-| PAGE-01 | Pages list, create, edit, delete, clone; "Open" button | port-with-fix | [0018], [0007], [0011] | Clone generates a unique slug. "Open" goes to the public URL `/information/<slug>`. Trash and revisions. |
+| PAGE-01 | Pages list, create, edit, delete, clone; "Open" button | port-with-fix | [0018], [0007], [0011] | Clone generates a unique slug, and makes one copy however often its button is pressed before the copy's form is shown. "Open" goes to the public URL `/information/<slug>`. Trash and revisions. |
 | PAGE-02 | Page fields: template, internal name, title, slug, meta fields, content | port-with-fix | [0018] | One page type: title, slug, internal note (formerly the name), content, an optional SEO description and a published/hidden flag. The API returns `template` as `page` and empty `extras`. The content column is widened. |
 
 ## 14. Menu (MENU)

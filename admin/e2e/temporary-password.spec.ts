@@ -6,6 +6,12 @@
  * browser of their own and must change it at once, to another password; and
  * one's own account gets none, also when the server is asked directly.
  *
+ * The accounts, and the passwords that are not what a test is about, come from
+ * the API: each page that a test opens takes seconds on a busy machine, and
+ * `user-forms.spec.ts` tests the form that creates an account. The first test
+ * compares the shown password with the server's answer, and the one with the
+ * forced change signs in with such an answer, so what is shown is what works.
+ *
  * It needs the seed account, which it never changes. It anonymises no
  * account (`user-anonymise.spec.ts` does), so those that a run creates stay
  * in the local E2E database, under names like those of `user-forms.spec.ts`.
@@ -14,13 +20,15 @@
  */
 import { randomUUID } from "node:crypto"
 
-import type { Page } from "@playwright/test"
+import type { APIRequestContext } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 
 /** The accounts' endpoint. */
 const USERS_PATH = "/api/admin/users"
+/** The sign-in. */
+const LOGIN_PATH = "/api/admin/auth/login"
 /** The password change, the forced one included. */
 const CHANGE_PATH = "/api/admin/auth/change-password"
 
@@ -31,21 +39,62 @@ const ISSUE = "Jelszó kiadása"
 /** What a temporary password looks like (ADR 0006 §5). */
 const PASSWORD = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{16}$/
 
+/** What the server answers to an issue; the tests read the password only. */
+interface Issued {
+  readonly password: string
+}
+
+/** The route that issues a temporary password for an account. */
+const issuePath = (id: number) => `${USERS_PATH}/${id}/temporary-password`
+
 /**
- * Creates an invented account through the admin and leaves `page` on its edit
- * page.
+ * Sends a write to the admin API, and expects its success.
  *
- * @param page - a signed-in page.
+ * @param request - the requests of a signed-in browser context, or of one
+ *   that signs in with this one.
+ * @param origin - the admin's origin, which a write with the session cookie
+ *   needs (ADR 0044).
+ * @param path - the route.
+ * @param data - the body, if the route reads one.
+ * @returns the answer's body.
+ */
+async function post<Answer>(
+  request: APIRequestContext,
+  origin: string,
+  path: string,
+  data?: Readonly<Record<string, string>>
+): Promise<Answer> {
+  const response = await request.post(path, {
+    headers: { Origin: origin },
+    data,
+  })
+  expect(response.ok(), `${path} answered ${response.status()}`).toBe(true)
+  return (await response.json()) as Answer
+}
+
+/**
+ * Creates an invented account through the API.
+ *
+ * @param request - the requests of a signed-in browser context.
+ * @param origin - as {@link post} takes it.
  * @param name - the account's name.
  * @param email - its e-mail address.
+ * @returns the account's id.
  */
-async function createAccount(page: Page, name: string, email: string) {
-  await page.goto("/admin/users/create")
-  await page.getByRole("textbox", { name: /^Név/ }).fill(name)
-  await page.getByRole("textbox", { name: /^E-mail-cím/ }).fill(email)
-  // Leads to the edit page, where the credential is issued next.
-  await page.getByRole("button", { name: "Mentés és szerkesztés" }).click()
-  await expectEditPage(page, /\/admin\/users\/\d+$/)
+async function createAccount(
+  request: APIRequestContext,
+  origin: string,
+  name: string,
+  email: string
+): Promise<number> {
+  const account = { name, email }
+  const { id } = await post<{ readonly id: number }>(
+    request,
+    origin,
+    USERS_PATH,
+    account
+  )
+  return id
 }
 
 test.describe("the temporary password", () => {
@@ -54,16 +103,27 @@ test.describe("the temporary password", () => {
     const name = `Tivadar Minta ${code}`
 
     await signIn(page)
-    await createAccount(page, name, `tivadar-${code}@example.org`)
+    const id = await createAccount(
+      page.request,
+      new URL(page.url()).origin,
+      name,
+      `tivadar-${code}@example.org`
+    )
+    await page.goto(`/admin/users/${id}`)
+    await expectEditPage(page, new RegExp(`/admin/users/${id}$`))
 
-    const button = page.getByRole("button", { name: TITLE, exact: true })
     const dialog = page.getByRole("dialog", { name: TITLE })
     const field = dialog.getByRole("textbox", { name: "Jelszó" })
-    await button.click()
+    await page.getByRole("button", { name: TITLE, exact: true }).click()
     await expect(dialog).toContainText(name)
+    const answer = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === issuePath(id)
+    )
     await dialog.getByRole("button", { name: ISSUE }).click()
 
     await expect(field).toHaveValue(PASSWORD)
+    const issued = (await (await answer).json()) as Issued
+    await expect(field).toHaveValue(issued.password)
     await expect(dialog).toContainText("Eddig lehet vele bejelentkezni: ")
     const first = await field.inputValue()
     // A click beside the dialog does not lose the password.
@@ -88,14 +148,33 @@ test.describe("the temporary password", () => {
         .locator("tbody tr")
         .first()
     ).toContainText("Ideiglenes jelszó kiadása")
+  })
 
-    // The account's own page has the button too, and asks again.
-    await page.goto(`${page.url()}/show`)
-    await button.click()
+  test("is issued again, as another one, on the account's own page", async ({
+    page,
+  }) => {
+    const code = randomUUID().slice(0, 8)
+    await signIn(page)
+    const { origin } = new URL(page.url())
+    const id = await createAccount(
+      page.request,
+      origin,
+      `Tihamér Minta ${code}`,
+      `tihamer-${code}@example.org`
+    )
+    const first = await post<Issued>(page.request, origin, issuePath(id))
+
+    // It has the button too, and asks again.
+    await page.goto(`/admin/users/${id}/show`)
+    await page.getByRole("button", { name: TITLE, exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: TITLE })
+    const field = dialog.getByRole("textbox", { name: "Jelszó" })
+    const issue = dialog.getByRole("button", { name: ISSUE })
+    await expect(issue).toBeVisible()
     await expect(field).toBeHidden()
-    await dialog.getByRole("button", { name: ISSUE }).click()
+    await issue.click()
     await expect(field).toHaveValue(PASSWORD)
-    expect(await field.inputValue()).not.toBe(first)
+    expect(await field.inputValue()).not.toBe(first.password)
   })
 
   test.describe("in the browser of the person who got it", () => {
@@ -117,23 +196,30 @@ test.describe("the temporary password", () => {
       browser,
       baseURL,
     }) => {
+      const { origin } = new URL(baseURL ?? "")
       const code = randomUUID().slice(0, 8)
       const email = `teodora-${code}@example.org`
       const own = "saját jelszó 2027"
 
       // The issuer signs in in a browser context of its own, so the person's
       // page has no session before the sign-in.
-      const issuerContext = await browser.newContext({ baseURL })
-      const issuer = await issuerContext.newPage()
-      await signIn(issuer)
-      await createAccount(issuer, `Teodóra Minta ${code}`, email)
-      await issuer.getByRole("button", { name: TITLE, exact: true }).click()
-      const dialog = issuer.getByRole("dialog", { name: TITLE })
-      await dialog.getByRole("button", { name: ISSUE }).click()
-      const field = dialog.getByRole("textbox", { name: "Jelszó" })
-      await expect(field).toHaveValue(PASSWORD)
-      const temporary = await field.inputValue()
-      await issuerContext.close()
+      const issuer = await browser.newContext({ baseURL })
+      await post(issuer.request, origin, LOGIN_PATH, {
+        email: SEED_ACCOUNT.email,
+        password: SEED_ACCOUNT.password,
+      })
+      const id = await createAccount(
+        issuer.request,
+        origin,
+        `Teodóra Minta ${code}`,
+        email
+      )
+      const { password: temporary } = await post<Issued>(
+        issuer.request,
+        origin,
+        issuePath(id)
+      )
+      await issuer.close()
 
       await page.goto("/admin/login")
       await page.getByLabel(/^E-mail-cím/).fill(email)

@@ -26,6 +26,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { RequiredLabel } from "@/resources/RequiredLabel"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
 import { refusalMessage } from "./refusal-message"
@@ -52,13 +53,30 @@ function NewFolderForm({
   const t = useT()
   const id = useId()
   const [name, setName] = useState("")
-  const [create, { isPending, error }] = useCreate()
+  const [create, { error }] = useCreate()
+  const { isClosed, press } = usePressOnce()
   const refusal = error ? refusalMessage(error) : undefined
 
   function submit(event: FormEvent) {
     event.preventDefault()
     const data: MediaFolderRequest = { parent, name }
-    void create(MEDIA_RESOURCE, { data }, { onSuccess: onCreated })
+    press((end) => {
+      void create(
+        MEDIA_RESOURCE,
+        { data },
+        {
+          onSuccess: () => {
+            onCreated()
+            end(null)
+          },
+          // Not `onSettled`: one that is passed here takes the place of
+          // ra-core's own, which reads the folders again.
+          onError: (refused) => {
+            end(refused)
+          },
+        }
+      )
+    })
   }
 
   return (
@@ -88,7 +106,7 @@ function NewFolderForm({
         )}
       </div>
       <DialogFooter>
-        <Button type="submit" disabled={isPending}>
+        <Button type="submit" disabled={isClosed}>
           {t("media.new_folder.submit")}
         </Button>
       </DialogFooter>

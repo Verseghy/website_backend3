@@ -12,6 +12,10 @@
  *
  * - The dialog says first what issuing does: what stops working, and that the
  *   account's sessions end.
+ * - One press issues one (`usePressOnce`): each issue ends the credential
+ *   before it, so of two the dialog could show the one that is dead. A dialog
+ *   that is closed issues none while it fades out: nothing would show it, and
+ *   the dialog's end would forget the request before its answer.
  * - The credential is shown in the same dialog, which a click beside it does
  *   not close, because nothing can show it again. Closing the dialog forgets
  *   it: it is in no cache and no notification.
@@ -67,6 +71,7 @@ import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { usePressOnce } from "@/resources/use-press-once"
 import { cn } from "@/lib/utils"
 
 import { signInLockKey } from "./SignInLock"
@@ -317,10 +322,10 @@ function IssueCredential({
   const refreshHistory = useRefreshHistory()
   const readAgainWhenStale = useReadAgainWhenStale(user.id)
   const [isOpen, setIsOpen] = useState(false)
+  const { isClosed, press } = usePressOnce()
   const {
     data: issued,
     mutate: issue,
-    isPending,
     reset: forget,
   } = useMutation({
     // Never held back until the network returns: it would be sent then,
@@ -351,6 +356,8 @@ function IssueCredential({
     },
   })
   const isIssued = issued !== undefined && issued !== null
+  // The dialog can be closed as soon as the credential is in it.
+  const isAwaited = isClosed && !isIssued
   const Icon = KINDS[kind].icon
 
   return (
@@ -371,7 +378,7 @@ function IssueCredential({
         disablePointerDismissal={isIssued}
         onOpenChange={(open) => {
           // A credential that is on its way would be lost with the dialog.
-          if (!isPending) {
+          if (!isAwaited) {
             setIsOpen(open)
           }
         }}
@@ -400,7 +407,7 @@ function IssueCredential({
             <Button
               type="button"
               variant="outline"
-              disabled={isPending}
+              disabled={isAwaited}
               onClick={() => {
                 setIsOpen(false)
               }}
@@ -410,9 +417,19 @@ function IssueCredential({
             {isIssued ? null : (
               <Button
                 type="button"
-                disabled={isPending}
+                disabled={isAwaited}
                 onClick={() => {
-                  issue()
+                  // A dialog that is closed fades out, and its button with it.
+                  if (!isOpen) {
+                    return
+                  }
+                  press((end) => {
+                    issue(undefined, {
+                      onSettled: (_issued, error) => {
+                        end(error)
+                      },
+                    })
+                  })
                 }}
               >
                 {t(`resources.users.${kind}.issue`)}

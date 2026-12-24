@@ -10,6 +10,10 @@
  * lands on it, where the notice says that it is hidden and under which
  * URL-név.
  *
+ * Every copy is another page, so one press makes one, however often the button
+ * is pressed before the copy's edit form is there (`usePressOnce`): the list
+ * stays on the screen until then.
+ *
  * A copy is a create (ADR 0007 §4), so the button shows only to an account
  * that the access map offers `create` on the pages, as the server lets in
  * only `edit pages`. A refusal, such as `404 not_found` for a page that was
@@ -35,6 +39,7 @@ import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { PAGES_RESOURCE } from "./page-handlers"
 
@@ -48,7 +53,7 @@ const CLONED = "resources.pages.cloned" satisfies MessageKey
  * The button itself, for an account that may create pages.
  *
  * @param props.page - the stored page of the row.
- * @returns the button, disabled while its copy is on its way.
+ * @returns the button, disabled from the press until the copy's form is there.
  */
 function CloneButton({ page }: { readonly page: PageResponse }) {
   const t = useT()
@@ -57,7 +62,8 @@ function CloneButton({ page }: { readonly page: PageResponse }) {
   const notify = useNotify()
   const notifyRejection = useNotifyRejection()
   const redirect = useRedirect()
-  const { mutate: copy, isPending } = useMutation({
+  const { isClosed, press } = usePressOnce()
+  const { mutate: copy } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -83,16 +89,22 @@ function CloneButton({ page }: { readonly page: PageResponse }) {
     <Button
       type="button"
       variant="outline"
-      disabled={isPending}
+      disabled={isClosed}
       onClick={() => {
-        // The copy's edit form opens only while the list is on screen: the
-        // callbacks of `mutate` are dropped once the button unmounts, so an
-        // editor who went elsewhere meanwhile stays there (the notice still
-        // says that the copy was made).
-        copy(page.id, {
-          onSuccess: (copied) => {
-            redirect("edit", PAGES_RESOURCE, copied.id)
-          },
+        press((end) => {
+          // The copy's edit form opens only while the list is on screen: the
+          // callbacks of `mutate` are dropped once the button unmounts, so an
+          // editor who went elsewhere meanwhile stays there (the notice still
+          // says that the copy was made).
+          copy(page.id, {
+            onSuccess: (copied) => {
+              redirect("edit", PAGES_RESOURCE, copied.id)
+            },
+            // After `onSuccess`, and in the same event.
+            onSettled: (_copied, error) => {
+              end(error)
+            },
+          })
         })
       }}
     >

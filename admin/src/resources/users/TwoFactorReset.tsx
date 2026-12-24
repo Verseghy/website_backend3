@@ -29,6 +29,7 @@ import {
   useNotify,
   useRecordContext,
 } from "ra-core"
+import { useRef } from "react"
 
 import { parseErrorEnvelope } from "@/api/error-envelope"
 import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
@@ -41,6 +42,7 @@ import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { AskFirstButton } from "@/resources/trash/TrashButtons"
 import type { TrashStepState } from "@/resources/trash/use-trash-step"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { USERS_RESOURCE } from "./user-handlers"
 
@@ -110,13 +112,14 @@ function useResetStep({ id, name }: UserResponse): TrashStepState {
   const refreshHistory = useRefreshHistory()
   // ra-core keys a record by its id as text (`useGetOne`); the prefix matches
   // the page's read, whatever `meta` it adds.
-  const readAgain = () => {
-    void queryClient.invalidateQueries({
+  const readAgain = () =>
+    queryClient.invalidateQueries({
       queryKey: [USERS_RESOURCE, "getOne", { id: String(id) }],
     })
-  }
+  const account = useRef<Promise<void>>(undefined)
+  const { isClosed, press } = usePressOnce()
 
-  const { mutate, isPending } = useMutation<boolean, Error, string>({
+  const { mutate } = useMutation<boolean, Error, string>({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -138,7 +141,7 @@ function useResetStep({ id, name }: UserResponse): TrashStepState {
         messageArgs: { name: asked },
       })
       // The page shows two-factor off, and the account's activity the reset.
-      readAgain()
+      account.current = readAgain()
       refreshHistory({ resource: USERS_RESOURCE, id })
     },
     onError: (error) => {
@@ -148,20 +151,23 @@ function useResetStep({ id, name }: UserResponse): TrashStepState {
           ? parseErrorEnvelope(error.body)?.error
           : undefined
       if (code !== undefined && STALE_ACCOUNT_REFUSALS.includes(code)) {
-        readAgain()
+        void readAgain()
       }
     },
   })
 
   return {
     take: (onOver) => {
-      mutate(name, {
-        onSettled: (done) => {
-          onOver?.(done === true)
-        },
+      press((end) => {
+        mutate(name, {
+          onSettled: (done, error) => {
+            onOver?.(done === true)
+            end(error, account.current)
+          },
+        })
       })
     },
-    isPending,
+    isPending: isClosed,
   }
 }
 
