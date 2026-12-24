@@ -440,9 +440,9 @@ async fn apply_imports_the_posts_with_their_galleries_dates_and_tokens() {
     .await;
 }
 
-/// data-migration.md §4.2, ADR 0047 §2: the published posts without an
-/// author (D2), without a date and without an index image (D3) are refused
-/// by the table's CHECKs, a colour off the pattern by the field rule, a
+/// data-migration.md §4.2, ADR 0047 §2: a published post without a date is
+/// refused by the table's CHECK (one without an author or an index image is a
+/// defect, `import_published_posts`), a colour off the pattern by the field rule, a
 /// legacy token of another form than §6.1's by the legacy form rule, and an
 /// author that does not exist by the foreign key. A dry run lists them all,
 /// leaves them out of V4 and V7 and fails at its end; `apply` stops at the
@@ -460,12 +460,8 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
          created_at, updated_at, featured, published, previewToken) VALUES \
          (2, 'Rendben', '#111111', 'index/{index}', 4, '[]', '2022-09-01', \
          '2022-09-01 08:00:00', '2022-09-01 08:00:00', 0, 1, '{t2}'), \
-         (55, 'Szerző nélkül', '#111111', 'index/{index}', NULL, '[]', '2022-05-01', \
-         '2022-05-01 08:00:00', '2022-05-01 08:00:00', 0, 1, '{t55}'), \
-         (61, 'Dátum nélkül', '#111111', 'index/{index}', 4, '[]', NULL, \
+         (61, 'Dátum nélkül', '#111111', 'index/{index}', 4, '[\"{gone}\"]', NULL, \
          '2018-06-01 08:00:00', '2018-06-01 08:00:00', 0, 1, '{t61}'), \
-         (70, 'Kép nélkül', '#111111', NULL, 4, '[\"{gone}\"]', '2022-07-01', \
-         '2022-07-01 08:00:00', '2022-07-01 08:00:00', 0, 1, '{t70}'), \
          (90, 'Rossz szín', '#12345g', NULL, NULL, '[]', NULL, \
          '2018-08-01 08:00:00', '2018-08-01 08:00:00', 0, 0, NULL), \
          (91, 'Ismeretlen szerző', '#111111', NULL, 99, '[]', NULL, \
@@ -473,9 +469,7 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
          (92, 'Rossz token', '#111111', NULL, 4, '[]', NULL, \
          '2018-10-01 08:00:00', '2018-10-01 08:00:00', 0, 0, '{BAD_TOKEN}');",
         t2 = legacy_token("a2"),
-        t55 = legacy_token("b5"),
         t61 = legacy_token("c6"),
-        t70 = legacy_token("d7"),
         t91 = legacy_token("e9"),
         gone = file('9', "jpg"),
     );
@@ -489,14 +483,12 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
                 .clone()
                 .expect("a dry run with refused rows fails");
             assert!(
-                message.starts_with("a rule of the target refuses 6 rows"),
+                message.starts_with("a rule of the target refuses 4 rows"),
                 "{message}"
             );
             for refusal in [
                 "\n- `posts` id 90 is refused by field rule: color",
-                "\n- `posts` id 55 is refused by CHECK posts_published_has_author",
                 "\n- `posts` id 61 is refused by CHECK posts_published_has_date",
-                "\n- `posts` id 70 is refused by CHECK posts_published_has_index_image",
                 "\n- `posts` id 91 is refused by FOREIGN KEY posts_author_id_fkey",
                 "\n- `posts` id 92 is refused by legacy form rule: preview_token is not 80 ASCII \
                  letters and digits",
@@ -506,7 +498,7 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
             let table = run.table("posts");
             assert_eq!(
                 (&table["source_rows"], &table["rows"]),
-                (&json!(7), &json!(1))
+                (&json!(5), &json!(1))
             );
             assert_eq!(
                 table["checks"],
@@ -516,7 +508,7 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
                 }),
                 "the checks describe what the dry run wrote (ADR 0047 §2)"
             );
-            // The gallery of the refused post 70 is not looked for, and the
+            // The gallery of the refused post 61 is not looked for, and the
             // digests cover the written post alone.
             assert_eq!(table["files"], json!({ "checked": 1, "missing": [] }));
             for digest in table["digests"].as_array().expect("V4's columns") {

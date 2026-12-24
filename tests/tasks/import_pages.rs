@@ -464,7 +464,7 @@ fn assert_report(run: &Run, largest: &str) {
             // §4.3: the next save asks for the text.
             "exempted": [{
                 "row": "id 13", "field": "content", "exemption": "image_alt_required",
-                "detail": "1 image without alternative text; the next save asks for it",
+                "detail": "1 image without alternative text; the next save that changes the body asks for it",
             }],
             "next_id": 60,
             "checks": {

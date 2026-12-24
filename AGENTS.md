@@ -210,18 +210,24 @@ entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
 (`src/tasks/import_mysql/writer.rs`): `users`, `user_roles` and
-`user_permissions` from the legacy accounts, `authors` from `posts_authors`,
-`labels` from `posts_labels`, whose duplicate names D8 merges as the
-resolution list says, `posts` from `posts_data`
+`user_permissions` from the legacy accounts, `authors` from `posts_authors`
+(and, when D2 gives a post the generic author `Szerkesztőség` and the source
+has no author of exactly that name, that one row more, the only row that the
+import creates: `EntityTable::create`, which V1 and V2 expect through
+`DOCUMENTED_CREATIONS`), `labels` from `posts_labels`, whose duplicate names
+D8 merges as the resolution list says, `posts` from `posts_data`
 (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
 numeric key order, legacy preview tokens stay byte for byte, one of another
 form than data-migration.md §6.1's refuses its row, as a title with an HTML
 tag does, and a missing one is generated; D1 and D5, the post dates one day
 early and the 1970 sentinel (which a draft loses, while a published post
 gets the date that its entry gives), are resolved first by
-`src/domain/import_mysql/post_dates.rs`; every body goes through the content
-write service, `ContentSanitising`, which normalises, sanitises and tags it,
-a NULL one stays NULL (D4), and `src/domain/import_mysql/bodies.rs`
+`src/domain/import_mysql/post_dates.rs`; D2 and D3, a published post without
+an author or an index image, by `src/domain/import_mysql/published_posts.rs`,
+D2 before `authors` is written, and D3 only by the editors, in the source:
+`apply` stops at such a post and a dry run leaves it out; every body goes
+through the content write service, `ContentSanitising`, which normalises,
+sanitises and tags it, a NULL one stays NULL (D4), and `src/domain/import_mysql/bodies.rs`
 judges them before a row is written (`src/tasks/import_mysql/bodies.rs` runs
 both for the posts and the pages alike): a body with an unplanned removal needs
 an `[[N7-accept]]` entry, and one that the normaliser refuses refuses its

@@ -22,9 +22,10 @@
 //!   and V1 of a join table ([`verify_links`]), which has no id. V1 and V2
 //!   of an entity table compare the target with what the source session
 //!   read of its legacy table ([`SourceRows`]), minus the deltas that §10
-//!   documents for the table ([`DOCUMENTED_DROPS`]), never with what the
-//!   table's step handed over, so a row that a step loses fails them. V1 of
-//!   a join table takes off only the link drops that §10 documents for it
+//!   documents for the table ([`DOCUMENTED_DROPS`],
+//!   [`DOCUMENTED_CREATIONS`]), never with what the table's step handed over,
+//!   so a row that a step loses or invents fails them. V1 of a join table
+//!   takes off only the link drops that §10 documents for it
 //!   ([`DOCUMENTED_LINK_DROPS`]), so an undocumented one fails it too, by
 //!   its defect's name.
 //! - **V3 alone** ([`verify_sequence`]), for the identity sequence of
@@ -44,8 +45,13 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{
-    defects::DefectId, digests::TableDigests, files::TableFiles, options::format_instant,
-    resolutions::FileDigest, source_tables::SourceTable, values::RowKey,
+    defects::DefectId,
+    digests::TableDigests,
+    files::TableFiles,
+    options::format_instant,
+    resolutions::{AuthorChoice, FileDigest, GENERIC_AUTHOR},
+    source_tables::SourceTable,
+    values::RowKey,
 };
 use crate::domain::{
     content_normalize::Refusal,
@@ -116,6 +122,30 @@ pub enum TargetRule {
     /// their output may be stored (ADR 0013 §5), so the row has no body to
     /// write.
     Body(Refusal),
+    /// The author that D2 chose for a published post is not imported
+    /// (`super::published_posts`, data-migration.md §8.1). The foreign key is
+    /// not enough: it names neither the entry nor what to write into it, and
+    /// it would take the id of a generic author that this run adds, whom the
+    /// source does not have.
+    SetAuthor {
+        /// The `set_author` of the post's entry, or the default.
+        choice: AuthorChoice,
+        /// Whether the source has the author and a rule refuses its row, which
+        /// a dry run leaves out; `false` for an id that the source does not
+        /// have.
+        left_out: bool,
+    },
+    /// A CHECK that takes no row with a defect that is still open: a
+    /// published post without an index image, for which D3 has no default. A
+    /// dry run leaves the row out with this rule, before the database refuses
+    /// it, so that the run counts one problem and not two: the defect's
+    /// record says what to do ([`Self::is_open_defect`]).
+    OpenDefect {
+        /// The defect.
+        defect: DefectId,
+        /// The constraint that takes no such row.
+        constraint: &'static str,
+    },
 }
 
 impl TargetRule {
@@ -167,6 +197,14 @@ impl TargetRule {
             _ => None,
         }
     }
+
+    /// Whether the row was left out only because of a defect that the
+    /// report's Defects part has as a problem ([`Self::OpenDefect`]), so that
+    /// the refusal is no further one.
+    #[must_use]
+    pub const fn is_open_defect(&self) -> bool {
+        matches!(self, Self::OpenDefect { .. })
+    }
 }
 
 impl fmt::Display for TargetRule {
@@ -175,7 +213,9 @@ impl fmt::Display for TargetRule {
     /// letters and digits`, `unique rule: slug is also the slug of id 7`,
     /// `body rule: content cannot be normalised
     /// (content_too_deep): ...`, whose detail names limits and offsets and
-    /// never quotes the body ([`Refusal::detail`]).
+    /// never quotes the body ([`Refusal::detail`]), `author rule: its
+    /// post_author entry sets author 912, whom posts_authors does not have`,
+    /// `CHECK posts_published_has_index_image: D3 is open (see Defects)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNull { column } => write!(f, "NOT NULL {column}"),
@@ -195,6 +235,29 @@ impl fmt::Display for TargetRule {
                 "body rule: {CONTENT_FIELD} cannot be normalised ({}): {detail}",
                 reason.as_str()
             ),
+            Self::SetAuthor { choice, left_out } => {
+                f.write_str("author rule: ")?;
+                match (choice, left_out) {
+                    (AuthorChoice::Author(id), false) => write!(
+                        f,
+                        "its post_author entry sets author {id}, whom posts_authors does not have"
+                    ),
+                    (AuthorChoice::Author(id), true) => {
+                        write!(f, "D2 gives it author {id}, whose own row is refused")
+                    }
+                    (AuthorChoice::Generic, true) => {
+                        f.write_str("D2 gives it the generic author, whose own row is refused")
+                    }
+                    // The authors step adds the generic author whenever D2
+                    // needs it, so only a mistake of the import comes here.
+                    (AuthorChoice::Generic, false) => {
+                        f.write_str("D2 gives it the generic author, whom no step added")
+                    }
+                }
+            }
+            Self::OpenDefect { defect, constraint } => {
+                write!(f, "CHECK {constraint}: {defect} is open (see Defects)")
+            }
         }
     }
 }
@@ -215,9 +278,20 @@ pub struct RowRefusal {
 
 impl RowRefusal {
     /// The message with which this refusal, the first of an `apply` run,
-    /// stops the import.
+    /// stops the import. A D2 entry that names no author is corrected in the
+    /// resolution file, every other refused row in the source.
     #[must_use]
     pub fn stop_message(&self) -> String {
+        if let TargetRule::SetAuthor {
+            left_out: false, ..
+        } = self.rule
+        {
+            return format!(
+                "refusing to import: {self} (data-migration.md §4.2, §8.2). Set the entry's \
+                 set_author to the id of an existing author, or to \"{GENERIC_AUTHOR}\", and have \
+                 the editors sign it again"
+            );
+        }
         format!(
             "refusing to import: {self} (data-migration.md §4.2). The editors fix the row in the \
              current admin before the final dump, or the importer gets a rule or a resolution \
@@ -253,8 +327,9 @@ pub enum Exemption {
     DateRequired,
     /// A draft without an index image. A save may replace the image and
     /// never clear it, so the next save of the draft asks for one (parity
-    /// POS-H13). A published post without one is the CHECK
-    /// `posts_published_has_index_image`'s to refuse (D3).
+    /// POS-H13). A published post without one is a D3 defect
+    /// (`super::published_posts`): `apply` stops at it, and a dry run leaves
+    /// it out.
     IndexImageRequired,
     /// A canteen day with fewer than the two dishes that a save asks for
     /// (ADR 0018 §4.1): D7 imports it unchanged (data-migration.md §8.1), so
@@ -266,8 +341,9 @@ pub enum Exemption {
         dishes: usize,
     },
     /// A body with images that have no usable alternative text, missing or
-    /// blank. The importer never invents one (data-migration.md §7.1), and
-    /// ADR 0013 §2 asks for it at the next save.
+    /// blank. The importer never invents one (data-migration.md §7.1). The
+    /// next save that changes the body asks for it; one that changes only
+    /// another field does not (ADR 0013 §2, as ADR 0129 amends it).
     ImageAltRequired {
         /// How many of the body's images it is, at least one.
         images: usize,
@@ -315,14 +391,15 @@ impl fmt::Display for Exemption {
             }
             Self::ImageAltRequired { images } => write!(
                 f,
-                "{images} image{} without alternative text; the next save asks for it",
+                "{images} image{} without alternative text; the next save that changes \
+                 the body asks for it",
                 if *images == 1 { "" } else { "s" }
             ),
         }
     }
 }
 
-/// An imported row that breaks a save-time rule, which its next save in the
+/// An imported row that breaks a save-time rule, which a later save in the
 /// admin will ask to meet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExemptedRow {
@@ -546,9 +623,12 @@ pub struct TableReport {
     pub source: SourceTable,
     /// How many rows the legacy table has.
     pub source_rows: usize,
-    /// How many rows the import wrote; 0 when it stopped before the table
-    /// was written.
+    /// How many rows the import wrote, those that it created included; 0
+    /// when it stopped before the table was written.
     pub rows: usize,
+    /// The ids of the written rows that have no legacy row, because a
+    /// resolution creates them (D2's generic author), each with its defect.
+    pub created: BTreeMap<i64, DefectId>,
     /// The ids of the legacy rows that a resolution drops (D6, D8); empty for
     /// a join table, which counts them ([`TableKind::Join`], [`JoinDrops`]).
     pub dropped: BTreeSet<i64>,
@@ -592,6 +672,7 @@ impl TableReport {
             source,
             source_rows,
             rows: 0,
+            created: BTreeMap::new(),
             dropped: BTreeSet::new(),
             merged: BTreeMap::new(),
             refused: Vec::new(),
@@ -700,8 +781,8 @@ impl SourceRows {
 /// join tables are counts that their step hands over with the table
 /// ([`JoinDrops`]): `user_roles`' orphan row, which a rule of §6 leaves out,
 /// and the links that a resolution drops ([`DOCUMENTED_LINK_DROPS`]). The
-/// generic author that D2 may add to `authors` is a row that its step will
-/// bring with it.
+/// generic author that D2 may add to `authors` is a row more, not one less
+/// ([`DOCUMENTED_CREATIONS`]).
 pub const DOCUMENTED_DROPS: [(&str, DefectId); 2] = [
     // D8 merges the labels whose names are equal into one (93 rows, 90 kept).
     ("labels", DefectId::D8),
@@ -718,6 +799,28 @@ pub const DOCUMENTED_DROPS: [(&str, DefectId); 2] = [
 #[must_use]
 pub fn documents_drop(table: &str, defect: DefectId) -> bool {
     DOCUMENTED_DROPS.contains(&(table, defect))
+}
+
+/// The deltas of data-migration.md §10's reference counts by which a
+/// resolution adds a row that the legacy table does not have: each target
+/// table with the defect whose resolution creates it (§8.1). V1 and V2 expect
+/// a created row only when this list names its table and defect; any other row
+/// without a legacy one fails both checks.
+pub const DOCUMENTED_CREATIONS: [(&str, DefectId); 1] = [
+    // D2 adds the generic author when a post needs one and the source has no
+    // author of that name (49 rows, 49 or 50 written).
+    ("authors", DefectId::D2),
+];
+
+/// Whether data-migration.md §10 documents a delta by which `defect`'s
+/// resolution creates a row of the target table `table`
+/// ([`DOCUMENTED_CREATIONS`]).
+///
+/// - `table`: the target table.
+/// - `defect`: the defect whose resolution creates the row.
+#[must_use]
+pub fn documents_creation(table: &str, defect: DefectId) -> bool {
+    DOCUMENTED_CREATIONS.contains(&(table, defect))
 }
 
 /// The deltas of data-migration.md §10's reference counts by which a
@@ -755,7 +858,8 @@ pub fn documents_link_drop(table: &str, defect: DefectId) -> bool {
 /// read back from it.
 #[derive(Debug, Clone, Copy)]
 pub struct TableState<'a> {
-    /// The target table, for the messages and [`DOCUMENTED_DROPS`].
+    /// The target table, for the messages, [`DOCUMENTED_DROPS`] and
+    /// [`DOCUMENTED_CREATIONS`].
     pub table: &'static str,
     /// What the source session read of the legacy table: the rows that the
     /// table must hold, but for the deltas below.
@@ -764,6 +868,11 @@ pub struct TableState<'a> {
     /// defect that drops it. Only the drops that [`DOCUMENTED_DROPS`] lists
     /// for `table` are deltas.
     pub dropped: &'a BTreeMap<i64, DefectId>,
+    /// The ids of the rows that the step says a resolution creates (D2), each
+    /// with the defect that creates it. Only the creations that
+    /// [`DOCUMENTED_CREATIONS`] lists for `table`, under an id that MySQL
+    /// never issued (§5.1), are deltas.
+    pub created: &'a BTreeMap<i64, DefectId>,
     /// The ids of the rows that a dry run left out, because a rule of the
     /// target refuses them. An `apply` run has none: it stops at the first.
     pub refused: &'a BTreeSet<i64>,
@@ -794,12 +903,15 @@ pub struct VerificationFailure {
 /// V1 compares the row counts and V2 the id sets with what the source
 /// session read of the legacy table, without the ids that a resolution drops
 /// by a delta that §10 documents for the table ([`DOCUMENTED_DROPS`]) and the
-/// rows that a dry run left out. Those rows are problems of their own, which
-/// fail the dry run at its end, so the checks describe what it wrote (ADR
-/// 0047 §2). A row that the step lost, or dropped by a delta that §10 does
-/// not document for the table, is still expected, so both checks fail and V2
-/// names it. V3 asks that the next id be above every id and not below the
-/// legacy `AUTO_INCREMENT`.
+/// rows that a dry run left out, and with the rows that a resolution creates
+/// by such a delta ([`DOCUMENTED_CREATIONS`]). The rows left out are problems
+/// of their own, which fail the dry run at its end, so the checks describe
+/// what it wrote (ADR 0047 §2). A row that the step lost, or dropped by a
+/// delta that §10 does not document for the table, is still expected, so both
+/// checks fail and V2 names it. They fail in the same way on a created row
+/// that §10 does not document, or that has an id which MySQL may have issued.
+/// V3 asks that the next id be above every id and not below the legacy
+/// `AUTO_INCREMENT`.
 ///
 /// # Errors
 ///
@@ -809,6 +921,7 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
         table,
         source,
         dropped,
+        created,
         refused,
         auto_increment,
         target_ids,
@@ -825,15 +938,26 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
         .iter()
         .filter(|id| refused.contains(id) && !documented.contains_key(id))
         .count();
+    // MySQL issued every id up to its counter and the greatest that it holds.
+    let is_new = |id: i64| {
+        source_ids.last().is_none_or(|greatest| id > *greatest)
+            && u64::try_from(id).is_ok_and(|id| id >= auto_increment)
+    };
+    let (added, undocumented_rows): (BTreeMap<i64, DefectId>, BTreeMap<i64, DefectId>) = created
+        .iter()
+        .filter(|(id, _)| !refused.contains(id))
+        .partition(|(id, defect)| documents_creation(table, **defect) && is_new(**id));
     let expected: BTreeSet<i64> = source_ids
         .iter()
         .filter(|id| !documented.contains_key(id) && !refused.contains(id))
+        .chain(added.keys())
         .copied()
         .collect();
     // From the rows read, not from the ids: §10's V1 counts rows.
     let expected_rows = source
         .rows()
-        .saturating_sub(documented.len() + refused_rows);
+        .saturating_sub(documented.len() + refused_rows)
+        + added.len();
     let found: BTreeSet<i64> = target_ids.iter().copied().collect();
     let mut failures = Vec::new();
     let mut outcome = |passed: bool, failure: &dyn Fn() -> String| {
@@ -848,11 +972,16 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
     let v1 = outcome(target_ids.len() == expected_rows, &|| {
         format!(
             "V1 failed for `{table}`: it has {} rows, expected {expected_rows} ({} in the \
-             source, {} dropped by a resolution, {refused_rows} refused{})",
+             source, {} dropped by a resolution, {refused_rows} refused{}{}{})",
             target_ids.len(),
             source.rows(),
             documented.len(),
-            undocumented_drops(&undocumented)
+            match added.len() {
+                0 => String::new(),
+                added => format!(", {added} created by a resolution"),
+            },
+            undocumented_drops(&undocumented),
+            undocumented_creations(&undocumented_rows)
         )
     });
     let v2 = outcome(found == expected, &|| {
@@ -992,22 +1121,45 @@ fn undocumented_link_drops(undocumented: &BTreeMap<DefectId, usize>) -> String {
 /// none, otherwise `; still expected, because data-migration.md §10 documents
 /// no such delta for the table: 4, 9 dropped by D6`, one clause per defect.
 fn undocumented_drops(undocumented: &BTreeMap<i64, DefectId>) -> String {
-    let mut by_defect: BTreeMap<DefectId, Vec<i64>> = BTreeMap::new();
-    for (id, defect) in undocumented {
-        by_defect.entry(*defect).or_default().push(*id);
-    }
-    if by_defect.is_empty() {
+    if undocumented.is_empty() {
         return String::new();
     }
-    let clauses: Vec<String> = by_defect
-        .iter()
-        .map(|(defect, ids)| format!("{} dropped by {}", first_ids(ids.iter()), defect.as_str()))
-        .collect();
     format!(
         "; still expected, because data-migration.md §10 documents no such delta for the table: \
          {}",
-        clauses.join("; ")
+        ids_by_defect(undocumented, "dropped")
     )
+}
+
+/// The end of V1's failure for the created rows that are no documented delta
+/// of the table: empty when there are none, otherwise `; not expected, because
+/// data-migration.md §10 documents no such row for the table, or MySQL may have
+/// issued its id (§5.1): 12 created by D6`, one clause per defect.
+fn undocumented_creations(undocumented: &BTreeMap<i64, DefectId>) -> String {
+    if undocumented.is_empty() {
+        return String::new();
+    }
+    format!(
+        "; not expected, because data-migration.md §10 documents no such row for the table, or \
+         MySQL may have issued its id (§5.1): {}",
+        ids_by_defect(undocumented, "created")
+    )
+}
+
+/// `4, 9 dropped by D6; 12 dropped by D8`: one clause per defect of `rows`.
+///
+/// - `rows`: the ids, each with its defect.
+/// - `what`: what the defect's resolution did with them.
+fn ids_by_defect(rows: &BTreeMap<i64, DefectId>, what: &str) -> String {
+    let mut by_defect: BTreeMap<DefectId, Vec<i64>> = BTreeMap::new();
+    for (id, defect) in rows {
+        by_defect.entry(*defect).or_default().push(*id);
+    }
+    let clauses: Vec<String> = by_defect
+        .iter()
+        .map(|(defect, ids)| format!("{} {what} by {defect}", first_ids(ids.iter())))
+        .collect();
+    clauses.join("; ")
 }
 
 /// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`: how
@@ -1270,6 +1422,52 @@ mod tests {
     }
 
     #[test]
+    fn a_post_whose_d2_entry_names_no_author_says_what_to_write_into_it() {
+        let refused = |choice, left_out| RowRefusal {
+            table: "posts",
+            key: RowKey::id(55),
+            rule: TargetRule::SetAuthor { choice, left_out },
+        };
+        let nobody = AuthorChoice::Author(NonZeroU32::new(912).expect("an id"));
+        assert_eq!(
+            refused(nobody, false).stop_message(),
+            "refusing to import: `posts` id 55 is refused by author rule: its post_author entry \
+             sets author 912, whom posts_authors does not have (data-migration.md §4.2, §8.2). \
+             Set the entry's set_author to the id of an existing author, or to \"generic\", and \
+             have the editors sign it again"
+        );
+        // An author whose own row is refused: that row is what to fix.
+        let message = refused(nobody, true).stop_message();
+        assert!(
+            message.contains("The editors fix the row in the current admin"),
+            "{message}"
+        );
+        assert_eq!(
+            refused(AuthorChoice::Generic, false).to_string(),
+            "`posts` id 55 is refused by author rule: D2 gives it the generic author, whom no \
+             step added"
+        );
+        assert!(!refused(nobody, false).rule.is_open_defect());
+    }
+
+    #[test]
+    fn a_row_that_an_open_defect_leaves_out_names_the_check_and_the_defect() {
+        let rule = TargetRule::OpenDefect {
+            defect: DefectId::D3,
+            constraint: "posts_published_has_index_image",
+        };
+        assert!(rule.is_open_defect());
+        assert_eq!(
+            rule.to_string(),
+            "CHECK posts_published_has_index_image: D3 is open (see Defects)"
+        );
+        let by_the_database = TargetRule::Check {
+            constraint: "posts_published_has_index_image".to_owned(),
+        };
+        assert!(!by_the_database.is_open_defect());
+    }
+
+    #[test]
     fn a_refusal_names_the_table_the_row_and_the_rule() {
         let refusal = RowRefusal {
             table: "labels",
@@ -1347,11 +1545,11 @@ mod tests {
         for (images, detail) in [
             (
                 1,
-                "1 image without alternative text; the next save asks for it",
+                "1 image without alternative text; the next save that changes the body asks for it",
             ),
             (
                 3,
-                "3 images without alternative text; the next save asks for it",
+                "3 images without alternative text; the next save that changes the body asks for it",
             ),
         ] {
             let exemption = Exemption::ImageAltRequired { images };
@@ -1467,6 +1665,7 @@ mod tests {
             table: "labels",
             source: &read(&[1, 2, 4, 9, 12]),
             dropped: &drops(&[9], DefectId::D8),
+            created: &BTreeMap::new(),
             refused: &ids(&[12]),
             auto_increment: 15,
             target_ids: &[1, 2, 4],
@@ -1505,6 +1704,7 @@ mod tests {
             table: "colleagues",
             source: &read(&[3, 5, 8]),
             dropped: &BTreeMap::new(),
+            created: &BTreeMap::new(),
             refused: &none,
             auto_increment: 9,
             target_ids: &[3, 8],
@@ -1532,6 +1732,7 @@ mod tests {
             table: "colleagues",
             source: &read(&[3, 5]),
             dropped: &BTreeMap::new(),
+            created: &BTreeMap::new(),
             refused: &none,
             auto_increment: 9,
             target_ids: &[3, 5, 8],
@@ -1559,6 +1760,7 @@ mod tests {
             table: "colleagues",
             source: &read(&[1, 2, 3, 4, 7]),
             dropped: &dropped,
+            created: &BTreeMap::new(),
             refused: &ids(&[]),
             auto_increment: 8,
             target_ids: &[1, 3],
@@ -1582,6 +1784,7 @@ mod tests {
             table: "labels",
             source: &read(&[1, 2, 3, 4, 7]),
             dropped: &dropped,
+            created: &BTreeMap::new(),
             refused: &ids(&[]),
             auto_increment: 8,
             target_ids: &[1, 3],
@@ -1600,6 +1803,103 @@ mod tests {
         );
     }
 
+    /// D2's generic author is the one row that the import may add to what the
+    /// session read, under the id that the sequence gives first (§5.1).
+    #[test]
+    fn a_created_author_is_expected_and_every_other_new_row_fails_v1_and_v2() {
+        let authors = SourceTable::from_name("posts_authors").expect("allow-listed");
+        let source = SourceRows::new(authors, [2, 7]);
+        let state = TableState {
+            table: "authors",
+            source: &source,
+            dropped: &BTreeMap::new(),
+            created: &BTreeMap::from([(12, DefectId::D2)]),
+            refused: &ids(&[]),
+            auto_increment: 12,
+            target_ids: &[2, 7, 12],
+            next_id: 13,
+        };
+        assert_eq!(verify_table(&state), Ok(ALL_PASSED));
+        // In a table without a legacy row, the first id is 1.
+        assert_eq!(
+            verify_table(&TableState {
+                source: &SourceRows::new(authors, []),
+                created: &BTreeMap::from([(1, DefectId::D2)]),
+                auto_increment: 1,
+                target_ids: &[1],
+                next_id: 2,
+                ..state
+            }),
+            Ok(ALL_PASSED)
+        );
+
+        // The step says that it created the author, and the table lacks it.
+        let failure = verify_table(&TableState {
+            target_ids: &[2, 7],
+            ..state
+        })
+        .expect_err("author 12 is missing");
+        assert_eq!(
+            failure.failures,
+            [
+                "V1 failed for `authors`: it has 2 rows, expected 3 (2 in the source, 0 dropped \
+                 by a resolution, 0 refused, 1 created by a resolution)",
+                "V2 failed for `authors`: ids missing from the target: 12; ids that should not \
+                 be there: none",
+            ]
+        );
+
+        // Another defect's row, another table's, and an id that MySQL may
+        // have issued: below its counter, or not above its greatest row.
+        let undocumented = |created: i64, defect, table, auto_increment| {
+            verify_table(&TableState {
+                table,
+                created: &BTreeMap::from([(created, defect)]),
+                auto_increment,
+                target_ids: &[2, 7, created],
+                ..state
+            })
+            .expect_err("no such delta")
+        };
+        for (created, defect, table, auto_increment) in [
+            (12, DefectId::D6, "authors", 12),
+            (12, DefectId::D2, "posts", 12),
+            (11, DefectId::D2, "authors", 12),
+            (5, DefectId::D2, "authors", 1),
+        ] {
+            let failure = undocumented(created, defect, table, auto_increment);
+            assert_eq!(
+                failure.failures,
+                [
+                    format!(
+                        "V1 failed for `{table}`: it has 3 rows, expected 2 (2 in the source, 0 \
+                         dropped by a resolution, 0 refused; not expected, because \
+                         data-migration.md §10 documents no such row for the table, or MySQL may \
+                         have issued its id (§5.1): {created} created by {defect})"
+                    ),
+                    format!(
+                        "V2 failed for `{table}`: ids missing from the target: none; ids that \
+                         should not be there: {created}"
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn only_d2_creates_a_row_and_only_an_author() {
+        for defect in DefectId::ALL {
+            assert_eq!(
+                documents_creation("authors", defect),
+                defect == DefectId::D2,
+                "{defect:?}"
+            );
+            for table in ["posts", "labels", "canteen_days", "users", "Authors"] {
+                assert!(!documents_creation(table, defect), "{table} {defect:?}");
+            }
+        }
+    }
+
     /// Only the rows that the session read count: a drop or a refusal of an
     /// id it never read takes nothing off, and V1 counts the rows read, so a
     /// repeated id, which a primary key never has, would fail it.
@@ -1609,6 +1909,7 @@ mod tests {
             table: "labels",
             source: &read(&[1, 2]),
             dropped: &drops(&[7], DefectId::D8),
+            created: &BTreeMap::new(),
             refused: &ids(&[8]),
             auto_increment: 3,
             target_ids: &[1, 2],
@@ -1675,6 +1976,7 @@ mod tests {
             table: "labels",
             source: &SourceRows::new(labels(), 1..=15),
             dropped: &BTreeMap::new(),
+            created: &BTreeMap::new(),
             refused: &none,
             auto_increment: 20,
             target_ids: &[1, 2, 3, 40],
@@ -1704,6 +2006,7 @@ mod tests {
             table: "labels",
             source: &read(&[1, 30]),
             dropped: &drops(&[30], DefectId::D8),
+            created: &BTreeMap::new(),
             refused: &none,
             auto_increment: 20,
             target_ids: &[1],
@@ -1803,6 +2106,7 @@ mod tests {
                 table: "labels",
                 source: &SourceRows::new(labels(), source.iter().copied()),
                 dropped: &dropped,
+                created: &BTreeMap::new(),
                 refused: &refused,
                 auto_increment,
                 target_ids: &target_ids,
@@ -1823,6 +2127,70 @@ mod tests {
                 v2: outcome(target == expected),
                 v3: CheckOutcome::Passed,
             });
+        }
+
+        /// Beside the legacy rows, the checks expect a created row exactly
+        /// when it is D2's in `authors`, under an id that MySQL never issued:
+        /// above every id of the source and not below its counter (§5.1). A
+        /// created row that a dry run left out is expected nowhere. A created
+        /// row never has the id of a legacy one, which the primary key would
+        /// refuse.
+        #[test]
+        fn a_created_row_is_expected_exactly_when_documented_and_new(
+            source in proptest::collection::btree_set(1i64..20, 0..8),
+            created in proptest::collection::btree_map(
+                1i64..30,
+                prop_oneof![4 => Just(DefectId::D2), 1 => Just(DefectId::D6)],
+                0..3,
+            ),
+            refused in proptest::collection::btree_set(1i64..30, 0..4),
+            auto_increment in 1u64..30,
+            table in prop_oneof![4 => Just("authors"), 1 => Just("posts")],
+        ) {
+            let created: BTreeMap<i64, DefectId> = created
+                .into_iter()
+                .filter(|(id, _)| !source.contains(id))
+                .collect();
+            let target_ids: Vec<i64> = source
+                .iter()
+                .chain(created.keys())
+                .filter(|id| !refused.contains(id))
+                .copied()
+                .collect();
+            let every_one_expected = created
+                .iter()
+                .filter(|(id, _)| !refused.contains(id))
+                .all(|(id, defect)| {
+                    table == "authors"
+                        && *defect == DefectId::D2
+                        && source.iter().all(|legacy| legacy < id)
+                        && *id >= i64::try_from(auto_increment).expect("small")
+                });
+            let next_id = next_id(
+                source.iter().chain(created.keys()).max().copied(),
+                auto_increment,
+            ).expect("small");
+            let authors = SourceTable::from_name("posts_authors").expect("allow-listed");
+            let result = verify_table(&TableState {
+                table,
+                source: &SourceRows::new(authors, source.iter().copied()),
+                dropped: &BTreeMap::new(),
+                created: &created,
+                refused: &refused,
+                auto_increment,
+                target_ids: &target_ids,
+                next_id,
+            });
+            let rows = if every_one_expected {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            };
+            prop_assert_eq!(result.is_ok(), every_one_expected);
+            prop_assert_eq!(
+                result.unwrap_or_else(|failure| failure.checks),
+                TableChecks { v1: rows, v2: rows, v3: CheckOutcome::Passed }
+            );
         }
 
         /// The facts of a read hold one row per id given, and each id once.
@@ -1848,6 +2216,17 @@ mod tests {
             let listed = (table == "labels" && defect == DefectId::D8)
                 || (table == "canteen_days" && defect == DefectId::D6);
             prop_assert_eq!(documents_drop(&table, defect), listed);
+        }
+
+        /// No table but `authors` has a row that a resolution creates, and it
+        /// only D2's (§10's reference counts).
+        #[test]
+        fn no_other_table_documents_a_created_row(
+            table in prop_oneof![Just("authors".to_owned()), "[a-z_]{0,16}"],
+            defect in proptest::sample::select(DefectId::ALL.to_vec()),
+        ) {
+            let listed = table == "authors" && defect == DefectId::D2;
+            prop_assert_eq!(documents_creation(&table, defect), listed);
         }
 
         /// V1 of a join table passes exactly when the target holds every

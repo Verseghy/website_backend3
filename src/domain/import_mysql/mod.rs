@@ -64,7 +64,8 @@
 //! - [`accounts`]: the accounts step: the rules that the legacy accounts,
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
-//! - [`authors`]: the authors step's row (§6.4);
+//! - [`authors`]: the authors step's row (§6.4), and the generic author that
+//!   D2 may add;
 //! - [`bodies`]: the bodies of the posts and the pages (§7): D4 and N7 as
 //!   rules of the detector, the refusal and the exemption of a body, and what
 //!   the report and the sign-off sheet say about each;
@@ -98,6 +99,9 @@
 //! - [`post_dates`]: D1 and D5, the defects of a legacy post's date (§8.1),
 //!   as rules of the detector, and the day that the posts step writes once
 //!   they are decided;
+//! - [`published_posts`]: D2 and D3, the published posts without an author
+//!   or an index image (§8.1), as rules of the detector, and the author that
+//!   the posts step writes once D2 is decided;
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
 //!   (data-migration.md §11.3), from the instants the task read from the app
 //!   clock, with the source session's, the defect detectors' and the table
@@ -135,6 +139,7 @@ pub mod options;
 pub mod pages;
 pub mod post_dates;
 pub mod posts;
+pub mod published_posts;
 pub mod report;
 pub mod resolutions;
 pub mod signoff;

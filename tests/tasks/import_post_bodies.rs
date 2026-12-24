@@ -386,7 +386,7 @@ fn assert_bodies_report(run: &Run) {
         run.table("posts")["exempted"],
         json!([{
             "row": "id 9", "field": "content", "exemption": "image_alt_required",
-            "detail": "2 images without alternative text; the next save asks for it",
+            "detail": "2 images without alternative text; the next save that changes the body asks for it",
         }])
     );
 }

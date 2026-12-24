@@ -156,7 +156,8 @@ pub const DEFECTS_HOLDS: &str = "Every detected instance of D1-D10 and N7, with 
 /// steps fill ([`super::tables`]).
 pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, the rows the import \
                                 wrote, the legacy rows that a resolution dropped, with the row \
-                                that each merged one went into, the rows that a rule of the target \
+                                that each merged one went into, the rows that a resolution \
+                                created, the rows that a rule of the target \
                                 refuses, the id its sequence gives next, and the checks V1 (row \
                                 count), V2 (ids), V3 (sequence), V4 (every column of the \
                                 rows read back holds what the import computed), V7 (the files \
@@ -166,7 +167,9 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 data-migration.md §10. A join table has no id, so it has - for the \
                                 next id, V2 and V3, and its dropped rows are those that a rule of \
                                 section 6 leaves out. A dry run goes on without a refused row; \
-                                apply stops at the first. A missing file fails both at their end.";
+                                apply stops at the first. A row that an open defect leaves out \
+                                is one of them, and its problem is the one in the Defects \
+                                part. A missing file fails both at their end.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
 /// save-time rule.
@@ -300,11 +303,18 @@ impl ReportParts {
     /// # Errors
     ///
     /// [`RunProblems`], which counts the problems and names them: the defect
-    /// problems, the rows that a rule of the target refuses, and the missing
-    /// files.
+    /// problems, the rows that a rule of the target refuses (but for those
+    /// that a defect among the first leaves out), and the missing files.
     pub fn conclude(&mut self) -> Result<(), RunProblems> {
         let defects = self.defects.conclude().err();
-        let refused: Vec<RowRefusal> = self.refused_rows().cloned().collect();
+        // A row that an open defect leaves out is no second problem: the
+        // defect's own line names it. Only while there is such a line, so that
+        // no run ends well with a row left out.
+        let refused: Vec<RowRefusal> = self
+            .refused_rows()
+            .filter(|refusal| defects.is_none() || !refusal.rule.is_open_defect())
+            .cloned()
+            .collect();
         let missing: Vec<MissingFile> = self.missing_files().cloned().collect();
         if defects.is_none() && refused.is_empty() && missing.is_empty() {
             return Ok(());
@@ -813,6 +823,10 @@ struct TableJson {
     dropped_rows: usize,
     /// The dropped rows that a resolution merged into another row.
     merged: Vec<MergedRowJson>,
+    /// The rows that a resolution created; the member is there only for a
+    /// table that got one, `authors` with D2's generic author.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    created: Vec<CreatedRowJson>,
     refused: Vec<RefusedRowJson>,
     exempted: Vec<ExemptedRowJson>,
     /// The id the table's sequence gives next, or `null` when the run
@@ -987,6 +1001,13 @@ struct MergedRowJson {
     into: i64,
 }
 
+/// A row that has no legacy row, and the defect whose resolution created it.
+#[derive(Serialize)]
+struct CreatedRowJson {
+    id: i64,
+    by: &'static str,
+}
+
 /// A row that a rule of the target refuses.
 #[derive(Serialize)]
 struct RefusedRowJson {
@@ -1035,6 +1056,14 @@ impl TableJson {
                 .merged
                 .iter()
                 .map(|(&id, &into)| MergedRowJson { id, into })
+                .collect(),
+            created: report
+                .created
+                .iter()
+                .map(|(&id, defect)| CreatedRowJson {
+                    id,
+                    by: defect.as_str(),
+                })
                 .collect(),
             refused: report
                 .refused
@@ -1230,7 +1259,9 @@ impl RunSummary {
     /// order they ran: `table`, `source_table`, the counts `source_rows` and
     /// `rows`, `dropped` (ids), `dropped_rows` (their number, and all that a
     /// join table has of them), `merged` (the `id` of a dropped row and the
-    /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
+    /// one it went `into`), `created` (the `id` of a row without a legacy one
+    /// and the defect it was created `by`; only for a table that got one),
+    /// `refused` (`row` and `rule`), `exempted` (`row`,
     /// `field`, `exemption` and `detail`), `next_id`, `checks` (`V1` and `V4`,
     /// `V2` and `V3` for an entity table, `V7` for a table whose rows name
     /// files and `V11` for one whose times are compared with the source),
@@ -1531,9 +1562,9 @@ impl RunSummary {
     }
 
     /// The `## Tables` section of `report.md`: one row per target table, one
-    /// per merged row, one per row that a rule of the target refuses, one per
-    /// missing file and one per column whose V4 digests differ, or a line
-    /// that says no table was written.
+    /// per merged row, one per row that a resolution created, one per row that a
+    /// rule of the target refuses, one per missing file and one per column whose
+    /// V4 digests differ, or a line that says no table was written.
     fn tables_section(&self) -> String {
         let mut section = ["\n## Tables\n\n", TABLES_HOLDS, "\n\n"].concat();
         if self.parts.tables.is_empty() {
@@ -1586,6 +1617,23 @@ impl RunSummary {
                         report.table,
                         &format!("id {id}"),
                         &format!("id {into}"),
+                    ]));
+                }
+            }
+        }
+        if self
+            .parts
+            .tables
+            .iter()
+            .any(|table| !table.created.is_empty())
+        {
+            section.push_str("\n| Table | Created row | Created by |\n|---|---|---|\n");
+            for report in &self.parts.tables {
+                for (id, defect) in &report.created {
+                    section.push_str(&cells_row(&[
+                        report.table,
+                        &format!("id {id}"),
+                        defect.as_str(),
                     ]));
                 }
             }
@@ -1869,20 +1917,26 @@ fn findings_table(part: &BodiesPart) -> String {
 /// applied anything.
 const BODY_NEVER_AS_IS: &str = "none; a body is only ever stored normalised";
 
+/// What a D3 record shows for a published post without an index image: there
+/// is no default, and the target takes no such post, so a dry run leaves it
+/// out ([`super::published_posts`]). It holds for a stopped `apply` too.
+const NO_POST_WITHOUT_IMAGE: &str = "none; a published post is only imported with an index image";
+
 /// One row of the Defects table of `report.md`, every cell escaped. A
 /// missing entry shows as `-`, a found value without its row as `no such
 /// row`, and no proposed resolution as `source value kept`, or as
-/// [`BODY_NEVER_AS_IS`] for N7.
+/// [`BODY_NEVER_AS_IS`] for N7 and [`NO_POST_WITHOUT_IMAGE`] for a D3
+/// instance.
 fn defect_row(record: &DefectRecord) -> String {
     let rows = if record.rows.is_empty() {
         "-".to_owned()
     } else {
         id_list(&record.rows)
     };
-    let unresolved = if record.defect == DefectId::N7 {
-        BODY_NEVER_AS_IS
-    } else {
-        "source value kept"
+    let unresolved = match record.defect {
+        DefectId::N7 => BODY_NEVER_AS_IS,
+        DefectId::D3 if record.outcome.is_instance() => NO_POST_WITHOUT_IMAGE,
+        _ => "source value kept",
     };
     let cells = [
         record.defect.as_str().to_owned(),
@@ -2018,6 +2072,7 @@ mod tests {
         files::FileProblem,
         menu_items::PlacedItem,
         options::{CanteenAuditLocalBefore, Mode},
+        published_posts::{INDEX_IMAGE_CHECK, MissingIndexImages, PostNeeds},
         resolutions::{N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
         source_tables::SourceTable,
@@ -2395,6 +2450,25 @@ mod tests {
             markdown.matches(NO_STEP_YET).count(),
             STEP_SECTIONS.len() - 4
         );
+    }
+
+    #[test]
+    fn a_created_row_is_listed_with_its_defect_and_only_where_there_is_one() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.tables = vec![authors_report(&[]), labels_report()];
+        run.parts.tables[0].created.insert(58, DefectId::D2);
+        let json = parsed(&run);
+        assert_eq!(
+            json["tables"][0]["created"],
+            serde_json::json!([{ "id": 58, "by": "D2" }])
+        );
+        assert_eq!(json["tables"][1].get("created"), None);
+        let list =
+            "\n\n| Table | Created row | Created by |\n|---|---|---|\n| authors | id 58 | D2 |\n";
+        let markdown = run.to_markdown();
+        assert!(markdown.contains(list), "{markdown}");
+        run.parts.tables.remove(0);
+        assert!(!run.to_markdown().contains("| Created row |"));
     }
 
     /// The Menu part of a run over items 50 and 42 without a position, the
@@ -3498,6 +3572,69 @@ mod tests {
         );
     }
 
+    /// D3 has no default, so a dry run leaves its post out: the Defects part
+    /// has the problem, and the Tables part accounts for the row, which the
+    /// error does not name a second time.
+    #[test]
+    fn a_row_that_an_open_defect_leaves_out_is_one_problem_and_not_two() {
+        let post = PostNeeds {
+            id: id(70),
+            published: true,
+            author: Value::Id(id(4)),
+            index_image: Value::Null,
+        };
+        let mut defects = DefectsPart::default();
+        DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
+            .run(&MissingIndexImages, &[post], &mut defects)
+            .expect("a dry run goes on");
+        let source = SourceTable::from_name("posts_data").expect("allow-listed");
+        let mut posts = TableReport::new("posts", source, 1);
+        posts.refused.push(RowRefusal {
+            table: "posts",
+            key: RowKey::id(70),
+            rule: TargetRule::OpenDefect {
+                defect: DefectId::D3,
+                constraint: INDEX_IMAGE_CHECK,
+            },
+        });
+        let mut parts = ReportParts {
+            defects,
+            tables: vec![posts],
+            ..ReportParts::default()
+        };
+        let problems = parts.conclude().expect_err("an open defect");
+        assert_eq!(problems.refused, Vec::new());
+        let text = problems.to_string();
+        assert_eq!(text.matches("post 70").count(), 1, "{text}");
+        assert!(!text.contains("`posts` id 70"), "{text}");
+
+        let mut run = summary(Outcome::Failed { message: text });
+        run.parts = parts;
+        let table = parsed(&run)["tables"][0].clone();
+        assert_eq!(
+            table["refused"],
+            serde_json::json!([{
+                "row": "id 70",
+                "rule": "CHECK posts_published_has_index_image: D3 is open (see Defects)",
+            }])
+        );
+        let markdown = run.to_markdown();
+        for row in [
+            "| D3 | post 70 | uncovered | 70 | - | - | none | none; a published post is only \
+             imported with an index image |\n",
+            "| posts | id 70 | CHECK posts\\_published\\_has\\_index\\_image: D3 is open (see \
+             Defects) |\n",
+        ] {
+            assert!(markdown.contains(row), "{row} in {markdown}");
+        }
+
+        // Without the defect's own problem the row is one, so that no run
+        // with a row left out ends well.
+        run.parts.defects = DefectsPart::default();
+        let problems = run.parts.conclude().expect_err("a row left out");
+        assert_eq!(problems.refused.len(), 1);
+    }
+
     #[test]
     fn a_run_names_fifty_problems_in_all_and_counts_the_rest() {
         let refusal = labels_report().refused.remove(0);
@@ -3540,10 +3677,16 @@ mod tests {
             proptest::option::of(proptest::collection::vec(any_text(), 0..3)),
             any::<bool>(),
             proptest::option::of(proptest::sample::subsequence(vec![9, 10, 101], 0..=3)),
+            proptest::collection::btree_map(
+                any::<i64>(),
+                proptest::sample::select(DefectId::ALL.as_slice()),
+                0..3,
+            ),
         )
             .prop_map(
-                |(merged, constraints, exempted, next_id, unreadable, join, digests)| {
+                |(merged, constraints, exempted, next_id, unreadable, join, digests, created)| {
                     let mut report = labels_report();
+                    report.created = created;
                     if join {
                         report.kind = TableKind::Join(JoinDrops {
                             left_out: 3,
@@ -4177,8 +4320,8 @@ mod tests {
             }
 
             // The wider tables, each there only when it has a row: the
-            // Defects table, the target tables, the merged rows, the refused
-            // rows, the missing files, the exempted rows, the findings of the
+            // Defects table, the target tables, the merged rows, the created
+            // rows, the refused rows, the missing files, the exempted rows, the findings of the
             // bodies, the inline images, the roles and the menu items. Every
             // row is one line with all of its cells.
             let tables = &run.parts.tables;
@@ -4195,6 +4338,10 @@ mod tests {
                 (
                     "| Table | Merged row | Kept row |",
                     tables.iter().map(|table| table.merged.len()).sum(),
+                ),
+                (
+                    "| Table | Created row | Created by |",
+                    tables.iter().map(|table| table.created.len()).sum(),
                 ),
                 (
                     "| Table | Row | Refused by |",

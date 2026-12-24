@@ -52,9 +52,10 @@
 //!    about its shape, stops the run), and runs the table
 //!    steps in the insert order of data-migration.md §4.3: the accounts
 //!    with their roles and grants ([`accounts`], with V10, and V3 of the
-//!    sequence of `roles`), the authors
-//!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
-//!    names), the posts ([`posts`], with the gallery, date and
+//!    sequence of `roles`), the authors ([`authors`], after D2 has said
+//!    which author each published post without one gets, because the generic
+//!    one may have to be added), the labels ([`labels`], with D8's merge of
+//!    duplicate names), the posts ([`posts`], with the gallery, date and
 //!    preview-token rules of §6.1, after D1 and D5 resolve the dates that
 //!    are one day early or the 1970 sentinel, and with the bodies
 //!    normalised by the content write service, §7, which D4 and N7 judge,
@@ -84,13 +85,11 @@
 //!    (§10).
 //!
 //! Every table that the import writes has its step. Each brings the defect
-//! rules of its tables, as the labels step brings D8, the posts step D1, D4, D5
+//! rules of its tables, as the labels step brings D8, the posts step D1 to D5
 //! and N7, the canteen step D6 and D7, the pages step D10 and, for its own
 //! bodies, N7 again, and the menu step D9, and runs them through the run's one
 //! `DefectDetector`, built from its mode and the validated resolution file
-//! (`domain::import_mysql::defects`). D2 and D3 have no rule yet: until they
-//! do, a rule of the target refuses a published post without an author or an
-//! index image ([`posts`]). The rows of a legacy table are read with
+//! (`domain::import_mysql::defects`). The rows of a legacy table are read with
 //! [`source::select_rows`] on the session's connection, the source query
 //! layer (the menu's with [`source::select_rows_in_physical_order`], because
 //! the order in which they are stored is imported too), which reads only the
@@ -136,7 +135,9 @@ use loco_rs::{
 use sea_orm::DatabaseConnection;
 use sqlx::MySqlPool;
 
-use self::{bodies::BodyImport, resolutions::LoadedResolutions, writer::TableWriter};
+use self::{
+    bodies::BodyImport, posts::PostReferences, resolutions::LoadedResolutions, writer::TableWriter,
+};
 use crate::{
     app,
     domain::import_mysql::{
@@ -308,7 +309,11 @@ pub async fn run(
         let legacy_menu = menu_items::decode(&read)?;
         // In the insert order of data-migration.md §4.3.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
-        authors::import(&writer, &legacy_authors, parts).await?;
+        // D2, before the authors: a post may need the generic author.
+        let chosen = posts::choose_authors(&detector, &legacy_posts.rows, parts)?;
+        let needs_generic = chosen.needs_generic();
+        let imported = authors::import(&writer, &legacy_authors, needs_generic, parts).await?;
+        let post_authors = chosen.resolve(&imported);
         let merges = labels::import(&writer, &detector, &legacy_labels, parts).await?;
         // The labels of the posts after D8, for the snapshots of the posts
         // and for `post_labels` alike.
@@ -319,7 +324,10 @@ pub async fn run(
             &writer,
             &detector,
             &legacy_posts,
-            &links,
+            PostReferences {
+                links: &links,
+                authors: &post_authors,
+            },
             BodyImport { content, options },
             new_preview_token,
             parts,

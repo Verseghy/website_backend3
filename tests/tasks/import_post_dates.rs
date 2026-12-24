@@ -41,7 +41,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::{Value, json};
 
 use super::{
-    import_mysql::{Paths, Run, run_reported, start, target_row_counts, with_source},
+    import_mysql::{
+        CHECKED_DEFECTS, Paths, Run, run_reported, start, target_row_counts, with_source,
+    },
     legacy_rows::with_legacy_rows,
 };
 use crate::{
@@ -136,7 +138,8 @@ async fn assert_nothing_written(ctx: &AppContext, case: &str) {
     }
 }
 
-/// The D1 to D5 sections of the sign-off sheet of [`rows`], whose
+/// The D1 to D5 sections of the sign-off sheet of [`rows`], of which D2 and
+/// D3 find none, whose
 /// instances propose `d1` (post 21), `d5` (draft 65) and `published`
 /// (post 80), as the sheet words them.
 fn sheet_sections(d1: &str, d5: &str, published: &str) -> String {
@@ -144,6 +147,8 @@ fn sheet_sections(d1: &str, d5: &str, published: &str) -> String {
         "\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az élő \
          honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n\
          | 21 | /posts/21 | 2021-09-30 | {d1} |\n\n\
+         ## D2: Közzétett bejegyzések szerző nélkül\n\nAz import nem talált ilyen esetet.\n\n\
+         ## D3: Közzétett bejegyzések indexkép nélkül\n\nAz import nem talált ilyen esetet.\n\n\
          ## D4: Bejegyzések törzsszöveg nélkül\n\nAz import nem talált ilyen esetet.\n\n\
          ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n| Azonosítók | Megnyitás az élő \
          honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n\
@@ -311,7 +316,7 @@ async fn signed_entries_resolve_both_defects_and_the_next_save_of_a_draft_sets_i
             assert_nothing_written(&ctx, "the dry run").await;
             assert_eq!(
                 dry_run.summary["defects"]["checked"],
-                json!(["D8", "D1", "D5", "D4", "N7", "D6", "D7", "D10", "D9"])
+                json!(CHECKED_DEFECTS)
             );
             assert_eq!(
                 dry_run.summary["defects"]["records"],

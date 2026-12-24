@@ -13,11 +13,15 @@
 //!    field ([`EntityTable::add_rewritten`]; §5.4)
 //!    (`models::revisions::append_imported`);
 //! 3. the table's one `import` activity entry;
-//! 4. the identity sequence, above every id that MySQL issued;
+//! 4. the identity sequence, above every id that MySQL issued. A row that a
+//!    resolution creates ([`EntityTable::create`], D2's generic author) is
+//!    written and recorded like the others, under the first id that the
+//!    sequence would give after the legacy rows ([`TableWriter::new_row_id`],
+//!    §5.1), so the sequence goes on after it;
 //! 5. the checks V1, V2 and V3, on what is read back from the table. V1 and
 //!    V2 compare it with what the source session read of the legacy table
 //!    (the [`SourceRows`] that the step takes from the session's rows and
-//!    hands over in [`EntityTable::new`]), minus the deltas that §10
+//!    hands over in [`EntityTable::new`]), minus and plus the deltas that §10
 //!    documents for the table, never with the rows that the step added: a
 //!    row that a step loses on its way fails both;
 //! 6. V7, for a table with a column of the file-owner registry
@@ -147,7 +151,8 @@ pub struct EntityRow<A, S> {
 /// legacy table, and what became of every row.
 ///
 /// Every legacy row is added ([`Self::add`]), refused ([`Self::refuse`]) or
-/// dropped by a resolution ([`Self::drop_row`], [`Self::merge_row`]). The
+/// dropped by a resolution ([`Self::drop_row`], [`Self::merge_row`]), and a
+/// resolution may create a row beside them ([`Self::create`]). The
 /// writer's checks V1 and V2 compare the target with the session's read,
 /// apart from all of them: a row that the step neither added nor refused nor
 /// dropped by a delta that data-migration.md §10 documents for the table
@@ -162,6 +167,7 @@ pub struct EntityTable<A, S> {
     refused: Vec<(NonZeroU32, TargetRule)>,
     dropped: BTreeMap<i64, DefectId>,
     merged: BTreeMap<i64, i64>,
+    created: BTreeMap<i64, DefectId>,
     /// The added rows that are exempted from a save-time rule
     /// (data-migration.md §4.3). The report lists those that are written.
     pub exempted: Vec<ExemptedRow>,
@@ -187,6 +193,7 @@ impl<A, S> EntityTable<A, S> {
             refused: Vec::new(),
             dropped: BTreeMap::new(),
             merged: BTreeMap::new(),
+            created: BTreeMap::new(),
             exempted: Vec::new(),
             resolved: ResolvedIds::new(),
         }
@@ -197,6 +204,22 @@ impl<A, S> EntityTable<A, S> {
     /// - `row`: the row; rows are written in the order they are added.
     pub fn add(&mut self, row: EntityRow<A, S>) {
         self.rows.push(row);
+    }
+
+    /// Adds a row that no legacy row stands behind, because a resolution
+    /// creates it (D2's generic author), and records it as resolved by that
+    /// defect. V1 and V2 expect it only when data-migration.md §10 documents a
+    /// row created by `by` for the table (`DOCUMENTED_CREATIONS`); otherwise
+    /// they fail.
+    ///
+    /// - `row`: the row, under the id that [`TableWriter::new_row_id`] gives
+    ///   for the table. Written after the rows added so far.
+    /// - `by`: the defect whose resolution creates it.
+    pub fn create(&mut self, row: EntityRow<A, S>, by: DefectId) {
+        let id = i64::from(row.id.get());
+        self.created.insert(id, by);
+        self.resolved.entry(by).or_default().insert(id);
+        self.add(row);
     }
 
     /// Adds a row whose rich text the normaliser rewrote: its history starts
@@ -423,6 +446,67 @@ pub struct TableWriter<'a> {
 }
 
 impl TableWriter<'_> {
+    /// The id of a row that a resolution creates in an entity table
+    /// ([`EntityTable::create`]): the one that the table's identity sequence
+    /// gives first once the legacy rows are written, which MySQL never issued
+    /// (data-migration.md §5.1). Known before the table is written, so that
+    /// the row, its revision and the rows that refer to it can name it.
+    ///
+    /// - `read`: what the source session read of the legacy table.
+    /// - `target`: the target table, for the message.
+    ///
+    /// # Errors
+    ///
+    /// A legacy table without an `AUTO_INCREMENT`, or one whose ids reach the
+    /// end of the legacy range, after which the import has no id to give.
+    pub fn new_row_id(&self, read: &SourceRows, target: &'static str) -> Result<NonZeroU32> {
+        let (next, _) = self.next_id_after(read, None, target)?;
+        u32::try_from(next)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "refusing to import: `{target}` needs a row that the legacy table does not \
+                     have, and its next id, {next}, is above the greatest legacy id \
+                     (data-migration.md §5.1)"
+                ))
+            })
+    }
+
+    /// The id that the identity sequence of `target` gives next once the
+    /// table is written, above every id that MySQL issued (data-migration.md
+    /// §5.1), with the legacy table's `AUTO_INCREMENT`.
+    ///
+    /// - `read`: what the source session read of the legacy table: every id
+    ///   counts, the dropped ones included.
+    /// - `created`: the greatest id of a row that a resolution creates.
+    /// - `target`: the target table, for the messages.
+    fn next_id_after(
+        &self,
+        read: &SourceRows,
+        created: Option<i64>,
+        target: &'static str,
+    ) -> Result<(i64, u64)> {
+        let source = read.table();
+        let auto_increment = self.source.auto_increment_of(source).ok_or_else(|| {
+            Error::Message(format!(
+                "refusing to import: the source reports no AUTO_INCREMENT for `{}`, so the ids \
+                 that MySQL issued cannot be kept from being issued again (data-migration.md §5.1)",
+                source.name()
+            ))
+        })?;
+        let greatest = read.ids().last().copied().max(created);
+        let next = next_id(greatest, auto_increment).ok_or_else(|| {
+            Error::Message(format!(
+                "refusing to import: the next id of `{target}` after the ids and the \
+                 AUTO_INCREMENT ({auto_increment}) of `{}` does not fit a bigint \
+                 (data-migration.md §5.1)",
+                source.name()
+            ))
+        })?;
+        Ok((next, auto_increment))
+    }
+
     /// Writes `table` into the target table of its revision snapshot type
     /// and checks it, as the module documentation says.
     ///
@@ -584,6 +668,7 @@ impl TableWriter<'_> {
             refused,
             dropped,
             merged,
+            created,
             mut exempted,
             resolved,
         } = table;
@@ -611,6 +696,11 @@ impl TableWriter<'_> {
             .filter(|(id, _)| !left_out.contains(id))
             .collect();
         report.rows = written.len();
+        report.created = created
+            .iter()
+            .filter(|(id, _)| !left_out.contains(id))
+            .map(|(id, defect)| (*id, *defect))
+            .collect();
         // Only now, because the database may have refused an exempted row.
         let refused_keys: BTreeSet<&RowKey> = report.refused.iter().map(|row| &row.key).collect();
         exempted.retain(|row| !refused_keys.contains(&row.key));
@@ -629,24 +719,8 @@ impl TableWriter<'_> {
 
         self.record_entry(report, &resolved).await?;
 
-        let source = read.table();
-        let auto_increment = self.source.auto_increment_of(source).ok_or_else(|| {
-            Error::Message(format!(
-                "refusing to import: the source reports no AUTO_INCREMENT for `{}`, so the ids \
-                 that MySQL issued cannot be kept from being issued again (data-migration.md §5.1)",
-                source.name()
-            ))
-        })?;
-        // Above every id that the session read, the dropped ones included
-        // (data-migration.md §5.1).
-        let next = next_id(read.ids().last().copied(), auto_increment).ok_or_else(|| {
-            Error::Message(format!(
-                "refusing to import: the next id of `{target}` after the ids and the \
-                 AUTO_INCREMENT ({auto_increment}) of `{}` does not fit a bigint \
-                 (data-migration.md §5.1)",
-                source.name()
-            ))
-        })?;
+        let (next, auto_increment) =
+            self.next_id_after(&read, created.keys().next_back().copied(), target)?;
         let sequence = restart_sequence(self.txn, target, next).await?;
         let read_back = next_of(self.txn, &sequence).await?;
         report.next_id = Some(read_back);
@@ -655,6 +729,7 @@ impl TableWriter<'_> {
             table: target,
             source: &read,
             dropped: &dropped,
+            created: &created,
             refused: &left_out,
             auto_increment,
             target_ids: &target_ids(self.txn, target).await?,

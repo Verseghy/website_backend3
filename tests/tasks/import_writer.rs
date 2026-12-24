@@ -662,6 +662,87 @@ async fn a_drop_that_section_10_does_not_document_for_the_table_fails_v1_and_v2(
     .await;
 }
 
+/// A row that a resolution creates has the id that the sequence would give
+/// first, above every id of the source and not below MySQL's
+/// `AUTO_INCREMENT` (data-migration.md §5.1), and the sequence goes on after
+/// it. A table whose ids reach the end of the legacy range has no such id, and
+/// one without an `AUTO_INCREMENT` does not say which ids are new: both stop
+/// the run. §10 documents one such row, D2's in `authors`, so a label that a step
+/// creates is written and reported, but V1 and V2 do not expect it.
+/// `import_published_posts` has the documented one.
+#[tokio::test]
+async fn a_created_row_takes_the_first_new_id_and_fails_v1_and_v2_where_undocumented() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let no_id_left = Err(
+            "refusing to import: `labels` needs a row that the legacy table does not have, and its \
+             next id, 4294967296, is above the greatest legacy id (data-migration.md §5.1)"
+                .to_owned(),
+        );
+        let greatest = i64::from(u32::MAX);
+        for (last, auto_increment, expected) in [
+            (5, Some(9), Ok(id(9))),
+            (5, Some(2), Ok(id(6))),
+            (5, Some(4_294_967_295), Ok(id(u32::MAX))),
+            (5, Some(4_294_967_296), no_id_left.clone()),
+            (greatest, Some(2), no_id_left),
+            (
+                5,
+                None,
+                Err(
+                    "refusing to import: the source reports no AUTO_INCREMENT for `posts_labels`, \
+                     so the ids that MySQL issued cannot be kept from being issued again \
+                     (data-migration.md §5.1)"
+                        .to_owned(),
+                ),
+            ),
+        ] {
+            let source = SourceFacts::checked(
+                vec![AutoIncrement {
+                    table: posts_labels(),
+                    next_id: auto_increment,
+                }],
+                None,
+                snapshot_at(),
+            )
+            .expect("no timestamp");
+            let new_id = in_import_transaction(db, Mode::DryRun, async |txn| {
+                TableWriter {
+                    txn,
+                    mode: Mode::DryRun,
+                    snapshot_at: snapshot_at(),
+                    resolutions: FileDigest::of(b"version = 1\n"),
+                    source: &source,
+                    storage_root: Path::new("no-such-storage-root"),
+                }
+                .new_row_id(&SourceRows::new(posts_labels(), [3, last]), "labels")
+            })
+            .await;
+            assert_eq!(
+                new_id.map_err(|error| error.to_string()),
+                expected,
+                "{last}, {auto_increment:?}"
+            );
+        }
+
+        let mut creating = table([label(5, "Hírek")]);
+        creating.create(label(9, "Új"), DefectId::D2);
+        let (result, report) = write(db, Mode::DryRun, Some(9), creating).await;
+        assert_eq!(
+            result.expect_err("D2 creates no label").to_string(),
+            "refusing to import: V1 failed for `labels`: it has 2 rows, expected 1 (1 in the \
+             source, 0 dropped by a resolution, 0 refused; not expected, because \
+             data-migration.md §10 documents no such row for the table, or MySQL may have issued \
+             its id (§5.1): 9 created by D2); V2 failed for `labels`: ids missing from the \
+             target: none; ids that should not be there: 9 (data-migration.md §10)"
+        );
+        assert_eq!(report.created, [(9, DefectId::D2)].into());
+        assert_eq!((report.rows, report.next_id), (2, Some(10)));
+        assert_eq!(take_next_id(db).await, 1, "the dry run rolled it back");
+    })
+    .await;
+}
+
 /// data-migration.md §10 V4: one cell that is changed after the write fails
 /// the run at once, in both modes, naming the table, the column and the row,
 /// and never a value. V1 to V3 see nothing of it. Here a trigger changes the
