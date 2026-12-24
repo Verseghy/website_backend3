@@ -14,7 +14,10 @@
 //! `crate::domain::public_posts` (public-api.md §3) to the live posts, and
 //! one post's answer as a [`VisiblePostRow`], with its body for the read path
 //! (`super::content_serve`) and without the columns that never reach the
-//! wire. Its post lists read one page at a time through
+//! wire. A draft's preview reads the same row through a finder of its own
+//! ([`Model::find_live_preview_by_id`]), the only public read that finds a
+//! draft: by its id and its preview token together (public-api.md §7.3). The
+//! post lists read one page at a time through
 //! [`Model::find_live_visible_page`], the one paged read of every public post
 //! list ([`VisibleList`] names which posts a list holds): the keyset of
 //! public-api.md §5.3, a page of [`VisiblePostSummaryRow`]s, and the page's
@@ -165,7 +168,7 @@ use crate::domain::{
         AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
         PostRevision, PublishError,
     },
-    public_posts::VISIBLE,
+    public_posts::{PREVIEWABLE, VISIBLE},
     revision::{Reason, RevisionSnapshot},
     rich_text::integrity::{ContentEntity, StoredBody},
     search_term::SearchTerm,
@@ -415,12 +418,14 @@ impl BodyRow {
     }
 }
 
-/// A visible post as the public read API answers it (public-api.md §6.2,
-/// §7.3): the columns of `dtos::v1::posts::PostDetail` and the body with its
-/// policy and integrity tag, for the read path of stored rich text
+/// One post as the public read API answers it (public-api.md §6.2, §7.3): the
+/// columns of `dtos::v1::posts::PostDetail` and the body with its policy and
+/// integrity tag, for the read path of stored rich text
 /// (`super::content_serve`), and none of the others: not the search text,
 /// the flags, the preview token or the audit columns, which never reach the
-/// wire (§6.2).
+/// wire (§6.2). A visible post ([`Model::find_live_visible_by_id`]), or a
+/// draft that its preview token opened ([`Model::find_live_preview_by_id`]),
+/// which alone may lack a date, an index image or an author.
 #[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
 pub struct VisiblePostRow {
     /// `posts.id`.
@@ -451,6 +456,21 @@ pub struct VisiblePostRow {
 }
 
 impl VisiblePostRow {
+    /// The columns that the row is read from, one for each field.
+    const COLUMNS: [Column; 11] = [
+        Column::Id,
+        Column::Title,
+        Column::Description,
+        Column::Color,
+        Column::Date,
+        Column::IndexImage,
+        Column::Images,
+        Column::AuthorId,
+        Column::Content,
+        Column::ContentPolicy,
+        Column::ContentMac,
+    ];
+
     /// The body with what its tag binds, as [`Model::stored_body`] gives it
     /// for the whole row.
     #[must_use]
@@ -1011,20 +1031,56 @@ impl Model {
     {
         Self::find_live_visible()
             .select_only()
-            .columns([
-                Column::Id,
-                Column::Title,
-                Column::Description,
-                Column::Color,
-                Column::Date,
-                Column::IndexImage,
-                Column::Images,
-                Column::AuthorId,
-                Column::Content,
-                Column::ContentPolicy,
-                Column::ContentMac,
-            ])
+            .columns(VisiblePostRow::COLUMNS)
             .filter(Column::Id.eq(id))
+            .into_model::<VisiblePostRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The draft `id` that the preview token `token` opens, with the columns
+    /// of [`Model::find_live_visible_by_id`]: a live post in the state of
+    /// `crate::domain::public_posts::PREVIEWABLE`, unpublished and not in the
+    /// trash, whose stored token equals `token` byte for byte (public-api.md
+    /// §3, §7.3).
+    ///
+    /// The id, the state and the token are one condition of one query, so
+    /// the caller cannot learn which of them failed, and nothing compares a
+    /// token outside the database.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    /// - `token`: the token as the request sent it, checked by
+    ///   `crate::domain::v1_params::token`, because PostgreSQL refuses a text
+    ///   with U+0000. It is a secret: nothing here logs it.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no post has the id, when it is
+    /// published or in the trash, and when it has another token, so that none
+    /// of them can be told apart; a database error otherwise.
+    pub async fn find_live_preview_by_id<C>(
+        db: &C,
+        id: i64,
+        token: &str,
+    ) -> ModelResult<VisiblePostRow>
+    where
+        C: ConnectionTrait,
+    {
+        // As in `find_live_visible`: `find_live` leaves the trash out.
+        const { assert!(!PREVIEWABLE.in_trash) };
+        Self::find_live()
+            .select_only()
+            .columns(VisiblePostRow::COLUMNS)
+            .filter(Column::Published.eq(PREVIEWABLE.published))
+            .filter(Column::Id.eq(id))
+            // Byte equality: the column has no collation of its own, so `=`
+            // compares under the database's, and PostgreSQL only takes a
+            // deterministic one there, under which two texts are equal only
+            // when their bytes are. So another case, a space at the end or
+            // another Unicode form of a letter is another token.
+            .filter(Column::PreviewToken.eq(token))
             .into_model::<VisiblePostRow>()
             .one(db)
             .await?

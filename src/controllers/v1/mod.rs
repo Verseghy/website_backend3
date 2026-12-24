@@ -73,8 +73,8 @@
 //!   (public-api.md §7.12).
 //! - [`posts`]: `GET /api/v1/posts`, the newest published posts a page at
 //!   a time, `GET /api/v1/posts/search`, those that contain a term, and
-//!   `GET /api/v1/posts/{id}`, one published post (public-api.md §7.1 to
-//!   §7.3).
+//!   `GET /api/v1/posts/{id}`, one published post, or a draft to the holder
+//!   of its preview token (public-api.md §7.1 to §7.3).
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
 //!

@@ -54,7 +54,7 @@ Everything else in ADR 0047 and ADR 0052 holds.
 - Follow-up work: none.
 - What must be true in code and tests:
   - a property test holds every row of the two lists to an id, the post's own path or `-`, and numbers, and every other line to the fixed texts, for any lists (`the_lists_of_the_bodies_hold_ids_and_numbers_only` in `src/domain/import_mysql/signoff.rs`);
-  - a dropped image does not count in a place, and the text of the list says so (`an_image_that_the_import_drops_does_not_count_in_a_place_on_the_sheet` in `src/domain/import_mysql/post_bodies.rs`);
+  - a dropped image does not count in a place, and the text of the list says so (`an_image_that_the_import_drops_does_not_count_in_a_place_on_the_sheet` in `src/domain/import_mysql/bodies.rs`);
   - a whole run over synthetic rows shows a draft without a path, and no address or text of a body (`tests/tasks/import_post_bodies.rs`).
 
 ## Alternatives considered
@@ -72,4 +72,4 @@ Everything else in ADR 0047 and ADR 0052 holds.
 - research: DECISIONS R38 (D163, the Hungarian sheet)
 - Amends: [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3, its second and third bullets
 - Related: [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §2; [ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md) §3; [ADR 0052](0052-duplicate-labels-linked-on-the-sign-off-sheet.md); [data-migration.md](../data-migration.md) §7.1, §7.2, §8.2, §13 item 4
-- `src/domain/import_mysql/signoff.rs`, `src/domain/import_mysql/post_bodies.rs`, `src/domain/import_mysql/report.rs`
+- `src/domain/import_mysql/signoff.rs`, `src/domain/import_mysql/bodies.rs`, `src/domain/import_mysql/report.rs`

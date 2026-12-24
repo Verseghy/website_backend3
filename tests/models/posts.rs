@@ -1,7 +1,9 @@
 //! The `posts` and `post_labels` models (ADR 0009, ADR 0011 §3; parity
 //! POS-H11): the live finders leave trashed posts out and keep drafts, the
 //! visible finders of the public read API read published live posts only
-//! (public-api.md §3), a page of a public list starts below its keyset in
+//! (public-api.md §3), the preview's finder reads a live draft by its id and
+//! its token together, compared byte for byte (§7.3), a page of a public list
+//! starts below its keyset in
 //! `date DESC, id DESC` order with its live authors and labels (§5.3, §7.1),
 //! also a page of one author's posts (§7.4), one of a label's (§7.5) and one
 //! of the search (§7.2),
@@ -35,8 +37,8 @@ use loco_rs::{app::Hooks, model::ModelError};
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{self, Set},
-    ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait,
-    TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, PaginatorTrait,
+    Statement, TransactionTrait,
 };
 
 use crate::support::{
@@ -204,6 +206,122 @@ async fn the_visible_finders_read_published_live_posts_only() {
                 "{missing}"
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_preview_finder_reads_a_live_draft_by_its_id_and_its_token_together() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_posts(db).await;
+        db.execute_unprepared(
+            "INSERT INTO posts (id, title, color, preview_token, published, deleted_at) VALUES \
+             (4, 'Törölt piszkozat', '#123456', 'negy', false, '2026-12-07 08:00+00'), \
+             (5, 'Másik piszkozat', '#123456', 'ot', false, NULL)",
+        )
+        .await
+        .expect("a draft in the trash and another draft");
+        // Every state that a post can be in, each with its own token.
+        let posts = [
+            (1, "egy", true, false),
+            (2, "ketto", false, false),
+            (3, "harom", true, true),
+            (4, "negy", false, true),
+            (5, "ot", false, false),
+        ];
+        for (id, _, published, in_trash) in posts {
+            let state = PostState {
+                published,
+                in_trash,
+            };
+            for (owner, token, ..) in posts {
+                let found = Model::find_live_preview_by_id(db, id, token).await;
+                if owner == id && state.is_previewable() {
+                    assert_eq!(found.expect("the draft").id, id);
+                } else {
+                    assert!(
+                        matches!(found, Err(ModelError::EntityNotFound)),
+                        "post {id} with the token of post {owner}"
+                    );
+                }
+            }
+        }
+        // A draft may lack what a published post always has.
+        let row = Model::find_live_preview_by_id(db, 2, "ketto")
+            .await
+            .expect("post 2");
+        assert_eq!(
+            (row.title.as_str(), row.date, row.index_image, row.author_id),
+            ("Piszkozat", None, None, None)
+        );
+        for missing in [6, 0, -1] {
+            assert!(
+                matches!(
+                    Model::find_live_preview_by_id(db, missing, "ketto").await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_preview_token_is_compared_byte_for_byte() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // The precomposed é is two bytes; a token of the server is ASCII, but
+        // the comparison must not depend on that.
+        db.execute_unprepared(
+            "INSERT INTO posts (id, title, color, preview_token) VALUES \
+             (1, 'Piszkozat', '#123456', 'Tok\u{e9}n-1')",
+        )
+        .await
+        .expect("a draft");
+        Model::find_live_preview_by_id(db, 1, "Tok\u{e9}n-1")
+            .await
+            .expect("the same bytes");
+        for other in [
+            "",
+            "tok\u{e9}n-1",
+            "TOK\u{c9}N-1",
+            "Token-1",
+            // The same letter as e and a combining accent.
+            "Toke\u{301}n-1",
+            "Tok\u{e9}n-1 ",
+            " Tok\u{e9}n-1",
+            "Tok\u{e9}n-1\n",
+            // Characters that a linguistic order would ignore.
+            "Tok\u{e9}n1",
+            "Tok\u{e9}n-1\u{200b}",
+            "Tok\u{e9}n-%",
+            "Tok\u{e9}n-_",
+        ] {
+            assert!(
+                matches!(
+                    Model::find_live_preview_by_id(db, 1, other).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{other:?}"
+            );
+        }
+        // Why that is so on every database: the column compares under a
+        // deterministic collation, in which only equal bytes are equal.
+        let deterministic: bool = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT c.collisdeterministic FROM pg_attribute a \
+                 JOIN pg_collation c ON c.oid = a.attcollation \
+                 WHERE a.attrelid = 'posts'::regclass AND a.attname = 'preview_token'",
+            ))
+            .await
+            .expect("the collation")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a flag");
+        assert!(deterministic);
     })
     .await;
 }

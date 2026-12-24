@@ -1,6 +1,6 @@
 //! The pure part of the posts step (docs/design/data-migration.md §6.1):
 //! from a row of the legacy `posts_data` to a row of `posts`. The body is
-//! the normaliser's (§7, [`super::post_bodies`]), and the labels come from
+//! the normaliser's (§7, [`super::bodies`]), and the labels come from
 //! `posts_pivot_labels_data` ([`super::labels::PostLinks`], §6.3); this
 //! module puts both into the revision snapshot
 //! ([`ImportedPost::revision_snapshot`]), beside the values it computes.
@@ -81,6 +81,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::{
+    bodies::ImportedBody,
     digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
     post_dates::PostDates,
     tables::{ExemptedRow, Exemption, TargetRule},
@@ -333,22 +334,6 @@ pub struct ImportedPost {
     pub created_at: DateTime<Utc>,
     /// When the post was last changed, verbatim.
     pub updated_at: DateTime<Utc>,
-}
-
-/// The four columns of a post's body as the content write service made them
-/// from the legacy body, for V4.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedBody<'a> {
-    /// `content`, the normaliser's and the sanitiser's output.
-    pub html: &'a str,
-    /// `content_text`, its plain-text copy.
-    pub text: &'a str,
-    /// `content_policy`, the sanitiser's policy.
-    pub policy: &'a str,
-    /// `content_mac`, the integrity tag of `html` in the post's row. It is
-    /// made with the deployment's key, so another deployment's import
-    /// stores another one (§11.2).
-    pub tag: String,
 }
 
 impl LegacyPost {

@@ -434,10 +434,11 @@ const fn run_column(table: &'static str, column: &'static str, value: RunValue) 
 /// `tests/tasks/import_determinism.rs` imports one source into two fresh
 /// databases and fails on any other column that differs. So a new generated
 /// value needs a line here and in §11.2.
-pub const RUN_COLUMNS: [RunColumn; 14] = [
+pub const RUN_COLUMNS: [RunColumn; 15] = [
     run_column("users", "pid", RunValue::AccountPid),
     run_column("posts", "preview_token", RunValue::NewPreviewToken),
     run_column("posts", "content_mac", RunValue::ContentMac),
+    run_column("pages", "content_mac", RunValue::ContentMac),
     run_column("revisions", "created_at", RunValue::HistoryTime),
     run_column("activity_log", "occurred_at", RunValue::HistoryTime),
     // The entry of a table names the run's instant (§5.4).

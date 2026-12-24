@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.11.0"
+    "version": "1.12.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -874,8 +874,8 @@ expression: document
         "tags": [
           "posts"
         ],
-        "summary": "One published post: everything that the post's page shows.",
-        "description": "The post's card fields (title, description, colour, date, index image,\nauthor and labels) with its body, its gallery and its author's\nintroduction. Only a published post is answered; any other id, a draft's\nincluded, answers `404`. The body is HTML that the server has sanitised,\nto be shown as it is. Media URLs are absolute and percent-encoded.",
+        "summary": "One post: everything that the post's page shows.",
+        "description": "The post's card fields (title, description, colour, date, index image,\nauthor and labels) with its body, its gallery and its author's\nintroduction. Without `token` only a published post is answered; any\nother id, a draft's included, answers `404`. With `token`, the preview\nof a draft, only the draft that the token belongs to is answered; a wrong\nor replaced token, and every token of a published post, answer the same\n`404`. A draft may have no author and no index image, and one without a\ndate shows today's. A preview must not be stored: it is `no-store` and\nhas no `ETag`. The body is HTML that the server has sanitised, to be\nshown as it is. Media URLs are absolute and percent-encoded.",
         "operationId": "getPost",
         "parameters": [
           {
@@ -891,12 +891,22 @@ expression: document
             }
           },
           {
+            "name": "token",
+            "in": "query",
+            "description": "The preview token of a draft, exactly as the preview link that the\nadmin gives out has it, percent-encoded. With a token only the draft\nthat it belongs to is answered, and anything else is `404`: a wrong,\nreplaced or empty token, and every token of a published post, for\nwhich the parameter is left out. The token is a secret: whoever has it\ncan read the draft until the link is replaced or the post is\npublished.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Pr0baT0kenAzElonezethez"
+          },
+          {
             "$ref": "#/components/parameters/If-None-Match"
           }
         ],
         "responses": {
           "200": {
-            "description": "The post.",
+            "description": "The published post, or the draft that `token` opens.",
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/Cache-Control"
@@ -927,7 +937,7 @@ expression: document
             }
           },
           "404": {
-            "description": "No published post has the id (`not_found`).",
+            "description": "Without `token`: no published post has the id. With `token`: no draft has the id and this token. The answer is the same for all of these (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1349,7 +1359,7 @@ expression: document
       },
       "PostDetail": {
         "type": "object",
-        "description": "A published post with everything its page shows: the card's fields, the\nbody, the gallery and the author's introduction.",
+        "description": "A post with everything its page shows: the card's fields, the body, the\ngallery and the author's introduction. A published post, or a draft in\npreview, which may lack what a published post always has.",
         "required": [
           "id",
           "title",
@@ -1367,7 +1377,7 @@ expression: document
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Author",
-                "description": "The author the post is published under. A published post always has\none."
+                "description": "The author the post is published under. A published post always has\none; it is `null` in the preview of a draft without one."
               },
               {
                 "type": "null"
@@ -1385,7 +1395,7 @@ expression: document
           },
           "date": {
             "$ref": "#/components/schemas/CalendarDate",
-            "description": "The post's date."
+            "description": "The post's date. In the preview of a draft without one, today's."
           },
           "description": {
             "type": [
@@ -1413,7 +1423,7 @@ expression: document
               "string",
               "null"
             ],
-            "description": "The absolute URL of the post's index image, the picture of its card.\nA published post always has one."
+            "description": "The absolute URL of the post's index image, the picture of its card.\nA published post always has one; it is `null` in the preview of a\ndraft without one."
           },
           "labels": {
             "type": "array",

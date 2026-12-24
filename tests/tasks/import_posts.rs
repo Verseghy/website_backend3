@@ -6,13 +6,16 @@
 //! an upper-case `.JPG`), the exemptions of §4.3, V4 and V7, the rows that
 //! the table's CHECKs and the kept rules refuse (a legacy token of another
 //! form among them), a gallery that stops the run, and the legacy `type`
-//! column, which the fingerprint refuses (§3.3, §9.2).
+//! column, which the fingerprint refuses (§3.3, §9.2). The imported drafts
+//! open through the public API with their preview tokens.
 //!
 //! Every name, token and file name is invented.
 
 use std::{fs, path::Path};
 
+use axum::http::StatusCode;
 use backend3::{
+    controllers::v1::posts::ROUTE,
     domain::{import_mysql::posts::DIGESTS, posts::PostRevision},
     models::{activity_log, posts, revisions},
 };
@@ -25,7 +28,7 @@ use super::{
     import_mysql::{Paths, Run, run_reported, start, target_row_counts, with_source},
     legacy_rows::with_legacy_rows,
 };
-use crate::support::with_app_at;
+use crate::support::{assert_public_not_found, public_get, test_server, with_app_at};
 
 /// A gallery file name: 32 lower-case hex digits of `digit` and `extension`.
 fn file(digit: char, extension: &str) -> String {
@@ -336,6 +339,41 @@ fn assert_posts_report(run: &Run, dry_run: &Run, new_token: &str) {
     }
 }
 
+/// The drafts of [`main_rows`] in preview, through the public API
+/// (public-api.md §7.3, §17.2): the link that an editor shared before the
+/// import still opens draft 9 by its legacy token, and draft 8, which has
+/// neither an author nor a date, shows no author and today's day.
+///
+/// - `router`: the app's router.
+/// - `imported`: the posts, in id order.
+async fn assert_drafts_in_preview(router: axum::Router, imported: &[posts::Model]) {
+    let server = test_server(router);
+    for (post, token, date, author) in [
+        (
+            &imported[3],
+            legacy_token("Dr4ft"),
+            "2022-03-10",
+            json!("Próba Író"),
+        ),
+        (
+            &imported[2],
+            imported[2].preview_token.clone(),
+            "2026-10-31",
+            Value::Null,
+        ),
+    ] {
+        let path = ROUTE.replace("{id}", &post.id.to_string());
+        let hidden = public_get(&server, &path).await;
+        assert_public_not_found(&hidden, &path);
+        let preview = public_get(&server, &format!("{path}?token={token}")).await;
+        assert_eq!(preview.status_code(), StatusCode::OK, "{path}");
+        let body: Value = preview.json();
+        assert_eq!(body["title"], json!(post.title), "{path}");
+        assert_eq!(body["date"], date, "{path}");
+        assert_eq!(body["author"]["name"], author, "{path}");
+    }
+}
+
 /// data-migration.md §6.1, §4.3, §10: a dry run and then `apply` import the
 /// legacy shapes of [`main_rows`] with the gallery, date, token and
 /// description rules, the exemptions, one `import` revision per post and one
@@ -350,7 +388,7 @@ async fn apply_imports_the_posts_with_their_galleries_dates_and_tokens() {
     ];
     let index = [file('e', "JPG"), file('f', "png"), file('7', "jpeg")];
     with_legacy_rows(&main_rows(), |url| async move {
-        with_app_at(start(), |_router, ctx, _clock| async move {
+        with_app_at(start(), |router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
             let dry_run = import(&ctx, "dry-run", &gallery, &index).await;
             assert_eq!(dry_run.error, None);
@@ -387,6 +425,7 @@ async fn apply_imports_the_posts_with_their_galleries_dates_and_tokens() {
             );
 
             assert_posts_report(&run, &dry_run, &imported[2].preview_token);
+            assert_drafts_in_preview(router, &imported).await;
 
             let again = import(&ctx, "apply", &gallery, &index).await;
             let message = again.error.expect("a second run");

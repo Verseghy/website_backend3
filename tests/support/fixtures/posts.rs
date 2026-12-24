@@ -20,7 +20,11 @@
 //! | `Lonely label` | the label [`LONELY_LABEL`] and [`LONELY_POST`], the only published post with it, whose twin has it too |
 //! | `Author without posts` | the author [`IDLE_AUTHOR`], whom no post names |
 //! | `Search texts` | seven posts by [`SEARCH_AUTHOR`], each with one of the section's texts: the title [`SEARCH_TITLE`], the description [`SEARCH_DESCRIPTION`], the bodies [`SEARCH_ENTITY_BODY`], [`SEARCH_SPLIT_BODY`] and [`SEARCH_ATTRIBUTE_BODY`], and the titles [`SEARCH_PERCENT_TITLE`] and [`SEARCH_UNDERSCORE_TITLE`] |
+//! | `No index image` | the draft [`IMAGELESS_DRAFT`] without an index image, with its token [`IMAGELESS_DRAFT_TOKEN`] |
 //! | `Draft with legacy token` | the draft [`LEGACY_DRAFT`] with an 80-character token of letters and digits ([`legacy_token`]) |
+//! | `Draft with new token` | the draft [`NEW_DRAFT`], complete, with a token of the form that the server generates ([`NEW_DRAFT_TOKEN`]) |
+//! | `Undated draft` | the draft [`UNDATED_DRAFT`] without a date, with its token [`UNDATED_DRAFT_TOKEN`] |
+//! | `Draft without author` | the draft [`AUTHORLESS_DRAFT`] without an author, with its token [`AUTHORLESS_DRAFT_TOKEN`] |
 //!
 //! The rules of `super` hold: the rows are written through the models on
 //! the fixtures' transaction, with explicit ids, which each fixture takes
@@ -141,6 +145,33 @@ pub fn legacy_token() -> String {
 }
 /// The author of [`LEGACY_DRAFT`].
 pub const LEGACY_DRAFT_AUTHOR: i64 = 161;
+
+/// The draft with a token of the new form (`Draft with new token`).
+pub const NEW_DRAFT: i64 = 261;
+/// The preview token of [`NEW_DRAFT`]: 32 letters and digits, the form that
+/// `models::posts::new_preview_token` makes (ADR 0018 §1.5).
+pub const NEW_DRAFT_TOKEN: &str = "Uj7Tok3nAzElon3zethezAbCdEfGhIjK";
+/// The author of [`NEW_DRAFT`].
+pub const NEW_DRAFT_AUTHOR: i64 = 261;
+
+/// The draft without a date (`Undated draft`).
+pub const UNDATED_DRAFT: i64 = 271;
+/// The preview token of [`UNDATED_DRAFT`].
+pub const UNDATED_DRAFT_TOKEN: &str = "DatumNelkuliVazlat271AbCdEfGhIjK";
+/// The author of [`UNDATED_DRAFT`].
+pub const UNDATED_DRAFT_AUTHOR: i64 = 271;
+
+/// The draft without an author (`Draft without author`).
+pub const AUTHORLESS_DRAFT: i64 = 281;
+/// The preview token of [`AUTHORLESS_DRAFT`].
+pub const AUTHORLESS_DRAFT_TOKEN: &str = "SzerzoNelkuliVazlat281AbCdEfGhIj";
+
+/// The draft without an index image (`No index image`).
+pub const IMAGELESS_DRAFT: i64 = 291;
+/// The preview token of [`IMAGELESS_DRAFT`].
+pub const IMAGELESS_DRAFT_TOKEN: &str = "KepNelkuliVazlat291AbCdEfGhIjKlM";
+/// The author of [`IMAGELESS_DRAFT`].
+pub const IMAGELESS_DRAFT_AUTHOR: i64 = 291;
 
 /// The published post that is newer than [`BACKDATED`] and has the lower id
 /// (`Backdated post`).
@@ -347,14 +378,14 @@ struct Post {
     title: Option<&'static str>,
     /// `posts.description`.
     description: Option<&'static str>,
-    /// `posts.date`, as a calendar day.
-    date: &'static str,
-    /// `posts.index_image`.
-    index_image: &'static str,
+    /// `posts.date`, as a calendar day; only a draft may have none.
+    date: Option<&'static str>,
+    /// `posts.index_image`; only a draft may have none.
+    index_image: Option<&'static str>,
     /// `posts.images`.
     images: Value,
-    /// `posts.author_id`.
-    author_id: i64,
+    /// `posts.author_id`; only a draft may have none.
+    author_id: Option<i64>,
     /// `posts.published`.
     published: bool,
     /// `posts.featured`.
@@ -376,15 +407,25 @@ impl Post {
             id,
             title: None,
             description: Some("Rövid leírás."),
-            date: DATE,
-            index_image: INDEX_IMAGE,
+            date: Some(DATE),
+            index_image: Some(INDEX_IMAGE),
             images: json!([]),
-            author_id,
+            author_id: Some(author_id),
             published: true,
             featured: false,
             body: Some(Body::Tagged("<p>Szöveg.</p>")),
             token: None,
             trashed: false,
+        }
+    }
+
+    /// The unpublished post `id` by `author_id` that the preview token
+    /// `token` opens, otherwise as [`Post::new`] has it.
+    fn draft(id: i64, author_id: i64, token: &str) -> Self {
+        Self {
+            published: false,
+            token: Some(token.to_owned()),
+            ..Self::new(id, author_id)
         }
     }
 }
@@ -396,19 +437,22 @@ impl Post {
 async fn write_post(writer: &mut FixtureWriter<'_>, post: Post) -> Result<(), DbErr> {
     let midnight = post
         .date
-        .parse::<CalendarDate>()
-        .map_err(|error| DbErr::Custom(format!("post {}: {error}", post.id)))?
-        .to_midnight()
-        .map_err(|error| DbErr::Custom(format!("post {}: {error}", post.id)))?;
+        .map(|date| {
+            date.parse::<CalendarDate>()
+                .map_err(|error| DbErr::Custom(format!("post {}: {error}", post.id)))?
+                .to_midnight()
+                .map_err(|error| DbErr::Custom(format!("post {}: {error}", post.id)))
+        })
+        .transpose()?;
     let mut row = posts::ActiveModel {
         id: Set(post.id),
         title: Set(post.title.map_or_else(|| title(post.id), str::to_owned)),
         color: Set(POST_COLOR.to_owned()),
         description: Set(post.description.map(str::to_owned)),
-        index_image: Set(Some(post.index_image.to_owned())),
-        author_id: Set(Some(post.author_id)),
+        index_image: Set(post.index_image.map(str::to_owned)),
+        author_id: Set(post.author_id),
         images: Set(post.images),
-        date: Set(Some(midnight.fixed_offset())),
+        date: Set(midnight.map(|midnight| midnight.fixed_offset())),
         published: Set(post.published),
         featured: Set(post.featured),
         ..Default::default()
@@ -528,7 +572,7 @@ pub fn load_backdated_post<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
         write_post(
             writer,
             Post {
-                date: BACKDATED_NEWER_DATE,
+                date: Some(BACKDATED_NEWER_DATE),
                 ..Post::new(BACKDATED_NEWER, BACKDATED_AUTHOR)
             },
         )
@@ -536,7 +580,7 @@ pub fn load_backdated_post<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
         write_post(
             writer,
             Post {
-                date: BACKDATED_DATE,
+                date: Some(BACKDATED_DATE),
                 ..Post::new(BACKDATED, BACKDATED_AUTHOR)
             },
         )
@@ -555,7 +599,7 @@ pub fn load_same_day_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
             write_post(
                 writer,
                 Post {
-                    date: SAME_DAY_DATE,
+                    date: Some(SAME_DAY_DATE),
                     ..Post::new(id, SAME_DAY_AUTHOR)
                 },
             )
@@ -577,7 +621,7 @@ pub fn load_featured_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
             write_post(
                 writer,
                 Post {
-                    date,
+                    date: Some(date),
                     featured: true,
                     ..Post::new(id, FEATURED_AUTHOR)
                 },
@@ -587,7 +631,7 @@ pub fn load_featured_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<
         write_post(
             writer,
             Post {
-                date: FEATURED_DRAFT_DATE,
+                date: Some(FEATURED_DRAFT_DATE),
                 featured: true,
                 published: false,
                 ..Post::new(FEATURED_DRAFT, FEATURED_AUTHOR)
@@ -608,7 +652,7 @@ pub fn load_month_edges<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w>
             write_post(
                 writer,
                 Post {
-                    date,
+                    date: Some(date),
                     ..Post::new(id, MONTH_EDGES_AUTHOR)
                 },
             )
@@ -652,7 +696,7 @@ pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> Load
             write_post(
                 writer,
                 Post {
-                    date,
+                    date: Some(date),
                     ..Post::new(id, BUSY_AUTHOR)
                 },
             )
@@ -663,7 +707,7 @@ pub fn load_busy_author_and_label<'w>(writer: &'w mut FixtureWriter<'_>) -> Load
         write_post(
             writer,
             Post {
-                date: BUSY_DRAFT_DATE,
+                date: Some(BUSY_DRAFT_DATE),
                 published: false,
                 ..Post::new(BUSY_DRAFT, BUSY_AUTHOR)
             },
@@ -695,7 +739,7 @@ pub fn load_lonely_label<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w
 /// - `writer`: the fixtures' writer.
 pub fn load_search_texts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
     let post = |id, date| Post {
-        date,
+        date: Some(date),
         ..Post::new(id, SEARCH_AUTHOR)
     };
     let posts = [
@@ -812,8 +856,8 @@ pub fn load_gallery<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
         write_post(
             writer,
             Post {
-                date: GALLERY_DATE,
-                index_image: GALLERY_INDEX_IMAGE,
+                date: Some(GALLERY_DATE),
+                index_image: Some(GALLERY_INDEX_IMAGE),
                 images: json!(GALLERY_FILES),
                 body: Some(Body::Tagged(GALLERY_BODY)),
                 ..Post::new(GALLERY, GALLERY_AUTHOR)
@@ -876,10 +920,8 @@ pub fn load_trashed_posts<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'
         write_post(
             writer,
             Post {
-                published: false,
-                token: Some(TRASHED_DRAFT_TOKEN.to_owned()),
                 trashed: true,
-                ..Post::new(TRASHED_DRAFT, TRASHED_POSTS_AUTHOR)
+                ..Post::draft(TRASHED_DRAFT, TRASHED_POSTS_AUTHOR, TRASHED_DRAFT_TOKEN)
             },
         )
         .await
@@ -895,10 +937,76 @@ pub fn load_legacy_draft<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w
         write_author(writer, LEGACY_DRAFT_AUTHOR, None, None).await?;
         write_post(
             writer,
+            Post::draft(LEGACY_DRAFT, LEGACY_DRAFT_AUTHOR, &legacy_token()),
+        )
+        .await
+    })
+}
+
+/// `Draft with new token`: an unpublished post with a token of the form that
+/// the server generates, and everything that a published post has.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_new_draft<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, NEW_DRAFT_AUTHOR, None, None).await?;
+        write_post(
+            writer,
+            Post::draft(NEW_DRAFT, NEW_DRAFT_AUTHOR, NEW_DRAFT_TOKEN),
+        )
+        .await
+    })
+}
+
+/// `Undated draft`: an unpublished post without a date.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_undated_draft<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, UNDATED_DRAFT_AUTHOR, None, None).await?;
+        write_post(
+            writer,
             Post {
-                published: false,
-                token: Some(legacy_token()),
-                ..Post::new(LEGACY_DRAFT, LEGACY_DRAFT_AUTHOR)
+                date: None,
+                ..Post::draft(UNDATED_DRAFT, UNDATED_DRAFT_AUTHOR, UNDATED_DRAFT_TOKEN)
+            },
+        )
+        .await
+    })
+}
+
+/// `Draft without author`: an unpublished post without an author.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_authorless_draft<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        // The author that `Post::draft` asks for is left out again.
+        write_post(
+            writer,
+            Post {
+                author_id: None,
+                ..Post::draft(AUTHORLESS_DRAFT, AUTHORLESS_DRAFT, AUTHORLESS_DRAFT_TOKEN)
+            },
+        )
+        .await
+    })
+}
+
+/// `No index image`: an unpublished post without an index image.
+///
+/// - `writer`: the fixtures' writer.
+pub fn load_imageless_draft<'w>(writer: &'w mut FixtureWriter<'_>) -> LoadFuture<'w> {
+    Box::pin(async move {
+        write_author(writer, IMAGELESS_DRAFT_AUTHOR, None, None).await?;
+        write_post(
+            writer,
+            Post {
+                index_image: None,
+                ..Post::draft(
+                    IMAGELESS_DRAFT,
+                    IMAGELESS_DRAFT_AUTHOR,
+                    IMAGELESS_DRAFT_TOKEN,
+                )
             },
         )
         .await

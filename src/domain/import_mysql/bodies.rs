@@ -1,19 +1,21 @@
-//! The bodies of the legacy posts (docs/design/data-migration.md §6.1, §7,
-//! parity POS-C06 and POS-C07): what the import does with the outcome of the
-//! normaliser, body by body, and what the run report and the sign-off sheet
-//! say about it.
+//! The bodies of the legacy posts and pages (docs/design/data-migration.md
+//! §6.1, §6.10, §7, parity POS-C06, POS-C07 and PAGE-02): what the import does
+//! with the outcome of the normaliser, body by body, and what the run report
+//! and the sign-off sheet say about it.
 //!
-//! The posts step runs every body that is not NULL through the content
-//! write service (`models::content::ContentSanitising::renormalise`), which
-//! normalises and sanitises it and makes the columns to store: the body, its
-//! search text, the policy and the integrity tag. This module takes the
-//! outcome of each ([`PostBody`]) and decides about all of them together,
-//! before the step builds a row:
+//! The posts step and the pages step run every body that is not NULL through
+//! the content write service
+//! (`models::content::ContentSanitising::renormalise_legacy`), which
+//! normalises and sanitises it and makes the columns to store: the body, a
+//! post's search text, the policy and the integrity tag. This module takes the
+//! outcome of each ([`LegacyBody`]) and decides about all of one table's
+//! together, before the step builds a row:
 //!
 //! - **A NULL body stays NULL** (D4, [`NullBodies`], §8.1): no normaliser runs,
 //!   and every such post is listed as imported unchanged. An empty body is
-//!   a body, not a NULL.
-//! - **N7** ([`PostRemovals`], [`review`]): a body from which the sanitiser
+//!   a body, not a NULL. Only a post can have none: `pages.content` is
+//!   `NOT NULL`, so D4 is not asked of the pages.
+//! - **N7** ([`BodyRemovals`], [`review`]): a body from which the sanitiser
 //!   removed what no normaliser step planned needs an `N7-accept` entry.
 //!   Its instances go through the run's defect detector, for the Defects
 //!   part and the sign-off sheet, and through [`N7Review`], whose messages
@@ -24,6 +26,7 @@
 //!   yet. It writes the normalised body into the row that it rolls back:
 //!   the content column takes only what the sanitiser returned (ADR 0013
 //!   §5), so an instance without an entry cannot keep its source value there.
+//!   Each table judges the entries of its own rows, `post_id` or `page_id`.
 //! - **A body that the normaliser refuses** (`Refusal`: over a limit, an
 //!   invariant of the sanitiser, no fixed point) has nothing that may be
 //!   stored. Its row is refused by [`TargetRule::Body`]: `apply` stops at
@@ -32,16 +35,17 @@
 //!   one, is not taken for one that is no longer needed; one that was
 //!   signed for other bytes is a problem of its own beside the refusal.
 //! - **Images without alternative text** are imported as they are and
-//!   exempt the row from the save-time rule ([`PostBody::exemption`], §4.3).
+//!   exempt the row from the save-time rule ([`LegacyBody::exemption`], §4.3).
 //!
-//! **What is reported** ([`BodiesPart`], §7.2, §11.3): how many bodies there
-//! are, changed or not, and, for each body with something to report, the
-//! rules that changed it, N7's unplanned removals, the occurrences of the
-//! dead host that N6 leaves, the images without alternative text and the
-//! images wider than content-v1's bound (editor.md §16 item 5). The report
+//! **What is reported** ([`BodiesPart`], one per table, §7.2, §11.3): how many
+//! bodies there are, changed or not, and, for each body with something to
+//! report, the rules that changed it, N7's unplanned removals, the occurrences
+//! of the dead host that N6 leaves, the images without alternative text and
+//! the images wider than content-v1's bound (editor.md §16 item 5). The report
 //! is private, so it may quote the few characters around a dead host and an
 //! image's `src`. The sign-off sheet leaves staging, so its two lists
-//! ([`BodiesPart::sign_off_lists`]) hold ids and numbers only (ADR 0114).
+//! ([`BodiesPart::sign_off_lists`]) hold ids and numbers only, and only the
+//! posts' (ADR 0114).
 
 use std::{collections::BTreeSet, fmt, num::NonZeroU32};
 
@@ -56,7 +60,10 @@ use super::{
     tables::{ExemptedRow, Exemption, TargetRule},
     values::RowKey,
 };
-use crate::domain::{content_normalize::Refusal, normalise::NormaliseReport, posts::CONTENT_FIELD};
+use crate::domain::{
+    content_normalize::Refusal, normalise::NormaliseReport, posts::CONTENT_FIELD,
+    rich_text::integrity::ContentEntity,
+};
 
 /// What became of one legacy body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,22 +83,32 @@ pub enum BodyOutcome {
     Refused(Refusal),
 }
 
-/// A legacy post's body with what became of it.
+/// A legacy post's or page's body with what became of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostBody<'a> {
-    /// The post's id.
-    pub id: NonZeroU32,
-    /// Whether the post is published, which decides whether the editors can
-    /// open it on the live site.
-    pub published: bool,
+pub struct LegacyBody<'a> {
+    /// The post or the page, by its id.
+    pub row: BodyRow,
+    /// Where the editors can see it on the live site: a published post's
+    /// page and an information page's; `None` for a draft, which the live
+    /// site shows only through its preview link (`super::post_dates`), and
+    /// for a page whose slug is no address.
+    pub path: Option<PublicPath>,
     /// The source `content`, `None` for NULL.
     pub source: Option<&'a str>,
     /// What became of it.
     pub outcome: BodyOutcome,
 }
 
-impl PostBody<'_> {
-    /// The rule that refuses the post's row because of its body, or `None`
+impl LegacyBody<'_> {
+    /// Whether the normaliser changed the body, so that the row gets an
+    /// `import_original` revision with the legacy bytes before its `import`
+    /// one (§5.4, decision 19: "original kept as a revision").
+    #[must_use]
+    pub const fn is_rewritten(&self) -> bool {
+        matches!(self.outcome, BodyOutcome::Normalised { changed: true, .. })
+    }
+
+    /// The rule that refuses the row because of its body, or `None`
     /// for a body that is stored and for none.
     #[must_use]
     pub fn refusal(&self) -> Option<TargetRule> {
@@ -110,33 +127,51 @@ impl PostBody<'_> {
         };
         let images = report.images_without_alt().len();
         (images > 0).then(|| ExemptedRow {
-            key: RowKey::id(self.id.get().into()),
+            key: RowKey::id(self.row.id().get().into()),
             field: CONTENT_FIELD,
             exemption: Exemption::ImageAltRequired { images },
         })
     }
 }
 
-/// What D4 and N7 read of a post's body: nothing of its text, so none can
-/// reach the Defects part or the sign-off sheet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The columns of a body as the content write service made them from the
+/// legacy one, for V4: a post's four, or a page's three, which has no search
+/// text (ADR 0020 §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedBody<'a> {
+    /// `content`, the normaliser's and the sanitiser's output.
+    pub html: &'a str,
+    /// `content_text`, its plain-text copy, which only a post stores.
+    pub text: &'a str,
+    /// `content_policy`, the sanitiser's policy.
+    pub policy: &'a str,
+    /// `content_mac`, the integrity tag of `html` in its row. It is
+    /// made with the deployment's key, so another deployment's import
+    /// stores another one (§11.2).
+    pub tag: String,
+}
+
+/// What D4 and N7 read of a body: nothing of its text, so none can reach the
+/// Defects part or the sign-off sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyFacts {
-    /// The post's id.
-    pub id: NonZeroU32,
-    /// Whether the post is published.
-    pub published: bool,
+    /// The post or the page.
+    pub row: BodyRow,
+    /// Where the editors can see it on the live site, if they can
+    /// ([`LegacyBody::path`]).
+    pub path: Option<PublicPath>,
     /// The SHA-256 of the source `content`, `None` for NULL.
     pub source: Option<FileDigest>,
     /// Whether the sanitiser removed what no normaliser step planned.
     pub unplanned: bool,
 }
 
-impl From<&PostBody<'_>> for BodyFacts {
+impl From<&LegacyBody<'_>> for BodyFacts {
     /// The facts of `body` that the two rules read.
-    fn from(body: &PostBody<'_>) -> Self {
+    fn from(body: &LegacyBody<'_>) -> Self {
         Self {
-            id: body.id,
-            published: body.published,
+            row: body.row,
+            path: body.path.clone(),
             source: body
                 .source
                 .map(|content| FileDigest::of(content.as_bytes())),
@@ -149,15 +184,9 @@ impl From<&PostBody<'_>> for BodyFacts {
 }
 
 impl BodyFacts {
-    /// Where the editors can see the post on the live site: `/posts/<id>`
-    /// for a published post, nothing for a draft, which the live site shows
-    /// only through its preview link (`super::post_dates`).
+    /// The paths of an instance about this body.
     fn paths(&self) -> Vec<PublicPath> {
-        if self.published {
-            vec![PublicPath::Post(self.id)]
-        } else {
-            Vec::new()
-        }
+        self.path.iter().cloned().collect()
     }
 
     /// The source body as an `N7-accept` entry's precondition compares it,
@@ -167,12 +196,9 @@ impl BodyFacts {
     }
 }
 
-/// The row of the post that `subject` names, if any.
+/// The body of the post or the page that `subject` names, if any.
 fn find<'a>(rows: &'a [BodyFacts], subject: &Subject) -> Option<&'a BodyFacts> {
-    let Subject::Post(id) = subject else {
-        return None;
-    };
-    rows.iter().find(|row| row.id == *id)
+    rows.iter().find(|row| Subject::from(row.row) == *subject)
 }
 
 /// The D4 rule (data-migration.md §8.1): a post whose body is NULL is
@@ -190,7 +216,7 @@ impl DefectRule for NullBodies {
     fn detect(&self, rows: &[BodyFacts]) -> Vec<Instance<()>> {
         rows.iter()
             .filter(|row| row.source.is_none())
-            .map(|row| Instance::new(Subject::Post(row.id), Value::Null).with_paths(row.paths()))
+            .map(|row| Instance::new(row.row.into(), Value::Null).with_paths(row.paths()))
             .collect()
     }
 
@@ -205,80 +231,92 @@ impl DefectRule for NullBodies {
     }
 }
 
-/// N7's rule over the posts (data-migration.md §7.1, §8.2): a body from
-/// which the sanitiser removed what no normaliser step planned, found as the
-/// SHA-256 of its source. It has no default: an entry accepts the body, or
-/// the editors change it.
+/// N7's rule over the bodies of one table (data-migration.md §7.1, §8.2): a
+/// body from which the sanitiser removed what no normaliser step planned,
+/// found as the SHA-256 of its source. It has no default: an entry accepts
+/// the body, or the editors change it.
 ///
-/// The section's entries may name pages too, whose bodies have their own
-/// run of N7, and posts whose body the normaliser refused, whose refusal the
-/// import reports on its own. The rule covers neither, so that their entries
-/// are not judged by a body it has not seen. The precondition needs no
-/// normaliser, though: an entry signed for other bytes than its post's body
-/// is a problem whatever became of the body, so the rule covers a refused
-/// post whose entry is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PostRemovals {
-    /// The posts whose body the normaliser refused, but for those whose
+/// The section's entries name posts and pages, whose steps each have their
+/// own run of N7, and rows whose body the normaliser refused, whose refusal
+/// the import reports on its own. The rule covers neither the other table's
+/// rows nor these, so that their entries are not judged by a body it has not
+/// seen. The precondition needs no normaliser, though: an entry signed for
+/// other bytes than its row's body is a problem whatever became of the body,
+/// so the rule covers a refused row whose entry is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyRemovals {
+    /// The table whose bodies the rule reads.
+    pub table: ContentEntity,
+    /// The rows whose body the normaliser refused, but for those whose
     /// entry was signed for other bytes.
-    pub refused: BTreeSet<NonZeroU32>,
+    pub refused: BTreeSet<BodyRow>,
 }
 
-impl PostRemovals {
+impl BodyRemovals {
     /// The rule over `bodies` with the entries of the resolution file.
     ///
-    /// - `bodies`: every legacy post, each with what became of its body.
-    /// - `accepts`: the file's `N7-accept` entries, of the posts at least.
+    /// - `table`: the table of the bodies.
+    /// - `bodies`: every legacy row of it, each with what became of its body.
+    /// - `accepts`: the file's `N7-accept` entries, of `table` at least.
     #[must_use]
-    pub fn new(bodies: &[PostBody<'_>], accepts: &[N7Accept]) -> Self {
-        let signed_for_others = |body: &PostBody<'_>| {
-            let row = BodyRow::Post(body.id);
+    pub fn new(table: ContentEntity, bodies: &[LegacyBody<'_>], accepts: &[N7Accept]) -> Self {
+        let signed_for_others = |body: &LegacyBody<'_>| {
             accepts
                 .iter()
-                .find(|entry| entry.body == row)
+                .find(|entry| entry.body == body.row)
                 .zip(body.source)
                 .is_some_and(|(entry, source)| {
                     entry.expect_content_sha256 != FileDigest::of(source.as_bytes()).0
                 })
         };
         Self {
+            table,
             refused: bodies
                 .iter()
                 .filter(|body| matches!(body.outcome, BodyOutcome::Refused(_)))
                 .filter(|body| !signed_for_others(body))
-                .map(|body| body.id)
+                .map(|body| body.row)
                 .collect(),
         }
     }
 }
 
-impl DefectRule for PostRemovals {
+impl DefectRule for BodyRemovals {
     type Row = BodyFacts;
     type Entry = N7Accept;
     type Resolution = ();
     const DEFECT: DefectId = DefectId::N7;
 
-    /// Every body with an unplanned removal, with the post's public page if
-    /// it is published.
+    /// Every body with an unplanned removal, with its public page if it has
+    /// one.
     fn detect(&self, rows: &[BodyFacts]) -> Vec<Instance<()>> {
         rows.iter()
             .filter(|row| row.unplanned)
             .filter_map(|row| {
-                let instance = Instance::new(Subject::Post(row.id), row.digest()?);
+                let instance = Instance::new(row.row.into(), row.digest()?);
                 Some(instance.with_paths(row.paths()))
             })
             .collect()
     }
 
-    /// The SHA-256 of the post's source body, or `None` for a post that is
-    /// gone or has none.
+    /// The SHA-256 of the row's source body, or `None` for a row that is gone
+    /// or has none.
     fn found(&self, rows: &[BodyFacts], subject: &Subject) -> Option<Value> {
         find(rows, subject).and_then(BodyFacts::digest)
     }
 
-    /// Every post but those of [`Self::refused`].
+    /// Every row of [`Self::table`] but those of [`Self::refused`].
     fn covers(&self, subject: &Subject) -> bool {
-        matches!(subject, Subject::Post(id) if !self.refused.contains(id))
+        let row = match subject {
+            Subject::Post(id) => BodyRow::Post(*id),
+            Subject::Page(id) => BodyRow::Page(*id),
+            // N7 is about bodies alone.
+            Subject::CanteenDay(_)
+            | Subject::CanteenDate(_)
+            | Subject::LabelGroup(_)
+            | Subject::MenuLevel(_) => return false,
+        };
+        row.table() == self.table && !self.refused.contains(&row)
     }
 
     /// The body is accepted as the normaliser leaves it.
@@ -315,13 +353,15 @@ impl fmt::Display for BodiesRefusal {
 
 impl std::error::Error for BodiesRefusal {}
 
-/// Judges the bodies of every legacy post: D4 and N7 through the run's
-/// detector, and N7 again through its own review, whose summary names what
-/// N7 removed (the module documentation).
+/// Judges the bodies of one legacy table: N7, and for the posts D4 before it,
+/// through the run's detector, and N7 again through its own review, whose
+/// summary names what N7 removed (the module documentation).
 ///
 /// - `detector`: the run's defect detector, with its mode and resolution
 ///   file.
-/// - `bodies`: every legacy post, each with what became of its body.
+/// - `table`: the table of the bodies, whose `N7-accept` entries are judged;
+///   the other table's are left to its own review.
+/// - `bodies`: every legacy row of it, each with what became of its body.
 /// - `defects`: the run's Defects part, which gains the D4 and N7 records,
 ///   also when the review stops the run.
 ///
@@ -329,33 +369,37 @@ impl std::error::Error for BodiesRefusal {}
 ///
 /// In `apply`, the first body with an unplanned removal that no entry
 /// accepts, the first entry signed for other bytes, or the first entry
-/// whose post has no body. A dry run lists them all in the summary's
+/// whose row has no body. A dry run lists them all in the summary's
 /// `refusals` and in `defects`, which fails the run at its end; the two name
-/// the same posts, also where the normaliser refused the body of an entry
+/// the same rows, also where the normaliser refused the body of an entry
 /// that was signed for other bytes.
 pub fn review(
     detector: &DefectDetector<'_>,
-    bodies: &[PostBody<'_>],
+    table: ContentEntity,
+    bodies: &[LegacyBody<'_>],
     defects: &mut DefectsPart,
 ) -> Result<N7Summary, BodiesRefusal> {
     let facts: Vec<BodyFacts> = bodies.iter().map(BodyFacts::from).collect();
-    detector
-        .run(&NullBodies, &facts, defects)
-        .map_err(BodiesRefusal::Defect)?;
-    // The pages have their own bodies, so their entries are theirs to meet.
+    // `pages.content` is `NOT NULL`: only a post can be without a body.
+    if table == ContentEntity::Posts {
+        detector
+            .run(&NullBodies, &facts, defects)
+            .map_err(BodiesRefusal::Defect)?;
+    }
+    // The other table has its own bodies, so its entries are its own to meet.
     let accepts: Vec<N7Accept> = detector
         .file()
         .n7_accept
         .iter()
-        .filter(|entry| matches!(entry.body, BodyRow::Post(_)))
+        .filter(|entry| entry.body.table() == table)
         .cloned()
         .collect();
     // Its error waits for the review's, which names the same problem with
     // the removals and their rules.
-    let judged = detector.run(&PostRemovals::new(bodies, &accepts), &facts, defects);
+    let judged = detector.run(&BodyRemovals::new(table, bodies, &accepts), &facts, defects);
     let mut review = N7Review::new(detector.mode(), &accepts);
     for body in bodies {
-        let row = BodyRow::Post(body.id);
+        let row = body.row;
         match (&body.outcome, body.source) {
             (BodyOutcome::Normalised { report, .. }, Some(source)) => {
                 review
@@ -376,9 +420,9 @@ pub fn review(
 /// What the run report says of one body that has something to report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyFindings {
-    /// The post's id.
+    /// The post's or the page's id.
     pub id: NonZeroU32,
-    /// Whether the post is published.
+    /// Whether the live site shows the row's page ([`LegacyBody::path`]).
     pub published: bool,
     /// What the normaliser changed and observed, or why it refused the body.
     pub result: Result<NormaliseReport, Refusal>,
@@ -388,8 +432,8 @@ pub struct BodyFindings {
 /// §11.3), which its Rule hits section and `summary.json` show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodiesPart {
-    /// The target table: `posts`.
-    pub table: &'static str,
+    /// The target table.
+    pub table: ContentEntity,
     /// How many rows have no body (D4).
     pub without_body: usize,
     /// How many bodies the normaliser left byte for byte.
@@ -414,7 +458,7 @@ impl BodiesPart {
     /// - `bodies`: every row of its legacy table, in id order, each with
     ///   what became of its body.
     #[must_use]
-    pub fn new(table: &'static str, bodies: &[PostBody<'_>]) -> Self {
+    pub fn new(table: ContentEntity, bodies: &[LegacyBody<'_>]) -> Self {
         let mut part = Self {
             table,
             without_body: 0,
@@ -449,8 +493,8 @@ impl BodiesPart {
                 }
             };
             part.findings.push(BodyFindings {
-                id: body.id,
-                published: body.published,
+                id: body.row.id(),
+                published: body.path.is_some(),
                 result,
             });
         }
@@ -463,7 +507,8 @@ impl BodiesPart {
     /// images that have no usable alternative text, with the images' places
     /// among those that the import keeps (§7.1): the normaliser lists them
     /// in its output, so an image that it removes does not count. Ids and
-    /// numbers only (ADR 0114).
+    /// numbers only. The sheet shows the lists of the posts' part alone (ADR
+    /// 0114).
     #[must_use]
     pub fn sign_off_lists(&self) -> BodyLists {
         let mut lists = BodyLists::default();
@@ -496,6 +541,22 @@ impl BodiesPart {
     }
 }
 
+/// The tables with bodies that a run did not get to: those of `done` are the
+/// ones it did. The report names them, so that a run which stopped between
+/// the posts and the pages is not read as one that found nothing in the
+/// pages.
+///
+/// - `done`: the tables that the report has a part of.
+#[must_use]
+pub fn tables_left(done: impl IntoIterator<Item = ContentEntity>) -> Vec<&'static str> {
+    let done: Vec<ContentEntity> = done.into_iter().collect();
+    ContentEntity::ALL
+        .into_iter()
+        .filter(|table| !done.contains(table))
+        .map(ContentEntity::as_str)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fmt::Write as _, sync::LazyLock};
@@ -506,7 +567,7 @@ mod tests {
     use crate::domain::{
         content_normalize::renormalise,
         import_mysql::{
-            defects::{DefectOutcome, DefectRecord},
+            defects::{DefectOutcome, DefectRecord, PageSlug},
             options::Mode,
             resolutions::{ResolutionFile, parse},
             signoff::bodies_block,
@@ -528,6 +589,9 @@ mod tests {
     /// two images without alternative text around one that has it.
     const LISTED: &str = r#"<p><a href="https://backend.verseghy-gimnazium.net/admin">backend.verseghy-gimnazium.net backend.verseghy-gimnazium.net</a></p><p><img src="/storage/uploads/a.jpg"></p><p><img src="/storage/uploads/b.jpg" alt="Kép"></p><p><img src="/storage/uploads/c.jpg" alt=" "></p>"#;
 
+    const POSTS: ContentEntity = ContentEntity::Posts;
+    const PAGES: ContentEntity = ContentEntity::Pages;
+
     fn id(number: u32) -> NonZeroU32 {
         NonZeroU32::new(number).expect("a row id")
     }
@@ -541,7 +605,7 @@ mod tests {
 
     /// The published post `number` with `source` as its body, normalised as
     /// the content service does it.
-    fn body(number: u32, source: Option<&'static str>) -> PostBody<'static> {
+    fn body(number: u32, source: Option<&'static str>) -> LegacyBody<'static> {
         let outcome = source.map_or(BodyOutcome::NoBody, |source| {
             let settled = renormalise(source, &SANITIZER).expect("a small body settles");
             BodyOutcome::Normalised {
@@ -549,25 +613,31 @@ mod tests {
                 report: settled.report,
             }
         });
-        PostBody {
-            id: id(number),
-            published: true,
+        LegacyBody {
+            row: BodyRow::Post(id(number)),
+            path: Some(PublicPath::Post(id(number))),
             source,
             outcome,
         }
     }
 
-    fn draft(body: PostBody<'static>) -> PostBody<'static> {
-        PostBody {
-            published: false,
+    fn draft(body: LegacyBody<'static>) -> LegacyBody<'static> {
+        LegacyBody { path: None, ..body }
+    }
+
+    /// `body` as the body of the page with its id, at `/information/oldal`.
+    fn page(body: LegacyBody<'static>) -> LegacyBody<'static> {
+        LegacyBody {
+            row: BodyRow::Page(body.row.id()),
+            path: PageSlug::new("oldal").map(PublicPath::Page),
             ..body
         }
     }
 
-    fn refused(number: u32, source: &'static str) -> PostBody<'static> {
-        PostBody {
-            id: id(number),
-            published: true,
+    fn refused(number: u32, source: &'static str) -> LegacyBody<'static> {
+        LegacyBody {
+            row: BodyRow::Post(id(number)),
+            path: Some(PublicPath::Post(id(number))),
             source: Some(source),
             outcome: BodyOutcome::Refused(refusal()),
         }
@@ -615,8 +685,13 @@ mod tests {
         for mode in [Mode::DryRun, Mode::Apply] {
             let mut part = DefectsPart::default();
             let empty = ResolutionFile::default();
-            let summary = review(&DefectDetector::new(mode, &empty), &bodies, &mut part)
-                .expect("a NULL body stops nothing");
+            let summary = review(
+                &DefectDetector::new(mode, &empty),
+                POSTS,
+                &bodies,
+                &mut part,
+            )
+            .expect("a NULL body stops nothing");
             assert_eq!(summary, N7Summary::default(), "{mode:?}");
             assert_eq!(part.checked(), [DefectId::D4, DefectId::N7]);
             assert_eq!(
@@ -648,6 +723,7 @@ mod tests {
         let mut part = DefectsPart::default();
         let summary = review(
             &DefectDetector::new(Mode::DryRun, &empty),
+            POSTS,
             &bodies,
             &mut part,
         )
@@ -670,6 +746,7 @@ mod tests {
         let mut part = DefectsPart::default();
         let stopped = review(
             &DefectDetector::new(Mode::Apply, &empty),
+            POSTS,
             &bodies,
             &mut part,
         )
@@ -696,6 +773,7 @@ mod tests {
             let mut part = DefectsPart::default();
             let summary = review(
                 &DefectDetector::new(mode, &signed),
+                POSTS,
                 &[body(91, Some(UNPLANNED))],
                 &mut part,
             )
@@ -711,12 +789,88 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_have_n7_and_no_d4_with_their_own_entries_and_paths() {
+        // Post 91's entry is met by the posts' review, and page 7's body is
+        // the one that its own was signed for.
+        let signed = file(&[("post_id", 91, UNPLANNED), ("page_id", 7, UNPLANNED)]);
+        let bodies = [
+            page(body(5, Some(CLEAN))),
+            page(body(7, Some(UNPLANNED))),
+            page(body(91, Some(UNPLANNED))),
+        ];
+        let mut part = DefectsPart::default();
+        let detector = DefectDetector::new(Mode::DryRun, &signed);
+        let summary = review(&detector, PAGES, &bodies, &mut part).expect("a dry run goes on");
+        assert_eq!(part.checked(), [DefectId::N7]);
+        assert_eq!(
+            outcomes(&part, DefectId::N7),
+            [
+                (Subject::Page(id(7)), DefectOutcome::Covered),
+                (Subject::Page(id(91)), DefectOutcome::Uncovered),
+            ]
+        );
+        let paths = &part.records()[0].paths;
+        assert_eq!(
+            paths,
+            &[PublicPath::Page(PageSlug::new("oldal").expect("a slug"))]
+        );
+        assert_eq!(summary.accepted, [BodyRow::Page(id(7))]);
+        assert!(
+            matches!(
+                summary.refusals.as_slice(),
+                [N7Refusal::Unplanned { row, .. }] if *row == BodyRow::Page(id(91))
+            ),
+            "{summary:?}"
+        );
+
+        let detector = DefectDetector::new(Mode::Apply, &signed);
+        let stopped = review(&detector, PAGES, &bodies, &mut DefectsPart::default())
+            .expect_err("apply stops")
+            .to_string();
+        assert!(
+            stopped.starts_with("refusing to import: N7, page 91: the sanitiser removed "),
+            "{stopped}"
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_page_is_gone_is_a_problem_of_the_pages_alone() {
+        let signed = file(&[("page_id", 9, UNPLANNED)]);
+        let detector = DefectDetector::new(Mode::Apply, &signed);
+        review(&detector, POSTS, &[], &mut DefectsPart::default())
+            .expect("the posts leave it to the pages");
+        let stopped =
+            review(&detector, PAGES, &[], &mut DefectsPart::default()).expect_err("no such page");
+        assert!(
+            matches!(
+                stopped,
+                BodiesRefusal::N7(N7Refusal::NoSuchBody { row, .. }) if row == BodyRow::Page(id(9))
+            ),
+            "{stopped:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_page_keeps_its_entry() {
+        let signed = file(&[("page_id", 8, UNPLANNED)]);
+        let bodies = [page(refused(8, UNPLANNED))];
+        let mut part = DefectsPart::default();
+        let detector = DefectDetector::new(Mode::Apply, &signed);
+        let summary = review(&detector, PAGES, &bodies, &mut part)
+            .expect("the row's refusal is the writer's");
+        assert_eq!(summary, N7Summary::default());
+        assert_eq!(outcomes(&part, DefectId::N7), []);
+        assert_eq!(bodies[0].refusal(), Some(TargetRule::Body(refusal())));
+    }
+
+    #[test]
     fn an_entry_whose_post_has_no_body_is_a_problem() {
         let signed = file(&[("post_id", 7, UNPLANNED)]);
         for bodies in [vec![], vec![body(7, None)]] {
             let mut part = DefectsPart::default();
             let stopped = review(
                 &DefectDetector::new(Mode::Apply, &signed),
+                POSTS,
                 &bodies,
                 &mut part,
             )
@@ -744,8 +898,13 @@ mod tests {
         let bodies = [refused(8, UNPLANNED)];
         for mode in [Mode::DryRun, Mode::Apply] {
             let mut part = DefectsPart::default();
-            let summary = review(&DefectDetector::new(mode, &signed), &bodies, &mut part)
-                .expect("the row's refusal is the table writer's");
+            let summary = review(
+                &DefectDetector::new(mode, &signed),
+                POSTS,
+                &bodies,
+                &mut part,
+            )
+            .expect("the row's refusal is the table writer's");
             assert_eq!(summary, N7Summary::default());
             assert_eq!(outcomes(&part, DefectId::N7), []);
         }
@@ -760,6 +919,7 @@ mod tests {
         let mut part = DefectsPart::default();
         let summary = review(
             &DefectDetector::new(Mode::DryRun, &other),
+            POSTS,
             &bodies,
             &mut part,
         )
@@ -793,6 +953,7 @@ mod tests {
 
         let stopped = review(
             &DefectDetector::new(Mode::Apply, &other),
+            POSTS,
             &bodies,
             &mut DefectsPart::default(),
         )
@@ -815,6 +976,13 @@ mod tests {
     }
 
     #[test]
+    fn the_tables_that_a_run_did_not_get_to_are_named() {
+        assert_eq!(tables_left([]), ["posts", "pages"]);
+        assert_eq!(tables_left([POSTS]), ["pages"]);
+        assert_eq!(tables_left([POSTS, PAGES]), Vec::<&str>::new());
+    }
+
+    #[test]
     fn the_report_counts_every_body_and_lists_those_with_findings() {
         let bodies = [
             body(1, None),
@@ -824,7 +992,7 @@ mod tests {
             draft(body(5, Some(LISTED))),
             refused(6, "<p>mély</p>"),
         ];
-        let part = BodiesPart::new("posts", &bodies);
+        let part = BodiesPart::new(POSTS, &bodies);
         assert_eq!(
             (
                 part.without_body,
@@ -863,7 +1031,7 @@ mod tests {
         // without alternative text is the first of those that are kept and
         // the second of the legacy body: the sheet's text says so.
         const DROPPED: &str = r#"<p><img src="https://example.com/a.jpg" alt="Kép"></p><p><img src="/storage/uploads/b.jpg"></p>"#;
-        let part = BodiesPart::new("posts", &[body(5, Some(DROPPED))]);
+        let part = BodiesPart::new(POSTS, &[body(5, Some(DROPPED))]);
         let lists = part.sign_off_lists();
         assert_eq!(
             lists.without_alt,
@@ -904,23 +1072,33 @@ mod tests {
         // Whatever the bodies and the entries, every body is counted once; a
         // dry run collects exactly the unplanned removals without an entry,
         // the entries signed for other bytes, of refused bodies too, and
-        // those of posts without a body; the review and the Defects part
-        // name the same posts; and apply stops if and only if there is one.
+        // those of rows without a body; the review and the Defects part
+        // name the same rows; and apply stops if and only if there is one.
+        // The other table's entries for the same ids change nothing.
         #[test]
         fn every_body_is_counted_and_both_modes_agree(
+            table in prop::sample::select(ContentEntity::ALL.to_vec()),
             kinds in prop::collection::vec(any_body(), 0..12),
         ) {
-            let bodies: Vec<PostBody<'static>> = (1_u32..)
+            let (field, other) = match table {
+                ContentEntity::Posts => ("post_id", "page_id"),
+                ContentEntity::Pages => ("page_id", "post_id"),
+            };
+            let bodies: Vec<LegacyBody<'static>> = (1_u32..)
                 .zip(&kinds)
-                .map(|(number, &(kind, published, _))| PostBody {
-                    published,
-                    ..match KINDS[kind] {
+                .map(|(number, &(kind, published, _))| {
+                    let body = match KINDS[kind] {
                         Some(source) if kind == REFUSED_KIND => refused(number, source),
                         source => body(number, source),
+                    };
+                    match table {
+                        ContentEntity::Pages => page(body),
+                        ContentEntity::Posts if published => body,
+                        ContentEntity::Posts => draft(body),
                     }
                 })
                 .collect();
-            let part = BodiesPart::new("posts", &bodies);
+            let part = BodiesPart::new(table, &bodies);
             prop_assert_eq!(
                 part.without_body + part.unchanged + part.changed + part.refused,
                 bodies.len()
@@ -932,31 +1110,29 @@ mod tests {
                         (true, Some(source)) => source,
                         (true, None) | (false, _) => "<p>Régi</p>",
                     };
-                    Some(("post_id", number, signed))
+                    Some([(field, number, signed), (other, number, "<p>Másik</p>")])
                 })
+                .flatten()
                 .collect();
-            let expected: BTreeSet<NonZeroU32> = (1_u32..)
+            let expected: BTreeSet<BodyRow> = (1_u32..)
                 .zip(&kinds)
                 .filter(|(_, (kind, _, entry))| match entry {
                     Some(signed_for_these) => !signed_for_these || KINDS[*kind].is_none(),
                     None => *kind == UNPLANNED_KIND,
                 })
-                .map(|(number, _)| id(number))
+                .map(|(number, _)| BodyRow::new(table, id(number)))
                 .collect();
             let signed = file(&entries);
             let mut defects = DefectsPart::default();
-            let summary = review(&DefectDetector::new(Mode::DryRun, &signed), &bodies, &mut defects)
+            let summary = review(&DefectDetector::new(Mode::DryRun, &signed), table, &bodies, &mut defects)
                 .expect("a dry run goes on");
-            let refused: BTreeSet<NonZeroU32> = summary
+            let refused: BTreeSet<BodyRow> = summary
                 .refusals
                 .iter()
-                .filter_map(|refusal| match refusal {
+                .map(|refusal| match refusal {
                     N7Refusal::Unplanned { row, .. }
                     | N7Refusal::PreconditionMismatch { row, .. }
-                    | N7Refusal::NoSuchBody { row, .. } => match row {
-                        BodyRow::Post(post) => Some(*post),
-                        BodyRow::Page(_) => None,
-                    },
+                    | N7Refusal::NoSuchBody { row, .. } => *row,
                 })
                 .collect();
             prop_assert_eq!(&refused, &expected);
@@ -968,11 +1144,12 @@ mod tests {
                 .collect();
             prop_assert_eq!(
                 problems,
-                expected.iter().copied().map(Subject::Post).collect::<Vec<_>>()
+                expected.iter().copied().map(Subject::from).collect::<Vec<_>>()
             );
             prop_assert_eq!(defects.conclude().is_ok(), summary.passed());
             let applied = review(
                 &DefectDetector::new(Mode::Apply, &signed),
+                table,
                 &bodies,
                 &mut DefectsPart::default(),
             );

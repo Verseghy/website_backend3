@@ -136,7 +136,10 @@ use toml::{
     value::{Datetime, Offset},
 };
 
-use crate::domain::budapest::{self, CHRONO_TZ_LAST_CHANGE_YEAR};
+use crate::domain::{
+    budapest::{self, CHRONO_TZ_LAST_CHANGE_YEAR},
+    rich_text::integrity::ContentEntity,
+};
 
 /// The schema version that this build reads and writes: the value of the
 /// file's `version` key.
@@ -445,6 +448,37 @@ pub enum BodyRow {
     Post(NonZeroU32),
     /// A page (`pages.id`).
     Page(NonZeroU32),
+}
+
+impl BodyRow {
+    /// Row `id` of `table`.
+    ///
+    /// - `table`: the table of the body.
+    /// - `id`: the row's legacy id.
+    #[must_use]
+    pub const fn new(table: ContentEntity, id: NonZeroU32) -> Self {
+        match table {
+            ContentEntity::Posts => Self::Post(id),
+            ContentEntity::Pages => Self::Page(id),
+        }
+    }
+
+    /// The row's legacy id, which it keeps.
+    #[must_use]
+    pub const fn id(self) -> NonZeroU32 {
+        match self {
+            Self::Post(id) | Self::Page(id) => id,
+        }
+    }
+
+    /// The table that the body is stored in.
+    #[must_use]
+    pub const fn table(self) -> ContentEntity {
+        match self {
+            Self::Post(_) => ContentEntity::Posts,
+            Self::Page(_) => ContentEntity::Pages,
+        }
+    }
 }
 
 /// A parsed and validated resolution file.
@@ -1784,6 +1818,18 @@ mod tests {
     /// `body` after `version = 1`.
     fn v1(body: &str) -> String {
         format!("version = 1\n{body}")
+    }
+
+    #[test]
+    fn a_body_row_is_its_table_and_its_id() {
+        for (row, table, number) in [
+            (BodyRow::Post(id(5)), ContentEntity::Posts, 5),
+            (BodyRow::Page(id(5)), ContentEntity::Pages, 5),
+            (BodyRow::Page(id(u32::MAX)), ContentEntity::Pages, u32::MAX),
+        ] {
+            assert_eq!(BodyRow::new(table, id(number)), row);
+            assert_eq!((row.table(), row.id()), (table, id(number)));
+        }
     }
 
     /// A file with one entry of every section, as an editor writes it.
@@ -3257,6 +3303,18 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
     }
 
     proptest! {
+        // A body's row is told apart by its table and its id, and by nothing
+        // else.
+        #[test]
+        fn a_body_row_keeps_its_table_and_its_id(number in 1_u32..) {
+            let rows = ContentEntity::ALL.map(|table| {
+                let row = BodyRow::new(table, id(number));
+                assert_eq!((row.table(), row.id()), (table, id(number)));
+                row
+            });
+            prop_assert_ne!(rows[0], rows[1]);
+        }
+
         #[test]
         fn a_valid_file_round_trips_through_its_canonical_text(file in any_file()) {
             prop_assert_eq!(parse(&file.to_toml()), Ok(file));

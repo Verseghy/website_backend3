@@ -20,7 +20,9 @@
 use std::fmt;
 
 use super::{resolutions::FileDigest, tables::CheckOutcome};
-use crate::domain::{image_optimise::Dimensions, normalise::InlineImage};
+use crate::domain::{
+    image_optimise::Dimensions, normalise::InlineImage, rich_text::integrity::ContentEntity,
+};
 
 /// How many paths the message of [`InlineImagesRefused`] names; the rest are
 /// counted. The harvested bodies hold 16 inline images in all.
@@ -52,9 +54,12 @@ impl From<&InlineImage> for ExtractedImage {
     }
 }
 
-/// The run report's Files part.
+/// The inline images of one table's bodies in the run report. Its Files
+/// section shows those of all tables together ([`v7_of_all`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineImagesPart {
+    /// The table of the bodies.
+    pub table: ContentEntity,
     /// Every image that left a body, by record and then by number.
     pub files: Vec<ExtractedImage>,
     /// V7 for these files (§10): whether each was read back with the bytes
@@ -66,14 +71,42 @@ pub struct InlineImagesPart {
 impl InlineImagesPart {
     /// The part before the files are written.
     ///
-    /// - `images`: the planned files of every body, in the order of their
-    ///   records.
+    /// - `table`: the table of the bodies.
+    /// - `images`: the planned files of every body of it, in the order of
+    ///   their records.
     #[must_use]
-    pub fn new<'a>(images: impl IntoIterator<Item = &'a InlineImage>) -> Self {
+    pub fn new<'a>(
+        table: ContentEntity,
+        images: impl IntoIterator<Item = &'a InlineImage>,
+    ) -> Self {
         Self {
+            table,
             files: images.into_iter().map(ExtractedImage::from).collect(),
             v7: CheckOutcome::NotRun,
         }
+    }
+}
+
+/// V7 over the inline images of every table with bodies, which the report
+/// shows as one outcome: failed when one table's failed, and passed only when
+/// every table's passed. A run that stopped between two tables has therefore
+/// not run it, whatever the first table's files say.
+///
+/// - `parts`: the parts of the tables whose bodies the run normalised.
+#[must_use]
+pub fn v7_of_all(parts: &[InlineImagesPart]) -> CheckOutcome {
+    if parts.iter().any(|part| part.v7 == CheckOutcome::Failed) {
+        return CheckOutcome::Failed;
+    }
+    let passed = |table: ContentEntity| {
+        parts
+            .iter()
+            .any(|part| part.table == table && part.v7 == CheckOutcome::Passed)
+    };
+    if ContentEntity::ALL.into_iter().all(passed) {
+        CheckOutcome::Passed
+    } else {
+        CheckOutcome::NotRun
     }
 }
 
@@ -148,7 +181,8 @@ mod tests {
             planned("uploads/posts/91/inline-1.jpg", b"egy"),
             planned("uploads/posts/92/inline-1.png", b""),
         ];
-        let part = InlineImagesPart::new(&images);
+        let part = InlineImagesPart::new(ContentEntity::Posts, &images);
+        assert_eq!(part.table, ContentEntity::Posts);
         assert_eq!(part.v7, CheckOutcome::NotRun);
         assert_eq!(
             part.files,
@@ -167,7 +201,31 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(InlineImagesPart::new(&[]).files, []);
+        assert_eq!(InlineImagesPart::new(ContentEntity::Pages, &[]).files, []);
+    }
+
+    #[test]
+    fn v7_passes_only_when_the_files_of_every_table_did() {
+        use CheckOutcome::{Failed, NotRun, Passed};
+        let part = |table, v7| InlineImagesPart {
+            v7,
+            ..InlineImagesPart::new(table, &[])
+        };
+        let posts = |v7| part(ContentEntity::Posts, v7);
+        let pages = |v7| part(ContentEntity::Pages, v7);
+        assert_eq!(v7_of_all(&[]), NotRun);
+        // The run stopped between the posts and the pages.
+        assert_eq!(v7_of_all(&[posts(Passed)]), NotRun);
+        assert_eq!(v7_of_all(&[posts(Failed)]), Failed);
+        for (first, second, all) in [
+            (Passed, Passed, Passed),
+            (Passed, NotRun, NotRun),
+            (Passed, Failed, Failed),
+            (NotRun, NotRun, NotRun),
+            (Failed, NotRun, Failed),
+        ] {
+            assert_eq!(v7_of_all(&[posts(first), pages(second)]), all);
+        }
     }
 
     #[test]
