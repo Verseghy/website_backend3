@@ -1,6 +1,6 @@
 # 0114. Two lists of the posts' bodies on the sign-off sheet
 
-- Status: Accepted (2026-12-22)
+- Status: Amended by [0138](0138-the-pages-on-the-two-lists-of-the-sign-off-sheet.md) (2026-12-24)
 - Decision questions: Q1 (end of the Context), on two lists that the editors' sign-off sheet gains beside the fields that [ADR 0047](0047-import-dry-runs-collect-every-defect-and-refusal.md) §3 names. The change that imports the posts' bodies built the lists as proposed here while the question was open. The maintainer answered it on 2026-12-22 with the recommended option, as item D370 of the third decision register (research: DECISIONS R83 (D370)); the answer stands under the question. It amends the second and third bullets of ADR 0047 §3.
 
 ## Context

@@ -5,11 +5,12 @@
 //!
 //! - A dry run and `apply` over a page whose body holds HTML entities, one at
 //!   its fixed point with a note in its name, one that a signed entry hides,
-//!   with an inline image, one that nothing links and no entry hides, as
-//!   large as the largest legacy page, one with an empty body, and one that
-//!   only the website's own templates link, with an image without alternative
-//!   text: the stored columns with their integrity tag, the revisions, the
-//!   activity entry, the report, D10 on the sign-off sheet, and
+//!   with links to the dead host and inline images, one that nothing links
+//!   and no entry hides, as large as the largest legacy page, one with an
+//!   empty body, and one that only the website's own templates link, with an
+//!   image without alternative text: the stored columns with their integrity
+//!   tag, the revisions, the activity entry, the report, D10 and the lists of
+//!   the bodies on the sign-off sheet, whose numbers are the report's, and
 //!   `content_normalize`, which has nothing left to do (V13).
 //! - What visitors and editors then see: the public page and its absence for
 //!   a hidden one, the admin's record and body, and the history of a page
@@ -19,7 +20,8 @@
 //! - The rows that a rule refuses: a title, a slug that is no address, a slug
 //!   that two pages have, and a body that the normaliser refuses.
 //! - D10's entries, for a page that changed, is linked now, by the menu or by
-//!   the website's templates, or is gone.
+//!   the website's templates, or is gone: `apply` stops between the posts'
+//!   bodies and the pages', and the sheet has no table of the pages.
 //! - A run that stops at the pages, after the posts: the Files part of the
 //!   report says that V7 has not run over all of it, and the next run finds
 //!   the files of the posts and goes through.
@@ -54,7 +56,8 @@ use super::{
     import_inline_images::{SQUARE, STRIPE, base64},
     import_mysql::{Paths, Run, run_reported, start, with_source},
     import_post_bodies::{
-        INDEX_IMAGE, assert_content_normalize_finds_nothing, assert_nothing_written, posts_sql,
+        DEAD_HOST, INDEX_IMAGE, assert_content_normalize_finds_nothing, assert_nothing_written,
+        posts_sql,
     },
     legacy_rows::with_legacy_rows,
 };
@@ -220,10 +223,11 @@ fn bodies_of(run: &Run, table: &str) -> Value {
         .unwrap_or_default()
 }
 
-/// The body of page 7: a picture beside a word with entities, and one alone.
+/// The body of page 7: two links to the dead host, a picture beside a word with
+/// entities, and one alone.
 fn body_with_images() -> String {
     format!(
-        r#"<p>K&eacute;p <img src="data:image/png;base64,{}" alt="Négyzet"></p><p><img src="data:image/png;base64,{}" alt="Csík"></p>"#,
+        r#"{DEAD_HOST}{DEAD_HOST}<p>K&eacute;p <img src="data:image/png;base64,{}" alt="Négyzet"></p><p><img src="data:image/png;base64,{}" alt="Csík"></p>"#,
         base64(SQUARE),
         base64(STRIPE)
     )
@@ -233,7 +237,7 @@ fn body_with_images() -> String {
 /// own (N5b).
 fn stored_with_images() -> String {
     format!(
-        r#"<p>Kép</p><p><img src="/storage/uploads/pages/7/inline-1.png" alt="Négyzet" style="{IMAGE_STYLE}"></p><p><img src="/storage/uploads/pages/7/inline-2.png" alt="Csík" style="{IMAGE_STYLE}"></p>"#
+        r#"{DEAD_HOST}{DEAD_HOST}<p>Kép</p><p><img src="/storage/uploads/pages/7/inline-1.png" alt="Négyzet" style="{IMAGE_STYLE}"></p><p><img src="/storage/uploads/pages/7/inline-2.png" alt="Csík" style="{IMAGE_STYLE}"></p>"#
     )
 }
 
@@ -375,6 +379,80 @@ async fn assert_stored(ctx: &AppContext, rows: &[Row<'_>], bodies: &BTreeMap<u32
     }
 }
 
+/// The rows of a list of the sheet that the pages of [`whole_rows`] should
+/// have, by what the report says of their bodies.
+///
+/// - `rows`: the bodies with something to report, from `summary.json`.
+/// - `cell`: the list's own cell for one of them, or `None` for a body that
+///   is not on the list.
+fn listed_pages(rows: &[Value], cell: impl Fn(&Value) -> Option<String>) -> String {
+    rows.iter()
+        .filter_map(|row| {
+            let slug = whole_rows("", "")
+                .into_iter()
+                .find(|page| row["id"] == page.id)
+                .expect("a page of the source")
+                .slug;
+            Some(format!(
+                "| {} | /information/{slug} | {} |\n",
+                row["id"],
+                cell(row)?
+            ))
+        })
+        .collect()
+}
+
+/// Asserts that the two lists of the sheet say of the pages of [`whole_rows`]
+/// what the report counts (ADR 0138): of page 7 too, which the entry hides and
+/// the live site shows. The source has no post.
+///
+/// - `sheet`: the run's `signoff.md`.
+/// - `rows`: the pages' bodies with something to report, from `summary.json`.
+fn assert_sheet_lists(sheet: &str, rows: &[Value]) {
+    let dead_host = listed_pages(rows, |row| {
+        let seen = row["dead_host"].as_array().expect("a list").iter();
+        let count: u64 = seen
+            .map(|seen| seen["count"].as_u64().expect("a count"))
+            .sum();
+        (count > 0).then(|| count.to_string())
+    });
+    assert_eq!(dead_host, "| 7 | /information/regi-oldal | 2 |\n");
+    let without_alt = listed_pages(rows, |row| {
+        let images = row["images_without_alt"].as_array().expect("a list").iter();
+        let places: Vec<String> = images.map(|image| image["position"].to_string()).collect();
+        (!places.is_empty()).then(|| places.join(", "))
+    });
+    assert_eq!(
+        without_alt,
+        "| 13 | /information/akadalymentesitesi-nyilatkozat | 1 |\n"
+    );
+    let list = |heading, text, head, rows| {
+        format!(
+            "\n## {heading}\n\n{text}\n\n### Bejegyzések\n\n{}\n\n### Oldalak\n\n{head}{rows}",
+            signoff::NO_POST
+        )
+    };
+    let lists = [
+        list(
+            signoff::DEAD_HOST_HEADING,
+            signoff::DEAD_HOST_TEXT,
+            signoff::DEAD_HOST_TABLE_HEAD,
+            dead_host,
+        ),
+        list(
+            signoff::WITHOUT_ALT_HEADING,
+            signoff::WITHOUT_ALT_TEXT,
+            signoff::WITHOUT_ALT_TABLE_HEAD,
+            without_alt,
+        ),
+    ];
+    assert!(sheet.ends_with(&lists.concat()), "{sheet}");
+    // No address and no text of a body on the sheet, which leaves staging.
+    for private in ["/admin", "Belépés", "uploads"] {
+        assert!(!sheet.contains(private), "{private} in {sheet}");
+    }
+}
+
 /// Asserts what the report and the sheet of [`whole_rows`] say.
 fn assert_report(run: &Run, largest: &str) {
     let files = [("inline-1.png", SQUARE), ("inline-2.png", STRIPE)];
@@ -460,9 +538,7 @@ fn assert_report(run: &Run, largest: &str) {
     ] {
         assert!(run.sheet.contains(line), "{line} in {}", run.sheet);
     }
-    // Page 13 is on the sheet neither as a page that nothing links nor in
-    // the list of the images, which is about the posts alone (ADR 0114).
-    assert!(!run.sheet.contains("\n| 13 |"), "{}", run.sheet);
+    assert_sheet_lists(&run.sheet, bodies["rows"].as_array().expect("a list"));
     // No title, name or body in a report.
     for text in [&run.summary.to_string(), &run.markdown, &run.sheet] {
         for private in [
@@ -874,6 +950,8 @@ async fn an_entry_that_no_longer_fits_its_page_stops_apply() {
                 let message = run.error.clone().expect("the dry run fails at its end");
                 assert!(message.contains(&format!("D10 page {id}")), "{message}");
                 assert_eq!(run.table("pages")["rows"], 4, "page {id}");
+                let of_the_pages = format!("\n\n### Oldalak\n\n{}\n", signoff::NO_PAGE);
+                assert_eq!(run.sheet.matches(&of_the_pages).count(), 2, "{}", run.sheet);
                 let records = run.summary["defects"]["records"]
                     .as_array()
                     .expect("a list")
@@ -893,6 +971,15 @@ async fn an_entry_that_no_longer_fits_its_page_stops_apply() {
                     "{message}"
                 );
                 assert_eq!(run.table("pages"), Value::Null, "page {id}");
+                // It stopped between the posts' bodies and the pages': the
+                // sheet has the lists, says that the run stopped, and does
+                // not say that no page is on them (ADR 0138).
+                let posts = format!("\n\n### Bejegyzések\n\n{}\n", signoff::NO_POST);
+                assert_eq!(run.sheet.matches(&posts).count(), 2, "{}", run.sheet);
+                assert!(run.sheet.contains(signoff::INCOMPLETE), "{}", run.sheet);
+                for of_the_pages in ["### Oldalak", signoff::NO_PAGE] {
+                    assert!(!run.sheet.contains(of_the_pages), "{}", run.sheet);
+                }
                 assert_nothing_written(&ctx, "apply").await;
             }
         })
