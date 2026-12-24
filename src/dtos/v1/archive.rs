@@ -4,9 +4,10 @@
 //! - [`ArchiveMonth`] is one calendar month that has published posts, with
 //!   their number, the item of `GET /api/v1/archive` (§7.6), whose answer is
 //!   an array of them.
-//! - [`ArchiveMonthPath`] describes the two path parameters of
-//!   `GET /api/v1/archive/{year}/{month}` (§7.7) for the document. The
-//!   handler reads them as text and checks them with
+//! - [`MonthPath`] describes the two path parameters of
+//!   `GET /api/v1/archive/{year}/{month}` (§7.7) for the document, and those
+//!   of `GET /api/v1/events/{year}/{month}` (§7.10), which name a month the
+//!   same way. The handlers read them as text and check them with
 //!   `crate::domain::v1_params::year_month`, so that every refused value gets
 //!   the same `400 invalid_date` (§2.5), whatever axum would make of it.
 //!
@@ -55,15 +56,16 @@ impl ArchiveMonth {
     }
 }
 
-/// The path parameters of one calendar month (public-api.md §2.5, §7.7).
-// For the document only: the handler reads both segments as text and checks
+/// The path parameters of one calendar month (public-api.md §2.5, §7.7,
+/// §7.10).
+// For the document only: the handlers read both segments as text and check
 // them with `v1_params::year_month`, so that a value that is no number, or
 // one that the types below could not hold, is the same `400 invalid_date`
 // (§2.5), never axum's own rejection. The types bound nothing the check does
 // not: `minimum` and `maximum` are §2.5's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoParams)]
 #[into_params(parameter_in = Path)]
-pub struct ArchiveMonthPath {
+pub struct MonthPath {
     /// The calendar year, 1 to 9999.
     #[param(minimum = 1, maximum = 9999)]
     pub year: u16,
@@ -117,7 +119,7 @@ mod tests {
 
     #[test]
     fn the_document_names_the_two_path_parameters_and_their_bounds() {
-        let parameters = ArchiveMonthPath::into_params(|| None);
+        let parameters = MonthPath::into_params(|| None);
         let parameters = serde_json::to_value(parameters).expect("serializes");
         for (index, name, maximum) in [(0, "year", 9999), (1, "month", 12)] {
             let parameter = &parameters[index];

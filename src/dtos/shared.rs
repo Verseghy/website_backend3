@@ -41,11 +41,12 @@
 //! first public DTO that uses each type: that endpoint's response-shape test
 //! is what checks a schema against the JSON that serde writes (ADR 0005 §4).
 //! [`CalendarDate`]'s came with the canteen week, `CanteenDay.date`
-//! (public-api.md §6.6), [`EventWallTime`]'s comes with the events. The
-//! derive would publish the type's doc comment as the schema's description
-//! (rules 3 and 5), and that comment is written for the admin, whose binding
-//! carries it, so the schema has a description of its own, written for API
-//! users ([`CALENDAR_DATE_DESCRIPTION`]), and the binding stays as it is.
+//! (public-api.md §6.6), [`EventWallTime`]'s with the events, `Event.dateFrom`
+//! and `dateTo` (§6.7). The derive would publish the type's doc comment as the
+//! schema's description (rules 3 and 5), and that comment is written for the
+//! admin, whose binding carries it, so each schema has a description of its
+//! own, written for API users ([`CALENDAR_DATE_DESCRIPTION`],
+//! [`EVENT_WALL_TIME_DESCRIPTION`]), and the bindings stay as they are.
 
 use std::{fmt, marker::PhantomData, str::FromStr};
 
@@ -161,19 +162,34 @@ impl CalendarDate {
 /// to 02:59 on the last Sunday of March) is refused on its field, and a time
 /// of the repeated autumn hour means its first occurrence, summer time.
 // The doc comment above goes into the TypeScript binding and is written for
-// the admin ("send it back", "refused on its field"); the public slice that
-// derives `ToSchema` rewords it for API users too, or sets
-// `#[schema(description = ...)]`, since the derive publishes it (as on
-// `CalendarDate`). No `PartialOrd` or `Ord` on purpose: in the repeated autumn
-// hour, wall-time order differs from time order (02:45 summer time comes
-// before 02:15 winter time), so lists sort by the stored instant, never by
-// this value. The field is private: every constructor checks the form. The
-// name stays `EventWallTime` although a notice's end uses it too: the
-// maintainer's answer names it (research: DECISIONS R62 (D279)), and a
-// rename would move the events' binding, which the admin imports by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TS)]
+// the admin ("send it back", "refused on its field"), so the `ToSchema`
+// derive publishes a text of its own, and describes the chrono type as a
+// string of the form's pattern, both as on `CalendarDate`. No `PartialOrd` or
+// `Ord` on purpose: in the repeated autumn hour, wall-time order differs from
+// time order (02:45 summer time comes before 02:15 winter time), so lists
+// sort by the stored instant, never by this value. The field is private:
+// every constructor checks the form. The name stays `EventWallTime` although
+// a notice's end uses it too: the maintainer's answer names it (research:
+// DECISIONS R62 (D279)), and a rename would move the events' binding, which
+// the admin imports by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TS, ToSchema)]
 #[ts(export, export_to = "../admin/src/bindings/", type = "string")]
+#[schema(
+    value_type = String,
+    pattern = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+    example = "2026-09-28 08:00:00",
+    description = EVENT_WALL_TIME_DESCRIPTION
+)]
 pub struct EventWallTime(NaiveDateTime);
+
+/// The OpenAPI description of [`EventWallTime`], written for API users: whose
+/// clock the time is, its form, and how to read it without moving it to
+/// another hour or day (public-api.md §2.2, §4).
+pub const EVENT_WALL_TIME_DESCRIPTION: &str = "A date and time of day as the school's clocks show \
+     them (Europe/Budapest), written `YYYY-MM-DD HH:MM:SS`, such as `2026-09-28 08:00:00`, in \
+     whole seconds, with no `T`, no fraction and no offset. Show it as it is, whatever the \
+     reader's time zone. In the hour that the clocks repeat when summer time ends, two moments an \
+     hour apart have the same text.";
 
 impl EventWallTime {
     /// A wall time as it goes on the wire.
@@ -682,6 +698,8 @@ mod tests {
         // The binding keeps the admin's doc comment, not the OpenAPI text.
         let docs = CalendarDate::docs().expect("the type's doc comment");
         assert!(docs.contains("send it back in the same form"), "{docs}");
+        let docs = EventWallTime::docs().expect("the type's doc comment");
+        assert!(docs.contains("send it back in the same form"), "{docs}");
     }
 
     #[test]
@@ -707,6 +725,33 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<CalendarDate>(schema["example"].clone()).ok(),
             Some(day("2026-09-01"))
+        );
+    }
+
+    #[test]
+    fn the_openapi_schema_of_an_event_wall_time_is_a_string_of_its_form() {
+        use utoipa::PartialSchema;
+
+        // openapi-spike.md §3, rule 3, as for the calendar date.
+        let schema = serde_json::to_value(EventWallTime::schema()).expect("serializes");
+        assert_eq!(schema["type"], json!("string"));
+        assert_eq!(
+            schema["pattern"],
+            json!(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        );
+        // No `date-time`, the format of an RFC 3339 instant.
+        assert!(schema.get("format").is_none(), "{schema}");
+        let description = schema["description"].as_str().expect("a description");
+        assert!(
+            description.contains("`YYYY-MM-DD HH:MM:SS`")
+                && description.contains("Europe/Budapest"),
+            "{description}"
+        );
+        assert!(!description.contains("send it back"), "{description}");
+        // The example is a wall time that the type reads.
+        assert_eq!(
+            serde_json::from_value::<EventWallTime>(schema["example"].clone()).ok(),
+            Some(wall("2026-09-28 08:00:00"))
         );
     }
 
@@ -761,6 +806,13 @@ mod tests {
                 n.year(), n.month(), n.day(), n.hour(), n.minute(), n.second()
             ));
             prop_assert_eq!(serde_json::from_value::<EventWallTime>(value.clone()).ok(), Some(w));
+            // The OpenAPI pattern, `^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$`,
+            // holds for it.
+            let form: String = text
+                .chars()
+                .map(|c| if c.is_ascii_digit() { 'd' } else { c })
+                .collect();
+            prop_assert_eq!(form, "dddd-dd-dd dd:dd:dd");
         }
 
         // Only the one text of a value is read: any string that is read is

@@ -1,5 +1,7 @@
 //! The `events` model (parity EVT-01, EVT-03; ADR 0010, ADR 0011 §3,
-//! ADR 0020 §3 and §4): the live finders leave trashed events out; a page of
+//! ADR 0020 §3 and §4): the live finders leave trashed events out; the
+//! public calendar's finder takes an event that ends at the start of its range
+//! and none that starts at the end, by start and then by id; a page of
 //! the list comes by start, the latest first, with the id tie-break, sorted
 //! by the stored instant even in the repeated autumn hour, and filtered and
 //! searched as the checked query asks; `App::truncate` empties the table;
@@ -120,6 +122,49 @@ async fn the_live_finders_leave_trashed_events_out() {
         }
         assert_eq!(page(db, "").await, (vec![1], 1));
         assert_eq!(page(db, "q=barack").await, (vec![], 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_events_that_touch_a_range_end_in_it_or_later_and_start_before_its_end() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let range = utc("2026-09-01T08:00:00Z")..utc("2026-09-01T10:00:00Z");
+        for (id, start, end) in [
+            // Out: it ends a microsecond, the smallest step of the column,
+            // before the range, and the other starts exactly at its end.
+            (1, "07:00:00", "07:59:59.999999"),
+            (2, "10:00:00", "11:00:00"),
+            // In: it ends exactly at the start, starts a microsecond before
+            // the end, holds the whole range, and lies inside it.
+            (3, "07:00:00", "08:00:00"),
+            (4, "09:59:59.999999", "11:00:00"),
+            (5, "06:00:00", "12:00:00"),
+            (8, "09:00:00", "09:30:00"),
+            // The same start as the one before, with a lower id.
+            (7, "09:00:00", "09:00:00"),
+            // In the trash.
+            (6, "09:00:00", "09:30:00"),
+        ] {
+            let (start, end) = (
+                format!("2026-09-01 {start}+00"),
+                format!("2026-09-01 {end}+00"),
+            );
+            event(db, id, &format!("Próba {id}"), None, (&start, &end)).await;
+        }
+        trash(db, 6).await;
+        let touching = |instants| async move {
+            Model::find_live_touching(db, instants)
+                .await
+                .expect("the events")
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(touching(range).await, [5, 3, 7, 8, 4]);
+        let later = utc("2026-09-02T08:00:00Z")..utc("2026-09-02T10:00:00Z");
+        assert_eq!(touching(later).await, Vec::<i64>::new());
     })
     .await;
 }

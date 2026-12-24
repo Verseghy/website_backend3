@@ -69,7 +69,7 @@ use crate::{
         v1_params::{self, MONTH_PARAM, Rejection},
     },
     dtos::v1::{
-        archive::{ArchiveMonth, ArchiveMonthPath},
+        archive::{ArchiveMonth, MonthPath},
         error::Error as PublicError,
         posts::PostSummary,
     },
@@ -96,11 +96,12 @@ pub fn routes() -> Routes {
 }
 
 /// The month that the path names, or the rejection of the first of its two
-/// segments that is wrong.
+/// segments that is wrong. The path of a month's events (`super::events`)
+/// has the same two segments and is read here too.
 ///
 /// - `path`: the two segments as text, or why axum could not decode them
 ///   (percent-encoded bytes that are not UTF-8), which is not digits either.
-fn month_of_path(
+pub(super) fn month_of_path(
     path: std::result::Result<Path<(String, String)>, PathRejection>,
 ) -> std::result::Result<CalendarMonth, Rejection> {
     let Path((year, month)) = path.map_err(|rejection| undecodable(&rejection))?;
@@ -201,7 +202,7 @@ pub(crate) async fn index(State(ctx): State<AppContext>) -> HandlerResult {
     path = MONTH_ROUTE,
     tag = "archive",
     operation_id = "listArchiveMonthPosts",
-    params(ArchiveMonthPath),
+    params(MonthPath),
     responses(
         (
             status = 200,

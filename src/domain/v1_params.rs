@@ -439,7 +439,8 @@ fn public_week(week: Result<CanteenWeek, WeekError>) -> Option<IsoWeek> {
 }
 
 /// Checks the path `{year}` and `{month}` of
-/// `GET /api/v1/archive/{year}/{month}` (public-api.md §2.5, §7.7).
+/// `GET /api/v1/archive/{year}/{month}` and
+/// `GET /api/v1/events/{year}/{month}` (public-api.md §2.5, §7.7, §7.10).
 ///
 /// - `year`: the year's path segment, as axum decoded it.
 /// - `month`: the month's path segment, as axum decoded it.

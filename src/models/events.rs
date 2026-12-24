@@ -22,6 +22,11 @@
 //! `crate::domain::events::EventInput::check`, and the seed's by
 //! `crate::domain::budapest`, the one conversion module (ADR 0010 point 5).
 //!
+//! **The public calendar** reads the live events that touch a range of
+//! instants ([`Model::find_live_touching`], public-api.md §7.10, parity
+//! EVT-05), the range that `crate::domain::calendar_month` converts from a
+//! month's grid. No SQL here works out a day, a week or a month.
+//!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
 //! [`crate::domain::events::EventInput`], the only value they write, so a
@@ -59,8 +64,12 @@
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): an event goes out only through
-//! `crate::dtos::admin::events::EventResponse`.
+//! `crate::dtos::admin::events::EventResponse` and, publicly, through
+//! `crate::dtos::v1::events::Event`.
 
+use core::ops::Range;
+
+use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, PaginatorTrait, Select,
@@ -182,6 +191,45 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The live events that touch `instants`, the earliest start first, and
+    /// of two that start at one instant the lower id first: what the public
+    /// calendar shows on a month's grid (public-api.md §7.10, ADR 0010 point
+    /// 8, parity EVT-05).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `instants`: the grid, from its first instant to the first one after
+    ///   it (`CalendarMonth::grid_bounds`).
+    ///
+    /// An event touches the range when it ends at or after its start and
+    /// starts before its end, so the start is inclusive for the event's end
+    /// and the end is exclusive for its start (§7.10). An event that starts
+    /// before the range and ends after it touches it too. Not paged and not
+    /// capped (§10).
+    ///
+    /// One query, which compares the bare columns, so that the index
+    /// `events_starts_at_ends_at_idx`, made for it, can serve it; PostgreSQL
+    /// uses it where it saves reads, for the older months of a long
+    /// calendar, and scans a table as small as the school's.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_touching<C>(
+        db: &C,
+        instants: Range<DateTime<Utc>>,
+    ) -> ModelResult<Vec<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live()
+            .filter(Column::EndsAt.gte(instants.start.fixed_offset()))
+            .filter(Column::StartsAt.lt(instants.end.fixed_offset()))
+            .order_by_asc(Column::StartsAt)
+            .order_by_asc(Column::Id)
+            .all(db)
+            .await?)
+    }
+
     /// The select of every event in the trash.
     #[must_use]
     pub fn find_trashed() -> Select<Entity> {
@@ -261,10 +309,7 @@ impl Model {
     /// # Errors
     ///
     /// A database error.
-    pub async fn ending_from_with_trashed<C>(
-        db: &C,
-        from: chrono::DateTime<chrono::Utc>,
-    ) -> ModelResult<Vec<Self>>
+    pub async fn ending_from_with_trashed<C>(db: &C, from: DateTime<Utc>) -> ModelResult<Vec<Self>>
     where
         C: ConnectionTrait,
     {

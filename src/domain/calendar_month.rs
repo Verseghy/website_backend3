@@ -1,12 +1,13 @@
 //! The calendar months of the public API (public-api.md §2.5, §4, §7.6,
-//! §7.7; ADR 0010; parity POS-H03, PUB-06, PUB-07).
+//! §7.7, §7.10; ADR 0010; parity POS-H03, PUB-06, PUB-07, EVT-05, PUB-09).
 //!
 //! The site's archive page lists the months that have published posts and
-//! opens one of them at a time. A month there is a month of the school's
-//! calendar, Europe/Budapest, while a post's date is stored as an instant,
-//! the Budapest midnight of its day (ADR 0010 point 2). This module holds the
-//! month and what connects it with those instants, so that no query and no
-//! handler works out a month by itself:
+//! opens one of them at a time, and its calendar shows the events of one
+//! month at a time. A month there is a month of the school's calendar,
+//! Europe/Budapest, while a post's date is stored as an instant, the Budapest
+//! midnight of its day (ADR 0010 point 2), and so are an event's start and
+//! end (point 1). This module holds the month and what connects it with those
+//! instants, so that no query and no handler works out a month by itself:
 //!
 //! - [`CalendarMonth`] is one month of the years 1 to 9999, the years that a
 //!   public path may name (DEC-13), built from its two numbers
@@ -18,20 +19,30 @@
 //!   lies in the range, so `first day of month <= date < first day of next
 //!   month` (§7.7) is a comparison of the bare column with two values, which
 //!   an index of the column serves.
+//! - [`CalendarMonth::grid_bounds`] gives the month's calendar grid the same
+//!   way: the whole weeks, Monday to Sunday, that hold a day of the month,
+//!   which the site's calendar draws as its rows (§7.10). It runs from the
+//!   Budapest midnight of the first Monday of [`CalendarMonth::grid_days`] to
+//!   that of the Monday after the last Sunday, so that the events of that
+//!   Sunday are on the grid and no spare week is (§13, row 5).
 //!
 //! **Why the end is the next month's first day** and not the last day: it
 //! needs no table of month lengths, December rolls over into January of the
 //! next year like every other month into its next one, and no instant between
-//! two months belongs to neither.
+//! two months belongs to neither. The grid's end is the day after its last
+//! Sunday for the same reasons.
 //!
-//! **Every month has both bounds.** The midnights come from
+//! **Every month has its bounds and its grid's.** The midnights come from
 //! [`super::budapest::date_to_midnight`], the one conversion of a day to its
 //! instant (ADR 0010 point 5). That function refuses the few days on which
-//! the clocks skipped 00:00 (1954-05-23 and four Sundays from 1980 to 1983),
-//! and none of them is the first of a month. On the two firsts whose midnight
-//! came twice, 1916-10-01 and 1945-11-01, it takes the earlier one, where the
-//! day starts. The end of December 9999 is the first day of the year 10000,
-//! which chrono holds and PostgreSQL's `timestamptz` too. A test walks every
+//! the clocks skipped 00:00 (1954-05-23 and four from 1980 to 1983), and none
+//! of them is the first of a month or a Monday: each was a Sunday. On the two
+//! firsts whose midnight came twice, 1916-10-01 and 1945-11-01, it takes the
+//! earlier one, where the day starts; no Monday's midnight came twice. The
+//! end of December 9999 is the first day of the year 10000, and its grid's
+//! end the third; the grid of January of the year 1 starts on that month's
+//! first day, a Monday, whose midnight is still the year 1 BC in UTC. chrono
+//! holds all of these, and PostgreSQL's `timestamptz` too. A test walks every
 //! month of the 9999 years, so "no year in 1 to 9999 and no month in 1 to 12
 //! errors" (§16.1).
 //!
@@ -39,11 +50,13 @@
 //! day after 31 December of `super::budapest::CHRONO_TZ_LAST_CHANGE_YEAR`,
 //! where chrono-tz's table ends (ADR 0041 §2), so such a month holds no post,
 //! and the public paths keep taking the years up to 9999 (research: DECISIONS
-//! R25 (D122)).
+//! R25 (D122)). An event may be stored in such a month, because a wall time is
+//! an instant and no calendar day: its times and the grid's bounds go through
+//! the same table, so it is found in the month that it is shown in.
 
 use core::ops::Range;
 
-use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc, Weekday};
 
 use super::{
     budapest::{self, BudapestTimeError},
@@ -131,15 +144,67 @@ impl CalendarMonth {
     /// would mean that a new release of the time zone data moved a change of
     /// the clocks to the first of a month.
     pub fn bounds(self) -> Result<Range<DateTime<Utc>>, BudapestTimeError> {
-        let start = budapest::date_to_midnight(self.first_day)?;
-        let end = budapest::date_to_midnight(self.next_first_day())?;
-        Ok(start..end)
+        midnights(&(self.first_day..self.next_first_day()))
     }
+
+    /// The days of the month's calendar grid (public-api.md §7.10): from the
+    /// Monday on or before the first of the month, included, to the first
+    /// Monday on or after the first of the next month, excluded.
+    ///
+    /// They are the whole weeks, Monday to Sunday, that hold a day of the
+    /// month: 28, 35 or 42 days. The days before the first and after the last
+    /// of the month are those of its neighbours, whose grids hold them too.
+    ///
+    /// The sums never fail: at most six days are taken from a first day of
+    /// the years 1 to 9999 or added to one, up to 10000-01-03, far inside
+    /// chrono's range.
+    #[must_use]
+    pub fn grid_days(self) -> Range<NaiveDate> {
+        let next = self.next_first_day();
+        // `days_since` counts forward from the given weekday to its own, 0 to
+        // 6: 0 when the day is a Monday itself.
+        let before = self.first_day.weekday().days_since(Weekday::Mon);
+        let after = Weekday::Mon.days_since(next.weekday());
+        self.first_day - Days::new(before.into())..next + Days::new(after.into())
+    }
+
+    /// The month's calendar grid as a range of instants (public-api.md
+    /// §7.10): from the Budapest midnight of the first day of
+    /// [`Self::grid_days`], included, to that of its end, excluded.
+    ///
+    /// An event is on the grid when it ends at or after the start and starts
+    /// before the end (ADR 0010 point 8). As in [`Self::bounds`], the
+    /// bounds are compared with stored instants and never stored, so they are
+    /// converted for every year.
+    ///
+    /// # Errors
+    ///
+    /// The conversion's error for a Monday without a midnight. No month of
+    /// the years 1 to 9999 has one at an end of its grid (the module
+    /// documentation), so an error would mean that a new release of the time
+    /// zone data moved a change of the clocks to a Monday's midnight.
+    pub fn grid_bounds(self) -> Result<Range<DateTime<Utc>>, BudapestTimeError> {
+        midnights(&self.grid_days())
+    }
+}
+
+/// A half-open range of calendar days as the range of instants between their
+/// Budapest midnights.
+///
+/// - `days`: the first day, and the day after the last one.
+///
+/// # Errors
+///
+/// The error of `budapest::date_to_midnight` for an end without a midnight.
+fn midnights(days: &Range<NaiveDate>) -> Result<Range<DateTime<Utc>>, BudapestTimeError> {
+    let start = budapest::date_to_midnight(days.start)?;
+    let end = budapest::date_to_midnight(days.end)?;
+    Ok(start..end)
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Days;
+    use chrono::{NaiveTime, TimeDelta};
     use proptest::prelude::*;
 
     use super::*;
@@ -288,7 +353,176 @@ mod tests {
         }
     }
 
+    /// The first day of the grid of `year`-`month` and the day after its last,
+    /// as text.
+    fn grid_of(year: i32, month: u32) -> (String, String) {
+        let days = month_of(year, month).grid_days();
+        (days.start.to_string(), days.end.to_string())
+    }
+
+    #[test]
+    fn a_grid_is_the_whole_weeks_that_hold_a_day_of_the_month() {
+        for (year, month, start, end) in [
+            // The table of public-api.md §7.10: a month that starts on a
+            // Tuesday, one that ends on a Sunday, and one of exactly four
+            // weeks, which needs no day of its neighbours.
+            (2026, 9, "2026-08-31", "2026-10-05"),
+            (2026, 5, "2026-04-27", "2026-06-01"),
+            (2027, 2, "2027-02-01", "2027-03-01"),
+            // Six weeks: 31 days that start on a Sunday.
+            (2026, 3, "2026-02-23", "2026-04-06"),
+            // Over the end of a year, at each side.
+            (2026, 1, "2025-12-29", "2026-02-02"),
+            (2026, 12, "2026-11-30", "2027-01-04"),
+            // A leap day.
+            (2024, 2, "2024-01-29", "2024-03-04"),
+            // The first month starts on a Monday, so no grid needs a day
+            // before the year 1; the last one ends in the year 10000, which
+            // chrono writes with a sign.
+            (1, 1, "0001-01-01", "0001-02-05"),
+            (9999, 12, "9999-11-29", "+10000-01-03"),
+        ] {
+            assert_eq!(
+                grid_of(year, month),
+                (start.to_owned(), end.to_owned()),
+                "{year}-{month}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_grid_s_bounds_are_the_budapest_midnights_of_two_mondays() {
+        for (year, month, start, end) in [
+            // Summer time at both ends, 22:00 UTC of the day before.
+            (2026, 9, "2026-08-30T22:00:00Z", "2026-10-04T22:00:00Z"),
+            (2026, 5, "2026-04-26T22:00:00Z", "2026-05-31T22:00:00Z"),
+            // Winter time at both ends, 23:00 UTC.
+            (2027, 2, "2027-01-31T23:00:00Z", "2027-02-28T23:00:00Z"),
+            // The clocks change inside: five weeks and an hour in October,
+            // and six weeks less an hour in March.
+            (2026, 10, "2026-09-27T22:00:00Z", "2026-11-01T23:00:00Z"),
+            (2026, 3, "2026-02-22T23:00:00Z", "2026-04-05T22:00:00Z"),
+            // The Sundays whose midnight the clocks skipped or gave twice
+            // are inside a grid, never at its end: 1980-04-06, 1980-09-28.
+            (1980, 4, "1980-03-30T23:00:00Z", "1980-05-04T22:00:00Z"),
+            (1980, 9, "1980-08-31T22:00:00Z", "1980-10-05T23:00:00Z"),
+            // Before 1890 Budapest kept its local mean time, 1:16:20 ahead
+            // of UTC: the first grid starts in the year 1 BC in UTC.
+            (1, 1, "0000-12-31T22:43:40Z", "0001-02-04T22:43:40Z"),
+            (9999, 12, "9999-11-28T23:00:00Z", "+10000-01-02T23:00:00Z"),
+        ] {
+            assert_eq!(
+                month_of(year, month).grid_bounds(),
+                Ok(utc(start)..utc(end)),
+                "{year}-{month}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_month_of_the_years_1_to_9999_has_a_grid_from_one_monday_to_another() {
+        // public-api.md §16.1, for every month rather than for a sample: "no
+        // year in 1 to 9999 and no month in 1 to 12 errors" and "the grid
+        // always starts on a Monday at local midnight and covers the whole
+        // month".
+        let hour = TimeDelta::hours(1);
+        let mut previous_end: Option<NaiveDate> = None;
+        for year in FIRST_YEAR..=LAST_YEAR {
+            for number in 1..=LAST_MONTH {
+                let month = month_of(year, number);
+                let days = month.grid_days();
+                assert!(
+                    [28, 35, 42].contains(&(days.end - days.start).num_days()),
+                    "{year}-{number}: {days:?}"
+                );
+                let grid = month
+                    .grid_bounds()
+                    .unwrap_or_else(|error| panic!("{year}-{number}: {error}"));
+                for (instant, monday) in [(grid.start, days.start), (grid.end, days.end)] {
+                    let wall = budapest::instant_to_wall(instant).expect("a wall time");
+                    assert_eq!(wall, monday.and_time(NaiveTime::MIN), "{year}-{number}");
+                    assert_eq!(monday.weekday(), Weekday::Mon, "{year}-{number}");
+                    // No such midnight came twice, so an event at 00:00 of the
+                    // day is on one side of the bound, whichever 00:00 it is.
+                    let later = budapest::instant_to_wall(instant + hour).expect("a wall time");
+                    assert_ne!(later, wall, "{year}-{number}");
+                }
+                let bounds = month.bounds().expect("bounds");
+                assert!(
+                    grid.start <= bounds.start && bounds.end <= grid.end,
+                    "{year}-{number}"
+                );
+                // Two neighbouring grids meet, or share the one week that
+                // holds days of both months: no day lies between them.
+                if let Some(end) = previous_end {
+                    assert!(
+                        [0, 7].contains(&(end - days.start).num_days()),
+                        "{year}-{number}: {days:?} after {end}"
+                    );
+                }
+                previous_end = Some(days.end);
+            }
+        }
+    }
+
     proptest! {
+        #[test]
+        fn a_grid_starts_on_a_monday_at_midnight_and_covers_its_month(
+            year in 1_i32..=9999,
+            month in 1_u32..=12,
+        ) {
+            // public-api.md §16.1.
+            let month = month_of(year, month);
+            let days = month.grid_days();
+            prop_assert_eq!(days.start.weekday(), Weekday::Mon);
+            prop_assert_eq!(days.end.weekday(), Weekday::Mon);
+            // It holds the first and the last day of the month, and less
+            // than a week before the one and after the other.
+            let week = TimeDelta::days(7);
+            prop_assert!(days.start <= month.first_day());
+            prop_assert!(month.first_day() - days.start < week);
+            prop_assert!(month.next_first_day() <= days.end);
+            prop_assert!(days.end - month.next_first_day() < week);
+            let grid = month.grid_bounds();
+            prop_assert_eq!(
+                grid,
+                Ok(budapest::date_to_midnight(days.start).expect("a midnight")
+                    ..budapest::date_to_midnight(days.end).expect("a midnight"))
+            );
+        }
+
+        #[test]
+        fn every_day_is_on_the_grid_of_its_own_month_and_of_no_month_two_away(
+            // 0001-01-01 to 9999-12-31, as days since the first.
+            offset in 0_u64..3_652_059,
+        ) {
+            let day = day("0001-01-01") + Days::new(offset);
+            let own = CalendarMonth::containing(day).expect("a year from 1 to 9999");
+            prop_assert!(own.grid_days().contains(&day));
+            // A day of the grid that is not the month's is a neighbour's.
+            for (other, near) in [
+                (own.first_day().checked_sub_months(Months::new(1)), true),
+                (own.first_day().checked_add_months(Months::new(1)), true),
+                (own.first_day().checked_sub_months(Months::new(2)), false),
+                (own.first_day().checked_add_months(Months::new(2)), false),
+            ] {
+                let Some(other) = other.and_then(CalendarMonth::containing) else {
+                    continue;
+                };
+                let listed = other.grid_days().contains(&day);
+                if near {
+                    // Exactly when the day's week holds a day of that month.
+                    let monday = day - Days::new(day.weekday().days_since(Weekday::Mon).into());
+                    let shares = (0..7).any(|n| {
+                        CalendarMonth::containing(monday + Days::new(n)) == Some(other)
+                    });
+                    prop_assert_eq!(listed, shares);
+                } else {
+                    prop_assert!(!listed);
+                }
+            }
+        }
+
         #[test]
         fn a_day_with_a_midnight_is_in_the_bounds_of_its_own_month_only(
             // 0001-01-01 to 9999-12-31, as days since the first.
