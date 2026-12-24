@@ -18,6 +18,10 @@
  *   page is open the copy stays: a new reading would be a `404`. The list of
  *   the trash caches a copy again, with its `deleted`, which `ResourceEdit`
  *   does not keep a form for.
+ * - **One press takes the step once** (`usePressOnce`): the server would refuse
+ *   the second one, and the editor would read that the record is not found
+ *   beside the notice that it was moved. The button stays closed until the
+ *   lists were read again, which usually takes it away with the record.
  * - **A refusal is a notification** with the envelope's values, which stays
  *   when the answer is a `409` (`./refusal-notice.tsx`), and reads the
  *   lists again: the record may have changed sides meanwhile.
@@ -27,6 +31,7 @@ import { useDataProvider, type RaRecord } from "ra-core"
 import { useEffect, useRef } from "react"
 
 import type { AdminDataProvider } from "@/data-provider/data-provider"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { useNotifyRefusedStep } from "./refusal-notice"
 import { dropUnusedCopy, readListsAgain } from "./trash-cache"
@@ -52,13 +57,16 @@ export interface TrashStepOptions {
 /** What {@link useTrashStep} returns. */
 export interface TrashStepState {
   /**
-   * Takes the step.
+   * Takes the step, unless it is under way.
    *
    * @param onOver - called once it is over, if the caller is still on screen
    *   then, with whether the server did it.
    */
   readonly take: (onOver?: (done: boolean) => void) => void
-  /** Whether the server's answer is awaited. */
+  /**
+   * Whether the step is under way: until the server has refused it, or the
+   * screen shows what it did.
+   */
   readonly isPending: boolean
 }
 
@@ -79,6 +87,8 @@ export function useTrashStep({
   const notifyRefusal = useNotifyRefusedStep()
   const id = String(record.id)
   const isDone = useRef(false)
+  const lists = useRef<Promise<void>>(undefined)
+  const { isClosed, press } = usePressOnce()
 
   useEffect(
     () => () => {
@@ -89,7 +99,7 @@ export function useTrashStep({
     [queryClient, resource, id]
   )
 
-  const { mutate, isPending } = useMutation({
+  const { mutate } = useMutation({
     networkMode: "always",
     mutationFn: async () => {
       const { data }: { data: Partial<RaRecord> } =
@@ -108,23 +118,26 @@ export function useTrashStep({
       }
       isDone.current = true
       dropUnusedCopy(queryClient, resource, id)
-      readListsAgain(queryClient, [resource])
+      lists.current = readListsAgain(queryClient, [resource])
       onDone()
     },
     onError: (error) => {
       notifyRefusal(error)
-      readListsAgain(queryClient, [resource])
+      void readListsAgain(queryClient, [resource])
     },
   })
 
   return {
     take: (onOver) => {
-      mutate(undefined, {
-        onSettled: (done) => {
-          onOver?.(done === true)
-        },
+      press((end) => {
+        mutate(undefined, {
+          onSettled: (done, error) => {
+            onOver?.(done === true)
+            end(error, lists.current)
+          },
+        })
       })
     },
-    isPending,
+    isPending: isClosed,
   }
 }

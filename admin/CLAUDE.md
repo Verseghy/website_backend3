@@ -259,6 +259,25 @@ ADR 0005 (bindings) before changing anything here.
   messages of a refused save push it down) and counts it only while its
   bottom edge is near the notices, so a save's notice never covers „Mentés és
   új”, „Mentés és szerkesztés” or „Mentés és vissza”.
+- **A button that sends a request.** A button outside a form whose request
+  must not go out twice takes its presses through `usePressOnce`
+  (`src/resources/use-press-once.ts`), not through react-query's `isPending`:
+  that closes the button only a moment after the press, and gives it back at
+  the answer, while the router still renders the next page or the list is still
+  read again. A second press then made a second copy of a page, or showed the
+  refusal of a step that was done. End the press in the call-time `onSettled`
+  of `mutate`, after what navigates, and pass the promise of the read that
+  shows the outcome, if there is one (`readListsAgain`). ra-core's `useCreate`
+  puts such an `onSettled` in the place of its own, which reads the lists
+  again: pass `onSuccess` and `onError` there (`media/NewFolderButton.tsx`).
+  The button of a dialog sends nothing once the dialog is closed, because it
+  fades out with it: its handler returns early then, or its form is taken out
+  of the closed dialog. react-query's `reset()` of a mutation that is under
+  way, as a dialog that forgets its answer calls it, drops that `onSettled`,
+  and the button would stay closed for good (`users/CredentialButtons.tsx`).
+  A request that states where a record goes needs none of this
+  (`ListOrderButtons.tsx`, `src/components/tree/MoveButtons.tsx`). A new
+  button of this kind gets its row in `src/resources/second-press.test.tsx`.
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the

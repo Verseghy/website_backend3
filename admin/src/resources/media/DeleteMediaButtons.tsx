@@ -58,6 +58,7 @@ import { useNotifyRejection } from "@/resources/notify-rejection"
 import { showBulkDeleteOutcome } from "@/resources/trash/DeleteSelectedButton"
 import { readListsAgain } from "@/resources/trash/trash-cache"
 import type { BulkTrashOutcome } from "@/resources/trash/use-bulk-trash-step"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import {
   MEDIA_REFERENCES_QUERY,
@@ -127,13 +128,14 @@ export function deleteOutcome(
  *
  * @param paths - the entries' paths, 1 to {@link MAX_DELETE_PATHS}.
  * @param onDone - closes the dialog.
- * @returns react-query's mutation.
+ * @returns what sends it, and whether it is under way.
  */
 function useMediaDelete(paths: readonly string[], onDone: () => void) {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
   const notifyRejection = useNotifyRejection()
-  return useMutation({
+  const { isClosed, press } = usePressOnce()
+  const { mutate } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -152,16 +154,28 @@ function useMediaDelete(paths: readonly string[], onDone: () => void) {
         outcome.done.map(({ label }) => label ?? "")
       )
       // The global trash lists the items too.
-      readListsAgain(queryClient, [])
+      void readListsAgain(queryClient, [])
       showBulkDeleteOutcome(MEDIA_RESOURCE, outcome)
     },
     onError: (error) => {
       notifyRejection(error)
       // A request that failed half-way may have moved its first entries.
       readFoldersAgain(queryClient, paths)
-      readListsAgain(queryClient, [])
+      void readListsAgain(queryClient, [])
     },
   })
+  return {
+    isPending: isClosed,
+    send: () => {
+      press((end) => {
+        mutate(undefined, {
+          onSettled: (_answer, error) => {
+            end(error)
+          },
+        })
+      })
+    },
+  }
 }
 
 /**
@@ -291,7 +305,7 @@ function DeleteOneForm({ entries, onDone }: DeleteFormProps) {
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    remove.mutate()
+    remove.send()
   }
 
   return (
@@ -339,7 +353,7 @@ function DeleteManyForm({ entries, onDone }: DeleteFormProps) {
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    remove.mutate()
+    remove.send()
   }
 
   return (

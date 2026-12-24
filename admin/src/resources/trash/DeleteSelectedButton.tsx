@@ -21,6 +21,7 @@ import {
 } from "@/auth/access-buttons"
 import { Button } from "@/components/ui/button"
 import { useT } from "@/i18n/keys"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { LASTING_NOTICE } from "./refusal-notice"
 import {
@@ -56,7 +57,9 @@ interface DeletedRecordsProps {
  */
 function UndoButton({ resource, rows, close }: DeletedRecordsProps) {
   const t = useT()
-  const { take, isPending } = useBulkTrashStep({
+  // Never ended: the button goes away with its notice, which fades out.
+  const { isClosed, press } = usePressOnce()
+  const { take } = useBulkTrashStep({
     step: "restore",
     // The last one first: a record may need one that was deleted after it,
     // as a menu item needs its parent (ADR 0011 §3).
@@ -68,10 +71,12 @@ function UndoButton({ resource, rows, close }: DeletedRecordsProps) {
       type="button"
       size="sm"
       variant="outline"
-      disabled={isPending}
+      disabled={isClosed}
       onClick={() => {
-        close()
-        take()
+        press(() => {
+          close()
+          take()
+        })
       }}
     >
       {t("ra.action.undo")}

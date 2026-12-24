@@ -305,7 +305,8 @@ test.describe("the copy of a page", () => {
       .getByRole("row")
       .filter({ hasText: made })
       .getByRole("button", { name: "Másolat készítése", exact: true })
-      .click()
+      // One copy, although it is pressed twice: the list below has two rows.
+      .dblclick()
     const response = await answer
     const copy = (await response.json()) as { id: number }
     expect(response.status()).toBe(201)

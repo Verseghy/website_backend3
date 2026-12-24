@@ -53,6 +53,7 @@ import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { USERS_RESOURCE } from "./user-handlers"
 
@@ -174,7 +175,8 @@ function UnlockButton({ user }: { readonly user: UserResponse }) {
   const notifyRejection = useNotifyRejection()
   const refreshHistory = useRefreshHistory()
   const { id, name } = user
-  const { mutate: unlock, isPending } = useMutation({
+  const { isClosed, press } = usePressOnce()
+  const { mutate: unlock } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -219,9 +221,15 @@ function UnlockButton({ user }: { readonly user: UserResponse }) {
       <Button
         type="button"
         variant="outline"
-        disabled={isPending}
+        disabled={isClosed}
         onClick={() => {
-          unlock()
+          press((end) => {
+            unlock(undefined, {
+              onSettled: (_lock, error) => {
+                end(error)
+              },
+            })
+          })
         }}
       >
         <LockOpen aria-hidden />

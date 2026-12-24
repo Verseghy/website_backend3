@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { CanAccessRestoreButton } from "@/auth/access-buttons"
 import { Button } from "@/components/ui/button"
 import { useT } from "@/i18n/keys"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { useRecordName } from "./use-record-name"
 import { useTrashStep } from "./use-trash-step"
@@ -53,7 +54,9 @@ function UndoButton({ resource, record, close }: UndoNoticeProps) {
   const t = useT()
   const notify = useNotify()
   const name = useRecordName(resource, record)
-  const { take, isPending } = useTrashStep({
+  // Never ended: the button goes away with its notice, which fades out.
+  const { isClosed, press } = usePressOnce()
+  const { take } = useTrashStep({
     step: "restore",
     resource,
     record,
@@ -66,10 +69,12 @@ function UndoButton({ resource, record, close }: UndoNoticeProps) {
       type="button"
       size="sm"
       variant="outline"
-      disabled={isPending}
+      disabled={isClosed}
       onClick={() => {
-        close()
-        take()
+        press(() => {
+          close()
+          take()
+        })
       }}
     >
       {t("ra.action.undo")}
