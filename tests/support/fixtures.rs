@@ -73,6 +73,7 @@ pub mod canteen_days;
 pub mod colleagues;
 pub mod events;
 pub mod menu_items;
+pub mod notices;
 pub mod pages;
 pub mod posts;
 pub mod site_settings;
@@ -317,6 +318,10 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Trashed event",
         load: events::load_trashed_event,
+    },
+    Fixture {
+        name: "Notices",
+        load: notices::load,
     },
 ];
 

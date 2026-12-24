@@ -31,6 +31,8 @@
 //!   §6.4, §7.5).
 //! - [`menu`]: the `MenuItem` of `GET /api/v1/menu`, whose schema refers to
 //!   itself (public-api.md §6.8).
+//! - [`notices`]: the `Notice` of `GET /api/v1/notices` and its
+//!   `NoticePriority` (public-api.md §6.11).
 //! - [`pages`]: the `Page` of `GET /api/v1/pages/{slug}` with its constant
 //!   `PageTemplate` and `PageExtras` (public-api.md §6.9).
 //! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its
@@ -47,6 +49,7 @@ pub mod error;
 pub mod events;
 pub mod labels;
 pub mod menu;
+pub mod notices;
 pub mod pages;
 pub mod posts;
 pub mod site_settings;

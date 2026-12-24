@@ -35,10 +35,7 @@
 //! `Weekend row`.
 //! Every value is invented.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicI32, Ordering},
-};
+use std::sync::Arc;
 
 use axum::http::{
     Method, StatusCode,
@@ -48,7 +45,7 @@ use axum_test::{TestResponse, TestServer};
 use backend3::{
     app::set_clock,
     controllers::v1::canteen::{CURRENT_ROUTE, ROUTE},
-    domain::{clock::Clock, etag::weak_etag},
+    domain::etag::weak_etag,
     dtos::shared::CalendarDate,
 };
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
@@ -56,7 +53,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 
 use crate::support::{
-    SITE_ORIGIN, assert_public_cors, assert_public_not_found,
+    RunawayClock, SITE_ORIGIN, assert_public_cors, assert_public_not_found,
     fixtures::{
         self,
         canteen_days::{
@@ -946,37 +943,21 @@ async fn last_weeks_answer_is_never_revalidated_in_the_new_week() {
     .await;
 }
 
-/// A clock that is one week later at every reading, so that a handler that
-/// read it twice would give away the second reading.
-#[derive(Debug)]
-struct RunawayClock {
-    /// The first instant that it answers.
-    start: DateTime<Utc>,
-    /// How often it was read.
-    readings: AtomicI32,
-}
-
-impl Clock for RunawayClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.start + TimeDelta::weeks(self.readings.fetch_add(1, Ordering::SeqCst).into())
-    }
-}
-
 #[tokio::test]
 async fn both_current_weeks_come_from_one_reading_of_the_clock() {
     with_server(|server, ctx| async move {
         // The last second of a week: the next reading is in another one.
-        let clock = Arc::new(RunawayClock {
-            start: utc("2027-01-03T22:59:59Z"),
-            readings: AtomicI32::new(0),
-        });
+        let clock = Arc::new(RunawayClock::new(
+            utc("2027-01-03T22:59:59Z"),
+            TimeDelta::weeks(1),
+        ));
         set_clock(&ctx, clock.clone());
         let response = public_get(&server, CURRENT_ROUTE).await;
         assert_eq!(
             numbers(&weeks_of(&response.json())),
             [(2026, 53), (2027, 1)]
         );
-        assert_eq!(clock.readings.load(Ordering::SeqCst), 1);
+        assert_eq!(clock.readings(), 1);
     })
     .await;
 }

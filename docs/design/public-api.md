@@ -489,10 +489,10 @@ Home-page notices replace the hard-coded `ALERT_MESSAGES` array of the Angular a
 | Field | Type | Rule |
 |---|---|---|
 | `id` | int | — |
-| `message` | string | Plain text, no HTML. |
-| `link` | string? | A site-relative path or an absolute URL. |
+| `message` | string | Plain text, no HTML, sent as stored: a `<` or a `&` in it is that character, never markup or an entity, and a line break stays one. |
+| `link` | string? | A site-relative path that starts with one `/`, or an absolute `http` or `https` URL, sent as stored. |
 | `priority` | string | `low`, `medium` or `high`: the values of the Angular `AlertMessagePriority` enum. |
-| `visibleUntil` | string? | RFC 3339 in UTC with `Z` (section 4). `null` means no expiry. |
+| `visibleUntil` | string? | RFC 3339 in UTC with `Z` (section 4). The end is exclusive: at that instant the notice is gone (section 3). `null` means no expiry. |
 
 ```json
 { "id": 4, "message": "Az iskola holnap zárva tart.", "link": null, "priority": "high", "visibleUntil": "2026-10-22T04:00:00Z" }
@@ -863,9 +863,19 @@ Tests: the Hungarian order fixture of 17.1 comes back in exactly that order; the
 
 Serves the home-page alert strip. No parameters.
 
-Response `200`: `Notice[]` of visible notices (section 3), ordered by priority (`high`, `medium`, `low`), then newest first by id. A notice disappears on the first request after its `visibleUntil`; there is no server cache to wait for.
+Response `200`: `Notice[]` of visible notices (section 3), ordered by priority (`high`, `medium`, `low`), then newest first by id. A notice disappears on the first request at or after its `visibleUntil`; there is no server cache to wait for.
 
-Tests: an expired notice is absent; a notice whose `visibleUntil` is exactly now is absent; a notice without expiry is present; the priority order; `visibleUntil` is rendered in UTC with `Z`, in winter and in summer.
+As built (`src/domain/public_notices.rs`, `src/controllers/v1/notices.rs`):
+
+- "Now" is one reading of the application's clock ([ADR 0010](adr/0010-all-instants-stored-as-timestamptz.md)). The rule of section 3 is in one place, the query that reads the visible notices (`notices::Model::live_public_notices`).
+- The answer changes at the end of a notice although no row changed, and the caching of section 9 covers that, as for `/canteen/current` (7.9): a client revalidates before every use, and the body without the notice has another `ETag`, so an answer kept from before never gets a `304` again.
+- The order is that of the priorities themselves, not of their codes as words, which would put `low` between `high` and `medium`.
+- One query reads the notices, however many there are, and no index serves it: a school's notices fit in a few pages, and PostgreSQL reads even 10,000 rows, all but one of them expired, in a few milliseconds.
+- The admin refuses a link that is neither a path of the site nor an absolute `http` or `https` URL with a host, and an end after the year 9999, but no constraint of the table does. A notice with one, written by hand, is left out of the answer and logged once per process with its id and never its text, as a menu item is (7.11), so a `javascript:` address cannot reach the site and one wrong row does not take the other notices away. An empty link is `null` (2.1). A row that the table's CHECK refuses, one of an unknown `priority`, is a `500` whose log line names the row.
+- An end that the server cannot read at all is a `500` too: PostgreSQL's `infinity`, or a year beyond the range of the server's date type (from 262143 on). The read of the table fails on it, so no notice can be left out and the log line names no row. Only SQL by hand can write such an end; a notice that never ends has `NULL`.
+- No save stores a fraction of a second. An end written by hand with one is compared and sent exactly, for example `2026-10-14T10:00:00.250Z`, and never rounded.
+
+Tests: an expired notice is absent; a notice whose `visibleUntil` is exactly now is absent; a notice without expiry is present; the priority order, and the newest first within one priority; `visibleUntil` is rendered in UTC with `Z`, in winter and in summer; a notice is there just before its end and gone at it, and the `304` for the answer ends with it; a message with `<` and `&` is sent as stored.
 
 ### 7.15 `GET /banners` (release 1)
 
@@ -960,7 +970,7 @@ Paged lists are capped per request. Every other list has the stated bound in the
 | `/events/{year}/{month}` | no | — | — | events overlapping 4 to 6 weeks; no cap, because only editors enter them (293 in all) |
 | `/menu` | no | — | — | 2 levels; 23 items |
 | `/colleagues` | no | — | — | 70 |
-| `/notices` | no | — | — | unexpired notices only (section 3); none at the cut-over |
+| `/notices` | no | — | — | unexpired notices only (section 3); no cap, because only editors enter them; none at the cut-over |
 | `/banners` | no | — | — | editor-curated; three at the cut-over |
 | `/diaktoll` | no | — | the 100 newest issues | one issue at the cut-over |
 | `q` | — | — | 200 characters | — |
@@ -1254,7 +1264,7 @@ Each fixture is registered under its name in this section's tables in `tests/sup
 
 | Fixture | Shape | Pins |
 |---|---|---|
-| Notices | one `high` with a future expiry, one `medium` without expiry, one `low`, one expired, one that expires exactly at the test's "now", one in the trash; expiries in winter and in summer | filter, order, UTC rendering |
+| Notices | one `high` with a future expiry, one `medium` without expiry and a newer one that expires a second after the test's "now", one `low`, one expired, one that expires exactly at the test's "now", one in the trash; expiries in winter and in summer; ids in an order other than the answer's | filter, order, UTC rendering |
 | Banners | three visible banners whose positions differ from id order, one hidden, one in the trash, one image path with a space and an accent | order, visibility, URL encoding |
 | Site settings | an empty record, and a filled record with two phone numbers (one labelled) and a leading-zero `omIdentifier` | `null` fields, phone shape, string identifier |
 | Diáktoll issues | two published issues, one with a cover image and one at the legacy path `uploads/diaktoll/ujsag_final_2021osz.pdf`; one unpublished; one in the trash | order, visibility, URL equal to today's hard-coded one |

@@ -74,6 +74,8 @@
 //!   the handle that `App::after_context` stores.
 //! - [`menu`]: `GET /api/v1/menu`, the two-level menu of the information
 //!   pages (public-api.md §7.11).
+//! - [`notices`]: `GET /api/v1/notices`, the home page's notices that are
+//!   visible now (public-api.md §7.14).
 //! - [`openapi`]: the OpenAPI document and `GET /api/v1/openapi.json`
 //!   (ADR 0005 §4).
 //! - [`pages`]: `GET /api/v1/pages/{slug}`, one published information page
@@ -127,6 +129,7 @@ pub mod events;
 pub mod labels;
 pub mod media;
 pub mod menu;
+pub mod notices;
 pub mod openapi;
 pub mod pages;
 pub mod posts;
@@ -172,6 +175,7 @@ pub fn routes() -> Routes {
         .merge(menu::routes())
         .merge(events::routes())
         .merge(colleagues::routes())
+        .merge(notices::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }

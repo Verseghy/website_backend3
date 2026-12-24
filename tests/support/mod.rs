@@ -77,7 +77,10 @@ use std::{
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -643,6 +646,44 @@ impl TestClock {
 impl Clock for TestClock {
     fn now(&self) -> DateTime<Utc> {
         *self.lock()
+    }
+}
+
+/// A clock that is a step later at every reading, so that a handler that read
+/// it twice would give away the second reading in its answer. A test installs
+/// it with `backend3::app::set_clock`.
+#[derive(Debug)]
+pub struct RunawayClock {
+    /// The first instant that it answers.
+    start: DateTime<Utc>,
+    /// How much later each reading is than the one before.
+    step: TimeDelta,
+    /// How often it was read.
+    readings: AtomicI32,
+}
+
+impl RunawayClock {
+    /// A clock that nobody has read yet.
+    ///
+    /// - `start`: the instant of the first reading.
+    /// - `step`: how much later each further reading is.
+    pub fn new(start: DateTime<Utc>, step: TimeDelta) -> Self {
+        Self {
+            start,
+            step,
+            readings: AtomicI32::new(0),
+        }
+    }
+
+    /// How often it was read.
+    pub fn readings(&self) -> i32 {
+        self.readings.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for RunawayClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.start + self.step * self.readings.fetch_add(1, Ordering::SeqCst)
     }
 }
 

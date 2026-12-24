@@ -38,7 +38,8 @@
 //! takes its first instant, summer time. The admin converts nothing. The
 //! public API sends the stored instant (public-api.md §6.11). A past end is a
 //! notice that the home page no longer shows, which an editor may want, so no
-//! rule compares it with "now".
+//! rule here compares it with "now"; the public API's read of the visible
+//! notices does (`models::notices::Model::live_public_notices`).
 //!
 //! The list sorts and searches the texts in the Hungarian alphabet (ADR
 //! 0020) and comes newest first by default, the order of public-api.md
@@ -93,6 +94,10 @@ pub const LINK_MAX_CHARS: usize = 2048;
 /// How prominently the home page shows a notice (public-api.md §6.11): the
 /// values of the Angular `AlertMessagePriority` enum, which the public API
 /// sends unchanged and the `priority` column stores.
+///
+/// The variants are declared, and so compared, from the least prominent to the
+/// most: the public API lists the notices by that order, the greatest first
+/// (`super::public_notices`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NoticePriority {
     /// A notice in the plain colour.
@@ -145,8 +150,9 @@ impl NoticePriority {
 /// for an internal link (`super::menu::is_internal_link`: a single leading
 /// `/`, no white space and no control character), and an address its rule
 /// for an external one (`super::menu::is_external_link`: an absolute
-/// `http://` or `https://` URL with a host). The text is stored as written,
-/// since the public site puts it into an `href` as it is.
+/// `http://` or `https://` URL with a host), both through [`is_link`]. The
+/// text is stored as written, since the public site puts it into an `href` as
+/// it is.
 ///
 /// # Errors
 ///
@@ -157,11 +163,25 @@ pub fn check_link(raw: Option<&str>) -> Result<Option<String>, FieldError> {
     let Some(link) = input::optional_text(LINK_FIELD, raw, LINK_MAX_CHARS)? else {
         return Ok(None);
     };
-    if menu::is_internal_link(&link) || menu::is_external_link(&link) {
+    if is_link(&link) {
         Ok(Some(link))
     } else {
         Err(FieldError::new(LINK_FIELD, FieldRule::InvalidLink))
     }
+}
+
+/// Whether `text` has one of the two forms of a notice's link: a path of the
+/// public site (`super::menu::is_internal_link`) or an absolute `http` or
+/// `https` address (`super::menu::is_external_link`).
+///
+/// - `text`: the link, trimmed and not empty.
+///
+/// A save checks with it ([`check_link`]), and so does the public API before
+/// it sends a stored link (`super::public_notices`), because the table has no
+/// CHECK on the form.
+#[must_use]
+pub fn is_link(text: &str) -> bool {
+    menu::is_internal_link(text) || menu::is_external_link(text)
 }
 
 /// The instant until which the home page shows a notice, or none: the
