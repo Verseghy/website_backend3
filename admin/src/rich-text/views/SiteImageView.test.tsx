@@ -103,6 +103,40 @@ describe("SiteImageView", () => {
     expect(view.attributes().alt).toBe("Az udvar")
   })
 
+  it("keeps the focus beside the image when the badge goes with it", async () => {
+    // By a change that is not the dialog's, such as a redo.
+    const view = renderEditor(`${NO_ALT}${NO_ALT}`)
+    const badgeOf = async (number: number) =>
+      within(
+        await screen.findByRole("group", { name: `${number}. kép` })
+      ).getByRole("button", { name: T.alt_missing })
+    const first = await badgeOf(1)
+    const second = await badgeOf(2)
+    const giveText = (pos: number) =>
+      act(() => {
+        view.editor().commands.command(({ tr }) => {
+          tr.setNodeAttribute(pos, "alt", "Az udvar")
+          return true
+        })
+      })
+    act(() => first.focus())
+    giveText(0)
+    await waitFor(() => expect(first).not.toBeInTheDocument())
+    expect(
+      within(screen.getByRole("group", { name: "1. kép" })).getByRole(
+        "button",
+        { name: T.alt_edit }
+      )
+    ).toHaveFocus()
+
+    // Not from anywhere else: the text has the focus here.
+    act(() => second.focus())
+    act(() => view.editor().view.focus())
+    giveText(1)
+    await waitFor(() => expect(second).not.toBeInTheDocument())
+    expect(view.editor().view.dom).toHaveFocus()
+  })
+
   it("names the image and its buttons by the image's number, which follows the images before it", async () => {
     const view = renderEditor(`${IMAGE}<p>a</p>${NO_ALT}`)
     const second = await screen.findByRole("group", { name: "2. kép" })
@@ -217,6 +251,8 @@ describe("SiteImageView", () => {
         screen.getByRole("button", { name: T.upload_cancel })
       )
       expect(signals.map(({ aborted }) => aborted)).toEqual([true])
+      // The image has gone with the button that had the focus.
+      expect(view.editor().view.dom).toHaveFocus()
       expect(screen.queryByText("Az udvar.png")).toBeNull()
       expect(view.stored()).toBe("<p>ab</p>")
     })
@@ -236,9 +272,16 @@ describe("SiteImageView", () => {
         view.editor().commands.insertContentAt(size, NO_ALT)
       })
       const after = await screen.findByRole("group", { name: "1. kép" })
+      act(() => screen.getByRole("button", { name: T.upload_cancel }).focus())
       await act(async () => store())
       await waitFor(() => expect(after).toHaveAccessibleName("2. kép"))
-      expect(screen.getByRole("group", { name: "1. kép" })).toBeVisible()
+      const stored = screen.getByRole("group", { name: "1. kép" })
+      expect(stored).toBeVisible()
+      // „Feltöltés megszakítása” has gone with the upload; the focus stays
+      // with the image.
+      expect(
+        within(stored).getByRole("button", { name: T.alt_missing })
+      ).toHaveFocus()
     })
 
     it("says why it failed, and goes with its button", async () => {

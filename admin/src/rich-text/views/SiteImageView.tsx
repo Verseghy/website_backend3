@@ -27,6 +27,12 @@
  *   and no width to choose yet; its alt text can be written while the file is
  *   on its way.
  *
+ * A button may go while it has the focus: an upload's when the upload ends, or
+ * the badge when the text comes from elsewhere than its dialog. The focus then
+ * moves to the first button that the image still has, not to the page's body,
+ * where the keyboard would start again from the top. Taking a placeholder away
+ * leaves the image without any, so its button gives the focus to the text.
+ *
  * In an editor that is read only, the buttons that would change the image are
  * closed: TipTap's `updateAttributes` changes a read-only document too.
  *
@@ -37,7 +43,7 @@
  * stylesheet, whose reset takes the utility classes and those two attributes'
  * effect off them, so both are styled inline.
  */
-import { useId, useRef, useState } from "react"
+import { useId, useLayoutEffect, useRef, useState } from "react"
 import type { ReactNodeViewProps } from "@tiptap/react"
 import { NodeViewWrapper, useEditorState } from "@tiptap/react"
 
@@ -75,6 +81,21 @@ export function SiteImageView({
   const numberId = useId()
   const badgeRef = useRef<HTMLButtonElement>(null)
   const altButtonRef = useRef<HTMLButtonElement>(null)
+  const chromeRef = useRef<HTMLSpanElement>(null)
+  // The button of the chrome that has the focus. React reports no blur of an
+  // element that it takes away, so such a button is still noted after it.
+  const focusedRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (focusedRef.current === null || focusedRef.current.isConnected) {
+      return
+    }
+    focusedRef.current = null
+    const chrome = chromeRef.current
+    // Only a focus that went nowhere: whoever took it meanwhile keeps it.
+    if (chrome?.ownerDocument.activeElement === chrome?.ownerDocument.body) {
+      chrome?.querySelector<HTMLElement>("button:enabled")?.focus()
+    }
+  })
   // Followed by hand: the view of a node renders again when the node itself
   // changes, and the number changes with the images before it.
   const { number, editable } = useEditorState({
@@ -127,8 +148,15 @@ export function SiteImageView({
         />
       )}
       <span
+        ref={chromeRef}
         data-vfg-ui=""
         contentEditable={false}
+        onFocus={(event) => {
+          focusedRef.current = event.target
+        }}
+        onBlur={() => {
+          focusedRef.current = null
+        }}
         className={cn(
           "mt-1 flex flex-wrap items-center justify-center gap-1 rounded-md bg-background p-1 font-sans text-sm text-foreground not-italic",
           uploadState === "pending" && "border border-dashed p-3",
@@ -211,6 +239,7 @@ export function SiteImageView({
               const pos = getPos()
               if (pos !== undefined) {
                 removePendingImage(editor.view, pos)
+                editor.view.focus()
               }
             }}
           >

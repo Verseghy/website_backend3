@@ -16,7 +16,9 @@
  * body and the sidebar's shortcut elsewhere, the images uploaded into the
  * body, which hold back a save while they are under way (§5.4), the images
  * without an alternative text, which hold back a changed body (POS-C03,
- * `requireImageAlt`), and the „Előnézet” tab (§12.1), whose own parts `BodyPreview.test.tsx` covers.
+ * `requireImageAlt`), a change right before a save, which is in that save
+ * wherever the focus is and however the form is saved, and the „Előnézet” tab
+ * (§12.1), whose own parts `BodyPreview.test.tsx` covers.
  */
 import {
   act,
@@ -40,7 +42,7 @@ import {
 } from "ra-core"
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { useFormContext, type UseFormReturn } from "react-hook-form"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { keyMessage } from "@/api/error-envelope"
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
@@ -949,6 +951,34 @@ describe("the „Előnézet” tab", () => {
 const altRequired = (numbers: string) =>
   hu.editor.image.alt_required.replace("%{numbers}", numbers)
 
+/** The style of every image that the editor stores. */
+const IMAGE_STYLE =
+  "display: block; height: auto; margin: 0 auto; max-width: 100%"
+
+/**
+ * An image of the library as the editor stores one.
+ *
+ * @param name - the file's name without its extension.
+ * @param alt - its alternative text, none when left out.
+ */
+const image = (name: string, alt?: string) =>
+  `<p><img src="/storage/uploads/${name}.jpg"${alt === undefined ? "" : ` alt="${alt}"`} style="${IMAGE_STYLE}"></p>`
+
+/**
+ * The badge of an image without an alternative text.
+ *
+ * @param number - the image's number.
+ */
+const badge = (number: number) =>
+  within(screen.getByRole("group", { name: `${number}. kép` })).getByRole(
+    "button",
+    { name: hu.editor.image.alt_missing }
+  )
+
+/** The editor of the surface, for what the toolbar cannot do. */
+const editorOf = async () =>
+  ((await surface()) as TiptapEditorHTMLElement).editor!
+
 /**
  * Gives an image of the body its text, through the badge's dialog.
  *
@@ -972,22 +1002,6 @@ async function describeImage(number: number, alt: string): Promise<void> {
 
 describe("an image without an alternative text", () => {
   const T = hu.editor.image
-  const STYLE = "display: block; height: auto; margin: 0 auto; max-width: 100%"
-
-  /** An image of the library as the editor stores one. */
-  const image = (name: string, alt?: string) =>
-    `<p><img src="/storage/uploads/${name}.jpg"${alt === undefined ? "" : ` alt="${alt}"`} style="${STYLE}"></p>`
-
-  /** The badge of one image. */
-  const badge = (number: number) =>
-    within(screen.getByRole("group", { name: `${number}. kép` })).getByRole(
-      "button",
-      { name: T.alt_missing }
-    )
-
-  /** The editor of the surface, for what the toolbar cannot do. */
-  const editorOf = async () =>
-    ((await surface()) as TiptapEditorHTMLElement).editor!
 
   /** A required title above the body, as both forms have one. */
   function TitleInput() {
@@ -1077,10 +1091,6 @@ describe("an image without an alternative text", () => {
     await save()
     expect(await screen.findByText(altRequired("1."))).toBeVisible()
     expect(onSubmit).not.toHaveBeenCalled()
-    // The refused save moves the focus to the badge a moment later. The next
-    // save then takes it out of the editor, which sends the redo to the form
-    // at once; with the focus still on the button, it would wait its delay.
-    await waitFor(() => expect(badge(1)).toHaveFocus())
     act(() => {
       editor.commands.redo()
     })
@@ -1334,5 +1344,144 @@ describe("an image dropped into the body", () => {
     expect(screen.queryByText(T.uploading)).toBeNull()
     await save()
     expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+})
+
+describe("a change right before a save", () => {
+  // Nothing here depends on the speed of the machine: the clock stands still,
+  // so whatever waits for a moment to pass waits for good.
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Lets everything happen that waits for no moment to pass. */
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(0))
+
+  /** A button of its own that saves the form, as „Mentés így is” does. */
+  function OwnSaveButton({
+    onSave,
+  }: {
+    readonly onSave: (values: Record<string, unknown>) => void
+  }) {
+    const { handleSubmit } = useFormContext()
+    return (
+      <button type="button" onClick={() => void handleSubmit(onSave)()}>
+        Más mentés
+      </button>
+    )
+  }
+
+  /** Every way to save, none of which moves the focus here. */
+  const WAYS: readonly (readonly [string, () => void])[] = [
+    [
+      "the save button",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: hu.ra.action.save }))
+      },
+    ],
+    [
+      "Enter in a field",
+      () => {
+        fireEvent.submit(
+          screen
+            .getByRole("button", { name: hu.ra.action.save })
+            .closest("form")!
+        )
+      },
+    ],
+    [
+      "a button that is no submit button",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Más mentés" }))
+      },
+    ],
+  ]
+
+  /**
+   * Mounts a stored body and stops the clock.
+   *
+   * @param stored - the body.
+   * @returns the stub that takes the values of a save, and the editor.
+   */
+  async function mountStopped(stored: string) {
+    const save = vi.fn<(values: Record<string, unknown>) => void>()
+    const onSubmit = mountInput({
+      stored,
+      before: <OwnSaveButton onSave={(values) => save(values)} />,
+    })
+    onSubmit.mockImplementation((values: Record<string, unknown>) =>
+      save(values)
+    )
+    const editor = await editorOf()
+    vi.useFakeTimers()
+    return { save, editor }
+  }
+
+  it.each(WAYS)(
+    "is in the save by %s, when the badge that had the focus went with it",
+    async (_name, saveNow) => {
+      const { save, editor } = await mountStopped(`<p>Hír</p>${image("a")}`)
+      act(() => {
+        editor.commands.insertContentAt(1, "Új ")
+      })
+      saveNow()
+      await settle()
+      expect(save).not.toHaveBeenCalled()
+      const missing = badge(1)
+      expect(missing).toHaveFocus()
+      // The image's text, as a redo gives it.
+      act(() => {
+        editor.commands.command(({ tr }) => {
+          tr.setNodeAttribute(tr.doc.child(0).nodeSize, "alt", "Az udvar")
+          return true
+        })
+      })
+      await settle()
+      expect(missing).not.toBeInTheDocument()
+      // The focus stays with the image.
+      expect(
+        screen.getByRole("button", { name: hu.editor.image.alt_edit })
+      ).toHaveFocus()
+      saveNow()
+      await settle()
+      expect(save).toHaveBeenCalledOnce()
+      expect(save.mock.calls[0]?.[0].content).toBe(
+        `<p>Új Hír</p>${image("a", "Az udvar")}`
+      )
+    }
+  )
+
+  it.each(WAYS)(
+    "is in the save by %s, while the text it was typed into keeps the focus",
+    async (_name, saveNow) => {
+      const { save, editor } = await mountStopped("<p>Hír</p>")
+      act(() => editor.view.focus())
+      for (const letter of "ek!") {
+        act(() => {
+          editor.commands.insertContent(letter)
+        })
+      }
+      saveNow()
+      await settle()
+      expect(editor.view.dom).toHaveFocus()
+      expect(save).toHaveBeenCalledOnce()
+      expect(save.mock.calls[0]?.[0].content).toBe("<p>Hírek!</p>")
+    }
+  )
+
+  it("is what the preview shows and what the form counts as unsaved", async () => {
+    const { editor } = await mountStopped("<p>Hír</p>")
+    act(() => editor.view.focus())
+    for (const letter of "ek") {
+      act(() => {
+        editor.commands.insertContent(letter)
+      })
+      expect(form?.getFieldState("content").isDirty).toBe(true)
+    }
+    fireEvent.click(
+      screen.getByRole("tab", { name: hu.editor.preview.preview })
+    )
+    await settle()
+    expect(previewed()).toBe("<p>Hírek</p>")
   })
 })

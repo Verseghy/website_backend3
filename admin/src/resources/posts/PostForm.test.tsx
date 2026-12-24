@@ -15,8 +15,10 @@
  * editor is read only, after a save over one that sent no body, and when
  * the post's edit page opens again after its save, the read
  * that failed (a version loaded meanwhile waits for it), the server's
- * refusal of a body at the editor, the refused body's warning, asked again
- * at each reading (research: DECISIONS R69 (D325)), a version whose body
+ * refusal of a body at the editor, what was typed or undone right before the
+ * answer of a save or of „Újabb változat betöltése”, the refused body's
+ * warning, asked again at each reading (research: DECISIONS R69 (D325)), a
+ * version whose body
  * came empty, an image without an alternative text (POS-C03), and the notice
  * of what the server changed in the body of a save (editor.md §7.7). The picker and the image input
  * themselves are tested in `RecordPicker.test.tsx` and `ImageInput.test.tsx`,
@@ -27,12 +29,19 @@
  * backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { TiptapEditorHTMLElement } from "@tiptap/core"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
@@ -1175,6 +1184,204 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
       expect(saves).toHaveLength(2)
     })
     expect(saves[1]?.[1]).toMatchObject({ content: STORED_BODY })
+  })
+
+  describe("changed right before an answer", () => {
+    // Nothing here depends on the speed of the machine: the clock stands
+    // still unless a test moves it, so what was typed never gets the time to
+    // reach the form by itself.
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    /** Lets everything happen that waits for no moment to pass. */
+    async function settle(): Promise<void> {
+      for (let turn = 0; turn < 20; turn += 1) {
+        await act(() => vi.advanceTimersByTimeAsync(0))
+      }
+    }
+
+    /** Presses a button of the page. */
+    const press = (name: string) =>
+      fireEvent.click(screen.getByRole("button", { name }))
+
+    /**
+     * Types at the end of the body, which has the focus, one letter after
+     * another.
+     *
+     * @param body - the editing surface.
+     * @param letters - what is typed.
+     */
+    function typeLetters(body: HTMLElement, letters: string): void {
+      const editor = (body as TiptapEditorHTMLElement).editor!
+      act(() => editor.view.focus())
+      for (const letter of letters) {
+        act(() => {
+          editor.commands.insertContent(letter)
+        })
+      }
+    }
+
+    /** Takes the last change of the body back, as Ctrl+Z in the text does. */
+    function undo(body: HTMLElement): void {
+      const editor = (body as TiptapEditorHTMLElement).editor!
+      act(() => {
+        expect(editor.commands.undo()).toBe(true)
+      })
+    }
+
+    /**
+     * Opens the body of a post whose first save waits for its answer, and
+     * stops the clock.
+     *
+     * @param options - `drifted`: whether the server stores another body than
+     *   the sent one; `refuse`: the answer, if it refuses the first save.
+     * @returns the saves, the editing surface, and what lets the answer come.
+     */
+    async function openHeld({
+      drifted = false,
+      refuse,
+    }: {
+      readonly drifted?: boolean
+      readonly refuse?: () => Response
+    } = {}) {
+      let answer = () => {}
+      const { saves } = mount("/admin/posts/7", {
+        hold: new Promise((resolve) => {
+          answer = resolve
+        }),
+        refuse,
+        post: () => ({
+          ...DRAFT,
+          version: `2026-12-20T10:00:00.00000${saves.length}Z`,
+          ...(drifted &&
+            saves.length === 1 &&
+            canary("<p>A kiszolgáló szövege</p>")),
+        }),
+      })
+      const body = await openBody()
+      vi.useFakeTimers()
+      return {
+        saves,
+        body,
+        answer: async () => {
+          answer()
+          await settle()
+        },
+      }
+    }
+
+    it("stays when the server has stored another body than the one that was sent", async () => {
+      const { saves, body, answer } = await openHeld({ drifted: true })
+      typeLetters(body, "e")
+      press(save_and_edit)
+      await settle()
+      expect(saves.map(([, sent]) => sent)).toEqual([
+        expect.objectContaining({ content: "<p>A tárolt szövege</p>" }),
+      ])
+      typeLetters(body, "k!")
+      await answer()
+      expect(screen.getByText(CHANGED)).toBeVisible()
+      expect(body).toHaveTextContent("A tárolt szövegek!")
+      press(save_and_edit)
+      await settle()
+      expect(saves[1]?.[1]).toMatchObject({
+        content: "<p>A tárolt szövegek!</p>",
+      })
+    })
+
+    it.each([
+      ["at once, and the server stores the sent body", 0, false],
+      ["at once, and the server stores another body", 0, true],
+      ["a second later, and the server stores the sent body", 1_000, false],
+      ["a second later, and the server stores another body", 1_000, true],
+    ])(
+      "stays when it takes back what is being saved, %s",
+      async (_name, pause, drifted) => {
+        const { saves, body, answer } = await openHeld({ drifted })
+        typeLetters(body, "X")
+        press(save_and_edit)
+        await settle()
+        expect(saves[0]?.[1]).toMatchObject({
+          content: "<p>A tárolt szövegX</p>",
+        })
+        await act(() => vi.advanceTimersByTimeAsync(pause))
+        undo(body)
+        await answer()
+        expect(body.textContent).toBe("A tárolt szöveg")
+        press(save_and_edit)
+        await settle()
+        expect(saves[1]?.[1]).toMatchObject({ content: STORED_BODY })
+      }
+    )
+
+    it("is no change when it takes back what a refused save sent", async () => {
+      const { saves, body, answer } = await openHeld({
+        refuse: refusal(503, "server_busy"),
+      })
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      typeLetters(body, "X")
+      press(save_and_edit)
+      await settle()
+      undo(body)
+      await answer()
+      expect(body.textContent).toBe("A tárolt szöveg")
+      press(save_and_edit)
+      await settle()
+      expect(saves).toHaveLength(2)
+      expect(saves[1]?.[1]).not.toHaveProperty("content")
+    })
+
+    it("is no change when it comes and goes during a save that sent no body", async () => {
+      const { saves, body, answer } = await openHeld()
+      press(save_and_edit)
+      await settle()
+      typeLetters(body, "X")
+      undo(body)
+      await answer()
+      expect(body.textContent).toBe("A tárolt szöveg")
+      press(save_and_edit)
+      await settle()
+      expect(saves).toHaveLength(2)
+      for (const [, sent] of saves) {
+        expect(sent).not.toHaveProperty("content")
+      }
+    })
+
+    it("goes with the rest of the form when „Újabb változat betöltése” shows the newer version", async () => {
+      let post: PostResponse = DRAFT
+      let answer = () => {}
+      const newer = new Promise<Response>((resolve) => {
+        answer = () => resolve(Response.json({ content: "<p>Más szövege</p>" }))
+      })
+      const { saves } = mount("/admin/posts/7", {
+        post: () => post,
+        refuse: refusal(409, "record_changed"),
+        body: (content) =>
+          post === DRAFT ? Response.json({ content }) : newer,
+      })
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const body = await openBody()
+      vi.useFakeTimers()
+      typeLetters(body, "e")
+      press(save_and_edit)
+      await settle()
+      // Another person's save, which this one was refused for.
+      post = { ...DRAFT, version: "2026-11-30T08:00:00.000009Z" }
+      press(hu.app.form.stale_save.load)
+      typeLetters(body, "k!")
+      await settle()
+      // The newer version is in the form, and its body takes a while.
+      expect(body).toHaveAttribute("contenteditable", "false")
+      await act(() => vi.advanceTimersByTimeAsync(1_000))
+      answer()
+      await settle()
+      expect(body.textContent).toBe("Más szövege")
+      press(save_and_edit)
+      await settle()
+      expect(saves).toHaveLength(2)
+      expect(saves[1]?.[1]).not.toHaveProperty("content")
+    })
   })
 
   it("tells it after „Mentés és vissza” too, when the form has gone", async () => {

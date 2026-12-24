@@ -277,6 +277,7 @@ export function SiteRichTextInput({
   const {
     id,
     field: { name, value, onChange, onBlur, ref },
+    formState: { isSubmitting },
   } = useInput({
     source,
     format: AS_IS,
@@ -338,12 +339,13 @@ export function SiteRichTextInput({
     action: "list",
   })
 
-  const { editor, loss, flush, uploadFiles } = useSiteEditor({
+  const { editor, loss, uploadFiles } = useSiteEditor({
     stored,
     lossRef,
     value: held,
     onChange,
     editable: !readOnly,
+    saving: isSubmitting,
     refused: refusal !== undefined,
     attributes: {
       class: CONTENT_CLASS,
@@ -389,21 +391,19 @@ export function SiteRichTextInput({
     editorRef.current = editor
   }, [refusal, acknowledged, emptyOverBody, emptyCopy, stored, editor])
 
-  // When the last upload ends, the form gets the image at once, not after the
-  // throttle's delay: the staff member may be on the save button by then,
-  // whose click is no blur of the editor. A save that the upload held back is
-  // then no longer refused.
+  // When the last upload ends, a save that it held back is no longer refused.
   const uploading = editor !== null && pendingUploadCount(editor.state) > 0
   const wasUploading = useRef(false)
   useEffect(() => {
-    if (wasUploading.current && !uploading) {
-      flush()
-      if (getFieldState(name).error !== undefined) {
-        void trigger(name)
-      }
+    if (
+      wasUploading.current &&
+      !uploading &&
+      getFieldState(name).error !== undefined
+    ) {
+      void trigger(name)
     }
     wasUploading.current = uploading
-  }, [uploading, flush, getFieldState, trigger, name])
+  }, [uploading, getFieldState, trigger, name])
 
   // react-hook-form focuses the first refused input through its `ref`: the
   // editor, which has to be shown first while the preview is, or, when an
@@ -507,19 +507,13 @@ export function SiteRichTextInput({
           // Leaving the toolbar for the editing surface is no blur of the
           // input.
           if (!event.currentTarget.contains(event.relatedTarget)) {
-            flush()
             onBlur()
           }
         }}
       >
         <Tabs.Root
           value={view}
-          onValueChange={(opened: BodyView) => {
-            // The preview shows the form's value, which the editor's last
-            // change reaches a moment later.
-            flush()
-            setView(opened)
-          }}
+          onValueChange={(opened: BodyView) => setView(opened)}
         >
           <Tabs.List
             aria-label={t("editor.preview.views")}

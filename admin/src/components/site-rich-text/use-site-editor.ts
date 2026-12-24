@@ -11,15 +11,31 @@
  *   only when the body to show differs from `lastSeen`, the last body that
  *   the editor loaded or sent to the form, so the form's echo of an edit
  *   never reloads the document under the cursor.
- * - **Sends** `toStoredHtml` of the document after an edit, throttled to
- *   about 150 ms (`./use-throttle.ts`), and `undefined` when the document is
- *   the stored body's own canonical form again, so the form holds a body
- *   only while it differs from the stored one: a save of an unchanged body
- *   sends no `content`, and a body loaded and left alone never makes the
- *   form dirty (editor.md §6, P-fix: a load and a save without changes write
- *   no revision). A new reading of the same stored body (another version of
- *   a record whose body did not change) keeps that canonical form, so an
- *   edit back to it is still no change.
+ * - **Sends** `toStoredHtml` of the document after an edit, and `undefined`
+ *   when the document is the stored body's own canonical form again, so the
+ *   form holds a body only while it differs from the stored one: a save of
+ *   an unchanged body sends no `content`, and a body loaded and left alone
+ *   never makes the form dirty (editor.md §6, P-fix: a load and a save
+ *   without changes write no revision). A new reading of the same stored
+ *   body (another version of a record whose body did not change) keeps that
+ *   canonical form, so an edit back to it is still no change.
+ * - **Compares again after a save.** While a save is under way, the stored
+ *   body may be about to be replaced by the one that was sent, so the form
+ *   then holds the document even when it is the stored body's form: an undo
+ *   of what is being saved is a change of what the save stores. Once the save
+ *   is over, the document is compared with the body that is stored then: a
+ *   refused save, and one that sent no body, left the old one.
+ * - **Lets only typing wait.** Serialising a large body on every key is
+ *   dear, so while somebody goes on typing, the form gets the changes about
+ *   every 150 ms (`./use-throttle.ts`). Whoever reads the form's value must
+ *   never miss one, so a change waits only while the text has the focus, the
+ *   form holds an earlier change of the body already (it knows that it has
+ *   unsaved changes) and no save is under way (its answer replaces the
+ *   form's values); every other change is sent at once. And a waiting change
+ *   is sent before anything else happens on the page: when the text loses
+ *   the focus, and before a click or a submit reaches its handler, because
+ *   neither has to move the focus. A new stored body does not replace it
+ *   either: it counts as typed meanwhile.
  * - **Canonicalises a body that the form holds** (a revision's display
  *   copy, editor.md §12.4) as it loads it: the form gets the editor's form
  *   of it at once, which is what a save stores. Over a stored body that the
@@ -45,7 +61,14 @@
 import type { Editor } from "@tiptap/core"
 import { Placeholder } from "@tiptap/extensions"
 import { useEditor } from "@tiptap/react"
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react"
 
 import {
   IGNORE_NOTICES,
@@ -64,7 +87,7 @@ import { siteExtensions } from "@/rich-text/site-extensions"
 
 import { useThrottle } from "./use-throttle"
 
-/** How long the editor waits between two sends to the form (§4.5). */
+/** How long typing waits between two sends to the form (§4.5). */
 export const SEND_DELAY_MS = 150
 
 /**
@@ -73,9 +96,10 @@ export const SEND_DELAY_MS = 150
  * editor wrote, byte for byte, and the page takes it from the save, not from
  * a read), and so the stored body's canonical form. A body that the server
  * changed on the save (the drift canary, editor.md §7.7) is none of them,
- * and the editor loads it like any other.
+ * and the editor loads it like any other. While a save is under way, every
+ * key is a body of its own, so there are enough for some seconds of typing.
  */
-const REMEMBERED_SENDS = 8
+const REMEMBERED_SENDS = 64
 
 /** What {@link useSiteEditor} takes. */
 export interface SiteEditorOptions {
@@ -93,11 +117,20 @@ export interface SiteEditorOptions {
   readonly value: string | undefined
   /**
    * Gives the form its new value: the stored HTML of the document, or
-   * `undefined` when the document is the stored body's canonical form.
+   * `undefined` when the document is the stored body's canonical form and no
+   * save is under way.
    */
   readonly onChange: (value: string | undefined) => void
   /** Whether the document may be changed. */
   readonly editable: boolean
+  /**
+   * Whether a save of the form is under way. Its answer replaces the form's
+   * values, except those that were changed since, and may bring another
+   * stored body: until then no change waits, and no document counts as the
+   * stored body. When it ends, `stored` must be the body that is stored then,
+   * in the same render or an earlier one. Off when left out.
+   */
+  readonly saving?: boolean
   /**
    * Whether the server refused the stored body, which it then serves as
    * `""` (`ContentResponse.refusal`): the empty document then stands for no
@@ -152,8 +185,6 @@ export interface SiteEditor {
    * the documented normalisations: empty when nothing is lost.
    */
   readonly loss: readonly LostFact[]
-  /** Sends a waiting change to the form now (on blur). */
-  readonly flush: () => void
   /** The upload path of the image button; none without `uploadImage`. */
   readonly uploadFiles: UploadFiles | undefined
 }
@@ -175,14 +206,16 @@ export function storedHtmlOf(editor: Editor): string {
  * The body editor's editor, linked with one form field.
  *
  * @param options - see {@link SiteEditorOptions}.
- * @returns the editor, the loss of the last load and the flush.
+ * @returns the editor, the loss of the last load and the upload path.
  */
 export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   const { stored, value, editable, lossRef } = options
   // The latest options, read by the editor's handlers, which TipTap keeps
-  // from its first render.
+  // from its first render, with the value that was sent since the last render
+  // (`tell`). Set with the render itself: a change that comes after it, and
+  // before its other effects, must not be taken back here.
   const latest = useRef(options)
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = options
   })
   const [loss, setLoss] = useState<readonly LostFact[]>([])
@@ -209,13 +242,31 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   } | null>(null)
   // The last bodies sent to the form, newest last.
   const sent = useRef<string[]>([])
+  // Whether the form holds the stored body's own form because a save is under
+  // way: compared again once the save is over.
+  const compareAgain = useRef(false)
   // Set while `loadDocument` runs, whose `setContent` emits an update.
   const loading = useRef(false)
   const editorRef = useRef<Editor | null>(null)
 
   /**
+   * Gives the form a value, unless it holds it already.
+   *
+   * @param next - the value.
+   */
+  const tell = (next: string | undefined) => {
+    const current = latest.current
+    if (next !== current.value) {
+      // Noted at once: the next change may come before the next render.
+      latest.current = { ...current, value: next }
+      current.onChange(next)
+    }
+  }
+
+  /**
    * Gives the form the document's stored HTML, or `undefined` when it is the
-   * stored body's canonical form.
+   * stored body's canonical form, which is known only while no save is under
+   * way.
    *
    * @param html - the document's stored HTML.
    * @param fromForm - whether the document is a body that the form held,
@@ -224,22 +275,19 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
    */
   const send = (html: string, fromForm = false) => {
     const current = latest.current
-    if (
+    const unchanged =
       html === storedCanonical.current &&
       !(fromForm && current.refused === true)
-    ) {
+    compareAgain.current = unchanged && current.saving === true
+    if (unchanged && !compareAgain.current) {
       // Seen as the stored body, so the form's `undefined` loads nothing.
       lastSeen.current = current.stored ?? ""
-      if (current.value !== undefined) {
-        current.onChange(undefined)
-      }
+      tell(undefined)
       return
     }
     lastSeen.current = html
     sent.current = [...sent.current, html].slice(-REMEMBERED_SENDS)
-    if (html !== current.value) {
-      current.onChange(html)
-    }
+    tell(html)
   }
   const sendRef = useRef(send)
   useEffect(() => {
@@ -299,16 +347,42 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     // every transaction.
     shouldRerenderOnTransaction: true,
     editorProps: { attributes: { ...options.attributes } },
-    onUpdate: () => {
-      if (!loading.current) {
-        throttle.call()
+    onUpdate: ({ editor: changed }) => {
+      if (loading.current) {
+        return
+      }
+      const { value: held, saving } = latest.current
+      throttle.call()
+      if (!changed.view.hasFocus() || held === undefined || saving === true) {
+        throttle.flush()
       }
     },
-    onBlur: () => throttle.flush(),
+    onBlur: () => {
+      throttle.flush()
+    },
   })
   useEffect(() => {
     editorRef.current = editor
   })
+
+  // A click or a submit need not take the focus out of the text: assistive
+  // technology presses a button without it. Captured at the document, so that
+  // the form has the change before any handler of the page reads it.
+  useEffect(() => {
+    if (editor === null) {
+      return
+    }
+    const page = editor.view.dom.ownerDocument
+    const events = ["click", "submit"] as const
+    for (const type of events) {
+      page.addEventListener(type, throttle.flush, true)
+    }
+    return () => {
+      for (const type of events) {
+        page.removeEventListener(type, throttle.flush, true)
+      }
+    }
+  }, [editor, throttle])
 
   useEffect(() => {
     if (editor !== null && editor.isEditable !== editable) {
@@ -346,7 +420,22 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
 
   const shown = value ?? (stored === undefined ? undefined : (stored ?? ""))
   useEffect(() => {
-    if (editor === null || editor.isDestroyed || shown === undefined) {
+    if (editor === null || editor.isDestroyed) {
+      return
+    }
+    // A change waits only over a body that the form holds, so the form has
+    // let that one go since.
+    if (latest.current.value === undefined) {
+      if (stored === undefined) {
+        // For a newer version, whose body is read now („Újabb változat
+        // betöltése”): what was typed goes with the rest of the form.
+        throttle.cancel()
+      } else if (throttle.flush()) {
+        // For the stored body that comes with it: typed meanwhile.
+        return
+      }
+    }
+    if (shown === undefined) {
       return
     }
     const fromForm = value !== undefined
@@ -369,7 +458,8 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
       // Otherwise the form's echo of the editor's own send.
       return
     }
-    // A waiting send belongs to the document that is replaced now.
+    // A body that the form got from elsewhere (a loaded version) replaces the
+    // document on purpose, with a change that waits.
     throttle.cancel()
     loading.current = true
     try {
@@ -391,7 +481,21 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
       // stored body's own form is no change.
       sendRef.current(canonical, true)
     }
-  }, [editor, shown, value, throttle, lossRef])
+  }, [editor, shown, value, stored, throttle, lossRef])
 
-  return { editor, loss, flush: throttle.flush, uploadFiles }
+  // After the two effects above, which take in the body that the save stored.
+  const saving = options.saving === true
+  useEffect(() => {
+    if (
+      compareAgain.current &&
+      !saving &&
+      stored !== undefined &&
+      editor !== null &&
+      !editor.isDestroyed
+    ) {
+      sendRef.current(storedHtmlOf(editor))
+    }
+  }, [editor, saving, stored])
+
+  return { editor, loss, uploadFiles }
 }
