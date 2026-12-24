@@ -99,12 +99,12 @@ impl PostState {
 /// The description that the public API sends for a stored one, a post's, its
 /// author's or an event's: `None` (`null`) when there is none or an empty one
 /// (public-api.md §2.1, §6.1, §6.7), the stored text, line breaks included,
-/// otherwise.
+/// otherwise. A colleague's free texts go through it too (§6.10).
 ///
-/// - `stored`: `posts.description`, `authors.description` or
-///   `events.description`. The admin stores an empty description as NULL
-///   (parity SHR-09), so an empty string comes only from a row written
-///   outside it.
+/// - `stored`: `posts.description`, `authors.description`,
+///   `events.description` or one of the free texts of `colleagues`. The admin
+///   stores an empty one as NULL (parity SHR-09), so an empty string comes
+///   only from a row written outside it.
 #[must_use]
 pub fn public_description(stored: Option<&str>) -> Option<&str> {
     stored.filter(|text| !text.is_empty())

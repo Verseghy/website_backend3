@@ -2,14 +2,17 @@
 //! run as Loco runs the task, from a legacy MySQL database with synthetic rows
 //! into the test's own database: the imported colleagues with their
 //! revisions, activity entry and sequence, the name order that leaves out a
-//! leading `Dr. ` (public-api.md §17.2), the refused rows, and V7, which looks
-//! for every colleague's photo below `storage_root` (§10).
+//! leading `Dr. `, in the admin's list and in the answer of the public API
+//! (public-api.md §17.2), the refused rows, and V7, which looks for every
+//! colleague's photo below `storage_root` (§10).
 //!
 //! Every name is invented.
 
 use std::{fs, path::Path};
 
+use axum::http::StatusCode;
 use backend3::{
+    controllers::v1::colleagues::ROUTE,
     domain::{
         colleagues::{ColleagueCategory, ColleagueRevision, LIST},
         import_mysql::colleagues::CATEGORY_CHECK,
@@ -25,7 +28,7 @@ use super::{
     import_mysql::{Paths, Run, run_reported, start, target_row_counts, with_source},
     legacy_rows::with_legacy_rows,
 };
-use crate::support::with_app_at;
+use crate::support::{public_get, test_server, with_app_at};
 
 /// Runs the task in `mode` with the photos `photos` in
 /// `storage_root/colleagues_images/`.
@@ -237,6 +240,42 @@ async fn assert_imported(ctx: &AppContext, expected: &[(i64, ColleagueRevision)]
     );
 }
 
+/// The imported colleagues through the public API (public-api.md §7.13,
+/// §17.2): whole items in the order of the names, where the doctor stands
+/// among the names with C and keeps the `Dr. `. The texts are the legacy
+/// ones, the `\r\n` of the old admin's form included, the empty one is
+/// `null`, and the photos' URLs keep the case of the extension.
+///
+/// - `router`: the app's router.
+/// - `expected`: the imported states, in id order.
+async fn assert_public_list(router: axum::Router, expected: &[(i64, ColleagueRevision)]) {
+    let response = public_get(&test_server(router), ROUTE).await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    let items = [3, 12, 7, 41, 40].map(|id| {
+        let (_, colleague) = expected
+            .iter()
+            .find(|(expected, _)| *expected == id)
+            .expect("an imported colleague");
+        // The files' names have nothing to encode.
+        let image = colleague
+            .image
+            .as_ref()
+            .map(|file| format!("http://localhost/storage/colleagues_images/{file}"));
+        json!({
+            "id": id,
+            "name": colleague.name,
+            "jobs": colleague.jobs,
+            "subjects": colleague.subjects,
+            "roles": colleague.roles,
+            "awards": colleague.awards,
+            "image": image,
+            "category": colleague.category.code(),
+        })
+    });
+    assert_eq!(items.len(), expected.len(), "every imported colleague");
+    assert_eq!(response.json::<Value>(), json!(items));
+}
+
 /// A dry run and `apply` over the rows of [`legacy_rows`], then a second
 /// `apply`, which the full table refuses. The runs and the checks go into
 /// `Box::pin`: a run of the whole task is a large future, which the test's
@@ -247,7 +286,7 @@ async fn apply_imports_the_colleagues_and_finds_their_photos() {
     let rows = legacy_rows(&long);
     let expected = expected_colleagues(&long);
     with_legacy_rows(&rows, |url| async move {
-        with_app_at(start(), |_router, ctx, _clock| async move {
+        with_app_at(start(), |router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
             let photos = ["cinege.JPG", PNG];
             let dry_run = Box::pin(import(&ctx, "dry-run", &photos)).await;
@@ -258,6 +297,7 @@ async fn apply_imports_the_colleagues_and_finds_their_photos() {
             let run = Box::pin(import(&ctx, "apply", &photos)).await;
             assert_eq!(run.error, None);
             Box::pin(assert_imported(&ctx, &expected)).await;
+            Box::pin(assert_public_list(router, &expected)).await;
 
             // Both runs report the same tables (data-migration.md §11.2).
             assert_eq!(run.summary["tables"], dry_run.summary["tables"]);

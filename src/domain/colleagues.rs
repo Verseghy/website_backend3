@@ -2,9 +2,10 @@
 //! directory (parity COL-01, COL-02, COL-04, COL-06; ADR 0009, ADR 0011 §4,
 //! ADR 0020).
 //!
-//! - The name order ([`NAME_ORDER_PREFIX`]), the five categories that the
-//!   public page groups the colleagues under ([`ColleagueCategory`]), and the
-//!   list contract of `GET /api/admin/colleagues` ([`LIST`]).
+//! - The name order ([`NAME_ORDER_PREFIX`], [`NAME_SORT`], [`PUBLIC_ORDER`]),
+//!   the five categories that the public page groups the colleagues under
+//!   ([`ColleagueCategory`]), and the list contract of
+//!   `GET /api/admin/colleagues` ([`LIST`]).
 //! - The fields of a colleague save ([`ColleagueInput::check`]): a required
 //!   name of at most 255 characters, the four free texts `jobs`, `subjects`,
 //!   `roles` and `awards` of at most 2,048 characters each, the old admin's
@@ -27,14 +28,17 @@
 //! removed a leading `Dr. `, so that the doctors stand among the other
 //! names, and ADR 0020 §4 keeps that rule for the public list and for the
 //! admin's. Only the exact, case-sensitive prefix is removed, once: a
-//! `dr. ` stays, as in backend2. Both lists take the prefix from one
-//! constant, [`NAME_ORDER_PREFIX`].
+//! `dr. ` stays, as in backend2. Both lists sort by one constant,
+//! [`NAME_SORT`], which `models::list_page` writes into the SQL of both, so
+//! they put the names in the same places. Only the tie between names that
+//! are equal then is broken in opposite directions: by the id ascending in
+//! public, descending in the admin.
 
 use serde::{Deserialize, Serialize};
 
 use super::{
     input::{self, FieldError, FieldRule},
-    list_query::{Direction, FilterKey, ListSpec, SortKey},
+    list_query::{Direction, FilterKey, ListSpec, OrderTerm, SortKey},
     media_rules::EntityImageFolder,
     owned_files::FileOwner,
     revision::RevisionSnapshot,
@@ -94,8 +98,27 @@ pub const TEXT_MAX_CHARS: usize = 2048;
 /// The prefix that the name order leaves out of a colleague's name before it
 /// compares it, exactly as written: `Dr. ` with its capital D, its dot and
 /// one space (ADR 0020 §4; research: SYNTHESIS §2.7). The one constant of
-/// the rule, for the admin list ([`LIST`]) and the public one.
+/// the rule, for the admin list ([`LIST`]) and the public one, which both read
+/// it through [`NAME_SORT`].
 pub const NAME_ORDER_PREFIX: &str = "Dr. ";
+
+/// How the names of colleagues compare, in the admin list ([`LIST`]) and in
+/// the public one ([`PUBLIC_ORDER`]): in the Hungarian alphabet, with one
+/// leading [`NAME_ORDER_PREFIX`] left out (ADR 0020 §4). One constant for
+/// both, so that a name cannot stand in two places.
+pub const NAME_SORT: SortKey =
+    SortKey::text_without_prefix(NAME_FIELD, NAME_FIELD, NAME_ORDER_PREFIX);
+
+/// The name order of the public list of colleagues, `GET /api/v1/colleagues`
+/// (public-api.md §7.13): [`NAME_SORT`], A to Zs. Equal names go by the id,
+/// ascending, which `models::colleagues::Model::live_in_public_order` adds;
+/// the admin list breaks that tie by the id descending (research: DECISIONS
+/// R37 (D157)).
+pub const PUBLIC_ORDER: OrderTerm = OrderTerm {
+    column: NAME_SORT.column,
+    collation: NAME_SORT.collation,
+    direction: Direction::Asc,
+};
 
 /// The heading of the public „Munkatársak” page that a colleague is listed
 /// under, the values of the `category` column (data-migration.md §6.5).
@@ -346,7 +369,7 @@ impl RevisionSnapshot for ColleagueRevision {
 /// a record's fields, and each is also the column's name.
 pub const LIST: ListSpec = ListSpec {
     sort_keys: &[
-        SortKey::text_without_prefix("name", "name", NAME_ORDER_PREFIX),
+        NAME_SORT,
         SortKey::text("jobs", "jobs"),
         SortKey::text("image", "image"),
         SortKey::plain("category", "category"),
@@ -380,6 +403,23 @@ mod tests {
         let name = Collation::HungarianWithoutPrefix(NAME_ORDER_PREFIX);
         assert_eq!(name.sort_text("Dr. Kovács Anna"), "Kovács Anna");
         assert_eq!(name.sort_text("dr. Kovács Anna"), "dr. Kovács Anna");
+    }
+
+    #[test]
+    fn the_public_list_compares_the_names_as_the_admin_list_does() {
+        // public-api.md §7.13, ADR 0020 §4: one expression for both lists.
+        // Only the tie-break after it differs, and the model adds the public
+        // one.
+        let admin = parse(&LIST, None).expect("the default").order();
+        assert_eq!(admin, [PUBLIC_ORDER, TIE_BREAK]);
+        assert_eq!(
+            PUBLIC_ORDER,
+            OrderTerm {
+                column: "name",
+                collation: Collation::HungarianWithoutPrefix("Dr. "),
+                direction: Direction::Asc,
+            }
+        );
     }
 
     #[test]

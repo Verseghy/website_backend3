@@ -451,10 +451,10 @@ The OpenAPI document has one component for each: `AuthorDetail` of 6.2 is `Autho
 |---|---|---|
 | `id` | int | — |
 | `name` | string | Shown as stored, including a `Dr.` prefix. |
-| `jobs`, `subjects`, `roles` | string? | Free text. |
+| `jobs`, `subjects`, `roles` | string? | Free text, its line breaks kept. |
 | `awards` | string? | Newline-separated; the page splits on `\n`. |
 | `image` | string? | Absolute URL or `null`. |
-| `category` | int | 0 to 4 (table below). The Angular reducer indexes six buckets by this value and throws on anything outside 0 to 5 (research: SYNTHESIS §5.12). |
+| `category` | int | 0 to 4 (table below), which the table's CHECK enforces. The Angular reducer indexes six buckets by this value and throws on anything outside 0 to 5 (research: SYNTHESIS §5.12). |
 
 | `category` | Heading on the site |
 |---|---|
@@ -826,11 +826,20 @@ Serves `/misc/colleagues`. No parameters.
 
 Response `200`: `Colleague[]` of visible colleagues as one flat list. The site groups them by `category` (6.10); the API does not group.
 
-Ordering ([ADR 0020](adr/0020-search-and-hungarian-ordering.md)): by `name` with the ICU collation for Hungarian (`hu`), after removing a leading `Dr. ` for the comparison only; ties by id. backend2 does the same in process, but only when `name` is selected (research: SYNTHESIS §5.4). Hungarian order differs from byte order: a long vowel sorts with its short pair (`Ábrahám` before `Adorján`); `ö`, `ő`, `ü` and `ű` are letters of their own after `o`, `ó`, `u` and `ú` (`Ormos` before `Őszi`); `cs`, `dz`, `dzs`, `gy`, `ly`, `ny`, `sz`, `ty` and `zs` are letters of their own after their first letter (`Cukor` before `Csonka`).
+Ordering ([ADR 0020](adr/0020-search-and-hungarian-ordering.md)): by `name` with the ICU collation for Hungarian (`hu`), after removing a leading `Dr. ` for the comparison only; ties by id, ascending. backend2 does the same in process, but only when `name` is selected (research: SYNTHESIS §5.4). Hungarian order differs from byte order: a long vowel sorts with its short pair (`Ábrahám` before `Adorján`); `ö`, `ő`, `ü` and `ű` are letters of their own after `o`, `ó`, `u` and `ú` (`Ormos` before `Őszi`); `cs`, `dz`, `dzs`, `gy`, `ly`, `ny`, `sz`, `ty` and `zs` are letters of their own after their first letter (`Cukor` before `Csonka`).
 
 The Angular reducer re-sorts each bucket with a plain string comparison and pins one name first (research: SYNTHESIS §5.8). That is client behaviour; the API order is still the contract for every other consumer.
 
-Tests: the Hungarian order fixture of 17.1 comes back in exactly that order; the `Dr. ` prefix is ignored for sorting and kept in `name`; every category value 0 to 4 appears; `awards` keeps its newlines.
+As built (`src/controllers/v1/colleagues.rs`, `colleagues::Model::live_in_public_order`):
+
+- PostgreSQL sorts, in the one query of the answer, by the expression that the admin's list sorts by (`domain::colleagues::NAME_SORT`), so the two lists cannot put a name in two places. They differ only between equal names, which the admin lists by id descending ([ADR 0020](adr/0020-search-and-hungarian-ordering.md) §4). No index serves the order: the table holds a few dozen rows (section 10).
+- The ignored prefix is exactly `Dr. `, once, as in backend2: a capital D, a dot and one space. `dr. ` and `Dr.` without the space count as part of the name, so such a colleague stands among the names with D, and of `Dr. Dr. ` the second counts.
+- Two colleagues of one name, and one whose name differs only by the prefix, stand beside each other in the order of their ids.
+- The four texts are answered as stored. The admin form writes `\n`; an imported text can hold the `\r\n` of the old admin's form, because the import keeps the texts verbatim ([data-migration.md](data-migration.md) §6.5), as backend2 answers them. A split on `\n` finds the lines of both and leaves a `\r` at the end, which HTML shows as white space. An empty text is `null` (2.1).
+- `image` says where the photo is, not that the file is there: the API does not look at the volume (2.3).
+- A `category` outside 0 to 4 needs a table without its CHECK `colleagues_category_known`. The answer is then a `500` whose log line names the row, as for a menu item that a CHECK refuses (7.11), so that no client gets a value that it throws on.
+
+Tests: the Hungarian order fixture of 17.1 comes back in exactly that order; the `Dr. ` prefix is ignored for sorting and kept in `name`; every category value 0 to 4 appears; `awards` keeps its newlines; a colleague in the trash is absent; an item has exactly the fields of 6.10; `image` is percent-encoded.
 
 ### 7.14 `GET /notices` (release 1)
 
@@ -1208,6 +1217,7 @@ Each fixture is registered under its name in this section's tables in `tests/sup
 | Hungarian order | inserted shuffled: `Ábrahám Éva`, `Adorján Kata`, `Dr. Cinege Bálint`, `Cukor Dénes`, `Csonka Ilona`, `Ormos Péter`, `Őszi Gábor`, `Zala Ottó`, `Zsoldos Mária` | returned in exactly this order; byte order would put `Ábrahám` and `Őszi` last and `Csonka` before `Cukor` |
 | Categories | at least one colleague in each category 0 to 4 | `category` values |
 | Awards | an `awards` value with two lines | newline kept |
+| Colleague photo | an `image` whose file name has a space, accents and an upper-case extension | URL encoding; case kept |
 | Trashed colleague | a colleague in the trash | absent |
 
 **Pages and menu**

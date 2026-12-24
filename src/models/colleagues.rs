@@ -10,9 +10,12 @@
 //! `live` in their names is what lets the public API call them
 //! (`tests/architecture.rs`; recipe 2 step 4 of the project skill).
 //!
-//! The list's name order leaves a leading `Dr. ` out
-//! (`crate::domain::colleagues::LIST`, ADR 0020 §4); `super::list_page`
-//! writes it into the SQL, so this module only passes the checked query on.
+//! The name order leaves a leading `Dr. ` out
+//! (`crate::domain::colleagues::NAME_SORT`, ADR 0020 §4), and
+//! `super::list_page` writes it into the SQL of both lists: the admin's
+//! ([`Model::list_live_page`]), for which this module only passes the checked
+//! query on, and the public one ([`Model::live_in_public_order`]), which is
+//! every live colleague at once.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`],
 //! [`ActiveModel::set_image`]) take the transaction, the actor and the
@@ -59,11 +62,12 @@
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): a colleague goes out only through
-//! `crate::dtos::admin::colleagues::ColleagueResponse`.
+//! `crate::dtos::admin::colleagues::ColleagueResponse` and, with its public
+//! columns alone, `crate::dtos::v1::colleagues::Colleague`.
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, PaginatorTrait, QuerySelect, Select,
+    DatabaseConnection, DatabaseTransaction, PaginatorTrait, QueryOrder, QuerySelect, Select,
     TransactionSession,
     sea_query::{Expr, LockType},
 };
@@ -78,7 +82,7 @@ use super::{
 };
 use crate::domain::{
     activity::Actor,
-    colleagues::{ColleagueCategory, ColleagueInput, ColleagueRevision, IMAGE_OWNER},
+    colleagues::{ColleagueCategory, ColleagueInput, ColleagueRevision, IMAGE_OWNER, PUBLIC_ORDER},
     list_query::ListQuery,
     owned_files::{FileOwner, OwnedPath},
     revision::Reason,
@@ -297,6 +301,32 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<Self>> {
         list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// Every live colleague in the order of the public list
+    /// (`GET /api/v1/colleagues`, public-api.md §7.13; parity COL-06): by
+    /// name in the Hungarian alphabet without one leading „Dr. ”
+    /// (`crate::domain::colleagues::PUBLIC_ORDER`), and colleagues whose
+    /// names are then equal by id, ascending (ADR 0020 §4). The expression is
+    /// the admin list's own ([`list_page::order_expr`]).
+    ///
+    /// - `db`: the connection or transaction to read with; one query, whose
+    ///   rows PostgreSQL sorts. No index serves the order: the table holds
+    ///   the school's staff, a few dozen rows.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_in_public_order<C>(db: &C) -> ModelResult<Vec<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        let by_name = list_page::order_expr::<Entity>(&PUBLIC_ORDER)?;
+        Ok(Self::find_live()
+            .order_by(by_name, list_page::order(PUBLIC_ORDER.direction))
+            .order_by_asc(Column::Id)
+            .all(db)
+            .await?)
     }
 
     /// One page of the colleagues in the trash and their total, each with

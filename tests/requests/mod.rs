@@ -110,6 +110,7 @@ mod public_archive;
 mod public_authors;
 mod public_caching;
 mod public_canteen;
+mod public_colleagues;
 mod public_events;
 mod public_fixtures;
 mod public_global;

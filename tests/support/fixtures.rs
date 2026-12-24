@@ -70,6 +70,7 @@ use serde_json::{Value, json};
 
 mod bodies;
 pub mod canteen_days;
+pub mod colleagues;
 pub mod events;
 pub mod menu_items;
 pub mod pages;
@@ -251,6 +252,26 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Unlinked page",
         load: pages::load_unlinked_page,
+    },
+    Fixture {
+        name: "Hungarian order",
+        load: colleagues::load_hungarian_order,
+    },
+    Fixture {
+        name: "Categories",
+        load: colleagues::load_categories,
+    },
+    Fixture {
+        name: "Awards",
+        load: colleagues::load_awards,
+    },
+    Fixture {
+        name: "Colleague photo",
+        load: colleagues::load_colleague_photo,
+    },
+    Fixture {
+        name: "Trashed colleague",
+        load: colleagues::load_trashed_colleague,
     },
     // After the pages, which their items link.
     Fixture {
