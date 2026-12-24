@@ -13,7 +13,7 @@
  */
 import { randomUUID } from "node:crypto"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 
 /** The accounts' endpoint. */
@@ -37,7 +37,7 @@ test.describe("the reset link", () => {
       .fill(`zsolt-${code}@example.org`)
     // Leads to the edit page, where the credential is issued next.
     await page.getByRole("button", { name: "Mentés és szerkesztés" }).click()
-    await expect(page).toHaveURL(/\/admin\/users\/\d+$/)
+    await expectEditPage(page, /\/admin\/users\/\d+$/)
 
     const button = page.getByRole("button", { name: TITLE, exact: true })
     const dialog = page.getByRole("dialog", { name: TITLE })
@@ -122,7 +122,7 @@ test.describe("the reset link", () => {
       await issuer
         .getByRole("button", { name: "Mentés és szerkesztés" })
         .click()
-      await expect(issuer).toHaveURL(/\/admin\/users\/\d+$/)
+      await expectEditPage(issuer, /\/admin\/users\/\d+$/)
       await issuer.getByRole("button", { name: TITLE, exact: true }).click()
       const dialog = issuer.getByRole("dialog", { name: TITLE })
       await dialog.getByRole("button", { name: "Link kiadása" }).click()

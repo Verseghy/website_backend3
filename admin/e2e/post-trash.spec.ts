@@ -212,6 +212,8 @@ test("an admin deletes a published post, brings it back and deletes it for good,
   // From its page, which leads back to the list, still searched.
   await row.getByRole("link", { name: title, exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/admin/posts/${id}/show$`))
+  // The list's rows have „Törlés” too, until the post's page replaces them.
+  await expect(page.getByRole("heading", { name: title })).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
   await expect(page).toHaveURL(/\/admin\/posts(\?.*)?$/)

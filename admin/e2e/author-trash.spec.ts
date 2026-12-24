@@ -15,7 +15,7 @@ import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
 import { closeShownNotice, notices } from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
@@ -199,7 +199,7 @@ test("an admin deletes an author, brings it back twice and deletes it for good, 
   const row = rowOf(page, name)
   await openList(page, name)
   await row.getByRole("cell", { name, exact: true }).click()
-  await expect(page).toHaveURL(new RegExp(`/admin/authors/${id}$`))
+  await expectEditPage(page, new RegExp(`/admin/authors/${id}$`))
   await button(page, "Törlés").click()
   await confirmDelete(page)
   await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()

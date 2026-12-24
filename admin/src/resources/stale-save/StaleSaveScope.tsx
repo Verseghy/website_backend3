@@ -70,6 +70,7 @@ import {
 } from "@/data-provider/stale-save"
 
 import { useRefreshHistory } from "../history/history-queries"
+import { pickCallbacks } from "../save-callbacks"
 import { StaleSaveAlert } from "./StaleSaveAlert"
 import { hasTypedValue } from "./typed-values"
 
@@ -103,22 +104,6 @@ interface StaleSave {
 
 /** The scope of the edit page; `null` on a create page. */
 const StaleSaveContext = createContext<StaleSave | null>(null)
-
-/**
- * The callbacks of an ra-core save, picked from its second argument. ra-core's
- * `Form` passes the submit event there, which has none of them.
- *
- * @param callbacks - the second argument of a save, of any kind.
- * @returns the callbacks that it has.
- */
-function pickCallbacks(callbacks: unknown): SaveHandlerCallbacks {
-  if (typeof callbacks !== "object" || callbacks === null) {
-    return {}
-  }
-  const { onSuccess, onError, transform, meta } =
-    callbacks as SaveHandlerCallbacks
-  return { onSuccess, onError, transform, meta }
-}
 
 /** Props of {@link StaleSaveScope}. */
 export interface StaleSaveScopeProps {

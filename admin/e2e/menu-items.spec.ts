@@ -176,6 +176,22 @@ async function childrenOf(page: Page, name: string) {
 }
 
 /**
+ * Waits until a save has led back to the tree alone, without a form beside it.
+ * The address changes before the saved form goes, and the button of the
+ * same menücsoport opens the address of that form again.
+ *
+ * @param page - the test's page.
+ */
+async function expectTreeAlone(page: Page) {
+  await expect(page).toHaveURL(new RegExp(`${TREE}$`))
+  await expect(
+    page.getByText(
+      "Válassz egy menüpontot a szerkesztéshez, vagy hozz létre újat!"
+    )
+  ).toBeVisible()
+}
+
+/**
  * Opens the create form for the top level with the header's button.
  *
  * @param page - the test's page, signed in.
@@ -310,7 +326,7 @@ test.describe("the „Információk menü”", () => {
       },
     })
     const groupId = (created.body as { id: number }).id
-    await expect(page).toHaveURL(new RegExp(`${TREE}$`))
+    await expectTreeAlone(page)
     await expect(node(page, group)).toContainText("/rolunk")
     await expect(node(page, group)).toContainText("Üres menücsoport")
 
@@ -332,6 +348,7 @@ test.describe("the „Információk menü”", () => {
         position: 0,
       },
     })
+    await expectTreeAlone(page)
 
     // An external link goes last into the same menücsoport. The picker
     // offers no item of a menücsoport as a parent: the menu has two levels.
@@ -398,12 +415,7 @@ test.describe("the „Információk menü”", () => {
     const { id } = created.body as { id: number }
 
     // Back on the tree alone; the item's node opens its form beside it.
-    await expect(page).toHaveURL(new RegExp(`${TREE}$`))
-    await expect(
-      page.getByText(
-        "Válassz egy menüpontot a szerkesztéshez, vagy hozz létre újat!"
-      )
-    ).toBeVisible()
+    await expectTreeAlone(page)
     const itemLink = treeOf(page).getByRole("link", { name: item, exact: true })
     await itemLink.click()
     await expect(page).toHaveURL(new RegExp(`${TREE}/${String(id)}$`))

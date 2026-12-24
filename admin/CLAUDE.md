@@ -317,8 +317,19 @@ ADR 0005 (bindings) before changing anything here.
   notice above the form names those whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A single record that cannot be created or deleted, the site
-  settings (`src/resources/site-settings/`), is edited in place: its
+  access gates. A create page saves its record once
+  (`src/resources/CreateOnce.tsx`): from the press of a save button until the
+  next page is there, or until the server refuses the save, no way to save it
+  does anything and its inputs take nothing (awaiting the maintainer). Without
+  that, a second press created a second record, because the router leaves the
+  saved form on screen and at work until the next page has been rendered. So a
+  test that goes on in the next page waits for what it shows, never for the
+  address or the server's answer alone (`expectEditPage` of
+  `e2e/fixtures.ts`). A form whose record is stored never opens again: an editor
+  who goes back before the next page is there finds a new, empty one. The rule
+  covers ordinary inputs, not the body editor, which no create form has. A single
+  record that cannot be created or deleted, the site settings
+  (`src/resources/site-settings/`), is edited in place: its
   `<Resource>` has only `list`, with `hasEdit`, and the list's page is a
   `ResourceEdit` of record 1 around a `ResourceForm inPlace`, whose toolbar is
   one „Mentés” that stays on the page; ra-core's list route also matches the
@@ -382,10 +393,11 @@ ADR 0005 (bindings) before changing anything here.
   uploads (research: DECISIONS R47 (D205)). When only the upload fails, the
   create rejects with `SavedWithoutImageError`, and `ResourceCreate` says so
   and goes on to the new record's edit page; nothing may send that create
-  again, because the record exists. An image that the create requires
-  (POS-H13, a post's) has `validate={required()}`, which takes the removal
-  away, and `createsWithImage` in the handlers, which sends the record and the
-  file in one request. A list of images (POS-F02, a post's gallery) is a
+  again, because the record exists, so its form stays closed. An image that the
+  create requires (POS-H13, a post's) has `validate={required()}`, which takes
+  the removal away, and `createsWithImage` in the handlers, which sends the
+  record and the file in one request. A list of images (POS-F02, a post's
+  gallery) is a
   `GalleryInput` (`src/resources/GalleryInput.tsx`) with `galleryField` in the
   handlers: every new file is a request of its own, in the list's order, and a
   refused one is shown at its place in the list. Each upload is a save of its
@@ -1091,6 +1103,8 @@ runs only in the browsers: it measures the layout and the cascade of the
 admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
 the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
-preview's frame). Its tests import `@/index.css` themselves. `vitest` and
+preview's frame), or needs an engine's own keys, clipboard and cursor
+(`src/resources/CreateOnce.browser.test.tsx`, the inputs of a create form that
+is being saved). Its tests import `@/index.css` themselves. `vitest` and
 `@vitest/browser-playwright` move together: vitest names the plugin's exact
 version as its peer (one Dependabot group).

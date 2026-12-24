@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { imageFixture } from "./image-field.ts"
 
 /** The issues' folder of the E2E server's media library. */
@@ -297,7 +297,7 @@ test("an admin deletes an issue, brings it back twice and deletes it for good, w
   await openList(page, title)
   await expect(row).toContainText("Rejtett")
   await row.getByRole("cell", { name: title, exact: true }).click()
-  await expect(page).toHaveURL(new RegExp(`/admin/diaktoll_issues/${id}$`))
+  await expectEditPage(page, new RegExp(`/admin/diaktoll_issues/${id}$`))
   await button("Törlés").click()
   await confirm(page, "Törlés")
   await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()

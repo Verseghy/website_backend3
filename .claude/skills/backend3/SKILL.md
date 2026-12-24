@@ -2311,9 +2311,11 @@ updates, and both answer the saved record as the record route sends it.
    its `params` filled in. The pages are a `ResourceCreate` and a
    `ResourceEdit` around one `ResourceForm` (`resources/ResourceForms.tsx`),
    which brings the save toolbar (`resources/labels/LabelForm.tsx` is the
-   first). Give every field the server requires `validate={required()}` for
-   its marker, and `aria-required` on a kit input, whose marker screen
-   readers do not read; leave every other rule to the server. A colour is a
+   first) and, on a create page, saves the record once
+   (`resources/CreateOnce.tsx`). Give every field the server requires
+   `validate={required()}` for its marker, and `aria-required` on a kit input,
+   whose marker screen readers do not read; leave every other rule to the
+   server. A colour is a
    `resources/ColorInput.tsx`, a day a `resources/DateInput.tsx`, and a form
    with tabs has a `resources/FormTabs.tsx` in its `ResourceForm`
    (`resources/posts/PostForm.tsx`). A default that depends on today comes
@@ -2322,6 +2324,9 @@ updates, and both answer the saved record as the record route sends it.
    `edit` of the `<Resource>` in `src/App.tsx`. Test the screens through
    `AdminApp` (`resources/labels/LabelForm.test.tsx`), and in Playwright a
    create, an edit and a refusal at its input (`e2e/label-forms.spec.ts`);
+   after a create that leads to the edit page, wait for that page
+   (`expectEditPage` of `e2e/fixtures.ts`), because the address changes while
+   the saved form is still on screen;
    what such a test writes must not disturb the tests beside it, and is
    deleted at its end (`e2e/written-labels.ts`).
 9. **An image field** (`authors.image` is the first; parity AUT-03; ADR 0015

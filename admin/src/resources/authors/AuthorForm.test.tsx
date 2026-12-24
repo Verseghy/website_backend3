@@ -333,9 +333,13 @@ describe("creating an author with an image", () => {
       await waitFor(() => {
         expect(router.state.location.pathname).toBe("/admin/authors/7")
       }, AFTER_NAVIGATION)
-      await waitFor(async () => {
-        expect(await nameInput()).toHaveValue(AUTHOR.name)
-      })
+      // The create form holds the name too, and takes nothing any more.
+      await screen.findByRole(
+        "heading",
+        { name: `Szerző szerkesztése: ${AUTHOR.name}` },
+        AFTER_NAVIGATION
+      )
+      expect(await nameInput()).toHaveValue(AUTHOR.name)
       await userEvent.upload(
         fileInput(),
         new File(["x"], "jo.png", { type: "image/png" })
