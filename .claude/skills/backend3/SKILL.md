@@ -663,7 +663,11 @@ public DTOs and operations that steps 2 and 5 follow.
    (`tests/support::public_paths`) gets the CORS and method checks of
    `tests/requests/public_router.rs` and the caching checks of
    `tests/requests/public_caching.rs` without further work. Time-dependent
-   tests inject "now" (recipe 7).
+   tests inject "now" (recipe 7). An answer that changes with the time alone,
+   as `/canteen/current` does at Monday 00:00 (section 7.9), also gets a test
+   that revalidates it with `If-None-Match` just before and at the change,
+   which must end the `304`; the suites that compare two answers of a route
+   run at `public_samples::suite_now()`.
 8. **Route samples** for the global suite of section 16.3
    (`tests/requests/public_global.rs`, which fails until they exist): add a
    `RouteSamples` entry for each new route to `ROUTE_SAMPLES` in

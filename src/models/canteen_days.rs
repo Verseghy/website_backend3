@@ -16,10 +16,11 @@
 //! history routes read a day's revisions and entries through its
 //! [`Trashable`] impl (recipe 14 of the project skill).
 //!
-//! **The public API** reads one ISO week of live days with
-//! [`Model::live_rows_with_live_dishes_between`] (public-api.md §7.8, parity
-//! CAN-05): the week view's days, each with its live dishes only, so that
-//! neither a day nor a dish in the trash reaches `/api/v1` (ADR 0011 §3).
+//! **The public API** reads one ISO week of live days, or this week and the
+//! next, with [`Model::live_rows_with_live_dishes_between`] (public-api.md
+//! §7.8, §7.9, parity CAN-05, PUB-08): the week view's days, each with its
+//! live dishes only, so that neither a day nor a dish in the trash reaches
+//! `/api/v1` (ADR 0011 §3).
 //!
 //! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
 //! [`ActiveModel::purge`]) follows `super::trash` (recipe 13 of the project
@@ -217,11 +218,12 @@ const LIVE_DISH_COURSES_SQL: &str = "ARRAY(SELECT dishes.course FROM canteen_day
      ORDER BY canteen_day_dishes.position)";
 
 /// The days whose Budapest calendar day is from `$1` to `$2`, both bound as
-/// dates: the reads of one week, the week view's ([`Model::live_rows_between`])
-/// and the public API's ([`Model::live_rows_with_live_dishes_between`]). The
-/// expression is the one-live-day index's, [`LIVE_DATE_INDEX`], zone and
-/// all, so that PostgreSQL can read a week's live days from that index; a
-/// bound zone would be a different expression to the planner. Comparing the
+/// dates: the reads of one week, the week view's ([`Model::live_rows_between`]),
+/// and of one week or two, the public API's
+/// ([`Model::live_rows_with_live_dishes_between`]). The expression is the
+/// one-live-day index's, [`LIVE_DATE_INDEX`], zone and all, so that PostgreSQL
+/// can read a week's live days from that index; a bound zone would be a
+/// different expression to the planner. Comparing the
 /// calendar days, and not the stored instants with two converted midnights,
 /// also takes a week whose first or last day has no Budapest midnight
 /// (ADR 0010 point 2), which no stored day can have.
@@ -643,15 +645,16 @@ impl Model {
     /// The live canteen days whose Budapest calendar day is from `first` to
     /// `last`, both included, each with its live dishes only, by date: the
     /// days of one ISO week of the public API,
-    /// `GET /api/v1/canteen/{isoYear}/{isoWeek}` (public-api.md §7.8).
+    /// `GET /api/v1/canteen/{isoYear}/{isoWeek}` (public-api.md §7.8), or of
+    /// the two of `GET /api/v1/canteen/current` (§7.9).
     ///
     /// - `db`: the connection to read with; one statement reads every day
     ///   with its dishes.
-    /// - `first`: the first calendar day, the week's Monday.
-    /// - `last`: the last calendar day, the week's Sunday. It may be after
-    ///   the last day that backend3 stores (ADR 0041 §2), up to 10000-01-02,
-    ///   the Sunday of 9999-W52: the comparison is of calendar days, so such
-    ///   a bound simply finds no day there.
+    /// - `first`: the first calendar day, the Monday of the first week.
+    /// - `last`: the last calendar day, the Sunday of the last week. It may
+    ///   be after the last day that backend3 stores (ADR 0041 §2), up to
+    ///   10000-01-02, the Sunday of 9999-W52: the comparison is of calendar
+    ///   days, so such a bound simply finds no day there.
     ///
     /// The rows are those of [`Model::live_rows_between`], the same days in
     /// the same order, but for their dish arrays, which leave out every

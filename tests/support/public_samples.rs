@@ -52,13 +52,14 @@ use std::collections::BTreeSet;
 use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
-    canteen::ROUTE as CANTEEN_WEEK_ROUTE,
+    canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
     labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
     posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
     site_settings::ROUTE as SETTINGS_ROUTE,
 };
+use chrono::{DateTime, Utc};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use url::form_urlencoded;
@@ -375,6 +376,16 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         fixtures: &["New-year week"],
         rows: Rows::Twinned,
     },
+    // This ISO week and the next (public-api.md §7.9): at `SUITE_NOW`, a
+    // Wednesday of 2026-W42, the first is the week of the `Weekend row`, whose
+    // Friday and Saturday have twins, as their dishes do. No parameters.
+    RouteSamples {
+        route: CANTEEN_CURRENT_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Weekend row"],
+        rows: Rows::Twinned,
+    },
     // One information page (public-api.md §7.12): the page of `Visible page`
     // (`fixtures::pages::VISIBLE_SLUG`), whose trashed twin has the same slug.
     // No query parameters.
@@ -392,6 +403,14 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
 /// Budapest daylight-saving changes repeat or skip, so that "today", "this
 /// week" and notice expiries are the same on every run.
 pub const SUITE_NOW: &str = "2026-10-14T10:00:00Z";
+
+/// [`SUITE_NOW`] as an instant, for `with_server_at`.
+#[must_use]
+pub fn suite_now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(SUITE_NOW)
+        .expect("SUITE_NOW is RFC 3339")
+        .with_timezone(&Utc)
+}
 
 /// Query parameters that no route reads under these names, with values a
 /// route that did read them would refuse or act on: the names of other

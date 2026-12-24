@@ -10,8 +10,9 @@
 //! - [`archive`]: the `ArchiveMonth` of `GET /api/v1/archive` and the path
 //!   parameters of a month (public-api.md §6.5).
 //! - [`canteen`]: the `CanteenDay` and `CanteenMenu` of
-//!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CanteenWeek` of the
-//!   current weeks and the path parameters of a week (public-api.md §6.6).
+//!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CurrentCanteenWeeks` of
+//!   `GET /api/v1/canteen/current` with its two `CanteenWeek`s, and the path
+//!   parameters of a week (public-api.md §6.6, §7.8, §7.9).
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
 //! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}`, and the

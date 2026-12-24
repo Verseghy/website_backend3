@@ -40,7 +40,10 @@
 //!   1 to 9999 that §2.5 names. Such a week can hold no stored day after
 //!   that 31 December, so its answer lists the days before it (2099-W53's
 //!   Monday to Thursday) or none, as the public month bounds still take
-//!   every year up to 9999 (ADR 0041, D122).
+//!   every year up to 9999 (ADR 0041, D122). The two weeks of
+//!   `GET /api/v1/canteen/current`, which takes no parameter (§7.9), are
+//!   weeks of the same kind, found from a day ([`IsoWeek::containing`],
+//!   [`IsoWeek::next`]) by `super::canteen::current`.
 //! - **`{year}` and `{month}`** ([`year_month`]): ASCII digits each, a
 //!   calendar year from 1 to 9999 (DEC-13) and a month from 1 to 12; leading
 //!   zeros are accepted, as for `{id}`. Otherwise [`Rejection::Year`] or
@@ -252,8 +255,9 @@ pub const WEEK_PARAMS: &str = "isoYear/isoWeek";
 
 /// One ISO week that a public path names with `{isoYear}` and `{isoWeek}`
 /// (public-api.md §2.5, §7.8): any week of the ISO years 1 to 9999 that its
-/// year has. Built only by [`iso_week`], so a value is always such a week;
-/// ordered by time.
+/// year has. Built only by [`iso_week`], from a path, and by
+/// [`IsoWeek::containing`] and [`IsoWeek::next`], from a day or another week,
+/// so a value is always such a week; ordered by time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsoWeek {
     /// The week's Monday, which names it: its ISO year and week are the
@@ -262,6 +266,29 @@ pub struct IsoWeek {
 }
 
 impl IsoWeek {
+    /// The week that holds `day`, for the weeks that no path names but the
+    /// calendar does: the one that contains today (public-api.md §7.9).
+    ///
+    /// - `day`: any calendar day.
+    ///
+    /// `None` for a day outside the ISO years 1 to 9999, which no public
+    /// path could name (§2.5): before 0001-01-01, or after 10000-01-02, the
+    /// Sunday of 9999-W52. The arithmetic is the week view's
+    /// (`CanteenWeek::containing`), without the view's own last week, as for
+    /// [`iso_week`].
+    #[must_use]
+    pub fn containing(day: NaiveDate) -> Option<Self> {
+        public_week(CanteenWeek::containing(day))
+    }
+
+    /// The week after this one, or `None` for 9999-W52, the last week of the
+    /// public API. After the last week of an ISO year, its week 52 or 53,
+    /// comes week 1 of the next.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        Self::containing(self.monday.checked_add_days(Days::new(7))?)
+    }
+
     /// The week's Monday, its first day.
     #[must_use]
     pub const fn monday(self) -> NaiveDate {
@@ -385,8 +412,16 @@ pub fn id(raw: &str) -> Result<i64, Rejection> {
 /// outside 1 to 9999 or a week that the year does not have (week 0, a week
 /// above 53, or 53 in a year with 52 weeks).
 pub fn iso_week(iso_year: &str, iso_week: &str) -> Result<IsoWeek, Rejection> {
-    match CanteenWeek::parse(iso_year, iso_week) {
-        Ok(week) => Ok(IsoWeek {
+    public_week(CanteenWeek::parse(iso_year, iso_week)).ok_or(Rejection::Week)
+}
+
+/// The week of the public API for what the week view's arithmetic answered,
+/// or `None` for a week that the public API does not have either (§2.5).
+///
+/// - `week`: the view's week, or why it has none.
+fn public_week(week: Result<CanteenWeek, WeekError>) -> Option<IsoWeek> {
+    match week {
+        Ok(week) => Some(IsoWeek {
             monday: week.monday(),
         }),
         // The view's own limit (ADR 0041 §2), checked after every rule of
@@ -396,11 +431,10 @@ pub fn iso_week(iso_year: &str, iso_week: &str) -> Result<IsoWeek, Rejection> {
         Err(WeekError::AfterTzTable { iso_year, iso_week }) => {
             NaiveDate::from_isoywd_opt(iso_year, iso_week, Weekday::Mon)
                 .map(|monday| IsoWeek { monday })
-                .ok_or(Rejection::Week)
         }
         Err(
             WeekError::NotDigits | WeekError::YearOutOfRange { .. } | WeekError::NoSuchWeek { .. },
-        ) => Err(Rejection::Week),
+        ) => None,
     }
 }
 
@@ -1148,6 +1182,68 @@ mod tests {
         let last = iso_week("9999", "52").expect("the last week of 9999");
         assert_eq!(Some(last.sunday()), NaiveDate::from_ymd_opt(10_000, 1, 2));
         assert_eq!(iso_week("9999", "53"), Err(Rejection::Week));
+        // No path names the week after it, so there is none.
+        assert_eq!(last.next(), None);
+    }
+
+    #[test]
+    fn the_week_of_a_day_is_the_one_that_its_path_names() {
+        for (date, year, week) in [
+            // A Monday, a Sunday, and the days around a new year, which the
+            // ISO year does not follow (public-api.md §7.8).
+            ("2026-10-12", "2026", "42"),
+            ("2026-10-18", "2026", "42"),
+            ("2025-12-28", "2025", "52"),
+            ("2025-12-29", "2026", "1"),
+            ("2026-01-04", "2026", "1"),
+            ("2026-12-28", "2026", "53"),
+            ("2027-01-03", "2026", "53"),
+            ("2027-01-04", "2027", "1"),
+            // The ends of §2.5's years, and the weeks that only the admin's
+            // week view refuses (ADR 0041 §2).
+            ("0001-01-01", "1", "1"),
+            ("2099-12-31", "2099", "53"),
+            ("2100-01-04", "2100", "1"),
+            ("9999-12-31", "9999", "52"),
+        ] {
+            assert_eq!(
+                IsoWeek::containing(day(date)),
+                Some(iso_week(year, week).expect("a week")),
+                "{date}"
+            );
+        }
+        // Days of no ISO year from 1 to 9999: no week, and no panic, up to
+        // the ends of chrono's range.
+        for date in [
+            NaiveDate::MIN,
+            day("0001-01-01") - Days::new(1),
+            day("9999-12-27") + Days::new(7),
+            NaiveDate::MAX,
+        ] {
+            assert_eq!(IsoWeek::containing(date), None, "{date}");
+        }
+        assert_eq!(
+            IsoWeek::containing(day("9999-12-27") + Days::new(6)),
+            iso_week("9999", "52").ok()
+        );
+    }
+
+    #[test]
+    fn week_1_follows_the_last_week_of_a_short_and_of_a_long_year() {
+        for (week, next) in [
+            (("2026", "42"), ("2026", "43")),
+            // 2025 has 52 weeks and 2026 has 53.
+            (("2025", "52"), ("2026", "1")),
+            (("2026", "52"), ("2026", "53")),
+            (("2026", "53"), ("2027", "1")),
+            (("2099", "53"), ("2100", "1")),
+        ] {
+            assert_eq!(
+                iso_week(week.0, week.1).expect("a week").next(),
+                iso_week(next.0, next.1).ok(),
+                "{week:?}"
+            );
+        }
     }
 
     #[test]
@@ -1427,6 +1523,30 @@ mod tests {
                 // All seven days are in the week that the path names.
                 let sunday = checked.sunday().iso_week();
                 prop_assert_eq!((sunday.year(), sunday.week()), (year, week));
+            }
+        }
+
+        #[test]
+        fn a_day_is_in_its_week_and_the_next_week_starts_seven_days_later(
+            // From a year before the first day of §2.5's years to about two
+            // years after their last.
+            days_from_ce in -365_i32..=3_652_800,
+        ) {
+            let date = NaiveDate::from_num_days_from_ce_opt(days_from_ce).expect("a day");
+            let iso = date.iso_week();
+            // The reference is chrono's ISO week calendar, as above.
+            let path = iso_week(&iso.year().to_string(), &iso.week().to_string());
+            let week = IsoWeek::containing(date);
+            prop_assert_eq!(week, path.ok(), "{}", date);
+            prop_assert_eq!(week.is_some(), (1..=9999).contains(&iso.year()), "{}", date);
+            if let Some(week) = week {
+                prop_assert!(week.monday() <= date && date <= week.sunday(), "{}", date);
+                if let Some(next) = week.next() {
+                    prop_assert_eq!(next.monday(), week.monday() + Days::new(7));
+                    prop_assert_eq!(next.iso_week() == 1, next.iso_year() > week.iso_year());
+                } else {
+                    prop_assert_eq!((week.iso_year(), week.iso_week()), (9999, 52));
+                }
             }
         }
 

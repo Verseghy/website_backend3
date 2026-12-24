@@ -61,7 +61,8 @@
 //!   helpers with `no-cache` and the weak `ETag` (or `no-store` for a
 //!   preview), the error mapper and the `304` middleware.
 //! - [`canteen`]: `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of
-//!   the canteen's menus (public-api.md §7.8).
+//!   the canteen's menus, and `GET /api/v1/canteen/current`, this week's and
+//!   the next's (public-api.md §7.8, §7.9).
 //! - [`labels`]: `GET /api/v1/labels/{id}`, one label, and
 //!   `GET /api/v1/labels/{id}/posts`, the published posts that carry it a page
 //!   at a time (public-api.md §7.5).

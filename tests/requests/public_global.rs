@@ -26,14 +26,12 @@
 //! `tests/requests/public_caching.rs`. The rule checks themselves are
 //! tested against faulty probe routes in `tests/requests/public_harness.rs`.
 
-use chrono::{DateTime, Utc};
-
 use crate::support::{
     fixtures::{self, fixture_names},
     openapi_schema::{served_document, unrequired_properties},
     public_routes,
     public_rules::{random_input_failures, route_violations},
-    public_samples::{ROUTE_SAMPLES, SUITE_NOW, registry_gaps},
+    public_samples::{ROUTE_SAMPLES, registry_gaps, suite_now},
     with_server, with_server_at,
 };
 
@@ -41,13 +39,6 @@ use crate::support::{
 /// goes through the whole middleware stack and may query the database, so
 /// the count stays well below proptest's default of 256 per route.
 const RANDOM_CASES: u32 = 96;
-
-/// [`SUITE_NOW`] as an instant.
-fn suite_now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(SUITE_NOW)
-        .expect("SUITE_NOW is RFC 3339")
-        .with_timezone(&Utc)
-}
 
 /// Every fixture any route's samples name, each once, in registry order.
 fn sample_fixtures() -> Vec<&'static str> {

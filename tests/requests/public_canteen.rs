@@ -1,6 +1,6 @@
 //! `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of the canteen's
-//! menus (public-api.md §6.6, §7.8; parity CAN-05, PUB-08), one test per
-//! rule.
+//! menus, and `GET /api/v1/canteen/current`, this week's and the next's
+//! (public-api.md §6.6, §7.8, §7.9; parity CAN-05, PUB-08), one test per rule.
 //!
 //! §7.8's tests: the week that spans the new year returns days from both
 //! calendar years; 2026-W53 exists and 2025-W53 does not; weeks 0 and 54
@@ -16,27 +16,47 @@
 //! the refusal of a week is the public `400 invalid_week` body, never stored
 //! (§8, §9); and the answer holds exactly the fields of §6.6 (ADR 0005).
 //!
+//! §7.9's tests, with the app clock at a chosen instant: the two weeks at
+//! each of those five dates; the change at Monday 00:00 in Budapest, one
+//! second before it and at it, in winter, in summer and on the Sundays on
+//! which the clocks change; the weekend, which still belongs to this week;
+//! and the days, which are those that the week endpoint lists, a day and a
+//! dish in the trash left out. Beyond them: a week without days keeps its
+//! place with `[]`; a client that revalidates last week's answer in the new
+//! week gets the new one, never a `304`, although no row changed (§9); the
+//! clock is read once for both weeks; the path is no week's path (§2.1); and
+//! a clock past the last week that the API has is a `500` without details.
+//!
 //! Every `200` is checked against the schema that the served OpenAPI
 //! document declares and for the headers of §16.2. The rules every public
 //! route shares (trailing slash, methods, unknown and repeated parameters,
 //! random path values, `304`) are the global suite's,
-//! `tests/requests/public_global.rs`, which loads the `New-year week`.
+//! `tests/requests/public_global.rs`, which loads the `New-year week` and the
+//! `Weekend row`.
 //! Every value is invented.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
+
 use axum::http::{
-    StatusCode,
-    header::{CACHE_CONTROL, CONTENT_TYPE, ETAG},
+    Method, StatusCode,
+    header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, ORIGIN},
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::v1::canteen::ROUTE, domain::etag::weak_etag, dtos::shared::CalendarDate,
+    app::set_clock,
+    controllers::v1::canteen::{CURRENT_ROUTE, ROUTE},
+    domain::{clock::Clock, etag::weak_etag},
+    dtos::shared::CalendarDate,
 };
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 
 use crate::support::{
-    assert_public_cors,
+    SITE_ORIGIN, assert_public_cors, assert_public_not_found,
     fixtures::{
         self,
         canteen_days::{
@@ -53,7 +73,7 @@ use crate::support::{
     },
     header_text,
     openapi_schema::{assert_matches_operation, served_document},
-    public_get, with_server,
+    public_get, with_server, with_server_at,
 };
 
 /// Every canteen fixture of public-api.md §17.1.
@@ -115,11 +135,16 @@ fn long_year_w01() -> Value {
     ])
 }
 
-/// Asserts what every `200` of the route carries (public-api.md §9, §16.2):
-/// JSON, `no-cache`, the weak `ETag` of exactly its body and the CORS
-/// header, no twin, and a body that matches the operation's declared
-/// schema; and returns the body.
-async fn assert_answer(server: &TestServer, response: &TestResponse, context: &str) -> Value {
+/// Asserts what every `200` of `route`, one of the two of the canteen,
+/// carries (public-api.md §9, §16.2): JSON, `no-cache`, the weak `ETag` of
+/// exactly its body and the CORS header, no twin, and a body that matches the
+/// operation's declared schema; and returns the body.
+async fn assert_answer(
+    server: &TestServer,
+    route: &str,
+    response: &TestResponse,
+    context: &str,
+) -> Value {
     assert_eq!(response.status_code(), StatusCode::OK, "{context}");
     assert_eq!(
         header_text(response, &CONTENT_TYPE).as_deref(),
@@ -144,7 +169,7 @@ async fn assert_answer(server: &TestServer, response: &TestResponse, context: &s
         "{context}"
     );
     let document = served_document(server).await;
-    assert_matches_operation(&document, ROUTE, StatusCode::OK, &body, context);
+    assert_matches_operation(&document, route, StatusCode::OK, &body, context);
     body
 }
 
@@ -162,7 +187,49 @@ type YearEnd = (
 async fn week(server: &TestServer, iso_year: &str, iso_week: &str) -> Value {
     let path = week_path(iso_year, iso_week);
     let response = public_get(server, &path).await;
-    assert_answer(server, &response, &format!("GET {path}")).await
+    assert_answer(server, ROUTE, &response, &format!("GET {path}")).await
+}
+
+/// An instant of the tests, RFC 3339.
+fn utc(text: &str) -> DateTime<Utc> {
+    text.parse().expect("an instant")
+}
+
+/// The body of `/canteen/current`, checked as every `200` is, as the ISO
+/// year, the ISO week and the days of each of its two weeks.
+async fn current(server: &TestServer) -> [(i64, i64, Value); 2] {
+    let response = public_get(server, CURRENT_ROUTE).await;
+    weeks_of(&assert_answer(server, CURRENT_ROUTE, &response, "GET /canteen/current").await)
+}
+
+/// The two weeks of `body`, an answer of `/canteen/current`: exactly two, each
+/// with exactly the fields of §6.6 (ADR 0005).
+fn weeks_of(body: &Value) -> [(i64, i64, Value); 2] {
+    let members: Vec<&String> = body.as_object().expect("an object").keys().collect();
+    assert_eq!(members, ["weeks"], "{body}");
+    let weeks: Vec<(i64, i64, Value)> = body["weeks"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|week| {
+            let mut members: Vec<&String> = week.as_object().expect("an object").keys().collect();
+            members.sort();
+            assert_eq!(members, ["days", "isoWeek", "isoYear"], "{week}");
+            (
+                week["isoYear"].as_i64().expect("an ISO year"),
+                week["isoWeek"].as_i64().expect("an ISO week"),
+                week["days"].clone(),
+            )
+        })
+        .collect();
+    weeks.try_into().expect("exactly two weeks")
+}
+
+/// The ISO years and weeks of the two weeks, without their days.
+fn numbers(weeks: &[(i64, i64, Value); 2]) -> [(i64, i64); 2] {
+    weeks
+        .each_ref()
+        .map(|(iso_year, iso_week, _)| (*iso_year, *iso_week))
 }
 
 /// Asserts the public `400 invalid_week` of `GET path` (public-api.md §8):
@@ -349,7 +416,7 @@ async fn the_year_end_requests_of_the_angular_site_get_the_documented_answers() 
                         let response = public_get(&server, path).await;
                         let context = format!("{today}: GET {path}");
                         assert_eq!(
-                            assert_answer(&server, &response, &context).await,
+                            assert_answer(&server, ROUTE, &response, &context).await,
                             expected,
                             "{context}"
                         );
@@ -589,5 +656,429 @@ async fn the_answer_holds_exactly_the_fields_of_section_6_6() {
             }
         }
     })
+    .await;
+}
+
+// `GET /api/v1/canteen/current` (public-api.md §7.9).
+
+#[tokio::test]
+async fn the_current_weeks_are_this_iso_week_and_the_next_around_the_new_year() {
+    with_server_at(
+        utc("2025-12-22T09:00:00Z"),
+        |server, ctx, clock| async move {
+            fixtures::load(&ctx.db, &["New-year week", "Long year"]).await;
+            let w52_2025 = json!([listed(
+                &NEW_YEAR_W52_MONDAY,
+                &[GOULASH_SOUP, FRIED_CHICKEN, SOMLOI]
+            )]);
+            let w02_2026 = json!([listed(&NEW_YEAR_W02_MONDAY, &[GOULASH_SOUP, FRIED_CHICKEN])]);
+            // §7.9's five dates, the correct weeks of §7.8's table.
+            for (now, weeks) in [
+                (
+                    "2025-12-22T09:00:00Z",
+                    [(2025, 52, w52_2025), (2026, 1, new_year_w01())],
+                ),
+                (
+                    "2025-12-30T09:00:00Z",
+                    [(2026, 1, new_year_w01()), (2026, 2, w02_2026)],
+                ),
+                (
+                    "2026-12-28T09:00:00Z",
+                    [(2026, 53, long_year_w53()), (2027, 1, long_year_w01())],
+                ),
+                (
+                    "2027-01-02T09:00:00Z",
+                    [(2026, 53, long_year_w53()), (2027, 1, long_year_w01())],
+                ),
+                (
+                    "2027-01-04T09:00:00Z",
+                    [(2027, 1, long_year_w01()), (2027, 2, json!([]))],
+                ),
+            ] {
+                clock.set(utc(now));
+                assert_eq!(current(&server).await, weeks, "{now}");
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_current_weeks_change_at_monday_midnight_in_budapest() {
+    with_server_at(
+        utc("2026-01-11T12:00:00Z"),
+        |server, ctx, clock| async move {
+            fixtures::load(&ctx.db, &CANTEEN_FIXTURES).await;
+            // The Monday 00:00 in Budapest, in UTC, with the weeks one second
+            // before it; the weeks at it are one week later.
+            for (monday, before, after) in [
+                // Winter time, UTC+1.
+                (
+                    "2026-01-11T23:00:00Z",
+                    [(2026, 2), (2026, 3)],
+                    [(2026, 3), (2026, 4)],
+                ),
+                // Winter time, from a long ISO year to the next.
+                (
+                    "2027-01-03T23:00:00Z",
+                    [(2026, 53), (2027, 1)],
+                    [(2027, 1), (2027, 2)],
+                ),
+                // Summer time, UTC+2.
+                (
+                    "2026-07-05T22:00:00Z",
+                    [(2026, 27), (2026, 28)],
+                    [(2026, 28), (2026, 29)],
+                ),
+                // The Sunday of the spring change starts in winter time and
+                // ends in summer time; the autumn one the other way round.
+                (
+                    "2026-03-29T22:00:00Z",
+                    [(2026, 13), (2026, 14)],
+                    [(2026, 14), (2026, 15)],
+                ),
+                (
+                    "2026-10-25T23:00:00Z",
+                    [(2026, 43), (2026, 44)],
+                    [(2026, 44), (2026, 45)],
+                ),
+            ] {
+                clock.set(utc(monday) - TimeDelta::seconds(1));
+                assert_eq!(
+                    numbers(&current(&server).await),
+                    before,
+                    "a second before {monday}"
+                );
+                clock.advance(TimeDelta::seconds(1));
+                assert_eq!(numbers(&current(&server).await), after, "{monday}");
+            }
+            // §7.9's last case: Sunday 23:30 UTC in summer time is already
+            // Monday in Budapest.
+            clock.set(utc("2026-07-05T23:30:00Z"));
+            assert_eq!(
+                numbers(&current(&server).await),
+                [(2026, 28), (2026, 29)],
+                "Sunday 23:30 UTC in summer"
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn on_saturday_and_sunday_this_week_is_still_the_week_that_contains_today() {
+    with_server_at(
+        utc("2026-10-17T08:00:00Z"),
+        |server, ctx, clock| async move {
+            fixtures::load(&ctx.db, &["Weekend row"]).await;
+            let w42 = json!([
+                listed(&WEEKEND_FRIDAY, &[FRANKFURTER_SOUP, LECSO]),
+                listed(&WEEKEND_SATURDAY, &[FRANKFURTER_SOUP, CURD_PASTA]),
+            ]);
+            for (now, weeks) in [
+                // Saturday, and Sunday to its last second.
+                (
+                    "2026-10-17T08:00:00Z",
+                    [(2026, 42, w42.clone()), (2026, 43, json!([]))],
+                ),
+                (
+                    "2026-10-18T21:59:59Z",
+                    [(2026, 42, w42.clone()), (2026, 43, json!([]))],
+                ),
+                // The week before, the days are the next week's.
+                (
+                    "2026-10-11T08:00:00Z",
+                    [(2026, 41, json!([])), (2026, 42, w42)],
+                ),
+            ] {
+                clock.set(utc(now));
+                assert_eq!(current(&server).await, weeks, "{now}");
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_day_and_a_dish_in_the_trash_are_absent_from_the_current_weeks() {
+    // Tuesday of 2026-W13, whose day has a dessert in the trash; a day of the
+    // next week is in the trash itself.
+    with_server_at(
+        utc("2026-03-24T09:00:00Z"),
+        |server, ctx, _clock| async move {
+            let loaded = fixtures::load(&ctx.db, &["Trashed dish", "Trashed day"]).await;
+            // The live rows' twins, which `assert_answer` finds in a body.
+            assert_eq!(loaded.twin_ids("canteen_days").len(), 2);
+            assert_eq!(loaded.twin_ids("dishes").len(), 4);
+            assert_eq!(
+                current(&server).await,
+                [
+                    (
+                        2026,
+                        13,
+                        json!([listed(&DAY_WITH_TRASHED_DISH, &[BROTH, SPAGHETTI])])
+                    ),
+                    (
+                        2026,
+                        14,
+                        json!([listed(
+                            &TRASHED_DAY_WEEK_THURSDAY,
+                            &[CAULIFLOWER_SOUP, CHICKEN_PAPRIKASH]
+                        )])
+                    ),
+                ]
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_current_weeks_list_the_days_that_the_week_endpoint_lists() {
+    with_server_at(
+        utc("2026-03-04T09:00:00Z"),
+        |server, ctx, clock| async move {
+            fixtures::load(&ctx.db, &CANTEEN_FIXTURES).await;
+            // Every live day of the fixtures is in one of these weeks or in
+            // the week after it: §7.8's rules hold for `days` because the two
+            // endpoints give the same lists.
+            let mut listed_days = 0;
+            for now in [
+                "2025-12-22T09:00:00Z",
+                "2026-01-05T09:00:00Z",
+                "2026-03-04T09:00:00Z",
+                "2026-03-17T09:00:00Z",
+                "2026-03-31T09:00:00Z",
+                "2026-10-14T09:00:00Z",
+                "2026-12-31T09:00:00Z",
+            ] {
+                clock.set(utc(now));
+                for (iso_year, iso_week, days) in current(&server).await {
+                    assert_eq!(
+                        week(&server, &iso_year.to_string(), &iso_week.to_string()).await,
+                        days,
+                        "{now}: {iso_year}-W{iso_week}"
+                    );
+                    listed_days += days.as_array().expect("a list").len();
+                }
+            }
+            // As in `no_soft_deleted_twin_is_listed_in_any_week_of_the_fixtures`.
+            assert_eq!(listed_days, 17);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_current_week_without_days_is_listed_with_an_empty_list() {
+    with_server_at(
+        utc("2026-12-30T09:00:00Z"),
+        |server, _ctx, _clock| async move {
+            let response = public_get(&server, CURRENT_ROUTE).await;
+            // §7.9's example, byte for byte.
+            assert_eq!(
+                response.text(),
+                concat!(
+                    r#"{"weeks":[{"isoYear":2026,"isoWeek":53,"days":[]},"#,
+                    r#"{"isoYear":2027,"isoWeek":1,"days":[]}]}"#
+                )
+            );
+            assert_answer(&server, CURRENT_ROUTE, &response, "an empty database").await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn last_weeks_answer_is_never_revalidated_in_the_new_week() {
+    // §9: a client may keep the answer, but asks before every use. The answer
+    // changes at Monday 00:00 although no row does, so its tag must change
+    // then, and the 304 that kept it valid on Sunday must end.
+    let sunday = utc("2026-10-11T21:59:59Z");
+    with_server_at(sunday, |server, ctx, clock| async move {
+        // Without a row first: two empty weeks, and two other empty weeks.
+        for fixture in [None, Some("Weekend row")] {
+            if let Some(fixture) = fixture {
+                fixtures::load(&ctx.db, &[fixture]).await;
+            }
+            clock.set(sunday);
+            let kept = public_get(&server, CURRENT_ROUTE).await;
+            let context = format!("{fixture:?}");
+            let body = assert_answer(&server, CURRENT_ROUTE, &kept, &context).await;
+            assert_eq!(numbers(&weeks_of(&body)), [(2026, 41), (2026, 42)]);
+            let tag = header_text(&kept, &ETAG).expect("a 200 carries an ETag");
+            let revalidate = |method: Method, tag: &str| {
+                server
+                    .method(method, CURRENT_ROUTE)
+                    .add_header(ORIGIN, SITE_ORIGIN)
+                    .add_header(IF_NONE_MATCH, tag)
+            };
+
+            // On Sunday, to its last second, the kept answer is current.
+            let unchanged = revalidate(Method::GET, &tag).await;
+            assert_eq!(
+                unchanged.status_code(),
+                StatusCode::NOT_MODIFIED,
+                "{context}"
+            );
+
+            // From Monday 00:00 it is not, for GET and for HEAD.
+            clock.advance(TimeDelta::seconds(1));
+            let head = revalidate(Method::HEAD, &tag).await;
+            assert_eq!(head.status_code(), StatusCode::OK, "HEAD: {context}");
+            let renewed = revalidate(Method::GET, &tag).await;
+            let body = assert_answer(&server, CURRENT_ROUTE, &renewed, &context).await;
+            assert_eq!(numbers(&weeks_of(&body)), [(2026, 42), (2026, 43)]);
+            let new_tag = header_text(&renewed, &ETAG).expect("a 200 carries an ETag");
+            assert_ne!(new_tag, tag, "{context}");
+            assert_eq!(header_text(&head, &ETAG).as_ref(), Some(&new_tag));
+
+            // The new answer is current for the week that starts.
+            clock.advance(TimeDelta::days(6));
+            let unchanged = revalidate(Method::GET, &new_tag).await;
+            assert_eq!(
+                unchanged.status_code(),
+                StatusCode::NOT_MODIFIED,
+                "{context}"
+            );
+        }
+    })
+    .await;
+}
+
+/// A clock that is one week later at every reading, so that a handler that
+/// read it twice would give away the second reading.
+#[derive(Debug)]
+struct RunawayClock {
+    /// The first instant that it answers.
+    start: DateTime<Utc>,
+    /// How often it was read.
+    readings: AtomicI32,
+}
+
+impl Clock for RunawayClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.start + TimeDelta::weeks(self.readings.fetch_add(1, Ordering::SeqCst).into())
+    }
+}
+
+#[tokio::test]
+async fn both_current_weeks_come_from_one_reading_of_the_clock() {
+    with_server(|server, ctx| async move {
+        // The last second of a week: the next reading is in another one.
+        let clock = Arc::new(RunawayClock {
+            start: utc("2027-01-03T22:59:59Z"),
+            readings: AtomicI32::new(0),
+        });
+        set_clock(&ctx, clock.clone());
+        let response = public_get(&server, CURRENT_ROUTE).await;
+        assert_eq!(
+            numbers(&weeks_of(&response.json())),
+            [(2026, 53), (2027, 1)]
+        );
+        assert_eq!(clock.readings.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_current_path_is_a_path_of_its_own_beside_the_weeks() {
+    with_server_at(
+        utc("2025-12-30T09:00:00Z"),
+        |server, ctx, _clock| async move {
+            fixtures::load(&ctx.db, &["New-year week"]).await;
+            let response = public_get(&server, CURRENT_ROUTE).await;
+            let body = assert_answer(&server, CURRENT_ROUTE, &response, CURRENT_ROUTE).await;
+            assert_eq!(numbers(&weeks_of(&body)), [(2026, 1), (2026, 2)]);
+            let tag = header_text(&response, &ETAG);
+
+            // §2.1: the trailing slash is trimmed, and a query parameter is
+            // ignored, one with the name of a week's path parameter too: no
+            // request chooses the weeks.
+            for path in [
+                "/api/v1/canteen/current/",
+                "/api/v1/canteen/current?isoYear=2025&isoWeek=52",
+                "/api/v1/canteen/current?isoWeek=54",
+                "/api/v1/canteen/current/?now=2020-01-01&x",
+            ] {
+                let same = public_get(&server, path).await;
+                assert_eq!(
+                    assert_answer(&server, CURRENT_ROUTE, &same, path).await,
+                    body,
+                    "{path}"
+                );
+            }
+            // HEAD gets the headers of GET and no body.
+            for path in ["/api/v1/canteen/current", "/api/v1/canteen/current/"] {
+                let head = server
+                    .method(Method::HEAD, path)
+                    .add_header(ORIGIN, SITE_ORIGIN)
+                    .await;
+                assert_eq!(head.status_code(), StatusCode::OK, "HEAD {path}");
+                assert_eq!(head.as_bytes().as_ref(), b"", "HEAD {path}");
+                assert_eq!(header_text(&head, &ETAG), tag, "HEAD {path}");
+                assert_public_cors(&head, &format!("HEAD {path}"));
+            }
+            // Two segments are a week's path, whatever the first one is, so
+            // these reach the week endpoint, which refuses them.
+            for path in [
+                "/api/v1/canteen/current/1",
+                "/api/v1/canteen/current/current",
+                "/api/v1/canteen/2026/current",
+            ] {
+                assert_invalid_week(&server, path).await;
+            }
+            // Any other single segment is no path of the API.
+            for path in [
+                "/api/v1/canteen",
+                "/api/v1/canteen/2026",
+                "/api/v1/canteen/Current",
+                "/api/v1/canteen/current/2026/1",
+            ] {
+                let missing = public_get(&server, path).await;
+                assert_public_not_found(&missing, path);
+                assert_public_cors(&missing, path);
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_clock_past_the_last_week_of_the_api_is_a_500_without_details() {
+    // 9999-W52 is the last week that the API names (§2.5), so on its Monday
+    // there is no next week to answer. No real clock gets there; a broken one
+    // must not make up a year or panic.
+    with_server_at(
+        utc("9999-12-26T22:59:59Z"),
+        |server, _ctx, clock| async move {
+            assert_eq!(
+                numbers(&current(&server).await),
+                [(9999, 51), (9999, 52)],
+                "the last answer"
+            );
+            clock.advance(TimeDelta::seconds(1));
+            let response = public_get(&server, CURRENT_ROUTE).await;
+            assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body: Value = response.json();
+            assert_eq!(
+                body,
+                json!({"error": "internal_server_error", "description": "Internal Server Error"})
+            );
+            assert_eq!(
+                header_text(&response, &CACHE_CONTROL).as_deref(),
+                Some("no-store")
+            );
+            assert_eq!(header_text(&response, &ETAG), None);
+            let document = served_document(&server).await;
+            assert_matches_operation(
+                &document,
+                CURRENT_ROUTE,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &body,
+                "a clock in 9999-W52",
+            );
+        },
+    )
     .await;
 }

@@ -8,9 +8,14 @@
 //! The route tests take every `/api/v1` route from Loco's route table, so a
 //! route that a later slice adds is checked without changing this file. On
 //! the empty test database only the routes that answer `200` without data
-//! (so far the OpenAPI document and the site settings, whose empty record
-//! is a `200`) exercise the `200` rules; the per-route fixtures of the
-//! global suite reach the others.
+//! (the OpenAPI document, the site settings, whose empty record is a `200`,
+//! the lists, and the canteen's current weeks) exercise the `200` rules; the
+//! per-route fixtures of the global suite reach the others.
+//!
+//! The tests that compare two answers of one route run at the fixed instant
+//! `suite_now()`, because an answer may change with the time alone: the
+//! canteen's current weeks do at Monday 00:00 in Budapest (§7.9), and
+//! `tests/requests/public_canteen.rs` tests their tag over that boundary.
 
 use axum::http::{
     HeaderName, Method, StatusCode,
@@ -29,7 +34,7 @@ use loco_rs::boot::list_middlewares;
 
 use crate::support::{
     FIXTURE_ASSET, SITE_ORIGIN, assert_no_cors, assert_public_cors, header_text, public_get,
-    public_paths, with_app, with_server,
+    public_paths, public_samples::suite_now, with_app, with_server, with_server_at,
 };
 
 /// Every value of header `name` in `response`, in order.
@@ -144,7 +149,7 @@ async fn public_successes(server: &TestServer, paths: &[String]) -> Vec<(String,
 
 #[tokio::test]
 async fn every_public_200_is_no_cache_with_the_weak_etag_of_its_body() {
-    with_server(|request, ctx| async move {
+    with_server_at(suite_now(), |request, ctx, _clock| async move {
         for path in public_paths(&ctx) {
             let response = public_get(&request, &path).await;
             let context = format!("GET {path}");
@@ -175,7 +180,7 @@ async fn every_public_200_is_no_cache_with_the_weak_etag_of_its_body() {
 
 #[tokio::test]
 async fn if_none_match_with_the_returned_etag_gets_304_with_an_empty_body() {
-    with_server(|request, ctx| async move {
+    with_server_at(suite_now(), |request, ctx, _clock| async move {
         for (path, response) in public_successes(&request, &public_paths(&ctx)).await {
             let etag = assert_cacheable(&response, &format!("GET {path}"));
             for method in [Method::GET, Method::HEAD] {
@@ -203,7 +208,7 @@ async fn if_none_match_with_the_returned_etag_gets_304_with_an_empty_body() {
 
 #[tokio::test]
 async fn any_other_validator_gets_the_full_answer() {
-    with_server(|request, ctx| async move {
+    with_server_at(suite_now(), |request, ctx, _clock| async move {
         for (path, response) in public_successes(&request, &public_paths(&ctx)).await {
             let etag = assert_cacheable(&response, &format!("GET {path}"));
             let strong = etag.trim_start_matches("W/").to_owned();
@@ -237,7 +242,7 @@ async fn any_other_validator_gets_the_full_answer() {
 
 #[tokio::test]
 async fn compression_keeps_the_etag_and_the_304() {
-    with_server(|request, ctx| async move {
+    with_server_at(suite_now(), |request, ctx, _clock| async move {
         for (path, response) in public_successes(&request, &public_paths(&ctx)).await {
             let etag = assert_cacheable(&response, &format!("GET {path}"));
             if response.as_bytes().len() < 32 {
