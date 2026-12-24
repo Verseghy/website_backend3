@@ -738,7 +738,11 @@ is its specification; each slice adds the step for its own tables.
    closed `Word` enum, never a string. The step runs it with
    `DefectDetector::new(options.mode, &file).run(&rule, &rows, &mut
    parts.defects)` and applies the returned `Decisions`: the entry's
-   resolution, the default, or the source value. Never compare a
+   resolution, the default, or the source value. A rule whose resolution
+   changes an earlier table runs before that table's step (D2 before
+   `authors`, `posts::choose_authors`), and a row whose source value the
+   target does not take is `refuse`d with `TargetRule::OpenDefect`, which
+   the run does not count a second time (D3). Never compare a
    precondition or stop on a defect in the step itself. A rich-text body
    goes through the content write service,
    `models::content::ContentSanitising::renormalise_legacy` (ADR 0013 section 6),
@@ -874,7 +878,11 @@ is its specification; each slice adds the step for its own tables.
    fails V1 and V2, and so does a drop by a defect that section 10's
    reference counts do not document for the table: a new delta of an entity
    table joins `DOCUMENTED_DROPS` (`src/domain/import_mysql/tables.rs`)
-   with section 10's table. A save-time rule that section 4.3 exempts
+   with section 10's table. A row that a resolution adds without a legacy
+   row (D2's generic author is the only one) goes through `create`, under
+   the id that `TableWriter::new_row_id` gives, and V1 and V2 expect it only
+   where `DOCUMENTED_CREATIONS` in the same file names the table and the
+   defect, with section 10's table. A save-time rule that section 4.3 exempts
    is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
    each row it applies to goes into `exempted`; the ids that each resolution
    changed go into `resolved`. `TableWriter::write` does the rest, so no

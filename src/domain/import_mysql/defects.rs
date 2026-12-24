@@ -450,7 +450,10 @@ pub enum Value {
     },
     /// An instant.
     Instant(DateTime<Utc>),
-    /// The SHA-256 of a source value, such as a body (N7).
+    /// The SHA-256 of a source value that is not shown itself: a body (N7),
+    /// or an author or index image that no entry can name, because it is
+    /// neither a legacy id nor an index image path (D2, D3;
+    /// [`Self::digest_of`]).
     Sha256([u8; 32]),
     /// A legacy index image path (D3).
     IndexImage(IndexImage),
@@ -460,6 +463,16 @@ pub enum Value {
 }
 
 impl Value {
+    /// The SHA-256 of `text`, a source value that has none of the other forms.
+    /// It could be any text, so only its digest is shown (ADR 0047 §3).
+    ///
+    /// - `text`: the value as the source stores it, a number in its decimal
+    ///   digits.
+    #[must_use]
+    pub fn digest_of(text: &str) -> Self {
+        Self::Sha256(FileDigest::of(text.as_bytes()).0)
+    }
+
     /// Whether this found value meets the precondition `expected`: equal
     /// values, where two [`Self::Ids`] are equal as sets, because a
     /// precondition such as D6's `expect_ids` names every row on a date in
@@ -968,6 +981,19 @@ pub trait DefectRule {
         true
     }
 
+    /// Where the editors can see `subject` on the live site, for an entry
+    /// that holds although the rule finds no instance there, such as D3's
+    /// ([`DefectOutcome::FixedInSource`]). By default the path that the
+    /// subject itself gives; a rule whose posts may be drafts by then says so,
+    /// because the live site shows a draft only through its preview link.
+    ///
+    /// - `rows`: the same rows as [`Self::detect`] read.
+    /// - `subject`: the subject of an entry that covers no instance.
+    fn paths(&self, rows: &[Self::Row], subject: &Subject) -> Vec<PublicPath> {
+        let _ = rows;
+        subject_rows_and_paths(subject).1
+    }
+
     /// What `entry` resolves its instance to, once its precondition holds.
     ///
     /// - `entry`: an entry of the rule's section whose precondition the
@@ -1190,13 +1216,11 @@ impl DefectRecord {
     pub fn problem(&self) -> Option<String> {
         let defect = self.defect;
         let subject = &self.subject;
-        let found = self
-            .found
-            .as_ref()
-            .map_or_else(|| "no such row".to_owned(), ToString::to_string);
+        let found = self.found_text();
         if let Some(problem) = self
             .state_change_problem(&found)
             .or_else(|| self.served_order_problem())
+            .or_else(|| self.draft_problem())
         {
             return Some(problem);
         }
@@ -1291,6 +1315,21 @@ impl DefectRecord {
         }
     }
 
+    /// The source value as [`Self::problem`] words it.
+    ///
+    /// An N7 message has the entry's digest beside the body's, so a digest
+    /// explains itself there. A D2 or D3 entry names no digest, so the message
+    /// says why the source value is one.
+    fn found_text(&self) -> String {
+        match (&self.found, self.defect) {
+            (None, _) => "no such row".to_owned(),
+            (Some(digest @ Value::Sha256(_)), DefectId::D2 | DefectId::D3) => {
+                format!("a value that no entry can name, with the SHA-256 {digest}")
+            }
+            (Some(value), _) => value.to_string(),
+        }
+    }
+
     /// The message of a D9 entry whose items or whose order the source does not
     /// have any more. `None` for every other record.
     ///
@@ -1352,6 +1391,33 @@ impl DefectRecord {
             )),
             _ => None,
         }
+    }
+
+    /// The message of a D2 or D3 entry whose post is a draft now and has no
+    /// author or no index image, which a draft may. `None` for every other
+    /// record.
+    ///
+    /// Both rules find every published post whose value is NULL, so a post
+    /// whose value is NULL and that they do not find is a draft. The generic
+    /// message would give that NULL as the reason: it is what a D2 entry
+    /// expects, and for D3 it would ask for a new signature where nothing is
+    /// left to sign.
+    fn draft_problem(&self) -> Option<String> {
+        let entry = self.entry.as_ref()?;
+        let lacks = match self.defect {
+            DefectId::D2 => "an author",
+            DefectId::D3 => "an index image",
+            _ => return None,
+        };
+        (self.outcome == DefectOutcome::Stale && self.found == Some(Value::Null)).then(|| {
+            format!(
+                "{} {}: {} covers it, but the post is a draft now, which the import takes without \
+                 {lacks}: remove the entry (data-migration.md §8.1, §8.2)",
+                self.defect,
+                self.subject,
+                entry.name()
+            )
+        })
     }
 
     /// The message of an entry that states the other state than its post's,
@@ -1802,9 +1868,9 @@ fn judge<D: DefectRule>(
 /// Under [`EntryPolicy::SourceFix`] (D3) that is how a signed entry looks:
 /// the editors fixed the row in the source, so the rule no longer finds it,
 /// and the entry holds when the source has the value it pins
-/// ([`DefectOutcome::FixedInSource`], with the subject's rows and paths, so
-/// the sign-off sheet lists it). Under [`EntryPolicy::Acceptance`] (N7) an
-/// entry whose row still has the value it was signed for is no longer
+/// ([`DefectOutcome::FixedInSource`], with the subject's rows and the rule's
+/// paths, so the sign-off sheet lists it). Under [`EntryPolicy::Acceptance`]
+/// (N7) an entry whose row still has the value it was signed for is no longer
 /// needed ([`DefectOutcome::EntryUnused`], with the subject's rows and
 /// paths, so the report names the row). Every other entry for a subject
 /// the rule does not find, and one of those two whose value differs or
@@ -1824,14 +1890,10 @@ fn judge_entry<D: DefectRule>(
     let signed = found
         .as_ref()
         .is_some_and(|value| value.matches(&entry.expected));
+    let holds = || (subject_rows_and_paths(subject).0, rule.paths(rows, subject));
     let (outcome, (rows, paths)) = match D::DEFECT.entry_policy() {
-        EntryPolicy::SourceFix if signed => (
-            DefectOutcome::FixedInSource,
-            subject_rows_and_paths(subject),
-        ),
-        EntryPolicy::Acceptance if signed => {
-            (DefectOutcome::EntryUnused, subject_rows_and_paths(subject))
-        }
+        EntryPolicy::SourceFix if signed => (DefectOutcome::FixedInSource, holds()),
+        EntryPolicy::Acceptance if signed => (DefectOutcome::EntryUnused, holds()),
         EntryPolicy::Listed
         | EntryPolicy::Required
         | EntryPolicy::Optional
@@ -2594,8 +2656,8 @@ set_author = 7
             let decisions = DefectDetector::new(Mode::DryRun, list)
                 .run(&MissingIndexImage, &rows, &mut part)
                 .expect("a dry run goes on");
-            // D3 has no default: an instance keeps its source value, and
-            // the import's constraint refuses the post later.
+            // D3 has no default: an instance keeps its source value, which
+            // the target does not take, so the posts step leaves it out.
             assert!(
                 decisions
                     .iter()
@@ -3706,6 +3768,15 @@ expect_content_sha256 = \"{digest}\"
             }
         }
 
+        /// Whatever a value of another form holds, only its SHA-256 is shown.
+        #[test]
+        fn a_text_shows_only_as_its_digest(text in any::<String>()) {
+            let shown = Value::digest_of(&text).to_string();
+            prop_assert_eq!(&shown, &FileDigest::of(text.as_bytes()).to_string());
+            prop_assert_eq!(shown.len(), 64);
+            prop_assert!(shown.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        }
+
         #[test]
         fn an_index_image_is_made_exactly_from_a_legacy_index_path(
             path in prop_oneof![
@@ -4322,20 +4393,22 @@ pub(crate) mod testing {
 
     /// Any D3 instances: published posts without an index image, with no
     /// default, as D3 has none; and what the rule reads for a post it does
-    /// not find: one of the synthetic images, no image, or no row.
+    /// not find: one of the synthetic images, the digest of a path of another
+    /// form, no image, or no row.
     pub fn any_index_images() -> impl Strategy<Value = Given<PostIndexImage>> {
         (
             collection::btree_set(1_u32..30, 0..4),
-            proptest::option::of(proptest::option::of(0_usize..IMAGES.len())),
+            proptest::option::of(prop_oneof![
+                3 => (0_usize..IMAGES.len()).prop_map(|at| Value::IndexImage(image(at))),
+                1 => Just(Value::digest_of("kepek/a.jpg")),
+                1 => Just(Value::Null),
+            ]),
         )
             .prop_map(|(posts, found)| {
                 let instances = posts
                     .into_iter()
                     .map(|post| Instance::new(Subject::Post(id(post)), Value::Null))
                     .collect();
-                let found = found.map(|image_index| {
-                    image_index.map_or(Value::Null, |at| Value::IndexImage(image(at)))
-                });
                 Given::new(instances, found)
             })
     }

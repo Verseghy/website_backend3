@@ -12,10 +12,24 @@
 //! modes, when the rows are decoded ([`decode`]), before the first table is
 //! written. Every other refusal is a rule of the target: the field rules that
 //! the step checks, the form of a legacy preview token, a body that the
-//! normaliser refuses, and the table's CHECKs, which refuse a published post
-//! without an author, a date or an index image (D2, D3). A dry run lists
-//! every such row and goes on without it; `apply` stops at the first (ADR
-//! 0047 §2).
+//! normaliser refuses, an author chosen by D2 who is not in `authors`, and the
+//! table's CHECKs, which refuse a published post without a date. A dry run
+//! lists every such row and goes on without it; `apply` stops at the first
+//! (ADR 0047 §2).
+//!
+//! **D2 comes before the authors, D3 with the dates.** A published post
+//! without an author or an index image is a defect, not a refused row
+//! (`domain::import_mysql::published_posts`, §8.1; parity POS-H12, POS-H13).
+//! [`choose_authors`] runs D2's rule before `authors` is written, because the
+//! generic author may have to be added there, and this step writes the author
+//! that it chose ([`PostReferences::authors`]). D3 has nothing to apply:
+//! `apply` stops at a published post without an index image, before `posts` is
+//! written, and a dry run, which has no default for it, leaves the row out.
+//! It does so itself, before the CHECK would, so that the run counts one
+//! problem and not two (`TargetRule::OpenDefect`). The post's links are then
+//! refused by their foreign key, as those of every row that is left out. An
+//! index image that the editors set as signed is an ordinary value: V7 finds
+//! its file.
 //!
 //! **D1 and D5 come first.** The step runs the two defect rules of a post's
 //! date (`domain::import_mysql::post_dates`, §8.1) before it builds a row:
@@ -65,12 +79,17 @@ use super::{
 use crate::{
     domain::{
         import_mysql::{
-            defects::{DefectDetector, PublicPath},
+            defects::{DefectDetector, DefectId, PublicPath},
             labels::PostLinks,
             post_dates::{EarlyDates, PostDates, PostDay, SentinelDates},
-            posts::{DIGESTS, Gallery, LEGACY_TABLE, LegacyPost},
+            posts::{DIGESTS, Gallery, ImportedPost, LEGACY_TABLE, LegacyPost},
+            published_posts::{
+                ChosenAuthors, INDEX_IMAGE_CHECK, MissingAuthors, MissingIndexImages, PostAuthors,
+                PostNeeds, posts_without_image,
+            },
             report::ReportParts,
             source_tables::SourceTable,
+            tables::TargetRule,
         },
         rich_text::integrity::ContentEntity,
     },
@@ -148,57 +167,153 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<SourcePost>>> {
     })
 }
 
-/// Resolves D1 and D5, normalises the bodies and reviews them (D4, N7),
-/// writes the files of their inline images (N4), then writes the legacy posts
-/// into `posts`.
+/// What the steps before this one settled about the rows that a post refers
+/// to.
+#[derive(Debug, Clone, Copy)]
+pub struct PostReferences<'a> {
+    /// The posts' labels after D8, for the revision snapshots.
+    pub links: &'a PostLinks,
+    /// The authors that D2 gives the posts it found ([`choose_authors`]), by
+    /// the ids that the authors step wrote.
+    pub authors: &'a PostAuthors,
+}
+
+/// What D2 and D3 read of the decoded posts.
+fn needs(source: &[SourcePost]) -> Vec<PostNeeds> {
+    source
+        .iter()
+        .map(|row| PostNeeds::from(&row.post))
+        .collect()
+}
+
+/// Runs D2 over the posts: which author each published post without one gets.
+/// Called before the authors step, which adds the generic author if one of
+/// them needs it (the module documentation).
 ///
-/// - `writer`: the run's table writer.
-/// - `detector`: the run's defect detector, which judges every D1, D5 and N7
-///   instance against the resolution file and lists D4's.
-/// - `source`: the decoded source rows, with what the session read of the
-///   table ([`decode`]).
-/// - `links`: the posts' labels after D8, for the revision snapshots.
-/// - `import`: the content write service, and where the files of the inline
-///   images are written.
-/// - `new_token`: the generator of the preview token of a draft that has
-///   none (`models::posts::new_preview_token`); a test hands in its own.
-/// - `parts`: the run's report, which gains the D1, D5, D4 and N7 records,
-///   the bodies' part, the inline images' part and the table report of
-///   `posts`, also when the step fails.
+/// - `detector`: the run's defect detector.
+/// - `source`: the decoded source rows ([`decode`]).
+/// - `parts`: the run's report, which gains the D2 records, also when it
+///   fails.
 ///
 /// # Errors
 ///
-/// In `apply`, the first D1, D5 or N7 problem (an instance that no entry
-/// covers, or an entry whose precondition does not hold), before anything
-/// is written; a body for which the sanitiser had no permit; in both modes,
-/// an inline image whose path is taken and every other error of
-/// [`super::inline_images::store`]; and every error of [`TableWriter::write`]. A
-/// file that is missing is only
-/// recorded, and fails the run at its end, as a D1, D5 or N7 problem of a
-/// dry run does (`ReportParts::conclude`).
-pub async fn import(
-    writer: &TableWriter<'_>,
+/// In `apply`, the first D2 problem: a published post without an author that
+/// no entry covers, or an entry for a post that is no instance.
+pub fn choose_authors(
     detector: &DefectDetector<'_>,
-    source: &Decoded<Vec<SourcePost>>,
-    links: &PostLinks,
-    import: BodyImport<'_>,
-    mut new_token: impl FnMut() -> String,
+    source: &[SourcePost],
     parts: &mut ReportParts,
-) -> Result<()> {
-    // Decided before a row is built: the revisions that the writer appends
-    // with each row cannot be amended (the module documentation).
-    let days: Vec<PostDay> = source
-        .rows
-        .iter()
-        .map(|row| PostDay::from(&row.post))
-        .collect();
+) -> Result<ChosenAuthors> {
+    detector
+        .run(&MissingAuthors, &needs(source), &mut parts.defects)
+        .map(|decisions| ChosenAuthors::new(&decisions))
+        .map_err(Error::msg)
+}
+
+/// Runs D1 and D5 over the posts: the day that each of them is imported with.
+///
+/// - `detector`: the run's defect detector.
+/// - `source`: the decoded source rows.
+/// - `parts`: the run's report, which gains the records of both rules.
+fn resolve_dates(
+    detector: &DefectDetector<'_>,
+    source: &[SourcePost],
+    parts: &mut ReportParts,
+) -> Result<PostDates> {
+    let days: Vec<PostDay> = source.iter().map(|row| PostDay::from(&row.post)).collect();
     let early = detector
         .run(&EarlyDates, &days, &mut parts.defects)
         .map_err(Error::msg)?;
     let sentinels = detector
         .run(&SentinelDates, &days, &mut parts.defects)
         .map_err(Error::msg)?;
-    let dates = PostDates::new(&early, &sentinels);
+    Ok(PostDates::new(&early, &sentinels))
+}
+
+/// The row of `imported`, without a body: NULL is kept (D4), with no search
+/// text, no policy and no tag. For a post with a body, the content write
+/// service sets those four columns.
+///
+/// - `id`: the post's id.
+/// - `imported`: the values that the import gives the post.
+fn columns_without_body(id: i64, imported: &ImportedPost) -> posts::ActiveModel {
+    posts::ActiveModel {
+        id: Set(id),
+        title: Set(imported.title.clone()),
+        color: Set(imported.color.clone()),
+        description: Set(imported.description.clone()),
+        content: Set(None),
+        content_text: Set(String::new()),
+        content_policy: Set(None),
+        content_mac: Set(None),
+        index_image: Set(imported.index_image.clone()),
+        author_id: Set(imported.author_id),
+        images: Set(imported.gallery.to_json()),
+        date: Set(imported.midnight.map(|midnight| midnight.fixed_offset())),
+        featured: Set(imported.featured),
+        published: Set(imported.published),
+        preview_token: Set(imported.preview_token.as_str().to_owned()),
+        // Reserved for scheduled publishing, which release 1 leaves off:
+        // NULL on every row (ADR 0018 §1.6, §6.1).
+        publish_at: Set(None),
+        created_at: Set(imported.created_at.fixed_offset()),
+        updated_at: Set(imported.updated_at.fixed_offset()),
+        created_by: Set(None),
+        updated_by: Set(None),
+        deleted_at: Set(None),
+        deleted_by: Set(None),
+    }
+}
+
+/// Resolves D1 and D5, checks D3, normalises the bodies and reviews them (D4,
+/// N7), writes the files of their inline images (N4), then writes the legacy
+/// posts into `posts`.
+///
+/// - `writer`: the run's table writer.
+/// - `detector`: the run's defect detector, which judges every D1, D5, D3 and
+///   N7 instance against the resolution file and lists D4's.
+/// - `source`: the decoded source rows, with what the session read of the
+///   table ([`decode`]).
+/// - `references`: the labels and the authors that the steps before settled.
+/// - `import`: the content write service, and where the files of the inline
+///   images are written.
+/// - `new_token`: the generator of the preview token of a draft that has
+///   none (`models::posts::new_preview_token`); a test hands in its own.
+/// - `parts`: the run's report, which gains the D1, D5, D3, D4 and N7 records,
+///   the bodies' part, the inline images' part and the table report of
+///   `posts`, also when the step fails.
+///
+/// # Errors
+///
+/// In `apply`, the first D1, D5, D3 or N7 problem (an instance that no entry
+/// covers, or an entry whose precondition does not hold), before anything
+/// is written; a body for which the sanitiser had no permit; in both modes,
+/// an inline image whose path is taken and every other error of
+/// [`super::inline_images::store`]; and every error of [`TableWriter::write`]. A
+/// file that is missing is only recorded, and fails the run at its end, as a
+/// D1, D5, D3 or N7 problem of a dry run does (`ReportParts::conclude`).
+pub async fn import(
+    writer: &TableWriter<'_>,
+    detector: &DefectDetector<'_>,
+    source: &Decoded<Vec<SourcePost>>,
+    references: PostReferences<'_>,
+    import: BodyImport<'_>,
+    mut new_token: impl FnMut() -> String,
+    parts: &mut ReportParts,
+) -> Result<()> {
+    // Decided before a row is built: the revisions that the writer appends
+    // with each row cannot be amended (the module documentation).
+    let dates = resolve_dates(detector, &source.rows, parts)?;
+    let without_image = posts_without_image(
+        &detector
+            .run(
+                &MissingIndexImages,
+                &needs(&source.rows),
+                &mut parts.defects,
+            )
+            .map_err(Error::msg)?,
+    );
+    let PostReferences { links, authors } = references;
 
     let bodies = source
         .rows
@@ -216,51 +331,41 @@ pub async fn import(
 
     let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
     table.resolved.extend(dates.resolved());
+    let with_author = authors.resolved();
+    if !with_author.is_empty() {
+        table.resolved.insert(DefectId::D2, with_author);
+    }
     for (SourcePost { post, gallery }, body) in source.rows.iter().zip(&bodies) {
-        let (imported, exempted) = match post.import(gallery.clone(), &dates, &mut new_token) {
-            Ok(imported) => imported,
-            Err(refused) => {
-                table.refuse(post.id, refused);
-                continue;
-            }
-        };
+        let (imported, exempted) =
+            match post.import(gallery.clone(), &dates, authors, &mut new_token) {
+                Ok(imported) => imported,
+                Err(refused) => {
+                    table.refuse(post.id, refused);
+                    continue;
+                }
+            };
         // After the other fields: the bodies' part of the report names every
         // refused body, so a row that breaks both rules shows both.
         if let Some(refused) = body.refusal() {
             table.refuse(post.id, refused);
             continue;
         }
+        // Last of all: D3's problem is reported already, so a row that breaks
+        // another rule too shows that one here.
+        if without_image.contains(&post.id) {
+            table.refuse(
+                post.id,
+                TargetRule::OpenDefect {
+                    defect: DefectId::D3,
+                    constraint: INDEX_IMAGE_CHECK,
+                },
+            );
+            continue;
+        }
         table.exempted.extend(exempted);
         table.exempted.extend(body.exemption());
         let id = i64::from(post.id.get());
-        let columns = posts::ActiveModel {
-            id: Set(id),
-            title: Set(imported.title.clone()),
-            color: Set(imported.color.clone()),
-            description: Set(imported.description.clone()),
-            // A post without a body: NULL is kept (D4), with no search text,
-            // no policy and no tag. A body sets the four columns below.
-            content: Set(None),
-            content_text: Set(String::new()),
-            content_policy: Set(None),
-            content_mac: Set(None),
-            index_image: Set(imported.index_image.clone()),
-            author_id: Set(imported.author_id),
-            images: Set(imported.gallery.to_json()),
-            date: Set(imported.midnight.map(|midnight| midnight.fixed_offset())),
-            featured: Set(imported.featured),
-            published: Set(imported.published),
-            preview_token: Set(imported.preview_token.as_str().to_owned()),
-            // Reserved for scheduled publishing, which release 1 leaves
-            // off: NULL on every row (ADR 0018 §1.6, §6.1).
-            publish_at: Set(None),
-            created_at: Set(imported.created_at.fixed_offset()),
-            updated_at: Set(imported.updated_at.fixed_offset()),
-            created_by: Set(None),
-            updated_by: Set(None),
-            deleted_at: Set(None),
-            deleted_by: Set(None),
-        };
+        let columns = columns_without_body(id, &imported);
         let content = stored.take(post.id);
         let expected_body = content
             .as_ref()

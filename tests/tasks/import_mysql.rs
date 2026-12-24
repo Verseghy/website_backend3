@@ -449,12 +449,21 @@ fn empty_tables() -> Value {
     ])
 }
 
+/// The defects that a whole run looks for, in the order in which its steps run
+/// their rules: D2 before `authors`, then those of `labels`, `posts`, the
+/// canteen days, `pages` and `menu_items`.
+pub(crate) const CHECKED_DEFECTS: [&str; 11] = [
+    "D2", "D8", "D1", "D5", "D3", "D4", "N7", "D6", "D7", "D10", "D9",
+];
+
 /// How the sign-off sheet of a run over an empty source ends: every defect
 /// that a detector looked for, in the order of data-migration.md §8.1, with no
 /// case, then the two lists of the bodies without a post and without a page.
 fn empty_sheet_end() -> String {
     format!(
         "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
+         ## D2: Közzétett bejegyzések szerző nélkül\n\n{none}\n\n\
+         ## D3: Közzétett bejegyzések indexkép nélkül\n\n{none}\n\n\
          ## D4: Bejegyzések törzsszöveg nélkül\n\n{none}\n\n\
          ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
          ## D6: Többször szereplő menzanapok\n\n{none}\n\n\
@@ -549,7 +558,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 summary["defects"],
                 json!({
                     "complete": true, "uncovered": 0, "refused": 0,
-                    "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7", "D10", "D9"],
+                    "checked": CHECKED_DEFECTS,
                     "records": [],
                 }),
                 "{mode}"
@@ -564,7 +573,9 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 "{mode}"
             );
             assert!(
-                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7, D10, D9. Instances: 0 ("),
+                markdown.contains(
+                    "\nChecked: D2, D8, D1, D5, D3, D4, N7, D6, D7, D10, D9. Instances: 0 ("
+                ),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");

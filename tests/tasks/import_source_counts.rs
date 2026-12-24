@@ -28,6 +28,7 @@ use backend3::{
         labels::PostLinks,
         menu_items::{LegacyMenuItem, Menu},
         options::{CanteenAuditLocalBefore, ImportOptions, Mode},
+        published_posts::PostAuthors,
         report::ReportParts,
         resolutions::{FileDigest, parse},
         tables::{CheckOutcome, TableReport},
@@ -36,7 +37,9 @@ use backend3::{
     tasks::import_mysql::{
         accounts, authors,
         bodies::BodyImport,
-        canteen, colleagues, events, labels, menu_items, pages, posts, report,
+        canteen, colleagues, events, labels, menu_items, pages,
+        posts::{self, PostReferences},
+        report,
         session::{self, SourceRead},
         target::in_import_transaction,
         writer::TableWriter,
@@ -152,7 +155,9 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
             Step::Authors => {
                 let mut source = authors::decode(read)?;
                 source.rows.retain(|author| kept(author.id));
-                authors::import(&writer, &source, &mut parts).await
+                authors::import(&writer, &source, false, &mut parts)
+                    .await
+                    .map(|_| ())
             }
             Step::Labels => {
                 let mut source = labels::decode(read)?;
@@ -164,12 +169,15 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
             Step::Posts => {
                 let mut source = posts::decode(read)?;
                 source.rows.retain(|row| kept(row.post.id));
-                let links = PostLinks::default();
+                let (links, no_authors) = (PostLinks::default(), PostAuthors::default());
                 posts::import(
                     &writer,
                     &detector,
                     &source,
-                    &links,
+                    PostReferences {
+                        links: &links,
+                        authors: &no_authors,
+                    },
                     bodies,
                     new_preview_token,
                     &mut parts,
@@ -211,15 +219,17 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
         }
     })
     .await
-    // The end of a run (`ReportParts::conclude`): a dry run fails on the
-    // problems that it collected. The task concludes inside its transaction;
-    // here it comes after the rollback, which a dry run does either way.
-    .and_then(|()| {
-        parts
-            .conclude()
-            .map_err(|problems| loco_rs::Error::Message(problems.to_string()))
-    });
+    .and_then(|()| conclude(&mut parts));
     finish(&options, step, parts, result)
+}
+
+/// The end of a run (`ReportParts::conclude`): a dry run fails on the
+/// problems that it collected. The task concludes inside its transaction;
+/// here it comes after the rollback, which a dry run does either way.
+fn conclude(parts: &mut ReportParts) -> loco_rs::Result<()> {
+    parts
+        .conclude()
+        .map_err(|problems| loco_rs::Error::Message(problems.to_string()))
 }
 
 /// The menu of the items of `menu` whose ids `kept` keeps, made again from

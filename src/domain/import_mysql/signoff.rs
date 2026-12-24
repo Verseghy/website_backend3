@@ -67,6 +67,13 @@
 //! menücsoport, whose order is what the editors approve, so the paragraph says
 //! how to compare it with the live site.
 //!
+//! D2's table says above its rows that the editors name the author of each post,
+//! and that the proposed „Szerkesztőség” is for a post whose author nobody
+//! knows; D3's says that the editors set the index image themselves, in the
+//! current admin and before the final dump, because the import cannot choose
+//! one. Neither table has a column of its own: §8.2 names none, and an author
+//! is on the sheet as an id, never by name.
+//!
 //! After the defects come two lists that are no defects ([`BodyLists`], ADR
 //! 0114, data-migration.md §7.1, §13 item 4), each with a table for the posts
 //! and one for the pages (ADR 0138): the bodies that still name the host that
@@ -88,6 +95,7 @@ use std::{collections::BTreeMap, fmt::Write as _, num::NonZeroU32};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::{
+    authors::GENERIC_AUTHOR_NAME,
     defects::{
         DefectId, DefectOutcome, DefectRecord, DefectsPart, PublicPath, Subject, Value, Word,
         id_list,
@@ -175,6 +183,28 @@ pub const UNLINKED_PAGES_TEXT: &str = "Ezekre az oldalakra nem mutat sem menüpo
                                        import mindegyiket közzétéve veszi át, kivéve azokat, \
                                        amelyekről a szerkesztők azt kérik, hogy rejtettek \
                                        legyenek.";
+
+/// What stands above the table of D2: that every post needs an author, who
+/// the proposed one is, and that a number is an author's id, because the sheet
+/// holds no person's name (data-migration.md §8.1, §8.2; the wording is
+/// awaiting the maintainer).
+pub const MISSING_AUTHORS_TEXT: &str = "Ezeknek a közzétett bejegyzéseknek nincs szerzőjük, az új \
+                                        honlapon viszont minden közzétett bejegyzésnek van. A \
+                                        szerkesztők mindegyiknél megírják, ki a szerzője. Ha ezt \
+                                        már senki sem tudja, a bejegyzés szerzője a \
+                                        „Szerkesztőség” lesz: ha van pontosan ilyen nevű szerző, \
+                                        akkor ő, ha nincs, az import felvesz egyet. Ha a javasolt \
+                                        megoldás egy szám, az a megadott szerző azonosítója.";
+
+/// What stands above the table of D3: that the editors choose the image and
+/// set it themselves, and until when (data-migration.md §8.1; the wording is
+/// awaiting the maintainer).
+pub const MISSING_INDEX_IMAGES_TEXT: &str = "Ezeknek a közzétett bejegyzéseknek hiányzik vagy \
+                                             eredetileg hiányzott az indexképük. Az import nem tud \
+                                             képet választani, és közzétett bejegyzést indexkép \
+                                             nélkül nem vesz át. Ahol a kép még hiányzik, ott a \
+                                             szerkesztők választanak egyet, és az átállás előtt \
+                                             beállítják a jelenlegi adminisztrációs felületen.";
 
 /// What stands above the table of D9, whose rows are the menu items without a
 /// position of one menücsoport, or of the top level: that the proposed
@@ -425,9 +455,10 @@ pub struct BodyLists {
 /// has the defect, or holds another fix than the one signed) is the
 /// maintainer's to fix, and an N7 entry that is no longer needed the
 /// maintainer's to remove, so only the report lists them. The D6 table is
-/// followed by the menus of each of its dates ([`menus_block`]), and the D9 and
-/// D10 tables come after a paragraph of their own ([`section_text`]). The two
-/// lists of the bodies come last ([`bodies_block`]).
+/// followed by the menus of each of its dates ([`menus_block`]), and the
+/// tables of D2, D3, D9 and D10 come after a paragraph of their own
+/// ([`section_text`]). The two lists of the bodies come last
+/// ([`bodies_block`]).
 #[must_use]
 pub fn render(
     snapshot_at: DateTime<Utc>,
@@ -680,11 +711,11 @@ pub const fn table_head(defect: DefectId) -> &'static str {
 #[must_use]
 pub const fn section_text(defect: DefectId) -> Option<&'static str> {
     match defect {
+        DefectId::D2 => Some(MISSING_AUTHORS_TEXT),
+        DefectId::D3 => Some(MISSING_INDEX_IMAGES_TEXT),
         DefectId::D9 => Some(UNPOSITIONED_ITEMS_TEXT),
         DefectId::D10 => Some(UNLINKED_PAGES_TEXT),
         DefectId::D1
-        | DefectId::D2
-        | DefectId::D3
         | DefectId::D4
         | DefectId::D5
         | DefectId::D6
@@ -807,7 +838,7 @@ fn value_text(defect: DefectId, value: &Value) -> String {
 pub const fn word_text(word: Word) -> &'static str {
     match word {
         // The by-line that the post gets (data-migration.md §8.1, D2).
-        Word::Generic => "Szerkesztőség",
+        Word::Generic => GENERIC_AUTHOR_NAME,
         // ADR 0021 §6's terms for a page's two states.
         Word::Published => "közzétéve",
         Word::Hidden => "rejtett",
@@ -960,7 +991,12 @@ mod tests {
              rögzíti.\n\nAz \
              import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója \
              felismer.\n\n## D2: Közzétett bejegyzések \
-             szerző nélkül\n\n| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás \
+             szerző nélkül\n\nEzeknek a közzétett bejegyzéseknek nincs szerzőjük, az új \
+             honlapon viszont minden közzétett bejegyzésnek van. A szerkesztők mindegyiknél \
+             megírják, ki a szerzője. Ha ezt már senki sem tudja, a bejegyzés szerzője a \
+             „Szerkesztőség” lesz: ha van pontosan ilyen nevű szerző, akkor ő, ha nincs, az \
+             import felvesz egyet. Ha a javasolt megoldás egy szám, az a megadott szerző \
+             azonosítója.\n\n| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás \
              |\n|---|---|---|\n| 55 | /posts/55, /information/felveteli | 7 |\n| 61 | /posts/61 | \
              Szerkesztőség |\n"
         );
@@ -1175,8 +1211,8 @@ mod tests {
         let sheet = render(snapshot(), &part, &DuplicateMenus::default(), None);
         assert!(
             sheet.ends_with(&format!(
-                "## D3: Közzétett bejegyzések indexkép nélkül\n\n{TABLE_HEAD}| 70 | /posts/70 | \
-                 {FIXED_IN_SOURCE} |\n"
+                "## D3: Közzétett bejegyzések indexkép nélkül\n\n{MISSING_INDEX_IMAGES_TEXT}\n\n\
+                 {TABLE_HEAD}| 70 | /posts/70 | {FIXED_IN_SOURCE} |\n"
             )),
             "{sheet}"
         );
@@ -1301,7 +1337,7 @@ mod tests {
         // text here too.
         assert_eq!(
             Word::ALL.map(word_text),
-            ["Szerkesztőség", "közzétéve", "rejtett", "elfogadva"]
+            [GENERIC_AUTHOR_NAME, "közzétéve", "rejtett", "elfogadva"]
         );
         for defect in DefectId::ALL {
             for word in Word::ALL {
@@ -1454,6 +1490,15 @@ mod tests {
                 .flatten()
                 .collect::<Vec<_>>(),
             [
+                "Ezeknek a közzétett bejegyzéseknek nincs szerzőjük, az új honlapon viszont minden \
+                 közzétett bejegyzésnek van. A szerkesztők mindegyiknél megírják, ki a szerzője. Ha \
+                 ezt már senki sem tudja, a bejegyzés szerzője a „Szerkesztőség” lesz: ha van \
+                 pontosan ilyen nevű szerző, akkor ő, ha nincs, az import felvesz egyet. Ha a \
+                 javasolt megoldás egy szám, az a megadott szerző azonosítója.",
+                "Ezeknek a közzétett bejegyzéseknek hiányzik vagy eredetileg hiányzott az \
+                 indexképük. Az import nem tud képet választani, és közzétett bejegyzést indexkép \
+                 nélkül nem vesz át. Ahol a kép még hiányzik, ott a szerkesztők választanak egyet, \
+                 és az átállás előtt beállítják a jelenlegi adminisztrációs felületen.",
                 "Ezeknek a menüpontoknak a jelenlegi adatbázisban nincs rögzített helyük, ezért az \
                  élő honlap a menücsoportjuk elején, a többi menüpont előtt mutatja őket. Minden \
                  sor egy menücsoport vagy a felső szint ilyen menüpontjait sorolja fel. A javasolt \

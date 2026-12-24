@@ -5,9 +5,9 @@
 //! module puts both into the revision snapshot
 //! ([`ImportedPost::revision_snapshot`]), beside the values it computes.
 //!
-//! `id`, `title`, `color`, `index_image`, `author_id`, `featured`,
-//! `published` and the two audit instants are copied verbatim (§5.2, §5.3).
-//! Four values change, each by a rule of §6.1:
+//! `id`, `title`, `color`, `index_image`, `featured`, `published` and the two
+//! audit instants are copied verbatim (§5.2, §5.3). Five values change, each
+//! by a rule of §6.1:
 //!
 //! - **The gallery** ([`LegacyPost::gallery`], parity SHR-16) becomes the
 //!   ordered JSON array that backend3 stores. An array keeps its order. An
@@ -26,6 +26,11 @@
 //!   research: DECISIONS R53 (D233)). A day without a midnight is a field
 //!   rule of the target, which a dry run collects and `apply` stops at (ADR
 //!   0047 §2).
+//! - **The author** is the legacy one, except for a published post without
+//!   one, which gets the author that D2 chose ([`super::published_posts`],
+//!   §8.1): the step runs that rule before it writes `authors`, and
+//!   [`LegacyPost::import`] takes the outcome ([`PostAuthors`]). An author who
+//!   is not in `authors` refuses the post ([`TargetRule::SetAuthor`]).
 //! - **The preview token** ([`PreviewToken`], parity POS-H05, ADR 0018 §1.5):
 //!   a legacy token is kept byte for byte, so that the preview links editors
 //!   already shared keep working; a draft without one gets a new token from
@@ -54,9 +59,10 @@
 //! POS-F02), and a draft without a date (POS-H14) or without an index image
 //! (POS-H13; a reading of §4.3 that the maintainer confirmed as built on
 //! 2026-12-10, research: DECISIONS R52 (D230), and no legacy draft lacks
-//! one). What a published post must have (an author, a date and an index
-//! image, POS-H12, POS-H13) is not exempted: the table's CHECKs refuse such
-//! a row, so a dry run lists it and `apply` stops at it (D2, D3).
+//! one). What a published post must have is not exempted. D2 gives it an
+//! author and D3 stops the import at one without an index image
+//! ([`super::published_posts`], POS-H12, POS-H13). One without a date is the
+//! table's CHECK's: a dry run lists it and `apply` stops at it.
 //!
 //! **A title that holds an HTML tag refuses its row** ([`holds_tag`],
 //! [`TargetRule::LegacyForm`]). A title is plain text everywhere: it is
@@ -84,6 +90,7 @@ use super::{
     bodies::ImportedBody,
     digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
     post_dates::PostDates,
+    published_posts::PostAuthors,
     tables::{ExemptedRow, Exemption, TargetRule},
     values::RowKey,
 };
@@ -140,7 +147,8 @@ pub const DIGESTS: DigestedTable = DigestedTable {
         DigestColumn::transform("content_policy"),
         DigestColumn::transform("content_mac"),
         DigestColumn::source(INDEX_IMAGE_FIELD),
-        DigestColumn::source(AUTHOR_ID_FIELD),
+        // D2 gives a published post without an author one.
+        DigestColumn::transform(AUTHOR_ID_FIELD),
         DigestColumn::transform(IMAGES_FIELD),
         DigestColumn::transform(DATE_FIELD),
         DigestColumn::source(FEATURED_FIELD),
@@ -315,7 +323,8 @@ pub struct ImportedPost {
     pub description: Option<String>,
     /// The index image, verbatim.
     pub index_image: Option<String>,
-    /// The author's id, verbatim.
+    /// The author's id: the legacy one, or D2's for a published post without
+    /// one.
     pub author_id: Option<i64>,
     /// The gallery, as an ordered array.
     pub gallery: Gallery,
@@ -399,6 +408,10 @@ impl LegacyPost {
     ///   ([`PostDates::new`]): the day that the row, its revision snapshot and
     ///   V4 get is [`PostDates::day_of`] this post, the legacy one where
     ///   neither rule found it. `PostDates::default()` keeps every legacy day.
+    /// - `authors`: the authors that D2 gives the run's posts
+    ///   ([`PostAuthors::author_of`]), which the row, its revision snapshot
+    ///   and V4 get in the same way. `PostAuthors::default()` keeps every
+    ///   legacy author.
     /// - `new_token`: the generator of a new preview token, called only for
     ///   a post without one (`models::posts::new_preview_token`).
     ///
@@ -410,11 +423,13 @@ impl LegacyPost {
     /// [`TargetRule::Field`] for a colour that is not `#rrggbb` as it stands,
     /// then for a day (after D1) without a Budapest midnight that can be
     /// stored; then a [`TargetRule::LegacyForm`] for a legacy preview token
-    /// that is not [`LEGACY_TOKEN_CHARS`] ASCII letters and digits.
+    /// that is not [`LEGACY_TOKEN_CHARS`] ASCII letters and digits; last, a
+    /// [`TargetRule::SetAuthor`] for an author of D2's who is not imported.
     pub fn import(
         &self,
         gallery: Gallery,
         dates: &PostDates,
+        authors: &PostAuthors,
         new_token: impl FnOnce() -> String,
     ) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
         // No limits here: the lengths are only reported.
@@ -453,6 +468,7 @@ impl LegacyPost {
                 form: LEGACY_TOKEN_FORM,
             });
         }
+        let author_id = authors.author_of(self.id, self.author_id)?;
 
         let exempted = self.exemptions(&gallery, date);
         let imported = ImportedPost {
@@ -462,7 +478,7 @@ impl LegacyPost {
                 .filter(|text| !input::trim(text).is_empty())
                 .map(ToOwned::to_owned),
             index_image: self.index_image.clone(),
-            author_id: self.author_id,
+            author_id,
             gallery,
             date,
             midnight,
@@ -507,7 +523,8 @@ impl LegacyPost {
                     },
                 )
             });
-        // A published post without them is refused by the table's CHECKs.
+        // A published post without them is refused: by the table's CHECK, and
+        // by D3 for the image.
         let draft = !self.published;
         let no_date =
             (draft && date.is_none()).then(|| exempted(DATE_FIELD, Exemption::DateRequired));
@@ -558,7 +575,7 @@ impl LegacyPost {
             DigestValue::optional_text(body.map(|body| body.policy)).into(),
             tag,
             DigestValue::optional_text(self.index_image.as_deref()).into(),
-            DigestValue::optional_integer(self.author_id).into(),
+            DigestValue::optional_integer(imported.author_id).into(),
             DigestValue::Json(imported.gallery.to_json()).into(),
             DigestValue::optional_instant(imported.midnight).into(),
             DigestValue::Flag(self.featured).into(),
@@ -663,6 +680,8 @@ const fn json_kind(value: &Value) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -670,10 +689,12 @@ mod tests {
     use crate::domain::{
         budapest::CHRONO_TZ_LAST_CHANGE_YEAR,
         import_mysql::{
+            authors::ImportedAuthors,
             defects::{DefectDetector, DefectsPart},
             options::Mode,
             post_dates::{EarlyDates, PostDay, SentinelDates},
-            resolutions::{ResolutionFile, SENTINEL_DATE},
+            published_posts::{ChosenAuthors, MissingAuthors, PostNeeds},
+            resolutions::{AuthorChoice, ResolutionFile, SENTINEL_DATE},
         },
         posts::{PostFlags, PostInput, PostInputError},
     };
@@ -713,9 +734,12 @@ mod tests {
 
     fn imported(legacy: &LegacyPost) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
         let gallery = legacy.gallery().expect("a gallery");
-        legacy.import(gallery, &PostDates::default(), || {
-            panic!("no token is generated")
-        })
+        legacy.import(
+            gallery,
+            &PostDates::default(),
+            &PostAuthors::default(),
+            || panic!("no token is generated"),
+        )
     }
 
     fn exempted(field: &'static str, exemption: Exemption) -> ExemptedRow {
@@ -849,12 +873,18 @@ mod tests {
 
     /// The expected cell of the `date` column, the stored midnight (V4).
     fn date_cell(legacy: &LegacyPost, imported: &ImportedPost) -> ExpectedCell {
-        let date = DIGESTS
+        cell_of(DATE_FIELD, legacy, imported)
+    }
+
+    /// What V4 expects of the column `name` of the imported post, which has no
+    /// body.
+    fn cell_of(name: &str, legacy: &LegacyPost, imported: &ImportedPost) -> ExpectedCell {
+        let index = DIGESTS
             .columns
             .iter()
-            .position(|column| column.name == DATE_FIELD)
+            .position(|column| column.name == name)
             .expect("compared");
-        legacy.expected_cells(imported, None).swap_remove(date)
+        legacy.expected_cells(imported, None).swap_remove(index)
     }
 
     #[test]
@@ -873,7 +903,9 @@ mod tests {
         let dates = decided(&legacy);
         let gallery = legacy.gallery().expect("a gallery");
         let (imported, exempted) = legacy
-            .import(gallery, &dates, || panic!("no token is generated"))
+            .import(gallery, &dates, &PostAuthors::default(), || {
+                panic!("no token is generated")
+            })
             .expect("imported");
         assert_eq!(exempted, Vec::new());
         assert_eq!(imported.date, Some(day(2021, 10, 1)));
@@ -905,7 +937,9 @@ mod tests {
         let dates = decided(&legacy);
         let gallery = legacy.gallery().expect("a gallery");
         let (imported, exemptions) = legacy
-            .import(gallery, &dates, || panic!("no token is generated"))
+            .import(gallery, &dates, &PostAuthors::default(), || {
+                panic!("no token is generated")
+            })
             .expect("imported");
         assert_eq!((imported.date, imported.midnight), (None, None));
         assert_eq!(imported.revision_snapshot(Vec::new(), None).date, None);
@@ -968,9 +1002,12 @@ mod tests {
 
         let gallery = legacy.gallery().expect("a gallery");
         let (imported, exemptions) = legacy
-            .import(gallery.clone(), &decided(&signed), || {
-                panic!("no token is generated")
-            })
+            .import(
+                gallery.clone(),
+                &decided(&signed),
+                &PostAuthors::default(),
+                || panic!("no token is generated"),
+            )
             .expect("imported");
         assert_eq!(imported.date, Some(day(2023, 5, 2)));
         // The Budapest midnight of 2023-05-02, in CEST.
@@ -987,12 +1024,71 @@ mod tests {
         assert_eq!(exemptions, Vec::new());
 
         let (kept, exemptions) = legacy
-            .import(gallery, &decided(&ResolutionFile::default()), || {
-                panic!("no token is generated")
-            })
+            .import(
+                gallery,
+                &decided(&ResolutionFile::default()),
+                &PostAuthors::default(),
+                || panic!("no token is generated"),
+            )
             .expect("imported");
         assert_eq!(kept.date, Some(SENTINEL_DATE));
         assert_eq!(exemptions, Vec::new());
+    }
+
+    /// D2 gives a published post without an author one, in its row, its
+    /// snapshot and its expected cell; an author who is not imported refuses
+    /// the post, and a draft keeps none.
+    #[test]
+    fn a_d2_post_gets_its_author_everywhere_and_a_draft_keeps_none() {
+        let legacy = LegacyPost {
+            author_id: None,
+            ..post()
+        };
+        let draft = LegacyPost {
+            published: false,
+            ..legacy.clone()
+        };
+        let authors_of = |legacy: &LegacyPost, refused: &[i64]| {
+            let file = ResolutionFile::default();
+            let decisions = DefectDetector::new(Mode::DryRun, &file)
+                .run(
+                    &MissingAuthors,
+                    &[PostNeeds::from(legacy)],
+                    &mut DefectsPart::default(),
+                )
+                .expect("a dry run goes on");
+            ChosenAuthors::new(&decisions).resolve(&ImportedAuthors {
+                legacy: BTreeSet::from([4]),
+                refused: refused.iter().copied().collect(),
+                generic: Some(58),
+            })
+        };
+        let import = |legacy: &LegacyPost, authors: &PostAuthors| {
+            let gallery = legacy.gallery().expect("a gallery");
+            legacy.import(gallery, &PostDates::default(), authors, || {
+                panic!("no token is generated")
+            })
+        };
+        for (legacy, author) in [(&legacy, Some(58)), (&draft, None)] {
+            let (imported, _) =
+                import(legacy, &authors_of(legacy, &[])).expect("the author is imported");
+            assert_eq!(imported.author_id, author);
+            assert_eq!(
+                imported.revision_snapshot(Vec::new(), None).author_id,
+                author
+            );
+            assert_eq!(
+                cell_of(AUTHOR_ID_FIELD, legacy, &imported),
+                DigestValue::optional_integer(author).into()
+            );
+        }
+        assert_eq!(
+            import(&legacy, &authors_of(&legacy, &[58])).expect_err("author 58 is refused"),
+            TargetRule::SetAuthor {
+                choice: AuthorChoice::Generic,
+                left_out: true,
+            }
+        );
     }
 
     #[test]
@@ -1184,10 +1280,15 @@ mod tests {
         let gallery = draft.gallery().expect("a gallery");
         let mut calls = 0;
         let (imported_new, _) = draft
-            .import(gallery, &PostDates::default(), || {
-                calls += 1;
-                "n".repeat(32)
-            })
+            .import(
+                gallery,
+                &PostDates::default(),
+                &PostAuthors::default(),
+                || {
+                    calls += 1;
+                    "n".repeat(32)
+                },
+            )
             .expect("imported");
         assert_eq!(calls, 1);
         assert_eq!(
@@ -1419,7 +1520,12 @@ mod tests {
         };
         let gallery = draft.gallery().expect("a gallery");
         let (imported, _) = draft
-            .import(gallery, &PostDates::default(), || "n".repeat(32))
+            .import(
+                gallery,
+                &PostDates::default(),
+                &PostAuthors::default(),
+                || "n".repeat(32),
+            )
             .expect("imported");
         let cells = draft.expected_cells(&imported, None);
         let cell = |name: &str| {

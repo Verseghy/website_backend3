@@ -26,6 +26,7 @@ use backend3::{
     app::App,
     domain::{
         import_mysql::{
+            authors::GENERIC_AUTHOR_NAME,
             digests::{RUN_COLUMNS, RunValue},
             target::IMPORT_TARGET_TABLES,
         },
@@ -55,13 +56,15 @@ const INDEX_IMAGE: &str = "0123456789abcdef0123456789abcdef.jpg";
 /// preview token, and a post and a page with a body. A body of each is
 /// rewritten, so that a post and a page have both import revisions; two
 /// labels have one name, which D8 merges, and two menu items have no place,
-/// which D9 orders.
+/// which D9 orders. Post 9 has no author, so that D2 adds the generic one, a
+/// row that both runs must create alike, and post 5 has the index image that
+/// its D3 entry pins.
 fn legacy_rows() -> String {
     let hash = bcrypt::hash_with_result("egy jelszó 2026", 10)
         .expect("bcrypt hash")
         .format_for_version(Version::TwoY);
     let token = |unit: &str| unit.chars().cycle().take(80).collect::<String>();
-    let (first, second) = (token("Ab3x9Z"), token("Cd4y8W"));
+    let (first, second, third) = (token("Ab3x9Z"), token("Cd4y8W"), token("Ef5z7V"));
     format!(
         "INSERT INTO users (id, name, email, password, created_at, updated_at) VALUES \
          (5, 'Próba Elek', 'elek@example.test', '{hash}', NULL, NULL), \
@@ -81,7 +84,9 @@ fn legacy_rows() -> String {
          (5, 'Betűk', '#A0b1C2', 'Leírás', '<p>K&ouml;nyv</p>', 'index/{INDEX_IMAGE}', 4, '[]', \
          '2022-05-03', '2022-05-03 08:15:00', '2022-05-04 09:00:30', 1, 1, '{second}'), \
          (8, 'Vázlat', '#123456', NULL, NULL, NULL, 4, '[]', '2022-03-10', \
-         '2022-03-10 12:00:00', '2022-03-10 12:00:00', 0, 0, NULL); \
+         '2022-03-10 12:00:00', '2022-03-10 12:00:00', 0, 0, NULL), \
+         (9, 'Szerző nélkül', '#123456', NULL, NULL, 'index/{INDEX_IMAGE}', NULL, '[]', \
+         '2022-04-11', '2022-04-11 12:00:00', '2022-04-11 12:00:00', 0, 1, '{third}'); \
          INSERT INTO posts_pivot_labels_data (labels_id, posts_id) VALUES (1, 3), (2, 3), (3, 5); \
          INSERT INTO canteen_menus (id, menu, type, created_at, updated_at) VALUES \
          (1, 'Gulyásleves', 0, '2019-08-29 06:00:00', '2019-08-29 06:00:30'), \
@@ -280,6 +285,12 @@ async fn two_imports_of_one_source_differ_only_in_the_listed_values_of_the_run()
              data-migration.md §11.2"
         );
         assert_eq!(one.summary["tables"], two.summary["tables"]);
+        assert!(
+            one.rows["authors"]
+                .iter()
+                .any(|author| author["name"] == GENERIC_AUTHOR_NAME),
+            "both runs added the generic author"
+        );
         assert_eq!(one.summary["accounts"], two.summary["accounts"]);
         assert_eq!(one.summary["menu"], two.summary["menu"]);
 
@@ -343,13 +354,19 @@ fn write_index_image(paths: &Paths) {
     fs::write(folder.join(INDEX_IMAGE), b"an image").expect("an index image");
 }
 
-/// Writes the resolution file with D8's merge of the two equal names and D9's
-/// order of the two menu items without a place.
+/// Writes the resolution file with D2's generic author, D3's signed image,
+/// D8's merge of the two equal names and D9's order of the two menu items
+/// without a place.
 fn write_resolutions(paths: &Paths) {
     fs::write(
         paths.resolutions(),
-        "version = 1\n[[label_duplicate]]\nexpect_ids = [1, 2]\nkeep = 1\n\
-         [[menu_unpositioned]]\nparent_id = 4\nexpect_null_lft = [7, 9]\nserved_order = [9, 7]\n",
+        format!(
+            "version = 1\n[[post_author]]\npost_id = 9\nexpect_author_id = \"none\"\nset_author = \
+             \"generic\"\n[[post_index_image]]\npost_id = 5\nexpect_index_image = \
+             \"index/{INDEX_IMAGE}\"\n[[label_duplicate]]\nexpect_ids = [1, 2]\nkeep = 1\n\
+             [[menu_unpositioned]]\nparent_id = 4\nexpect_null_lft = [7, 9]\nserved_order = [9, \
+             7]\n"
+        ),
     )
     .expect("resolutions.toml");
 }

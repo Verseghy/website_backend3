@@ -16,8 +16,23 @@
 //!
 //! The image is no rule of the row: whether its file exists is V7, which the
 //! table writer checks ([`super::files`]).
+//!
+//! **The generic author** ([`GENERIC_AUTHOR_NAME`]) is the one row that need
+//! not come from the legacy table. When D2 gives it to a post
+//! ([`super::published_posts`], §8.1), it is the author of exactly that name
+//! if the source has one ([`generic_author`]); otherwise the step adds one
+//! ([`LegacyAuthor::generic`]), without a description and a photo, under the
+//! id that the table's sequence gives first (§5.1). It is never added
+//! without a post that needs it.
+//!
+//! The name is compared byte for byte. An author whose name differs in case,
+//! in an accent or in white space is another author: it stays as it is, and
+//! the generic one is added beside it. No rule of the target forbids that,
+//! because an author's name is not unique (ADR 0009), and the report lists
+//! the added row. An author in the trash cannot be in the way either: the
+//! legacy table has no trash, and `authors` is empty before the import.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use chrono::{DateTime, Utc};
 
@@ -34,6 +49,10 @@ use crate::domain::{
 
 /// The legacy table of the authors.
 pub const LEGACY_TABLE: &str = "posts_authors";
+
+/// The name of the generic author, which D2 gives a published post whose
+/// author nobody knows (data-migration.md §8.1): the editorial staff.
+pub const GENERIC_AUTHOR_NAME: &str = "Szerkesztőség";
 
 /// How V4 compares `authors` ([`LegacyAuthor::expected_cells`]). The rows are
 /// listed in the report: the website shows an author, name, introduction and
@@ -71,7 +90,54 @@ pub struct LegacyAuthor {
     pub image: Option<String>,
 }
 
+/// What the authors step wrote, for the posts that D2 gives an author
+/// (`super::published_posts::ChosenAuthors::resolve`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportedAuthors {
+    /// The ids of the legacy authors in `authors`: every one that no rule
+    /// refused. An entry can name these. A generic author that the step added
+    /// is not among them, because `posts_authors` does not have it.
+    pub legacy: BTreeSet<i64>,
+    /// The ids of the rows that a dry run left out, because a rule of the
+    /// target refuses them.
+    pub refused: BTreeSet<i64>,
+    /// The id of the generic author, which the source has or the step added,
+    /// or `None` when no post needs it.
+    pub generic: Option<i64>,
+}
+
+/// The author of the source that is the generic one: the author called exactly
+/// [`GENERIC_AUTHOR_NAME`], the one with the lowest id if there are several
+/// (which of several is meant is awaiting the maintainer). `None` when there
+/// is none, so that the import has to add it.
+///
+/// - `authors`: every author of the source.
+#[must_use]
+pub fn generic_author(authors: &[LegacyAuthor]) -> Option<NonZeroU32> {
+    authors
+        .iter()
+        .filter(|author| author.name == GENERIC_AUTHOR_NAME)
+        .map(|author| author.id)
+        .min()
+}
+
 impl LegacyAuthor {
+    /// The generic author that the import adds: the name alone, with no
+    /// description and no photo (data-migration.md §6.4). It takes the form of
+    /// a legacy row, so that the row, its revision and what V4 expects of it
+    /// are made as every other author's are.
+    ///
+    /// - `id`: the id that the table's sequence gives first (§5.1).
+    #[must_use]
+    pub fn generic(id: NonZeroU32) -> Self {
+        Self {
+            id,
+            name: GENERIC_AUTHOR_NAME.to_owned(),
+            description: None,
+            image: None,
+        }
+    }
+
     /// Checks the author against the rules of an author save, as the module
     /// documentation says, and returns the rules it is exempted from.
     ///
@@ -165,6 +231,44 @@ mod tests {
     }
 
     #[test]
+    fn the_generic_author_is_the_one_of_exactly_that_name() {
+        let named = |number: u32, name: &str| LegacyAuthor {
+            id: NonZeroU32::new(number).expect("an id"),
+            ..author(name, None, None)
+        };
+        // Another case, white space, a missing accent and a decomposed one
+        // are other names.
+        let others = [
+            named(1, "szerkesztőség"),
+            named(2, "Szerkesztőség "),
+            named(3, "Szerkesztöség"),
+            named(4, "Szerkeszto\u{30b}ség"),
+        ];
+        assert_eq!(generic_author(&others), None);
+        assert_eq!(generic_author(&[]), None);
+        let mut authors = others.to_vec();
+        authors.extend([named(30, "Szerkesztőség"), named(12, "Szerkesztőség")]);
+        assert_eq!(generic_author(&authors), NonZeroU32::new(12));
+    }
+
+    #[test]
+    fn the_added_generic_author_has_a_name_only_and_meets_the_rules_of_a_save() {
+        let id = NonZeroU32::new(58).expect("an id");
+        let added = LegacyAuthor::generic(id);
+        assert_eq!(added.check(), Ok(Vec::new()));
+        assert_eq!(
+            added.revision_snapshot(),
+            AuthorRevision {
+                name: "Szerkesztőség".to_owned(),
+                description: None,
+                image: None,
+            }
+        );
+        // The author that it adds is the one that it would find.
+        assert_eq!(generic_author(&[added]), Some(id));
+    }
+
+    #[test]
     fn an_empty_description_becomes_null_and_the_image_stays_as_it_is() {
         for description in [None, Some(""), Some(" \r\n"), Some("\u{a0}\u{feff}")] {
             let legacy = author("Alma", description, None);
@@ -211,6 +315,40 @@ mod tests {
     }
 
     proptest! {
+        /// The generic author is the one with the lowest id among those whose
+        /// name is the constant byte for byte, wherever they stand in the
+        /// list, and nobody where no name is.
+        #[test]
+        fn the_generic_author_has_the_lowest_id_of_exactly_that_name(
+            names in proptest::collection::btree_map(
+                1_u32..200,
+                prop_oneof![
+                    Just(GENERIC_AUTHOR_NAME.to_owned()),
+                    "[Ss]zerkeszt[őöo]s[ée]g ?",
+                    any::<String>(),
+                ],
+                0..12,
+            ),
+            descending in any::<bool>(),
+        ) {
+            let mut authors: Vec<LegacyAuthor> = names
+                .iter()
+                .map(|(number, name)| LegacyAuthor {
+                    id: NonZeroU32::new(*number).expect("an id"),
+                    ..author(name, None, None)
+                })
+                .collect();
+            if descending {
+                authors.reverse();
+            }
+            // The map is in id order, so its first match has the lowest id.
+            let expected = names
+                .iter()
+                .find(|(_, name)| name.as_bytes() == GENERIC_AUTHOR_NAME.as_bytes())
+                .and_then(|(number, _)| NonZeroU32::new(*number));
+            prop_assert_eq!(generic_author(&authors), expected);
+        }
+
         /// The import refuses what an admin save refuses, but for the length
         /// of an exempted text; and what it stores is a description that a
         /// save could store, or none, but for the trimming.
