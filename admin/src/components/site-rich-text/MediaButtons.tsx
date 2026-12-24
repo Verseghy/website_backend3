@@ -8,10 +8,11 @@
  * upload path, the one of the files dropped into the text
  * (`src/rich-text/extensions/pending-images.ts`), and a file of the media
  * library is measured and inserted with its own address. Both give a
- * `SiteImage` without alternative text, whose badge then asks for it. An
- * image of the library whose address the image rule refuses (a `.jfif`) is
- * not inserted: the dialog says why and offers a link to the file instead.
- * The video and Padlet buttons open the dialogs of `src/rich-text/dialogs/`.
+ * `SiteImage` without alternative text, whose badge then asks for it, and
+ * both put it after selected text, which stays. An image of the library whose
+ * address the image rule refuses (a `.jfif`) is not inserted: the dialog says
+ * why and offers a link to the file instead. The video and Padlet buttons open
+ * the dialogs of `src/rich-text/dialogs/`.
  */
 import type { Editor } from "@tiptap/core"
 import { Image, Presentation, SquarePlay } from "lucide-react"
@@ -34,6 +35,7 @@ import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 
 import { measureImage, type MeasureImage } from "./body-image"
 import { ImageDialog } from "./ImageDialog"
+import { applyLink, linkedText } from "./LinkPopover"
 import { ToolbarButton } from "./toolbar-button"
 
 /** The props of {@link MediaButtons}. */
@@ -58,22 +60,33 @@ const YOUTUBE_RULES = youtubeRules(CONTENT_V1_POLICY)
 const PADLET_RULES = padletRules(CONTENT_V1_POLICY)
 
 /**
- * Inserts a link to a library file in place of the selection: the file's
- * name, linked to its address.
+ * Links a library file as the toolbar's link form does (`applyLink`):
+ * selected text becomes the link, a link that the cursor stands in gets the
+ * file's address, and elsewhere the file's name goes in, linked. Where the
+ * link form is closed, because the selection has no text to link (a selected
+ * image or embed), the name goes into a paragraph after the selection.
  *
  * @param editor - the editor.
- * @param file - the library entry.
+ * @param href - the file's address.
+ * @param name - the file's name.
+ * @returns whether the document took it.
  */
-export function insertFileLink(editor: Editor, file: MediaEntryResponse): void {
-  editor
-    .chain()
-    .focus()
-    .insertContent({
-      type: "text",
-      text: file.name,
-      marks: [{ type: "link", attrs: { href: file.src ?? "" } }],
-    })
-    .run()
+export function insertFileLink(
+  editor: Editor,
+  href: string,
+  name: string
+): boolean {
+  // The question that opens the toolbar's link button (`SiteToolbar.tsx`).
+  return editor.can().setLink({ href })
+    ? applyLink(editor, href, name)
+    : editor
+        .chain()
+        .focus()
+        .insertContentAt(editor.state.selection.to, {
+          type: "paragraph",
+          content: [linkedText(name, href)],
+        })
+        .run()
 }
 
 /**
@@ -108,43 +121,60 @@ export function MediaButtons({
       setDialog(null)
     }
   }
-  const upload = (file: File) => {
-    setDialog(null)
-    const { selection } = editor.state
-    if (!canPlaceMedia(selection)) {
-      onNotice("editor.media.not_here")
+  /**
+   * Inserts what a dialog gave, or says why it did not go in. The body may
+   * have become read only since the dialog opened, while another version of
+   * it is read; and the form may have been left while an image was measured,
+   * which needs no word.
+   */
+  const insert = (command: () => boolean) => {
+    if (editor.isDestroyed) {
       return
     }
-    editor.commands.focus()
-    // After selected text, not in its place: a failed upload must not have
-    // cost any.
-    uploadFiles?.({
-      view: editor.view,
-      files: [file],
-      pos: selection.to,
-      below: false,
+    if (!editor.isEditable) {
+      onNotice("editor.media.read_only")
+    } else if (!command()) {
+      onNotice("editor.media.not_here")
+    }
+  }
+  const upload = (file: File) => {
+    setDialog(null)
+    insert(() => {
+      const { selection } = editor.state
+      if (!canPlaceMedia(selection)) {
+        return false
+      }
+      editor.commands.focus()
+      // After selected text, not in its place: a failed upload must not have
+      // cost any.
+      uploadFiles?.({
+        view: editor.view,
+        files: [file],
+        pos: selection.to,
+        below: false,
+      })
+      return true
     })
   }
-  const pick = (file: MediaEntryResponse) => {
+  const pick = ({ src }: MediaEntryResponse) => {
     setDialog(null)
-    const src = file.src
     if (src === null) {
       return
     }
     void measure(src, editor.view.dom.ownerDocument).then(
-      ({ width, height }) => {
-        const inserted =
-          !editor.isDestroyed &&
+      ({ width, height }) =>
+        insert(() =>
           editor
             .chain()
             .focus()
             .insertSiteImage({ src, alt: null, width, height })
             .run()
-        if (!inserted) {
-          onNotice("editor.media.not_here")
+        ),
+      () => {
+        if (!editor.isDestroyed) {
+          onNotice("editor.media.unreadable")
         }
-      },
-      () => onNotice("editor.media.unreadable")
+      }
     )
   }
   return (
@@ -178,9 +208,8 @@ export function MediaButtons({
           onOpenChange={close}
           onUpload={uploadFiles === undefined ? undefined : upload}
           onPick={pick}
-          refuse={(file) =>
-            file.src === null ||
-            imageSrc(file.src, CONTENT_V1_POLICY.urls) === null ? (
+          refuse={({ src, name }) =>
+            src !== null && imageSrc(src, CONTENT_V1_POLICY.urls) === null ? (
               <div className="grid gap-2">
                 <p className="text-destructive">
                   {t("editor.media.not_an_image")}
@@ -190,7 +219,7 @@ export function MediaButtons({
                   variant="outline"
                   onClick={() => {
                     setDialog(null)
-                    insertFileLink(editor, file)
+                    insert(() => insertFileLink(editor, src, name))
                   }}
                 >
                   {t("editor.media.insert_link")}
@@ -206,9 +235,9 @@ export function MediaButtons({
         rules={YOUTUBE_RULES}
         onInsert={(attributes) => {
           setDialog(null)
-          if (!editor.chain().focus().insertYoutubeEmbed(attributes).run()) {
-            onNotice("editor.media.not_here")
-          }
+          insert(() =>
+            editor.chain().focus().insertYoutubeEmbed(attributes).run()
+          )
         }}
       />
       <PadletEmbedDialog
@@ -217,9 +246,9 @@ export function MediaButtons({
         rules={PADLET_RULES}
         onInsert={(attributes) => {
           setDialog(null)
-          if (!editor.chain().focus().insertPadletEmbed(attributes).run()) {
-            onNotice("editor.media.not_here")
-          }
+          insert(() =>
+            editor.chain().focus().insertPadletEmbed(attributes).run()
+          )
         }}
       />
     </>

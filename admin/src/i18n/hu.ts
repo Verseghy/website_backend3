@@ -2277,6 +2277,11 @@ export const hu = {
       url_label: "Cím",
       url_hint:
         "Webcím (https://…), e-mail-cím (mailto:…), telefonszám (tel:+36…) vagy a honlap egy oldala (/…).",
+      // Opens the media library's dialog, whose file's address goes into the
+      // form; the second refuses a file that no body may link (editor.md §3.6).
+      browse: "Választás a médiatárból",
+      file_refused:
+        "Erre a fájlra nem lehet hivatkozni: a honlap biztonsági okból nem enged hivatkozást ilyen típusú (például SVG- vagy HTML-) fájlra. Válassz másik fájlt!",
       text_label: "Megjelenő szöveg (nem kötelező)",
       invalid:
         "Ez a cím nem menthető. Teljes webcímet (https://…), e-mail-címet (mailto:…), telefonszámot (tel:+…) vagy a honlap egy oldalát (/…) adj meg.",
@@ -2312,6 +2317,10 @@ export const hu = {
       insert_link: "Beszúrás hivatkozásként",
       unreadable:
         "A kép méretét nem sikerült beolvasni, ezért a kép nem került be. Próbáld újra, vagy válassz másik képet.",
+      // The body became read only while the dialog was open or the image was
+      // measured.
+      read_only:
+        "Most nem lehet beszúrni, mert a tartalom éppen nem szerkeszthető. Próbáld újra, amikor a szerkesztő újra használható.",
       // A media node goes only into a block of its own (editor.md §4.2).
       not_here:
         "Ide nem lehet képet vagy beágyazást tenni (például táblázatba, listába, idézetbe vagy címsorba). Tedd a kurzort egy önálló bekezdésbe, és próbáld újra.",

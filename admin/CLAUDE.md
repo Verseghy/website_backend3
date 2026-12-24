@@ -362,7 +362,9 @@ ADR 0005 (bindings) before changing anything here.
   `src/components/popup-focus/popup-focus.ts`: Base UI gives the focus back
   only once the popup has faded out, so a Tab pressed before that is lost, and
   a held Enter then opens the popup again and chooses something else. A
-  browser test of it must not wait between the two keys. An
+  browser test of it must not wait between the two keys. The media library
+  over the body editor's link form behaves the same; it is modal, so the form
+  focuses its button without `returnFocus`. An
   account's roles and extra permissions are the checklists of
   `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
   account may not give or take away (ADR 0007 §6). A long

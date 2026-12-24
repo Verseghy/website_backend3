@@ -139,13 +139,14 @@ export function isMediaPlace($pos: ResolvedPos): boolean {
 }
 
 /**
- * Whether an image or embed may replace a selection: both of its ends are a
- * place for media ({@link isMediaPlace}). A node selection of a top-level
- * block is replaced; a cell selection, or a range that ends in a list, a
- * quote, a table or a heading, is refused.
+ * Whether an image or embed may be inserted at a selection: both of its ends
+ * are a place for media ({@link isMediaPlace}). An embed replaces the
+ * selection, a selected top-level block too; an image goes after it and
+ * leaves it as it is (`insertSiteImage`, `uploadFiles`). A cell selection, or
+ * a range that ends in a list, a quote, a table or a heading, is refused.
  *
- * @param selection - the selection a command would replace.
- * @returns `true` when the media node may replace it.
+ * @param selection - the selection a command would insert at.
+ * @returns `true` when the media node may go there.
  */
 export function canPlaceMedia(selection: Selection): boolean {
   return isMediaPlace(selection.$from) && isMediaPlace(selection.$to)
