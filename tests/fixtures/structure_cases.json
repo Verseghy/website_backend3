@@ -1,0 +1,275 @@
+{
+  "description": "Legacy bodies whose tables, blocks, marks and white space the import normaliser (src/domain/normalise/) and the admin's editor give the same stored form (data-migration.md §7.1, N5b (3) and (4)). legacy is the body, stored what the import writes for it, and editor what the editor makes of it where the import stores on purpose another form (data-migration.md §7.4, the readings), otherwise null. Invented texts only. Read by tests/domain/structure_cases.rs and admin/src/rich-text/structure-cases.test.ts.",
+  "cases": [
+    {
+      "name": "a table with a width of its own",
+      "legacy": "<table style=\"width:1000px\" width=\"1000\"><tbody><tr><td>a</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a short row in the middle",
+      "legacy": "<table><tbody><tr><td>a</td><td>b</td><td>c</td></tr><tr><th>d</th></tr><tr><td>e</td><td>f</td><td>g</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td>b</td><td>c</td></tr><tr><th>d</th><th></th><th></th></tr><tr><td>e</td><td>f</td><td>g</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a row without a cell in a wider table",
+      "legacy": "<table><tbody><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td>b</td></tr><tr><td></td><td></td></tr><tr><td>c</td><td>d</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a first row that is the only short one, which the editor pads in front",
+      "legacy": "<table><tbody><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td></td></tr><tr><td>b</td><td>c</td></tr></tbody></table>",
+      "editor": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td></td><td>a</td></tr><tr><td>b</td><td>c</td></tr></tbody></table>"
+    },
+    {
+      "name": "the second of two short rows, which the editor pads in front",
+      "legacy": "<table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td>b</td></tr><tr><td>c</td><td></td></tr><tr><td>d</td><td></td></tr></tbody></table>",
+      "editor": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td>b</td></tr><tr><td>c</td><td></td></tr><tr><td></td><td>d</td></tr></tbody></table>"
+    },
+    {
+      "name": "a row that rowspans cover",
+      "legacy": "<table width=\"500\"><tbody><tr><td rowspan=\"2\">a</td><td rowspan=\"2\">b</td></tr><tr></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td rowspan=\"2\">a</td><td rowspan=\"2\">b</td></tr><tr></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a colspan that runs into a rowspan",
+      "legacy": "<table><tbody><tr><td>a</td><td rowspan=\"2\">b</td></tr><tr><td colspan=\"2\">c</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td><td rowspan=\"2\">b</td></tr><tr><td>c</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a colspan that is wider than the rest of a table with a short row",
+      "legacy": "<table><tbody><tr><td colspan=\"9\">a</td></tr><tr><td>b</td><td>c</td></tr><tr><td>d</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td colspan=\"2\">a</td></tr><tr><td>b</td><td>c</td></tr><tr><td>d</td><td></td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a rowspan past the last row",
+      "legacy": "<table><tbody><tr><td rowspan=\"9\">a</td><td>b</td></tr><tr><td>c</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td rowspan=\"2\">a</td><td>b</td></tr><tr><td>c</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a rowspan that ends with the header, which the editor lets run on",
+      "legacy": "<table><thead><tr><th rowspan=\"2\">a</th><th>b</th></tr></thead><tbody><tr><td>c</td><td>d</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr></tbody></table>",
+      "editor": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><th></th><th rowspan=\"2\">a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr></tbody></table>"
+    },
+    {
+      "name": "a header, two bodies and a footer",
+      "legacy": "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody><tbody><tr><td>c</td></tr></tbody><tfoot><tr><td>d</td></tr></tfoot></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><th>a</th></tr><tr><td>b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a second header and footer, whose rows the editor moves to the ends",
+      "legacy": "<table><thead><tr><td>a</td></tr></thead><tfoot><tr><td>b</td></tr></tfoot><tfoot><tr><td>c</td></tr></tfoot><tbody><tr><td>d</td></tr></tbody><thead><tr><td>e</td></tr></thead></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr><tr><td>c</td></tr><tr><td>d</td></tr><tr><td>e</td></tr><tr><td>b</td></tr></tbody></table>",
+      "editor": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr><tr><td>e</td></tr><tr><td>d</td></tr><tr><td>b</td></tr><tr><td>c</td></tr></tbody></table>"
+    },
+    {
+      "name": "a caption with a mark",
+      "legacy": "<table><caption>Az <strong>első</strong> félév</caption><tbody><tr><td>a</td></tr></tbody></table>",
+      "stored": "<p>Az <strong>első</strong> félév</p><table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a caption without content, for which the editor stores an empty paragraph",
+      "legacy": "<table><caption> </caption><tbody><tr><td>a</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table>",
+      "editor": "<p></p><table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table>"
+    },
+    {
+      "name": "widths that only the columns give",
+      "legacy": "<table><colgroup><col span=\"2\" width=\"60\"><col style=\"width: 80px\"></colgroup><tbody><tr><td colspan=\"2\">a</td><td>b</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td colspan=\"2\" style=\"box-sizing: content-box; width: 120px\">a</td><td style=\"box-sizing: content-box; width: 80px\">b</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a row with a height",
+      "legacy": "<table><tbody><tr style=\"height: 30px\"><td>a</td><td>b</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td style=\"box-sizing: content-box; height: 30px\">a</td><td>b</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a row with a height beside a higher cell",
+      "legacy": "<table><tbody><tr height=\"30\"><td>a</td><td style=\"height: 50px\">b</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td style=\"box-sizing: content-box; height: 30px\">a</td><td style=\"box-sizing: content-box; height: 50px\">b</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "the attributes of a cell",
+      "legacy": "<table><tbody><tr><td align=\"middle\" valign=\"top\" bgcolor=\"FFCC00\" width=\"80\" height=\"20\">a</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td style=\"background-color: #ffcc00; box-sizing: content-box; height: 20px; text-align: center; vertical-align: top; width: 80px\">a</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "an attribute that the style of the cell replaces",
+      "legacy": "<table><tbody><tr><td align=\"left\" bgcolor=\"red\" style=\"text-align: right; background: #00ff00\">a</td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td style=\"background-color: #00ff00; text-align: right\">a</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a lone paragraph with an alignment in a cell",
+      "legacy": "<table><tbody><tr><td style=\"text-align: left\"><p style=\"text-align: center\">a</p></td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td style=\"text-align: center\">a</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a table in a cell",
+      "legacy": "<table><tbody><tr><td><table><tbody><tr><td><p>a</p></td></tr></tbody></table></td></tr></tbody></table>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td><table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>a</td></tr></tbody></table></td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a table without a cell",
+      "legacy": "<p>a</p><table><tbody><tr></tr></tbody></table><p>b</p>",
+      "stored": "<p>a</p><p>b</p>",
+      "editor": null
+    },
+    {
+      "name": "a lone paragraph in an item, a quote and a cell",
+      "legacy": "<ul><li><p>a</p></li></ul><blockquote><p>b</p></blockquote><table><tbody><tr><td><p>c</p></td></tr></tbody></table>",
+      "stored": "<ul><li>a</li></ul><blockquote>b</blockquote><table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td>c</td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "a paragraph in front of the nested lists of an item",
+      "legacy": "<ul><li><p>a</p><ul><li>b</li></ul></li></ul>",
+      "stored": "<ul><li>a<ul><li>b</li></ul></li></ul>",
+      "editor": null
+    },
+    {
+      "name": "an item that holds only a list, which the editor takes out of it",
+      "legacy": "<ul><li><ul><li>a</li></ul></li></ul>",
+      "stored": "<ul><li><p></p><ul><li>a</li></ul></li></ul>",
+      "editor": "<ul><li></li></ul><ul><li>a</li></ul>"
+    },
+    {
+      "name": "an item that starts with a heading, which the editor takes out of it",
+      "legacy": "<ul><li><h2>a</h2></li></ul>",
+      "stored": "<ul><li><p></p><h2>a</h2></li></ul>",
+      "editor": "<ul><li></li></ul><h2>a</h2>"
+    },
+    {
+      "name": "a list directly in a list",
+      "legacy": "<ul><li>a</li><ul><li>b</li></ul></ul>",
+      "stored": "<ul><li>a<ul><li>b</li></ul></li></ul>",
+      "editor": null
+    },
+    {
+      "name": "text directly in a list",
+      "legacy": "<ul>a<li>b</li></ul>",
+      "stored": "<ul><li>a</li><li>b</li></ul>",
+      "editor": null
+    },
+    {
+      "name": "a list without an item, which the editor gives one",
+      "legacy": "<p>a</p><ul></ul><p>b</p>",
+      "stored": "<p>a</p><p>b</p>",
+      "editor": "<p>a</p><ul><li></li></ul><p>b</p>"
+    },
+    {
+      "name": "items outside a list",
+      "legacy": "<p>a</p><li>b</li><li>c</li>",
+      "stored": "<p>a</p><ul><li>b</li><li>c</li></ul>",
+      "editor": null
+    },
+    {
+      "name": "text around blocks",
+      "legacy": "a<p>b</p>c<br>d<h2>e</h2>&nbsp;<hr>",
+      "stored": "<p>a</p><p>b</p><p>c<br>d</p><h2>e</h2><p>&nbsp;</p><hr>",
+      "editor": null
+    },
+    {
+      "name": "text beside a paragraph in a cell and an item",
+      "legacy": "<table><tbody><tr><td>a<p>b</p></td></tr></tbody></table><ul><li><p>c</p>d</li></ul>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td><p>a</p><p>b</p></td></tr></tbody></table><ul><li><p>c</p><p>d</p></li></ul>",
+      "editor": null
+    },
+    {
+      "name": "a heading around a list, whose rest the editor makes a paragraph",
+      "legacy": "<h2>a<ul><li>b</li></ul>c</h2>",
+      "stored": "<h2>a</h2><ul><li>b</li></ul><h2>c</h2>",
+      "editor": "<h2>a</h2><ul><li>b</li></ul><p>c</p>"
+    },
+    {
+      "name": "an empty paragraph in a heading, which the editor keeps",
+      "legacy": "<h2>a<p></p>b</h2>",
+      "stored": "<h2>a</h2><h2>b</h2>",
+      "editor": "<h2>a</h2><p></p><p>b</p>"
+    },
+    {
+      "name": "a mark around blocks",
+      "legacy": "<strong><h2>a</h2><p>b <em>c</em></p></strong>",
+      "stored": "<h2><strong>a</strong></h2><p><strong>b <em>c</em></strong></p>",
+      "editor": null
+    },
+    {
+      "name": "a link around a table with a link in it",
+      "legacy": "<a href=\"/a\"><table><tbody><tr><td>a</td><td><a href=\"/b\">b</a></td></tr></tbody></table></a>",
+      "stored": "<table style=\"border-collapse: collapse; max-width: fit-content\"><tbody style=\"display: table-row-group\"><tr><td><a href=\"/a\" target=\"_blank\" rel=\"noopener noreferrer\">a</a></td><td><a href=\"/b\" target=\"_blank\" rel=\"noopener noreferrer\">b</a></td></tr></tbody></table>",
+      "editor": null
+    },
+    {
+      "name": "white space",
+      "legacy": "<p> a  b\n\tc <strong> d</strong> <br> e </p>\n<p>f &nbsp; g</p>",
+      "stored": "<p>a b c <strong>d</strong> <br>e</p><p>f &nbsp; g</p>",
+      "editor": null
+    },
+    {
+      "name": "a mark in the same mark",
+      "legacy": "<p><strong>a<em>b<strong>c</strong></em></strong></p>",
+      "stored": "<p><strong>a<em>bc</em></strong></p>",
+      "editor": null
+    },
+    {
+      "name": "a span in a span",
+      "legacy": "<p><span style=\"color: #ff0000; font-size: 1.5em\">a<span style=\"color: #0000ff\">b</span></span></p>",
+      "stored": "<p><span style=\"color: #ff0000; font-size: 1.5em\">a</span><span style=\"color: #0000ff; font-size: 1.5em\">b</span></p>",
+      "editor": null
+    },
+    {
+      "name": "a superscript in a subscript",
+      "legacy": "<p><sub>a<sup>b</sup></sub></p>",
+      "stored": "<p><sub>a</sub><sup>b</sup></p>",
+      "editor": null
+    },
+    {
+      "name": "marks in another order",
+      "legacy": "<p><u><s><em><strong><span style=\"color: #ff0000\"><a href=\"/a\">a</a></span></strong></em></s></u></p>",
+      "stored": "<p><a href=\"/a\" target=\"_blank\" rel=\"noopener noreferrer\"><span style=\"color: #ff0000\"><strong><em><s><u>a</u></s></em></strong></span></a></p>",
+      "editor": null
+    },
+    {
+      "name": "a mark that is split",
+      "legacy": "<p><em>a<strong>b</strong>c</em></p>",
+      "stored": "<p><em>a</em><strong><em>b</em></strong><em>c</em></p>",
+      "editor": null
+    },
+    {
+      "name": "equal marks side by side",
+      "legacy": "<p><strong>a</strong><strong>b</strong><a href=\"/a\">c</a><a href=\"/a\">d</a></p>",
+      "stored": "<p><strong>ab</strong><a href=\"/a\" target=\"_blank\" rel=\"noopener noreferrer\">cd</a></p>",
+      "editor": null
+    },
+    {
+      "name": "empty marks and an empty link",
+      "legacy": "<p>a<strong></strong><em><u></u></em><a href=\"/a\"></a>b<strong> </strong>c</p>",
+      "stored": "<p>ab<strong> </strong>c</p>",
+      "editor": null
+    },
+    {
+      "name": "a span that styles nothing",
+      "legacy": "<p>a<span>b</span>c</p>",
+      "stored": "<p>abc</p>",
+      "editor": null
+    }
+  ]
+}

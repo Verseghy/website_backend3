@@ -18,9 +18,9 @@
 //! `ProseMirror`'s own placement could cut a table or a list in two around
 //! it. The import therefore writes the image's place and shape itself, so
 //! that the editor finds nothing to change (N9, ADR 0013 §2). These rules
-//! do that; the rest of N5b (tables, tightening, empty links, top-level
-//! inline content, the editor's mark structure and the whitespace rule) is
-//! a later slice's.
+//! do that; N5b's table rules (`tables.rs`) and structure rules
+//! (`structure.rs`) run right after them and do the same for the rest of the
+//! body.
 //!
 //! **Which images.** Every HTML `img` that N7 keeps, which are the images
 //! the editor's node reads: one whose `src` the sanitiser's image rule
@@ -183,10 +183,10 @@
 //!   loads in the editor as an empty item and a sibling list. A list item
 //!   that the move leaves with only its lists in another way
 //!   (`<li><img><ul>…</ul></li>`) becomes `<li><ul>…</ul></li>`, the legacy
-//!   shape to which N5b's tightening rule, which normaliser-tables builds,
-//!   gives that empty paragraph (data-migration.md §7.1, N5b (4)). The
-//!   white space on either side of the image stays where it was, for N5b's
-//!   whitespace rule (editor.md §3.8), which normaliser-tables builds too.
+//!   shape to which N5b's structure rules (`structure.rs`) give that empty
+//!   paragraph (data-migration.md §7.1, N5b (4)). The white space on either
+//!   side of the image stays where it was, for N5b's whitespace rule
+//!   (editor.md §3.8; `text_blocks.rs`).
 //!
 //! "Inside inline formatting" and "inside running text" are read apart, as
 //! §7.1 and §9 list them: an image whose parent is the top-level paragraph
@@ -253,13 +253,14 @@ use std::collections::{HashMap, HashSet};
 use ego_tree::{NodeId, NodeRef};
 use html5ever::local_name;
 use html5ever::tendril::StrTendril;
-use scraper::node::Element;
+use scraper::node::{Element, Text};
 use scraper::{Html, Node};
 
 use super::blocks;
 use super::dead_host;
 use super::dom;
 use super::embeds::{self, Provider};
+use super::kinds::{self, Kind};
 use super::marks::without_class;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::declarations::{self, Component, Declaration};
@@ -747,27 +748,7 @@ fn split_paragraph(
 ///
 /// - `paragraph`: the paragraph element, edited in place.
 fn cut_alignment(paragraph: &mut Element) -> bool {
-    let Some(style) = paragraph.attr("style") else {
-        return false;
-    };
-    let pieces = blocks::declaration_texts(style);
-    let kept: Vec<(&str, bool)> = pieces
-        .iter()
-        .copied()
-        .filter(|(text, _)| {
-            !matches!(Piece::read(text), Piece::Read(declaration) if declaration.name == "text-align")
-        })
-        .collect();
-    if kept.len() == pieces.len() {
-        return false;
-    }
-    let rest = blocks::join_declarations(&kept);
-    if rest.is_empty() {
-        dom::remove_attribute(paragraph, "style");
-    } else {
-        dom::set_attribute(paragraph, "style", &rest);
-    }
-    true
+    !blocks::cut_declarations(paragraph, &["text-align"]).is_empty()
 }
 
 /// Moves the medium `id` into a new paragraph in front of the top-level
@@ -902,7 +883,18 @@ pub(super) fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
             Emptied::Stays(shown) => {
                 showing.insert(id, shown);
             }
-            Emptied::Goes => dom::detach(html, id),
+            Emptied::Goes if matches!(kinds::kind(dom::node(html, id)), Kind::Block(_)) => {
+                kinds::remove_block(html, id, |html| dom::detach(html, id));
+            }
+            Emptied::Goes => {
+                // The white space of an inline element may be all that parts
+                // two words (`a<b> <img></b>c`), so it stays.
+                if holds_text(dom::node(html, id)) {
+                    let space = Text { text: " ".into() };
+                    dom::insert_before(html, id, Node::Text(space));
+                }
+                dom::detach(html, id);
+            }
             Emptied::Kept => {
                 for child in dom::children(html, id) {
                     dom::detach(html, child);
@@ -911,6 +903,17 @@ pub(super) fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
             }
         }
     }
+}
+
+/// Whether there is any text in `emptied`, which can only be white space.
+///
+/// Every node below it goes with it, so [`remove_emptied`] asks each node
+/// once here too, however deep the emptied elements nest.
+///
+/// - `emptied`: an element that shows nothing.
+fn holds_text(emptied: NodeRef<'_, Node>) -> bool {
+    dom::descendants(emptied)
+        .any(|below| matches!(below.value(), Node::Text(text) if !text.is_empty()))
 }
 
 /// Whether the emptied paragraph `paragraph` is a list item's paragraph in
@@ -996,7 +999,7 @@ fn trim(html: &mut Html, run: &[NodeId], side: Side) {
                     dom::detach(html, id);
                 } else {
                     let kept = StrTendril::from(kept);
-                    set_text(html, id, kept);
+                    dom::set_text(html, id, kept);
                     break;
                 }
             }
@@ -1449,17 +1452,6 @@ fn insert_after(html: &mut Html, anchor: NodeId, element: Element) -> NodeId {
     dom::node_mut(html, anchor)
         .insert_after(Node::Element(element))
         .id()
-}
-
-/// Replaces the content of the text node `id` with `text`.
-///
-/// - `html`: a parsed body.
-/// - `id`: a text node of it.
-/// - `text`: the new content.
-fn set_text(html: &mut Html, id: NodeId, text: StrTendril) {
-    if let Node::Text(node) = dom::node_mut(html, id).value() {
-        node.text = text;
-    }
 }
 
 #[cfg(test)]
@@ -2316,6 +2308,29 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_mark_leaves_the_space_that_parted_two_words() {
+        let image = canonical("a", 350, 495);
+        let bare = image.trim_start_matches("<p>").trim_end_matches("</p>");
+        for (line, expected) in [
+            (format!("egy<strong> {bare}</strong>két"), "egy két"),
+            (
+                format!("egy<em><strong>{bare} </strong></em>két"),
+                "egy két",
+            ),
+            (format!(r#"egy<a href="/x"> {bare} </a>két"#), "egy két"),
+            // One space is left of several; N5b's whitespace rule looks at
+            // the ones beside it (`text_blocks.rs`).
+            (format!("egy<strong>\n {bare} \n</strong>két"), "egy két"),
+            (format!("egy <strong> {bare}</strong>két"), "egy  két"),
+            // Without white space the words stood side by side before.
+            (format!("egy<strong>{bare}</strong>két"), "egykét"),
+        ] {
+            let (out, _) = n5b(&format!("<p>{line}</p>"));
+            assert_eq!(out, format!("{image}<p>{expected}</p>"), "{line}");
+        }
+    }
+
+    #[test]
     fn a_link_around_an_image_is_dropped_and_counted() {
         let image = canonical("a", 350, 495);
         let bare = image.trim_start_matches("<p>").trim_end_matches("</p>");
@@ -2432,8 +2447,8 @@ mod tests {
                 format!("{image}<ul><li><p>szöveg</p><ul><li>x</li></ul></li></ul>"),
             ),
             // A paragraph after the lists is not the item's first one; the
-            // item is left as `<li><ul>`, for N5b's tightening rule
-            // (normaliser-tables), as is an item whose image stood loose.
+            // item is left as `<li><ul>`, for N5b's structure rules
+            // (`structure.rs`), as is an item whose image stood loose.
             (
                 format!("<ul><li><ul><li>x</li></ul><p>{bare}</p></li></ul>"),
                 format!("{image}<ul><li><ul><li>x</li></ul></li></ul>"),

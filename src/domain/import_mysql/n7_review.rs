@@ -575,7 +575,7 @@ mod tests {
         // depth limit: the normaliser refuses it, and the import reports
         // that on its own. The review must neither call the entry one
         // without a body nor skip its precondition.
-        let deep = format!("{}x", "<div>".repeat(300));
+        let deep = format!("{}x", "<blockquote>".repeat(300));
         assert!(normalise(&deep, &SANITIZER).is_err(), "the body is refused");
         let signed = [accept(post(5), &deep)];
         let mut dry = N7Review::new(Mode::DryRun, &signed);

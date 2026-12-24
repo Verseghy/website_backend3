@@ -81,31 +81,55 @@ pub(super) fn serialise(html: &Html) -> String {
     let root = html.root_element();
     let mut serializer = HtmlWriter::default();
     for edge in traverse(*root) {
-        match edge {
-            Edge::Open(node) if node.id() != root.id() => {
-                written(match node.value() {
-                    Node::Text(text) => serializer.write_text(text),
-                    Node::Comment(comment) => serializer.write_comment(comment),
-                    Node::Element(element) => serializer.start_elem(
-                        element.name.clone(),
-                        written_attributes(element).into_iter(),
-                    ),
-                    Node::Doctype(doctype) => serializer.write_doctype(doctype.name()),
-                    Node::ProcessingInstruction(instruction) => serializer
-                        .write_processing_instruction(&instruction.target, &instruction.data),
-                    // A fragment's root is never below its `html` element.
-                    Node::Document | Node::Fragment => Ok(()),
-                });
-            }
-            Edge::Close(node) if node.id() != root.id() => {
-                if let Node::Element(element) = node.value() {
-                    written(serializer.end_elem(element.name.clone()));
-                }
-            }
-            Edge::Open(_) | Edge::Close(_) => {}
+        let (Edge::Open(node) | Edge::Close(node)) = &edge;
+        if node.id() != root.id() {
+            write_edge(&mut serializer, &edge);
         }
     }
     serializer.into_html()
+}
+
+/// Writes what [`set_aside`] took out of the body, as [`serialise`] writes
+/// the body; an empty string when there is nothing.
+///
+/// - `html`: a parsed body.
+pub(super) fn serialise_aside(html: &Html) -> String {
+    let mut serializer = HtmlWriter::default();
+    for node in next_siblings(*html.root_element()) {
+        for edge in traverse(node) {
+            write_edge(&mut serializer, &edge);
+        }
+    }
+    serializer.into_html()
+}
+
+/// Writes what one step of a walk stands for: a start tag, an end tag, or a
+/// node that has none.
+///
+/// - `serializer`: the writer.
+/// - `edge`: the step, over a node below the tree's root.
+fn write_edge(serializer: &mut HtmlWriter, edge: &Edge<'_, Node>) {
+    match edge {
+        Edge::Open(node) => written(match node.value() {
+            Node::Text(text) => serializer.write_text(text),
+            Node::Comment(comment) => serializer.write_comment(comment),
+            Node::Element(element) => serializer.start_elem(
+                element.name.clone(),
+                written_attributes(element).into_iter(),
+            ),
+            Node::Doctype(doctype) => serializer.write_doctype(doctype.name()),
+            Node::ProcessingInstruction(instruction) => {
+                serializer.write_processing_instruction(&instruction.target, &instruction.data)
+            }
+            // The tree's root, which no walk here enters.
+            Node::Document | Node::Fragment => Ok(()),
+        }),
+        Edge::Close(node) => {
+            if let Node::Element(element) = node.value() {
+                written(serializer.end_elem(element.name.clone()));
+            }
+        }
+    }
 }
 
 /// The attributes of `element` in the order N8 writes them: for an HTML
@@ -294,6 +318,94 @@ pub(super) fn append(html: &mut Html, parent: NodeId, children: &[NodeId]) {
     }
 }
 
+/// Puts the new node `new` in front of the node `at` and returns its id.
+///
+/// - `html`: a parsed body.
+/// - `at`: a node below the body's root.
+/// - `new`: the new node, without children.
+pub(super) fn insert_before(html: &mut Html, at: NodeId, new: Node) -> NodeId {
+    node_mut(html, at).insert_before(new).id()
+}
+
+/// Puts the new node `new` behind the node `at` and returns its id.
+///
+/// - `html`: a parsed body.
+/// - `at`: a node below the body's root.
+/// - `new`: the new node, without children.
+pub(super) fn insert_after(html: &mut Html, at: NodeId, new: Node) -> NodeId {
+    node_mut(html, at).insert_after(new).id()
+}
+
+/// A direction in which a walk goes from a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    /// Towards the start of the body.
+    Back,
+    /// Towards the end of the body.
+    Forward,
+}
+
+/// The sibling next to `node`.
+///
+/// - `node`: a node of a parsed body.
+/// - `direction`: on which side.
+pub(super) fn neighbour(
+    node: NodeRef<'_, Node>,
+    direction: Direction,
+) -> Option<NodeRef<'_, Node>> {
+    visit(1);
+    match direction {
+        Direction::Back => node.prev_sibling(),
+        Direction::Forward => node.next_sibling(),
+    }
+}
+
+/// The child of `node` that a walk in `direction` meets first: the first one
+/// forward, the last one back.
+///
+/// - `node`: a node of a parsed body.
+/// - `direction`: where the walk goes.
+pub(super) fn nearest_child(
+    node: NodeRef<'_, Node>,
+    direction: Direction,
+) -> Option<NodeRef<'_, Node>> {
+    visit(1);
+    match direction {
+        Direction::Back => node.last_child(),
+        Direction::Forward => node.first_child(),
+    }
+}
+
+/// Adds the element `new` as the last child of `parent` and returns its id.
+///
+/// - `html`: a parsed body.
+/// - `parent`: a node of it.
+/// - `new`: the new element, without children.
+pub(super) fn append_new(html: &mut Html, parent: NodeId, new: Element) -> NodeId {
+    node_mut(html, parent).append(Node::Element(new)).id()
+}
+
+/// Moves the node `id`, with everything below it, in front of the node `at`.
+///
+/// - `html`: a parsed body.
+/// - `at`: a node below the body's root.
+/// - `id`: another node of the tree that is not above `at`.
+pub(super) fn move_before(html: &mut Html, at: NodeId, id: NodeId) {
+    visit(1);
+    node_mut(html, at).insert_id_before(id);
+}
+
+/// Replaces the content of the text node `id` with `text`.
+///
+/// - `html`: a parsed body.
+/// - `id`: a text node of it.
+/// - `text`: the new content.
+pub(super) fn set_text(html: &mut Html, id: NodeId, text: StrTendril) {
+    if let Node::Text(node) = node_mut(html, id).value() {
+        node.text = text;
+    }
+}
+
 /// A new HTML element with attributes in no namespace, in the given order.
 ///
 /// - `name`: the tag name.
@@ -375,6 +487,23 @@ pub(super) fn put_attribute(element: &mut Element, name: &str, value: Option<&st
 /// - `id`: a node of it.
 pub(super) fn detach(html: &mut Html, id: NodeId) {
     node_mut(html, id).detach();
+}
+
+/// Takes the node `id` out of the body, with everything below it, and keeps
+/// it for N7's review ([`serialise_aside`]).
+///
+/// N7 lists what it removes from the markup that it is given, for an editor
+/// to see (D146, D168). An element that a rule takes away whole can have an
+/// attribute that belongs on that list. Where content-v1 has the element, a
+/// heading or a list for example, it cannot stay in the body for N7, which
+/// would store it empty. So it goes beside the body: behind the `html`
+/// element that holds the body, where no walk of the rules comes.
+///
+/// - `html`: a parsed body.
+/// - `id`: a node of it, or one that was just taken out of it.
+pub(super) fn set_aside(html: &mut Html, id: NodeId) {
+    visit(1);
+    html.tree.root_mut().append_id(id);
 }
 
 /// Whether the `style` attribute value `style` holds no declaration text at
@@ -535,6 +664,24 @@ mod tests {
         let span = elements_named(&html, "span")[0];
         unwrap(&mut html, span);
         assert_eq!(serialise(&html), "<div>xy</div>");
+    }
+
+    #[test]
+    fn what_is_set_aside_leaves_the_body_and_is_written_apart() {
+        let mut html = parse(r#"<p>a</p><ul class="x"><li>b</li></ul><h2 id="y">c</h2>"#);
+        assert_eq!(serialise_aside(&html), "");
+        let list = elements_named(&html, "ul")[0];
+        set_aside(&mut html, list);
+        // An element that is out of the tree already can go there too.
+        let heading = elements_named(&html, "h2")[0];
+        unwrap(&mut html, heading);
+        set_aside(&mut html, heading);
+        assert_eq!(serialise(&html), "<p>a</p>c");
+        assert_eq!(
+            serialise_aside(&html),
+            r#"<ul class="x"><li>b</li></ul><h2 id="y"></h2>"#
+        );
+        assert!(elements_named(&html, "ul").is_empty(), "no walk finds it");
     }
 
     #[test]

@@ -691,7 +691,7 @@ mod tests {
         // The copy is the sanitiser's fixed point (N9).
         assert_eq!(copy_of(CopyKind::Sanitised, html, &sanitizer), normalised);
         assert_eq!(
-            copy_of(NORMALISED, &"<div>".repeat(300), &sanitizer),
+            copy_of(NORMALISED, &"<blockquote>".repeat(300), &sanitizer),
             CachedCopy::Refused(ReadRefusal::ContentTooDeep)
         );
     }

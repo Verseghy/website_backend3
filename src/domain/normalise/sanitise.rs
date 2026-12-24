@@ -12,8 +12,8 @@
 //! file accepts it (§8.2; `domain::import_mysql::n7_review`). The earlier
 //! steps plan most removals by rewriting the legacy markup into content-v1
 //! before N7 sees it (a bare `YouTube` iframe becomes the canonical embed in
-//! N2, a table is to lose its width in N5b), so a removal that is unplanned
-//! today may become planned when the step for it lands.
+//! N2, a table loses its width in N5b), so a removal that is unplanned today
+//! becomes planned when a step gets a rule for it.
 //!
 //! **Every change is recorded.** data-migration.md §10 V5(b) checks that a
 //! row without a rule hit kept its DOM, so whatever N7 changes in a body
@@ -87,6 +87,11 @@
 //! attribute that is not allowed (`class`, an attribute on a mark that N5
 //! renamed, D146), a value outside its rule, a URL that is refused, and the
 //! structural pass's removals.
+//!
+//! **What N5b set aside.** A table, a list or a heading that N5b takes away
+//! with its attributes never reaches the sanitiser's body. [`review_aside`]
+//! gives it to the sanitiser on its own, so that its unplanned removals are
+//! listed like any other.
 //!
 //! If the reading of the `style` attributes ever disagrees with the
 //! sanitiser's report about how many attributes of an element lost
@@ -224,7 +229,7 @@ const WRITTEN_ALIGNMENTS: &[&str] = &["left", "center", "right", "justify"];
 /// - `unclear_blocks`: how many blocks N3 and N5 counted as unclear in this
 ///   pass (`center_alignment_unclear`, `paragraph_align_unclear`): the most
 ///   alignments written in front that N7 plans to keep over a dropped
-///   `text-align`.
+///   `text-align`. Those it met here are taken from it.
 /// - `report`: the report of the current normaliser run.
 ///
 /// # Errors
@@ -235,7 +240,7 @@ const WRITTEN_ALIGNMENTS: &[&str] = &["left", "center", "right", "justify"];
 pub(super) fn sanitise(
     input: &str,
     sanitizer: &Sanitizer,
-    unclear_blocks: usize,
+    unclear_blocks: &mut usize,
     report: &mut NormaliseReport,
 ) -> Result<String, NormaliseError> {
     let sanitised = sanitizer
@@ -257,6 +262,34 @@ pub(super) fn sanitise(
     Ok(output)
 }
 
+/// N7's review of the elements that N5b took out of the body
+/// ([`dom::set_aside`]): records in `report` what the sanitiser removes from
+/// them unplanned. A planned change is not counted, because the rule that
+/// took the element away has counted it.
+///
+/// - `aside`: the elements, as `dom::serialise_aside` wrote them.
+/// - `sanitizer`, `unclear_blocks`, `report`: as for [`sanitise`].
+///
+/// # Errors
+///
+/// As [`sanitise`].
+pub(super) fn review_aside(
+    aside: &str,
+    sanitizer: &Sanitizer,
+    unclear_blocks: &mut usize,
+    report: &mut NormaliseReport,
+) -> Result<(), NormaliseError> {
+    if aside.is_empty() {
+        return Ok(());
+    }
+    let mut own = NormaliseReport::default();
+    sanitise(aside, sanitizer, unclear_blocks, &mut own)?;
+    for (removal, count) in own.unplanned_removals() {
+        report.record_unplanned(removal.clone(), count);
+    }
+    Ok(())
+}
+
 /// Compares the sanitiser's removal report for `input` with the planned N7
 /// rules, and records the planned changes and the unplanned removals in
 /// `report` (see the module documentation).
@@ -270,11 +303,12 @@ pub(super) fn sanitise(
 fn review(
     input: &str,
     policy: &SanitizePolicy,
-    unclear_blocks: usize,
+    unclear_blocks: &mut usize,
     removals: &RemovalReport,
     report: &mut NormaliseReport,
 ) {
-    let styles = StyleReview::of(input, policy, unclear_blocks);
+    let styles = StyleReview::of(input, policy, *unclear_blocks);
+    *unclear_blocks = styles.unclear_budget;
     for (&rule, &count) in &styles.counted {
         report.record_many(rule, count);
     }
@@ -601,7 +635,7 @@ fn pieces(value: &str) -> Vec<Piece<'_>> {
 /// and white space before them are skipped, as a browser skips them.
 ///
 /// - `text`: one declaration as written.
-fn declared_name(text: &str) -> Option<String> {
+pub(super) fn declared_name(text: &str) -> Option<String> {
     let mut input = Parser::new(text);
     let name = input.expect_ident().ok()?.to_ascii_lowercase();
     input.expect_colon().ok()?;
@@ -995,10 +1029,10 @@ mod tests {
 
     /// N7 over `body` in a pass where N3 and N5 counted `unclear` blocks as
     /// unclear: the output and the report.
-    fn n7_after(body: &str, unclear: usize) -> (String, NormaliseReport) {
+    fn n7_after(body: &str, mut unclear: usize) -> (String, NormaliseReport) {
         let mut report = NormaliseReport::default();
-        let out =
-            sanitise(body, &SANITIZER, unclear, &mut report).expect("a body within the limits");
+        let out = sanitise(body, &SANITIZER, &mut unclear, &mut report)
+            .expect("a body within the limits");
         (out, report)
     }
 
@@ -1265,11 +1299,49 @@ mod tests {
     #[test]
     fn a_refused_body_is_passed_on() {
         let mut report = NormaliseReport::default();
-        let result = sanitise(&"<div>".repeat(300), &SANITIZER, 0, &mut report);
+        let result = sanitise(&"<div>".repeat(300), &SANITIZER, &mut 0, &mut report);
         let Err(NormaliseError::SanitiseRefused(error)) = result else {
             panic!("{result:?}");
         };
         assert_eq!(error.code(), Some("content_too_deep"));
+    }
+
+    #[test]
+    fn what_was_set_aside_is_reviewed_but_not_counted() {
+        let mut report = NormaliseReport::default();
+        review_aside("", &SANITIZER, &mut 0, &mut report).expect("nothing to review");
+        assert_eq!(report, NormaliseReport::default());
+        // The border is planned and the table's style is locked; the class,
+        // the id and the margin are for an editor.
+        let aside = concat!(
+            r#"<table border="1" class="x"></table>"#,
+            r#"<h2 id="y" style="text-align: center; margin: 0">"#,
+            "</h2>",
+        );
+        review_aside(aside, &SANITIZER, &mut 0, &mut report).expect("a small body");
+        assert_eq!(
+            unplanned(&report),
+            [
+                ("attribute_not_allowed h2[id]".to_owned(), 1),
+                ("attribute_not_allowed table[class]".to_owned(), 1),
+                ("style_declaration_rejected h2[style] margin".to_owned(), 1),
+            ]
+        );
+        assert!(!report.has_hits(), "{report:?}");
+    }
+
+    #[test]
+    fn what_was_set_aside_shares_the_unclear_blocks_with_the_body() {
+        let unclear = r#"<h2 style="text-align: center; text-align: start"></h2>"#;
+        let mut report = NormaliseReport::default();
+        let mut blocks = 2;
+        review_aside(unclear, &SANITIZER, &mut blocks, &mut report).expect("a small body");
+        assert_eq!(blocks, 1);
+        sanitise(unclear, &SANITIZER, &mut blocks, &mut report).expect("a small body");
+        assert_eq!(blocks, 0);
+        assert!(!report.has_unplanned_removals(), "{report:?}");
+        review_aside(unclear, &SANITIZER, &mut blocks, &mut report).expect("a small body");
+        assert!(report.has_unplanned_removals(), "one block too many");
     }
 
     #[test]
@@ -1285,7 +1357,7 @@ mod tests {
         review(
             &table("<td>x</td>"),
             SANITIZER.policy(),
-            0,
+            &mut 0,
             &removals,
             &mut report,
         );
@@ -1311,7 +1383,7 @@ mod tests {
         review(
             &table(r#"<td style="background-color: #FF0000">x</td><td>y</td>"#),
             SANITIZER.policy(),
-            0,
+            &mut 0,
             &removals,
             &mut report,
         );

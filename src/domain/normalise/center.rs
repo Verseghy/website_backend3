@@ -60,7 +60,9 @@
 //!   paragraph around it would not parse back, because the block's start
 //!   tag closes the paragraph), and the blocks that have no aligned form in
 //!   content-v1 (`pre`, `legend`, `summary` and the like). The content is
-//!   kept, and each such child or run counts as
+//!   kept, with a space where only the line break of the `center` parted it
+//!   from the text beside it (`<h2>Cím<center>alcím</center></h2>` becomes
+//!   `<h2>Cím alcím</h2>`), and each such child or run counts as
 //!   [`Rule::CenterAlignmentDropped`], so that editors see the body in the
 //!   report. Content without visible text (an image, which N5b centres
 //!   anyway; an empty table) is not counted. A `center` inside an inline
@@ -120,6 +122,7 @@ use html5ever::local_name;
 use scraper::{Html, Node};
 
 use super::dom;
+use super::kinds;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::declarations;
 use crate::domain::rich_text::css::grammar::{self, PropertyRule, Reading};
@@ -292,7 +295,7 @@ impl Centring<'_> {
             .only_seen_child(centre)
             .is_some_and(|only| self.kind(only) == Kind::Embed)
         {
-            dom::unwrap(self.html, centre);
+            self.remove(centre);
             return;
         }
         let parent = dom::parent(dom::node(self.html, centre))
@@ -304,7 +307,16 @@ impl Centring<'_> {
                     .is_some_and(|name| PARAGRAPH_CONTAINERS.contains(&name));
             self.centre_content(centre, takes_paragraph);
         }
-        dom::unwrap(self.html, centre);
+        self.remove(centre);
+    }
+
+    /// Lets the content of the `center` take its place, with a space where
+    /// only the element parted two words ("Anything else" in the module
+    /// documentation).
+    ///
+    /// - `centre`: the `center`.
+    fn remove(&mut self, centre: NodeId) {
+        kinds::remove_block(self.html, centre, |html| dom::unwrap(html, centre));
     }
 
     /// The case of a `center` that is the only visible content of a
@@ -1093,6 +1105,30 @@ mod tests {
     }
 
     #[test]
+    fn a_centre_that_goes_leaves_the_words_apart() {
+        for (body, expected) in [
+            ("<h2>Cím<center>alcím</center></h2>", "<h2>Cím alcím</h2>"),
+            (
+                "<strong>a<center>b</center></strong>c",
+                "<strong>a b </strong>c",
+            ),
+            // An empty one, and one that holds an embed alone.
+            ("<h2>a<center></center>b</h2>", "<h2>a b</h2>"),
+            (
+                "<h2>a<center><iframe></iframe></center>b</h2>",
+                "<h2>a<iframe></iframe> b</h2>",
+            ),
+            // Where its text gets a paragraph, nothing more is needed.
+            (
+                "a<center>b</center>c",
+                r#"a<p style="text-align: center">b</p>c"#,
+            ),
+        ] {
+            assert_eq!(n3(body).0, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn lists_quotes_and_divs_inside_a_centre_are_gone_into() {
         let (out, report) = n3(concat!(
             "<center><ul><li>a</li><li><p>b</p><ol><li>c</li></ol></li></ul>",
@@ -1195,7 +1231,7 @@ mod tests {
         ));
         assert_eq!(
             out,
-            r#"<template><h2>ab</h2><p style="text-align: center; text-align: start">c</p></template>"#
+            r#"<template><h2>a b</h2><p style="text-align: center; text-align: start">c</p></template>"#
         );
         assert_eq!(counts(&report), [2, 1, 0, 0, 0]);
     }
@@ -1219,7 +1255,7 @@ mod tests {
         // at most (`cost.rs` counts them).
         let body = format!("<h2>{}</h2>", "<center>x</center>".repeat(500));
         let (out, report) = n3(&body);
-        assert_eq!(out, format!("<h2>{}</h2>", "x".repeat(500)));
+        assert_eq!(out, format!("<h2>{}</h2>", "x ".repeat(500).trim_end()));
         assert_eq!(counts(&report), [500, 0, 0, 500, 0]);
     }
 
@@ -1232,7 +1268,7 @@ mod tests {
             "<h2><center>e</center><span><b><center>d</center></b></span>",
             "<center>c</center></h2>",
         ));
-        assert_eq!(out, "<h2>e<span><b>d</b></span>c</h2>");
+        assert_eq!(out, "<h2>e <span><b>d </b></span>c</h2>");
         assert_eq!(counts(&report), [3, 0, 0, 3, 0]);
     }
 

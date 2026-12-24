@@ -772,10 +772,12 @@ is its specification; each slice adds the step for its own tables.
    `tests/normalise/fixtures.rs`, says what it checks); a rule that plans
    a removal that N7 makes (it rewrites the markup before N7 sees it, or
    N7's `PLANNED_REMOVALS` gains a row) takes the fixtures it settles off
-   the runner's `UNPLANNED` list. A pair whose output is in the editor's
-   stored form joins the admin's editor round trip
+   the runner's `UNPLANNED` list. The admin's editor round trip
    (`admin/src/rich-text/normaliser-round-trip.test.ts`, data-migration.md
-   section 12), which loads it and must save it byte for byte. Unit tests
+   section 12) loads the output of every pair and must save it byte for
+   byte, so an output is always in the editor's stored form. A rule that the
+   editor has too gets a case in `tests/fixtures/embed_cases.json` or
+   `tests/fixtures/structure_cases.json`, which both suites make. Unit tests
    cover every rule of sections 5-7 for the table, each defect including a
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
