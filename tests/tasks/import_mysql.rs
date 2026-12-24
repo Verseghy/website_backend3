@@ -451,7 +451,7 @@ fn empty_tables() -> Value {
 
 /// How the sign-off sheet of a run over an empty source ends: every defect
 /// that a detector looked for, in the order of data-migration.md §8.1, with no
-/// case, then the two lists of the posts' bodies without a post.
+/// case, then the two lists of the bodies without a post and without a page.
 fn empty_sheet_end() -> String {
     format!(
         "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
@@ -463,12 +463,18 @@ fn empty_sheet_end() -> String {
          ## D9: Menüpontok sorrendi hely nélkül\n\n{none}\n\n\
          ## D10: Oldalak, amelyekre sehonnan nem mutat hivatkozás\n\n{none}\n\n\
          ## N7: Nem tervezett törlések a törzsszöveg HTML-tisztításakor\n\n{none}\n\n\
-         ## {dead_host}\n\n{no_post}\n\n## {without_alt}\n\n{no_post}\n",
+         ## {dead_host}\n\n{tables}\n## {without_alt}\n\n{tables}",
         complete = signoff::COMPLETE,
         none = signoff::NO_INSTANCE,
         dead_host = signoff::DEAD_HOST_HEADING,
         without_alt = signoff::WITHOUT_ALT_HEADING,
-        no_post = signoff::NO_POST
+        tables = format!(
+            "### {}\n\n{}\n\n### {}\n\n{}\n",
+            signoff::POSTS_HEADING,
+            signoff::NO_POST,
+            signoff::PAGES_HEADING,
+            signoff::NO_PAGE
+        )
     )
 }
 

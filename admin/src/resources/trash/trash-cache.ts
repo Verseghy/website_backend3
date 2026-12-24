@@ -24,18 +24,22 @@ const LIST_READS = ["getList", "getMany", "getManyReference", "getTree"]
  *
  * @param queryClient - ra-core's query client.
  * @param resources - the ra-core resources whose records may have moved.
+ * @returns a promise that settles once the lists on screen were read, or
+ *   could not be.
  */
-export function readListsAgain(
+export async function readListsAgain(
   queryClient: QueryClient,
   resources: readonly string[]
-): void {
+): Promise<void> {
+  const reads: Promise<void>[] = []
   for (const resource of new Set([...resources, TRASH_RESOURCE])) {
     for (const read of LIST_READS) {
       const queryKey = [resource, read]
       queryClient.removeQueries({ queryKey, type: "inactive" })
-      void queryClient.invalidateQueries({ queryKey })
+      reads.push(queryClient.invalidateQueries({ queryKey }))
     }
   }
+  await Promise.all(reads)
 }
 
 /**

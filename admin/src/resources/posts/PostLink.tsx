@@ -45,6 +45,7 @@ import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { POSTS_RESOURCE } from "./post-handlers"
 
@@ -212,7 +213,8 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
   const notifyRejection = useNotifyRejection()
   const refreshHistory = useRefreshHistory()
   const [isOpen, setIsOpen] = useState(false)
-  const { mutate: regenerate, isPending } = useMutation({
+  const { isClosed, press } = usePressOnce()
+  const { mutate: regenerate } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -273,15 +275,25 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
         confirm={REGENERATE}
         confirmColor="warning"
         ConfirmIcon={RefreshCw}
-        loading={isPending}
+        loading={isClosed}
         onClose={() => {
           // The answer would be lost with the dialog.
-          if (!isPending) {
+          if (!isClosed) {
             setIsOpen(false)
           }
         }}
         onConfirm={() => {
-          regenerate()
+          // A dialog that is closed fades out, and its button with it.
+          if (!isOpen) {
+            return
+          }
+          press((end) => {
+            regenerate(undefined, {
+              onSettled: (_link, error) => {
+                end(error)
+              },
+            })
+          })
         }}
       />
     </>

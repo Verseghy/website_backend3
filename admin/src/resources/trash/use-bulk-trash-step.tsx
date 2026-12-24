@@ -7,12 +7,12 @@
  * answered and reported in the same way, so it goes through here too.
  *
  * It keeps the rules of `useTrashStep`: the server answers first, also when
- * the browser is offline, and every list that may hold one of the records is
- * read again, after a refusal too. The server takes each record on its own,
- * so one request can end with some records done and others refused. The
- * notice then says how many were done, and a second one names each refused
- * record with its reason and stays until it is closed (`refusal-notice.tsx`).
- * The delete shows its own notice, with „Visszavonás”
+ * the browser is offline, one press takes the step once, and every list that
+ * may hold one of the records is read again, after a refusal too. The server
+ * takes each record on its own, so one request can end with some records done
+ * and others refused. The notice then says how many were done, and a second
+ * one names each refused record with its reason and stays until it is closed
+ * (`refusal-notice.tsx`). The delete shows its own notice, with „Visszavonás”
  * (`DeleteSelectedButton.tsx`).
  *
  * A record refused with a code that the record's own route answers as a `403`
@@ -32,6 +32,7 @@ import {
   useLogoutIfAccessDenied,
   useNotify,
 } from "ra-core"
+import { useRef } from "react"
 import { toast } from "sonner"
 
 import { envelopeMessage, refusalError } from "@/api/error-envelope"
@@ -41,6 +42,7 @@ import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { useT } from "@/i18n/keys"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { recordLabel } from "@/resources/record-label"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { LASTING_NOTICE, ScrollingText } from "./refusal-notice"
 import { dropUnusedCopy, readListsAgain } from "./trash-cache"
@@ -210,13 +212,14 @@ export function useBulkTrashStep({
   const notify = useNotify()
   const notifyRejection = useNotifyRejection()
   const logoutIfAccessDenied = useLogoutIfAccessDenied()
+  const lists = useRef<Promise<void>>(undefined)
+  const { isClosed, press } = usePressOnce()
 
-  const readAgain = (taken: readonly BulkTrashRow[]) => {
+  const readAgain = (taken: readonly BulkTrashRow[]) =>
     readListsAgain(
       queryClient,
       taken.map(({ resource }) => resource)
     )
-  }
 
   const notifyOutcome = ({ done, refused }: BulkTrashOutcome) => {
     if (done.length === 1) {
@@ -238,7 +241,7 @@ export function useBulkTrashStep({
     }
   }
 
-  const { mutate, isPending } = useMutation({
+  const { mutate } = useMutation({
     networkMode: "always",
     mutationFn: async (taken: readonly BulkTrashRow[]) => {
       const records = taken.map(({ resource, recordId }) => ({
@@ -265,7 +268,7 @@ export function useBulkTrashStep({
       for (const { resource, recordId } of done) {
         dropUnusedCopy(queryClient, resource, String(recordId))
       }
-      readAgain(taken)
+      lists.current = readAgain(taken)
       const showOutcome = onOutcome ?? notifyOutcome
       showOutcome({ done, refused })
       const forbidden = refused.find(({ refusal }) =>
@@ -279,18 +282,25 @@ export function useBulkTrashStep({
     onError: (error, taken) => {
       notifyRejection(error)
       // A request that failed half-way may have done its first records.
-      readAgain(taken)
+      void readAgain(taken)
     },
   })
 
   return {
     take: (onOver) => {
-      mutate(rows, {
-        onSettled: (outcomes) => {
-          onOver?.(outcomes?.every(({ refusal }) => refusal === null) === true)
-        },
+      press((end) => {
+        mutate(rows, {
+          onSettled: (outcomes, error) => {
+            const isDone =
+              outcomes?.every(({ refusal }) => refusal === null) === true
+            onOver?.(isDone)
+            // A refusal of one record opens the button at once, too: the
+            // record stays, and the focus goes back to the button.
+            end(error, isDone ? lists.current : undefined)
+          },
+        })
       })
     },
-    isPending,
+    isPending: isClosed,
   }
 }

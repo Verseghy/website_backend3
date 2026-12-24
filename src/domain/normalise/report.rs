@@ -39,8 +39,7 @@ use std::fmt::{self, Write as _};
 use crate::domain::rich_text::RemovalRule;
 use crate::domain::rich_text::css::values::Hundredths;
 
-/// A step of data-migration.md §7.1 that records rule hits. N5b's table and
-/// structure rules, which a later slice adds, join [`Step::N5b`].
+/// A step of data-migration.md §7.1 that records rule hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
     /// N1: the legacy oEmbed wrappers turned into the editor's embeds or
@@ -56,8 +55,9 @@ pub enum Step {
     /// N5: legacy presentational markup mapped onto content-v1: its block
     /// rules, then its inline rules, the legacy marks.
     N5,
-    /// N5b: the content-v1 layout (decision 15b), so far its image and embed
-    /// rules: every image and embed in its canonical paragraph.
+    /// N5b: the content-v1 layout (decision 15b): every image and embed in its
+    /// canonical paragraph, then the editor's tables, blocks, marks and white
+    /// space.
     N5b,
     /// N6: links to the dead host rewritten to root-relative.
     N6,
@@ -260,6 +260,99 @@ pub enum Rule {
     /// out of its inline formatting, lost an embed's marker, which the editor
     /// would not write back; counted once per paragraph.
     EmbedMarkerDropped,
+    /// N5b: a table lost its own width (a `width` or `min-width`
+    /// declaration, or its `width` attribute): content-v1 lets the content
+    /// and the cells decide it, so no table stretches to the 1000 px content
+    /// width any more (decision 15c); counted per table.
+    TableWidthDropped,
+    /// N5b: a table's `caption` became a paragraph in front of the table; one
+    /// that showed nothing is just gone.
+    TableCaptionMoved,
+    /// N5b: the rows of a `thead`, a `tfoot` or a further `tbody` moved into
+    /// the table's one `tbody`, in the order in which a browser shows them;
+    /// counted per section that is gone.
+    TableSectionsMerged,
+    /// N5b: a table without a single cell, which shows nothing, was removed.
+    TableEmptyRemoved,
+    /// N5b: a cell's `colspan` or `rowspan` was rewritten: one that collides
+    /// with a rowspan from above, that reaches past the last row, that makes
+    /// a table with a short row wider than its cells do, or that a browser
+    /// reads as another number than the sanitiser; counted per cell.
+    TableSpanCorrected,
+    /// N5b: an empty cell was added to the end of a short row; counted per
+    /// cell.
+    TableCellAdded,
+    /// N5b: a cell of the first row took the width that only the columns
+    /// (`col`, `colgroup`) gave it; counted per cell. A width that no cell
+    /// can take, a percentage for example, stays on its `col` for N7's
+    /// review.
+    TableColumnWidthMoved,
+    /// N5b: a table lost `col` and `colgroup` elements, which content-v1
+    /// does not have; counted per table.
+    TableColumnsDropped,
+    /// N5b: the height of a table row went to the row's first cell, or, where
+    /// that cell has a height of its own, went because a cell of the row is
+    /// at least as high; counted per row.
+    TableRowHeightMoved,
+    /// N5b: a cell's `align`, `valign`, `bgcolor`, `width` or `height`
+    /// attribute became the declaration that a browser maps it to; counted
+    /// per attribute.
+    CellAttributeMapped,
+    /// N5b: such an attribute went because the cell's `style` declares the
+    /// same property, so the attribute had no effect; counted per attribute.
+    CellAttributeDropped,
+    /// N5b: a mark or a link around blocks went into every line of text
+    /// inside them, as the editor's load moves it; counted per element.
+    MarkAroundBlockMoved,
+    /// N5b: a heading or a caption that held blocks was split around them;
+    /// counted per element.
+    TextBlockSplit,
+    /// N5b: text, a nested list or another block that stood directly in a
+    /// list went into a list item: a nested list into the item before it,
+    /// anything else into one of its own.
+    ListContentMoved,
+    /// N5b: a list without a single item, which shows nothing, was removed.
+    ListEmptyRemoved,
+    /// N5b: list items outside a list got a `ul` around them; counted per
+    /// list.
+    ListItemWrapped,
+    /// N5b: text or inline elements at the top level, or beside a block in a
+    /// cell, a list item, a quote or an element that content-v1 does not
+    /// have, got a paragraph around them; counted per paragraph.
+    LooseContentWrapped,
+    /// N5b: the lone paragraph of a cell, a list item or a quote, or the
+    /// paragraph in front of an item's nested lists, lost its `<p>`
+    /// (editor.md §3.7, "Tightening").
+    ParagraphTightened,
+    /// N5b: the lone paragraph of a cell gave the cell its alignment.
+    CellAlignmentMoved,
+    /// N5b: a list item that starts with a block got an empty paragraph in
+    /// front of it, without which the editor moves the block out of the list
+    /// (the maintainer's answer to D148; research: DECISIONS R31).
+    ListItemParagraphAdded,
+    /// N5b: white space between two blocks, which no reader sees, was
+    /// removed; counted per run.
+    BlockWhiteSpaceRemoved,
+    /// N5b: white space in a block of text was written as a browser shows it:
+    /// one space for a run, none at the start and the end of the block and
+    /// after a `br`; counted per block.
+    WhiteSpaceCollapsed,
+    /// N5b: a mark inside the same mark was unwrapped; for a span, a link and
+    /// `sub` or `sup`, the inner one counted (data-migration.md §7.4, D147;
+    /// for a link and for `sub` and `sup` reading (e), awaiting the
+    /// maintainer).
+    NestedMarkUnwrapped,
+    /// N5b: a mark moved out of one that the editor's order puts further in
+    /// (D147).
+    MarkReordered,
+    /// N5b: two equal marks side by side became one (D147).
+    MarksJoined,
+    /// N5b: a mark around nothing was dropped (D147).
+    EmptyMarkDropped,
+    /// N5b: a link around nothing was dropped.
+    EmptyLinkDropped,
+    /// N5b: a span that styles nothing was unwrapped (editor.md §6).
+    BareSpanUnwrapped,
     /// N6: a `src` or `href` on the dead host's `/storage/` was rewritten to
     /// the root-relative `/storage/` path.
     DeadHostLinkRewritten,
@@ -337,7 +430,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order of [`Ord`].
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 90] = [
         Self::OembedToYoutube,
         Self::OembedToPadlet,
         Self::OembedToLink,
@@ -382,6 +475,34 @@ impl Rule {
         Self::EmbedMovedBeforeBlock,
         Self::EmbedLinkDropped,
         Self::EmbedMarkerDropped,
+        Self::TableWidthDropped,
+        Self::TableCaptionMoved,
+        Self::TableSectionsMerged,
+        Self::TableEmptyRemoved,
+        Self::TableSpanCorrected,
+        Self::TableCellAdded,
+        Self::TableColumnWidthMoved,
+        Self::TableColumnsDropped,
+        Self::TableRowHeightMoved,
+        Self::CellAttributeMapped,
+        Self::CellAttributeDropped,
+        Self::MarkAroundBlockMoved,
+        Self::TextBlockSplit,
+        Self::ListContentMoved,
+        Self::ListEmptyRemoved,
+        Self::ListItemWrapped,
+        Self::LooseContentWrapped,
+        Self::ParagraphTightened,
+        Self::CellAlignmentMoved,
+        Self::ListItemParagraphAdded,
+        Self::BlockWhiteSpaceRemoved,
+        Self::WhiteSpaceCollapsed,
+        Self::NestedMarkUnwrapped,
+        Self::MarkReordered,
+        Self::MarksJoined,
+        Self::EmptyMarkDropped,
+        Self::EmptyLinkDropped,
+        Self::BareSpanUnwrapped,
         Self::DeadHostLinkRewritten,
         Self::NamedColourToHex,
         Self::BorderSideToNone,
@@ -446,7 +567,35 @@ impl Rule {
             | Self::EmbedParagraphSplit
             | Self::EmbedMovedBeforeBlock
             | Self::EmbedLinkDropped
-            | Self::EmbedMarkerDropped => Step::N5b,
+            | Self::EmbedMarkerDropped
+            | Self::TableWidthDropped
+            | Self::TableCaptionMoved
+            | Self::TableSectionsMerged
+            | Self::TableEmptyRemoved
+            | Self::TableSpanCorrected
+            | Self::TableCellAdded
+            | Self::TableColumnWidthMoved
+            | Self::TableColumnsDropped
+            | Self::TableRowHeightMoved
+            | Self::CellAttributeMapped
+            | Self::CellAttributeDropped
+            | Self::MarkAroundBlockMoved
+            | Self::TextBlockSplit
+            | Self::ListContentMoved
+            | Self::ListEmptyRemoved
+            | Self::ListItemWrapped
+            | Self::LooseContentWrapped
+            | Self::ParagraphTightened
+            | Self::CellAlignmentMoved
+            | Self::ListItemParagraphAdded
+            | Self::BlockWhiteSpaceRemoved
+            | Self::WhiteSpaceCollapsed
+            | Self::NestedMarkUnwrapped
+            | Self::MarkReordered
+            | Self::MarksJoined
+            | Self::EmptyMarkDropped
+            | Self::EmptyLinkDropped
+            | Self::BareSpanUnwrapped => Step::N5b,
             Self::DeadHostLinkRewritten => Step::N6,
             Self::NamedColourToHex
             | Self::BorderSideToNone
@@ -516,6 +665,35 @@ impl Rule {
             Self::EmbedMovedBeforeBlock => "embed_moved_before_block",
             Self::EmbedLinkDropped => "embed_link_dropped",
             Self::EmbedMarkerDropped => "embed_marker_dropped",
+            Self::TableWidthDropped => "table_width_dropped",
+            Self::TableCaptionMoved => "table_caption_moved",
+            Self::TableSectionsMerged => "table_sections_merged",
+            Self::TableEmptyRemoved => "table_empty_removed",
+            Self::TableSpanCorrected => "table_span_corrected",
+            Self::TableCellAdded => "table_cell_added",
+            Self::TableColumnWidthMoved => "table_column_width_moved",
+
+            Self::TableColumnsDropped => "table_columns_dropped",
+            Self::TableRowHeightMoved => "table_row_height_moved",
+            Self::CellAttributeMapped => "cell_attribute_mapped",
+            Self::CellAttributeDropped => "cell_attribute_dropped",
+            Self::MarkAroundBlockMoved => "mark_around_block_moved",
+            Self::TextBlockSplit => "text_block_split",
+            Self::ListContentMoved => "list_content_moved",
+            Self::ListEmptyRemoved => "list_empty_removed",
+            Self::ListItemWrapped => "list_item_wrapped",
+            Self::LooseContentWrapped => "loose_content_wrapped",
+            Self::ParagraphTightened => "paragraph_tightened",
+            Self::CellAlignmentMoved => "cell_alignment_moved",
+            Self::ListItemParagraphAdded => "list_item_paragraph_added",
+            Self::BlockWhiteSpaceRemoved => "block_white_space_removed",
+            Self::WhiteSpaceCollapsed => "white_space_collapsed",
+            Self::NestedMarkUnwrapped => "nested_mark_unwrapped",
+            Self::MarkReordered => "mark_reordered",
+            Self::MarksJoined => "marks_joined",
+            Self::EmptyMarkDropped => "empty_mark_dropped",
+            Self::EmptyLinkDropped => "empty_link_dropped",
+            Self::BareSpanUnwrapped => "bare_span_unwrapped",
             Self::DeadHostLinkRewritten => "dead_host_link_rewritten",
             Self::NamedColourToHex => "named_colour_to_hex",
             Self::BorderSideToNone => "border_side_to_none",
@@ -841,6 +1019,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one line for each rule")]
     fn each_rule_belongs_to_its_step() {
         let steps: Vec<_> = Rule::ALL
             .iter()
@@ -893,6 +1072,34 @@ mod tests {
                 ("embed_moved_before_block", "N5b"),
                 ("embed_link_dropped", "N5b"),
                 ("embed_marker_dropped", "N5b"),
+                ("table_width_dropped", "N5b"),
+                ("table_caption_moved", "N5b"),
+                ("table_sections_merged", "N5b"),
+                ("table_empty_removed", "N5b"),
+                ("table_span_corrected", "N5b"),
+                ("table_cell_added", "N5b"),
+                ("table_column_width_moved", "N5b"),
+                ("table_columns_dropped", "N5b"),
+                ("table_row_height_moved", "N5b"),
+                ("cell_attribute_mapped", "N5b"),
+                ("cell_attribute_dropped", "N5b"),
+                ("mark_around_block_moved", "N5b"),
+                ("text_block_split", "N5b"),
+                ("list_content_moved", "N5b"),
+                ("list_empty_removed", "N5b"),
+                ("list_item_wrapped", "N5b"),
+                ("loose_content_wrapped", "N5b"),
+                ("paragraph_tightened", "N5b"),
+                ("cell_alignment_moved", "N5b"),
+                ("list_item_paragraph_added", "N5b"),
+                ("block_white_space_removed", "N5b"),
+                ("white_space_collapsed", "N5b"),
+                ("nested_mark_unwrapped", "N5b"),
+                ("mark_reordered", "N5b"),
+                ("marks_joined", "N5b"),
+                ("empty_mark_dropped", "N5b"),
+                ("empty_link_dropped", "N5b"),
+                ("bare_span_unwrapped", "N5b"),
                 ("dead_host_link_rewritten", "N6"),
                 ("named_colour_to_hex", "N7"),
                 ("border_side_to_none", "N7"),

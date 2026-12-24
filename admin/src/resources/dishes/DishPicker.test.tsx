@@ -14,6 +14,7 @@
  */
 import { QueryClient } from "@tanstack/react-query"
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -769,6 +770,84 @@ describe("creating a dish in the picker", () => {
     })
     expect(shown()).toEqual(["Túrós csusza"])
   })
+
+  it.each([
+    [
+      "before React hears of the first press",
+      (option: HTMLElement) => {
+        act(() => {
+          option.click()
+          option.click()
+        })
+      },
+    ],
+    [
+      "in the popup that fades out",
+      async (option: HTMLElement) => {
+        await userEvent.click(option)
+        await waitFor(() => {
+          expect(shown()).toEqual(["Túrós csusza"])
+        })
+        act(() => {
+          option.click()
+        })
+      },
+    ],
+  ])(
+    "creates the dish once when „Új étel” is pressed twice, %s, and leaves the focus on the slot",
+    async (_when, pressTwice) => {
+      fadePopupsForever()
+      // ra-core would log the refusal of a second create.
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const created: DishResponse = {
+        id: 31,
+        name: "Túrós csusza",
+        course: "main_dish",
+        version: V,
+      }
+      let isCreated = false
+      const { create, onChange } = mount(null, {
+        getDishPicker: ({ term }) =>
+          Promise.resolve({ data: term === "" ? ANSWER : NOTHING }),
+        createDishInPicker: () => {
+          if (isCreated) {
+            return Promise.reject(
+              refusalError(409, {
+                error: "dish.name_taken",
+                description: "taken",
+                field: "name",
+                params: { id: 31, name: "Túrós csusza" },
+              })
+            )
+          }
+          isCreated = true
+          return Promise.resolve({ data: created })
+        },
+        dishes: [...DISHES, created],
+      })
+      await userEvent.click(opener(picker.choose))
+      await userEvent.type(await searchBox(), "Túrós csusza")
+      await pressTwice(
+        await screen.findByRole("option", {
+          name: fill(own.create, { name: "Túrós csusza" }),
+        })
+      )
+      await waitFor(() => {
+        expect(shown()).toEqual(["Túrós csusza"])
+      })
+      // What a second answer would do, it has done by now.
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 20)
+          })
+      )
+      expect(create).toHaveBeenCalledOnce()
+      expect(onChange).toHaveBeenCalledOnce()
+      expect(screen.queryByRole("alert")).toBeNull()
+      expect(opener(picker.replace)).toHaveFocus()
+    }
+  )
 
   it("offers „Új étel” beside dishes that only contain the term and beside another course's dish of the name, but not when the slot's course has the name (D306)", async () => {
     // The server marks a dish whose name is the term without regard to case

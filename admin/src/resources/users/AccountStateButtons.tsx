@@ -27,6 +27,7 @@ import {
   useNotify,
   useRecordContext,
 } from "ra-core"
+import { useRef } from "react"
 
 import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
 import type { UserResponse } from "@/bindings/UserResponse"
@@ -38,6 +39,7 @@ import { dropUnusedCopy, readListsAgain } from "@/resources/trash/trash-cache"
 import { AskFirstButton } from "@/resources/trash/TrashButtons"
 import { useBulkTrashStep } from "@/resources/trash/use-bulk-trash-step"
 import type { TrashStepState } from "@/resources/trash/use-trash-step"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { USERS_RESOURCE } from "./user-handlers"
 
@@ -110,7 +112,10 @@ function useStateStep({
   const notify = useNotify()
   const notifyRejection = useNotifyRejection()
 
-  const { mutate, isPending } = useMutation({
+  const reads = useRef<Promise<unknown>>(undefined)
+  const { isClosed, press } = usePressOnce()
+
+  const { mutate } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
@@ -144,10 +149,12 @@ function useStateStep({
     onError: notifyRejection,
     // After a refusal too: the account may have changed meanwhile.
     onSettled: () => {
-      readListsAgain(queryClient, [USERS_RESOURCE])
-      void queryClient.invalidateQueries({
-        queryKey: [USERS_RESOURCE, "getOne", { id: String(id) }],
-      })
+      reads.current = Promise.all([
+        readListsAgain(queryClient, [USERS_RESOURCE]),
+        queryClient.invalidateQueries({
+          queryKey: [USERS_RESOURCE, "getOne", { id: String(id) }],
+        }),
+      ])
     },
   })
 
@@ -158,13 +165,16 @@ function useStateStep({
         name,
         version,
       }
-      mutate(change, {
-        onSettled: (done) => {
-          onOver?.(done === true)
-        },
+      press((end) => {
+        mutate(change, {
+          onSettled: (done, error) => {
+            onOver?.(done === true)
+            end(error, reads.current)
+          },
+        })
       })
     },
-    isPending,
+    isPending: isClosed,
   }
 }
 

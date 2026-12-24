@@ -1,17 +1,19 @@
-//! The normaliser against the embeds that the admin's editor stored, the
+//! The normaliser against the bodies that the admin's editor stored, the
 //! golden files of `tests/fixtures/e1/` (editor.md §13.6).
 //!
 //! The admin's tests write those files (`admin/src/test/golden-e1.ts`), so
 //! they are the editor's own bytes for `YouTube`'s real embed codes
-//! (`admin/test/fixtures/youtube/`) and for the media of its own fixtures.
+//! (`admin/test/fixtures/youtube/`) and for its own fixtures: text, marks,
+//! lists, tables, media and pastes.
 //! Two things follow for the import and for the `content_normalize` task:
 //!
 //! - normalising an embed code gives the bytes that the editor stores for
 //!   it, but for the title that D135 replaces on import and that the editor
 //!   replaces only when its user inserts the video;
-//! - normalising what the editor stored changes nothing and counts nothing,
-//!   whatever title it has, so `content_normalize` writes no revision for it
-//!   (editor.md §8.3).
+//! - normalising any body that the editor stored changes nothing and counts
+//!   nothing, whatever title an embed has, so `content_normalize` writes no
+//!   revision for it (editor.md §8.3), and N5b's table and structure rules
+//!   ask for no other shape than the editor's.
 //!
 //! `tests/domain/embed_cases.rs` holds the invented cases, the refused ones
 //! among them.
@@ -100,13 +102,11 @@ fn youtubes_own_embed_codes_become_what_the_editor_stores() {
 #[test]
 fn what_the_editor_stored_is_left_alone() {
     let sanitizer = sanitizer();
-    for prefix in ["embed-", "media-", "command-insert-"] {
-        for (name, stored) in html_files("tests/fixtures/e1", prefix) {
-            let out = normalise(&stored, &sanitizer)
-                .unwrap_or_else(|error| panic!("{name}: the body was refused: {error}"));
-            assert_eq!(out.html, stored, "{name}");
-            assert!(!out.report.has_hits(), "{name}: {:?}", out.report);
-            assert!(!out.report.has_unplanned_removals(), "{name}");
-        }
+    for (name, stored) in html_files("tests/fixtures/e1", "") {
+        let out = normalise(&stored, &sanitizer)
+            .unwrap_or_else(|error| panic!("{name}: the body was refused: {error}"));
+        assert_eq!(out.html, stored, "{name}");
+        assert!(!out.report.has_hits(), "{name}: {:?}", out.report);
+        assert!(!out.report.has_unplanned_removals(), "{name}");
     }
 }

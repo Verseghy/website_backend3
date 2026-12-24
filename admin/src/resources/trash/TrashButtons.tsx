@@ -171,7 +171,9 @@ export function AskFirstButton({
         type="button"
         variant="outline"
         className={DESTRUCTIVE}
-        disabled={step.isPending}
+        // Never closed: it only asks, and the focus comes back to it when the
+        // dialog closes, before the list was read again. The dialog's button
+        // is the one that waits for the step.
         onClick={() => {
           setIsOpen(true)
         }}
@@ -196,6 +198,10 @@ export function AskFirstButton({
         loading={step.isPending}
         onClose={close}
         onConfirm={() => {
+          // A dialog that is closed fades out, and its button with it.
+          if (!isOpen) {
+            return
+          }
           step.take((done) => {
             close()
             if (done) {

@@ -4,11 +4,11 @@
 //!
 //! Each test runs the code on a shape for which a simpler version of it
 //! would take time in proportion to the square of the body; the "Cost"
-//! sections of `embeds.rs`, `center.rs`, `blocks.rs`, `marks.rs` and
-//! `image_layout.rs` say how the rules avoid that. A limit in seconds
-//! guards it badly: one that good code keeps on a busy CI runner lets
-//! quadratic code pass on a fast machine. `src/domain/` may not read a
-//! clock anyway (ADR 0008).
+//! sections of `embeds.rs`, `center.rs`, `blocks.rs`, `marks.rs`,
+//! `image_layout.rs`, `tables.rs`, `structure.rs` and `text_blocks.rs` say
+//! how the rules avoid that. A limit in seconds guards it badly: one that
+//! good code keeps on a busy CI runner lets quadratic code pass on a fast
+//! machine. `src/domain/` may not read a clock anyway (ADR 0008).
 //!
 //! **What is counted.** A *visit*: one node that a walk or a single step
 //! comes to, that is fetched by its id or that is moved to another parent,
@@ -46,6 +46,10 @@
 //! | an image in deep spans | each ancestor asked by its own walk | 64 | 8 |
 //! | the sanitiser's blocks | the structural pass reads the earlier siblings of each element | 128 | 16 |
 //! | | the removal report does | 64 | 8 |
+//!
+//! No such version was tried for the shapes of N5b's table and structure
+//! rules (ragged and wide tables, deep marks, foreign blocks and lists, and
+//! many marks in one line); each test says what it would be.
 //!
 //! **Writing text.** One test counts something else: the bytes of text and
 //! attribute values that the sanitiser's serializer (`serialize.rs`), which N8
@@ -169,7 +173,8 @@ fn many_sibling_centres_in_a_heading_look_at_two_siblings_each() {
         |pieces| format!("<h2>{}</h2>", "<center>x</center>".repeat(pieces)),
         |raw, pieces| {
             let out = whole(raw);
-            assert_eq!(out.html, format!("<h2>{}</h2>", "x".repeat(pieces)));
+            let words = "x ".repeat(pieces);
+            assert_eq!(out.html, format!("<h2>{}</h2>", words.trim_end()));
             assert_eq!(out.report.count(Rule::CenterAlignmentDropped), pieces);
         },
     );
@@ -208,8 +213,11 @@ fn nested_italic_headings_do_not_rescan_their_content() {
         },
         |raw, pieces| {
             let (out, report) = rules(raw);
+            // N5b takes the outermost `object`, which nobody sees, out of
+            // its `div`, and goes no further in.
             let close = "</object></div></em></h2>";
-            assert_eq!(out, nested("<h2><em><div><object>", close, pieces));
+            let inner = nested("<h2><em><div><object>", close, pieces - 1);
+            assert_eq!(out, format!("<div></div><object>{inner}</object>"));
             assert_eq!(report.count(Rule::ItalicHeadingToEm), pieces);
         },
     );
@@ -247,7 +255,7 @@ fn deep_legacy_marks_are_mapped_in_one_walk() {
         |pieces| nested(r#"<big><span dir="ltr"><b>"#, "</b></span></big>", pieces),
         |raw, pieces| {
             let (out, report) = rules(raw);
-            assert_eq!(out, nested("<strong>", "</strong>", pieces));
+            assert_eq!(out, "<p><strong>x</strong></p>");
             assert_eq!(report.count(Rule::BigUnwrapped), pieces);
             assert_eq!(report.count(Rule::SpanDirUnwrapped), pieces);
             assert_eq!(report.count(Rule::BToStrong), pieces);
@@ -295,18 +303,39 @@ fn many_images_in_marks_leave_their_paragraph_in_one_clean_up() {
 #[test]
 fn many_images_in_spans_leave_their_block_in_one_clean_up() {
     // The same in a `div`, with an empty `span` beside each image's own:
-    // the empty elements that stay are asked once too. On the rules alone,
-    // because N7 removes what this test checks, the `div` and the spans.
+    // the empty elements that stay are asked once too, and N5b's mark rules
+    // drop them later. On the rules alone, because N7 removes the `div`.
     let piece = format!("<span></span><span>{IMAGE}</span>");
     assert_linear(
         |pieces| format!("<div>{}szöveg</div>", piece.repeat(pieces)),
         |raw, pieces| {
             let (out, report) = rules(raw);
             let images = IMAGE_PARAGRAPH.repeat(pieces);
-            let spans = "<span></span>".repeat(pieces);
-            assert_eq!(out, format!("{images}<div>{spans}szöveg</div>"));
+            assert_eq!(out, format!("{images}<div></div><p>szöveg</p>"));
+            assert_eq!(report.count(Rule::EmptyMarkDropped), pieces);
             assert_eq!(report.count(Rule::ImageMovedBeforeBlock), pieces);
             assert_eq!(report.count(Rule::ImageShaped), pieces);
+        },
+    );
+}
+
+#[test]
+fn the_space_of_many_emptied_marks_stays_in_one_clean_up() {
+    // The space beside the innermost image goes out through every mark, one
+    // step for each; the marks side by side leave one each.
+    let image = IMAGE_PARAGRAPH;
+    assert_linear(
+        |depth| {
+            let marks = nested("<b>", "</b>", depth).replace('x', &format!(" {IMAGE}"));
+            format!("<p>egy{marks}két</p>")
+        },
+        |raw, _| assert_eq!(rules(raw).0, format!("{image}<p>egy két</p>")),
+    );
+    assert_linear(
+        |pieces| format!("<p>egy{}két</p>", format!("<b> {IMAGE}</b>").repeat(pieces)),
+        |raw, pieces| {
+            let images = image.repeat(pieces);
+            assert_eq!(rules(raw).0, format!("{images}<p>egy két</p>"));
         },
     );
 }
@@ -353,10 +382,11 @@ fn a_wrapper_deep_in_other_wrappers_is_read_once() {
                 pieces,
             )
         },
-        |raw, _| {
+        |raw, pieces| {
             let (out, report) = rules(raw);
-            assert_eq!(out, raw);
-            assert!(!report.has_hits());
+            let wrapper = r#"<div data-oembed-url="https://video.example.org/1"></div>"#;
+            assert_eq!(out, format!("{}<p>x</p>", wrapper.repeat(pieces)));
+            assert_eq!(report.count(Rule::OembedToLink), 0);
         },
     );
 }
@@ -446,4 +476,152 @@ fn text_with_many_escapes_is_searched_once_each_time_it_is_written() {
             );
         }
     }
+}
+
+#[test]
+fn a_ragged_table_is_laid_out_row_by_row() {
+    // Each row is laid out against the cells that reach it from above, here
+    // one, never against the rows before it (`table_grid.rs`, "Cost").
+    let rows = r#"<tr><td rowspan="2" align="right">x</td><td>x</td></tr><tr></tr>"#;
+    assert_linear(
+        |pieces| {
+            format!(
+                "<table><thead><tr><th>x</th><th>x</th></tr></thead><tbody>{}</tbody></table>",
+                rows.repeat(pieces)
+            )
+        },
+        |raw, pieces| {
+            let report = whole(raw).report;
+            assert_eq!(report.count(Rule::TableSectionsMerged), 1);
+            assert_eq!(report.count(Rule::TableCellAdded), pieces);
+            assert_eq!(report.count(Rule::CellAttributeMapped), pieces);
+        },
+    );
+}
+
+#[test]
+fn a_wide_row_takes_the_widths_of_its_columns_in_one_go() {
+    // The sum of a cell's columns starts where the cell before it ended
+    // (`tables.rs`, rule 6).
+    assert_linear(
+        |pieces| {
+            format!(
+                "<table>{}<tbody><tr>{}</tr></tbody></table>",
+                r#"<col width="9">"#.repeat(pieces),
+                "<td>x</td>".repeat(pieces)
+            )
+        },
+        |raw, pieces| {
+            let report = whole(raw).report;
+            assert_eq!(report.count(Rule::TableColumnWidthMoved), pieces);
+        },
+    );
+}
+
+#[test]
+fn deep_marks_around_blocks_reach_the_text_in_one_walk() {
+    // The walk up from a block ends at the first mark that is known to hold
+    // one, one walk down carries the marks along, and an outer mark gives up
+    // its children before an inner one does (`structure.rs`, "Cost").
+    assert_linear(
+        |pieces| nested("<em><blockquote><p>y</p>", "</blockquote></em>", pieces),
+        |raw, pieces| {
+            let (out, report) = rules(raw);
+            assert_eq!(out.matches("<p><em>y</em></p>").count(), pieces);
+            assert_eq!(report.count(Rule::MarkAroundBlockMoved), pieces);
+        },
+    );
+}
+
+#[test]
+fn deep_foreign_blocks_give_up_their_content_once() {
+    // The same for the blocks that content-v1 does not have: an inner one
+    // that went first would move its content once for every block around it.
+    assert_linear(
+        |pieces| nested("<div>x<br>y", "</div>", pieces),
+        |raw, pieces| {
+            let (out, report) = rules(raw);
+            assert_eq!(out.matches("<div></div>").count(), pieces);
+            assert_eq!(report.count(Rule::LooseContentWrapped), pieces);
+        },
+    );
+}
+
+#[test]
+fn deep_lists_without_items_are_filled_once() {
+    // Each list looks at its own children only (`structure.rs`, "Cost").
+    assert_linear(
+        |pieces| nested("<ul>", "</ul>", pieces),
+        |raw, pieces| {
+            let (_, report) = rules(raw);
+            assert_eq!(report.count(Rule::ListContentMoved), pieces);
+            assert_eq!(report.count(Rule::ListItemParagraphAdded), pieces - 1);
+        },
+    );
+}
+
+#[test]
+fn many_elements_that_leave_the_body_are_reviewed_in_one_walk() {
+    // They are written and sanitised together (`dom::serialise_aside`,
+    // `sanitise::review_aside`), not one by one with the body.
+    assert_linear(
+        |pieces| r#"<ul class="x"></ul><h2 class="x"><hr></h2>"#.repeat(pieces),
+        |raw, pieces| {
+            let out = whole(raw);
+            assert_eq!(out.html, "<hr>".repeat(pieces));
+            let listed: usize = out.report.unplanned_removals().map(|(_, n)| n).sum();
+            assert_eq!(listed, 2 * pieces);
+        },
+    );
+}
+
+#[test]
+fn many_blocks_that_go_between_two_words_are_passed_once() {
+    // Each looks for the words on either side of it (`kinds::remove_block`).
+    // N3 and the list rule go from the last one to the first, the table rule
+    // from the first to the last, and a walk to the far word would pass what
+    // the others left each time.
+    for block in [
+        "<center></center>",
+        "<ul></ul>",
+        "<table></table>",
+        "<p><img src=\"/storage/uploads/a.jpg\"></p>",
+    ] {
+        assert_linear(
+            |pieces| {
+                let piece = format!("{block}<i></i>");
+                format!("<blockquote>a{}b</blockquote>", piece.repeat(pieces))
+            },
+            |raw, _| {
+                let (out, _) = rules(raw);
+                assert!(
+                    out.contains("<blockquote>a b"),
+                    "{block}: {}",
+                    &out[out.len() - 80..]
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn many_marks_in_one_line_are_joined_in_one_go() {
+    // The line is read in one walk and written anew once (`text_blocks.rs`,
+    // "Cost"); a line written again for each join would move its start each
+    // time.
+    assert_linear(
+        |pieces| {
+            let piece = "<u><strong>x </strong></u><strong></strong>";
+            format!("<p>{}</p>", piece.repeat(pieces))
+        },
+        |raw, pieces| {
+            let out = whole(raw);
+            let text = "x ".repeat(pieces);
+            assert_eq!(
+                out.html,
+                format!("<p><strong><u>{}</u></strong></p>", text.trim_end())
+            );
+            assert_eq!(out.report.count(Rule::MarksJoined), 2 * (pieces - 1));
+        },
+    );
 }

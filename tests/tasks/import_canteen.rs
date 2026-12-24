@@ -473,7 +473,9 @@ fn assert_d7_listed(run: &Run) {
         run.sheet
     );
     assert!(!run.sheet.contains("leves"), "{}", run.sheet);
-    assert!(!run.sheet.contains("### "), "{}", run.sheet);
+    // No menus side by side either, which only a date of D6 has.
+    let menus = "a menzanapok ételei egymás mellett";
+    assert!(!run.sheet.contains(menus), "{}", run.sheet);
 }
 
 /// The cut-off argument decides how every `canteen_data` audit value is

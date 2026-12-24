@@ -7,26 +7,43 @@
  * server's
  * (`tests/requests/admin_pages_clone.rs`, and `e2e/page-forms.spec.ts`
  * against backend3).
+ *
+ * That one press makes one copy is tested over the list alone, in a router
+ * whose next page the test holds back: between the server's answer and the
+ * copy's edit form the list is still on the screen, for as long as React needs
+ * to render that form. No test waits for a slow moment.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import {
+  CoreAdmin,
+  Resource,
+  testDataProvider,
+  type DataProvider,
+  type Identifier,
+} from "ra-core"
+import { Suspense, lazy, type ReactNode } from "react"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
+import { refusalError } from "@/api/error-envelope"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { PageResponse } from "@/bindings/PageResponse"
+import { Notification } from "@/components/admin/notification"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+
+import { PageList } from "./PageList"
 
 /** An invented published page, the source. */
 const SOURCE: PageResponse = {
@@ -267,5 +284,239 @@ describe("„Másolat készítése”", () => {
         name: hu.resources.pages.open_on_site,
       })
     ).toBeInTheDocument()
+  })
+})
+
+/** The text that stands for the copy's edit form. */
+const EDIT_FORM = "a másolat szerkesztő oldala"
+
+/** Another page of the list. */
+const OTHER: PageResponse = {
+  ...SOURCE,
+  id: 6,
+  title: "Sport",
+  slug: "sport",
+}
+
+/** The provider's `clone`, which each test answers. */
+const clone =
+  vi.fn<
+    (
+      resource: string,
+      params: { readonly id: Identifier }
+    ) => Promise<{ data: PageResponse }>
+  >()
+
+/**
+ * Mounts the list of {@link SOURCE} and {@link OTHER}. The edit form stays
+ * away until the test lets it come.
+ *
+ * @returns the current address, a step back, and what lets the form come.
+ */
+async function mountList() {
+  let showForm: () => void = () => undefined
+  const isReady = new Promise<void>((resolve) => {
+    showForm = resolve
+  })
+  const edit = lazy(async () => {
+    await isReady
+    return { default: () => <p>{EDIT_FORM}</p> }
+  })
+  const layout = ({ children }: { readonly children?: ReactNode }) => (
+    <>
+      <Suspense fallback="no page">{children}</Suspense>
+      <Notification />
+    </>
+  )
+  const admin = (
+    <CoreAdmin
+      dataProvider={testDataProvider({
+        getList: () => Promise.resolve({ data: [SOURCE, OTHER], total: 2 }),
+        clone,
+      } as Partial<DataProvider>)}
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+      layout={layout}
+    >
+      <Resource name="pages" list={PageList} edit={edit} />
+    </CoreAdmin>
+  )
+  const router = createMemoryRouter([{ path: "/*", element: admin }], {
+    initialEntries: ["/pages"],
+  })
+  render(<RouterProvider router={router} />)
+  await screen.findByText(OTHER.title)
+  return {
+    address: () => router.state.location.pathname,
+    stepBack: () => act(() => router.navigate(-1)),
+    showForm: () =>
+      act(async () => {
+        showForm()
+        await isReady
+      }),
+  }
+}
+
+/** The copy button of a page's row. */
+const cloneButton = (page: PageResponse) =>
+  within(screen.getByRole("row", { name: new RegExp(page.title) })).findByRole(
+    "button",
+    { name: CLONE }
+  )
+
+/**
+ * Leaves time for a second request, which must not come. What must come is
+ * waited for by itself, however long it takes.
+ */
+const settled = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve)
+      })
+  )
+
+/** Presses a button in every way that a person has. */
+async function pressEveryWay(button: HTMLElement): Promise<void> {
+  await userEvent.dblClick(button, { pointerEventsCheck: 0 })
+  act(() => {
+    button.focus()
+  })
+  await userEvent.keyboard("{Enter} ")
+  // As assistive technology presses it.
+  act(() => {
+    button.click()
+  })
+  await settled()
+}
+
+/** Waits for the one notice of one copy. */
+const expectOneNotice = () =>
+  waitFor(() => {
+    expect(
+      [...document.querySelectorAll("[data-sonner-toast]")].map(
+        ({ textContent }) => textContent
+      )
+    ).toEqual([hu.resources.pages.cloned.replace("%{slug}", COPY.slug)])
+  })
+
+describe("one press of „Másolat készítése”", () => {
+  beforeEach(() => {
+    clone.mockReset()
+    clone.mockResolvedValue({ data: COPY })
+  })
+
+  it("makes one copy, also when it is pressed again while the copy's form is on its way", async () => {
+    const { address, showForm } = await mountList()
+    const button = await cloneButton(SOURCE)
+    const enabled: boolean[] = []
+    await userEvent.click(button)
+    new MutationObserver(() => {
+      enabled.push(button.matches(":enabled"))
+    }).observe(document.body, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    })
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    await settled()
+
+    // The gap: the address is the copy's, and the list is still here.
+    expect(button).toBeInTheDocument()
+    await expectOneNotice()
+    await pressEveryWay(button)
+    expect(clone).toHaveBeenCalledOnce()
+
+    await showForm()
+    expect(await screen.findByText(EDIT_FORM)).toBeInTheDocument()
+    expect(clone).toHaveBeenCalledOnce()
+    await expectOneNotice()
+    // Never given back, not even for the moment after the answer.
+    expect(enabled).not.toContain(true)
+  })
+
+  it("makes one copy when it is pressed twice before React hears of the first press", async () => {
+    const { address } = await mountList()
+    const button = await cloneButton(SOURCE)
+    act(() => {
+      button.click()
+      button.click()
+    })
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    await settled()
+    expect(clone).toHaveBeenCalledOnce()
+    await expectOneNotice()
+  })
+
+  it("copies again for an editor who steps back before the copy's form is there", async () => {
+    const { address, stepBack, showForm } = await mountList()
+    const button = await cloneButton(SOURCE)
+    await userEvent.click(button)
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    await settled()
+    await stepBack()
+    expect(address()).toBe("/pages")
+    // The list never went away.
+    expect(await cloneButton(SOURCE)).toBe(button)
+    expect(button).toBeEnabled()
+
+    await userEvent.click(button)
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    expect(clone).toHaveBeenCalledTimes(2)
+    await showForm()
+    expect(await screen.findByText(EDIT_FORM)).toBeInTheDocument()
+
+    // And after a step back from the form, on a list that is mounted anew.
+    await stepBack()
+    expect(await cloneButton(SOURCE)).toBeEnabled()
+  })
+
+  it("leaves the other rows' buttons at work", async () => {
+    const { address } = await mountList()
+    await userEvent.click(await cloneButton(SOURCE))
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    await settled()
+    const other = await cloneButton(OTHER)
+    expect(other).toBeEnabled()
+    clone.mockResolvedValue({ data: { ...COPY, id: 9, slug: "sport-1" } })
+    await userEvent.click(other)
+    await waitFor(() => {
+      expect(address()).toBe("/pages/9")
+    })
+    expect(clone.mock.calls.map(([, { id }]) => id)).toEqual([7, 6])
+  })
+
+  it("works again at once after a refusal", async () => {
+    // ra-core logs the refusal.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    clone.mockRejectedValueOnce(
+      refusalError(503, {
+        error: "server_busy",
+        description: "no turn",
+        field: null,
+        params: {},
+      })
+    )
+    const { address } = await mountList()
+    const button = await cloneButton(SOURCE)
+    await userEvent.click(button)
+    expect(await screen.findByText(hu.errors.server_busy)).toBeInTheDocument()
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    await userEvent.click(button)
+    await waitFor(() => {
+      expect(address()).toBe("/pages/8")
+    })
+    expect(clone).toHaveBeenCalledTimes(2)
   })
 })

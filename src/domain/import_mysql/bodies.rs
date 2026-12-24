@@ -43,9 +43,9 @@
 //! of the dead host that N6 leaves, the images without alternative text and
 //! the images wider than content-v1's bound (editor.md §16 item 5). The report
 //! is private, so it may quote the few characters around a dead host and an
-//! image's `src`. The sign-off sheet leaves staging, so its two lists
-//! ([`BodiesPart::sign_off_lists`]) hold ids and numbers only, and only the
-//! posts' (ADR 0114).
+//! image's `src`. The sign-off sheet leaves staging, so the rows of its two
+//! lists ([`BodiesPart::sign_off_lists`]) hold ids, public paths and numbers
+//! only (ADR 0114, ADR 0138).
 
 use std::{collections::BTreeSet, fmt, num::NonZeroU32};
 
@@ -56,7 +56,7 @@ use super::{
     },
     n7_review::{N7Refusal, N7Review, N7Summary},
     resolutions::{BodyRow, FileDigest, N7Accept},
-    signoff::{BodyLists, DeadHostPost, ImagesPost},
+    signoff::{DeadHostBody, ImagesBody, ListedBodies},
     tables::{ExemptedRow, Exemption, TargetRule},
     values::RowKey,
 };
@@ -422,8 +422,8 @@ pub fn review(
 pub struct BodyFindings {
     /// The post's or the page's id.
     pub id: NonZeroU32,
-    /// Whether the live site shows the row's page ([`LegacyBody::path`]).
-    pub published: bool,
+    /// Where the live site shows it ([`LegacyBody::path`]).
+    pub path: Option<PublicPath>,
     /// What the normaliser changed and observed, or why it refused the body.
     pub result: Result<NormaliseReport, Refusal>,
 }
@@ -494,33 +494,34 @@ impl BodiesPart {
             };
             part.findings.push(BodyFindings {
                 id: body.row.id(),
-                published: body.path.is_some(),
+                path: body.path.clone(),
                 result,
             });
         }
         part
     }
 
-    /// The two lists of the bodies on the editors' sign-off sheet
-    /// (data-migration.md §8.2): the posts whose body still names the dead
-    /// host, with the number of occurrences (§13 item 4), and the posts with
-    /// images that have no usable alternative text, with the images' places
-    /// among those that the import keeps (§7.1): the normaliser lists them
-    /// in its output, so an image that it removes does not count. Ids and
-    /// numbers only. The sheet shows the lists of the posts' part alone (ADR
-    /// 0114).
+    /// The table's rows of the two lists on the editors' sign-off sheet
+    /// (data-migration.md §8.2; ADR 0114, ADR 0138): the bodies that still
+    /// name the dead host, with the number of occurrences (§13 item 4), and
+    /// the bodies with images that have no usable alternative text, with the
+    /// images' places among those that the import keeps (§7.1): the
+    /// normaliser lists them in its output, so an image that it removes does
+    /// not count. Ids, public paths and numbers only. A page that a D10 entry
+    /// hides has its path like any other, because the live site shows it
+    /// until the cut-over.
     #[must_use]
-    pub fn sign_off_lists(&self) -> BodyLists {
-        let mut lists = BodyLists::default();
+    pub fn sign_off_lists(&self) -> ListedBodies {
+        let mut lists = ListedBodies::default();
         for body in &self.findings {
             let Ok(report) = &body.result else {
                 continue;
             };
             let occurrences: usize = report.dead_host_kept().iter().map(|seen| seen.count).sum();
             if occurrences > 0 {
-                lists.dead_host.push(DeadHostPost {
-                    post: body.id,
-                    published: body.published,
+                lists.dead_host.push(DeadHostBody {
+                    id: body.id,
+                    path: body.path.clone(),
                     occurrences,
                 });
             }
@@ -530,9 +531,9 @@ impl BodiesPart {
                 .map(|image| image.position)
                 .collect();
             if !positions.is_empty() {
-                lists.without_alt.push(ImagesPost {
-                    post: body.id,
-                    published: body.published,
+                lists.without_alt.push(ImagesBody {
+                    id: body.id,
+                    path: body.path.clone(),
                     positions,
                 });
             }
@@ -570,7 +571,7 @@ mod tests {
             defects::{DefectOutcome, DefectRecord, PageSlug},
             options::Mode,
             resolutions::{ResolutionFile, parse},
-            signoff::bodies_block,
+            signoff::{BodyLists, bodies_block},
         },
         rich_text::{SanitizePolicy, Sanitizer, serve::ReadRefusal},
     };
@@ -1010,19 +1011,51 @@ mod tests {
         assert_eq!(part.findings[2].result, Err(refusal()));
         assert_eq!(
             part.sign_off_lists(),
-            BodyLists {
-                dead_host: vec![DeadHostPost {
-                    post: id(5),
-                    published: false,
-                    occurrences: 3,
-                }],
-                without_alt: vec![ImagesPost {
-                    post: id(5),
-                    published: false,
-                    positions: vec![1, 3],
-                }],
-            }
+            listed(5, None),
+            "a draft has no page to open"
         );
+    }
+
+    /// What the body [`LISTED`] of the row `number` at `path` gives the two
+    /// lists of the sheet.
+    fn listed(number: u32, path: Option<PublicPath>) -> ListedBodies {
+        ListedBodies {
+            dead_host: vec![DeadHostBody {
+                id: id(number),
+                path: path.clone(),
+                occurrences: 3,
+            }],
+            without_alt: vec![ImagesBody {
+                id: id(number),
+                path,
+                positions: vec![1, 3],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_page_is_listed_by_the_rule_of_the_posts_with_a_path_of_its_own() {
+        let no_address = LegacyBody {
+            path: None,
+            ..page(body(7, Some(LISTED)))
+        };
+        for (row, path) in [
+            (body(5, Some(LISTED)), Some(PublicPath::Post(id(5)))),
+            (
+                page(body(5, Some(LISTED))),
+                PageSlug::new("oldal").map(PublicPath::Page),
+            ),
+            (no_address, None),
+        ] {
+            let (table, number) = (row.row.table(), row.row.id().get());
+            // A body with nothing to report is on no list.
+            let clean = LegacyBody {
+                row: BodyRow::new(table, id(90)),
+                ..body(90, Some(CLEAN))
+            };
+            let part = BodiesPart::new(table, &[row, clean]);
+            assert_eq!(part.sign_off_lists(), listed(number, path));
+        }
     }
 
     #[test]
@@ -1031,18 +1064,15 @@ mod tests {
         // without alternative text is the first of those that are kept and
         // the second of the legacy body: the sheet's text says so.
         const DROPPED: &str = r#"<p><img src="https://example.com/a.jpg" alt="Kép"></p><p><img src="/storage/uploads/b.jpg"></p>"#;
-        let part = BodiesPart::new(POSTS, &[body(5, Some(DROPPED))]);
-        let lists = part.sign_off_lists();
-        assert_eq!(
-            lists.without_alt,
-            [ImagesPost {
-                post: id(5),
-                published: true,
-                positions: vec![1],
-            }]
-        );
-        let sheet = bodies_block(&lists);
+        let lists = |table, row| BodiesPart::new(table, &[row]).sign_off_lists();
+        let sheet = bodies_block(&BodyLists {
+            posts: lists(POSTS, body(5, Some(DROPPED))),
+            pages: Some(lists(PAGES, page(body(6, Some(DROPPED))))),
+        });
         assert!(sheet.contains("azok közül, amelyeket az import megtart"));
+        for row in ["| 5 | /posts/5 | 1 |", "| 6 | /information/oldal | 1 |"] {
+            assert!(sheet.lines().any(|line| line == row), "{row} in {sheet}");
+        }
     }
 
     /// The source body of each kind that a generated run may have; the last

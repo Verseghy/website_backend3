@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn refusals_are_passed_on() {
-        let deep = "<div>".repeat(300);
+        let deep = "<blockquote>".repeat(300);
         let result = check_fixed_point(&deep, &sanitizer());
         let Err(FixedPointError::NormaliseRefused(NormaliseError::SanitiseRefused(error))) = result
         else {

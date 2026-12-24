@@ -18,8 +18,7 @@
 //! is kept as the text it is.
 //!
 //! [`normalise`] parses the body and works on the DOM, not on strings.
-//! One pass runs the steps of data-migration.md §7.1 that this module holds
-//! so far, in their order:
+//! One pass runs the steps of data-migration.md §7.1, in their order:
 //!
 //! - **N0** (`dom.rs`): html5ever's fragment parse, the sanitiser's own,
 //!   which decodes every character reference, lower-cases tag names and
@@ -45,6 +44,15 @@
 //!   every embed in the marker paragraph of its provider; an image or embed
 //!   in a paragraph's running text splits the paragraph, and one anywhere
 //!   else moves in front of its top-level block, without a link around it;
+//! - **N5b**, its table rules (`tables.rs`): every table in the one shape
+//!   that the editor stores, with one `tbody`, its caption as a paragraph in
+//!   front of it, no width of its own, the layout of its cells in their
+//!   `style`, and no row shorter than another;
+//! - **N5b**, its structure rules (`structure.rs`, `text_blocks.rs`): blocks
+//!   only where the editor's schema has them, a paragraph around loose text
+//!   and none around a lone line of a cell, an item or a quote, the marks in
+//!   the editor's order without a repeated, an empty or a split one, no empty
+//!   link, and the editor's white space;
 //! - **N6** (`dead_host.rs`): `src` and `href` on the dead host's
 //!   `/storage/` rewritten to root-relative `/storage/`;
 //! - **N7** (`sanitise.rs`): the sanitiser that every write uses, given as
@@ -52,16 +60,23 @@
 //!   the planned changes are counted per rule, and every removal that no
 //!   step planned is reported ([`UnplannedRemoval`]), which stops the
 //!   import unless the editors accept it (`N7-accept`,
-//!   `domain::import_mysql::n7_review`);
+//!   `domain::import_mysql::n7_review`); it also reads the elements that
+//!   N5b took out of the body whole (`dom::set_aside`), so that their
+//!   attributes are reported too;
 //! - **N8** (`dom.rs`): html5ever's serialisation, which leaves only
 //!   `&amp; &lt; &gt; &nbsp;` and, in attributes, `&quot;` as references.
 //!
-//! The rest of N5b (tables, tightening and structure), which later slices
-//! add, slots in after its image and embed rules. Each step
-//! records what it changed for the run report ([`report`]), and the pass also
-//! lists, without changing them, the dead-host occurrences N6 leaves and the
-//! images without alt text (editor.md §9), from the tree that N7 left. It
-//! also records the images wider than content-v1's 2000 px bound whose width
+//! After N5b, a body has the form that the admin's editor gives it on a load,
+//! so N9 holds with its third check too: the editor returns every output byte
+//! for byte (`admin/src/rich-text/normaliser-round-trip.test.ts`). The one
+//! exception is the empty body, which stays empty, while the editor stores an
+//! empty paragraph for it once its user saves. `shapes.rs` checks the form
+//! over generated tag soup.
+//!
+//! Each step records what it changed for the run report ([`report`]), and the
+//! pass also lists, without changing them, the dead-host occurrences N6
+//! leaves and the images without alt text (editor.md §9), from the tree that
+//! N7 left. It also records the images wider than content-v1's 2000 px bound whose width
 //! N7 drops (editor.md §16 item 5), from the tree that N7 is given.
 //!
 //! **Inline images.** N4 needs a word from the caller, because a picture that
@@ -87,8 +102,10 @@
 //! `font-style` of N5's block rules; the legacy marks of its inline rules;
 //! the dead `/storage/` prefixes; what N7's sanitiser removes, whose output
 //! is its own fixed point), or write what they leave alone (N2's canonical
-//! iframe, N5b's canonical paragraphs), so the passes after the first only
-//! re-parse. A body that is still changing after the last pass is refused
+//! iframe, N5b's canonical paragraphs, tables and marks), so the passes after
+//! the first only re-parse, but for one thing: an element that N5b emptied
+//! and left for N7, because N7 has to see its attributes (`<strong id="x">`
+//! in another `strong`), goes in the second pass. A body that is still changing after the last pass is refused
 //! with [`NormaliseError::NotNormalisable`], and the import treats that like
 //! a failed N9 check (data-migration.md §4.2). Before N7 ran in the pass,
 //! that refused a `plaintext` element, whose end tag the serialiser writes
@@ -111,13 +128,15 @@
 //! 0013 §5), which absorbs the parser's repairs, its structural pass
 //! unwraps a link still nested in another (ADR 0037), and it unwraps the
 //! `pre`, `listing` and `plaintext` that content-v1 does not have, so a
-//! `pre` or `listing` keeps the line feeds the parses left and a
-//! `plaintext` element its unread end tag as text. Those unwraps are
+//! `plaintext` element keeps its unread end tag as text. Those unwraps are
 //! unplanned removals that an editor reviews; the nested-link soup of the
-//! tests settles with planned changes only, so it is imported, and a link
-//! that the structural pass still unwraps goes to review. The maintainer
-//! confirmed this as built on 2026-11-15 (research: DECISIONS R38 (D162)),
-//! and D159's answer still covers any shape where N3 would add a refusal.
+//! tests settles with planned changes only, so it is imported. The
+//! maintainer confirmed this as built on 2026-11-15 (research: DECISIONS
+//! R38 (D162)), and D159's answer still covers any shape where N3 would add
+//! a refusal. Since then N5b collapses the line feeds of a `pre` or
+//! `listing` and keeps the inner of two nested links, both before N7, so the
+//! structural pass meets no nested link of an imported body
+//! (data-migration.md §7.4, reading (e); awaiting the maintainer).
 //! None of these is a shape `CKEditor` writes; the tests measure that tag
 //! soup no longer meets a refusal, and `settle` keeps the loop's rule
 //! tested.
@@ -144,7 +163,10 @@
 //! so they grow with the number of these times their depth, like the parse,
 //! move each node of a split paragraph once, and remove what the moves leave
 //! empty in one walk over the body after the last move (`image_layout.rs`,
-//! "Cost"). The normaliser has no limit of its own,
+//! "Cost"). Its table and structure rules walk the body a fixed number of
+//! times (`tables.rs` and `structure.rs`, "Cost"), and what they write beyond
+//! what they read is bounded by the sanitiser's output limit before it is
+//! written (`growth.rs`). The normaliser has no other limit of its own,
 //! which is acceptable only because of its two inputs: the import's is the
 //! fixed legacy dump, and backend3's own bodies, which `content_normalize`
 //! reads, hold no `center` and are bounded by the sanitiser's size,
@@ -200,13 +222,20 @@ mod dead_host;
 mod dom;
 mod embeds;
 pub mod fixed_point;
+mod growth;
 mod image_layout;
 mod images;
 mod inline_images;
 mod invalid_css;
+mod kinds;
 mod marks;
 pub mod report;
 mod sanitise;
+mod shapes;
+mod structure;
+mod table_grid;
+mod tables;
+mod text_blocks;
 
 use std::borrow::Cow;
 
@@ -220,7 +249,9 @@ pub use report::{
     UnplannedRemoval, WideImage,
 };
 
+use crate::domain::rich_text::policy::SanitizePolicy;
 use crate::domain::rich_text::{RemovalReport, SanitizeError, Sanitizer};
+use growth::Growth;
 use inline_images::Extraction;
 use report::Observations;
 
@@ -431,7 +462,7 @@ fn check_sanitiser_fixed_point(out: &str, sanitizer: &Sanitizer) -> Result<(), N
 ///
 /// [`NormaliseError::InlineImage`] when N4 refuses an inline image of the
 /// body, and [`NormaliseError::SanitiseRefused`] when N7's sanitiser refuses
-/// the body.
+/// the body, or N5b's rules would write more than it accepts.
 fn pass(
     input: &str,
     sanitizer: &Sanitizer,
@@ -440,7 +471,7 @@ fn pass(
 ) -> Result<(String, Observations), NormaliseError> {
     let mut html = dom::parse(input);
     let unclear_before = unclear_blocks(report);
-    apply_rules_and_extract(&mut html, extraction, report).map_err(NormaliseError::InlineImage)?;
+    apply_rules_and_extract(&mut html, sanitizer.policy(), extraction, report)?;
     // The images whose width is over content-v1's bound, from the tree
     // that N7 is given: N7 drops that width, so its output no longer shows
     // it (`images.rs`).
@@ -448,8 +479,14 @@ fn pass(
     // N7 after every rule, so that it sees what they planned: the
     // alignment N3 and N5 write in front of an unclear one, for as many
     // blocks as they counted unclear in this pass.
-    let unclear = unclear_blocks(report) - unclear_before;
-    let sanitised = sanitise::sanitise(&dom::serialise(&html), sanitizer, unclear, report)?;
+    let mut unclear = unclear_blocks(report) - unclear_before;
+    sanitise::review_aside(
+        &dom::serialise_aside(&html),
+        sanitizer,
+        &mut unclear,
+        report,
+    )?;
+    let sanitised = sanitise::sanitise(&dom::serialise(&html), sanitizer, &mut unclear, report)?;
     let html = dom::parse(&sanitised);
     let observations = Observations {
         dead_host_kept: dead_host::occurrences(&html),
@@ -459,25 +496,29 @@ fn pass(
 }
 
 /// The rules of one pass in their order, N1, N2, N3, N4, N5 (its block
-/// rules, then its inline rules), N5b (its image and embed rules) and N6, on
-/// the tree that N0 parsed; they add their hits to `report`. A step of its
-/// own, apart from N7, so that the tests can check what the rules do to a
-/// body deeper than N7's sanitiser accepts ([`apply_rules`]): N7 refuses such
-/// a body after the rules of the first pass, and its refusal carries no
-/// report.
+/// rules, then its inline rules), N5b (its image and embed rules, its table
+/// rules, then its structure rules) and N6, on the tree that N0 parsed; they
+/// add their hits to `report`. A step of its own, apart from N7, so that the
+/// tests can check what the rules do to a body deeper than N7's sanitiser
+/// accepts ([`apply_rules`]): N7 refuses such a body after the rules of the
+/// first pass, and its refusal carries no report.
 ///
 /// - `html`: the parsed body, edited in place.
+/// - `policy`: the policy of N7's sanitiser, whose rules and limits N5b's
+///   table and structure rules read.
 /// - `extraction`: N4's state over the current run.
 /// - `report`: the report of the current run.
 ///
 /// # Errors
 ///
-/// The first inline image that N4 refuses.
+/// The first inline image that N4 refuses, and a body that N5b's rules would
+/// make larger than the sanitiser accepts (`growth.rs`).
 fn apply_rules_and_extract(
     html: &mut scraper::Html,
+    policy: &SanitizePolicy,
     extraction: &mut Extraction,
     report: &mut NormaliseReport,
-) -> Result<(), InlineImageError> {
+) -> Result<(), NormaliseError> {
     // N1 and N2 before N3: a `center` around an embed is just removed, and
     // the link that they make of any other embed is centred like text.
     embeds::convert_embeds(html, report);
@@ -485,7 +526,9 @@ fn apply_rules_and_extract(
     // N4 before N5b, which then places an extracted image like any other,
     // and before N7, whose size limit a body with a photograph in it would
     // pass (`inline_images.rs`).
-    extraction.extract(html, report)?;
+    extraction
+        .extract(html, report)
+        .map_err(NormaliseError::InlineImage)?;
     // After N3, which reads a paragraph's `align`, counts `h5` and `h6`
     // among the aligned headings and must centre an italic `h2` before N5
     // puts an `em` inside it (`blocks.rs`, "Order").
@@ -499,6 +542,12 @@ fn apply_rules_and_extract(
     // content-v1's by then, and N3's centred paragraph around an image
     // becomes the plain image paragraph (`image_layout.rs`, "Order").
     image_layout::place_media(html, report);
+    // N5b's table rules, once no cell holds a medium any more, and then its
+    // structure rules, which find the paragraphs that the media and the
+    // captions left, and the marks that they emptied (D147).
+    let mut growth = Growth::new(policy.max_output_bytes);
+    tables::shape_tables(html, policy, &mut growth, report)?;
+    structure::shape_blocks(html, policy, &mut growth, report)?;
     dead_host::rewrite_links(html, report);
     Ok(())
 }
@@ -511,7 +560,8 @@ fn apply_rules_and_extract(
 #[cfg(test)]
 fn apply_rules(html: &mut scraper::Html, report: &mut NormaliseReport) {
     let mut extraction = Extraction::new(InlineImages::Refused);
-    apply_rules_and_extract(html, &mut extraction, report).expect("a body without inline images");
+    apply_rules_and_extract(html, &SanitizePolicy::content_v1(), &mut extraction, report)
+        .expect("a body without inline images that stays within the limits");
 }
 
 /// How many blocks N3 and N5 have counted as unclear in the run so far
@@ -591,7 +641,10 @@ mod tests {
             normalised(raw),
             "<p># Nem cím</p><p>**nem félkövér** _nem dőlt_ [nem link](https://example.org/) `kód`</p><p>* nem lista<br>1. nem számozás</p><p>&gt; nem idézet</p>"
         );
-        assert_eq!(normalised("Szöveg *csillaggal*"), "Szöveg *csillaggal*");
+        assert_eq!(
+            normalised("Szöveg *csillaggal*"),
+            "<p>Szöveg *csillaggal*</p>"
+        );
     }
 
     #[test]
@@ -600,7 +653,7 @@ mod tests {
             normalised(
                 "<P STYLE=\"text-align: justify\">Sz&ouml;veg<BR />\r\nm&aacute;sodik sor</P>\r\n"
             ),
-            "<p style=\"text-align: justify\">Szöveg<br>\nmásodik sor</p>\n"
+            "<p style=\"text-align: justify\">Szöveg<br>második sor</p>"
         );
     }
 
@@ -636,7 +689,7 @@ mod tests {
         assert_eq!(
             out.html,
             concat!(
-                "\n<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>\n",
+                "<p data-youtube-video=\"\"><iframe src=\"https://www.youtube-nocookie.com/embed/AbCdEfGhIjK\" width=\"640\" height=\"360\" title=\"Videó\" style=\"aspect-ratio: 16 / 9; height: auto; max-width: 640px; min-height: 200px; width: 100%\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>",
                 r#"<h2 style="text-align: center">Cím</h2>"#,
                 r#"<p><img src="/storage/uploads/posts/12/a.jpg" style="display: block; height: auto; margin: 0 auto; max-width: 100%"></p>"#,
                 r#"<p><a href="https://backend.verseghy-gimnazium.net/admin" target="_blank" rel="noopener noreferrer">x</a></p>"#,
@@ -651,6 +704,7 @@ mod tests {
                 (Rule::CenterBlockAligned, 1),
                 (Rule::ImageShaped, 1),
                 (Rule::EmbedWrapped, 1),
+                (Rule::BlockWhiteSpaceRemoved, 2),
                 (Rule::DeadHostLinkRewritten, 1),
                 (Rule::NamedColourToHex, 1),
                 (Rule::LockedMarkupAdded, 3),
@@ -695,24 +749,29 @@ mod tests {
 
     #[test]
     fn a_body_the_parser_moves_settles_in_its_first_pass() {
-        // A link fostered out of a table into another link: the parse after
-        // N6 nests one link in another, and N7's sanitiser settles it in
-        // the same pass (its own passes absorb what the parser moves, ADR
-        // 0013 §5); the next pass only confirms. Both links and the table
-        // get their locked markup.
+        // A link fostered out of a table into another link: written as it
+        // is, the body would nest the two links at the next parse. N5b moves
+        // the outer link into the cell and leaves the inner one alone, so
+        // the next pass only confirms. Both links and the table get their
+        // locked markup.
         let raw = r#"<a href="/1"><table><tr><td>x</td></tr><a href="/2">y</table></a>"#;
         let once = run(raw).expect("a body that settles");
         assert_eq!(
             once.html,
             concat!(
-                r#"<a href="/1" target="_blank" rel="noopener noreferrer"></a><a href="/2" target="_blank" rel="noopener noreferrer">y</a>"#,
-                r#"<table style="border-collapse: collapse; max-width: fit-content"><tbody style="display: table-row-group"><tr><td>x</td></tr></tbody></table>"#,
+                r#"<p><a href="/2" target="_blank" rel="noopener noreferrer">y</a></p>"#,
+                r#"<table style="border-collapse: collapse; max-width: fit-content"><tbody style="display: table-row-group"><tr><td><a href="/1" target="_blank" rel="noopener noreferrer">x</a></td></tr></tbody></table>"#,
             )
         );
         assert_eq!(one_pass(raw), once.html, "the first pass settled it");
         assert_eq!(
             once.report.hits().collect::<Vec<_>>(),
-            [(Rule::LockedMarkupAdded, 4)]
+            [
+                (Rule::MarkAroundBlockMoved, 1),
+                (Rule::LooseContentWrapped, 1),
+                (Rule::NestedMarkUnwrapped, 1),
+                (Rule::LockedMarkupAdded, 4)
+            ]
         );
         assert_eq!(
             run(&once.html),
@@ -722,19 +781,21 @@ mod tests {
                 inline_images: Vec::new(),
             })
         );
-        // Line feeds after `pre`: each parse drops the first one, and N7
-        // unwraps the `pre`, which content-v1 does not have.
-        assert_eq!(normalised("<pre>\n\nx</pre>"), "x");
-        assert_eq!(normalised("<pre>\n\n\nx</pre>"), "\nx");
+        // Line feeds after `pre`: each parse drops the first one, N5b strips
+        // the others at the start of the line, and N7 unwraps the `pre`,
+        // which content-v1 does not have.
+        assert_eq!(normalised("<pre>\n\nx</pre>"), "<p>x</p>");
+        assert_eq!(normalised("<pre>\n\n\nx</pre>"), "<p>x</p>");
     }
 
     #[test]
     fn a_plaintext_element_settles_as_text_and_is_reported() {
         // The writer gives `plaintext` an end tag that no parser reads, so
-        // N7's parse takes it as text; N7 unwraps the element, and the
-        // unplanned removal puts the body in front of an editor.
+        // N7's parse takes it as text; N7 unwraps the element, the
+        // unplanned removal puts the body in front of an editor, and the
+        // next pass gives the loose text its paragraph.
         let out = run("<plaintext>x").expect("a body that settles");
-        assert_eq!(out.html, "x&lt;/plaintext&gt;");
+        assert_eq!(out.html, "<p>x&lt;/plaintext&gt;</p>");
         assert_eq!(
             out.report
                 .unplanned_removals()
@@ -799,20 +860,21 @@ mod tests {
     fn the_sanitisers_limits_refuse_a_legacy_body() {
         use std::fmt::Write as _;
 
-        let deep = format!("{}x", "<div>".repeat(300));
+        let deep = format!("{}x", "<blockquote>".repeat(300));
         let Err(NormaliseError::SanitiseRefused(error)) = run(&deep) else {
             panic!("a body deeper than the sanitiser's limit is refused");
         };
         assert_eq!(error.code(), Some("content_too_deep"));
 
         // The size that counts is that of the rules' output. This body is
-        // under the limit until N8 writes each `>` as `&gt;`.
+        // under the limit until N8 writes each `>` as `&gt;`, in the paragraph
+        // that N5b gives the text.
         let limit = SanitizePolicy::content_v1().max_input_bytes;
         let growing = ">".repeat(limit / 3);
         let Err(NormaliseError::SanitiseRefused(error)) = run(&growing) else {
             panic!("a body that the rules make larger than the sanitiser's limit is refused");
         };
-        let actual = growing.len() * "&gt;".len();
+        let actual = growing.len() * "&gt;".len() + "<p></p>".len();
         assert_eq!(error, SanitizeError::TooLarge { limit, actual });
         assert_eq!(error.code(), Some("content_too_large"));
 
@@ -900,9 +962,9 @@ mod tests {
     #[test]
     fn the_rules_handle_every_level_of_a_deep_body() {
         // Thousands of levels, which no rule may walk by recursion
-        // (`dom.rs`). N7 refuses each body as too deep after the rules of
-        // the first pass, and its refusal carries no report, so what the
-        // rules made of every level is checked on the rules alone.
+        // (`dom.rs`). N7 refuses a body that is still too deep after the
+        // rules of the first pass, and its refusal carries no report, so
+        // what the rules made of every level is checked on the rules alone.
 
         // N3 asks one `center` about everything below it. Only one: in the
         // unit tests each of N3's kept answers is checked by a walk of its
@@ -912,8 +974,9 @@ mod tests {
         let spans = nested("<span>", "</span>", depth);
         let centred = format!("<center>{spans}</center>");
         let (out, report) = rules(&centred);
-        assert_eq!(out, format!(r#"<p style="text-align: center">{spans}</p>"#));
+        assert_eq!(out, r#"<p style="text-align: center">x</p>"#);
         assert_eq!(report.count(Rule::CenterUnwrapped), 1);
+        assert_eq!(report.count(Rule::BareSpanUnwrapped), depth);
 
         // N5 gives every nested italic heading its own `em`.
         let headings = nested(
@@ -922,22 +985,38 @@ mod tests {
             depth,
         );
         let (out, report) = rules(&headings);
-        assert_eq!(
-            out,
-            nested("<h2><em><div><object>", "</object></div></em></h2>", depth)
+        // Nobody sees what an `object` holds, and N7 removes it whole, so
+        // N5b goes no further in than the outermost one, which leaves its
+        // `div`, its `em` and its heading.
+        let inner = nested(
+            "<h2><em><div><object>",
+            "</object></div></em></h2>",
+            depth - 1,
         );
+        assert_eq!(out, format!("<div></div><object>{inner}</object>"));
         assert_eq!(report.count(Rule::ItalicHeadingToEm), depth);
 
         // N5 maps every level of the deep chain of legacy marks.
         let depth = 2_000;
         let marks = nested(r#"<big><span dir="ltr"><b>"#, "</b></span></big>", depth);
         let (out, report) = rules(&marks);
-        assert_eq!(out, nested("<strong>", "</strong>", depth));
+        assert_eq!(out, "<p><strong>x</strong></p>");
         assert_eq!(report.count(Rule::BigUnwrapped), depth);
         assert_eq!(report.count(Rule::SpanDirUnwrapped), depth);
         assert_eq!(report.count(Rule::BToStrong), depth);
+        assert_eq!(report.count(Rule::NestedMarkUnwrapped), depth - 1);
 
-        for raw in [centred, headings, marks] {
+        // N5b leaves what content-v1 may nest as deep as it was.
+        let quotes = nested("<blockquote>", "</blockquote>", depth);
+        let (out, report) = rules(&quotes);
+        assert_eq!(out, quotes);
+        assert!(!report.has_hits(), "{report:?}");
+
+        // What the rules made flat is no longer too deep for N7.
+        for raw in [centred, marks] {
+            assert!(run(&raw).is_ok());
+        }
+        for raw in [headings, quotes] {
             let Err(NormaliseError::SanitiseRefused(error)) = run(&raw) else {
                 panic!("a body deeper than the sanitiser's limit is refused");
             };
@@ -992,9 +1071,8 @@ mod tests {
         // agency moves, and a link still nested at its structural pass
         // would be unwrapped (ADR 0037) as an unplanned removal. Here none
         // is left to unwrap: the body settles with planned changes only,
-        // every copy of the link that the parse made getting its locked
-        // markup and its dead-host address rewritten, so it is imported
-        // (D162). The first body is the one the properties over
+        // N5b dropping every copy of the link that the parse made, which is
+        // empty, so it is imported (D162). The first body is the one the properties over
         // `arb_plain_legacy` found (shrunk by proptest; its seeds are in
         // `proptest-regressions/domain/normalise/mod.txt`), the second the
         // shortest of its kind: eight lists of one item each.
@@ -1014,7 +1092,7 @@ mod tests {
                 out.report
             );
             assert!(
-                out.report.count(Rule::LockedMarkupAdded) >= 2,
+                out.report.count(Rule::EmptyLinkDropped) >= 2,
                 "{:?}",
                 out.report
             );

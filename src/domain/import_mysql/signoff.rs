@@ -68,18 +68,20 @@
 //! how to compare it with the live site.
 //!
 //! After the defects come two lists that are no defects ([`BodyLists`], ADR
-//! 0114, data-migration.md §7.1, §13 item 4): the posts whose body still
-//! names the host that no longer exists, and the posts with images that have
-//! no alternative text. The import changes neither, so there is nothing to
-//! approve; the editors choose which of them they fix in the current admin
-//! before the final dump, and the rest is imported as it is (research:
-//! DECISIONS R9 (D61)). Each row holds the post's id, its page and, as its
+//! 0114, data-migration.md §7.1, §13 item 4), each with a table for the posts
+//! and one for the pages (ADR 0138): the bodies that still name the host that
+//! no longer exists, and the bodies with images that have no alternative
+//! text. The import changes neither, so there is nothing to approve; the
+//! editors choose which of them they fix in the current admin before the
+//! final dump, and the rest is imported as it is (research: DECISIONS R9
+//! (D61)). Each row holds the id of the post or the page, its path and, as its
 //! only other cell, a number of occurrences or the images' places: never a
 //! link, a file name or a word of the body. A place counts the images that
 //! the import keeps, which is what the normaliser sees at its end, so the
 //! list's text says that an image can stand further back in the current
 //! admin. A run that stopped before it had read the bodies has no such list,
-//! and its sheet says that it stopped.
+//! one that stopped between the posts' and the pages' has no table of the
+//! pages, and the sheet of either says that it stopped.
 
 use std::{collections::BTreeMap, fmt::Write as _, num::NonZeroU32};
 
@@ -162,8 +164,8 @@ pub const BLANK_DISH: &str = "üres nevű étel";
 /// What stands above the table of D10, whose rule reads the menu and the
 /// website's own links (`super::pages::SITE_LINKED_SLUGS`): that a text may
 /// still link a listed page, which the editors have to know before they ask
-/// to hide it, and what becomes of each page (data-migration.md §8.1; awaiting
-/// the maintainer).
+/// to hide it, and what becomes of each page (data-migration.md §8.1;
+/// research: DECISIONS R88 (D398)).
 pub const UNLINKED_PAGES_TEXT: &str = "Ezekre az oldalakra nem mutat sem menüpont, sem a honlap \
                                        fejlécének, láblécének vagy partnerbannereinek állandó \
                                        hivatkozása. Az import a szövegekben lévő hivatkozásokat \
@@ -213,14 +215,15 @@ pub const STOPPED_FIRST: &str = "Az import leállt, mielőtt akár egyetlen adat
 pub const DEAD_HOST_HEADING: &str = "Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre";
 
 /// What the editors can do about the first list.
-pub const DEAD_HOST_TEXT: &str = "Ezeknek a bejegyzéseknek a törzsszövegében szerepel a \
-                                  backend.verseghy-gimnazium.net cím, amely már nem működik. Az \
-                                  import csak a feltöltött fájlokra mutató hivatkozásokat javítja, \
-                                  az itt megszámolt előfordulásokat nem. A szerkesztők döntik el, \
-                                  hogy ezek közül melyeket javítják az átállás előtt a jelenlegi \
-                                  adminisztrációs felületen; a többi változatlanul kerül át.";
+pub const DEAD_HOST_TEXT: &str = "Ezeknek a bejegyzéseknek és oldalaknak a törzsszövegében \
+                                  szerepel a backend.verseghy-gimnazium.net cím, amely már nem \
+                                  működik. Az import csak a feltöltött fájlokra mutató \
+                                  hivatkozásokat javítja, az itt megszámolt előfordulásokat nem. A \
+                                  szerkesztők döntik el, hogy ezek közül melyeket javítják az \
+                                  átállás előtt a jelenlegi adminisztrációs felületen; a többi \
+                                  változatlanul kerül át.";
 
-/// The heading row of the first list and its separator.
+/// The heading row of the first list's tables and its separator.
 pub const DEAD_HOST_TABLE_HEAD: &str =
     "| Azonosító | Megnyitás az élő honlapon | Előfordulások száma |\n|---|---|---|\n";
 
@@ -229,25 +232,37 @@ pub const DEAD_HOST_TABLE_HEAD: &str =
 pub const WITHOUT_ALT_HEADING: &str = "Képek alternatív szöveg nélkül";
 
 /// What the editors can do about the second list, and which images its
-/// places count ([`ImagesPost::positions`]). The new editor asks for the text
-/// at the next save of the post (ADR 0013 §2).
-pub const WITHOUT_ALT_TEXT: &str = "Ezeknek a bejegyzéseknek a törzsszövegében olyan kép van, \
-                                    amelynek nincs alternatív szövege. A táblázat utolsó oszlopa \
-                                    azt mutatja, hányadik képről van szó azok közül, amelyeket az \
-                                    import megtart. Az elhagyott képek (például a más honlapról \
-                                    betöltöttek) nem számítanak bele, ezért a jelenlegi \
-                                    adminisztrációs felületen a kép hátrébb is állhat. A \
-                                    szerkesztők döntik el, hogy ezek közül melyeket pótolják az \
-                                    átállás előtt a jelenlegi adminisztrációs felületen; a többi \
-                                    kép alternatív szöveg nélkül kerül át, és az új felület a \
-                                    bejegyzés következő mentésekor kéri azt.";
+/// places count ([`ImagesBody::positions`]). The new editor asks for the text
+/// at the next save that changes the body of the post or the page, not at one
+/// that changes only another field (ADR 0013 §2, as ADR 0129 amends it).
+pub const WITHOUT_ALT_TEXT: &str = "Ezeknek a bejegyzéseknek és oldalaknak a törzsszövegében \
+                                    olyan kép van, amelynek nincs alternatív szövege. A táblázatok \
+                                    utolsó oszlopa azt mutatja, hányadik képről van szó azok \
+                                    közül, amelyeket az import megtart. Az elhagyott képek \
+                                    (például a más honlapról betöltöttek) nem számítanak bele, \
+                                    ezért a jelenlegi adminisztrációs felületen a kép hátrébb is \
+                                    állhat. A szerkesztők döntik el, hogy ezek közül melyeket \
+                                    pótolják az átállás előtt a jelenlegi adminisztrációs \
+                                    felületen; a többi kép alternatív szöveg nélkül kerül át, és \
+                                    az új felület a bejegyzés vagy az oldal törzsszövegének \
+                                    következő módosításakor kéri azt.";
 
-/// The heading row of the second list and its separator.
+/// The heading row of the second list's tables and its separator.
 pub const WITHOUT_ALT_TABLE_HEAD: &str =
     "| Azonosító | Megnyitás az élő honlapon | Képek sorszáma |\n|---|---|---|\n";
 
-/// What a list of the bodies says when it is empty.
+/// The heading of the posts' table of a list of the bodies.
+pub const POSTS_HEADING: &str = "Bejegyzések";
+
+/// The heading of the pages' table of a list of the bodies (ADR 0138), in the
+/// word that [`UNLINKED_PAGES_TEXT`] uses too.
+pub const PAGES_HEADING: &str = "Oldalak";
+
+/// What stands in the place of the posts' table when it has no row.
 pub const NO_POST: &str = "Az import nem talált ilyen bejegyzést.";
+
+/// What stands in the place of the pages' table when it has no row.
+pub const NO_PAGE: &str = "Az import nem talált ilyen oldalt.";
 
 /// The introduction before the snapshot instant. No Hungarian suffix may
 /// follow the instant, since the right one depends on how it is read aloud,
@@ -343,40 +358,53 @@ impl DuplicateMenus {
     }
 }
 
-/// A post whose body still names the host that no longer exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeadHostPost {
-    /// The post's id.
-    pub post: NonZeroU32,
-    /// Whether the post is published, so that the live site has a page to
-    /// open.
-    pub published: bool,
+/// A post or a page whose body still names the host that no longer exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadHostBody {
+    /// The id of the post or the page.
+    pub id: NonZeroU32,
+    /// Where the live site shows it, or `None` where there is nothing to
+    /// open: a draft, and a page whose slug is no address.
+    pub path: Option<PublicPath>,
     /// How many times the body names the host, in links and in text.
     pub occurrences: usize,
 }
 
-/// A post with images that have no usable alternative text.
+/// A post or a page with images that have no usable alternative text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImagesPost {
-    /// The post's id.
-    pub post: NonZeroU32,
-    /// Whether the post is published, as in [`DeadHostPost::published`].
-    pub published: bool,
+pub struct ImagesBody {
+    /// The id of the post or the page.
+    pub id: NonZeroU32,
+    /// Where the live site shows it, as in [`DeadHostBody::path`].
+    pub path: Option<PublicPath>,
     /// The images' places among the images of the body that the import
     /// keeps, from 1. One that it drops does not count, so an image can
     /// stand further back in the current admin; the sheet says so.
     pub positions: Vec<usize>,
 }
 
-/// The two lists of the posts' bodies on the sheet (ADR 0114; the module
-/// documentation). Their types hold ids and numbers only, so no text of a
-/// body can reach the sheet.
+/// The rows that the bodies of one table, the posts' or the pages', give the
+/// two lists. Their types hold ids, public paths and numbers only, so no text
+/// of a body can reach the sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListedBodies {
+    /// The bodies that name the dead host, by id.
+    pub dead_host: Vec<DeadHostBody>,
+    /// The bodies with images without alternative text, by id.
+    pub without_alt: Vec<ImagesBody>,
+}
+
+/// The two lists of the bodies on the sheet (ADR 0114, ADR 0138; the module
+/// documentation). The import takes the posts before the pages, so a run that
+/// stops between them has the posts' rows alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyLists {
-    /// The posts that name the dead host, by id.
-    pub dead_host: Vec<DeadHostPost>,
-    /// The posts with images without alternative text, by id.
-    pub without_alt: Vec<ImagesPost>,
+    /// The posts' rows of both lists.
+    pub posts: ListedBodies,
+    /// The pages' rows of both lists, or `None` for a run that stopped before
+    /// it had normalised the pages' bodies: the sheet then has no table of
+    /// the pages, because one without a row would say that no page is listed.
+    pub pages: Option<ListedBodies>,
 }
 
 /// Writes the sign-off sheet of a run.
@@ -388,7 +416,7 @@ pub struct BodyLists {
 ///   canteen step handed over beside the part; the sheet shows those of the
 ///   dates that its D6 table lists, and no other.
 /// - `bodies`: the two lists of the bodies, or `None` for a run that stopped
-///   before it had normalised them.
+///   before it had normalised the posts'.
 ///
 /// The defects come in the order of data-migration.md §8.1, each with one
 /// table row per instance and per row fixed in the source as signed, in
@@ -466,60 +494,92 @@ pub fn render(
 }
 
 /// The two lists of the bodies, each with its heading, what the editors can
-/// do about it, and a table with one row per post, or [`NO_POST`].
+/// do about it if it has a row, and a table for the posts and one for the
+/// pages ([`body_list`]).
 ///
 /// - `lists`: the lists.
 #[must_use]
 pub fn bodies_block(lists: &BodyLists) -> String {
-    let dead_host = lists
-        .dead_host
-        .iter()
-        .map(|row| body_row(row.post, row.published, &row.occurrences.to_string()))
-        .collect();
-    let without_alt = lists
-        .without_alt
-        .iter()
-        .map(|row| {
-            let positions: Vec<String> = row.positions.iter().map(ToString::to_string).collect();
-            body_row(row.post, row.published, &positions.join(", "))
-        })
-        .collect();
+    let dead_host = |bodies: &ListedBodies| {
+        bodies
+            .dead_host
+            .iter()
+            .map(|row| body_row(row.id, row.path.as_ref(), &row.occurrences.to_string()))
+            .collect()
+    };
+    let without_alt = |bodies: &ListedBodies| {
+        bodies
+            .without_alt
+            .iter()
+            .map(|row| {
+                let places: Vec<String> = row.positions.iter().map(ToString::to_string).collect();
+                body_row(row.id, row.path.as_ref(), &places.join(", "))
+            })
+            .collect()
+    };
     [
-        (
-            DEAD_HOST_HEADING,
-            DEAD_HOST_TEXT,
-            DEAD_HOST_TABLE_HEAD,
+        body_list(
+            [DEAD_HOST_HEADING, DEAD_HOST_TEXT, DEAD_HOST_TABLE_HEAD],
+            lists,
             dead_host,
         ),
-        (
-            WITHOUT_ALT_HEADING,
-            WITHOUT_ALT_TEXT,
-            WITHOUT_ALT_TABLE_HEAD,
+        body_list(
+            [
+                WITHOUT_ALT_HEADING,
+                WITHOUT_ALT_TEXT,
+                WITHOUT_ALT_TABLE_HEAD,
+            ],
+            lists,
             without_alt,
         ),
     ]
-    .into_iter()
-    .map(|(heading, text, head, rows): (_, _, _, Vec<String>)| {
-        if rows.is_empty() {
-            format!("\n## {heading}\n\n{NO_POST}\n")
-        } else {
-            format!("\n## {heading}\n\n{text}\n\n{head}{}", rows.concat())
-        }
-    })
-    .collect()
+    .concat()
 }
 
-/// A row of a list of the bodies: the post's id, its page on the live site,
-/// or [`NOTHING`] for a draft, and the list's own cell.
-fn body_row(post: NonZeroU32, published: bool, cell: &str) -> String {
-    let page = if published {
-        PublicPath::Post(post).to_string()
-    } else {
-        NOTHING.to_owned()
-    };
+/// One list of the bodies: its heading, its text if a table has a row, then
+/// the posts' table and, for a run that got to them, the pages', each under
+/// its own heading and with one row per body, or the sentence that there is
+/// none ([`NO_POST`], [`NO_PAGE`]).
+///
+/// - `heading`, `text`, `head`: the list's heading, what the editors can do
+///   about it, and the heading row of its tables.
+/// - `lists`: the rows of both lists.
+/// - `rows`: writes the rows that one table's bodies give this list.
+fn body_list(
+    [heading, text, head]: [&str; 3],
+    lists: &BodyLists,
+    rows: impl Fn(&ListedBodies) -> String,
+) -> String {
+    let tables: Vec<(&str, &str, String)> = [
+        (POSTS_HEADING, NO_POST, Some(&lists.posts)),
+        (PAGES_HEADING, NO_PAGE, lists.pages.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, none, bodies)| Some((name, none, rows(bodies?))))
+    .collect();
+    let mut list = format!("\n## {heading}\n");
+    // Writing into a `String` cannot fail.
+    if tables.iter().any(|(_, _, rows)| !rows.is_empty()) {
+        let _ = write!(list, "\n{text}\n");
+    }
+    for (name, none, rows) in tables {
+        let _ = if rows.is_empty() {
+            write!(list, "\n### {name}\n\n{none}\n")
+        } else {
+            write!(list, "\n### {name}\n\n{head}{rows}")
+        };
+    }
+    list
+}
+
+/// A row of a list of the bodies: the id of the post or the page, its path on
+/// the live site, or [`NOTHING`] where that has nothing to open, and the
+/// list's own cell.
+fn body_row(id: NonZeroU32, path: Option<&PublicPath>, cell: &str) -> String {
+    let path = path.map_or_else(|| NOTHING.to_owned(), ToString::to_string);
     format!(
-        "| {post} | {} | {} |\n",
-        escape_cell(&page),
+        "| {id} | {} | {} |\n",
+        escape_cell(&path),
         escape_cell(cell)
     )
 }
@@ -1565,7 +1625,10 @@ mod tests {
             WITHOUT_ALT_HEADING,
             WITHOUT_ALT_TEXT,
             WITHOUT_ALT_TABLE_HEAD,
+            POSTS_HEADING,
+            PAGES_HEADING,
             NO_POST,
+            NO_PAGE,
         ];
         phrases.extend(DefectId::ALL.map(section_text).into_iter().flatten());
         phrases.extend(DefectId::ALL.map(DefectId::title));
@@ -1586,38 +1649,55 @@ mod tests {
         assert_eq!(menu_words(&sheet), Vec::<String>::new(), "{sheet}");
     }
 
-    /// Two posts in each list, a published one and a draft.
+    /// The path of the page at `slug`.
+    fn page_path(slug: &str) -> Option<PublicPath> {
+        PageSlug::new(slug).map(PublicPath::Page)
+    }
+
+    /// The rows of one table: each body's id, its path and, for the first
+    /// list, its occurrences, for the second its places.
+    fn listed(
+        dead_host: &[(u32, Option<PublicPath>, usize)],
+        without_alt: &[(u32, Option<PublicPath>, &[usize])],
+    ) -> ListedBodies {
+        ListedBodies {
+            dead_host: dead_host
+                .iter()
+                .map(|(number, path, occurrences)| DeadHostBody {
+                    id: id(*number),
+                    path: path.clone(),
+                    occurrences: *occurrences,
+                })
+                .collect(),
+            without_alt: without_alt
+                .iter()
+                .map(|(number, path, positions)| ImagesBody {
+                    id: id(*number),
+                    path: path.clone(),
+                    positions: positions.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Two posts in each list, a published one and a draft, and two pages,
+    /// one of them without an address, the other on both lists.
     fn body_lists() -> BodyLists {
+        let post = Some(PublicPath::Post(id(12)));
         BodyLists {
-            dead_host: vec![
-                DeadHostPost {
-                    post: id(12),
-                    published: true,
-                    occurrences: 3,
-                },
-                DeadHostPost {
-                    post: id(14),
-                    published: false,
-                    occurrences: 1,
-                },
-            ],
-            without_alt: vec![
-                ImagesPost {
-                    post: id(12),
-                    published: true,
-                    positions: vec![1, 3],
-                },
-                ImagesPost {
-                    post: id(20),
-                    published: false,
-                    positions: vec![2],
-                },
-            ],
+            posts: listed(
+                &[(12, post.clone(), 3), (14, None, 1)],
+                &[(12, post, &[1, 3]), (20, None, &[2])],
+            ),
+            pages: Some(listed(
+                &[(12, page_path("felveteli"), 2)],
+                &[(12, page_path("felveteli"), &[4]), (30, None, &[1])],
+            )),
         }
     }
 
     #[test]
-    fn the_two_lists_of_the_bodies_come_last_with_ids_pages_and_numbers_only() {
+    fn the_two_lists_of_the_bodies_come_last_with_ids_paths_and_numbers_only() {
         let part = DefectsPart::default();
         let menus = DuplicateMenus::default();
         let before = render(snapshot(), &part, &menus, None);
@@ -1632,31 +1712,74 @@ mod tests {
             sheet.strip_prefix(&before),
             Some(
                 "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\nEzeknek a \
-                 bejegyzéseknek a törzsszövegében szerepel a backend.verseghy-gimnazium.net cím, \
-                 amely már nem működik. Az import csak a feltöltött fájlokra mutató \
-                 hivatkozásokat javítja, az itt megszámolt előfordulásokat nem. A szerkesztők \
-                 döntik el, hogy ezek közül melyeket javítják az átállás előtt a jelenlegi \
-                 adminisztrációs felületen; a többi változatlanul kerül át.\n\n| Azonosító | \
-                 Megnyitás az élő honlapon | Előfordulások száma |\n|---|---|---|\n| 12 | \
-                 /posts/12 | 3 |\n| 14 | - | 1 |\n\n## Képek alternatív szöveg \
-                 nélkül\n\nEzeknek a bejegyzéseknek a törzsszövegében olyan kép van, amelynek \
-                 nincs alternatív szövege. A táblázat utolsó oszlopa azt mutatja, hányadik \
-                 képről van szó azok közül, amelyeket az import megtart. Az elhagyott képek \
-                 (például a más honlapról betöltöttek) nem számítanak bele, ezért a jelenlegi \
-                 adminisztrációs felületen a kép hátrébb is állhat. A szerkesztők döntik el, \
-                 hogy ezek közül melyeket pótolják az átállás előtt a jelenlegi adminisztrációs felületen; a \
-                 többi kép alternatív szöveg nélkül kerül át, és az új felület a bejegyzés \
-                 következő mentésekor kéri azt.\n\n| Azonosító | Megnyitás az élő honlapon | \
-                 Képek sorszáma |\n|---|---|---|\n| 12 | /posts/12 | 1, 3 |\n| 20 | - | 2 |\n"
+                 bejegyzéseknek és oldalaknak a törzsszövegében szerepel a \
+                 backend.verseghy-gimnazium.net cím, amely már nem működik. Az import csak a \
+                 feltöltött fájlokra mutató hivatkozásokat javítja, az itt megszámolt \
+                 előfordulásokat nem. A szerkesztők döntik el, hogy ezek közül melyeket javítják \
+                 az átállás előtt a jelenlegi adminisztrációs felületen; a többi változatlanul \
+                 kerül át.\n\n### Bejegyzések\n\n| Azonosító | Megnyitás az élő honlapon | \
+                 Előfordulások száma |\n|---|---|---|\n| 12 | /posts/12 | 3 |\n| 14 | - | 1 \
+                 |\n\n### Oldalak\n\n| Azonosító | Megnyitás az élő honlapon | Előfordulások \
+                 száma |\n|---|---|---|\n| 12 | /information/felveteli | 2 |\n\n## Képek \
+                 alternatív szöveg nélkül\n\nEzeknek a bejegyzéseknek és oldalaknak a \
+                 törzsszövegében olyan kép van, amelynek nincs alternatív szövege. A táblázatok \
+                 utolsó oszlopa azt mutatja, hányadik képről van szó azok közül, amelyeket az \
+                 import megtart. Az elhagyott képek (például a más honlapról betöltöttek) nem \
+                 számítanak bele, ezért a jelenlegi adminisztrációs felületen a kép hátrébb is \
+                 állhat. A szerkesztők döntik el, hogy ezek közül melyeket pótolják az átállás \
+                 előtt a jelenlegi adminisztrációs felületen; a többi kép alternatív szöveg \
+                 nélkül kerül át, és az új felület a bejegyzés vagy az oldal törzsszövegének \
+                 következő módosításakor kéri azt.\n\n### Bejegyzések\n\n| Azonosító | Megnyitás \
+                 az élő honlapon | Képek sorszáma |\n|---|---|---|\n| 12 | /posts/12 | 1, 3 |\n| \
+                 20 | - | 2 |\n\n### Oldalak\n\n| Azonosító | Megnyitás az élő honlapon | Képek \
+                 sorszáma |\n|---|---|---|\n| 12 | /information/felveteli | 4 |\n| 30 | - | 1 \
+                 |\n"
             )
         );
-        // The run read the bodies and found nothing to list.
+    }
+
+    #[test]
+    fn an_empty_table_says_so_and_the_pages_are_not_named_before_their_bodies_are_read() {
+        // The run read the bodies of both and found nothing to list.
+        let empty = |pages| BodyLists {
+            pages,
+            ..BodyLists::default()
+        };
         assert_eq!(
-            bodies_block(&BodyLists::default()),
-            "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\nAz import nem \
-             talált ilyen bejegyzést.\n\n## Képek alternatív szöveg nélkül\n\nAz import nem \
-             talált ilyen bejegyzést.\n"
+            bodies_block(&empty(Some(ListedBodies::default()))),
+            "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\n### \
+             Bejegyzések\n\nAz import nem talált ilyen bejegyzést.\n\n### Oldalak\n\nAz import \
+             nem talált ilyen oldalt.\n\n## Képek alternatív szöveg nélkül\n\n### \
+             Bejegyzések\n\nAz import nem talált ilyen bejegyzést.\n\n### Oldalak\n\nAz import \
+             nem talált ilyen oldalt.\n"
         );
+        // It stopped before the pages' bodies: whether a page belongs on a
+        // list is not known, so the sheet says nothing of the pages.
+        assert_eq!(
+            bodies_block(&empty(None)),
+            "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n\n### \
+             Bejegyzések\n\nAz import nem talált ilyen bejegyzést.\n\n## Képek alternatív szöveg \
+             nélkül\n\n### Bejegyzések\n\nAz import nem talált ilyen bejegyzést.\n"
+        );
+        let stopped = bodies_block(&BodyLists {
+            pages: None,
+            ..body_lists()
+        });
+        assert!(stopped.contains("| 12 | /posts/12 | 3 |\n"), "{stopped}");
+        for of_the_pages in [PAGES_HEADING, NO_PAGE] {
+            assert!(!stopped.contains(of_the_pages), "{stopped}");
+        }
+        // One page is enough for the text above the tables, which says what
+        // the editors can do.
+        let page_only = bodies_block(&empty(Some(listed(&[(5, page_path("menza"), 1)], &[]))));
+        assert!(
+            page_only.starts_with(&format!(
+                "\n## {DEAD_HOST_HEADING}\n\n{DEAD_HOST_TEXT}\n\n### Bejegyzések\n\n{NO_POST}\n\n\
+                 ### Oldalak\n\n{DEAD_HOST_TABLE_HEAD}| 5 | /information/menza | 1 |\n\n## "
+            )),
+            "{page_only}"
+        );
+        assert!(!page_only.contains(WITHOUT_ALT_TEXT), "{page_only}");
     }
 
     #[test]
@@ -1903,6 +2026,120 @@ mod tests {
         None
     }
 
+    /// The first line of `block`, the two lists of the bodies as the sheet
+    /// shows them, that is neither one of their fixed lines nor a row of the
+    /// table that it stands in, or `None`. A row holds the id of a body of
+    /// `lists` in that table, that body's own path in the form of its table,
+    /// `/posts/<id>` or `/information/<slug>`, or `-` where it has none, and
+    /// numbers.
+    fn first_refused_of_lists<'a>(block: &'a str, lists: &BodyLists) -> Option<&'a str> {
+        let heads = [DEAD_HOST_TABLE_HEAD, WITHOUT_ALT_TABLE_HEAD].concat();
+        // The table that the line stands in: its bodies, whether it is the
+        // pages', and what it says when it is empty.
+        let mut table = None;
+        block.lines().find(|line| {
+            if let Some(heading) = line.strip_prefix("## ") {
+                table = None;
+                return ![DEAD_HOST_HEADING, WITHOUT_ALT_HEADING].contains(&heading);
+            }
+            if let Some(heading) = line.strip_prefix("### ") {
+                table = match (heading, &lists.pages) {
+                    (POSTS_HEADING, _) => Some((&lists.posts, false, NO_POST)),
+                    (PAGES_HEADING, Some(pages)) => Some((pages, true, NO_PAGE)),
+                    _ => return true,
+                };
+                return false;
+            }
+            let Some((bodies, pages, none)) = table else {
+                return !["", DEAD_HOST_TEXT, WITHOUT_ALT_TEXT].contains(line);
+            };
+            let fixed = line.is_empty() || *line == none || heads.lines().any(|head| head == *line);
+            !fixed && !is_row_of(bodies, pages, line)
+        })
+    }
+
+    /// Whether `line` is a row of the table of `bodies`, the pages' if
+    /// `pages`, as [`first_refused_of_lists`] says.
+    fn is_row_of(bodies: &ListedBodies, pages: bool, line: &str) -> bool {
+        let Some(cells) = line
+            .strip_prefix("| ")
+            .and_then(|rest| rest.strip_suffix(" |"))
+        else {
+            return false;
+        };
+        let cells: Vec<&str> = cells.split(" | ").collect();
+        let [number, path, numbers] = cells.as_slice() else {
+            return false;
+        };
+        let shaped = *path == NOTHING
+            || if pages {
+                path.strip_prefix("/information/")
+                    .is_some_and(|slug| PageSlug::new(slug).is_some())
+            } else {
+                *path == format!("/posts/{number}")
+            };
+        let dead_host = bodies.dead_host.iter().map(|row| (row.id, &row.path));
+        let without_alt = bodies.without_alt.iter().map(|row| (row.id, &row.path));
+        let own = dead_host.chain(without_alt).any(|(row, own)| {
+            *number == row.to_string()
+                && own
+                    .as_ref()
+                    .map_or(*path == NOTHING, |own| *path == own.to_string())
+        });
+        shaped && own && is_id_list(numbers)
+    }
+
+    #[test]
+    fn the_line_check_of_the_lists_refuses_content_and_another_row_s_path() {
+        let lists = body_lists();
+        let refused = |table: &str, line: &str| {
+            let block = format!("\n## {DEAD_HOST_HEADING}\n\n### {table}\n\n{line}\n");
+            first_refused_of_lists(&block, &lists) == Some(line)
+        };
+        for (table, line) in [
+            (POSTS_HEADING, "| 12 | /posts/12 | 3 |"),
+            (POSTS_HEADING, "| 14 | - | 1 |"),
+            (POSTS_HEADING, NO_POST),
+            (PAGES_HEADING, "| 12 | /information/felveteli | 1, 2 |"),
+            (PAGES_HEADING, "| 30 | - | 1 |"),
+            (PAGES_HEADING, NO_PAGE),
+        ] {
+            assert!(!refused(table, line), "{table}: {line}");
+        }
+        for (table, line) in [
+            // Another row's path, or that of the other table.
+            (POSTS_HEADING, "| 12 | /posts/14 | 3 |"),
+            (POSTS_HEADING, "| 12 | /information/felveteli | 3 |"),
+            (PAGES_HEADING, "| 12 | /posts/12 | 2 |"),
+            (PAGES_HEADING, "| 12 | /information/menza | 2 |"),
+            (PAGES_HEADING, "| 30 | /information/felveteli | 1 |"),
+            // A missing path, and a row that is on no list.
+            (PAGES_HEADING, "| 12 | - | 2 |"),
+            (PAGES_HEADING, "| 13 | - | 2 |"),
+            // An address, a title, a text or a file name.
+            (PAGES_HEADING, "| 12 | https://example.org/x | 2 |"),
+            (PAGES_HEADING, "| Felvételi | /information/felveteli | 2 |"),
+            (PAGES_HEADING, "| 12 | /information/felveteli | a.jpg |"),
+            (PAGES_HEADING, "| 12 | /information/felveteli | 2 | Kép |"),
+            (PAGES_HEADING, "Some other sentence."),
+            // The other table's sentence.
+            (PAGES_HEADING, NO_POST),
+            (POSTS_HEADING, NO_PAGE),
+        ] {
+            assert!(refused(table, line), "{table}: {line}");
+        }
+        // Nothing of the pages in a run that stopped before their bodies.
+        let stopped = BodyLists {
+            pages: None,
+            ..body_lists()
+        };
+        assert_eq!(
+            first_refused_of_lists(&bodies_block(&lists), &stopped),
+            Some("### Oldalak")
+        );
+        assert_eq!(first_refused_of_lists(&bodies_block(&lists), &lists), None);
+    }
+
     /// The table rows of `sheet` outside the D6 menus: one per instance.
     fn table_rows(sheet: &str) -> usize {
         let mut in_menus = false;
@@ -2042,6 +2279,49 @@ mod tests {
         })
     }
 
+    /// The rows that up to five bodies of one table give the two lists, each
+    /// body on one, on both or on none, with its own path or without one.
+    ///
+    /// - `pages`: whether the table is the pages'.
+    fn any_listed(pages: bool) -> impl Strategy<Value = ListedBodies> {
+        proptest::collection::btree_map(
+            1_u32..10_000,
+            (
+                proptest::option::of("[a-z0-9-]{1,191}"),
+                proptest::option::of(1_usize..99),
+                proptest::collection::vec(1_usize..99, 0..5),
+            ),
+            0..6,
+        )
+        .prop_map(move |bodies| {
+            let mut listed = ListedBodies::default();
+            for (number, (slug, occurrences, positions)) in bodies {
+                let path = slug.and_then(|slug| {
+                    if pages {
+                        page_path(&slug)
+                    } else {
+                        Some(PublicPath::Post(id(number)))
+                    }
+                });
+                if let Some(occurrences) = occurrences {
+                    listed.dead_host.push(DeadHostBody {
+                        id: id(number),
+                        path: path.clone(),
+                        occurrences,
+                    });
+                }
+                if !positions.is_empty() {
+                    listed.without_alt.push(ImagesBody {
+                        id: id(number),
+                        path,
+                        positions,
+                    });
+                }
+            }
+            listed
+        })
+    }
+
     proptest! {
         #[test]
         fn a_sheet_holds_only_the_allowed_fields(
@@ -2094,62 +2374,34 @@ mod tests {
         }
 
         /// The lists of the bodies follow the defects without changing them,
-        /// with one row per post, whose cells are its id, its page or `-`
-        /// and numbers, and otherwise only the fixed text.
+        /// with one row per post and per page of each list, whose cells are
+        /// its id, its own path or `-` and numbers, and otherwise only the
+        /// fixed text; a run that stopped before the pages' bodies has no
+        /// table of the pages.
         #[test]
         fn the_lists_of_the_bodies_hold_ids_and_numbers_only(
             part in any_part(),
-            dead_host in proptest::collection::vec((1_u32..10_000, any::<bool>(), 1_usize..99), 0..6),
-            without_alt in proptest::collection::vec(
-                (1_u32..10_000, any::<bool>(), proptest::collection::vec(1_usize..99, 1..5)),
-                0..6,
-            ),
+            posts in any_listed(false),
+            pages in proptest::option::of(any_listed(true)),
         ) {
-            let lists = BodyLists {
-                dead_host: dead_host
-                    .iter()
-                    .map(|&(post, published, occurrences)| DeadHostPost { post: id(post), published, occurrences })
-                    .collect(),
-                without_alt: without_alt
-                    .iter()
-                    .map(|(post, published, positions)| ImagesPost {
-                        post: id(*post),
-                        published: *published,
-                        positions: positions.clone(),
-                    })
-                    .collect(),
-            };
+            let lists = BodyLists { posts, pages };
             let menus = DuplicateMenus::default();
             let before = render(snapshot(), &part, &menus, None);
             let sheet = render(snapshot(), &part, &menus, Some(&lists));
             let block = sheet.strip_prefix(before.as_str()).expect("the lists come last");
-            let heads = [DEAD_HOST_TABLE_HEAD, WITHOUT_ALT_TABLE_HEAD].concat();
-            let mut rows = 0;
-            for line in block.lines() {
-                let fixed = line.is_empty()
-                    || [DEAD_HOST_HEADING, WITHOUT_ALT_HEADING]
-                        .iter()
-                        .any(|heading| line == format!("## {heading}"))
-                    || [DEAD_HOST_TEXT, WITHOUT_ALT_TEXT, NO_POST].contains(&line)
-                    || heads.lines().any(|head| head == line);
-                if fixed {
-                    continue;
-                }
-                rows += 1;
-                let cells: Vec<&str> = line
-                    .strip_prefix("| ")
-                    .and_then(|rest| rest.strip_suffix(" |"))
-                    .expect("a table row")
-                    .split(" | ")
-                    .collect();
-                let [post, page, numbers] = cells.as_slice() else {
-                    return Err(TestCaseError::fail(line.to_owned()));
-                };
-                prop_assert!(is_id_list(post) && !post.contains(','), "{}", line);
-                prop_assert!(*page == NOTHING || *page == format!("/posts/{post}"), "{}", line);
-                prop_assert!(is_id_list(numbers), "{}", line);
+            let refused = first_refused_of_lists(block, &lists);
+            prop_assert!(refused.is_none(), "{:?} in\n{}", refused, block);
+            let lines = |start: &str| block.lines().filter(|line| line.starts_with(start)).count();
+            let tables: Vec<&ListedBodies> = [&lists.posts].into_iter().chain(&lists.pages).collect();
+            let (mut rows, mut filled) = (0, 0);
+            for table in &tables {
+                rows += table.dead_host.len() + table.without_alt.len();
+                filled += usize::from(!table.dead_host.is_empty());
+                filled += usize::from(!table.without_alt.is_empty());
             }
-            prop_assert_eq!(rows, dead_host.len() + without_alt.len());
+            // Beside the rows, a head per table that has any.
+            prop_assert_eq!(lines("| "), rows + filled);
+            prop_assert_eq!(lines("### "), 2 * tables.len());
         }
 
         /// A dish name stays in its own cell of the D6 menus, whatever it
