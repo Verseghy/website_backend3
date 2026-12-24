@@ -53,6 +53,11 @@
  *     loads as it is and stays savable with every other field, until the
  *     body itself is changed: then every image in it needs its text.
  *
+ * Once a save that leads to another page was pressed, the body takes nothing
+ * more, as the other inputs of its form (`src/resources/SaveOnce.tsx`,
+ * `useIsFormClosed`). A press while an image is under way is refused by
+ * `noPendingUploads`, so it closes nothing.
+ *
  * The focus moves only when react-hook-form asks for it, after a refused
  * save whose first refused input is the body. The checks that run again while
  * the images get their texts, or while somebody types in another field,
@@ -92,6 +97,7 @@ import {
   type ConfirmedRefusal,
 } from "@/resources/history/LoadedRevision"
 import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
+import { useIsFormClosed } from "@/resources/SaveOnce"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
 import {
   pendingUploadCount,
@@ -228,6 +234,7 @@ export function SiteRichTextInput({
     [notify]
   )
   const { trigger, getFieldState } = useFormContext()
+  const isClosed = useIsFormClosed()
   const labelId = useId()
   const ackId = useId()
   const emptyAckId = useId()
@@ -346,6 +353,7 @@ export function SiteRichTextInput({
     onChange,
     editable: !readOnly,
     saving: isSubmitting,
+    closed: isClosed,
     refused: refusal !== undefined,
     attributes: {
       class: CONTENT_CLASS,

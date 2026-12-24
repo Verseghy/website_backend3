@@ -2332,8 +2332,8 @@ updates, and both answer the saved record as the record route sends it.
    its `params` filled in. The pages are a `ResourceCreate` and a
    `ResourceEdit` around one `ResourceForm` (`resources/ResourceForms.tsx`),
    which brings the save toolbar (`resources/labels/LabelForm.tsx` is the
-   first) and, on a create page, saves the record once
-   (`resources/CreateOnce.tsx`). Give every field the server requires
+   first) and makes a save that leads to another page once
+   (`resources/SaveOnce.tsx`). Give every field the server requires
    `validate={required()}` for its marker, and `aria-required` on a kit input,
    whose marker screen readers do not read; leave every other rule to the
    server. A colour is a

@@ -24,7 +24,7 @@
  * - **after an answer that leads to another page**, together with that page.
  *   The address does not tell that: it changes first. The state is changed in
  *   a transition that starts in the same event as the router's, and React
- *   shows the two at once (`CreateOnce.tsx` opens its new form in the same
+ *   shows the two at once (`ResourceForms.tsx` opens its new form in the same
  *   way). An editor who steps back before the next page was ready finds the
  *   button open, because React then shows the old page with both changes;
  * - **after an answer that the same page shows**, once react-query has told
@@ -38,8 +38,8 @@
  * that: react-query's `reset` of a mutation that is under way drops the
  * `onSettled` of its `mutate`, so the press would never end.
  *
- * The forms that create a record have `CreateOnce.tsx`, which also closes
- * their inputs. Actions whose repetition is the same action need nothing of
+ * The forms that save a record have `SaveOnce.tsx`, which also closes their
+ * inputs. Actions whose repetition is the same action need nothing of
  * the kind, such as a move to a stated place (`ListOrderButtons.tsx`,
  * `src/components/tree/MoveButtons.tsx`).
  */

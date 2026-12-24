@@ -11,11 +11,15 @@
  *
  * - It starts closed and asks the server nothing until it is opened. An
  *   address that names a revision, such as a link of the activity log, opens
- *   it on what that revision changed (`./linked-revision.ts`).
+ *   it on what that revision changed (`./linked-revision.ts`). Once opened it
+ *   stays open when the page goes to a record that was read before
+ *   ({@link KeepHistoryOpen}).
  * - It sits outside the form, so its buttons and radio buttons never count
  *   as an edit and never save. „Visszaállítás erre a változatra”, on every
  *   revision but the newest, only fills the form (`./LoadedRevision.tsx`); it
- *   shows to an account that may edit the record (ADR 0007).
+ *   shows to an account that may edit the record (ADR 0007). It is closed
+ *   while the form is, after the press of a save that leads away
+ *   (`../SaveOnce.tsx`).
  * - Every value is a React text node: a snapshot's text is never parsed as
  *   HTML (ADR 0011 §4). A rich-text field comes as the server's sanitised
  *   display copy (`docs/design/editor.md` §12.4), shown as its HTML text
@@ -44,7 +48,15 @@ import {
   useTranslate,
   useTranslateLabel,
 } from "ra-core"
-import { useEffect, useId, useRef, useState } from "react"
+import {
+  createContext,
+  use,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useSearchParams } from "react-router-dom"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
@@ -72,6 +84,7 @@ import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
 import { NOTICES_RESOURCE } from "@/resources/notices/notice-handlers"
 import { phoneTexts } from "@/resources/site-settings/phone-texts"
 import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
+import { useIsFormClosed } from "@/resources/SaveOnce"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import {
@@ -175,6 +188,29 @@ const STACKED = [
   "@max-2xl:[&_td[data-label]]:before:content-[attr(data-label)_':']",
 ].join(" ")
 
+/** Whether the page's last panel was open, and what notes it. */
+type KeptOpen = readonly [boolean, (open: boolean) => void]
+
+/** What {@link KeepHistoryOpen} keeps; nothing without one. */
+const KeptOpenContext = createContext<KeptOpen>([false, () => undefined])
+
+/**
+ * Keeps an open panel open when the edit page puts another in its place at
+ * once: that of a record which was read before, or that of the form which a
+ * save opened anew (`ResourceEdit` mounts a page for each).
+ *
+ * @param props - `children`: the edit page.
+ * @returns the page.
+ */
+export function KeepHistoryOpen({
+  children,
+}: {
+  readonly children: ReactNode
+}) {
+  const kept = useState(false)
+  return <KeptOpenContext value={kept}>{children}</KeptOpenContext>
+}
+
 /**
  * The panel of the surrounding edit page's record.
  *
@@ -202,7 +238,16 @@ function RecordHistory() {
   const linked = linkedPair(search)
   // Only at first: a save that stays on the page drops the revision from the
   // address, and the panel stays as it is.
-  const [open, setOpen] = useState(linked !== undefined)
+  const [keptOpen, keepOpen] = use(KeptOpenContext)
+  const [open, setOpen] = useState(keptOpen || linked !== undefined)
+  // The panel in this one's place has read it by the time this one ends. After
+  // a pause without a panel, while the next record is read, it starts closed.
+  useEffect(() => {
+    keepOpen(open)
+    return () => {
+      keepOpen(false)
+    }
+  }, [keepOpen, open])
   const content = useId()
   if (resource === undefined || id === undefined) {
     return null
@@ -224,8 +269,8 @@ function RecordHistory() {
       </h3>
       <div id={content} hidden={!open} className="mt-2 space-y-6">
         {open ? (
-          // The next record's page may keep this component: the key drops
-          // the picked revisions with the record they belong to.
+          // The key drops the picked revisions with the record that they
+          // belong to, also in a page that keeps this component.
           <div key={`${resource}/${id}`} className="space-y-6">
             <Revisions record={{ resource, id }} linked={linked} />
             <Activity record={{ resource, id }} />
@@ -402,6 +447,7 @@ function RevisionTable({
     record: useRecordContext(),
   })
   const { load, isPending } = revert
+  const isFormClosed = useIsFormClosed()
   // The newest revision is what the record holds already.
   const canRevert = canAccess === true && revisions.length > 1
   return (
@@ -474,7 +520,7 @@ function RevisionTable({
                     aria-label={t("history.revert.action_for", {
                       number: revision_no,
                     })}
-                    disabled={isPending}
+                    disabled={isPending || isFormClosed}
                     onClick={() => load(revision_no)}
                   >
                     {t("history.revert.action")}

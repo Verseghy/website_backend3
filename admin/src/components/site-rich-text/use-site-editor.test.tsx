@@ -8,7 +8,8 @@
  * even when it is empty; a save keeps the document while the new version is
  * read; the loss of each load is measured; and only typing in the text waits
  * before the form gets it, never past anything else that happens on the page
- * and never lost to a new stored body, an undo during a save included.
+ * and never lost to a new stored body, an undo during a save included. While
+ * the form is closed the document takes no change and no file.
  */
 import type { Editor } from "@tiptap/core"
 import { EditorContent } from "@tiptap/react"
@@ -28,7 +29,12 @@ import type { LostFact } from "@/rich-text/loss-guard"
 import { editorGoldenFiles } from "@/test/golden-e1"
 import { storedHtmlHarness } from "@/test/stored-html"
 
-import { SEND_DELAY_MS, storedHtmlOf, useSiteEditor } from "./use-site-editor"
+import {
+  SEND_DELAY_MS,
+  storedHtmlOf,
+  useSiteEditor,
+  type SiteEditorOptions,
+} from "./use-site-editor"
 
 /** A headless `J`, for the expected canonical forms. */
 const harness = storedHtmlHarness()
@@ -68,6 +74,7 @@ interface Mounted {
       readonly editable?: boolean
       readonly refused?: boolean
       readonly saving?: boolean
+      readonly closed?: boolean
     },
     rendered?: () => void
   ) => void
@@ -81,12 +88,14 @@ interface Mounted {
  * @param value - the form's value at first.
  * @param refused - whether the server refused the stored body, which it then
  *   serves as `""`.
+ * @param uploadImage - sends a file; without it the editor takes none.
  * @returns the page's controls.
  */
 function mountEditor(
   stored: string | null | undefined,
   value?: string,
-  refused = false
+  refused = false,
+  uploadImage?: SiteEditorOptions["uploadImage"]
 ): Mounted {
   const changes: (string | undefined)[] = []
   let editor: Editor | null = null
@@ -101,8 +110,16 @@ function mountEditor(
     editable: boolean
     refused: boolean
     saving: boolean
+    closed: boolean
   }) => void = () => {}
-  let current = { stored, value, editable: true, refused, saving: false }
+  let current = {
+    stored,
+    value,
+    editable: true,
+    refused,
+    saving: false,
+    closed: false,
+  }
   let afterRender: (() => void) | undefined
 
   function Page() {
@@ -115,6 +132,9 @@ function mountEditor(
       editable: state.editable,
       refused: state.refused,
       saving: state.saving,
+      closed: state.closed,
+      uploadImage,
+      mayUpload: true,
       lossRef,
       onChange: (next) => {
         changes.push(next)
@@ -594,5 +614,85 @@ describe("what waits before the form gets it", () => {
     })
     expect(storedHtmlOf(page.editor())).toBe("<p>Régi hír</p>")
     expect(page.value()).toBe("<p>Régi hír</p>")
+  })
+})
+
+describe("the document of a closed form", () => {
+  /** Puts a text at the start of the heading. */
+  const type = (page: Mounted, text: string) => {
+    act(() => {
+      page.editor().commands.insertContentAt(1, text)
+    })
+  }
+
+  it("takes no change, tells the form of none, and stays editable", () => {
+    const page = mountEditor(STORED)
+    type(page, "Új ")
+    const edited = STORED.replace("<h2>Ó", "<h2>Új Ó")
+    page.set({ closed: true })
+    type(page, "Még ")
+    act(() => {
+      page.editor().commands.undo()
+    })
+    expect(storedHtmlOf(page.editor())).toBe(edited)
+    expect(page.changes).toEqual([edited])
+    expect(page.editor().isEditable).toBe(true)
+
+    page.set({ closed: false })
+    act(() => {
+      page.editor().commands.undo()
+    })
+    expect(storedHtmlOf(page.editor())).toBe(STORED)
+    expect(page.value()).toBeUndefined()
+  })
+
+  it("refuses a change from the moment that the form is drawn closed", () => {
+    const page = mountEditor(STORED)
+    page.set({ closed: true }, () => {
+      page.editor().commands.insertContentAt(1, "Új ")
+    })
+    expect(storedHtmlOf(page.editor())).toBe(STORED)
+    expect(page.changes).toEqual([])
+  })
+
+  it("still loads a body: the one that the save stored, or a version", () => {
+    const page = mountEditor(STORED)
+    page.set({ closed: true })
+    page.set({ stored: "<p>Más</p>" })
+    expect(storedHtmlOf(page.editor())).toBe("<p>Más</p>")
+    page.set({ value: "<p>Régi hír</p>" })
+    expect(storedHtmlOf(page.editor())).toBe("<p>Régi hír</p>")
+    type(page, "Új ")
+    expect(storedHtmlOf(page.editor())).toBe("<p>Régi hír</p>")
+  })
+
+  it("sends no file, which nobody would see go", async () => {
+    const uploadImage = vi.fn(() => new Promise<never>(() => undefined))
+    const page = mountEditor(STORED, undefined, false, uploadImage)
+    vi.spyOn(page.editor().view, "posAtCoords").mockReturnValue({
+      pos: 2,
+      inside: -1,
+    })
+    /** Drops a file, and waits until its request would be on its way. */
+    const drop = () =>
+      act(async () => {
+        fireEvent.drop(page.editor().view.dom, {
+          dataTransfer: {
+            files: [new File(["x"], "udvar.png", { type: "image/png" })],
+            types: ["Files"],
+            getData: () => "",
+          },
+        })
+        await new Promise((resolve) => {
+          setTimeout(resolve)
+        })
+      })
+    page.set({ closed: true })
+    await drop()
+    expect(uploadImage).not.toHaveBeenCalled()
+    expect(storedHtmlOf(page.editor())).toBe(STORED)
+    page.set({ closed: false })
+    await drop()
+    expect(uploadImage).toHaveBeenCalledTimes(1)
   })
 })

@@ -27,9 +27,9 @@
  * that may save the week (`edit` on `canteen_weeks`) gets its rows as the
  * week editor (`./CanteenWeekEditor.tsx`, ADR 0018 §4.4), any other the
  * read-only grid (`./CanteenWeekGrid.tsx`). The week is not read again
- * while it is shown, since a new reading resets the editor's form: a save
- * puts its answer in its place, and a save refused for a week that changed
- * meanwhile reads it again.
+ * while it is shown, since the editor's form holds what was typed over the
+ * week that it was filled with: a save puts its answer in its place, and a
+ * save refused for a week that changed meanwhile reads it again.
  *
  * Who sees it: an account that may list `canteen_weeks`, `edit canteens`
  * (ADR 0018 §4.8). Before the access map says yes nothing is read; a no
@@ -290,9 +290,10 @@ function WeekView() {
     // Read again whenever the week is shown, so that a day saved on its
     // form meanwhile shows; never kept once it is left.
     gcTime: 0,
-    // Not read again while it is shown: a new reading resets the week
-    // editor's form, and would drop what the editor typed. A save's
-    // answer and the reading after a refused save replace it on purpose.
+    // Not read again while it is shown: the week editor's form would go on
+    // with the older week, whose versions the next save states. Only the
+    // editor puts another week into its form: a save's answer, and the
+    // reading after a refused save.
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,

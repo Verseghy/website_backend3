@@ -336,17 +336,31 @@ ADR 0005 (bindings) before changing anything here.
   notice above the form names those whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A create page saves its record once
-  (`src/resources/CreateOnce.tsx`): from the press of a save button until the
-  next page is there, or until the server refuses the save, no way to save it
-  does anything and its inputs take nothing (awaiting the maintainer). Without
-  that, a second press created a second record, because the router leaves the
-  saved form on screen and at work until the next page has been rendered. So a
-  test that goes on in the next page waits for what it shows, never for the
-  address or the server's answer alone (`expectEditPage` of
-  `e2e/fixtures.ts`). A form whose record is stored never opens again: an editor
-  who goes back before the next page is there finds a new, empty one. The rule
-  covers ordinary inputs, not the body editor, which no create form has. A single
+  access gates. A save that leads to another page is made once, on a create
+  page and on an edit page (`src/resources/SaveOnce.tsx`; research: DECISIONS
+  R89 (D406)): from the press until the next page is there, or until the
+  server refuses the save, no way to save the form does anything and its
+  inputs, the body editor among them, take nothing. Without that, a second
+  press stored the record twice and what was typed meanwhile went away with
+  the form, because the router leaves the saved form on screen and at work
+  until the next page has been rendered. So a test that goes on in the next
+  page waits for what it shows, never for the address or the server's answer
+  alone (`expectEditPage` of `e2e/fixtures.ts`). A form whose record is stored
+  never opens again: an editor who goes back before the next page is there
+  finds a new form, an empty one on a create page and one of the stored record
+  on an edit page. A save that stays on its page, „Mentés és szerkesztés” of
+  an edit form and the „Mentés” of a form edited in place, closes no input and
+  keeps what is typed during it. The button of a save says which it is, with
+  `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
+  save that says nothing leads away, as Enter in an input does. The week editor
+  „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save
+  puts the answer into the form itself, except in the rows that changed
+  meanwhile (`weekValuesAfterSave` of
+  `src/resources/canteen-weeks/canteen-week-handlers.ts`). An input that
+  acts without an event of its own element, as the body editor does when it
+  reads its text back, asks `useIsFormClosed`. The saves of both pages have
+  `networkMode: "always"`, so one without a network fails at once and opens
+  the form again. A single
   record that cannot be created or deleted, the site settings
   (`src/resources/site-settings/`), is edited in place: its
   `<Resource>` has only `list`, with `hasEdit`, and the list's page is a
@@ -1123,7 +1137,7 @@ admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
 the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
 preview's frame), or needs an engine's own keys, clipboard and cursor
-(`src/resources/CreateOnce.browser.test.tsx`, the inputs of a create form that
-is being saved). Its tests import `@/index.css` themselves. `vitest` and
-`@vitest/browser-playwright` move together: vitest names the plugin's exact
-version as its peer (one Dependabot group).
+(`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
+a form whose save leads away). Its tests import `@/index.css` themselves.
+`vitest` and `@vitest/browser-playwright` move together: vitest names the
+plugin's exact version as its peer (one Dependabot group).

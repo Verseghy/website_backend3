@@ -31,11 +31,13 @@ import type { DishCourse } from "@/bindings/DishCourse"
 import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
 import type { DishResponse } from "@/bindings/DishResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { Weekday } from "@/bindings/Weekday"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { held } from "@/test/saved-form"
 
 /** A Monday with two main dishes in their slot order and a soup between. */
 const MONDAY: CanteenDayResponse = {
@@ -270,7 +272,7 @@ interface MountOptions {
    * @param body - the save's parsed request.
    * @param count - how many saves came before it.
    */
-  readonly save?: (body: unknown, count: number) => Response
+  readonly save?: (body: unknown, count: number) => Response | Promise<Response>
   /**
    * The weeks that the stub answers, by their path, which a test may change
    * between two reads; by default {@link WEEKS}.
@@ -913,6 +915,135 @@ describe("the week editor", () => {
         dish_ids: [15, 12, null],
       }),
     })
+  })
+
+  it("keeps what is picked and taken off while a save is under way, unsaved, and shows the other rows as stored", async () => {
+    const day = (
+      id: number,
+      date: string,
+      weekday: Weekday,
+      dish_ids: number[]
+    ) => ({
+      date,
+      weekday,
+      day: {
+        id,
+        date,
+        weekday,
+        dishes: DISHES.filter((dish) => dish_ids.includes(dish.id)).map(
+          ({ id, name, course }) => ({ id, name, course })
+        ),
+        dish_ids,
+        version: "2026-12-21T09:00:00Z",
+      },
+    })
+    const saved: CanteenWeekResponse = {
+      ...W53,
+      weekdays: W53.weekdays
+        .with(1, day(20, "2026-12-29", "tuesday", [15, 12]))
+        .with(3, day(21, "2026-12-31", "thursday", [10, 13])),
+    }
+    const answer = held<Response>()
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      save: (_, count) =>
+        count === 0 ? answer.promise : held<Response>().promise,
+    })
+    const rows = {
+      tuesday: await rowGroup("2026. 12. 29."),
+      wednesday: await rowGroup("2026. 12. 30."),
+      thursday: await rowGroup("2026. 12. 31."),
+      friday: await rowGroup("2027. 01. 01."),
+    }
+    await choose(rows.tuesday, 1, "Túrós csusza")
+    await choose(rows.tuesday, 2, "Lencsefőzelék")
+    await choose(rows.thursday, 1, "Rakott krumpli")
+    await choose(rows.thursday, 2, "Palacsinta")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+
+    // In a row that the save fills, in one that it leaves empty, and in one
+    // that it sends as it was loaded.
+    await choose(rows.tuesday, 0, "Húsleves")
+    await choose(rows.wednesday, 1, "Lencsefőzelék")
+    await takeOff(rows.friday, "Palacsinta")
+    answer.letGo(Response.json(saved))
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    // The saved week is on the screen: the new days have their forms' links.
+    await screen.findByRole("link", {
+      name: "2026. 12. 29. étlapjának szerkesztése",
+    })
+
+    /** What each slot of a row shows. */
+    const dishes = (row: HTMLElement) =>
+      ([0, 1, 2] as const).map((slot) => slotDish(row, slot))
+    // The server closed the gap of the row that nobody touched meanwhile.
+    await waitFor(() => {
+      expect(dishes(rows.thursday)).toEqual([
+        "Rakott krumpli",
+        "Palacsinta",
+        undefined,
+      ])
+    })
+    expect(dishes(rows.tuesday)).toEqual([
+      "Húsleves",
+      "Túrós csusza",
+      "Lencsefőzelék",
+    ])
+    expect(dishes(rows.wednesday)).toEqual([
+      undefined,
+      "Lencsefőzelék",
+      undefined,
+    ])
+    expect(dishes(rows.friday)).toEqual(["Húsleves", undefined, undefined])
+
+    // The next save sends them, over the days and versions of the first one.
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    const stored = { version: "2026-12-21T09:00:00Z" }
+    expect(saves[1]).toEqual({
+      days: [
+        W53_AS_LOADED.days[0],
+        {
+          date: "2026-12-29",
+          loaded: { id: 20, ...stored },
+          dish_ids: [14, 15, 12],
+        },
+        { date: "2026-12-30", loaded: null, dish_ids: [null, 12, null] },
+        {
+          date: "2026-12-31",
+          loaded: { id: 21, ...stored },
+          dish_ids: [10, 13, null],
+        },
+        { ...W53_AS_LOADED.days[4], dish_ids: [14, null, null] },
+      ],
+    })
+  })
+
+  it("leaves the next week alone, which the editor went on to during the save", async () => {
+    const answer = held<Response>()
+    const { router, saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      save: () => answer.promise,
+    })
+    await rowGroup("2026. 12. 28.")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByRole("link", { name: texts.next }))
+    const monday = await rowGroup("2027. 01. 04.")
+    await choose(monday, 0, "Húsleves")
+    answer.letGo(Response.json(W53))
+    expect(await screen.findByText(texts.saved)).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/canteen_weeks/2027/1")
+    expect(slotDish(monday, 0)).toBe("Húsleves")
   })
 
   it("moves with Tab from slot to slot, row by row, with a day's link after its slots, and to „Mentés” after the last row", async () => {

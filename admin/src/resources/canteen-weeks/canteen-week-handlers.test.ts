@@ -26,6 +26,7 @@ import {
   parseCanteenWeekRef,
   weekFormValues,
   weekSaveRequest,
+  weekValuesAfterSave,
 } from "./canteen-week-handlers"
 
 /** A Monday with a day of two dishes, as the server answers it. */
@@ -453,6 +454,54 @@ function saveWithEmptied(
     ),
   }
 }
+
+describe("weekValuesAfterSave", () => {
+  /** The save's answer: Wednesday's day 40 and Friday's day 41 are new. */
+  const saved = weekOfThreeDays([3, 8])
+  const asSaved = weekFormValues(saved)
+  /** Wednesday as the editor sent it, with a gap that the server closed. */
+  const sent: CanteenWeekRequest = {
+    days: AS_LOADED.days.map((row, index) =>
+      index === 2 ? { ...row, dish_ids: [null, 3, 8] } : row
+    ),
+  }
+
+  /**
+   * The sent rows with other slots in one of them.
+   *
+   * @param index - the row, 0 for Monday.
+   * @param dish_ids - its slots as the form holds them now.
+   */
+  const held = (index: number, dish_ids: (number | null)[]) => ({
+    days: sent.days.map((row, at) =>
+      at === index ? { ...row, dish_ids } : row
+    ),
+  })
+
+  it("is the saved week when nothing changed during the save", () => {
+    expect(weekValuesAfterSave(saved, sent, sent)).toEqual(asSaved)
+  })
+
+  it.each([
+    ["a row that the save filled", 2, [11, 3, 8]],
+    ["a row that the save filled, emptied since", 2, [null, null, null]],
+    ["a row that was sent empty", 1, [null, 12, null]],
+    ["a row that was sent as loaded", 0, [3, 8, null]],
+  ])(
+    "keeps the slots of %s, over the saved day and version",
+    (_row, index, slots) => {
+      expect(weekValuesAfterSave(saved, sent, held(index, slots))).toEqual({
+        days: asSaved.days.map((row, at) =>
+          at === index ? { ...row, dish_ids: slots } : row
+        ),
+      })
+    }
+  )
+
+  it("refuses values that no week form holds", () => {
+    expect(() => weekValuesAfterSave(saved, sent, {})).toThrow(TypeError)
+  })
+})
 
 describe("emptiedDates", () => {
   it("names the days that had dishes at load and whose slots are all empty now, in the rows' order", () => {
