@@ -574,6 +574,7 @@ ADR 0114 was accepted on 2026-12-22, once the maintainer had answered its questi
 ADR 0118 was accepted on 2026-12-22; it amends step 5 of ADR 0041 §3 and, with it, the tz-data procedure in the Consequences of ADR 0010.
 ADR 0123 was accepted on 2026-12-23; it amends the lock paragraph of ADR 0016 §4 for the task `compare_import_reports` alone.
 ADR 0129 was accepted on 2026-12-23; it amends two sentences of ADR 0013 (§2 and Consequences).
+ADR 0130 was accepted on 2026-12-23, and its section 3 on 2026-12-24 (research: DECISIONS R87 (D387), R88 (D397)); it amends ADR 0016 §3.
 ADR 0133 was accepted on 2026-12-23; it amends the "Key rotation" row of ADR 0006 §6.
 ADR 0134 was accepted on 2026-12-23; it amends ADR 0003 §7 and §9 and ADR 0023 §11.
 ADR 0137 was accepted on 2026-12-24; it amends one sentence of ADR 0013's Consequences.

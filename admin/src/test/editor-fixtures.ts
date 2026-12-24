@@ -21,7 +21,8 @@
  *   the ones the toolbar's buttons call (§4.5 "Toolbar"), so that what a
  *   button writes is checked against the server too.
  * - {@link MEDIA_COMMAND_FIXTURES}: documents built with the media
- *   commands (insert a video, a Padlet board, an image at a width preset).
+ *   commands (insert a video, a Padlet board, an image at a width preset,
+ *   and files of the media library whose names an address must encode).
  *
  * Every body is invented markup (CLAUDE.md, public-safety rules). Names are
  * lower-case words joined by `-`; the golden file of a fixture is named
@@ -29,6 +30,8 @@
  */
 import type { Editor } from "@tiptap/core"
 import { CellSelection } from "@tiptap/pm/tables"
+
+import { libraryAddress } from "./library-address"
 
 /** The forced styles of every stored table (editor.md §3.3). */
 const TABLE =
@@ -557,6 +560,21 @@ export const MEDIA_COMMAND_FIXTURES: Readonly<
     editor.commands.command(({ tr }) => {
       tr.setNodeAttribute(position, "displayWidth", 350)
       return true
+    })
+  },
+  // An image and a linked document of the media library (§5.4), with every
+  // kind of character that the server's address encodes: the sanitiser must
+  // keep both addresses byte for byte.
+  "insert-library-files": (editor) => {
+    selectText(editor, "Táblázat").commands.setLink({
+      href: libraryAddress("uploads/Őszi félév/Meghívó #1 (50%+), 'A&B'.pdf"),
+    })
+    editor.commands.focus("end")
+    editor.commands.insertSiteImage({
+      src: libraryAddress("uploads/Őszi félév/ke\u0301p #2 (100%+).jpg"),
+      alt: "Kép",
+      width: 640,
+      height: 480,
     })
   },
 }
