@@ -20,8 +20,8 @@
 //!   waits for the answer.
 //! - A search that has started runs to its end after its client has left, and
 //!   keeps its place until then. It only reads, so nobody notices its end.
-//!   This is an exception to ADR 0016 §3, which ADR 0130 §3 proposes (Q2,
-//!   awaiting the maintainer).
+//!   ADR 0130 §3 accepts this as an exception to ADR 0016 §3 (research:
+//!   DECISIONS R88 (D397)).
 //!
 //! **The warning here holds no term.** Loco's request span holds the address
 //! with its query, the visitor's term included, and stands beside every line
