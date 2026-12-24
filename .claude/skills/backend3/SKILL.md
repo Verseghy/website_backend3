@@ -971,11 +971,11 @@ is its specification; each slice adds the step for its own tables.
    only `signoff::render` shows: D6's menus side by side (dish names, never
    a person's name; ADR 0047 §3), which the canteen step hands over in
    `ReportParts::duplicate_menus`, and, after the defects, the two lists of
-   the posts' bodies (the dead host and the images without alternative
-   text: post ids, public paths and numbers, never a text of a body; ADR
-   0114), which `BodiesPart::sign_off_lists` takes from the bodies' part,
-   `ReportParts::bodies`. Anything else on the sheet needs an
-   ADR that amends ADR 0047 §3. In `report.md`, `escape_cell` keeps the
+   the posts' and the pages' bodies (the dead host and the images without
+   alternative text: ids, public paths and numbers, never a text of a body;
+   ADR 0114, ADR 0138), whose rows `BodiesPart::sign_off_lists` takes from
+   the bodies' parts, `ReportParts::bodies`. Anything else on the sheet needs
+   an ADR that amends ADR 0047 §3. In `report.md`, `escape_cell` keeps the
    control characters of a legacy value out of the operator's terminal, so
    every cell goes through it. A step that fills a Markdown section
    replaces its "No import step of this build reports here yet." line. Add

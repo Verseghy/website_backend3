@@ -104,7 +104,7 @@
 //!   steps' parts, and the end of a run that collected problems;
 //! - [`signoff`]: the editors' sign-off sheet, `signoff.md`, an extract of
 //!   the Defects part with ids, public paths and proposed resolutions only,
-//!   and the two lists of the bodies, with ids and numbers
+//!   and the two lists of the bodies, with ids, public paths and numbers
 //!   (data-migration.md §8.2);
 //! - [`not_migrated`]: the legacy tables that are not migrated, with their
 //!   reasons (data-migration.md §9.1).

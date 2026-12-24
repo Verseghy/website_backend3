@@ -111,7 +111,7 @@ use super::{
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     resolutions::{BodyRow, FileDigest},
-    signoff::{self, DuplicateMenus},
+    signoff::{self, BodyLists, DuplicateMenus},
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
     tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
@@ -1816,19 +1816,26 @@ impl RunSummary {
     /// The contents of `signoff.md`, the editors' sign-off sheet
     /// ([`signoff::render`]): the run's `snapshot_at`, every instance of its
     /// Defects part, the menus of its D6 dates and, for a run that
-    /// normalised the posts' bodies, their two lists, with nothing else.
+    /// normalised the posts' bodies, the two lists of the bodies, the pages'
+    /// among them once the run has normalised those too, with nothing else.
     #[must_use]
     pub fn to_signoff(&self) -> String {
+        let listed = |table| {
+            self.parts
+                .bodies
+                .iter()
+                .find(|part| part.table == table)
+                .map(BodiesPart::sign_off_lists)
+        };
+        let bodies = listed(ContentEntity::Posts).map(|posts| BodyLists {
+            posts,
+            pages: listed(ContentEntity::Pages),
+        });
         signoff::render(
             self.options.snapshot_at,
             &self.parts.defects,
             &self.parts.duplicate_menus,
-            self.parts
-                .bodies
-                .iter()
-                .find(|part| part.table == ContentEntity::Posts)
-                .map(BodiesPart::sign_off_lists)
-                .as_ref(),
+            bodies.as_ref(),
         )
     }
 }
@@ -2000,8 +2007,8 @@ mod tests {
             testing, verify_accounts,
         },
         defects::{
-            DefectDetector, IndexImage, Instance, NoEntry, Proposal, PublicPath, Subject, Value,
-            Word,
+            DefectDetector, IndexImage, Instance, NoEntry, PageSlug, Proposal, PublicPath, Subject,
+            Value, Word,
             testing::{Given, N7Body, UnplannedRemovals, any_part},
         },
         digests::{
@@ -2684,6 +2691,16 @@ mod tests {
         part
     }
 
+    /// [`bodies_part`] as the pages' part, each page at its own address.
+    fn pages_part() -> BodiesPart {
+        let mut part = bodies_part();
+        part.table = ContentEntity::Pages;
+        for body in &mut part.findings {
+            body.path = PageSlug::new(&format!("oldal-{}", body.id)).map(PublicPath::Page);
+        }
+        part
+    }
+
     #[test]
     fn a_control_character_of_a_body_never_reaches_the_markdown_report() {
         // An operator reads the report in a terminal, and the text around a
@@ -2889,6 +2906,30 @@ mod tests {
             "{markdown}"
         );
         assert!(markdown.contains("| posts | id 13 | refused | "));
+    }
+
+    #[test]
+    fn the_sheet_has_the_pages_tables_once_their_bodies_are_read() {
+        // The run stopped before the pages' bodies: no table of the pages
+        // that would say there is none (ADR 0138).
+        let mut run = summary(Outcome::Completed);
+        run.parts.bodies = vec![bodies_part()];
+        let sheet = run.to_signoff();
+        assert_eq!(sheet.matches("\n### Bejegyzések\n").count(), 2, "{sheet}");
+        assert!(!sheet.contains("### Oldalak"), "{sheet}");
+
+        run.parts.bodies.push(pages_part());
+        let sheet = run.to_signoff();
+        assert_eq!(sheet.matches("\n### Oldalak\n").count(), 2, "{sheet}");
+        for row in [
+            "| 12 | /posts/12 | 1 |",
+            "| 12 | /information/oldal-12 | 1 |",
+            "| 11 | /posts/11 | 1 |",
+            "| 11 | /information/oldal-11 | 1 |",
+        ] {
+            let found = sheet.lines().filter(|line| *line == row).count();
+            assert_eq!(found, 1, "{row} in {sheet}");
+        }
     }
 
     /// The report of `user_roles`, a join table: one row refused, 2 dropped.

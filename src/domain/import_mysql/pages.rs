@@ -25,8 +25,8 @@
 //!   title with a space after it is kept as the note it is. A name that is
 //!   empty or only white space is no note and becomes NULL, the one form of
 //!   an empty optional text that backend3 stores (parity SHR-09), as the
-//!   authors', posts', colleagues' and events' steps do (awaiting the
-//!   maintainer: §6.10 says verbatim, and asks nothing about such a name).
+//!   authors', posts', colleagues' and events' steps do (research: DECISIONS
+//!   R88 (D399)).
 //! - **Whether the page is published**: every page is, because the live site
 //!   serves every legacy page, but for those that the editors list as hidden
 //!   (D10, below).
@@ -63,9 +63,10 @@
 //!   §3), so the rule never lists them, and an entry that would hide one is a
 //!   problem like any other whose page is linked: it stops `apply`.
 //!
-//! The rule does not read the links in the bodies of posts and pages. The
-//! sign-off sheet says so above the table (`super::signoff`), because a page
-//! that an editor hides is gone behind such a link too.
+//! The rule does not read the links in the bodies of posts and pages
+//! (research: DECISIONS R88 (D398)). The sign-off sheet says so above the
+//! table (`super::signoff`), because a page that an editor hides is gone
+//! behind such a link too.
 //!
 //! **V11** (§10, [`super::times`]): the stored `created_at` and `updated_at`
 //! are the legacy instants ([`LegacyPage::expected_times`], [`TIME_COLUMNS`]).

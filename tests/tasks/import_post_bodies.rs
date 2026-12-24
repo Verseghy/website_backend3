@@ -78,7 +78,7 @@ const DECODED: &str = "<p>Könyvtári&nbsp;hírek &amp; <strong>róka</strong></
 const FIXED: &str = "<p>Kész <strong>szöveg</strong></p>";
 
 /// A link into the old administration, which N6 has no new address for.
-const DEAD_HOST: &str = r#"<p><a href="https://backend.verseghy-gimnazium.net/admin" target="_blank" rel="noopener noreferrer">Belépés</a></p>"#;
+pub(super) const DEAD_HOST: &str = r#"<p><a href="https://backend.verseghy-gimnazium.net/admin" target="_blank" rel="noopener noreferrer">Belépés</a></p>"#;
 
 /// Three images: without `alt`, with one, and with a blank one.
 const IMAGES: &str = r#"<p><img src="/storage/uploads/a.jpg"></p><p><img src="/storage/uploads/b.jpg" alt="Kép"></p><p><img src="/storage/uploads/c.jpg" alt=" "></p>"#;
@@ -392,15 +392,17 @@ fn assert_bodies_report(run: &Run) {
 }
 
 /// Asserts the two lists of the sign-off sheet, which name the posts by id,
-/// a published one with its page, and no address or text of a body.
+/// a published one with its page, and no address or text of a body. The
+/// source has no page, so the pages' tables are empty.
 fn assert_sheet_lists(sheet: &str) {
     for list in [
         "\n## Hivatkozások a megszűnt backend.verseghy-gimnazium.net címre\n",
-        "\n| Azonosító | Megnyitás az élő honlapon | Előfordulások száma |\n|---|---|---|\n\
-         | 8 | /posts/8 | 1 |\n\n",
+        "\n### Bejegyzések\n\n| Azonosító | Megnyitás az élő honlapon | Előfordulások száma |\n\
+         |---|---|---|\n| 8 | /posts/8 | 1 |\n\n### Oldalak\n\nAz import nem talált ilyen \
+         oldalt.\n\n",
         "\n## Képek alternatív szöveg nélkül\n",
-        "\n| Azonosító | Megnyitás az élő honlapon | Képek sorszáma |\n|---|---|---|\n\
-         | 9 | - | 1, 3 |\n",
+        "\n### Bejegyzések\n\n| Azonosító | Megnyitás az élő honlapon | Képek sorszáma |\n\
+         |---|---|---|\n| 9 | - | 1, 3 |\n\n### Oldalak\n\n",
     ] {
         assert!(sheet.contains(list), "{list} in {sheet}");
     }
