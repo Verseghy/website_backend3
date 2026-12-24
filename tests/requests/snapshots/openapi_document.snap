@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.16.0"
+    "version": "1.17.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -451,6 +451,57 @@ expression: document
                 }
               }
             }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/colleagues": {
+      "get": {
+        "tags": [
+          "colleagues"
+        ],
+        "summary": "The school's staff.",
+        "description": "Every colleague in one array, not grouped: `category` says under which\nheading of the staff page each one belongs. The order is that of the names\nin the Hungarian alphabet, where a leading `Dr. ` does not count (the\nanswered name keeps it), and colleagues of the same name go by id. Without\na colleague the answer is `[]`. Photo URLs are absolute and\npercent-encoded. The endpoint takes no parameters.",
+        "operationId": "listColleagues",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The colleagues, in the order of their names.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Colleague"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
           },
           "500": {
             "description": "A database failure or a bug; the body has no internal details.",
@@ -1420,6 +1471,75 @@ expression: document
             "description": "The ISO week-numbering year. In the last days of December or the\nfirst days of January it can differ from the calendar year: ISO week\n1 of 2026 starts on 2025-12-29.",
             "maximum": 9999,
             "minimum": 1
+          }
+        }
+      },
+      "Colleague": {
+        "type": "object",
+        "description": "A colleague: one person of the school's staff directory.",
+        "required": [
+          "id",
+          "name",
+          "jobs",
+          "subjects",
+          "roles",
+          "awards",
+          "image",
+          "category"
+        ],
+        "properties": {
+          "awards": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The colleague's awards, one on each line, or `null` when there are\nnone. Split the text on `\\n`; ignore a `\\r` at the end of a line and\na line without text."
+          },
+          "category": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The heading that the colleague is listed under: 0 management\n(Vezetőség), 1 teachers (Tanárok), 2 part-time teachers (Óraadók),\n3 staff who support the teaching (Nevelő, oktató munkát közvetlenül\nsegítők), 4 maintenance, porters and cleaners (Karbantartók, portások,\ntakarítók).",
+            "maximum": 4,
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The colleague's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the colleague's photo, or `null` when there is\nnone."
+          },
+          "jobs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The colleague's jobs at the school, plain text that may contain line\nbreaks, or `null` when there are none."
+          },
+          "name": {
+            "type": "string",
+            "description": "The colleague's name, never empty, with a title such as `Dr.` when\nthere is one."
+          },
+          "roles": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The colleague's other roles at the school, plain text that may\ncontain line breaks, or `null` when there are none."
+          },
+          "subjects": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subjects the colleague teaches, plain text that may contain line\nbreaks, or `null` when there are none."
           }
         }
       },

@@ -8,10 +8,11 @@
 //! do so for an image value that names no file and for a post without a live
 //! author, the post also for a gallery that is no array of strings, and the
 //! public author for its picture (`v1::posts`, `v1::authors`; public-api.md
-//! §2.3, §6.2, DEC-5d, DEC-5f), and the public menu for an item that no save
-//! would have stored so (`v1::menu`, §7.11). The admin's post, colleague and
-//! author answers do so for an image value that names no file
-//! (`admin::posts`, whose gallery may hold several, `admin::colleagues`,
+//! §2.3, §6.2, DEC-5d, DEC-5f), the public list of colleagues for a photo
+//! that names no file (`v1::colleagues`, §7.13), and the public menu for an
+//! item that no save would have stored so (`v1::menu`, §7.11). The admin's
+//! post, colleague and author answers do so for an image value that names no
+//! file (`admin::posts`, whose gallery may hold several, `admin::colleagues`,
 //! `admin::authors`). Such a row stays as it is until someone fixes it, so a
 //! warning on every answer would repeat one line for as long: `/api/v1` needs
 //! no session, so any client could fill the log with copies of it, and every
@@ -30,8 +31,9 @@
 //! modules rather than in either. Each handler names the kinds of its own
 //! warnings ([`RowWarning::kind`]). The admin's image warning has a kind of
 //! its own, [`ADMIN_IMAGE`], apart from the kinds that the public post and
-//! list log on a post's row and their `image` on its author's, so that each
-//! API logs its own lines, with their own context, once.
+//! list log on a post's row and from the public `image` on an author's and a
+//! colleague's, so that each API logs its own lines, with their own context,
+//! once.
 //!
 //! What has been logged is kept in a bounded set (`OnceLog`, the read path's
 //! own, with [`ROW_WARNING_CAPACITY`] keys): once it is full it says so once
@@ -50,24 +52,25 @@ use crate::domain::rich_text::serve::{OnceLog, Sighting};
 /// public answers, its own and the list's, which share their kinds, log at
 /// most three on the post's row (its index image, one of its gallery's two
 /// kinds and one of its author's two) and one on its author's row (the
-/// author's picture), which the author's own public answer shares; the admin
-/// takes one key on each post's, author's and colleague's row
-/// ([`ADMIN_IMAGE`]), whatever the number of a post's bad images, and the
-/// public menu at most one on a menu item. The legacy site holds 576 posts, 49
-/// authors, 70 colleagues and 23 menu items (data-migration.md §6.1, §6.4,
-/// §6.5, §6.11): four keys a post, two an author, one a colleague and one a
-/// menu item are about 2,500, so the bound holds a site more than six times
-/// that size. A key is 40 bytes on a 64-bit target, and a hash set of 16,384
-/// of them has 32,768 slots of 41 bytes, about 1.3 MB.
+/// author's picture), which the author's own public answer shares; the
+/// public list of colleagues logs at most one on a colleague's row (the
+/// photo), and the public menu at most one on a menu item; the admin takes
+/// one key on each post's, author's and colleague's row ([`ADMIN_IMAGE`]),
+/// whatever the number of a post's bad images. The legacy site holds 576
+/// posts, 49 authors, 70 colleagues and 23 menu items (data-migration.md
+/// §6.1, §6.4, §6.5, §6.11): four keys a post, two an author, two a colleague
+/// and one a menu item are about 2,600, so the bound holds a site more than
+/// six times that size. A key is 40 bytes on a 64-bit target, and a hash set
+/// of 16,384 of them has 32,768 slots of 41 bytes, about 1.3 MB.
 pub const ROW_WARNING_CAPACITY: usize = 16_384;
 
 /// The kind of the admin's warning about a post's, an author's or a
 /// colleague's stored image that names no file, on that row
 /// (`admin::posts`, `admin::authors`, `admin::colleagues`; research:
 /// DECISIONS R77 (D358)). It is none of the public API's kinds, which name
-/// the same posts' and authors' rows: each API logs its own lines once. A
-/// post has several images, its index image and its gallery's, under this one
-/// kind: the first answer that meets the row logs a line for each bad one.
+/// the same rows: each API logs its own lines once. A post has several
+/// images, its index image and its gallery's, under this one kind: the first
+/// answer that meets the row logs a line for each bad one.
 pub const ADMIN_IMAGE: &str = "admin_image";
 
 /// One warning about one stored row: the key of the once-log.
@@ -222,11 +225,11 @@ mod tests {
     #[test]
     fn the_capacity_holds_every_warning_of_a_site_several_times_the_legacy_one() {
         // 3,000 posts with the public answer's three keys and the admin's
-        // one on each, 1,000 authors with one of each API, and 1,000
-        // colleagues with the admin's: about five times the legacy site's 576
-        // posts and more than ten times its 49 authors and 70 colleagues
+        // one on each, and 1,000 authors and 1,000 colleagues with one of
+        // each API: about five times the legacy site's 576 posts and more
+        // than ten times its 49 authors and 70 colleagues
         // (data-migration.md §6.1, §6.4, §6.5).
-        const { assert!(ROW_WARNING_CAPACITY >= 3_000 * 4 + 1_000 * 2 + 1_000) };
+        const { assert!(ROW_WARNING_CAPACITY >= 3_000 * 4 + 1_000 * 2 + 1_000 * 2) };
     }
 
     #[cfg(target_pointer_width = "64")]

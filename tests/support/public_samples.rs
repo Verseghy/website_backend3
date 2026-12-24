@@ -53,6 +53,7 @@ use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
     canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
+    colleagues::ROUTE as COLLEAGUES_ROUTE,
     events::ROUTE as EVENTS_ROUTE,
     labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
     menu::ROUTE as MENU_ROUTE,
@@ -417,6 +418,15 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[],
         query: &[],
         fixtures: &["Visible page", "Hard-coded slug", "Menu tree"],
+        rows: Rows::Twinned,
+    },
+    // The staff (public-api.md §7.13): colleagues with and without each
+    // optional member, each with its twin. No parameters.
+    RouteSamples {
+        route: COLLEAGUES_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Hungarian order", "Categories", "Awards", "Colleague photo"],
         rows: Rows::Twinned,
     },
 ];

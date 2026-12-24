@@ -576,9 +576,12 @@ public DTOs and operations that steps 2 and 5 follow.
    `domain::calendar_month::CalendarMonth`: `v1_params::year_month` reads one
    from a path, `bounds()` gives the Budapest midnights that a stored date is
    compared with, and `grid_bounds()` those of the whole weeks that hold the
-   month, which the events' grid is (section 7.10). The handler reads rows
-   only through such live-row finders, whose names have the word `live`; it
-   calls `serve_content` for a body and the read counter for a counted read
+   month, which the events' grid is (section 7.10). A list by name, as the
+   colleagues' (`colleagues::Model::live_in_public_order`), sorts in the
+   database with `list_page::order_expr`, the admin lists' own expression, and
+   then by id ascending (ADR 0020 §4). The handler reads rows only through
+   such live-row finders, whose names have the word `live`; it calls
+   `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`
    that gives the full `/api/v1/...` path (the module's `ROUTE` constant), a
@@ -1837,7 +1840,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `SortKey::text_without_prefix` is a text column whose order leaves out
    one exact, case-sensitive leading prefix, which `list_page` replaces
    with `regexp_replace` before the collation: the colleagues' names
-   without „Dr. ” (`domain::colleagues::LIST`, parity COL-06, ADR 0020 §4).
+   without „Dr. ” (`domain::colleagues::NAME_SORT`, which the public list
+   shares, parity COL-06, ADR 0020 §4).
    Keep the prefix a constant of the domain module, so that a model test
    can hold PostgreSQL's order to `Collation::sort_text`.
    `SortKey::null_smallest` is for a date or an instant that some rows lack

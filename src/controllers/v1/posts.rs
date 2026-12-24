@@ -280,16 +280,20 @@ mod kind {
 /// The absolute URL of a stored entity image, or `None` when the value
 /// names no file (public-api.md §2.3, DEC-5d), with a warning that names
 /// the row the value is stored on, and the post, the first time the process
-/// meets it.
+/// meets it. The columns that hold one image get their URL here: a post's
+/// index image, an author's picture and a colleague's photo
+/// (`super::colleagues`). A post's gallery, which holds several, gets its URLs
+/// from [`gallery`], and its warnings from the post's own answer.
 ///
 /// - `base`: `media.public_base_url`.
 /// - `warnings`: the once-log of the row warnings.
 /// - `post_id`: the post whose answer holds the image, for the warning;
-///   `None` in an author's own answer, whose warning has no `post_id`.
+///   `None` in an author's own answer and in a colleague's, whose warning
+///   has no `post_id`.
 /// - `row`: the row that stores the value and the kind of its warning.
 /// - `folder`: the image's folder.
 /// - `stored`: the column's value, `None` when it is NULL.
-fn image_url(
+pub(super) fn image_url(
     base: &BaseUrl,
     warnings: &RowWarnings,
     post_id: Option<i64>,

@@ -13,6 +13,8 @@
 //!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CurrentCanteenWeeks` of
 //!   `GET /api/v1/canteen/current` with its two `CanteenWeek`s, and the path
 //!   parameters of a week (public-api.md §6.6, §7.8, §7.9).
+//! - [`colleagues`]: the `Colleague` of `GET /api/v1/colleagues`
+//!   (public-api.md §6.10, §7.13).
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
 //! - [`events`]: the `Event` of `GET /api/v1/events/{year}/{month}`
@@ -40,6 +42,7 @@
 pub mod archive;
 pub mod authors;
 pub mod canteen;
+pub mod colleagues;
 pub mod error;
 pub mod events;
 pub mod labels;

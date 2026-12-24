@@ -143,7 +143,7 @@ Source: research: SYNTHESIS §2.7.
 | COL-03 | Colleague image stored under `colleagues_images/` | port-with-fix | [0015] | Same directory and stored-value shape. JPEG, PNG, GIF or WebP; no size rule beyond the global upload limit. Images are optimised on upload. |
 | COL-04 | Awards entered one per line (the public page splits them on line breaks) | port | [0021] | Shown as help text on the field |
 | COL-05 | Deleting a colleague deletes the image | replaced | [0011] | Trash, then permanent delete |
-| COL-06 | Public: colleagues by category, ordered by name ignoring a leading "Dr. ", with Hungarian collation | port | [0020] | |
+| COL-06 | Public: colleagues by category, ordered by name ignoring a leading "Dr. ", with Hungarian collation | port | [0020] | [public-api.md][api] §7.13: one flat list by name, each colleague with its category; the site groups them. |
 
 ## 6. Canteen dishes (DSH)
 

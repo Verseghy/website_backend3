@@ -177,8 +177,8 @@ async fn the_ten_words_come_in_hungarian_order_with_and_without_dr() {
 
 #[tokio::test]
 async fn names_equal_without_dr_fall_back_to_the_id_descending() {
-    // SHR-03, in both directions of the sort; the public list will break
-    // this tie by id ascending (ADR 0020 §4, D157).
+    // SHR-03, in both directions of the sort; the public list breaks this
+    // tie by id ascending (ADR 0020 §4, D157; the next test).
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         colleague(db, 1, "Dr. Próba Csiga", None).await;
@@ -186,6 +186,78 @@ async fn names_equal_without_dr_fall_back_to_the_id_descending() {
         colleague(db, 3, "Alma Próba", None).await;
         assert_eq!(page(db, "").await.0, [3, 2, 1]);
         assert_eq!(page(db, "sort=name&order=DESC").await.0, [2, 1, 3]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_order_is_the_admin_lists_with_ties_by_id_ascending() {
+    // public-api.md §7.13: one expression sorts both lists, so they put
+    // names that differ in the same places, also those that ADR 0020 §4
+    // tells apart by a hair, and only equal ones the other way round.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let names = [
+            "Zsoldos Próba",
+            "dr. Alma Próba",
+            "Dr. Alma Próba",
+            "Dr. Dr. Alma Próba",
+            "DR. Alma Próba",
+            "Dr.Alma Próba",
+            "Dr.  Alma Próba",
+            "Csiga Próba",
+            "Cukor Próba",
+            "Dr. Őszi Próba",
+            "Ormos Próba",
+            "Dr. Drága Próba",
+        ];
+        for (id, name) in (1..).zip(names) {
+            colleague(db, id, name, None).await;
+        }
+        // The name of 3 once more, without the title and with it, and a
+        // colleague in the trash.
+        colleague(db, 21, "Alma Próba", None).await;
+        colleague(db, 22, "Dr. Alma Próba", None).await;
+        colleague(db, 23, "Alma Próba", None).await;
+        trash(db, 23).await;
+
+        let public: Vec<i64> = Model::live_in_public_order(db)
+            .await
+            .expect("the public list")
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        let (admin, total) = page(db, "").await;
+        assert_eq!((public.len(), total), (names.len() + 2, 14));
+        let tied = |ids: &[i64]| -> Vec<i64> {
+            let mut tied = ids.to_vec();
+            tied.retain(|id| [3, 21, 22].contains(id));
+            tied
+        };
+        assert_eq!(tied(&public), [3, 21, 22]);
+        assert_eq!(tied(&admin), [22, 21, 3]);
+        // With one id for the three equal names, the two lists are the same.
+        let by_name = |ids: &[i64]| -> Vec<i64> {
+            ids.iter()
+                .map(|&id| if tied(&[id]).is_empty() { id } else { 3 })
+                .collect()
+        };
+        assert_eq!(by_name(&public), by_name(&admin));
+        // Where the names stand.
+        let place = |id: i64| public.iter().position(|listed| *listed == id);
+        assert!(place(3) < place(9), "Alma before Cukor");
+        assert!(place(9) < place(8), "Cukor before Csiga");
+        // Only the exact prefix goes, and once: a title in another case or
+        // without the space, and a second one, count, so these stand among
+        // the names with D.
+        for with_d in [2, 4, 5, 6, 12] {
+            assert!(
+                place(8) < place(with_d) && place(with_d) < place(11),
+                "colleague {with_d}"
+            );
+        }
+        assert!(place(11) < place(10), "Ormos before Őszi");
+        assert_eq!(public.last(), Some(&1));
     })
     .await;
 }
