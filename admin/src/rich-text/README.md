@@ -118,11 +118,16 @@ fast-check documents with every kind of whitespace and U+0000, and the guard tha
 output never holds `rgb(` or `border-width:` and that prosemirror-model's
 `style` branch is unchanged. `src/test/stored-html.ts` has the `J` harness.
 `normaliser-round-trip.test.ts` is the importer's editor round trip
-(data-migration.md §12): `J(z) == z` for the outputs of the import
-normaliser's embed and image fixtures (`tests/fixtures/normalise/`, which
+(data-migration.md §12): `J(z) == z` for every output of the import
+normaliser's fixtures (`tests/fixtures/normalise/`, which
 `vitest.config.ts` lets Vite read too), the body with images without alt
-text among them; the other normaliser outputs join it with the rest of
-N5b. `embed-cases.test.ts` makes every embed of
+text among them. `structure-cases.test.ts` makes the stored form of the
+legacy bodies in `tests/fixtures/structure_cases.json` (tables, paragraphs,
+lists, marks and white space) with the paste filter's table step and a load;
+the importer's `tests/domain/structure_cases.rs` must write the same bytes,
+so a change to one of these rules changes the normaliser
+(`src/domain/normalise/tables.rs`, `structure.rs` and `text_blocks.rs`) and
+that file with it. `embed-cases.test.ts` makes every embed of
 `tests/fixtures/embed_cases.json` with the editor's own readers, insert
 commands and serialiser; the importer's `tests/domain/embed_cases.rs` must
 write the same bytes, so a change to what an embed stores changes the

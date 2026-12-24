@@ -21,8 +21,9 @@
 //!   hit, an `n5-` fixture an N5 hit, an `n5b-` fixture an N5b hit, an `n6-`
 //!   fixture an N6 hit or a dead-host occurrence, an `n7-` fixture an N7
 //!   hit or an unplanned removal, an `alt-` fixture an image without alt
-//!   text, and an `n0-`, `n8-` or `n9-` fixture no hit at all, because
-//!   parsing and writing are not rule hits;
+//!   text, an `n0-` or `n8-` fixture no hit but N5b's white space, because
+//!   parsing and writing are not rule hits, and an `n9-` fixture no hit at
+//!   all;
 //! - the text a reader reads is unchanged, `text(source) == text(target)`
 //!   (data-migration.md §10, V5(c)): the input and the expected file have
 //!   the same search text (ADR 0020 §2), which keeps every text node in
@@ -39,26 +40,24 @@
 //!   [`check_fixed_point`] checks with the normaliser's;
 //! - the expected file is in the editor's stored form as far as the runner
 //!   can see, no text node with a line feed, tab, form feed or carriage
-//!   return (editor.md §3.8 leaves none), unless the fixture is listed in
-//!   [`NOT_YET_EDITOR_FORM`];
+//!   return (editor.md §3.8 leaves none);
 //! - the inputs of [`CRLF_INPUTS`] still hold `\r\n`, so that N0's line-end
 //!   case stays tested whatever a checkout does to line ends (the
 //!   repository's `.gitattributes` also turns conversion off for them).
 //!
 //! The admin's editor round trip, the third check of N9, reads the same
-//! `.out.html` files (ADR 0013 §10, editor.md §13.4): so far the `n1-`,
-//! `n2-`, `n4-`, `n5b-` and `alt-` ones, in `admin/src/rich-text/normaliser-round-trip.test.ts`; the
-//! rest join it with N5b's structure rules. It must expect the outputs of
-//! [`NOT_YET_EDITOR_FORM`] to change. The fixtures are invented markup,
-//! never production content (CLAUDE.md, public-safety rules).
+//! `.out.html` files (ADR 0013 §10, editor.md §13.4), all of them, in
+//! `admin/src/rich-text/normaliser-round-trip.test.ts`. The fixtures are
+//! invented markup, never production content (CLAUDE.md, public-safety
+//! rules).
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use backend3::domain::{
     image_optimise::{Dimensions, ImageFormat, ImageHeader, PixelBudget, inspect},
     normalise::{
-        InlineImageFolder, InlineImages, NormaliseError, Normalised, Rule, Step, check_fixed_point,
-        normalise, normalise_with_images,
+        InlineImageFolder, InlineImages, NormaliseError, NormaliseReport, Normalised, Rule, Step,
+        check_fixed_point, normalise, normalise_with_images,
     },
     rich_text::{Sanitizer, html_to_search_text, integrity::ContentEntity},
 };
@@ -82,8 +81,10 @@ const UNPLANNED: &[(&str, &str)] = &[
          (N7-accept)",
     ),
     (
-        "n5-table-align",
-        "N5b gives the tables the content-v1 table shape, without the table width",
+        "n5b-attributes-for-review",
+        "no step plans them: the attributes of a heading that is split and of a list, a caption \
+         and a table that show nothing, and a column whose width no cell can take, which an \
+         editor reviews before the import may drop them (D146, D168, N7-accept)",
     ),
     (
         "n5b-image-sizing-dropped",
@@ -114,20 +115,6 @@ const UNPLANNED: &[(&str, &str)] = &[
         "n7-unplanned-removals",
         "no step plans them: Word's wrapper, classes, margin and font, which an editor reviews \
          before the import may drop them (N7-accept)",
-    ),
-];
-
-/// Fixtures whose output is content-v1 (it passes N9's sanitiser check) but
-/// not yet the form the editor stores, with the step that will make it so.
-/// The editor round trip would still change them.
-const NOT_YET_EDITOR_FORM: &[(&str, &str)] = &[
-    (
-        "n0-upper-case-markup",
-        "N5b's whitespace rule (editor.md §3.8) strips the line feed after the `<br>`",
-    ),
-    (
-        "n3-center-around-embed",
-        "N5b's whitespace rule removes the line feeds between the blocks",
     ),
 ];
 
@@ -163,7 +150,7 @@ fn fixtures_dir() -> PathBuf {
 
 /// Every fixture as `name -> (input, expected output)`. A missing half of a
 /// pair is an error, so a fixture cannot silently stop being checked.
-fn fixtures() -> BTreeMap<String, (String, String)> {
+pub(super) fn fixtures() -> BTreeMap<String, (String, String)> {
     let dir = fixtures_dir();
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
@@ -212,11 +199,6 @@ fn settle(body: &str, sanitizer: &Sanitizer) -> Result<Normalised, NormaliseErro
     normalise_with_images(body, sanitizer, InlineImages::PlannedIn(folder))
 }
 
-/// Whether `list` names the fixture `name`.
-fn listed(list: &[(&str, &str)], name: &str) -> bool {
-    list.iter().any(|(listed, _)| *listed == name)
-}
-
 /// The text nodes of `html` that hold a line feed, tab, form feed or
 /// carriage return, which the editor's whitespace rule never leaves in a
 /// stored body (editor.md §3.8).
@@ -245,6 +227,50 @@ fn assert_text_kept(name: &str, input: &str, expected: &str) {
         html_to_search_text(input),
         "{name}: the text a reader reads changed (V5(c))"
     );
+}
+
+/// Fails unless `report` shows the step that the fixture's name starts with
+/// (see the module documentation).
+fn assert_step_is_seen(name: &str, report: &NormaliseReport) {
+    let hits = |step| {
+        report
+            .hits()
+            .filter(|(rule, _)| rule.step() == step)
+            .count()
+    };
+    match name.split('-').next() {
+        Some("n0" | "n8") => assert!(
+            report
+                .hits()
+                .all(|(rule, _)| rule == Rule::WhiteSpaceCollapsed),
+            "{name}: {report:?}"
+        ),
+        Some("n9") => {
+            assert!(!report.has_hits(), "{name}: {report:?}");
+        }
+        Some("n1") => assert!(
+            hits(Step::N1) > 0 || report.has_unplanned_removals(),
+            "{name}: N1 neither changed nor left anything"
+        ),
+        Some("n2") => assert!(hits(Step::N2) > 0, "{name}: no N2 hit"),
+        Some("n3") => assert!(hits(Step::N3) > 0, "{name}: no N3 hit"),
+        Some("n4") => assert!(hits(Step::N4) > 0, "{name}: no N4 hit"),
+        Some("n5") => assert!(hits(Step::N5) > 0, "{name}: no N5 hit"),
+        Some("n5b") => assert!(hits(Step::N5b) > 0, "{name}: no N5b hit"),
+        Some("n6") => assert!(
+            hits(Step::N6) > 0 || !report.dead_host_kept().is_empty(),
+            "{name}: N6 neither rewrote nor reported anything"
+        ),
+        Some("n7") => assert!(
+            hits(Step::N7) > 0 || report.has_unplanned_removals(),
+            "{name}: N7 neither changed nor reported anything"
+        ),
+        Some("alt") => assert!(
+            !report.images_without_alt().is_empty(),
+            "{name}: no image without alt text"
+        ),
+        _ => panic!("{name}: the name starts with no step"),
+    }
 }
 
 #[test]
@@ -290,40 +316,7 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             "{name}: only an N4 fixture has inline images"
         );
 
-        let hits = |step| {
-            once.report
-                .hits()
-                .filter(|(rule, _)| rule.step() == step)
-                .count()
-        };
-        match name.split('-').next() {
-            Some("n0" | "n8" | "n9") => {
-                assert!(!once.report.has_hits(), "{name}: {:?}", once.report);
-            }
-            Some("n1") => assert!(
-                hits(Step::N1) > 0 || once.report.has_unplanned_removals(),
-                "{name}: N1 neither changed nor left anything"
-            ),
-            Some("n2") => assert!(hits(Step::N2) > 0, "{name}: no N2 hit"),
-            Some("n3") => assert!(hits(Step::N3) > 0, "{name}: no N3 hit"),
-            Some("n4") => assert!(hits(Step::N4) > 0, "{name}: no N4 hit"),
-            Some("n5") => assert!(hits(Step::N5) > 0, "{name}: no N5 hit"),
-            Some("n5b") => assert!(hits(Step::N5b) > 0, "{name}: no N5b hit"),
-            Some("n6") => assert!(
-                hits(Step::N6) > 0 || !once.report.dead_host_kept().is_empty(),
-                "{name}: N6 neither rewrote nor reported anything"
-            ),
-            Some("n7") => assert!(
-                hits(Step::N7) > 0 || once.report.has_unplanned_removals(),
-                "{name}: N7 neither changed nor reported anything"
-            ),
-            Some("alt") => assert!(
-                !once.report.images_without_alt().is_empty(),
-                "{name}: no image without alt text"
-            ),
-            _ => panic!("{name}: the name starts with no step"),
-        }
-
+        assert_step_is_seen(name, &once.report);
         assert_text_kept(name, input, expected);
 
         match UNPLANNED.iter().find(|(listed, _)| listed == name) {
@@ -345,14 +338,11 @@ fn every_fixture_comes_out_as_expected_and_stays_there() {
             "{name}: N9 fails"
         );
 
-        if !listed(NOT_YET_EDITOR_FORM, name) {
-            assert_eq!(
-                text_with_line_breaks(expected),
-                Vec::<String>::new(),
-                "{name}: the editor would strip these; list the fixture in NOT_YET_EDITOR_FORM \
-                 with the step that will"
-            );
-        }
+        assert_eq!(
+            text_with_line_breaks(expected),
+            Vec::<String>::new(),
+            "{name}: the editor would strip these"
+        );
     }
 }
 
@@ -488,7 +478,8 @@ fn the_production_shapes_report_what_the_sign_off_sheet_lists() {
         [
             (Rule::YoutubeIframeShaped, 1),
             (Rule::CenterUnwrapped, 1),
-            (Rule::EmbedWrapped, 1)
+            (Rule::EmbedWrapped, 1),
+            (Rule::BlockWhiteSpaceRemoved, 2)
         ]
     );
     let n3 = |name: &str| {
@@ -502,6 +493,7 @@ fn the_production_shapes_report_what_the_sign_off_sheet_lists() {
         .map(|rule| report.count(rule))
     };
     assert_eq!(n3("n3-center-alignment-dropped"), [0, 0, 1, 0]);
+    assert_eq!(n3("n3-center-parts-words"), [0, 0, 1, 0]);
     assert_eq!(n3("n3-center-unclear-alignment"), [1, 0, 0, 1]);
     assert_eq!(n3("n3-center-around-list-and-quote"), [0, 3, 0, 0]);
     assert_eq!(n3("n3-center-around-table"), [3, 0, 0, 0]);
@@ -603,6 +595,158 @@ const PLACED_EMBEDS: &[Hits<'_>] = &[
     ),
 ];
 
+/// The `n5b-` pairs of the tables and the structure with their hits: N5b's
+/// one for each thing that a rule changed (`Rule`'s documentation says what
+/// one hit of each stands for), and what N3, N5 and N7 do to the same body.
+const SHAPED_STRUCTURE: &[Hits<'_>] = &[
+    (
+        "n5b-table-width",
+        &[
+            (Rule::TableAlignDropped, 1),
+            (Rule::TableWidthDropped, 2),
+            (Rule::BlockWhiteSpaceRemoved, 12),
+            (Rule::BorderSideToNone, 4),
+            (Rule::StyleRespelled, 2),
+            (Rule::LockedMarkupAdded, 4),
+            (Rule::TableBorderDropped, 1),
+            (Rule::TableCellspacingDropped, 1),
+            (Rule::TableCellpaddingDropped, 1),
+        ],
+    ),
+    (
+        "n5b-table-ragged",
+        &[
+            (Rule::TableSpanCorrected, 3),
+            (Rule::TableCellAdded, 7),
+            (Rule::LockedMarkupAdded, 4),
+        ],
+    ),
+    (
+        "n5b-table-sections",
+        &[
+            (Rule::TableSectionsMerged, 3),
+            (Rule::TableSpanCorrected, 1),
+            (Rule::LockedMarkupAdded, 2),
+        ],
+    ),
+    (
+        "n5b-table-caption",
+        &[
+            (Rule::TableCaptionMoved, 3),
+            (Rule::TextBlockSplit, 1),
+            (Rule::BlockWhiteSpaceRemoved, 1),
+            (Rule::LockedMarkupAdded, 6),
+        ],
+    ),
+    (
+        "n5b-table-columns",
+        &[
+            (Rule::TableSectionsMerged, 1),
+            (Rule::TableColumnWidthMoved, 1),
+            (Rule::TableColumnsDropped, 1),
+            (Rule::StyleRespelled, 2),
+            (Rule::LockedMarkupAdded, 2),
+        ],
+    ),
+    (
+        "n5b-table-cell-attributes",
+        &[
+            (Rule::TableRowHeightMoved, 2),
+            (Rule::CellAttributeMapped, 7),
+            (Rule::CellAttributeDropped, 1),
+            (Rule::NamedColourToHex, 1),
+            (Rule::LengthToPx, 1),
+            (Rule::StyleRespelled, 2),
+            (Rule::LockedMarkupAdded, 2),
+        ],
+    ),
+    ("n5b-table-empty", &[(Rule::TableEmptyRemoved, 2)]),
+    (
+        "n5b-cell-content",
+        &[
+            (Rule::TableWidthDropped, 1),
+            (Rule::LooseContentWrapped, 1),
+            (Rule::ParagraphTightened, 6),
+            (Rule::CellAlignmentMoved, 1),
+            (Rule::StyleRespelled, 2),
+            (Rule::LockedMarkupAdded, 4),
+        ],
+    ),
+    (
+        "n5b-lists",
+        &[
+            (Rule::ListContentMoved, 2),
+            (Rule::ListEmptyRemoved, 1),
+            (Rule::ListItemWrapped, 1),
+            (Rule::ParagraphTightened, 1),
+            (Rule::ListItemParagraphAdded, 2),
+            (Rule::BlockWhiteSpaceRemoved, 1),
+        ],
+    ),
+    (
+        "n5b-paragraphs-tightened",
+        &[(Rule::ParagraphTightened, 2), (Rule::StyleRespelled, 1)],
+    ),
+    (
+        "n5b-loose-content",
+        &[
+            (Rule::LooseContentWrapped, 3),
+            (Rule::BlockWhiteSpaceRemoved, 1),
+            (Rule::WhiteSpaceCollapsed, 1),
+        ],
+    ),
+    ("n5b-white-space", &[(Rule::WhiteSpaceCollapsed, 2)]),
+    (
+        "n5b-empty-links",
+        &[
+            (Rule::WhiteSpaceCollapsed, 1),
+            (Rule::EmptyMarkDropped, 3),
+            (Rule::EmptyLinkDropped, 2),
+            (Rule::LockedMarkupAdded, 1),
+        ],
+    ),
+    (
+        "n5b-marks-nested",
+        &[
+            (Rule::NestedMarkUnwrapped, 3),
+            (Rule::BareSpanUnwrapped, 1),
+            (Rule::StyleRespelled, 1),
+        ],
+    ),
+    (
+        "n5b-marks-order",
+        &[
+            (Rule::ItalicHeadingToEm, 1),
+            (Rule::MarkReordered, 3),
+            (Rule::LockedMarkupAdded, 1),
+        ],
+    ),
+    (
+        "n5b-marks-joined",
+        &[(Rule::MarksJoined, 2), (Rule::LockedMarkupAdded, 1)],
+    ),
+    (
+        "n5b-mark-around-blocks",
+        &[
+            (Rule::MarkAroundBlockMoved, 2),
+            (Rule::NestedMarkUnwrapped, 1),
+            (Rule::LockedMarkupAdded, 4),
+        ],
+    ),
+    ("n5b-heading-with-blocks", &[(Rule::TextBlockSplit, 1)]),
+    (
+        "n5b-attributes-for-review",
+        &[
+            (Rule::TableCaptionMoved, 1),
+            (Rule::TableEmptyRemoved, 1),
+            (Rule::TextBlockSplit, 1),
+            (Rule::ListEmptyRemoved, 1),
+            (Rule::BlockWhiteSpaceRemoved, 1),
+            (Rule::LockedMarkupAdded, 2),
+        ],
+    ),
+];
+
 /// Fails unless each fixture of `expected` has exactly the hits given with
 /// it, every fixture named after one of `steps` is in `expected`, and every
 /// rule of `steps` has a fixture there.
@@ -635,11 +779,12 @@ fn assert_hits_of_steps(expected: &[Hits<'_>], steps: &[Step]) {
 }
 
 #[test]
-fn each_image_fixture_counts_its_rules() {
-    // The exact hits of each `n5b-` pair: one per image and rule, so the
-    // run report's N5b counts are image counts (data-migration.md §7.1,
-    // "7 floated images", "about 11 images inside headings, inline
-    // formatting or links").
+fn each_n5b_fixture_counts_its_rules() {
+    // The exact hits of each `n5b-` pair. The images' are one per image and
+    // rule, so the run report's N5b counts are image counts
+    // (data-migration.md §7.1, "7 floated images", "about 11 images inside
+    // headings, inline formatting or links"), and a table that loses its
+    // width counts once ("82 table widths").
     let sized = [(Rule::ImageHeightAuto, 1), (Rule::ImageShaped, 1)];
     let moved = |count| {
         [
@@ -716,7 +861,10 @@ fn each_image_fixture_counts_its_rules() {
             ],
         ),
     ];
-    assert_hits_of_steps(&[images, PLACED_EMBEDS].concat(), &[Step::N5b]);
+    assert_hits_of_steps(
+        &[images, PLACED_EMBEDS, SHAPED_STRUCTURE].concat(),
+        &[Step::N5b],
+    );
 }
 
 #[test]
@@ -821,11 +969,11 @@ fn each_embed_fixture_counts_its_rules() {
 }
 
 #[test]
-fn the_image_fixtures_for_review_list_what_n7_removes() {
-    // What N7 removes from the images that no step planned, so that the
-    // import stops on these rows until an `N7-accept` entry accepts them:
-    // what N5b leaves for N7's review (D168), and a width over the bound
-    // (reading (e)).
+fn the_n5b_fixtures_for_review_list_what_n7_removes() {
+    // What N7 removes that no step planned, so that the import stops on
+    // these rows until an `N7-accept` entry accepts them: what N5b leaves
+    // for N7's review (D168), and an image's width over the bound (reading
+    // (e)).
     let fixtures = fixtures();
     let sanitizer = sanitizer();
     let unplanned = |name: &str| -> Vec<(String, usize)> {
@@ -854,7 +1002,22 @@ fn the_image_fixtures_for_review_list_what_n7_removes() {
         unplanned("n5b-image-width-over-bound"),
         [("style_declaration_rejected img[style] width".to_owned(), 1)]
     );
-    // These two are the `n5b-` pairs in UNPLANNED.
+    // Each once: the heading is split into two, and the empty caption, list
+    // and table are gone.
+    assert_eq!(
+        unplanned("n5b-attributes-for-review"),
+        [
+            "element_unwrapped col",
+            "element_unwrapped colgroup",
+            "attribute_not_allowed h2[align]",
+            "attribute_not_allowed h2[class]",
+            "attribute_not_allowed p[id]",
+            "attribute_not_allowed table[class]",
+            "attribute_not_allowed ul[class]",
+        ]
+        .map(|removal| (removal.to_owned(), 1))
+    );
+    // These are the `n5b-` pairs in UNPLANNED.
     let listed: Vec<_> = UNPLANNED
         .iter()
         .map(|(name, _)| *name)
@@ -862,7 +1025,11 @@ fn the_image_fixtures_for_review_list_what_n7_removes() {
         .collect();
     assert_eq!(
         listed,
-        ["n5b-image-sizing-dropped", "n5b-image-width-over-bound"]
+        [
+            "n5b-attributes-for-review",
+            "n5b-image-sizing-dropped",
+            "n5b-image-width-over-bound"
+        ]
     );
 }
 
@@ -1069,7 +1236,7 @@ fn the_fixture_names_and_lists_describe_their_cases() {
             "{name}: start with the step it shows, one of {PREFIXES:?}"
         );
     }
-    for (name, _) in UNPLANNED.iter().chain(NOT_YET_EDITOR_FORM) {
+    for (name, _) in UNPLANNED {
         assert!(
             fixtures.contains_key(*name),
             "{name} is listed but has no fixture"

@@ -5,14 +5,16 @@
 //! live next to the code in `src/domain/normalise/`. These tests run the
 //! hand-written before-and-after fixtures of `tests/fixtures/normalise/`,
 //! one or more per rule, which reproduce the production shapes the
-//! normaliser meets, and the embeds that the admin's editor stored
-//! (`editor_embeds`). Reading them needs the file system, so these tests
-//! cannot live in the pure `src/domain/` (ADR 0008).
+//! normaliser meets, and the bodies that the admin's editor stored
+//! (`editor_bodies`). No expected output may hold legacy markup
+//! (`legacy_markup`, check V6). Reading them needs the file system, so these
+//! tests cannot live in the pure `src/domain/` (ADR 0008).
 
 use backend3::domain::rich_text::{SanitizePolicy, Sanitizer};
 
-mod editor_embeds;
+mod editor_bodies;
 mod fixtures;
+mod legacy_markup;
 
 /// The content-v1 sanitiser, which N7 runs.
 fn sanitizer() -> Sanitizer {

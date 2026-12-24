@@ -17,9 +17,10 @@ bare iframes: YouTube, padlet and other services), `n3-` (`<center>`), `n4-`
 that a paste left, which is removed), `n5-` (legacy
 presentational markup: the block rules (`p[align]`, `table[align]`, `h5` and
 `h6`, the italic `h2`, `p[lang]`) and the inline marks), `n5b-` (the
-content-v1 layout, so far its image and embed rules: the canonical image
-paragraph, the float, the legacy height, and the place of the images and the
-embeds), `n6-` (the dead
+content-v1 layout: the canonical image paragraph, the float, the legacy
+height, and the place of the images and the embeds; the tables; and the
+structure, which is the paragraphs, the lists, the marks, the empty links and
+the white space), `n6-` (the dead
 host's links), `n7-` (the sanitiser: one fixture per planned N7 rule, named
 after it, `n7-` and the rule's name with `-` for `_`, and one whose removals
 no step plans), `n8-` (the serialisation: only five character references
@@ -44,30 +45,32 @@ removes something that no step planned is listed in the runner's
 every other fixture must have no unplanned removal. An image wider than
 2000 px is one of them: N5b keeps the legacy width for N7 to drop, so the
 import stops on the body until a policy change raises the bound or an
-`N7-accept` entry lets the width go (editor.md §16 item 5). The runner also
+`N7-accept` entry lets the width go (editor.md §16 item 5). The attributes
+of `n5b-attributes-for-review` are others: the elements that carry them
+leave the body, and N7 still lists each once (D146, D168). The runner also
 pins the N7 counts of each `n7-` fixture: its own rule, and the locked
 markup that a legacy table or link gets beside it.
 
 The `.out.html` files are also the bodies that the admin's editor round trip
 (ADR 0013 §10, editor.md §13.4) loads and saves, so each one is written in
-the editor's stored form wherever the steps in place allow it. An output
-that the editor would still change is listed in the runner's
-`NOT_YET_EDITOR_FORM` with the step that will settle it, and the runner
-fails on an unlisted output with a line feed, tab or form feed in its text,
-which the editor's whitespace rule (editor.md §3.8) never leaves.
+the editor's stored form. The runner fails on an output with a line feed, tab
+or form feed in its text, which the editor's whitespace rule (editor.md §3.8)
+never leaves.
 
-The admin's suite loads the `n1-`, `n2-`, `n4-`, `n5b-` and `alt-` outputs into the
-editor and asserts that it saves each byte for byte
+`tests/normalise/legacy_markup.rs` counts the legacy markup of check V6
+(data-migration.md §10) in every `.out.html`, and there is none.
+
+The admin's suite loads every output into the editor and asserts that it
+saves each byte for byte
 (`admin/src/rich-text/normaliser-round-trip.test.ts`, data-migration.md
-§12); the other outputs join that test with N5b's structure rules
-(normaliser-tables).
-An output of these steps is therefore written in the editor's stored form:
-canonical tables and links in the input, and no white space left beside a
-moved image or embed, which only N5b's whitespace rule removes. That the
-embeds are the ones the editor itself writes, and not only ones that it
-keeps, is the work of `tests/fixtures/embed_cases.json`, whose cases both
-suites make (`tests/domain/embed_cases.rs`,
-`admin/src/rich-text/embed-cases.test.ts`).
+§12). That the embeds are the ones the editor itself writes, and not only
+ones that it keeps, is the work of `tests/fixtures/embed_cases.json`, whose
+cases both suites make (`tests/domain/embed_cases.rs`,
+`admin/src/rich-text/embed-cases.test.ts`). `tests/fixtures/structure_cases.json`
+does the same for the tables, the paragraphs, the lists, the marks and the
+white space (`tests/domain/structure_cases.rs`,
+`admin/src/rich-text/structure-cases.test.ts`): a rule of N5b that the editor
+has too gets a case there as well.
 
 Some inputs hold `\r\n` line ends on purpose (`n0-upper-case-markup`,
 `n3-center-around-embed`, listed in the runner's `CRLF_INPUTS`).
@@ -76,7 +79,7 @@ runner fails if one of those loses its `\r\n`.
 
 ## Adding a fixture
 
-- Every rule a later slice adds (N5b's structure rules) gets at least one
+- Every rule a later slice adds gets at least one
   pair here, with its step as the prefix. The runner pins the exact hits of
   each `n1-`, `n2-` and `n4-` pair, fails on one that it does not list, and
   fails when an N1, N2 or N4 rule has no pair. It pins the exact hits of each
@@ -97,17 +100,5 @@ runner fails if one of those loses its `\r\n`.
 
 ## When an expected output changes
 
-Later steps change these outputs, and the admin round trip must expect
-them to:
-
-- N5b gives the two tables of `n5-table-align` the content-v1 table shape
-  (no table width, the locked `border-collapse`, `max-width` and `tbody`
-  declarations, which N7 already adds), and drops the table width, which N7
-  now drops unplanned (`UNPLANNED`);
-- N5b's whitespace rule removes the line feeds left between the blocks of
-  `n3-center-around-embed`, and the one after the `<br>` inside the
-  paragraph of `n0-upper-case-markup` (`NOT_YET_EDITOR_FORM`).
-
-The PR that makes such a change updates the `.out.html` files in the same
-PR, removes the fixtures it settles from `UNPLANNED` or
-`NOT_YET_EDITOR_FORM`, and says why in its body.
+The PR that changes an expected output updates the `.out.html` file, removes
+a fixture that it settles from `UNPLANNED`, and says why in its body.

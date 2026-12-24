@@ -113,6 +113,7 @@ use scraper::{Html, Node};
 use url::Url;
 
 use super::dom;
+use super::kinds;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::sanitize_style;
 use crate::domain::rich_text::policy::{
@@ -358,7 +359,8 @@ fn convert_wrapper(
         && content.text.is_empty()
     {
         shape(html, *iframe, embed, true);
-        dom::replace(html, wrapper, *iframe);
+        // The iframe does not part the words beside the wrapper: N5b moves it.
+        kinds::remove_block(html, wrapper, |html| dom::replace(html, wrapper, *iframe));
         report.record(embed.provider.oembed_rule());
         record_options(embed, report);
         return;

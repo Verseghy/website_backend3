@@ -94,9 +94,7 @@
 //! `strong` and `em` as much as to the renamed marks, so N5b does them, as
 //! the maintainer decided (D147): data-migration.md §7.1's N5b row (4) and
 //! editor.md §9 give the four rules. N5b runs them after its image and embed
-//! moves, which can leave a mark empty. Until N5b has them, the editor round
-//! trip of N9 (data-migration.md §10 V13, editor.md §13.4) finds any body
-//! where they would change the bytes.
+//! moves, which can leave a mark empty (`text_blocks.rs`).
 //!
 //! **After N3 and N5's block rules.** N5 runs after N3 in each pass
 //! (data-migration.md §7.1), and its inline rules run right after its block
@@ -129,16 +127,17 @@
 //!   the first child of a `pre` or `listing` become the first text of that
 //!   element. The parser drops one line feed there at each parse, and
 //!   html5ever's serialiser does not write one back. N7's parse in the same
-//!   pass drops the first one, and its sanitiser unwraps the `pre` or
-//!   `listing`, which content-v1 does not have, so the other line feeds
-//!   stay as text and the body settles; the unwrapped element is an
-//!   unplanned removal that an editor reviews. Before N7 ran in the pass, a
+//!   pass drops the first one, N5b's whitespace rule strips the others, and
+//!   the sanitiser unwraps the `pre` or `listing`, which content-v1 does not
+//!   have, so the body settles; the unwrapped element is an unplanned
+//!   removal that an editor reviews. Before N7 ran in the pass, a
 //!   body with two or more such line feeds did not settle and was refused
 //!   (data-migration.md §7.4).
 //! - A heading in an unwrapped `big` or `span[dir]` inside another heading
-//!   ends the outer heading when it is parsed again, which leaves that one
-//!   empty: `<h2><span dir="ltr"><h3>x</h3></span></h2>` becomes
-//!   `<h2></h2><h3>x</h3>`.
+//!   would end the outer heading when it is parsed again, and leave that one
+//!   empty (`<h2></h2><h3>x</h3>`). N5b's structure rules split the outer
+//!   heading around the inner one first, and
+//!   `<h2><span dir="ltr"><h3>x</h3></span></h2>` becomes `<h3>x</h3>`.
 //!
 //! The text is kept in both. The renamed marks stay elements, so they move
 //! nothing.
@@ -302,6 +301,8 @@ pub(super) fn without_class(classes: &str, class: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::blocks::map_blocks;
+    use super::super::shapes::tests::words_stay;
     use super::super::{Rule, normalise};
     use super::*;
     use crate::domain::rich_text::{SanitizePolicy, Sanitizer};
@@ -715,10 +716,17 @@ mod tests {
         // then removes the kept `class` as nothing planned (D146).
         let raw = r#"<h2 style="font-style: italic"><i>a</i> <i class="x">b</i></h2>"#;
         let out = normalise(raw, &SANITIZER).expect("a body that settles");
-        assert_eq!(out.html, "<h2><em>a <em>b</em></em></h2>");
+        assert_eq!(out.html, "<h2><em>a b</em></h2>");
+        // N5b unwraps the `em` in the `em`, and drops what it left of it for
+        // N7 once N7 has seen the `class`.
         assert_eq!(
             out.report.hits().collect::<Vec<_>>(),
-            [(Rule::ItalicHeadingToEm, 1), (Rule::IToEm, 1)]
+            [
+                (Rule::ItalicHeadingToEm, 1),
+                (Rule::IToEm, 1),
+                (Rule::NestedMarkUnwrapped, 1),
+                (Rule::EmptyMarkDropped, 1)
+            ]
         );
         assert_eq!(
             out.report
@@ -736,17 +744,26 @@ mod tests {
         // white space, which is still the `span` when the block rules run
         // first; the `span[dir]` rule then unwraps it inside the `em`, so the
         // `em` starts with the span's blank text. The inline rules first
-        // would leave the blank text outside: `<h2> <em>a</em></h2>`. Both
-        // are fixed points, and N5b's whitespace rule (editor.md §3.8),
-        // which strips white space at the start of a textblock, turns
-        // either into `<h2><em>a</em></h2>`. Pinned, so that a change of
-        // the order fails here too.
+        // would leave the blank text outside: `<h2> <em>a</em></h2>`.
+        // Pinned on N5's rules alone, so that a change of the order fails
+        // here too: N5b's whitespace rule (editor.md §3.8), which strips
+        // white space at the start of a textblock, turns either into
+        // `<h2><em>a</em></h2>`.
         let raw = r#"<h2 style="font-style: italic"><span dir="ltr"> </span>a</h2>"#;
+        let mut html = dom::parse(raw);
+        let mut report = NormaliseReport::default();
+        map_blocks(&mut html, &mut report);
+        map_marks(&mut html, &mut report);
+        assert_eq!(dom::serialise(&html), "<h2><em> a</em></h2>");
         let out = normalise(raw, &SANITIZER).expect("a body that settles");
-        assert_eq!(out.html, "<h2><em> a</em></h2>");
+        assert_eq!(out.html, "<h2><em>a</em></h2>");
         assert_eq!(
             out.report.hits().collect::<Vec<_>>(),
-            [(Rule::ItalicHeadingToEm, 1), (Rule::SpanDirUnwrapped, 1)]
+            [
+                (Rule::ItalicHeadingToEm, 1),
+                (Rule::SpanDirUnwrapped, 1),
+                (Rule::WhiteSpaceCollapsed, 1)
+            ]
         );
         let again = normalise(&out.html, &SANITIZER).expect("the output settles");
         assert_eq!(again.html, out.html);
@@ -760,23 +777,20 @@ mod tests {
         // parser drops one there at each parse, and html5ever's serialiser
         // does not write it back. N7's parse in the same pass drops the
         // first one, and its sanitiser unwraps the `pre` or `listing`,
-        // which content-v1 does not have, so the rest stay as text and the
-        // body settles. Before N7 ran in the pass, two or more kept the
-        // body from settling; the unwrapped element is an unplanned
-        // removal, which puts the body in front of an editor.
-        for (raw, out, unwrapped) in [
-            ("<pre><big>\nx</big></pre>", "x", "pre"),
-            ("<pre><span dir=\"ltr\">\nx</span></pre>", "x", "pre"),
-            ("<pre><big>\n\nx</big></pre>", "\nx", "pre"),
-            (
-                "<pre><span dir=\"ltr\">\n\n\nx</span></pre>",
-                "\n\nx",
-                "pre",
-            ),
-            ("<listing><big>\n\nx</big></listing>", "\nx", "listing"),
+        // which content-v1 does not have, so the body settles. Before N7
+        // ran in the pass, two or more kept the body from settling; the
+        // unwrapped element is an unplanned removal, which puts the body in
+        // front of an editor. The line feeds themselves go: N5b puts the
+        // text into a paragraph and strips the white space at its start.
+        for (raw, unwrapped) in [
+            ("<pre><big>\nx</big></pre>", "pre"),
+            ("<pre><span dir=\"ltr\">\nx</span></pre>", "pre"),
+            ("<pre><big>\n\nx</big></pre>", "pre"),
+            ("<pre><span dir=\"ltr\">\n\n\nx</span></pre>", "pre"),
+            ("<listing><big>\n\nx</big></listing>", "listing"),
         ] {
             let normalised = normalise(raw, &SANITIZER).expect("a body that settles");
-            assert_eq!(normalised.html, out, "{raw:?}");
+            assert_eq!(normalised.html, "<p>x</p>", "{raw:?}");
             assert_eq!(
                 normalised
                     .report
@@ -792,27 +806,23 @@ mod tests {
                 "{raw:?}"
             );
         }
-        // Not first in the `pre`, the line feeds stay.
+        // Not first in the `pre`, the line feeds part the words.
         assert_eq!(
             normalised("<pre>a<big>\n\nx</big></pre>"),
-            Ok("a\n\nx".to_owned())
+            Ok("<p>a x</p>".to_owned())
         );
         // A renamed mark stays an element, so it moves nothing.
         assert_eq!(
             normalised("<pre><b>\n\n\nx</b></pre>"),
-            Ok("<strong>\n\n\nx</strong>".to_owned())
+            Ok("<p><strong>x</strong></p>".to_owned())
         );
-        // A heading in an unwrapped mark inside another heading ends the
-        // outer one when parsed again, which is left empty.
+        // A heading in an unwrapped mark inside another heading would end
+        // the outer one when parsed again; N5b splits that one first.
         for raw in [
             r#"<h2><span dir="ltr"><h3>x</h3></span></h2>"#,
             "<h2><big><h3>x</h3></big></h2>",
         ] {
-            assert_eq!(
-                normalised(raw),
-                Ok("<h2></h2><h3>x</h3>".to_owned()),
-                "{raw:?}"
-            );
+            assert_eq!(normalised(raw), Ok("<h3>x</h3>".to_owned()), "{raw:?}");
         }
     }
 
@@ -1046,13 +1056,14 @@ mod tests {
             prop_assert_eq!(text(&html), before);
         }
 
-        // V5(c) through the whole normaliser: text(source) == text(target).
+        // V5(c) through the whole normaliser: text(source) == text(target),
+        // word by word, because N5b collapses white space.
         #[test]
         fn the_text_a_reader_reads_is_unchanged(raw in arb_plain_legacy()) {
             let out = normalise(&raw, &SANITIZER).map_err(|error| {
                 TestCaseError::fail(format!("{raw:?} was refused: {error}"))
             })?;
-            prop_assert_eq!(text(&dom::parse(&out.html)), text(&dom::parse(&raw)), "{:?}", out.html);
+            words_stay(&raw, &out.html)?;
         }
 
         // Every mapped element is counted once, under its own rule.

@@ -907,7 +907,11 @@ async fn every_refused_argument_is_named_and_nothing_is_read_or_written() {
 async fn a_refused_body_is_left_as_it_is_and_fails_the_run_after_the_others() {
     with_app(|_router, ctx| async move {
         // Nested deeper than settings.rich_text.max_nesting_depth (256).
-        let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        let deep = format!(
+            "{}x{}",
+            "<blockquote>".repeat(300),
+            "</blockquote>".repeat(300)
+        );
         insert_post(&ctx, 1, Some(&deep), None, None).await;
         insert_post(&ctx, 2, Some(FIXED), None, None).await;
         let deep_before = all_posts(&ctx).await.remove(0);

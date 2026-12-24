@@ -1495,10 +1495,18 @@ mod tests {
 
     #[test]
     fn a_body_that_nests_too_deep_is_refused_with_the_read_path_s_reason() {
-        let body = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        let body = format!(
+            "{}x{}",
+            "<blockquote>".repeat(300),
+            "</blockquote>".repeat(300)
+        );
         let refusal = renormalise(&body, &SANITIZER).expect_err("too deep");
         assert_eq!(refusal.reason, ReadRefusal::ContentTooDeep);
-        assert!(!refusal.detail.contains("<div>"), "{}", refusal.detail);
+        assert!(
+            !refusal.detail.contains("<blockquote>"),
+            "{}",
+            refusal.detail
+        );
     }
 
     #[test]

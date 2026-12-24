@@ -881,9 +881,10 @@ export function readDeclarations(style: string): Declarations {
  * hints (`extensions/site-table.ts`, editor.md §4.3 row 7): a hint gives
  * way to a declaration of its property even when the server cannot store
  * that declaration's value (`width: 50%`), because a browser shows the
- * declaration, not the hint. The server reads no hint, so it has no
- * counterpart of this function; the importer's normaliser, which reads
- * the hints, needs one.
+ * declaration, not the hint. The server's sanitiser reads no hint. The
+ * importer's normaliser does, with a counterpart of this function
+ * (`declared_name` in `src/domain/normalise/sanitise.rs`, which `tables.rs`
+ * calls for the same hints).
  *
  * Declarations are split off as {@link readDeclarations} splits them, at
  * each top-level `;`, with two differences that follow CSS rather than the

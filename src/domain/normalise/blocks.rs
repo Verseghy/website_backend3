@@ -142,12 +142,13 @@ use cssparser::{Delimiter, ParseError, Parser, Token};
 use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
 use html5ever::local_name;
+use scraper::node::Element;
 use scraper::{Html, Node};
 
 use super::center::{Alignment, BLOCKS, style_alignment};
 use super::dom;
 use super::report::{NormaliseReport, Rule};
-use crate::domain::rich_text::css::declarations::{self, Component};
+use crate::domain::rich_text::css::declarations::{self, Component, Declaration};
 
 /// The values of a paragraph's `align` attribute that a browser maps to
 /// `text-align`, each also the keyword N5 writes (WHATWG HTML, "Rendering",
@@ -527,6 +528,52 @@ pub(super) fn declaration_texts(style: &str) -> Vec<(&str, bool)> {
         texts.push((text, ended));
     }
     texts
+}
+
+/// Cuts every declaration of one of `properties` out of the `style` of
+/// `element`, and returns what the cut ones said, in their order. The rest
+/// of the `style` stays byte for byte for N7 ([`join_declarations`]), and a
+/// `style` left with nothing goes. A declaration that the sanitiser's reader
+/// cannot read stays, whatever it names, for N7's review.
+///
+/// - `element`: the element to change.
+/// - `properties`: lower-case property names.
+pub(super) fn cut_declarations(element: &mut Element, properties: &[&str]) -> Vec<Declaration> {
+    let Some(style) = element.attr("style") else {
+        return Vec::new();
+    };
+    let mut cut = Vec::new();
+    let mut kept = Vec::new();
+    for (text, ended) in declaration_texts(style) {
+        match read_one(text) {
+            Some(declaration) if properties.contains(&declaration.name.as_str()) => {
+                cut.push(declaration);
+            }
+            _ => kept.push((text, ended)),
+        }
+    }
+    if cut.is_empty() {
+        return cut;
+    }
+    let rest = join_declarations(&kept);
+    if rest.is_empty() {
+        dom::remove_attribute(element, "style");
+    } else {
+        dom::set_attribute(element, "style", &rest);
+    }
+    cut
+}
+
+/// The declaration that `text` holds, or `None` when it holds none or one
+/// that the sanitiser's reader cannot read.
+///
+/// - `text`: one declaration as [`declaration_texts`] cuts it.
+fn read_one(text: &str) -> Option<Declaration> {
+    let read = declarations::read(text);
+    if read.unreadable > 0 {
+        return None;
+    }
+    read.read.into_iter().next()
 }
 
 /// What the declaration `text` says about `font-style`, as the sanitiser's
@@ -1016,7 +1063,8 @@ mod tests {
         // inner link out of the outer one, taking the inner `h5` with it,
         // and only the `em` around that `h5` keeps the next parse from
         // closing the outer `h5` at its start tag. Unwrapped, the body
-        // changed in every pass and was refused.
+        // changed in every pass and was refused. N5b's structure rules leave
+        // the empty links and marks out of what is stored.
         let body = concat!(
             r#"<a href="/x"><h5><center><ol><li><h2 style="font-style:italic"><div>"#,
             r#"<blockquote><h5><em><h5><a href="/x">"#,
@@ -1025,13 +1073,12 @@ mod tests {
         let again = normalise(&out.html, &sanitizer()).expect("the output settles");
         assert_eq!(again.html, out.html);
         assert!(!again.report.has_hits(), "{:?}", again.report);
-        assert!(
-            out.html.contains(concat!(
-                r#"<em><h4><a href="/x" target="_blank" rel="noopener noreferrer"></a>"#,
-                r#"<a href="/x" target="_blank" rel="noopener noreferrer"></a></h4></em>"#
-            )),
-            "{}",
-            out.html
+        assert_eq!(
+            out.html,
+            concat!(
+                r#"<ol><li><p style="text-align: center"></p>"#,
+                "<blockquote><h4></h4></blockquote></li></ol>"
+            )
         );
         assert_eq!(out.report.count(Rule::ItalicHeadingToEm), 1);
     }

@@ -8,26 +8,21 @@ import { normaliserOutputs, storedHtmlHarness } from "@/test/stored-html"
  * importer's fixtures"; ADR 0013 §10): loading an output into the editor
  * and saving it returns it byte for byte, the third check of N9.
  *
- * It covers the outputs of N1 and N2 (`n1-`, `n2-`), whose embeds must be
- * the editor's own nodes, those of N4 (`n4-`), whose inline images became
- * files, those of N5b's image and embed rules (`n5b-`) and the body with
- * images without alt text (`alt-`), whose missing and blank alts the
- * editor keeps on load (ADR 0013 §2). The other fixture
- * outputs still hold shapes that only N5b's structure rules bring into the
- * editor's stored form (`tests/fixtures/normalise/README.md`), and join
- * this test with them.
+ * It covers every output, whatever step its fixture shows: since N5b's table
+ * and structure rules run in each pass, every body that the normaliser
+ * accepts is in the form that the editor stores. `structure-cases.test.ts`
+ * also makes that form from the legacy bodies with the editor's own code.
  * An image wider than content-v1's 2000 px bound is covered too: N7 drops
  * its width for review, and what is left is the editor's own form.
  */
-const COVERED = /^(n1|n2|n4|n5b|alt)-/
-
 const harness = storedHtmlHarness()
 afterAll(() => harness.destroy())
 
 const OUTPUTS = normaliserOutputs()
-const ROUND_TRIP = OUTPUTS.filter(({ name }) => COVERED.test(name)).map(
-  ({ name, html }): [string, string] => [name, html]
-)
+const ROUND_TRIP = OUTPUTS.map(({ name, html }): [string, string] => [
+  name,
+  html,
+])
 
 /**
  * The output of the fixture `name`.
@@ -47,17 +42,13 @@ function output(name: string): string {
 }
 
 describe("the editor round trip of the normaliser's outputs", () => {
-  it("covers every embed and image fixture and the body without alt text", () => {
+  it("covers the steps whose shapes the editor changes on a load", () => {
     const names = ROUND_TRIP.map(([name]) => name)
     expect(names).toContain("alt-missing-and-blank")
     expect(names).toContain("n5b-image-without-alt")
     expect(names).toContain("n5b-image-width-over-bound")
-    for (const prefix of ["n1-", "n2-", "n4-", "n5b-"]) {
-      const covered = names.filter((name) => name.startsWith(prefix))
-      expect(covered.length).toBeGreaterThan(0)
-      expect(covered.length).toBe(
-        OUTPUTS.filter(({ name }) => name.startsWith(prefix)).length
-      )
+    for (const prefix of ["n0-", "n1-", "n2-", "n3-", "n4-", "n5-", "n5b-"]) {
+      expect(names.some((name) => name.startsWith(prefix))).toBe(true)
     }
   })
 

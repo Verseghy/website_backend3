@@ -1909,7 +1909,11 @@ mod tests {
         assert_eq!(stored.html(), "<p>Kész</p>");
         assert_eq!(diff, None);
 
-        let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        let deep = format!(
+            "{}x{}",
+            "<blockquote>".repeat(300),
+            "</blockquote>".repeat(300)
+        );
         let refused = sanitising
             .renormalise(ContentEntity::Posts, 6, deep)
             .await
