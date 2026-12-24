@@ -76,8 +76,9 @@ declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     siteImage: {
       /**
-       * Inserts an image at the selection at its natural width, at most the
-       * column's 700 px, with its natural aspect ratio.
+       * Inserts an image after the selection, whose content stays, at its
+       * natural width, at most the column's 700 px, with its natural aspect
+       * ratio.
        *
        * @param image - the stored path, the alt text and the natural size.
        * @returns `false`, changing nothing, when the server would refuse
@@ -249,7 +250,11 @@ export function createSiteImage(policy: RichTextPolicy) {
               uploadState: null,
               localKey: null,
             }
-            return commands.insertContent({ type: this.name, attrs })
+            // Where an uploaded image goes too (`MediaButtons.tsx`).
+            return commands.insertContentAt(tr.selection.to, {
+              type: this.name,
+              attrs,
+            })
           },
       }
     },

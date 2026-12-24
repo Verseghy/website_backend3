@@ -376,6 +376,8 @@ write their images into that directory,
 and `admin/e2e/media.spec.ts`, `admin/e2e/media-rename-move.spec.ts` and `admin/e2e/media-trash.spec.ts`, the media library's tests, each in a folder of its own below `uploads/`, and `admin/e2e/diaktoll.spec.ts`, which picks an issue's PDF and cover from the library, their files.
 `admin/e2e/image-alt-and-canary.spec.ts` copies an image into the folder of
 its post below `uploads/posts/`.
+`admin/e2e/editor-library.spec.ts` picks its PDF and its image from a folder of
+its own below `uploads/`.
 `admin/e2e/banners.spec.ts` writes the one image that its banners name, which
 it never removes, so that a banner left by an interrupted run keeps it.
 `admin/e2e/storage.spec.ts` writes its files there too and opens them in

@@ -6,6 +6,12 @@
  * from the keyboard presses Enter to choose and Tab to go on, without a pause
  * between the two.
  *
+ * The media library over the body editor's link form
+ * (`src/components/site-rich-text/LinkPopover.tsx`) follows the same two
+ * rules. It is a modal dialog, which nothing outside can take the focus from,
+ * so the form gives the focus back without asking where it is, and shares
+ * only {@link repeatsEnter}.
+ *
  * Why Base UI's popover alone is not enough:
  *
  * - **The focus goes back late.** The popover gives it back to the button
