@@ -158,6 +158,7 @@ use crate::{
         owned_files::column_values,
         posts::{LIST, PostFlags, PostInput, PostInputError},
         rich_text::integrity::ContentEntity,
+        sitemap::SitemapEffect,
         storage_rules, v1_params,
     },
     dtos::{
@@ -181,7 +182,10 @@ use crate::{
         posts::{self, EditedImages, PostEdit, PostRow},
         stale_save::{self, BasedOn},
     },
-    workers::delete_owned_files::{commit_then_enqueue, owned_files},
+    workers::{
+        delete_owned_files::{commit_then_enqueue, owned_files},
+        generate_sitemap,
+    },
 };
 
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
@@ -579,7 +583,7 @@ pub async fn create(
     let request_id = request_id_of(request_id);
     // A post whose fields are refused is no upload, so it is counted from here.
     let record = uploads.metrics.start();
-    match save_new(&ctx.db, &uploads, actor, request_id, &input, multipart).await {
+    match save_new(&ctx, &uploads, actor, request_id, &input, multipart).await {
         Ok((post, stored)) => {
             record.stored(
                 stored.received_bytes,
@@ -629,7 +633,8 @@ async fn new_post(
 /// Stores the file of a new post and creates the post with it: the saved post
 /// and its file.
 ///
-/// - `db`: the pool. No connection is held while the file arrives and is
+/// - `ctx`: the application context: the pool, and the queue for the
+///   sitemap's job. No connection is held while the file arrives and is
 ///   optimised, which can take minutes.
 /// - `uploads`: the upload handles.
 /// - `actor`: who creates the post.
@@ -637,7 +642,7 @@ async fn new_post(
 /// - `input`: the checked fields.
 /// - `multipart`: the request's reader, after [`new_post`].
 async fn save_new(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     uploads: &MediaUploads,
     actor: Actor,
     request_id: Option<String>,
@@ -654,10 +659,11 @@ async fn save_new(
     // revision and the entry back together (ADR 0011 §7). The model checks the
     // labels and the author again: they may have gone to the trash since.
     let post = async {
-        let txn = db.begin().await?;
+        let txn = ctx.db.begin().await?;
         let post = posts::Model::create(&txn, actor, input, value, request_id).await?;
         let row = posts::Model::find_live_row_by_id(&txn, post.id).await?;
-        txn.commit().await?;
+        let effect = SitemapEffect::of_post(None, Some(post.sitemap_entry()));
+        generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
         Ok::<_, ModelError>(row)
     }
     .await
@@ -793,7 +799,7 @@ async fn upload(
                     based_on,
                     target,
                 };
-                save_image(db, &uploads, session, request_id, upload, multipart).await
+                save_image(ctx, &uploads, session, request_id, upload, multipart).await
             }
             Err(failure) => {
                 discard_rest(multipart).await;
@@ -878,7 +884,8 @@ struct Upload {
 /// Stores the file of a post's new image and saves it on the post: the saved
 /// post and its file.
 ///
-/// - `db`: the pool. No connection is held while the file arrives and is
+/// - `ctx`: the application context: the pool, and the queue for the
+///   sitemap's job. No connection is held while the file arrives and is
 ///   optimised, which can take minutes.
 /// - `uploads`: the upload handles.
 /// - `session`: the session; its account uploads the image.
@@ -886,7 +893,7 @@ struct Upload {
 /// - `upload`: the post, the version and where the image goes.
 /// - `multipart`: the request's reader, after its first part.
 async fn save_image(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     uploads: &MediaUploads,
     session: &AdminSession,
     request_id: Option<String>,
@@ -902,20 +909,22 @@ async fn save_image(
     let value = stored.stored_value.clone();
     let actor = Actor::User(session.user.id);
     let post = async {
-        let txn = db.begin().await?;
+        let txn = ctx.db.begin().await?;
         // Asked again of the locked row: the post may have been saved or
         // published while the file arrived.
         let post = posts::Model::lock_live_by_id(&txn, id).await?;
         stale_save::check_stored(post.updated_at, based_on).map_err(save_failure)?;
         let flags = flags_of(&post);
         check_post_save(&session.grants, flags, flags).map_err(locked)?;
+        let before = post.sitemap_entry();
         let post = post.into_active_model();
-        match target {
+        let saved = match target {
             ImageTarget::IndexImage => post.set_index_image(&txn, actor, value, request_id).await,
             ImageTarget::Gallery => post.add_gallery_image(&txn, actor, value, request_id).await,
         }?;
         let row = posts::Model::find_live_row_by_id(&txn, id).await?;
-        txn.commit().await?;
+        let effect = SitemapEffect::of_post(Some(before), Some(saved.sitemap_entry()));
+        generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
         Ok::<_, ImageFailure>(row)
     }
     .await
@@ -1064,16 +1073,21 @@ pub async fn update(
                 Some(accepted) => edit.with_content(&accepted.stored),
                 None => edit,
             };
+            let before = post.sitemap_entry();
             post.into_active_model()
                 .edit(&txn, actor, edit, revert_of, request_id)
                 .await
+                .map(|saved| {
+                    let effect = SitemapEffect::of_post(Some(before), Some(saved.sitemap_entry()));
+                    (saved.id, effect)
+                })
         }
         Err(error) => Err(error),
     };
     match saved {
-        Ok(post) => {
-            let mut response = saved_response(&txn, &warnings, post.id).await?;
-            txn.commit().await?;
+        Ok((id, effect)) => {
+            let mut response = saved_response(&txn, &warnings, id).await?;
+            generate_sitemap::commit_then_enqueue(&ctx, txn, effect).await?;
             // The drift canary: only for a body that the sanitiser changed.
             if let Some(accepted) = content.filter(|accepted| accepted.changed) {
                 let stored = accepted.stored.html();
@@ -1127,7 +1141,7 @@ pub async fn delete(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let warnings = row_warnings(&ctx)?;
-    match delete_post(&ctx.db, &warnings, &session, request_id_of(request_id), id).await? {
+    match delete_post(&ctx, &warnings, &session, request_id_of(request_id), id).await? {
         Ok(post) => Ok(format::json(post)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -1167,7 +1181,7 @@ pub async fn restore(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let warnings = row_warnings(&ctx)?;
-    match restore_post(&ctx.db, &warnings, &session, request_id_of(request_id), id).await? {
+    match restore_post(&ctx, &warnings, &session, request_id_of(request_id), id).await? {
         Ok(post) => Ok(format::json(post)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -1217,7 +1231,8 @@ pub async fn purge(
 /// and for the bulk delete ([`PostTrash`]): the deleted post, or the refusal
 /// that [`delete`] documents.
 ///
-/// - `db`: the pool.
+/// - `ctx`: the application context: the pool, and the queue for the
+///   sitemap's job.
 /// - `warnings`: the once-log of the row warnings, for the post's answer,
 ///   which is made before the commit. The bulk step drops the answer, and
 ///   the warning is then logged all the same, once.
@@ -1234,13 +1249,13 @@ pub async fn purge(
 /// An internal error when the database fails or a stored date is no
 /// Budapest midnight.
 async fn delete_post(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     warnings: &RowWarnings,
     session: &AdminSession,
     request_id: Option<String>,
     id: i64,
 ) -> Result<StepOutcome<PostResponse>> {
-    let txn = db.begin().await?;
+    let txn = ctx.db.begin().await?;
     let post = match posts::Model::lock_live_by_id(&txn, id).await {
         Ok(post) => post,
         Err(ModelError::EntityNotFound) => {
@@ -1254,13 +1269,15 @@ async fn delete_post(
         return Ok(Err(ErrorEnvelope::new(ErrorCode::PostPublishedLocked)));
     }
     let actor = Actor::User(session.user.id);
+    let before = post.sitemap_entry();
     let post = post
         .into_active_model()
         .move_to_trash(&txn, actor, request_id)
         .await?;
     let row = posts::Model::find_trashed_row_by_id(&txn, post.id).await?;
     let response = post_response(warnings, row).map_err(Error::wrap)?;
-    txn.commit().await?;
+    let effect = SitemapEffect::of_post(Some(before), Some(post.sitemap_entry()));
+    generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
     Ok(Ok(response))
 }
 
@@ -1268,20 +1285,20 @@ async fn delete_post(
 /// restore and the global trash ([`PostTrash`]): the restored post, or the
 /// refusal, in [`restore`]'s order.
 ///
-/// - `db`, `warnings`, `session`, `request_id`, `id`: as for
+/// - `ctx`, `warnings`, `session`, `request_id`, `id`: as for
 ///   [`delete_post`].
 ///
 /// # Errors
 ///
 /// As for [`delete_post`].
 async fn restore_post(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     warnings: &RowWarnings,
     session: &AdminSession,
     request_id: Option<String>,
     id: i64,
 ) -> Result<StepOutcome<PostResponse>> {
-    let txn = db.begin().await?;
+    let txn = ctx.db.begin().await?;
     let post = match posts::Model::lock_trashed_by_id(&txn, id).await {
         Ok(post) => post,
         Err(ModelError::EntityNotFound) => {
@@ -1297,6 +1314,7 @@ async fn restore_post(
         return Ok(Err(ErrorEnvelope::new(ErrorCode::PostPublishedLocked)));
     }
     let actor = Actor::User(session.user.id);
+    let before = post.sitemap_entry();
     let restored = post
         .into_active_model()
         .restore(&txn, actor, request_id)
@@ -1305,7 +1323,8 @@ async fn restore_post(
         Ok(post) => {
             let row = posts::Model::find_live_row_by_id(&txn, post.id).await?;
             let response = post_response(warnings, row).map_err(Error::wrap)?;
-            txn.commit().await?;
+            let effect = SitemapEffect::of_post(Some(before), Some(post.sitemap_entry()));
+            generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
             Ok(Ok(response))
         }
         Err(error) => {
@@ -1389,16 +1408,14 @@ impl TrashedType for PostTrash {
     async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
         let warnings = row_warnings(caller.ctx)?;
         let request_id = caller.request_id.clone();
-        let db = &caller.ctx.db;
-        let deleted = delete_post(db, &warnings, caller.session, request_id, id).await?;
+        let deleted = delete_post(caller.ctx, &warnings, caller.session, request_id, id).await?;
         Ok(deleted.map(|_| ()))
     }
 
     async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
         let warnings = row_warnings(caller.ctx)?;
         let request_id = caller.request_id.clone();
-        let db = &caller.ctx.db;
-        let restored = restore_post(db, &warnings, caller.session, request_id, id).await?;
+        let restored = restore_post(caller.ctx, &warnings, caller.session, request_id, id).await?;
         Ok(restored.map(|_| ()))
     }
 

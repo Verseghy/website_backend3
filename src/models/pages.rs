@@ -117,6 +117,13 @@
 //! `updated_at` to `Expr::current_timestamp()`, so the row, its revision and
 //! its entry carry one instant, the start of the transaction.
 //!
+//! **The sitemap** (ADR 0019 §4). A model cannot queue a job (ADR 0008), so
+//! the caller of a write asks what the write did to the sitemap
+//! ([`Model::sitemap_entry`]) and commits with
+//! `crate::workers::generate_sitemap::commit_then_enqueue`.
+//! `tests/architecture/sitemap_writes.rs` fails for a write here, and for a
+//! caller of one, that is not on its list with a decision about the sitemap.
+//!
 //! [`Model::seed_pages`], the invented pages of the development, test and E2E
 //! seed, is the one write outside the safety net, without a revision or an
 //! activity entry, as for the authors (ADR 0040); its pages get the empty
@@ -876,6 +883,21 @@ impl Model {
             content: Some(&self.content),
             policy: self.content_policy.as_deref(),
             mac: self.content_mac.as_deref(),
+        }
+    }
+
+    /// The page as the sitemap looks at it (`crate::domain::sitemap`). A
+    /// caller that writes a page asks `SitemapEffect::of_page` with the row
+    /// before the write and the row that the write returned.
+    #[must_use]
+    pub fn sitemap_entry(&self) -> PageEntry {
+        PageEntry {
+            slug: self.slug.clone(),
+            state: PageState {
+                published: self.published,
+                in_trash: self.deleted_at.is_some(),
+            },
+            updated_at: self.updated_at.to_utc(),
         }
     }
 

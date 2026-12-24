@@ -120,6 +120,13 @@
 //! the submodule `dashboard`: [`Model::dashboard_statistics`] and
 //! [`Model::waiting_drafts`].
 //!
+//! **The sitemap** (ADR 0019 §4). A model cannot queue a job (ADR 0008), so
+//! the caller of a write asks what the write did to the sitemap
+//! ([`Model::sitemap_entry`]) and commits with
+//! `crate::workers::generate_sitemap::commit_then_enqueue`.
+//! `tests/architecture/sitemap_writes.rs` fails for a write here, and for a
+//! caller of one, that is not on its list with a decision about the sitemap.
+//!
 //! [`Model::seed_posts`] is the one write outside the safety net: the
 //! invented posts of the development, test and E2E seed, without a revision
 //! or an activity entry, as for the authors (ADR 0040).
@@ -1411,6 +1418,21 @@ impl Model {
             content: self.content.as_deref(),
             policy: self.content_policy.as_deref(),
             mac: self.content_mac.as_deref(),
+        }
+    }
+
+    /// The post as the sitemap looks at it (`crate::domain::sitemap`). A
+    /// caller that writes a post asks `SitemapEffect::of_post` with the row
+    /// before the write and the row that the write returned.
+    #[must_use]
+    pub fn sitemap_entry(&self) -> PostEntry {
+        PostEntry {
+            id: self.id,
+            state: PostState {
+                published: self.published,
+                in_trash: self.deleted_at.is_some(),
+            },
+            updated_at: self.updated_at.to_utc(),
         }
     }
 

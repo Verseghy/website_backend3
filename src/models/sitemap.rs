@@ -16,10 +16,10 @@
 //!   for the first, in whatever process or pod it runs. Each statement after
 //!   the lock's sees what was committed while the lock was awaited, because
 //!   the transaction is `READ COMMITTED`. So whatever was committed before a
-//!   run was queued is in the file when that run ends, and no run that read
-//!   an older state can put it back afterwards. The posts and the pages are
-//!   two statements: a change that falls between them is a change after which
-//!   a run is queued.
+//!   run started is in the file when that run ends, and no run that read an
+//!   older state can put it back afterwards. The posts and the pages are two
+//!   statements: a change that falls between them is a change after which
+//!   another run is queued (`crate::workers::generate_sitemap::enqueue`).
 //! - **A lost lock writes nothing.** The lock ends with its session. The
 //!   transaction switches the server's timeouts off that would end it while
 //!   the file is written, as the task lock's holder does

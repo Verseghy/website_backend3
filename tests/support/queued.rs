@@ -7,8 +7,9 @@
 //! queue on the test's own database and no worker, so that the jobs it
 //! enqueues stay in `pg_loco_queue`, where [`queued_jobs`] reads them. The
 //! database needs the queue table first (`super::create_queue_table`). The
-//! tests of the `DeleteOwnedFiles` worker and of the tasks that queue a job,
-//! `orphan_sweep` and `enqueue_media_trash_purge`, use them.
+//! tests of the `DeleteOwnedFiles` and `GenerateSitemap` workers, of the
+//! content changes that queue the second, and of the tasks that queue a job,
+//! `orphan_sweep`, `enqueue_media_trash_purge` and `enqueue_sitemap`, use them.
 
 use std::sync::Arc;
 

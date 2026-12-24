@@ -27,6 +27,10 @@
 //!   So the worker writes nothing until the activity log holds the `import`
 //!   entry of each of [`LISTED_TABLES`], the check per table that the
 //!   `orphan_sweep` task makes ([`ImportGate`]).
+//! - **Which write changes it** ([`SitemapEffect`]): one after which the
+//!   file says something else about the record, its address or its `lastmod`.
+//!   It is asked of the row before and after the write, by the two visibility
+//!   rules above, so no caller judges it by the kind of step that it takes.
 
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -107,6 +111,60 @@ pub struct Address {
     loc: String,
     /// When what it shows was last changed; `None` for a fixed page.
     lastmod: Option<DateTime<Utc>>,
+}
+
+/// Whether a write changes what the sitemap says, and so needs a run of the
+/// `GenerateSitemap` job once it is committed
+/// (`crate::workers::generate_sitemap::commit_then_enqueue`).
+///
+/// It follows from the record before and after the write, and from nothing
+/// else. So a publish, an unpublish, a delete and a restore of a published
+/// record, a new slug and every edit of a published record change the file
+/// (its `lastmod` moves), and no write of a draft, of a hidden page or of a
+/// record that stays in the trash does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a write that changes the sitemap has to queue the job that writes it"]
+pub enum SitemapEffect {
+    /// The file would say something else about the record: one entry more, one
+    /// less, or another address or `lastmod`.
+    Changes,
+    /// The file stays as it is.
+    Nothing,
+}
+
+impl SitemapEffect {
+    /// The effect of a write of one post.
+    ///
+    /// The instants are compared whole, although the file drops the fraction:
+    /// two saves within one second count as a change, and the second job finds
+    /// the file up to date.
+    ///
+    /// - `before`: the post as the write found it, read under its lock;
+    ///   `None` for a new one.
+    /// - `after`: the post as the write left it; `None` once its row is
+    ///   deleted.
+    pub fn of_post(before: Option<PostEntry>, after: Option<PostEntry>) -> Self {
+        let listed = |post: &PostEntry| post.state.is_visible();
+        Self::of_difference(before.filter(listed) != after.filter(listed))
+    }
+
+    /// The effect of a write of one page.
+    ///
+    /// - `before`, `after`: as for [`Self::of_post`].
+    pub fn of_page(before: Option<PageEntry>, after: Option<PageEntry>) -> Self {
+        let listed = |page: &PageEntry| page.state.is_visible();
+        Self::of_difference(before.filter(listed) != after.filter(listed))
+    }
+
+    /// The effect of a write after which the file says something else about
+    /// the record (`differs`), or does not.
+    const fn of_difference(differs: bool) -> Self {
+        if differs {
+            Self::Changes
+        } else {
+            Self::Nothing
+        }
+    }
 }
 
 /// Why no sitemap can be written: the content passes a limit of the sitemap
@@ -293,7 +351,7 @@ fn push_escaped(text: &mut String, value: &str) {
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone as _;
-    use proptest::{collection::vec, prelude::*, sample::subsequence};
+    use proptest::{collection::vec, option, prelude::*, sample::subsequence};
 
     use super::*;
     use crate::domain::import_mysql::target::IMPORT_TARGET_TABLES;
@@ -505,6 +563,83 @@ mod tests {
         assert_eq!(import_gate(&both, true), ImportGate::Open);
     }
 
+    /// Every step of a post and of a page, by the states that it leads from
+    /// and to.
+    #[test]
+    fn a_write_changes_the_sitemap_when_the_record_is_listed_before_or_after_it() {
+        use SitemapEffect::{Changes, Nothing};
+        // (published, in the trash), before and after, as rows of a table.
+        let (draft, live) = (Some((false, false)), Some((true, false)));
+        let (trashed_draft, trashed) = (Some((false, true)), Some((true, true)));
+        for (step, before, after, effect) in [
+            ("a create of a draft", None, draft, Nothing),
+            ("a create of a published record", None, live, Changes),
+            ("an edit of a draft", draft, draft, Nothing),
+            ("a publish", draft, live, Changes),
+            ("an edit of a published record", live, live, Changes),
+            ("an unpublish", live, draft, Changes),
+            ("a delete of a draft", draft, trashed_draft, Nothing),
+            ("a delete of a published record", live, trashed, Changes),
+            ("a restore of a draft", trashed_draft, draft, Nothing),
+            ("a restore of a published record", trashed, live, Changes),
+            ("a purge of a draft", trashed_draft, None, Nothing),
+            ("a purge of a published record", trashed, None, Nothing),
+        ] {
+            let saved = at("2026-12-24T09:30:00Z");
+            let of_post = |state: Option<(bool, bool)>| {
+                state.map(|(published, in_trash)| post(7, published, in_trash))
+            };
+            let of_page = |state: Option<(bool, bool)>| {
+                state.map(|(published, in_trash)| page("menza", published, in_trash))
+            };
+            assert_eq!(
+                SitemapEffect::of_post(
+                    of_post(before),
+                    of_post(after).map(|post| PostEntry {
+                        updated_at: saved,
+                        ..post
+                    }),
+                ),
+                effect,
+                "{step}, a post"
+            );
+            assert_eq!(
+                SitemapEffect::of_page(
+                    of_page(before),
+                    of_page(after).map(|page| PageEntry {
+                        updated_at: saved,
+                        ..page
+                    }),
+                ),
+                effect,
+                "{step}, a page"
+            );
+        }
+    }
+
+    /// A new slug alone moves the page's address, and a write that leaves the
+    /// row as it was, `updated_at` included, changes nothing.
+    #[test]
+    fn a_new_slug_changes_the_sitemap_and_the_same_row_does_not() {
+        let effect = |before: &PageEntry, after: &PageEntry| {
+            SitemapEffect::of_page(Some(before.clone()), Some(after.clone()))
+        };
+        let shown = page("menza", true, false);
+        let moved = page("etkezes", true, false);
+        assert_eq!(effect(&shown, &moved), SitemapEffect::Changes);
+        assert_eq!(effect(&shown, &shown), SitemapEffect::Nothing);
+        let hidden = |slug| page(slug, false, false);
+        assert_eq!(
+            effect(&hidden("menza"), &hidden("etkezes")),
+            SitemapEffect::Nothing
+        );
+        let shown = post(7, true, false);
+        assert_eq!(
+            SitemapEffect::of_post(Some(shown), Some(shown)),
+            SitemapEffect::Nothing
+        );
+    }
+
     /// The import writes an entry only for a table of its list, so a table
     /// that is not on it would keep the sitemap waiting for ever.
     #[test]
@@ -588,7 +723,48 @@ mod tests {
         )
     }
 
+    /// A post in any state, or none.
+    fn any_post() -> impl Strategy<Value = Option<PostEntry>> {
+        option::of((any::<bool>(), any::<bool>(), instant()).prop_map(
+            |(published, in_trash, updated_at)| PostEntry {
+                updated_at,
+                ..post(7, published, in_trash)
+            },
+        ))
+    }
+
+    /// A page in any state, or none, with one of a few slugs, so that two
+    /// often share theirs.
+    fn any_page() -> impl Strategy<Value = Option<PageEntry>> {
+        option::of(("[a-c]", any::<bool>(), any::<bool>(), instant()).prop_map(
+            |(slug, published, in_trash, updated_at)| PageEntry {
+                updated_at,
+                ..page(&slug, published, in_trash)
+            },
+        ))
+    }
+
     proptest! {
+        /// The rule against the generator itself: a write has an effect
+        /// exactly when the list of the addresses differs.
+        #[test]
+        fn a_write_has_an_effect_exactly_when_the_list_differs(
+            (post_before, post_after) in (any_post(), any_post()),
+            (page_before, page_after) in (any_page(), any_page()),
+        ) {
+            let site = site();
+            let listed = |pages: &Option<PageEntry>, posts: &Option<PostEntry>| {
+                listed_addresses(&site, pages.as_slice(), posts.as_slice())
+            };
+            let effect_of = |same| if same { SitemapEffect::Nothing } else { SitemapEffect::Changes };
+            prop_assert_eq!(
+                SitemapEffect::of_post(post_before, post_after),
+                effect_of(listed(&None, &post_before) == listed(&None, &post_after))
+            );
+            let same = listed(&page_before, &None) == listed(&page_after, &None);
+            prop_assert_eq!(SitemapEffect::of_page(page_before, page_after), effect_of(same));
+        }
+
         #[test]
         fn every_visible_item_is_listed_once_with_its_last_change(
             pages in pages(),

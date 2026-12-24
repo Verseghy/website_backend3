@@ -173,6 +173,24 @@ Visibility is a server-side invariant. No query parameter widens it; there is no
 
 **Sitemap.** backend3 also publishes `/storage/sitemap.xml` (research: DECISIONS 28, [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) §4). It is a file on the uploads volume, not an `/api/v1` endpoint, but it uses this section's visibility rules: published posts and visible pages that are not in the trash. Each of the two rules is defined once in `src/domain/`, and both the sitemap selection and the endpoints of 7.3 and 7.12 use it. A test over the fixtures of 17.1 pins that the sitemap lists exactly the posts and pages that answer `200` on those endpoints. The file is not written before the legacy import has filled the posts and the pages ([ADR 0136](adr/0136-no-sitemap-before-the-import-of-the-posts-and-pages.md)).
 
+What brings the file up to date is one background job, which every write that changes the file queues after its commit, and which the task `enqueue_sitemap` queues once a day as a backstop ([ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) §4). A write changes the file when the post is published, or the page visible, before it or after it. ADR 0019 §4 names the writes that alter the set of addresses; an edit that keeps the set moves the `lastmod` that the file states, so it queues the job as well.
+
+| Write | Queues the job | Why |
+|---|---|---|
+| Create, edit, publish, unpublish or revert of a post; a new index or gallery image | when the post is published before or after it | its address comes or goes, or its `lastmod` moves |
+| Create, edit, new slug, showing, hiding or revert of a page | when the page is visible before or after it | as above |
+| Delete and restore of a post or a page: alone, in bulk, and from the global trash | when the record is published | its address goes or comes back |
+| Purge | no | a record in the trash is not in the file |
+| Clone of a page | no | a copy is hidden |
+| New preview token | no | only a draft gets one, and it keeps `updated_at` |
+| `content_normalize` with `mode:apply` | once, at the end of a run that wrote a new body or failed | a new body moves `updated_at`; a new integrity tag alone does not. A run that failed may have written one before |
+| `rebuild_search_text` | no | it keeps `updated_at` |
+| The legacy import | no | the first job after it writes the file (ADR 0136) |
+| `db seed`, `staging_seed` | no | invented content; the daily task lists it where a sitemap may be written without an import |
+| A write of an author, a label, a menu item or an account | no | it writes no post and no page |
+
+A save never fails because of the file. When the job cannot be queued, or the client goes away or the process ends between the commit and the queueing, the file is out of date until the next write that queues the job, or until the daily task.
+
 Every legacy page is imported as published, because every one is publicly served today; editors may list pages to import as hidden ([data-migration.md](data-migration.md) D10, [ADR 0017](adr/0017-legacy-data-import-normalisation-and-defect-resolution.md)). The slugs the Angular templates hard-code must stay published: `menza-tajekoztatok-nyilatkozatok`, `menza-ugyintezes-etkezes-lemondas`, `akadalymentesitesi-nyilatkozat`, `hatartalanul`, `nemzeti-tehetseg-program`, `bazisintezmeny` and `beiskolazas` (research: SYNTHESIS §5.13). All seven exist in the legacy data, and the import refuses an entry that would hide one of them (data-migration.md §8.1, D10).
 
 ## 4. Dates, times and time zones

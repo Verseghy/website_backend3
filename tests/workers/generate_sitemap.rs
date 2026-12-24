@@ -21,14 +21,16 @@ use backend3::{
         activity::{Action, Actor},
         base_url::BaseUrl,
         public_urls::{fixed_page_urls, page_url, post_url},
-        sitemap::{MAX_ADDRESSES, WRITE_LOCK, staging_name},
+        sitemap::{MAX_ADDRESSES, SitemapEffect, WRITE_LOCK, staging_name},
         storage_rules::SITEMAP,
     },
     models::{
         activity_log::{self, EntityRef, Entry},
         pages, posts,
     },
-    workers::generate_sitemap::{Sitemap, Worker, WorkerArgs},
+    workers::generate_sitemap::{
+        AfterCommit, Sitemap, Worker, WorkerArgs, commit_then_enqueue, enqueue,
+    },
 };
 use chrono::{DateTime, Timelike as _, Utc};
 use futures_util::future::join_all;
@@ -37,7 +39,7 @@ use loco_rs::{
     bgworker::BackgroundWorker,
 };
 use sea_orm::{
-    ConnectOptions, ConnectionTrait as _, DatabaseConnection, DatabaseTransaction, DbBackend,
+    ConnectOptions, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
     EntityTrait as _, Statement, TransactionTrait as _,
 };
 use serde_json::{Value, json};
@@ -55,7 +57,7 @@ use crate::{
         fixtures::{fixture_names, load},
         public_get,
         queued::{queued_context, queued_jobs},
-        sitemap_xml, time_limit, wait_for_lock_request, with_app, with_server,
+        sitemap_xml, time_limit, wait_for_lock_request, with_app, with_app_as_booted, with_server,
     },
 };
 
@@ -149,14 +151,18 @@ async fn import_entry(ctx: &AppContext, table: &'static str) {
 
 /// Writes a published page with the slug `slug`.
 async fn publish_page(ctx: &AppContext, slug: &str) {
-    ctx.db
-        .execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "INSERT INTO pages (title, slug, published) VALUES ('Egy oldal', $1, true)",
-            [slug.into()],
-        ))
-        .await
-        .expect("insert");
+    insert_page(&ctx.db, slug).await;
+}
+
+/// [`publish_page`] on a connection or in a transaction.
+async fn insert_page(db: &impl ConnectionTrait, slug: &str) {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO pages (title, slug, published) VALUES ('Egy oldal', $1, true)",
+        [slug.into()],
+    ))
+    .await
+    .expect("insert");
 }
 
 /// The one line that the worker logged, as its level and fields.
@@ -381,7 +387,7 @@ async fn the_job_waits_for_the_posts_when_only_the_pages_are_imported() {
 
 #[tokio::test]
 async fn the_process_gives_the_worker_its_settings() {
-    with_app(|_router, ctx| async move {
+    with_app_as_booted(|_router, ctx| async move {
         let handle = ctx.shared_store.get::<Sitemap>().expect("the handle");
         assert!(handle.media.root.ends_with("target/media/test/public"));
         assert_eq!(handle.site.as_str(), "http://localhost");
@@ -456,6 +462,252 @@ async fn the_workers_of_the_application_run_a_queued_job() {
             )]
         );
         assert_eq!(listed(&volume).len(), 4);
+    })
+    .await;
+}
+
+/// The statuses of the jobs in the queue, in the order in which they were
+/// queued; each is a sitemap's job without arguments.
+async fn statuses(ctx: &AppContext) -> Vec<String> {
+    let jobs = queued_jobs(ctx).await;
+    for (name, _, arguments) in &jobs {
+        assert_eq!((name.as_str(), arguments), ("GenerateSitemap", &json!({})));
+    }
+    jobs.into_iter().map(|(_, status, _)| status).collect()
+}
+
+/// ADR 0016 §3: a burst of changes leaves one job in the queue and not one
+/// each, whoever asks for it.
+#[tokio::test]
+async fn a_job_that_waits_answers_for_every_change_before_it_runs() {
+    with_app(|_router, ctx| async move {
+        create_queue_table(&ctx).await;
+        let queued = queued_context(&ctx);
+        let first = enqueue(&queued).await.expect("queued");
+        for _ in 0..5 {
+            assert_eq!(enqueue(&queued).await.expect("waits already"), first);
+        }
+        assert_eq!(statuses(&ctx).await, ["queued"]);
+        // A job that has ended, well or not, is no waiting one.
+        for ended in ["completed", "failed", "cancelled"] {
+            let sql = format!("UPDATE pg_loco_queue SET status = '{ended}'");
+            ctx.db.execute_unprepared(&sql).await.expect("ended");
+            let next = enqueue(&queued).await.expect("queued");
+            assert_ne!(next, first, "{ended}");
+            let waiting = statuses(&ctx).await;
+            assert_eq!(waiting.last().map(String::as_str), Some("queued"));
+            assert_eq!(
+                waiting.iter().filter(|status| *status == "queued").count(),
+                1
+            );
+        }
+    })
+    .await;
+}
+
+/// The unique job is safe: a change that is committed while a job runs gets a
+/// job of its own, because a running job is no waiting one. The run here has
+/// read the pages already when the page is published, so its file cannot list
+/// it, and only the second job's can.
+#[tokio::test]
+async fn a_change_that_a_running_job_missed_gets_a_run_of_its_own() {
+    with_app(|_router, ctx| async move {
+        create_queue_table(&ctx).await;
+        let volume = volume(&ctx, true);
+        let queued = queued_context(&ctx);
+        let queue = queued.queue_provider.clone().expect("a queue");
+        App::connect_workers(&queued, &queue)
+            .await
+            .expect("registered");
+        let uri = ctx.config.database.uri.clone();
+        // The test's own statements go through a pool of their own: the job
+        // and the queue need the two connections of the application's.
+        with_second_pool(&uri, 3, |pool| async move {
+            let blocker = pool.begin().await.expect("begin");
+            blocker
+                .execute_unprepared("LOCK TABLE posts IN ACCESS EXCLUSIVE MODE")
+                .await
+                .expect("the table lock");
+            enqueue(&queued).await.expect("queued");
+
+            let (log, guard) = Log::capture();
+            let outside = on_pool(&ctx, &pool);
+            let while_it_runs = async {
+                let posts = LockRequest::Table {
+                    table: "posts",
+                    mode: "AccessShareLock",
+                };
+                wait_for_lock_request(&pool, posts).await;
+                publish_page(&outside, "kozben").await;
+                enqueue(&queued).await.expect("a second job");
+                assert_eq!(statuses(&outside).await, ["processing", "queued"]);
+                // The next change shares the second job.
+                publish_page(&outside, "utana").await;
+                enqueue(&queued).await.expect("waits already");
+                assert_eq!(statuses(&outside).await, ["processing", "queued"]);
+                blocker.commit().await.expect("release");
+                until_all_completed(&outside).await;
+            };
+            let watched = async {
+                let ended = timeout(time_limit(Duration::from_secs(60)), while_it_runs).await;
+                // Before any assertion on it, so that the worker below ends.
+                queue.shutdown().expect("stop the worker");
+                ended
+            };
+            let (worked, ended) = tokio::join!(queue.run(Vec::new()), watched);
+            worked.expect("the worker ends");
+            ended.expect("both jobs end in time");
+            drop(guard);
+            assert_eq!(statuses(&outside).await, ["completed", "completed"]);
+
+            let written: Vec<i64> = log
+                .take()
+                .into_iter()
+                .filter(|(text, _)| text.contains("GenerateSitemap: wrote the sitemap"))
+                .map(|(_, line)| line["fields"]["addresses"].as_i64().expect("a count"))
+                .collect();
+            assert_eq!(written, [4, 6], "the first run missed both pages");
+            let listed = listed(&volume);
+            for slug in ["kozben", "utana"] {
+                assert!(listed.contains_key(&page_url(&site(), slug)), "{slug}");
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Waits until no job waits or runs; the caller's time limit ends it.
+async fn until_all_completed(ctx: &AppContext) {
+    while statuses(ctx)
+        .await
+        .iter()
+        .any(|status| status != "completed")
+    {
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `commit_then_enqueue` queues for a write that changes the sitemap and for
+/// no other, and commits both. A commit that fails queues nothing.
+#[tokio::test]
+async fn a_job_is_queued_only_after_a_commit_that_changes_the_sitemap() {
+    with_app(|_router, ctx| async move {
+        create_queue_table(&ctx).await;
+        let queued = queued_context(&ctx);
+        for (slug, effect, outcome, jobs) in [
+            ("a", SitemapEffect::Nothing, AfterCommit::NothingToWrite, 0),
+            ("b", SitemapEffect::Changes, AfterCommit::Enqueued, 1),
+        ] {
+            let txn = ctx.db.begin().await.expect("begin");
+            insert_page(&txn, slug).await;
+            let done = commit_then_enqueue(&queued, txn, effect).await;
+            assert_eq!(done.expect("committed"), outcome);
+            assert_eq!(statuses(&ctx).await.len(), jobs, "{slug}");
+        }
+        ctx.db
+            .execute_unprepared("DELETE FROM pg_loco_queue")
+            .await
+            .expect("empty the queue");
+
+        // Refused at the commit itself, after every statement went through.
+        ctx.db
+            .execute_unprepared(
+                "CREATE FUNCTION refuse_page() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'refused at the commit'; END $$; \
+                 CREATE CONSTRAINT TRIGGER refuse_page AFTER INSERT ON pages \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_page()",
+            )
+            .await
+            .expect("the trigger");
+        let txn = ctx.db.begin().await.expect("begin");
+        insert_page(&txn, "c").await;
+        let error = commit_then_enqueue(&queued, txn, SitemapEffect::Changes)
+            .await
+            .expect_err("refused");
+        assert!(
+            error.to_string().contains("refused at the commit"),
+            "{error}"
+        );
+        assert_eq!(statuses(&ctx).await, Vec::<String>::new());
+        let stored = pages::Entity::find().all(&ctx.db).await.expect("pages");
+        let mut slugs: Vec<&str> = stored.iter().map(|page| page.slug.as_str()).collect();
+        slugs.sort_unstable();
+        assert_eq!(slugs, ["a", "b"]);
+    })
+    .await;
+}
+
+/// A queue that takes no job does not take the change back, and the log says
+/// what is out of date and what repairs it.
+#[tokio::test]
+async fn a_job_that_cannot_be_queued_leaves_the_change_and_an_error_in_the_log() {
+    with_app(|_router, ctx| async move {
+        // No queue table on this database.
+        let queued = queued_context(&ctx);
+        let txn = ctx.db.begin().await.expect("begin");
+        insert_page(&txn, "megmarad").await;
+        let (log, guard) = Log::capture();
+        let done = commit_then_enqueue(&queued, txn, SitemapEffect::Changes).await;
+        drop(guard);
+        assert_eq!(done.expect("committed"), AfterCommit::NotEnqueued);
+        assert_eq!(
+            pages::Entity::find()
+                .all(&ctx.db)
+                .await
+                .expect("pages")
+                .len(),
+            1
+        );
+        let (level, fields) = line(&log);
+        assert_eq!(level, "ERROR");
+        let message = fields["message"].as_str().expect("a message");
+        assert!(message.contains("enqueue_sitemap"), "{message}");
+        let reason = fields["error"].as_str().expect("the reason");
+        assert!(reason.contains("pg_loco_queue"), "{reason}");
+    })
+    .await;
+}
+
+/// A client that goes away drops its request where it is waiting. Dropped
+/// between the commit and the queueing, it leaves the change saved and no line
+/// in the log, and the next job that is asked for makes up for it.
+#[tokio::test]
+async fn a_request_dropped_while_it_queues_leaves_the_change_to_the_next_job() {
+    with_app(|_router, ctx| async move {
+        create_queue_table(&ctx).await;
+        let queued = queued_context(&ctx);
+        let uri = ctx.config.database.uri.clone();
+        with_second_pool(&uri, 2, |pool| async move {
+            let blocker = pool.begin().await.expect("begin");
+            blocker
+                .execute_unprepared("LOCK TABLE pg_loco_queue IN ACCESS EXCLUSIVE MODE")
+                .await
+                .expect("the table lock");
+            let txn = ctx.db.begin().await.expect("begin");
+            insert_page(&txn, "megmarad").await;
+            let (log, guard) = Log::capture();
+            tokio::select! {
+                done = commit_then_enqueue(&queued, txn, SitemapEffect::Changes) => {
+                    panic!("queued past the table lock: {done:?}")
+                }
+                () = wait_for_lock_request(&pool, LockRequest::QueueTable("RowExclusiveLock")) => {}
+            }
+            drop(guard);
+            assert!(
+                !log.take()
+                    .iter()
+                    .any(|(text, _)| text.contains("GenerateSitemap"))
+            );
+            blocker.commit().await.expect("release");
+
+            let outside = on_pool(&ctx, &pool);
+            let stored = pages::Entity::find().all(&pool).await.expect("pages");
+            assert_eq!(stored.len(), 1);
+            enqueue(&queued).await.expect("the next job");
+            assert_eq!(statuses(&outside).await, ["queued"]);
+        })
+        .await;
     })
     .await;
 }

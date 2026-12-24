@@ -42,6 +42,11 @@
 //! `enqueue_media_trash_purge` runs in a daily `CronJob` (ADR 0016 §4). It
 //! only queues the `PurgeMediaTrash` job, whose worker has the volume.
 //!
+//! `enqueue_sitemap` runs in a daily `CronJob` too, as the backstop of the
+//! content changes that queue the same job (ADR 0019 §4). It only queues the
+//! `GenerateSitemap` job, whose worker has the volume, and adds none while one
+//! waits.
+//!
 //! `content_normalize` runs by hand, after a policy change, a key rotation, a
 //! lost key or a restored backup (editor.md §8.3): a dry run, its default,
 //! reports and writes its report and nothing else, and `mode:apply` writes
@@ -57,6 +62,7 @@ pub mod compare_import_reports;
 pub mod content_normalize;
 pub mod create_account;
 pub mod enqueue_media_trash_purge;
+pub mod enqueue_sitemap;
 pub mod events_tz_report;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;

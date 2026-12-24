@@ -50,6 +50,8 @@ Everything else in ADR 0019 §4 holds: what the file lists, its tags, where it l
 - Follow-up work:
   - in this ADR's PR: the worker with its guard and setting, the Status line of ADR 0019, both ADR indexes, `AGENTS.md` and [cutover.md](../cutover.md) §2;
   - in a change of its own: what enqueues the job, after a content change and daily (ADR 0019 §4). Until then nothing runs the worker.
+
+    Editorial note (2026-12-24, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): that change is built. Every write that changes the file queues the job after its commit ([public-api.md](../public-api.md) §3 lists them), and the task `enqueue_sitemap` queues it for the daily CronJob, which is not made yet. The import queues nothing, so the first job after it is that of the first such write, of the daily task, or of an operator who runs the task.
 - What must be true in code and tests:
   - without the entry of `posts`, or without that of `pages`, the job succeeds and leaves the file on the volume byte for byte as it was, and with both it writes the sitemap;
   - the setting is `true` in the three local configurations and nowhere else, is `false` when missing, and stops the start of every other environment;

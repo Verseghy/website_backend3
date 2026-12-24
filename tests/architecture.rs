@@ -132,6 +132,11 @@
 //! into `crate::controllers`, which only `src/app.rs` and the binary depend
 //! on (ADR 0008, "Allowed dependencies").
 //!
+//! A fifteenth check, in [`sitemap_writes`], covers all of `src/`: every
+//! function that writes a post or a page is on its list with a decision about
+//! the sitemap, which either queues the job that writes the file after the
+//! commit or says why the write never changes it (ADR 0019 §4).
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -167,6 +172,9 @@ mod source_reads;
 
 #[path = "architecture/layer_imports.rs"]
 mod layer_imports;
+
+#[path = "architecture/sitemap_writes.rs"]
+mod sitemap_writes;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];
