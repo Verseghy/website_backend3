@@ -199,10 +199,13 @@ mime_guess = { version = "2", default-features = false }
 # style filter that the sanitiser never enables, fixes quadratic parsing time on
 # tables with many foster-parented children, and changed no output (editor.md
 # §7.4).
+# 4.2.7 fixes RUSTSEC-2026-0716, an unchecked link address on an element that
+# content-v1 never admits, and changed no output (editor.md §7.4); one of those
+# tests holds this fix too.
 # The sanitiser reads its tree through `Document::to_dom_node`, which needs the
 # `--cfg ammonia_unstable` of .cargo/config.toml and may change in any release.
-ammonia = "=4.2.6"
-# The HTML parser of ammonia 4.2.6 ("^0.40"). The sanitiser parses its input
+ammonia = "=4.2.7"
+# The HTML parser of ammonia 4.2.7 ("^0.40"). The sanitiser parses its input
 # with this same copy and in the same fragment context as ammonia does, to
 # explain what ammonia removed (the removal report, editor.md §7.2).
 html5ever = "0.40.1"
@@ -221,7 +224,7 @@ scraper = { version = "0.29", default-features = false }
 # another line would be a different type from the one scraper parses into.
 ego-tree = "0.11"
 # The CSS tokenizer of the sanitiser's style grammar (editor.md §7.3): the
-# cssparser 0.38 line that ammonia 4.2.6 and scraper 0.29 already require
+# cssparser 0.38 line that ammonia 4.2.7 and scraper 0.29 already require
 # ("^0.38.0"), so it adds no crate to the graph. Only its tokenizer, block
 # handling and colour helpers are used; ammonia's own style filter, built on
 # the same crate, is never enabled (ADR 0013 §5).

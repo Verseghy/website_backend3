@@ -42,8 +42,8 @@ pub fn is_relative(value: &str) -> bool {
     matches!(Url::parse(value), Err(ParseError::RelativeUrlWithoutBase))
 }
 
-/// The scheme check that ammonia 4.2.6 makes at its allow-list step
-/// (ammonia@4.2.6:src/lib.rs, `clean_child`): an absolute URL must use one of
+/// The scheme check that ammonia 4.2.7 makes at its allow-list step
+/// (ammonia@4.2.7:src/lib.rs, `clean_child`): an absolute URL must use one of
 /// [`URL_SCHEMES`], a relative URL passes on to the later rules, and a value
 /// that does not parse at all is dropped. ammonia checks each candidate of a
 /// `srcset` on its own, but only once the allow-list admitted the attribute,

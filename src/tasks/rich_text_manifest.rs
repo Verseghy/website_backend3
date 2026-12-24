@@ -20,10 +20,9 @@
 //! written to a temporary file in the same directory, flushed to disk and
 //! renamed over the old one ([`replace_file`]), so a reader never sees half
 //! a file, and after a crash the file holds either its old or its new
-//! contents. Like every task, it does its work inside [`with_task_lock`]
-//! and exits 0 when another run holds the lock (ADR 0016 §4). The work
-//! needs no table, but the lock keeps two runs from renaming over each
-//! other's files.
+//! contents. It does its work inside [`with_task_lock`] and exits 0 when
+//! another run holds the lock (ADR 0016 §4). The work needs no table, but the
+//! lock keeps two runs from renaming over each other's files.
 //!
 //! The manifest is always rendered from [`SanitizePolicy::content_v1`],
 //! never from deployment settings: the committed copy has to be the same in

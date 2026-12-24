@@ -12,13 +12,14 @@
 //! the two differ, and what is not compared; never a value of a row. The
 //! rules are `domain::import_mysql::compare`'s.
 //!
-//! **What a caller checks.** The task exits with 0 for an equal pair, and with
-//! an error for one that differs and for every directory that holds no report
-//! of a completed import. A run that finds the task lock held exits with 0
-//! too, as every task's does (ADR 0016 §4), but has compared nothing: it
-//! prints a line that starts with `SKIPPED`. So a script takes two reports as
-//! equal only when the exit code is 0 **and** the output has a line that
-//! starts with `EQUAL`.
+//! **What a caller checks.** The task exits with 0 for an equal pair and for
+//! nothing else, so the exit code is enough. It ends with an error for a pair
+//! that differs, for every directory that holds no report of a completed
+//! import, and for a run that finds the task lock held. Such a run has compared
+//! nothing: it prints a line that starts with `SKIPPED` and then fails, where
+//! every other task exits with 0 (ADR 0123, which amends ADR 0016 §4 for this
+//! task alone), so that nobody takes it for an equal pair. A script may also
+//! look for the line that starts with `EQUAL`, which only an equal pair has.
 //!
 //! **It writes nothing**, neither to the two directories nor to the database,
 //! of which it uses only the task lock. That lock is the task's own, so a
@@ -61,8 +62,8 @@ impl Task for CompareImportReports {
         }
     }
 
-    /// Compares the two reports and prints the result to stdout, or
-    /// [`SKIPPED`] when another run holds the task lock.
+    /// Compares the two reports and prints the result to stdout, or prints
+    /// [`SKIPPED`] and fails when another run holds the task lock.
     ///
     /// - `ctx`: the application context, for the task lock.
     /// - `vars`: the arguments `a` and `b`, the two report directories.
@@ -70,9 +71,10 @@ impl Task for CompareImportReports {
     /// # Errors
     ///
     /// A refused argument, before the lock is taken; the errors of
-    /// [`compare_directories`]; and [`Error::Message`] with the verdict when
-    /// the two reports differ, after the differences were printed. A run that
-    /// finds the lock held returns `Ok(())`.
+    /// [`compare_directories`]; [`Error::Message`] with the verdict when the
+    /// two reports differ, after the differences were printed; and one with
+    /// [`SKIPPED`], after that line was printed, when another run holds the
+    /// lock (ADR 0123).
     async fn run(&self, ctx: &AppContext, vars: &task::Vars) -> Result<()> {
         let options = CompareOptions::from_arguments(&vars.cli, vars.args()).map_err(Error::msg)?;
         let options = &options;
@@ -93,7 +95,16 @@ impl Task for CompareImportReports {
                     )))
                 }
             }
-            TaskLockOutcome::AlreadyRunning => print(stdout, SKIPPED),
+            // Every other task returns `Ok(())` here (ADR 0016 §4). This one
+            // fails, because its exit code 0 says that the two reports are
+            // equal, and nothing has compared them (ADR 0123).
+            TaskLockOutcome::AlreadyRunning => {
+                print(stdout, SKIPPED)?;
+                Err(Error::Message(format!(
+                    "{TASK_NAME}: {}",
+                    SKIPPED.trim_end()
+                )))
+            }
         }
     }
 }
