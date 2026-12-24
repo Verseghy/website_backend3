@@ -22,7 +22,9 @@
 //!   handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]: the media
 //!   settings and the file-owner registry, ADR 0011 §6), the handle of the
 //!   `PurgeMediaTrash` worker ([`MediaTrash`]: the media settings, ADR 0015
-//!   §5), the
+//!   §5), the handle of the `GenerateSitemap` worker ([`Sitemap`]: the media
+//!   settings, the public site address and whether it may write before the
+//!   import, ADR 0136), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
@@ -53,7 +55,8 @@
 //!   and validates the typed settings, including that `settings.metrics.port`
 //!   is not `server.port`, and the admin session's `auth.jwt` section
 //!   (ADR 0006 §1). In production it also refuses every public throwaway key
-//!   of the local configurations (ADR 0034 §3). Every Loco entry point calls
+//!   of the local configurations (ADR 0034 §3), and outside the local
+//!   environments a sitemap before the import (ADR 0136). Every Loco entry point calls
 //!   it before it connects anywhere: the test boot helpers, `cargo loco` and
 //!   the `backend3-cli` binary.
 //!   In the process of `db migrate`, which [`bound_migrations`] marks, it
@@ -213,7 +216,10 @@ use crate::{
     settings::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
-    workers::{delete_owned_files::OwnedFiles, purge_media_trash::MediaTrash, read_only_queue},
+    workers::{
+        delete_owned_files::OwnedFiles, generate_sitemap::Sitemap, purge_media_trash::MediaTrash,
+        read_only_queue,
+    },
 };
 
 /// The Loco application.
@@ -642,7 +648,8 @@ impl Hooks for App {
     /// once-log of both APIs' row warnings ([`RowWarnings`]), the handles of the
     /// `DeleteOwnedFiles` worker
     /// ([`OwnedFiles`]), whose file-owner registry it checks, the handle of
-    /// the `PurgeMediaTrash` worker ([`MediaTrash`]), the session
+    /// the `PurgeMediaTrash` worker ([`MediaTrash`]) and of the
+    /// `GenerateSitemap` worker ([`Sitemap`]), the session
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
     /// ([`SignInRules`]),
@@ -719,6 +726,8 @@ impl Hooks for App {
             .insert(OwnedFiles::new(&settings).map_err(Error::wrap)?);
         // The PurgeMediaTrash worker's volume (ADR 0015 §5).
         ctx.shared_store.insert(MediaTrash::new(&settings));
+        // The GenerateSitemap worker's volume and site address (ADR 0136).
+        ctx.shared_store.insert(Sitemap::new(&settings));
         // The session refresh's absolute limit (ADR 0006 §1, §8), from the
         // same validated settings.
         ctx.shared_store.insert(SessionLimits::new(&settings));
@@ -785,8 +794,9 @@ impl Hooks for App {
     /// database guard, a log file, the typed settings, the metrics port, the
     /// session's JWT section (ADR 0006 §1; D92, research: DECISIONS R15), and
     /// in production the public throwaway keys of the local environments, the
-    /// TOTP key and the JWT secrets (ADR 0034 §3). Every entry point loads
-    /// its configuration here.
+    /// TOTP key and the JWT secrets (ADR 0034 §3), and outside the local
+    /// environments a sitemap before the import (ADR 0136). Every entry point
+    /// loads its configuration here.
     async fn load_config(env: &Environment) -> Result<Config> {
         let config = env.load()?;
         // Like the driver, this ignores a value that is not UTF-8.
@@ -801,6 +811,7 @@ impl Hooks for App {
         Settings::from_section(config.settings.as_ref())
             .and_then(|settings| {
                 settings.check_server_port(config.server.port)?;
+                settings.refuse_sitemap_without_import(env)?;
                 let jwt_secret = check_session_jwt(config.auth.as_ref())?;
                 settings.refuse_published_keys(env, &jwt_secret)
             })
@@ -985,6 +996,9 @@ impl Hooks for App {
             .await?;
         queue
             .register(crate::workers::purge_media_trash::Worker::build(ctx))
+            .await?;
+        queue
+            .register(crate::workers::generate_sitemap::Worker::build(ctx))
             .await?;
         Ok(())
     }

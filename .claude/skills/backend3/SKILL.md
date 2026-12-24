@@ -1480,9 +1480,10 @@ this recipe follows.
 5. **Outcome**: a job that works on a row records its outcome there
    (ADR 0016 §3), and a reconciliation task re-enqueues the rows still
    marked as not done. A job whose work is files (`DeleteOwnedFiles`,
-   `PurgeMediaTrash`, the sitemap) has no row to mark: its outcome is the
+   `PurgeMediaTrash`, `GenerateSitemap`) has no row to mark: its outcome is the
    state of the files, a failure leaves only orphans that nothing refers to
-   (ADR 0011 §6), and its recovery is an operator's `jobs retry` once the
+   (ADR 0011 §6) or, for `GenerateSitemap`, the last whole sitemap, which may
+   be out of date, and its recovery is an operator's `jobs retry` once the
    cause is fixed (`AGENTS.md`, "Queue workers"). The owned files of a job
    that was never enqueued, of an upload dropped after its rename, and the
    legacy files that no backend1 row names have no failed job to retry: the

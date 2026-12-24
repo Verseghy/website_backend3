@@ -431,3 +431,9 @@ settings:
   # addresses, an unconfirmed run and a database that holds a row.
   staging_seed:
     enabled: <%= get_env(name="STAGING_SEED_ENABLED", default="false") %>
+  # The sitemap's worker writes nothing until the legacy import has written
+  # the posts and pages, so that the old site's sitemap stays on the volume
+  # until the cut-over (ADR 0136). No variable changes this, and a boot with
+  # `true` is refused, on staging too.
+  sitemap:
+    allow_without_import: false

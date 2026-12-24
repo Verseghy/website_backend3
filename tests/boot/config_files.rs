@@ -1015,3 +1015,26 @@ fn the_staging_seed_is_off_in_every_committed_config() {
         assert_eq!(source.matches("staging_seed:").count(), 1, "{file}");
     }
 }
+
+#[test]
+fn only_the_local_configs_allow_a_sitemap_without_the_import() {
+    // ADR 0136 §3: written out in every file. Production's is a fixed value,
+    // never read from a variable, because staging runs that file too and
+    // neither may change it.
+    for environment in local_environments() {
+        let settings = Settings::from_section(load(&environment).settings.as_ref())
+            .unwrap_or_else(|error| panic!("{environment}: {error}"));
+        assert!(settings.sitemap.allow_without_import, "{environment}");
+    }
+    for (file, value) in [
+        ("config/development.yaml", "true"),
+        ("config/test.yaml", "true"),
+        ("config/e2e.yaml", "true"),
+        ("config/production.yaml", "false"),
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        let expected = format!("\n  sitemap:\n    allow_without_import: {value}\n");
+        assert!(source.contains(&expected), "{file}");
+        assert_eq!(source.matches("allow_without_import:").count(), 1, "{file}");
+    }
+}

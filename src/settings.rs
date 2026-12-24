@@ -104,6 +104,12 @@
 //! `settings.media.serve_storage`. Whether the task may run is not decided
 //! here: the task asks `crate::domain::staging_seed`, of which the switch is
 //! only the first guard.
+//!
+//! Whether the sitemap may be written before the legacy import has filled the
+//! database (`settings.sitemap.allow_without_import`, ADR 0136) is the one
+//! switch that a file may leave out, because missing means no, the safe
+//! answer. Only a local environment may say yes: every other one stops at
+//! boot ([`Settings::refuse_sitemap_without_import`]).
 
 use std::{
     net::IpAddr,
@@ -120,6 +126,7 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use crate::domain::{
     base_url::BaseUrl,
     configured_key::KeyError,
+    database_target::{EnvironmentClass, classify_environment},
     hashing_limits::{HashPermits, HashWait, MAX_PERMITS},
     image_optimise::{PixelBudget, PngEffort},
     import_mysql::source::{SOURCE_DATABASE_URL_ENV, SOURCE_DATABASE_URL_KEY, SourceDatabaseUrl},
@@ -191,6 +198,10 @@ pub struct Settings {
     pub public_site_url: BaseUrl,
     /// Whether the `staging_seed` task may run (ADR 0113).
     pub staging_seed: StagingSeedSettings,
+    /// When the sitemap may be written (ADR 0019 §4, ADR 0136). A file
+    /// without the section gets its default, which allows nothing.
+    #[serde(default)]
+    pub sitemap: SitemapSettings,
 }
 
 /// The switch of the `staging_seed` task, which fills an empty staging
@@ -212,6 +223,23 @@ pub struct StagingSeedSettings {
 /// The full key of [`StagingSeedSettings::enabled`], for error messages; the
 /// same key that the task's refusal names.
 pub const STAGING_SEED_ENABLED_KEY: &str = ENABLED_KEY;
+
+/// What the `GenerateSitemap` worker may do (`crate::workers::generate_sitemap`,
+/// ADR 0136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SitemapSettings {
+    /// Whether it may write the sitemap although the activity log does not
+    /// hold the `import` entries of the posts and pages. `false` when the key
+    /// is missing. The local environments set it to `true`, because the
+    /// legacy import need not run there; every other environment refuses that
+    /// at boot ([`Settings::refuse_sitemap_without_import`]).
+    pub allow_without_import: bool,
+}
+
+/// The full key of [`SitemapSettings::allow_without_import`], for error
+/// messages.
+pub const SITEMAP_ALLOW_WITHOUT_IMPORT_KEY: &str = "settings.sitemap.allow_without_import";
 
 /// The full key of [`Settings::public_site_url`], for error messages.
 pub const PUBLIC_SITE_URL_KEY: &str = "settings.public_site_url";
@@ -1176,6 +1204,18 @@ pub enum SettingsError {
          current before the rotation, or leave it empty (ADR 0013 §6, ADR 0034 §3)"
     )]
     PublishedPreviousContentMacKey,
+    /// An environment that is not local allows a sitemap before the import
+    /// (ADR 0136).
+    #[error(
+        "refusing to start: {SITEMAP_ALLOW_WITHOUT_IMPORT_KEY} is true in the environment \
+         `{environment}`, which only development, test and e2e may set: a sitemap written before \
+         the legacy import would replace the one on the media volume with one that lists no post; \
+         remove the key or set it to false (ADR 0136)"
+    )]
+    SitemapWithoutImport {
+        /// The environment's name.
+        environment: String,
+    },
 }
 
 impl Settings {
@@ -1331,6 +1371,32 @@ impl Settings {
             .is_some_and(MacKey::is_published_local_key)
         {
             return Err(SettingsError::PublishedPreviousContentMacKey);
+        }
+        Ok(())
+    }
+
+    /// Refuses [`SitemapSettings::allow_without_import`] in every environment
+    /// but the local ones (ADR 0136): development, test and e2e, the same
+    /// list by which the database guard tells them
+    /// (`domain::database_target::LOCAL_ONLY_ENVIRONMENTS`). Staging runs the
+    /// `production` environment. `Hooks::load_config` runs it, so every
+    /// command stops before it connects anywhere.
+    ///
+    /// - `environment`: the Loco environment the configuration was loaded for.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::SitemapWithoutImport`], which names the key
+    /// and the environment.
+    pub fn refuse_sitemap_without_import(
+        &self,
+        environment: &Environment,
+    ) -> Result<(), SettingsError> {
+        let environment = environment.to_string();
+        if self.sitemap.allow_without_import
+            && classify_environment(&environment) != EnvironmentClass::LocalOnly
+        {
+            return Err(SettingsError::SitemapWithoutImport { environment });
         }
         Ok(())
     }
@@ -2402,6 +2468,10 @@ mod tests {
                 },
                 public_site_url: BaseUrl::parse(SITE_URL).expect("valid"),
                 staging_seed: StagingSeedSettings { enabled: false },
+                // The section leaves it out, as a file may.
+                sitemap: SitemapSettings {
+                    allow_without_import: false,
+                },
             }
         );
     }
@@ -2840,6 +2910,80 @@ mod tests {
                 "missing field `staging_seed`".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn the_sitemap_waits_for_the_import_unless_the_file_says_otherwise() {
+        let mut section = with_media(&media());
+        // Missing means no: without the section, and without the key in it.
+        assert_eq!(section.get("sitemap"), None);
+        let settings = Settings::from_section(Some(&section)).expect("valid");
+        assert!(!settings.sitemap.allow_without_import);
+        section["sitemap"] = json!({});
+        let settings = Settings::from_section(Some(&section)).expect("valid");
+        assert!(!settings.sitemap.allow_without_import);
+
+        for allowed in [false, true] {
+            section["sitemap"] = json!({ "allow_without_import": allowed });
+            let settings = Settings::from_section(Some(&section)).expect("valid");
+            assert_eq!(settings.sitemap.allow_without_import, allowed);
+        }
+        // A misspelt value or key is no answer.
+        for value in [json!("true"), json!(1), json!(null), json!("")] {
+            section["sitemap"] = json!({ "allow_without_import": value });
+            assert_eq!(
+                invalid(&section).0,
+                SITEMAP_ALLOW_WITHOUT_IMPORT_KEY,
+                "{value}"
+            );
+        }
+        section["sitemap"] = json!({ "allow_before_import": true });
+        assert_eq!(invalid(&section).0, "settings.sitemap.allow_before_import");
+    }
+
+    #[test]
+    fn only_the_local_environments_allow_a_sitemap_without_the_import() {
+        let mut section = with_media(&media());
+        let waits = Settings::from_section(Some(&section)).expect("valid");
+        section["sitemap"] = json!({ "allow_without_import": true });
+        let allows = Settings::from_section(Some(&section)).expect("valid");
+
+        for local in [
+            Environment::Development,
+            Environment::Test,
+            Environment::Any("e2e".to_owned()),
+        ] {
+            assert!(waits.refuse_sitemap_without_import(&local).is_ok());
+            assert!(allows.refuse_sitemap_without_import(&local).is_ok());
+        }
+        // Staging runs `production`; any other name is no local environment.
+        for name in ["production", "staging", "Test"] {
+            let environment = if name == "production" {
+                Environment::Production
+            } else {
+                Environment::Any(name.to_owned())
+            };
+            assert!(waits.refuse_sitemap_without_import(&environment).is_ok());
+            let error = allows
+                .refuse_sitemap_without_import(&environment)
+                .expect_err(name);
+            assert!(
+                matches!(
+                    &error,
+                    SettingsError::SitemapWithoutImport { environment } if environment == name
+                ),
+                "{error:?}"
+            );
+            let message = error.to_string();
+            for part in [
+                "refusing to start",
+                SITEMAP_ALLOW_WITHOUT_IMPORT_KEY,
+                name,
+                "set it to false",
+            ] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+        }
     }
 
     #[test]

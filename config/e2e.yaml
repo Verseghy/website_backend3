@@ -228,3 +228,8 @@ settings:
   # environment's database (ADR 0040).
   staging_seed:
     enabled: false
+  # The sitemap's worker writes nothing until the legacy import has written
+  # the posts and pages (ADR 0136). The import never runs here, so this
+  # environment allows a sitemap without it; production refuses the setting.
+  sitemap:
+    allow_without_import: true

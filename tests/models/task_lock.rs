@@ -36,7 +36,10 @@ use loco_rs::{
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use tokio::{sync::Notify, time};
 
-use crate::support::{hold_task_lock, time_limit, with_app};
+use crate::support::{
+    concurrent::{backend_pid, database_default, idle_until_the_server_ends_it},
+    hold_task_lock, time_limit, with_app,
+};
 
 /// The task name the tests lock under.
 const TASK: &str = "lock_probe";
@@ -278,42 +281,12 @@ where
     F: FnOnce(DatabaseConnection) -> Fut,
     Fut: Future<Output = T>,
 {
-    // `ALTER DATABASE` takes no bind parameters, so the server quotes them.
-    let format = "SELECT format('ALTER DATABASE %I SET %I = %L', current_database(), $1, $2)";
-    let alter: String = query_one(&ctx.db, format, vec![setting.into(), value.into()]).await;
-    let altered = ctx.db.execute_unprepared(&alter).await;
-    altered.unwrap_or_else(|error| panic!("{alter}: {error}"));
-
+    database_default(&ctx.db, setting, value).await;
     let pool = db::connect(&ctx.config.database).await;
     let pool = pool.expect("connect as Loco does");
     let outcome = AssertUnwindSafe(test(pool.clone())).catch_unwind().await;
     pool.close_by_ref().await.expect("close the extra pool");
     outcome.unwrap_or_else(|panic| resume_unwind(panic))
-}
-
-/// The process id of the session of `transaction`.
-async fn backend_pid(transaction: &impl ConnectionTrait) -> i32 {
-    query_one(transaction, "SELECT pg_backend_pid()", vec![]).await
-}
-
-/// Opens an ordinary transaction on `pool` and leaves it idle until the
-/// server has ended its session, as the timeout default under test does;
-/// `observer` watches `pg_stat_activity`. A time limit fails the test if the
-/// default never applied.
-async fn idle_until_the_server_ends_it(pool: &DatabaseConnection, observer: &DatabaseConnection) {
-    let control = pool.begin().await.expect("open a control transaction");
-    let pid = backend_pid(&control).await;
-    let sql = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
-    let ended = time::timeout(time_limit(Duration::from_secs(30)), async {
-        while query_one::<i64>(observer, sql, vec![pid.into()]).await > 0 {
-            time::sleep(Duration::from_millis(20)).await;
-        }
-    });
-    ended
-        .await
-        .expect("the default ends an ordinary idle transaction");
-    // The session is gone; the pool discards its connection.
-    drop(control);
 }
 
 /// Runs the helper on a pool whose sessions start with `setting` at

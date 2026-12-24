@@ -4,11 +4,14 @@
 //! `App::connect_workers`. Every worker is idempotent and takes small
 //! arguments. A worker that works on a row records its outcome there; a
 //! worker whose work is files has no such row, so its outcome is the state
-//! of the files, a failure leaves only orphans, and the recovery is
-//! `jobs retry` (ADR 0016 §3, ADR 0011 §6; `AGENTS.md`, "Queue workers").
+//! of the files, a failure leaves only orphans or, for the sitemap, the last
+//! whole file, and the recovery is `jobs retry` (ADR 0016 §3, ADR 0011 §6;
+//! `AGENTS.md`, "Queue workers").
 //!
 //! - [`delete_owned_files`]: `DeleteOwnedFiles`, which removes the owned
 //!   files that a purge left unreferenced (ADR 0011 §6).
+//! - [`generate_sitemap`]: `GenerateSitemap`, which brings the public site's
+//!   `/storage/sitemap.xml` up to date (ADR 0019 §4, ADR 0136).
 //! - [`purge_media_trash`]: `PurgeMediaTrash`, which deletes for good what
 //!   has been in the media trash for more than 30 days (ADR 0015 §5).
 //! - [`read_only_queue`]: not a worker, but the queue of a server that starts
@@ -22,6 +25,7 @@
 //!   (ADR 0079).
 
 pub mod delete_owned_files;
+pub mod generate_sitemap;
 pub mod migration_locks;
 pub mod purge_media_trash;
 pub mod queue_table;

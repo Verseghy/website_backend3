@@ -262,7 +262,7 @@ Large uploads need two limits raised on purpose: Loco's request body limit (2,00
 
 | Work | How it runs | Decided in |
 |---|---|---|
-| Sitemap (`/storage/sitemap.xml`, from published posts and visible pages) | A Postgres-queue job that the backend3 worker runs after every publish, unpublish, trash, restore, slug or visibility change, and writes atomically to the uploads volume; a daily CronJob only enqueues the same job as a backstop | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
+| Sitemap (`/storage/sitemap.xml`, from published posts and visible pages) | A Postgres-queue job that the backend3 worker runs after every publish, unpublish, trash, restore, slug or visibility change, and writes atomically to the uploads volume; a daily CronJob only enqueues the same job as a backstop; the job writes nothing before the import | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md), [ADR 0136](adr/0136-no-sitemap-before-the-import-of-the-posts-and-pages.md) |
 | Legacy import and body normalisation | A backend3 task. A CronJob on hub staging runs it every night against the newest `--lock-all-tables` dump; the maintainer runs it once in the flip. It is idempotent and has a dry-run diff. | [ADR 0017](adr/0017-legacy-data-import-normalisation-and-defect-resolution.md), [data-migration.md](data-migration.md) |
 | Durable background jobs | Loco's Postgres queue | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) |
 
@@ -577,6 +577,7 @@ ADR 0129 was accepted on 2026-12-23; it amends two sentences of ADR 0013 (§2 an
 ADR 0130 was accepted on 2026-12-23, and its section 3 on 2026-12-24 (research: DECISIONS R87 (D387), R88 (D397)); it amends ADR 0016 §3.
 ADR 0133 was accepted on 2026-12-23; it amends the "Key rotation" row of ADR 0006 §6.
 ADR 0134 was accepted on 2026-12-23; it amends ADR 0003 §7 and §9 and ADR 0023 §11.
+ADR 0136 was accepted on 2026-10-25; it amends ADR 0019 §4.
 ADR 0137 was accepted on 2026-12-24; it amends one sentence of ADR 0013's Consequences.
 ADR 0138 was accepted on 2026-12-24; it amends ADR 0114 §1 and §2.
 The [ADR index](adr/README.md) has longer summaries and the template.
@@ -683,6 +684,7 @@ The [ADR index](adr/README.md) has longer summaries and the template.
 | [0130](adr/0130-a-share-of-the-database-pool-for-the-public-searches.md) | A share of the database pool for the public searches | Accepted | The public searches use the database pool under one or two places of their own, beside those of the sign-ins, so that the other requests find a connection; one that gets none in time answers `503 server_busy` (D387). Amends ADR 0016 §3: a started search runs to its end after a disconnect (D397). |
 | [0133](adr/0133-a-new-second-factor-key-means-enrolling-again.md) | A new second factor key means enrolling again | Accepted | Amends ADR 0006 §6: when the key that encrypts the TOTP secrets is replaced, no task re-encrypts them; everybody with two-factor sign-in on signs in with a recovery code or after a reset, and enrols again (D383). |
 | [0134](adr/0134-the-cut-over-s-rotation-and-the-freeze-after-a-leak.md) | The cut-over's rotation, and the freeze after a leak | Accepted | Amends ADR 0003 §7 and §9 and ADR 0023 §11: nine credentials are replaced, the maintainer enters the values, MySQL is not restarted, and a leaked MySQL password may lift the freeze for less than a second (D378 to D382). |
+| [0136](adr/0136-no-sitemap-before-the-import-of-the-posts-and-pages.md) | No sitemap before the import of the posts and pages | Accepted | Amends ADR 0019 §4: the sitemap's worker writes nothing until the import has written the posts and the pages, except in the local environments (D54). |
 | [0137](adr/0137-ammonia-updates-by-comparison-until-the-corpus-job-exists.md) | Ammonia updates by comparison until the corpus job exists | Accepted | Amends ADR 0013's Consequences: until the corpus job exists, an ammonia update may merge when its change was read in full and a comparison of the old and the new version shows no difference at all; one byte of difference means that the maintainer decides (D396). |
 | [0138](adr/0138-the-pages-on-the-two-lists-of-the-sign-off-sheet.md) | The pages on the two lists of the sign-off sheet | Accepted | Amends ADR 0114 §1 and §2: each of the two lists gets a second table, for the pages, by the rule for the posts, with the page's id, its path `/information/<slug>` and numbers only (D400). |
 
