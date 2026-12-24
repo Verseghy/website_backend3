@@ -604,9 +604,11 @@ Semantics:
 
 `q` is checked last, after `limit` and `before` (section 8). Its `400` says which rule was broken, and no answer repeats the term, which is the visitor's text. The term reaches PostgreSQL as a bound value only.
 
+A search uses the database only when it has its turn: one or two run at once, in the order in which they arrive, so that searches leave connections to every other route ([ADR 0130](adr/0130-a-share-of-the-database-pool-for-the-public-searches.md)). A search that gets no turn within 2 seconds, or then no connection, answers `503 server_busy` with `Retry-After` (section 8). A `400` needs no turn.
+
 Delta against backend2: the body is searched as text, so accented words inside bodies are found. backend2 runs `LIKE` over entity-encoded HTML, which cannot match 43 % of body word tokens (research: SYNTHESIS §5.8).
 
-Tests: case and accent folding on all three fields, with each of á é í ó ö ő ú ü ű in upper and lower case; a word split by inline markup in the stored HTML (for example `<b>Ün</b>nep`) is found; an entity-encoded letter in a body is found by its decoded form; `50%` and `a_b` match only literally; tag names and attribute values (`href`, `class`) never match; an unpublished or trashed post never matches; `q` of 200 characters is accepted and of 201 is rejected; `q` containing `%00` gives `400`.
+Tests: case and accent folding on all three fields, with each of á é í ó ö ő ú ü ű in upper and lower case; a word split by inline markup in the stored HTML (for example `<b>Ün</b>nep`) is found; an entity-encoded letter in a body is found by its decoded form; `50%` and `a_b` match only literally; tag names and attribute values (`href`, `class`) never match; an unpublished or trashed post never matches; `q` of 200 characters is accepted and of 201 is rejected; `q` containing `%00` gives `400`; while every turn is taken, the next search gives `503`, a refused parameter its `400`, and another route its `200`.
 
 ### 7.3 `GET /posts/{id}`: one post, or a draft in preview
 
@@ -866,7 +868,7 @@ Every `4xx` and `5xx` body under `/api/v1` is `application/json` in the `Error` 
 | 404 | `not_found` | the resource does not exist or is not visible (section 3); a wrong or stale preview token; an unknown path under `/api/v1` | `Resource was not found` |
 | 405 | none | a method other than `GET`, `HEAD` or `OPTIONS`, which gets the CORS preflight answer of 2.1 (open item O-10) | axum's default, with `Allow: GET,HEAD`; clients must not rely on a body |
 | 500 | `internal_server_error` | a database failure or a bug | no internal details |
-| 503 | `server_busy` | a stored body that must go through the sanitiser (editor.md §8.2) found no free permit in time ([ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §2); the response carries `Retry-After`, and the client may repeat the request after that many seconds. A script on another origin sees the status but cannot read the header, because `Retry-After` is not a CORS-safelisted response header and the CORS layer of 2.1 exposes none; the SSR pod and same-origin clients read it | `The server is busy and did not complete the request; try again after the seconds in the Retry-After header` |
+| 503 | `server_busy` | a stored body that must go through the sanitiser (editor.md §8.2) found no free permit in time ([ADR 0108](adr/0108-sanitised-copies-of-unverified-rich-text-bodies-cached-in-me.md) §2), or a search got no turn or no connection in the database in time (7.2, [ADR 0130](adr/0130-a-share-of-the-database-pool-for-the-public-searches.md)); the response carries `Retry-After`, and the client may repeat the request after that many seconds. A script on another origin sees the status but cannot read the header, because `Retry-After` is not a CORS-safelisted response header and the CORS layer of 2.1 exposes none; the SSR pod and same-origin clients read it | `The server is busy and did not complete the request; try again after the seconds in the Retry-After header` |
 
 Rules:
 

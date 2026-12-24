@@ -22,6 +22,9 @@
 //!   §7).
 //! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
 //!   live-row finders every read of them goes through (ADR 0011 §3).
+//! - [`connection_places`]: how a kind of expensive request uses only a few
+//!   connections of the application's database pool at once, which the
+//!   sign-ins and the public searches share; a model module without an entity.
 //! - [`content`]: the content write service, the one way a rich-text body
 //!   reaches a table: the sanitiser on a blocking thread under a few permits,
 //!   the checks of an admin write, and the body with its search text and
@@ -106,8 +109,11 @@
 //! - [`stale_save`]: the check that a save of an admin record is based on the
 //!   version that is stored, on the locked row (ADR 0064); a model module
 //!   without an entity.
+//! - [`search_connections`]: the few places under which the public searches
+//!   use the application's database pool (ADR 0130); a model module without an
+//!   entity.
 //! - [`sign_in_connections`]: the few places under which the sign-ins use the
-//!   application's database pool; a model module without an entity.
+//!   application's database pool (ADR 0057); a model module without an entity.
 //! - [`site_settings`]: the site's one settings record (ADR 0019 §5), read
 //!   as an empty record until its first save, which writes it under the
 //!   safety net (ADR 0011 §7); it has no trash.
@@ -145,6 +151,7 @@ pub mod banners;
 pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;
+pub mod connection_places;
 pub mod content;
 pub mod content_normalize;
 pub mod content_serve;
@@ -175,6 +182,7 @@ pub mod posts;
 pub mod revisions;
 pub mod roles;
 pub mod search;
+pub mod search_connections;
 pub mod sign_in_connections;
 pub mod site_settings;
 pub mod stale_save;

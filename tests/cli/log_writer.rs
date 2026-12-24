@@ -222,6 +222,9 @@ async fn requests_are_answered_while_nobody_reads_and_a_stop_writes_every_line()
             "{log}"
         );
         assert!(log.contains("shutting down..."), "{log}");
+        // The one test that reads the log of a whole start also sees that the
+        // start names the shares of the pool (ADR 0130).
+        assert!(log.contains("sharing the database pool"), "{log}");
         wait_for_children_to_disconnect(&ctx).await;
     })
     .await;

@@ -63,7 +63,7 @@ use crate::support::{
 
 /// The path of the search for the decoded term `q`, with the raw query string
 /// `more` after it, or without one.
-fn search_path(q: &str, more: &str) -> String {
+pub(super) fn search_path(q: &str, more: &str) -> String {
     let path = format!("{SEARCH_ROUTE}?q={}", encoded(q));
     if more.is_empty() {
         path

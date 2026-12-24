@@ -121,6 +121,7 @@ mod public_posts_list;
 mod public_record_routes;
 mod public_router;
 mod public_search;
+mod public_search_share;
 mod public_settings;
 mod request_id;
 pub(crate) mod request_log;

@@ -79,7 +79,7 @@ fn app_on(
 
 /// How many connections of `pool` are in use, those that are being opened or
 /// given back included.
-fn in_use(pool: &DatabaseConnection) -> usize {
+pub(super) fn in_use(pool: &DatabaseConnection) -> usize {
     let pool = pool.get_postgres_connection_pool();
     (pool.size() as usize).saturating_sub(pool.num_idle())
 }

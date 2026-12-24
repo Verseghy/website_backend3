@@ -604,8 +604,16 @@ public DTOs and operations that steps 2 and 5 follow.
    stays `?` and becomes Loco's `500`, logged by its kind and constraint
    (step 7 of recipe 1). A body that `serve_content` answers busy is
    `Ok(server_busy_response(busy.retry_after_secs))` of
-   `dtos::v1::error` (`503 server_busy` with `Retry-After`); otherwise the
-   answer sends `served.content`, `""` for `None` (DEC-5a), and never
+   `dtos::v1::error` (`503 server_busy` with `Retry-After`). The search,
+   which can keep a database connection busy for long, reads under places of
+   its own, taken once the parameters are accepted
+   (`controllers::v1::search_connections`,
+   `models::search_connections::SearchConnections::read`, ADR 0130), and is
+   answered the same way when it gets none in time. Another such read can
+   get a share in `domain::connection_share` and a type over
+   `models::connection_places`; that it may outlive its request needs an ADR
+   of its own (ADR 0057 §3). In every other case the answer with a body
+   sends `served.content`, `""` for `None` (DEC-5a), and never
    `served.refusal`, which is the admin's. A media URL comes from
    `domain::public_media` with the base of
    `controllers::v1::media::public_media(&ctx)`, and a stored value that

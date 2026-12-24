@@ -38,7 +38,8 @@
 //!   ([`ContentSanitising`], [`CanaryMetrics`]), the read path of a stored
 //!   body over the same sanitiser and permits, with its metrics
 //!   ([`ContentServing`], [`ReadMetrics`]), the places under
-//!   which the sign-ins use the database pool ([`SignInConnections`]), and
+//!   which the sign-ins and the public searches use the database pool
+//!   ([`SignInConnections`], [`SearchConnections`]), and
 //!   the admin origin (`settings.admin_auth.origin`), which the admin route
 //!   table's guard reads for the `Origin` check of cookie-authenticated
 //!   writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry
@@ -187,7 +188,9 @@ use crate::{
     },
     domain::{
         clock::Clock,
-        connection_share::sign_in_places,
+        connection_share::{
+            SMALLEST_SHARED_POOL, left_for_others, search_places, search_wait, sign_in_places,
+        },
         database_target::{self, Connection},
         migration_locks::migrator_uri,
         rich_text::Sanitizer,
@@ -202,6 +205,7 @@ use crate::{
         menu_items, notices, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
+        search_connections::SearchConnections,
         sign_in_connections::SignInConnections,
         site_settings,
         users::{self, SeedOutcome},
@@ -573,6 +577,30 @@ fn available_cpus() -> NonZeroUsize {
     thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
+/// Logs, once at the start of the server, how the database pool is shared,
+/// and warns when the pool is too small for it: with every place of the
+/// sign-ins and of the searches taken, no connection would be left for the
+/// readiness probe and the other requests (ADR 0130). The start goes on,
+/// because such a pool still answers everything, one after the other.
+///
+/// - `max_connections`: the size of the pool, `database.max_connections`.
+fn log_pool_shares(max_connections: u32) {
+    tracing::info!(
+        max_connections,
+        sign_ins = sign_in_places(max_connections),
+        searches = search_places(max_connections),
+        "sharing the database pool"
+    );
+    if left_for_others(max_connections) == 0 {
+        tracing::warn!(
+            max_connections,
+            "the database pool is too small to leave the readiness probe and the other requests a \
+             connection while sign-ins and searches use their places; set \
+             database.max_connections to {SMALLEST_SHARED_POOL} or more"
+        );
+    }
+}
+
 /// The [`Metrics`] that `after_context` put into the shared store.
 fn shared_metrics(ctx: &AppContext) -> Result<Metrics> {
     ctx.shared_store.get::<Metrics>().ok_or_else(|| {
@@ -626,8 +654,8 @@ impl Hooks for App {
     /// drift canary's metric and the key ring of the integrity tag
     /// ([`ContentSanitising`], [`CanaryMetrics`]), the read path of a
     /// stored body with its metrics ([`ContentServing`], [`ReadMetrics`]) and
-    /// the sign-ins' share of
-    /// the database pool ([`SignInConnections`]), one set of each per process,
+    /// the sign-ins' and the public searches' shares of the database pool
+    /// ([`SignInConnections`], [`SearchConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
     /// ([`set_admin_origin`]). On a read-only database it also replaces the
     /// job queue, whose set-up would end the start there
@@ -734,9 +762,17 @@ impl Hooks for App {
         // They wait for a place as long as the pool itself would wait for a
         // connection.
         let database = &ctx.config.database;
+        let pool_wait =
+            Duration::from_millis(database.acquire_timeout.unwrap_or(database.connect_timeout));
         ctx.shared_store.insert(SignInConnections::new(
             sign_in_places(database.max_connections),
-            Duration::from_millis(database.acquire_timeout.unwrap_or(database.connect_timeout)),
+            pool_wait,
+        ));
+        // The public searches' share of the same pool (ADR 0130), with a
+        // shorter wait, because a visitor waits for the answer.
+        ctx.shared_store.insert(SearchConnections::new(
+            search_places(database.max_connections),
+            search_wait(pool_wait),
         ));
         // The admin origin, which the route table's guard compares with the
         // `Origin` of every cookie-authenticated write (ADR 0006 §3,
@@ -832,6 +868,7 @@ impl Hooks for App {
             wait_secs = hashing.wait().as_secs(),
             "hashing passwords off the request threads"
         );
+        log_pool_shares(ctx.config.database.max_connections);
         // Dropped when this function ends, also by an error or a panic: the
         // drop blocks this thread, the main one, until the lines are written.
         let dropped = ctx.shared_store.get::<DroppedLines>().unwrap_or_default();
@@ -1134,6 +1171,35 @@ mod tests {
             .to_string();
         assert!(error.contains("App::after_context"), "{error}");
         assert!(error.contains("backend3::app::set_clock"), "{error}");
+    }
+
+    /// What [`log_pool_shares`] logs for a pool of `max_connections`.
+    fn pool_shares_lines(max_connections: u32) -> String {
+        let (lines, writer) = std::io::pipe().expect("a pipe");
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Arc::new(writer))
+            .finish();
+        // Drops the subscriber and with it the pipe's only writer.
+        tracing::subscriber::with_default(subscriber, || log_pool_shares(max_connections));
+        std::io::read_to_string(lines).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_start_logs_the_pool_s_shares_and_warns_of_a_pool_that_is_too_small() {
+        let shared = pool_shares_lines(5);
+        assert_eq!(shared.lines().count(), 1, "{shared}");
+        assert!(
+            shared.contains("max_connections=5 sign_ins=2 searches=1"),
+            "{shared}"
+        );
+        let small = pool_shares_lines(2);
+        assert_eq!(small.lines().count(), 2, "{small}");
+        assert!(small.contains("WARN"), "{small}");
+        assert!(
+            small.contains("set database.max_connections to 3 or more"),
+            "{small}"
+        );
     }
 
     #[test]

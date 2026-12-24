@@ -7,7 +7,8 @@
 //! The outcomes of one client address, and of one account, are recorded one
 //! after the other, because each locks the throttle's rows. All of it shares
 //! one small pool with every other request, so both steps go through
-//! [`SignInConnections::step`]:
+//! [`SignInConnections::step`], under places of the sign-ins' own. How places
+//! work is [`super::connection_places`], which the public searches use too:
 //!
 //! - A step starts only with a place. There are fewer places than half of the
 //!   pool's connections ([`crate::domain::connection_share`]), so `/_readiness`
@@ -56,14 +57,13 @@
 //! - **Commit last.** A refusal says that nothing was written, so the work
 //!   takes no further connection from the pool once it has committed.
 
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, time::Duration};
 
-use loco_rs::model::{ModelError, ModelResult};
-use sea_orm::{ConnAcquireErr, DbErr};
-use tokio::{runtime::Handle, sync::Semaphore, time::timeout};
-use tracing::instrument::{Instrument as _, WithSubscriber as _};
+use loco_rs::model::ModelResult;
+use tracing::Instrument as _;
 
-use crate::domain::hashing_limits::retry_after_secs;
+pub use super::connection_places::NoConnection;
+use super::connection_places::{ConnectionPlaces, Refusal};
 
 /// The places under which the sign-ins of this process use the database.
 ///
@@ -71,23 +71,7 @@ use crate::domain::hashing_limits::retry_after_secs;
 /// store; the controllers take it from there
 /// (`controllers::admin::sign_in_connections`). Clones share the places.
 #[derive(Debug, Clone)]
-pub struct SignInConnections {
-    /// The places; one is taken for each piece of work that runs.
-    free: Arc<Semaphore>,
-    /// How many there are in all.
-    places: NonZeroUsize,
-    /// How long [`SignInConnections::step`] waits for one.
-    wait: Duration,
-}
-
-/// The sign-in got no database connection in time, so this step of it did
-/// not run and wrote nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoConnection {
-    /// The seconds a client should wait before it tries again, for the
-    /// `Retry-After` header.
-    pub retry_after_secs: u64,
-}
+pub struct SignInConnections(ConnectionPlaces);
 
 impl SignInConnections {
     /// A new set of places, all of them free.
@@ -97,23 +81,19 @@ impl SignInConnections {
     /// - `wait`: how long a step of a sign-in waits for a place.
     #[must_use]
     pub fn new(places: NonZeroUsize, wait: Duration) -> Self {
-        Self {
-            free: Arc::new(Semaphore::new(places.get())),
-            places,
-            wait,
-        }
+        Self(ConnectionPlaces::new(places, wait))
     }
 
     /// How many sign-ins may use the database at once.
     #[must_use]
     pub fn places(&self) -> NonZeroUsize {
-        self.places
+        self.0.places()
     }
 
     /// How long a step of a sign-in waits for a place.
     #[must_use]
     pub fn wait(&self) -> Duration {
-        self.wait
+        self.0.wait()
     }
 
     /// Runs `work`, one step of a sign-in, of an own password or e-mail address
@@ -130,8 +110,8 @@ impl SignInConnections {
     /// such threads than places.
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
-    /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
-    /// §1, ADR 0060, ADR 0065, ADR 0066, ADR 0067 and ADR 0072. No job is
+    /// nobody awaits it: an exception to ADR 0016 §3, accepted in ADR 0057 §1,
+    /// ADR 0060, ADR 0065, ADR 0066, ADR 0067 and ADR 0072. No job is
     /// handed over that has to be done later: the client was promised
     /// nothing, and work that the end of the process cuts short is rolled
     /// back and needs no retry.
@@ -145,43 +125,30 @@ impl SignInConnections {
         F: Future<Output = ModelResult<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let refused = NoConnection {
-            retry_after_secs: retry_after_secs(self.wait),
-        };
-        let acquire = Arc::clone(&self.free).acquire_owned();
-        let Ok(place) = timeout(self.wait, acquire).await else {
-            return Ok(Err(refused));
-        };
-        // Only a closed semaphore fails, and nothing closes this one.
-        let place = place.map_err(ModelError::wrap)?;
-        let runtime = Handle::current();
-        // The other thread has neither the request's span nor, in a test, its
-        // subscriber.
-        let work = work.in_current_span().with_current_subscriber();
-        let done = tokio::task::spawn_blocking(move || {
-            // Moved in here, so that it is released when the work ends, also
-            // by a panic, and not when the request is dropped.
-            let _place = place;
-            runtime.block_on(work)
-        });
-        match done.await.map_err(ModelError::wrap)? {
-            Err(ModelError::DbErr(error @ DbErr::ConnectionAcquire(ConnAcquireErr::Timeout))) => {
+        // The thread that the work runs on has not the request's span.
+        let done = self.0.step(work.in_current_span()).await?;
+        Ok(done.map_err(|refusal| {
+            if let Refusal::NoConnection(error) = refusal {
                 // Other requests hold the pool, or the database accepts no
                 // connection. A warning, because the `503` logs no error.
                 tracing::warn!(%error, "a sign-in found no free database connection");
-                Ok(Err(refused))
             }
-            done => done.map(Ok),
-        }
+            self.0.no_connection()
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use futures_util::future::{join_all, poll_immediate};
-    use tokio::sync::oneshot;
+    use loco_rs::model::ModelError;
+    use sea_orm::{ConnAcquireErr, DbErr};
+    use tokio::{sync::oneshot, time::timeout};
 
     use super::*;
 
@@ -272,7 +239,7 @@ mod tests {
             answer.send(7).expect("the work still runs");
         });
         assert_eq!(done.expect("no error"), Ok(7));
-        assert_eq!(connections.free.available_permits(), 1);
+        assert_eq!(connections.0.free(), 1);
     }
 
     #[tokio::test]
@@ -290,7 +257,7 @@ mod tests {
             has_started.await.expect("the work started");
         }
         // The request is gone and its work still runs.
-        assert_eq!(connections.free.available_permits(), 0);
+        assert_eq!(connections.0.free(), 0);
         answer.send(7).expect("the work still runs");
         assert_eq!(has_ended.await, Ok(7));
         let next = connections.step(async { Ok(8) }).await;
@@ -332,12 +299,17 @@ mod tests {
         assert_eq!(next.expect("no error"), Ok(8));
     }
 
-    #[test]
-    fn clones_share_the_places() {
+    #[tokio::test]
+    async fn clones_share_the_places() {
         let connections = connections(2, Duration::from_secs(5));
         let clone = connections.clone();
-        let _place = connections.free.try_acquire().expect("a place");
-        assert_eq!(clone.free.available_permits(), 1);
+        let (work, has_started, answer) = held_work();
+        let (done, ()) = tokio::join!(connections.step(work), async {
+            has_started.await.expect("the work started");
+            assert_eq!(clone.0.free(), 1);
+            answer.send(7).expect("the work still runs");
+        });
+        assert_eq!(done.expect("no error"), Ok(7));
         assert_eq!(clone.places().get(), 2);
         assert_eq!(clone.wait(), Duration::from_secs(5));
     }

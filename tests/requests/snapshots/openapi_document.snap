@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.12.0"
+    "version": "1.13.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -858,6 +858,26 @@ expression: document
           },
           "500": {
             "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy, for example with other searches, and did not complete this one (`server_busy`). Repeat the request after the seconds of `Retry-After`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The seconds to wait before the request is repeated."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
