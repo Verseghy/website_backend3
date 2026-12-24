@@ -55,8 +55,9 @@ use crate::domain::task_lock_key::task_lock_key;
 /// configuration parameter" error, instead of leaving the holder under the
 /// timeout without a word. `transaction_timeout` exists from PostgreSQL 17;
 /// CI, compose and production run PostgreSQL 18 (docs/design/README.md,
-/// Open questions).
-const EXEMPT_FROM_TIMEOUTS: [&str; 2] = [
+/// Open questions). The transaction that holds the sitemap's lock
+/// (`super::sitemap`) runs them for the same reason.
+pub(super) const EXEMPT_FROM_TIMEOUTS: [&str; 2] = [
     "SET LOCAL idle_in_transaction_session_timeout = 0",
     "SET LOCAL transaction_timeout = 0",
 ];

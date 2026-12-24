@@ -952,7 +952,7 @@ async fn read_free_space(root: &Arc<OwnedFd>, root_path: &Path) -> Result<u64, U
 /// Opens the staging directory, creating it and its parents when missing.
 ///
 /// - `media`: the media settings; `tmp_dir` is used.
-fn open_tmp_dir(media: &MediaSettings) -> Result<OwnedFd, UploadError> {
+pub(super) fn open_tmp_dir(media: &MediaSettings) -> Result<OwnedFd, UploadError> {
     let failed = |action| {
         move |source| UploadError::Storage {
             action,
@@ -975,7 +975,7 @@ fn open_tmp_dir(media: &MediaSettings) -> Result<OwnedFd, UploadError> {
 /// mounted, and nothing may be written in its place.
 ///
 /// - `media`: the media settings; `root` is used.
-fn open_root(media: &MediaSettings) -> Result<OwnedFd, UploadError> {
+pub(super) fn open_root(media: &MediaSettings) -> Result<OwnedFd, UploadError> {
     at::open(
         &media.root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -1094,7 +1094,7 @@ pub(crate) fn settle_new_folder(
 /// - `tmp_dir`: its configured path, for messages.
 /// - `name`: the file's name, unique per upload.
 /// - `mode`: its permission bits.
-fn create_staging_file(
+pub(super) fn create_staging_file(
     dir: &Arc<OwnedFd>,
     tmp_dir: &Path,
     name: String,

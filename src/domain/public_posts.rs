@@ -7,7 +7,8 @@
 //!   is the one place that states the rule. `models::posts` builds the
 //!   query of every visible-post read from [`VISIBLE`], and its tests check
 //!   the query against [`PostState::is_visible`] over every state, so the
-//!   post by id (§7.3) and the lists, feeds and sitemap that follow read the
+//!   post by id (§7.3), the lists, the feeds and the sitemap
+//!   (`super::sitemap`, ADR 0019 §4) read the
 //!   same posts. A draft is shown only to the holder of its preview token,
 //!   through a rule of its own (§7.3), never through this one.
 //! - **The preview** ([`PostState::is_previewable`], [`PREVIEWABLE`]): with a

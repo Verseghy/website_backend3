@@ -72,10 +72,10 @@ pub const COURSE_PARAM: &str = "course";
 /// The first key of the advisory lock of an inline create: the ASCII bytes of
 /// `dish` read as a big-endian `int4`. PostgreSQL's two-key advisory locks
 /// form a key space apart from the one-`bigint` locks of the tasks
-/// (`super::task_lock_key`) and of Loco's queue set-up, and the one other
+/// (`super::task_lock_key`) and of Loco's queue set-up, and each other
 /// two-key lock has a first key of its own
-/// (`super::media_trash::UNLISTED_PURGE_LOCK`), so this key names the
-/// picker's locks alone.
+/// (`super::media_trash::UNLISTED_PURGE_LOCK`, `super::sitemap::WRITE_LOCK`),
+/// so this key names the picker's locks alone.
 pub const INLINE_CREATE_LOCK_CLASS: i32 = i32::from_be_bytes(*b"dish");
 
 /// Why a picker query was refused. Each names its parameter

@@ -245,17 +245,43 @@ fn distinct_tables(owners: &[FileOwner]) -> Vec<&'static str> {
     tables
 }
 
-/// Whether a run may list a folder (module documentation, "The import
-/// guard, per folder").
+/// Whether what needs the import of some tables may go on: whether a run may
+/// list a folder (module documentation, "The import guard, per folder"), and
+/// whether the sitemap may be written (`super::sitemap::import_gate`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportGate {
-    /// The activity log holds the `import` entry of each of the folder's
-    /// owner tables: the run lists the folder.
+    /// The activity log holds the `import` entry of each of the tables: for a
+    /// folder, the run lists it.
     Open,
-    /// It holds none for these owner tables of the folder, in the registry's
-    /// order: the run skips the folder, names it with them, and fails at its
-    /// end ([`Incomplete`]).
+    /// It holds none for these of the tables, in the order in which they were
+    /// asked about, for a folder the registry's: the run skips the folder,
+    /// names it with them, and fails at its end ([`Incomplete`]).
     WaitsFor(Vec<&'static str>),
+}
+
+impl ImportGate {
+    /// The gate of what needs every one of `tables` imported: open when the
+    /// import has written each of them, otherwise waiting for those that it
+    /// has not, in the order of `tables`. A folder of the sweep and the
+    /// sitemap (`super::sitemap::import_gate`) ask it.
+    ///
+    /// - `tables`: the tables, each once.
+    /// - `imported`: the tables for which the activity log holds the `import`
+    ///   entry that the legacy import writes for a table
+    ///   (`models::activity_log::imported_tables`). One that is not among
+    ///   `tables` changes nothing.
+    #[must_use]
+    pub fn of(tables: impl IntoIterator<Item = &'static str>, imported: &BTreeSet<String>) -> Self {
+        let waits_for: Vec<&'static str> = tables
+            .into_iter()
+            .filter(|table| !imported.contains(*table))
+            .collect();
+        if waits_for.is_empty() {
+            Self::Open
+        } else {
+            Self::WaitsFor(waits_for)
+        }
+    }
 }
 
 /// The folders of a run, in the order of [`swept_folders`], each with
@@ -277,16 +303,10 @@ pub fn sweep_plan(
     swept_folders(owners)
         .into_iter()
         .map(|folder| {
-            let waits_for: Vec<&'static str> = folder_tables(owners, folder)
-                .into_iter()
-                .filter(|table| !imported.contains(*table))
-                .collect();
-            let gate = if waits_for.is_empty() {
-                ImportGate::Open
-            } else {
-                ImportGate::WaitsFor(waits_for)
-            };
-            (folder, gate)
+            (
+                folder,
+                ImportGate::of(folder_tables(owners, folder), imported),
+            )
         })
         .collect()
 }

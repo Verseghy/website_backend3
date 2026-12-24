@@ -6,8 +6,10 @@
 //! of its own here, as [`media_url`] is the media library's „URL másolása”
 //! (ADR 0015 §5), [`post_url`] a published post's address and
 //! [`post_preview_url`] a draft's preview link (ADR 0018 §1.5, parity
-//! POS-H07), and [`page_url`] an information page's address, which the
-//! page form's „Megnyitás a honlapon” opens (ADR 0018 §2.5).
+//! POS-H07), [`page_url`] an information page's address, which the
+//! page form's „Megnyitás a honlapon” opens (ADR 0018 §2.5), and
+//! [`fixed_page_urls`] the public site's own pages that the sitemap lists
+//! (ADR 0019 §4).
 //!
 //! These are never the media URLs of the public API, which start with
 //! `media.public_base_url` (public-api.md §2.3), nor the URLs that the admin
@@ -118,6 +120,25 @@ pub fn page_url(site: &BaseUrl, slug: &str) -> String {
     public_url(site, [INFORMATION_SEGMENT, slug])
 }
 
+/// The addresses of the public site's fixed pages, which no record stands
+/// for: the home page, `/`, then `/events`, `/archive` and `/canteen`, in the
+/// order in which ADR 0019 §4 lists them for the sitemap.
+///
+/// - `site`: `settings.public_site_url`.
+///
+/// The home page's address ends with a slash, unlike every other address
+/// here: its path is `/`, as ADR 0019 §4 writes it and as a browser requests
+/// it, where [`public_url`] of no segments would give the bare host.
+#[must_use]
+pub fn fixed_page_urls(site: &BaseUrl) -> [String; 4] {
+    [
+        format!("{site}/"),
+        public_url(site, ["events"]),
+        public_url(site, ["archive"]),
+        public_url(site, ["canteen"]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use percent_encoding::percent_decode_str;
@@ -187,6 +208,19 @@ mod tests {
         assert_eq!(
             page_url(&site("http://localhost:5150/site"), "a--b"),
             "http://localhost:5150/site/information/a--b"
+        );
+    }
+
+    #[test]
+    fn the_fixed_pages_are_those_of_adr_0019_in_its_order() {
+        assert_eq!(
+            fixed_page_urls(&site("https://verseghy-gimnazium.net")),
+            [
+                "https://verseghy-gimnazium.net/",
+                "https://verseghy-gimnazium.net/events",
+                "https://verseghy-gimnazium.net/archive",
+                "https://verseghy-gimnazium.net/canteen",
+            ]
         );
     }
 
@@ -274,6 +308,21 @@ mod tests {
                 segments_below(text, &parsed),
                 vec!["information".to_owned(), slug.clone()]
             );
+        }
+
+        #[test]
+        fn the_fixed_pages_are_canonical_addresses_of_the_site(
+            text in "https?://[a-z]{1,20}\\.test(:81[0-9]{2})?(/[a-z&']{1,8}){0,2}",
+        ) {
+            let urls = fixed_page_urls(&site(&text));
+            let start = format!("{text}/");
+            for url in &urls {
+                let parsed = Url::parse(url).expect("a URL");
+                prop_assert_eq!(parsed.as_str(), url.as_str());
+                prop_assert!(url.starts_with(&start));
+            }
+            let distinct: std::collections::BTreeSet<&String> = urls.iter().collect();
+            prop_assert_eq!(distinct.len(), urls.len());
         }
 
         #[test]

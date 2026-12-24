@@ -8,9 +8,9 @@
 //! every visible-page read from [`VISIBLE`], and its tests check the query
 //! against [`PageState::is_visible`] over every state, so the page by slug
 //! (§7.12) reads the same pages as the menu, which leaves out a link to any
-//! other page (§7.11, DEC-4b), and the sitemap (ADR 0019 §4), when it comes. A
-//! hidden page has no preview: unlike a draft post, nothing opens it on the
-//! public site.
+//! other page (§7.11, DEC-4b), and as the sitemap (`super::sitemap`, ADR 0019
+//! §4). A hidden page has no preview: unlike a draft post, nothing opens it on
+//! the public site.
 //!
 //! The rest of a page's public answer needs no rule: its fields go out as
 //! they are stored, or are constants of the wire type

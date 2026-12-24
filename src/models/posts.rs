@@ -168,11 +168,12 @@ use crate::domain::{
         AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
         PostRevision, PublishError,
     },
-    public_posts::{PREVIEWABLE, VISIBLE},
+    public_posts::{PREVIEWABLE, PostState, VISIBLE},
     revision::{Reason, RevisionSnapshot},
     rich_text::integrity::{ContentEntity, StoredBody},
     search_term::SearchTerm,
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
+    sitemap::PostEntry,
     v1_params::Limit,
 };
 
@@ -1012,6 +1013,50 @@ impl Model {
         // assertion fails the build if the rule ever changes that.
         const { assert!(!VISIBLE.in_trash) };
         Self::find_live().filter(Column::Published.eq(VISIBLE.published))
+    }
+
+    /// Every visible post as the sitemap looks at it
+    /// (`crate::domain::sitemap`, ADR 0019 §4), in no order: the id, the last
+    /// change and the state, by which the sitemap's own selection judges the
+    /// post once more. Never a body, a title or an author.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    pub async fn find_live_visible_for_sitemap<C>(db: &C) -> ModelResult<Vec<PostEntry>>
+    where
+        C: ConnectionTrait,
+    {
+        type Row = (
+            i64,
+            bool,
+            Option<DateTimeWithTimeZone>,
+            DateTimeWithTimeZone,
+        );
+        let rows: Vec<Row> = Self::find_live_visible()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Published,
+                Column::DeletedAt,
+                Column::UpdatedAt,
+            ])
+            .into_tuple()
+            .all(db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, published, deleted_at, updated_at)| PostEntry {
+                id,
+                state: PostState {
+                    published,
+                    in_trash: deleted_at.is_some(),
+                },
+                updated_at: updated_at.to_utc(),
+            })
+            .collect())
     }
 
     /// The visible post `id` with the columns that its public answer is made

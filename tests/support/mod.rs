@@ -62,6 +62,7 @@ pub mod public_samples;
 pub mod queued;
 pub mod safety_net;
 pub mod session_refresh;
+pub mod sitemap_xml;
 pub mod slow_database;
 pub mod stale_save;
 mod time_limit;

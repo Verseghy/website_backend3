@@ -106,6 +106,9 @@
 //! - [`search`]: the one case- and accent-insensitive substring match, which
 //!   every search and type-ahead uses (ADR 0020 §3); a model module without
 //!   an entity.
+//! - [`sitemap`]: the sitemap file on the uploads volume, read from the posts
+//!   and pages and replaced under one lock (ADR 0019 §4, ADR 0136); a model
+//!   module without an entity.
 //! - [`stale_save`]: the check that a save of an admin record is based on the
 //!   version that is stored, on the locked row (ADR 0064); a model module
 //!   without an entity.
@@ -185,6 +188,7 @@ pub mod search;
 pub mod search_connections;
 pub mod sign_in_connections;
 pub mod site_settings;
+pub mod sitemap;
 pub mod stale_save;
 pub mod task_lock;
 pub mod trash;

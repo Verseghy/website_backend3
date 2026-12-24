@@ -14,14 +14,17 @@
 //! ([`until_blocked_by`], [`backend_pid`]). A save that must see what
 //! another committed meanwhile runs where the sessions start under a
 //! stricter isolation level than PostgreSQL's default, to show that it sets
-//! its own ([`default_isolation_level`], [`isolation_level`]).
+//! its own ([`default_isolation_level`], [`isolation_level`]). A transaction
+//! that must outlive the server's timeouts runs under a short one, until that
+//! has ended an ordinary transaction ([`database_default`],
+//! [`idle_until_the_server_ends_it`]).
 
 use std::{future::Future, panic::AssertUnwindSafe, time::Duration};
 
 use futures_util::FutureExt;
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend,
-    Statement,
+    Statement, TransactionTrait as _,
 };
 
 use super::time_limit;
@@ -175,12 +178,25 @@ pub async fn backend_pid(txn: &DatabaseTransaction) -> i32 {
 /// - `db`: a connection to the test's database.
 /// - `level`: the level as PostgreSQL spells it, such as `repeatable read`.
 pub async fn default_isolation_level(db: &DatabaseConnection, level: &str) {
+    database_default(db, "default_transaction_isolation", level).await;
+}
+
+/// Sets `setting` to `value` for every session that opens on the test's
+/// database from now on (`ALTER DATABASE ... SET`), as an operator may on the
+/// production database. A pool that opens afterwards ([`with_second_pool`])
+/// starts under it, and so does any session that an older pool opens later;
+/// the sessions that are open keep what they have. The setting goes with the
+/// test's database, which `with_app` drops.
+///
+/// - `db`: a connection to the test's database.
+/// - `setting`: the setting's name.
+/// - `value`: its value, as PostgreSQL spells it.
+pub async fn database_default(db: &DatabaseConnection, setting: &str, value: &str) {
     // `ALTER DATABASE` takes no bind parameters, so the server quotes them.
     let format = Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT format('ALTER DATABASE %I SET default_transaction_isolation = %L', \
-         current_database(), $1)",
-        [level.into()],
+        "SELECT format('ALTER DATABASE %I SET %I = %L', current_database(), $1, $2)",
+        [setting.into(), value.into()],
     );
     let alter: String = db
         .query_one_raw(format)
@@ -192,6 +208,50 @@ pub async fn default_isolation_level(db: &DatabaseConnection, level: &str) {
     db.execute_unprepared(&alter)
         .await
         .unwrap_or_else(|error| panic!("{alter}: {error}"));
+}
+
+/// Opens an ordinary transaction on `pool` and leaves it idle until the
+/// server has ended its session, as the timeout default under test does
+/// ([`database_default`]). A transaction that was opened before it and is
+/// still there afterwards is not under that default. A time limit fails the
+/// test if the default never applied.
+///
+/// - `pool`: a pool that was opened after the default was set.
+/// - `observer`: a connection outside `pool`, which watches
+///   `pg_stat_activity`.
+pub async fn idle_until_the_server_ends_it(
+    pool: &DatabaseConnection,
+    observer: &DatabaseConnection,
+) {
+    let control = pool.begin().await.expect("open a control transaction");
+    let pid = backend_pid(&control).await;
+    let ended = tokio::time::timeout(time_limit(Duration::from_secs(30)), async {
+        while is_connected(observer, pid).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    ended
+        .await
+        .expect("the default ends an ordinary idle transaction");
+    // The session is gone; the pool discards its connection.
+    drop(control);
+}
+
+/// Whether the session `pid` still exists.
+///
+/// - `db`: a connection of another session.
+/// - `pid`: the session's backend process id ([`backend_pid`]).
+async fn is_connected(db: &DatabaseConnection, pid: i32) -> bool {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid = $1)",
+        [pid.into()],
+    ))
+    .await
+    .expect("read pg_stat_activity")
+    .expect("one row")
+    .try_get_by_index(0)
+    .expect("a boolean")
 }
 
 /// The isolation level of `txn`, as PostgreSQL spells it (`read committed`).

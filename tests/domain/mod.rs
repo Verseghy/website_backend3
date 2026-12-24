@@ -24,4 +24,5 @@ mod import_target_tables;
 mod library_types;
 mod list_contract;
 mod menu_move_cases;
+mod sitemap;
 mod structure_cases;

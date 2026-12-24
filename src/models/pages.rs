@@ -147,13 +147,14 @@ use crate::domain::{
     activity::Actor,
     list_query::ListQuery,
     pages::{self, PageInput, PageRevision},
-    public_pages::VISIBLE,
+    public_pages::{PageState, VISIBLE},
     revision::Reason,
     rich_text::{
         ContentError,
         integrity::{ContentEntity, StoredBody},
     },
     seed::SeedPage,
+    sitemap::PageEntry,
     slug,
     trash::Dependents,
 };
@@ -1006,6 +1007,50 @@ impl Model {
         // assertion fails the build if the rule ever changes that.
         const { assert!(!VISIBLE.in_trash) };
         Self::find_live().filter(Column::Published.eq(VISIBLE.published))
+    }
+
+    /// Every visible page as the sitemap looks at it
+    /// (`crate::domain::sitemap`, ADR 0019 §4), in no order: the slug, the
+    /// last change and the state, by which the sitemap's own selection judges
+    /// the page once more. Never a body, a title or the internal note.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    pub async fn find_live_visible_for_sitemap<C>(db: &C) -> ModelResult<Vec<PageEntry>>
+    where
+        C: ConnectionTrait,
+    {
+        type Row = (
+            String,
+            bool,
+            Option<DateTimeWithTimeZone>,
+            DateTimeWithTimeZone,
+        );
+        let rows: Vec<Row> = Self::find_live_visible()
+            .select_only()
+            .columns([
+                Column::Slug,
+                Column::Published,
+                Column::DeletedAt,
+                Column::UpdatedAt,
+            ])
+            .into_tuple()
+            .all(db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(slug, published, deleted_at, updated_at)| PageEntry {
+                slug,
+                state: PageState {
+                    published,
+                    in_trash: deleted_at.is_some(),
+                },
+                updated_at: updated_at.to_utc(),
+            })
+            .collect())
     }
 
     /// The visible page whose slug is exactly `slug`, with the columns that
