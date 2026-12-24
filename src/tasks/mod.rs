@@ -4,19 +4,20 @@
 //! `cargo loco generate task` appends its module here and registers it in
 //! `App::register_tasks`. Every task is idempotent and does all of its
 //! database work inside [`crate::models::task_lock::with_task_lock`], which
-//! skips the run, successfully, while another run holds the task's lock
-//! (ADR 0016 §4; recipe 6 of the backend3 skill). `tests/architecture.rs`
-//! fails for a task whose `impl Task` does not call it under the name the
-//! task registers.
+//! skips the run while another run holds the task's lock. The skipped run
+//! exits with 0 (ADR 0016 §4; recipe 6 of the backend3 skill), but for
+//! `compare_import_reports`, which fails then (ADR 0123).
+//! `tests/architecture.rs` fails for a task whose `impl Task` does not call
+//! the helper under the name the task registers.
 //!
 //! `import_mysql`, the legacy import, exists only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
 //!
 //! `compare_import_reports` compares the reports of two import runs, by hand or
 //! in the nightly rehearsal (data-migration.md §10 V12). It writes nothing, so
-//! it can run at any time, also beside an import. It fails unless the two are
-//! equal, and its module documentation says what a script checks beside the exit
-//! code.
+//! it can run at any time, also beside an import. It exits with 0 only when the
+//! two are equal, so a run that another one kept from comparing fails too
+//! (ADR 0123).
 //!
 //! `create_account` runs by hand only, never in a `CronJob`. Two runs with
 //! the same address leave what one leaves: the second is refused and writes

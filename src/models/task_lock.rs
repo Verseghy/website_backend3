@@ -88,7 +88,10 @@ pub enum TaskLockOutcome<T> {
 /// A task's `run` does all of its database work inside
 /// `with_task_lock(&ctx.db, &self.task().name, || async { ... })` and returns
 /// `Ok(())` for both outcomes, so the CLI exits 0 when the lock is held;
-/// `ProbeTask` in `tests/models/task_lock.rs` is a complete example.
+/// `ProbeTask` in `tests/models/task_lock.rs` is a complete example. Only
+/// `compare_import_reports` returns an error for
+/// [`TaskLockOutcome::AlreadyRunning`], because its exit code 0 says that two
+/// reports are equal (ADR 0123).
 ///
 /// # Errors
 ///
