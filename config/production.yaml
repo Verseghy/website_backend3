@@ -195,9 +195,13 @@ database:
   # pool at once; one that does not get its turn, or then a connection, in
   # time answers 503 (src/models/sign_in_connections.rs). connect_timeout
   # limits the wait for the turn and again the wait for each connection, so
-  # each of a sign-in's two steps can wait up to three times as long. Idle
-  # connections are kept for ten minutes, the sqlx default, instead of the
-  # template's 500 ms, so bursts do not reconnect on every request.
+  # each of a sign-in's two steps can wait up to three times as long. The
+  # public searches have one or two places of their own, for which they wait
+  # at most 2 s (src/models/search_connections.rs, ADR 0130). Both leave a
+  # connection to the readiness probe and the other requests when the pool has
+  # 3 or more; a start with fewer logs a warning. Idle connections are kept
+  # for ten minutes, the sqlx default, instead of the template's 500 ms, so
+  # bursts do not reconnect on every request.
   idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="600000") %>
   min_connections: 1
   max_connections: <%= get_env(name="DB_MAX_CONNECTIONS", default="5") %>

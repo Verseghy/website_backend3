@@ -26,8 +26,9 @@
 //! `Ok(Error::from(rejection).into_response())`.
 //!
 //! A read whose stored body needed the sanitiser's copy and got no permit in
-//! time is answered by [`server_busy_response`]: `503 server_busy` with
-//! `Retry-After` (public-api.md §8, ADR 0108 §2).
+//! time, and a search that got no connection in time, are answered by
+//! [`server_busy_response`]: `503 server_busy` with `Retry-After`
+//! (public-api.md §8, ADR 0108 §2, ADR 0130).
 //!
 //! `405` has no code: axum answers it with an empty body, which clients must
 //! not rely on (public-api.md §8).
@@ -80,7 +81,8 @@ pub enum ErrorCode {
     // public-api.md §8: a stored body whose integrity tag does not verify is
     // served as the sanitiser's copy, made under the permits that the admin's
     // writes share; a read that gets none in time answers this (ADR 0108 §2,
-    // editor.md §8.2).
+    // editor.md §8.2). So does a search that gets no place in the database in
+    // time (ADR 0130).
     ServerBusy,
 }
 
@@ -219,12 +221,14 @@ impl IntoResponse for Error {
 }
 
 /// The answer to a read whose stored body needed the sanitiser's copy and
-/// got no permit in time: `503 server_busy`, `no-store`, and `Retry-After`
-/// with the seconds after which the client repeats the request
-/// (public-api.md §8, editor.md §8.2, ADR 0108 §2).
+/// got no permit in time (editor.md §8.2, ADR 0108 §2), and to a search that
+/// got no database connection in time (ADR 0130): `503 server_busy`,
+/// `no-store`, and `Retry-After` with the seconds after which the client
+/// repeats the request (public-api.md §8).
 ///
-/// - `retry_after_secs`: the `retry_after_secs` of the read path's refusal
-///   (`crate::models::content::Busy`).
+/// - `retry_after_secs`: the `retry_after_secs` of the refusal
+///   (`crate::models::content::Busy`,
+///   `crate::models::connection_places::NoConnection`).
 #[must_use]
 pub fn server_busy_response(retry_after_secs: u64) -> Response {
     let mut response = Error::new(ErrorCode::ServerBusy).into_response();

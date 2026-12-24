@@ -66,6 +66,13 @@
 //!   value only, no answer repeats it, and nothing here logs it: the request
 //!   log has the route's template (`controllers::request_log`, which also
 //!   says what Loco's own span holds), and an error is logged by its kind.
+//! - **A share of the pool** (ADR 0130). The search folds the posts' texts
+//!   without an index (ADR 0020 §3), so it holds its connection longer than
+//!   the other lists do. It therefore reads only under one of the few places
+//!   of `models::search_connections`, which it asks for once its parameters
+//!   are accepted. A search that gets none in time, or then no connection,
+//!   answers `503 server_busy` with `Retry-After` (§7.2, §8), and one that
+//!   has started runs to its end after its client has left.
 //! - **The path** `/posts/search` is also one that `/posts/{id}` would
 //!   match. axum takes the static segment first, whatever the order of the
 //!   routes, so `search` is never read as an id.
@@ -183,6 +190,7 @@ use loco_rs::prelude::*;
 use super::{
     caching,
     media::{PublicMedia, public_media},
+    search_connections,
 };
 use crate::{
     app::clock,
@@ -861,8 +869,7 @@ impl PostPages {
         })
     }
 
-    /// The `200` with one page of `list` (public-api.md §5.4), its page info
-    /// computed within the list.
+    /// Reads one page of `list` and answers it ([`Self::page_answer`]).
     ///
     /// - `db`: the connection to read with.
     /// - `list`: which visible posts the list holds.
@@ -871,7 +878,7 @@ impl PostPages {
     /// # Errors
     ///
     /// A database error, and the internal errors of [`keyset`] and
-    /// [`post_list`].
+    /// [`Self::page_answer`].
     pub(super) async fn answer(
         &self,
         db: &DatabaseConnection,
@@ -880,6 +887,18 @@ impl PostPages {
     ) -> HandlerResult {
         let before = paging.before.map(keyset).transpose()?;
         let page = posts::Model::find_live_visible_page(db, list, before, paging.limit).await?;
+        self.page_answer(page)
+    }
+
+    /// The `200` with one page of a list (public-api.md §5.4), its page info
+    /// computed within the list.
+    ///
+    /// - `page`: the page that the model read.
+    ///
+    /// # Errors
+    ///
+    /// The internal errors of [`post_list`].
+    fn page_answer(&self, page: VisiblePostPage) -> HandlerResult {
         caching::cacheable_json(&post_list(&self.media.base, &self.warnings, page)?)
     }
 
@@ -1057,7 +1076,9 @@ pub(crate) async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery)
 // description (docs/design/openapi-spike.md §3, rule 5), so the Rust-only
 // notes are here. `pub(crate)`: `PublicApi` lists it, `routes` mounts it.
 //
-// The query is read and the errors are answered as `list` does it.
+// The query is read and the errors are answered as `list` does it, but for
+// the `503` of a search that gets no place in the database in time (the
+// module documentation).
 #[utoipa::path(
     get,
     path = SEARCH_ROUTE,
@@ -1079,6 +1100,19 @@ pub(crate) async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery)
             description = "A database failure or a bug; the body has no internal details.",
             body = PublicError
         ),
+        (
+            status = 503,
+            description = "The server is busy, for example with other searches, and did not \
+                           complete this one (`server_busy`). Repeat the request after the \
+                           seconds of `Retry-After`.",
+            body = PublicError,
+            headers(
+                (
+                    "Retry-After" = u64,
+                    description = "The seconds to wait before the request is repeated."
+                )
+            )
+        ),
     )
 )]
 #[debug_handler]
@@ -1086,13 +1120,21 @@ pub(crate) async fn search(
     State(ctx): State<AppContext>,
     RawQuery(raw): RawQuery,
 ) -> HandlerResult {
-    let request = match search_request(raw.as_deref()) {
+    let ListRequest { paging, list } = match search_request(raw.as_deref()) {
         Ok(request) => request,
         Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
     };
-    PostPages::of(&ctx)?
-        .answer(&ctx.db, request.list, request.paging)
-        .await
+    let pages = PostPages::of(&ctx)?;
+    let connections = search_connections(&ctx)?;
+    let before = paging.before.map(keyset).transpose()?;
+    // The read owns what it needs, because it may outlive the request.
+    let db = ctx.db.clone();
+    let read =
+        async move { posts::Model::find_live_visible_page(&db, list, before, paging.limit).await };
+    match connections.read(read).await? {
+        Ok(page) => pages.page_answer(page),
+        Err(refused) => Ok(server_busy_response(refused.retry_after_secs)),
+    }
 }
 
 /// One post: everything that the post's page shows.

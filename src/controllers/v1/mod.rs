@@ -78,6 +78,10 @@
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
 //!
+//! The search among the posts reads the database only under a place of the
+//! searches' own ([`search_connections`], ADR 0130), so that it leaves
+//! connections of the pool to the other routes.
+//!
 //! The once-log of the warnings that public answers log about stored values
 //! they cannot send as stored is `super::row_warnings`, which the admin
 //! shares.
@@ -91,7 +95,7 @@ use axum::{
     http::{HeaderName, Method},
     response::{IntoResponse, Response},
 };
-use loco_rs::controller::Routes;
+use loco_rs::{app::AppContext, controller::Routes};
 use tower::{
     ServiceBuilder,
     layer::util::{Identity, Stack},
@@ -102,7 +106,10 @@ use tower_http::{
     cors::{Any as AnyOrigin, CorsLayer},
 };
 
-use crate::dtos::v1::error::{Error, ErrorCode};
+use crate::{
+    dtos::v1::error::{Error, ErrorCode},
+    models::search_connections::SearchConnections,
+};
 
 pub mod archive;
 pub mod authors;
@@ -154,6 +161,24 @@ pub fn routes() -> Routes {
         .merge(pages::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
+}
+
+/// The places under which the searches of this process use the database
+/// ([`crate::models::search_connections`]).
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`loco_rs::Error::Message`] when the context carries none: every context
+/// Loco builds has them (`App::after_context`), one built by hand does not.
+pub fn search_connections(ctx: &AppContext) -> loco_rs::Result<SearchConnections> {
+    ctx.shared_store.get::<SearchConnections>().ok_or_else(|| {
+        loco_rs::Error::string(
+            "the search connections are missing from the shared store; App::after_context \
+             registers them, so this context was not built by App::boot",
+        )
+    })
 }
 
 /// The layers of every `/api/v1` route, from the outside in:
