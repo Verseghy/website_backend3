@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.13.0"
+    "version": "1.14.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -332,13 +332,61 @@ expression: document
         }
       }
     },
+    "/api/v1/canteen/current": {
+      "get": {
+        "tags": [
+          "canteen"
+        ],
+        "summary": "This ISO week and the next of the canteen's menus.",
+        "description": "`weeks` always has two entries: the ISO week that contains today in the\nschool's time zone (Europe/Budapest), then the week after it. Each names\nits ISO week-numbering year and its week, and lists its days as\n`/api/v1/canteen/{isoYear}/{isoWeek}` does: only the days that have a menu,\nby date, and `[]` for a week without any. On Saturday and Sunday the first\nweek is still the one that contains today. The answer changes at Monday\n00:00 in Budapest, whether or not a menu changed, and its `ETag` with it.",
+        "operationId": "getCurrentCanteenWeeks",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "This ISO week and the next, each with its canteen days that have a menu, by date.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentCanteenWeeks"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/canteen/{isoYear}/{isoWeek}": {
       "get": {
         "tags": [
           "canteen"
         ],
         "summary": "One ISO week of the canteen's menus.",
-        "description": "The canteen days of the week's Monday to Sunday, by date, each with its\ndishes by course (soup, main dish, dessert). Only the days that have a\nmenu are listed: a weekday without one is missing, and a week without any\nis `[]`. The week is an ISO week: ISO week 1 of 2026 runs from 2025-12-29\nto 2026-01-04, so its answer can hold days of two calendar years, and\n`isoYear` is the ISO week-numbering year, which in the last days of\nDecember or the first days of January can differ from the calendar year.\nA week that the year does not have, such as 2025-W53 or any week 0 or 54,\nis `400 invalid_week`. To show this week and the next, compute both with\nthe ISO week-numbering year; never the calendar year with the ISO week.",
+        "description": "The canteen days of the week's Monday to Sunday, by date, each with its\ndishes by course (soup, main dish, dessert). Only the days that have a\nmenu are listed: a weekday without one is missing, and a week without any\nis `[]`. The week is an ISO week: ISO week 1 of 2026 runs from 2025-12-29\nto 2026-01-04, so its answer can hold days of two calendar years, and\n`isoYear` is the ISO week-numbering year, which in the last days of\nDecember or the first days of January can differ from the calendar year.\nA week that the year does not have, such as 2025-W53 or any week 0 or 54,\nis `400 invalid_week`. This week and the next are at\n`/api/v1/canteen/current`; a client that computes a week itself uses the\nISO week-numbering year, never the calendar year with the ISO week.",
         "operationId": "getCanteenWeek",
         "parameters": [
           {
@@ -1204,6 +1252,56 @@ expression: document
             "description": "The dish's course: 0 soup, 1 main dish, 2 dessert.",
             "maximum": 2,
             "minimum": 0
+          }
+        }
+      },
+      "CanteenWeek": {
+        "type": "object",
+        "description": "One ISO week of the canteen's menu: the ISO week-numbering year, the week\nand its days, Monday to Sunday, by date. Only the days that have a menu\nare listed: a weekday without one is missing, not empty.",
+        "required": [
+          "isoYear",
+          "isoWeek",
+          "days"
+        ],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanteenDay"
+            },
+            "description": "The week's days that have a menu, by date. `[]` for a week without\nany."
+          },
+          "isoWeek": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The ISO week of that year: 1 to 52, or 53 in a long ISO year.",
+            "maximum": 53,
+            "minimum": 1
+          },
+          "isoYear": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The ISO week-numbering year. In the last days of December or the\nfirst days of January it can differ from the calendar year: ISO week\n1 of 2026 starts on 2025-12-29.",
+            "maximum": 9999,
+            "minimum": 1
+          }
+        }
+      },
+      "CurrentCanteenWeeks": {
+        "type": "object",
+        "description": "This ISO week and the next of the canteen's menu.",
+        "required": [
+          "weeks"
+        ],
+        "properties": {
+          "weeks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanteenWeek"
+            },
+            "description": "Always two weeks: the ISO week that contains today in the school's\ntime zone (Europe/Budapest), then the week after it. On Saturday and\nSunday the first is still the week that contains today.",
+            "maxItems": 2,
+            "minItems": 2
           }
         }
       },

@@ -732,9 +732,11 @@ Response `200`:
 
 Rules:
 
-- `weeks` always has exactly two entries: the ISO week that contains today in Europe/Budapest, then the following ISO week. `days` follows 7.8.
+- `weeks` always has exactly two entries: the ISO week that contains today in Europe/Budapest, then the following ISO week. `days` follows 7.8, so a week without a visible day has `days: []` and keeps its place. The OpenAPI document publishes the answer as the schema `CurrentCanteenWeeks`, with exactly two items.
 - On Saturday and Sunday "this week" is still the week that contains today, as on the Angular page today.
 - The answer changes at Monday 00:00 Europe/Budapest, not at 00:00 UTC.
+- It changes then although no row changed, and the caching of section 9 covers that: a client revalidates before every use, and the body names its weeks, so the `ETag` changes with them, also between two weeks without a menu. An answer kept from last week never gets a `304` in the new week.
+- Both weeks come from one reading of the application's clock (`src/domain/canteen/current.rs`), and their days from one query, so an answer never pairs weeks or menus of two instants.
 
 Tests, with an injected clock: 2025-12-22 gives 2025-W52 and 2026-W01; 2025-12-30 gives 2026-W01 and 2026-W02; 2026-12-28 gives 2026-W53 and 2027-W01; 2027-01-02 gives 2026-W53 and 2027-W01; 2027-01-04 gives 2027-W01 and 2027-W02; an instant on a Sunday at 23:30 UTC in summer time is already the next Monday in Budapest and gives the next week.
 

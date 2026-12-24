@@ -43,8 +43,10 @@
 //! (`canteen.date_taken`), never a lookup here. The ISO-week arithmetic of
 //! the week view, „Heti étlap” (ADR 0018 §4.2, §4.7), is [`week`], and the
 //! rules of its week save, which writes the Monday to Friday rows of one
-//! week in one request (§4.4), are [`week_save`].
+//! week in one request (§4.4), are [`week_save`]. The public site's two weeks,
+//! this one and the next (public-api.md §7.9), are [`current`].
 
+pub mod current;
 pub mod week;
 pub mod week_save;
 

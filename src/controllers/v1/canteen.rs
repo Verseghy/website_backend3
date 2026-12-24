@@ -1,9 +1,13 @@
-//! `GET /api/v1/canteen/{isoYear}/{isoWeek}`: one ISO week of the canteen's
-//! menus, the primitive behind the public canteen page (public-api.md §6.6,
-//! §7.8; parity CAN-05, PUB-08; ADR 0018 §4).
+//! The canteen's menus in the public read API (public-api.md §6.6, §7.8,
+//! §7.9; parity CAN-05, PUB-08; ADR 0018 §4):
 //!
-//! The answer is an array of [`CanteenDay`]s. The rules, and where each
-//! comes from:
+//! - `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week, the primitive
+//!   behind the public canteen page: an array of [`CanteenDay`]s;
+//! - `GET /api/v1/canteen/current`, this ISO week and the next, which the page
+//!   shows: a [`CurrentCanteenWeeks`] with exactly two weeks, whose days are
+//!   those that the week endpoint lists.
+//!
+//! The rules, and where each comes from:
 //!
 //! - **The week** (§2.5, §7.8): `{isoYear}` is an ISO week-numbering year
 //!   from 1 to 9999 and `{isoWeek}` a week that the year has, both ASCII
@@ -20,6 +24,15 @@
 //!   only the days that are stored, and keeps the public paths' years 1 to
 //!   9999 (research: DECISIONS R25 (D122)). Such a week holds only the days
 //!   up to 2099-12-31 (the `v1_params` module documentation).
+//! - **The current weeks** (§7.9, DEC-9): the week that contains today in
+//!   Europe/Budapest and the one after it, both computed from one reading of
+//!   the app clock (`crate::domain::canteen::current`, ADR 0010 point 7). The
+//!   days of both are read in one query, so an edit between two reads cannot
+//!   put a day in both weeks or in neither. The endpoint has no parameters,
+//!   so it refuses nothing: a query string is ignored (§2.1).
+//! - **The two paths** never meet: `/canteen/current` has one segment after
+//!   `/canteen`, and a week's path two, so `/canteen/current/1` is a week
+//!   whose year is not digits, `400 invalid_week`.
 //! - **Visibility** (§3, §7.8): the live days of the week's Monday to
 //!   Sunday, by date, each with its live dishes, through the model's
 //!   live-row finder
@@ -35,31 +48,42 @@
 //!   dishes: the importer keeps the legacy days with fewer than two (D7), a
 //!   restore brings a day back with the dishes it had (research: DECISIONS
 //!   R66 (D305)), and a day whose dishes are all in the trash has `[]`.
-//! - **Size** (§10): at most 7 days, one per date (`canteen_days_live_date`).
+//! - **Size** (§10): at most 7 days a week, one per date
+//!   (`canteen_days_live_date`), so at most 14 for the current weeks.
 //! - **Caching** is that of every public `200` (§9): `no-cache` and the weak
-//!   `ETag` of the body, through `super::caching::cacheable_json`.
+//!   `ETag` of the body, through `super::caching::cacheable_json`. That
+//!   covers the change of the current weeks at Monday 00:00 in Budapest too,
+//!   when no row changes: a client revalidates before every use, and the body
+//!   names its weeks, so its tag changes with them, even when neither week
+//!   has a menu. A last-week answer never gets a `304` in the new week.
 //! - **Errors** (§8): the `400` of a refused week as the public body,
 //!   answered with `Ok(...)` so that Loco does not log a client's mistake as
 //!   a failure; a database failure, a stored date that is no Budapest
-//!   midnight and a stored course that is none of the three stay errors
-//!   (`?`), `500`s that `crate::controllers::error` logs.
+//!   midnight, a stored course that is none of the three and a clock outside
+//!   the ISO years 1 to 9999 stay errors (`?`), `500`s that
+//!   `crate::controllers::error` logs.
 //!
-//! The operation's published names (docs/design/openapi-spike.md §3 rule 2,
+//! The operations' published names (docs/design/openapi-spike.md §3 rule 2,
 //! recipe 3 step 5 of the project skill): the tag `canteen`, the first
-//! segment of the path after `/api/v1`, and the id `getCanteenWeek`, a verb
-//! and the resource in camel case.
+//! segment of the path after `/api/v1`, and the ids `getCanteenWeek` and
+//! `getCurrentCanteenWeeks`, a verb and the resource in camel case.
 
 use axum::extract::rejection::PathRejection;
+use chrono::NaiveDate;
 use loco_rs::prelude::*;
 
 use super::caching;
 use crate::{
+    app::clock,
     controllers::error::HandlerResult,
-    domain::v1_params::{self, IsoWeek, Rejection},
+    domain::{
+        canteen::current::CurrentWeeks,
+        v1_params::{self, IsoWeek, Rejection},
+    },
     dtos::{
         shared::CalendarDate,
         v1::{
-            canteen::{CanteenDay, CanteenWeekPath},
+            canteen::{CanteenDay, CanteenWeekPath, CurrentCanteenWeeks},
             error::Error as PublicError,
         },
     },
@@ -70,13 +94,16 @@ use crate::{
 /// as every `/api/v1` route is (docs/design/openapi-spike.md §3, rule 6).
 pub const ROUTE: &str = "/api/v1/canteen/{isoYear}/{isoWeek}";
 
+/// The route of this ISO week's menus and the next's (public-api.md §7.9).
+pub const CURRENT_ROUTE: &str = "/api/v1/canteen/current";
+
 /// The routes of the canteen, without a prefix, for `super::routes`, which
 /// adds the layers of every `/api/v1` route.
 #[must_use]
 pub fn routes() -> Routes {
     // `Routes::get` records the verb directly, so the route table and the
     // route-coverage test see `GET` (recipe 3 step 5 of the project skill).
-    Routes::new().get(ROUTE, week)
+    Routes::new().get(CURRENT_ROUTE, current).get(ROUTE, week)
 }
 
 /// The week that the path names, or the rejection of its two segments.
@@ -116,6 +143,28 @@ fn canteen_day(row: &CanteenDayRow) -> Result<CanteenDay> {
     Ok(CanteenDay::new(id, date, dishes))
 }
 
+/// The live days from `first` to `last`, by date, each with its live dishes,
+/// in their wire form: what both endpoints list of a week.
+///
+/// - `db`: the connection to read with; one query reads every day.
+/// - `first`: the first calendar day, a Monday.
+/// - `last`: the last calendar day, the Sunday of the same week or the next.
+///
+/// # Errors
+///
+/// A database failure, and the errors of [`canteen_day`].
+async fn days_between(
+    db: &DatabaseConnection,
+    first: NaiveDate,
+    last: NaiveDate,
+) -> Result<Vec<CanteenDay>> {
+    canteen_days::Model::live_rows_with_live_dishes_between(db, first, last)
+        .await?
+        .iter()
+        .map(canteen_day)
+        .collect()
+}
+
 /// One ISO week of the canteen's menus.
 ///
 /// The canteen days of the week's Monday to Sunday, by date, each with its
@@ -126,8 +175,9 @@ fn canteen_day(row: &CanteenDayRow) -> Result<CanteenDay> {
 /// `isoYear` is the ISO week-numbering year, which in the last days of
 /// December or the first days of January can differ from the calendar year.
 /// A week that the year does not have, such as 2025-W53 or any week 0 or 54,
-/// is `400 invalid_week`. To show this week and the next, compute both with
-/// the ISO week-numbering year; never the calendar year with the ISO week.
+/// is `400 invalid_week`. This week and the next are at
+/// `/api/v1/canteen/current`; a client that computes a week itself uses the
+/// ISO week-numbering year, never the calendar year with the ISO week.
 // The doc comment above is published as the operation's summary (its first
 // paragraph) and description (docs/design/openapi-spike.md §3, rule 5), so
 // the Rust-only notes are here. `pub(crate)`: `PublicApi` in
@@ -170,14 +220,50 @@ pub(crate) async fn week(
         Ok(week) => week,
         Err(rejection) => return Ok(PublicError::from(rejection).into_response()),
     };
-    let rows = canteen_days::Model::live_rows_with_live_dishes_between(
-        &ctx.db,
-        week.monday(),
-        week.sunday(),
-    )
-    .await?;
-    let days = rows.iter().map(canteen_day).collect::<Result<Vec<_>>>()?;
+    let days = days_between(&ctx.db, week.monday(), week.sunday()).await?;
     caching::cacheable_json(&days)
+}
+
+/// This ISO week and the next of the canteen's menus.
+///
+/// `weeks` always has two entries: the ISO week that contains today in the
+/// school's time zone (Europe/Budapest), then the week after it. Each names
+/// its ISO week-numbering year and its week, and lists its days as
+/// `/api/v1/canteen/{isoYear}/{isoWeek}` does: only the days that have a menu,
+/// by date, and `[]` for a week without any. On Saturday and Sunday the first
+/// week is still the one that contains today. The answer changes at Monday
+/// 00:00 in Budapest, whether or not a menu changed, and its `ETag` with it.
+// The doc comment above is published, as `week`'s is; the Rust-only notes are
+// here. The clock is read once, so both weeks come from one instant. An error
+// of `CurrentWeeks::at` or `split` is a defect of the server (its clock, or
+// the query), never the client's, so it is a `500` that names the cause in the
+// log.
+#[utoipa::path(
+    get,
+    path = CURRENT_ROUTE,
+    tag = "canteen",
+    operation_id = "getCurrentCanteenWeeks",
+    responses(
+        (
+            status = 200,
+            description = "This ISO week and the next, each with its canteen days that have a menu, by date.",
+            body = CurrentCanteenWeeks
+        ),
+        (
+            status = 500,
+            description = "A database failure or a bug; the body has no internal details.",
+            body = crate::dtos::v1::error::Error
+        ),
+    )
+)]
+#[debug_handler]
+pub(crate) async fn current(State(ctx): State<AppContext>) -> HandlerResult {
+    let weeks = CurrentWeeks::at(clock(&ctx)?.now()).map_err(Error::wrap)?;
+    let days = days_between(&ctx.db, weeks.first_day(), weeks.last_day()).await?;
+    let weeks = weeks
+        .split(days.into_iter().map(|day| (day.date.date(), day)))
+        .map_err(Error::wrap)?;
+    caching::cacheable_json(&CurrentCanteenWeeks::new(weeks))
 }
 
 #[cfg(test)]
@@ -194,14 +280,17 @@ mod tests {
     // and the global suite; the document by the OpenAPI snapshot.
 
     #[test]
-    fn the_route_is_the_published_path_under_the_public_api() {
+    fn the_routes_are_the_published_paths_under_the_public_api() {
         assert_eq!(ROUTE, "/api/v1/canteen/{isoYear}/{isoWeek}");
-        assert_eq!(api_family(ROUTE), Some(ApiFamily::V1));
+        assert_eq!(CURRENT_ROUTE, "/api/v1/canteen/current");
         let routes = routes();
         assert_eq!(routes.prefix, None);
-        assert_eq!(routes.handlers.len(), 1);
-        assert_eq!(routes.handlers[0].uri, ROUTE);
-        assert_eq!(routes.handlers[0].actions, [axum::http::Method::GET]);
+        assert_eq!(routes.handlers.len(), 2);
+        for (handler, route) in routes.handlers.iter().zip([CURRENT_ROUTE, ROUTE]) {
+            assert_eq!(api_family(route), Some(ApiFamily::V1));
+            assert_eq!(handler.uri, route);
+            assert_eq!(handler.actions, [axum::http::Method::GET]);
+        }
     }
 
     /// The stored instant of the Budapest midnight of `day`, as the database

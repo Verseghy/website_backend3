@@ -8,10 +8,9 @@
 //!   the dish's name is `menu` and its course is `type`, the codes 0 soup,
 //!   1 main dish and 2 dessert that `dishes.course` stores
 //!   (`crate::domain::dishes::DishCourse::code`).
-//! - [`CanteenWeek`] is one ISO week with its days, the item of
-//!   `GET /api/v1/canteen/current` (§7.9). That endpoint comes with its own
-//!   slice, which publishes the schema with its operation; until then no
-//!   operation names it, so the document leaves it out.
+//! - [`CanteenWeek`] is one ISO week with its days, and
+//!   [`CurrentCanteenWeeks`] the answer of `GET /api/v1/canteen/current`
+//!   (§7.9): this week and the next, always two.
 //! - [`CanteenWeekPath`] describes the two path parameters of §7.8 for the
 //!   document. The handler reads them as text and checks them with
 //!   `crate::domain::v1_params::iso_week`, so that every refused value gets
@@ -115,7 +114,8 @@ pub struct CanteenWeek {
     /// The ISO week of that year: 1 to 52, or 53 in a long ISO year.
     #[schema(minimum = 1, maximum = 53)]
     pub iso_week: u32,
-    /// The week's days that have a menu, by date.
+    /// The week's days that have a menu, by date. `[]` for a week without
+    /// any.
     pub days: Vec<CanteenDay>,
 }
 
@@ -130,6 +130,32 @@ impl CanteenWeek {
             iso_year: week.iso_year(),
             iso_week: week.iso_week(),
             days,
+        }
+    }
+}
+
+/// This ISO week and the next of the canteen's menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CurrentCanteenWeeks {
+    /// Always two weeks: the ISO week that contains today in the school's
+    /// time zone (Europe/Budapest), then the week after it. On Saturday and
+    /// Sunday the first is still the week that contains today.
+    // An array, so that no code can send one week or three. utoipa describes
+    // it as an array of any length, so the attribute states the length.
+    #[schema(min_items = 2, max_items = 2)]
+    pub weeks: [CanteenWeek; 2],
+}
+
+impl CurrentCanteenWeeks {
+    /// The wire form of the two current weeks.
+    ///
+    /// - `weeks`: this week and the next, in this order, each with its days
+    ///   by date, as `crate::domain::canteen::current::CurrentWeeks::split`
+    ///   gives them.
+    #[must_use]
+    pub fn new(weeks: [(IsoWeek, Vec<CanteenDay>); 2]) -> Self {
+        Self {
+            weeks: weeks.map(|(week, days)| CanteenWeek::new(week, days)),
         }
     }
 }
@@ -264,6 +290,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_current_weeks_serialize_as_the_example_of_section_7_9() {
+        let this = v1_params::iso_week("2026", "53").expect("2026 is a long year");
+        let next = this.next().expect("the first week of 2027");
+        // Two weeks without a day: the bytes of public-api.md §7.9's example.
+        assert_eq!(
+            serde_json::to_string(&CurrentCanteenWeeks::new([
+                (this, Vec::new()),
+                (next, Vec::new()),
+            ]))
+            .expect("serializes"),
+            concat!(
+                r#"{"weeks":[{"isoYear":2026,"isoWeek":53,"days":[]},"#,
+                r#"{"isoYear":2027,"isoWeek":1,"days":[]}]}"#
+            )
+        );
+        // Each day stays in the week that it was given with.
+        let weeks = CurrentCanteenWeeks::new([
+            (
+                this,
+                vec![CanteenDay::new(1, day("2027-01-01"), Vec::new())],
+            ),
+            (
+                next,
+                vec![CanteenDay::new(2, day("2027-01-04"), Vec::new())],
+            ),
+        ]);
+        let ids = weeks
+            .weeks
+            .map(|week| week.days.iter().map(|day| day.id).collect::<Vec<_>>());
+        assert_eq!(ids, [[1], [2]]);
+    }
+
     /// The property names of `schema`, sorted, and its required ones.
     fn properties(schema: &Value) -> (Vec<String>, Vec<String>) {
         let names = |member: &Value| -> Vec<String> {
@@ -318,6 +377,17 @@ mod tests {
             week["properties"]["days"]["items"]["$ref"],
             "#/components/schemas/CanteenDay"
         );
+
+        // §7.9: `weeks` always has exactly two entries.
+        let current = serde_json::to_value(CurrentCanteenWeeks::schema()).expect("serializes");
+        let (names, required) = properties(&current);
+        assert_eq!(names, ["weeks"]);
+        assert_eq!(required, names);
+        let weeks = &current["properties"]["weeks"];
+        assert_eq!(weeks["type"], "array");
+        assert_eq!(weeks["minItems"], 2);
+        assert_eq!(weeks["maxItems"], 2);
+        assert_eq!(weeks["items"]["$ref"], "#/components/schemas/CanteenWeek");
     }
 
     #[test]
