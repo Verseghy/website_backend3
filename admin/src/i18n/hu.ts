@@ -60,6 +60,7 @@ import type { MediaKind } from "../bindings/MediaKind"
 import type { MenuItemKind } from "../bindings/MenuItemKind"
 import type { NoticePriority } from "../bindings/NoticePriority"
 import type { Permission } from "../bindings/Permission"
+import type { RemovalRuleName } from "../bindings/RemovalRuleName"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
 import type { Weekday } from "../bindings/Weekday"
@@ -2092,6 +2093,15 @@ export const hu = {
     image: {
       // editor.md §4.3 row 8 names the badge's text.
       alt_missing: "Alt szöveg hiányzik",
+      // The image's number beside it, which the refusals name it by: the
+      // server's `errors.image_alt_missing` and the editor's two below,
+      // which start with the same words.
+      number: "%{number}. kép",
+      alt_required:
+        "A(z) %{numbers} képnek nincs alternatív szövege. Írd meg az „Alt szöveg hiányzik” gombbal, és utána ments!",
+      // For a body with more such images than the refusal names.
+      alt_required_more:
+        "A(z) %{numbers} és még %{count} képnek nincs alternatív szövege. Írd meg az „Alt szöveg hiányzik” gombbal, és utána ments!",
       alt_edit: "Alternatív szöveg",
       alt_title: "A kép alternatív szövege",
       alt_description:
@@ -2305,6 +2315,55 @@ export const hu = {
       // A media node goes only into a block of its own (editor.md §4.2).
       not_here:
         "Ide nem lehet képet vagy beágyazást tenni (például táblázatba, listába, idézetbe vagy címsorba). Tedd a kurzort egy önálló bekezdésbe, és próbáld újra.",
+    },
+    // The notice of a save whose body the server changed (the drift canary,
+    // editor.md §7.7): the record's name, at most four of the phrases, the
+    // number of the other changes, and what to do, which holds for a text
+    // that went as for a look that changed. Each phrase is a rule of the
+    // server, in words for somebody who knows no HTML.
+    changed: {
+      title: "„%{name}”: a szerver a mentéskor módosította a tartalmat.",
+      rules: {
+        element_removed:
+          "%{count} nem engedélyezett elem a tartalmával együtt kimaradt",
+        image_src_rejected:
+          "%{count} kép kimaradt, mert a címe nem engedélyezett",
+        image_without_src_removed: "%{count} kép kimaradt, mert nem volt címe",
+        embed_src_rejected:
+          "%{count} beágyazás (például videó) kimaradt, mert a címe nem engedélyezett",
+        iframe_without_src_removed:
+          "%{count} beágyazás (például videó) kimaradt, mert nem volt címe",
+        iframe_content_removed:
+          "%{count} beágyazás belsejéből kimaradt a szöveg",
+        link_href_rejected:
+          "%{count} hivatkozás nem működik, mert a címe nem engedélyezett",
+        nested_link_unwrapped:
+          "%{count} hivatkozás megszűnt, mert egy másikban volt; a szövege megmaradt",
+        comment_removed: "%{count} rejtett megjegyzés kimaradt",
+        element_unwrapped:
+          "%{count} nem engedélyezett elem megszűnt; a szövege megmaradt",
+        attribute_not_allowed: "%{count} nem engedélyezett beállítás kimaradt",
+        attribute_value_rejected:
+          "%{count} beállítás kimaradt, mert az értéke nem engedélyezett",
+        style_rejected: "%{count} elem formázása kimaradt",
+        style_declaration_rejected:
+          "%{count} elem formázásának egy része kimaradt",
+        style_outside_alphabet:
+          "%{count} elem formázása biztonsági okból kimaradt",
+        nested_sub_sup_unwrapped:
+          "%{count} alsó vagy felső index megszűnt, mert egy másikban volt",
+        nested_font_size_removed:
+          "%{count} betűméret kimaradt, mert egy másik méreten belül volt",
+        default_value_omitted: "%{count} felesleges alapbeállítás kimaradt",
+        // The rule counts another value (`_self` as `_blank`) as it counts
+        // another spelling of the same one.
+        value_canonicalised:
+          "%{count} beállítás értéke megváltozott vagy egységes alakot kapott",
+      } satisfies Record<RemovalRuleName, string>,
+      others: "és még %{count} változás",
+      // For changes of which this admin knows none by name.
+      unnamed: "%{count} változás",
+      check: "Nézd át a mentett tartalmat, és javítsd vagy pótold, amit kell!",
     },
     // The body that the server refused to serve (D97), which the editor
     // shows empty: the warning and the question before a save would store a

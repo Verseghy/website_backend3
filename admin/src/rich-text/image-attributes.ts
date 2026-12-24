@@ -70,8 +70,15 @@ export function naturalSizeAttributes({
 }
 
 /**
- * Whether an image lacks its alternative text: none, or only whitespace.
- * The editor shows the red badge then, and saving is refused (POS-C03).
+ * Whether an image lacks its alternative text: none, or only white space.
+ * The editor shows the red badge then, and saving the body is refused
+ * (POS-C03).
+ *
+ * White space is what `String.prototype.trim` removes, a no-break space and
+ * a byte-order mark included. The server's check (`is_trimmed` of
+ * `src/domain/input.rs`) lists the same code points, so the two never
+ * disagree. A zero-width space or joiner is none of them: both sides take a
+ * text of only such characters for a text.
  *
  * @param alt - the `alt` attribute's value, or `null`.
  * @returns `true` when the alt text is missing.

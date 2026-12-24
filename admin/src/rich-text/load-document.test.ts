@@ -1,10 +1,15 @@
 import { Editor } from "@tiptap/core"
+import { GapCursor } from "@tiptap/pm/gapcursor"
+import { closeHistory, redoDepth, undoDepth } from "@tiptap/pm/history"
+import { AllSelection, NodeSelection, TextSelection } from "@tiptap/pm/state"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { loadDocument } from "./load-document"
 import { CONTENT_V1_POLICY } from "./policy"
 import { siteExtensions } from "./site-extensions"
+import { editorGoldenFiles } from "@/test/golden-e1"
 import { renderHtml } from "@/test/site-schema"
+import { storedHtmlHarness } from "@/test/stored-html"
 
 describe("loadDocument", () => {
   let editor: Editor | undefined
@@ -117,6 +122,147 @@ describe("loadDocument", () => {
     target.commands.insertContent("!")
     expect(target.commands.undo()).toBe(true)
     expect(html(target)).toBe("<p>Betöltve</p>")
+  })
+
+  const IMAGE = '<p><img src="/storage/uploads/a.jpg" alt="Az udvar"></p>'
+
+  // ProseMirror selects the node that a document ends with, as a whole.
+  it.each([
+    ["an image", `<p>Első</p><p>Vége</p>${IMAGE}`, "Vége"],
+    ["two images", `<p>Vége</p>${IMAGE}${IMAGE}`, "Vége"],
+    ["a rule", "<p>Vége</p><hr>", "Vége"],
+    [
+      "an image after a table",
+      `<table><tbody><tr><td>Cella</td></tr></tbody></table>${IMAGE}`,
+      "Cella",
+    ],
+    ["text", `${IMAGE}<p>Vége</p>`, "Vége"],
+  ])(
+    "puts the cursor after the last text of a body that ends with %s",
+    (_end, body, before) => {
+      const target = createEditor()
+      loadDocument(target, body)
+      const { selection } = target.state
+      expect(selection).toBeInstanceOf(TextSelection)
+      expect(selection.empty).toBe(true)
+      expect(selection.$from.nodeBefore?.text).toBe(before)
+      // The toolbar's text buttons are open, and a key deletes no image.
+      expect(target.can().toggleBold()).toBe(true)
+      target.commands.insertContent("!")
+      expect(target.state.doc.textContent).toContain(`${before}!`)
+      expect(html(target).split("<img").length).toBe(body.split("<img").length)
+    }
+  )
+
+  it("is needed: a plain setContent selects the image at the end", () => {
+    const target = createEditor()
+    target.commands.setContent(`<p>Vége</p>${IMAGE}`)
+    expect(target.state.selection).toBeInstanceOf(NodeSelection)
+    expect(target.can().toggleBold()).toBe(false)
+  })
+
+  it.each([
+    ["an image", IMAGE],
+    ["images", IMAGE + IMAGE],
+    ["a rule", "<hr>"],
+  ])(
+    "puts the gap cursor after a body of only %s, where typing replaces nothing",
+    (_name, body) => {
+      const target = createEditor()
+      loadDocument(target, body)
+      expect(target.state.selection).toBeInstanceOf(GapCursor)
+      const loaded = html(target)
+      target.view.dispatch(target.state.tr.insertText("Új"))
+      expect(html(target)).toBe(`${loaded}<p>Új</p>`)
+    }
+  )
+
+  // ProseMirror maps these two into the new document as what they were.
+  it.each<[string, string, (target: Editor) => void]>([
+    [
+      "the whole document was selected",
+      "<p>Régi</p>",
+      (target) => {
+        target.commands.selectAll()
+        expect(target.state.selection).toBeInstanceOf(AllSelection)
+      },
+    ],
+    [
+      "the cursor stood in the gap after an image",
+      IMAGE,
+      (target) => {
+        expect(target.state.selection).toBeInstanceOf(GapCursor)
+      },
+    ],
+  ])(
+    "puts the cursor after the last text when %s before the load",
+    (_selection, before, select) => {
+      const target = createEditor()
+      loadDocument(target, before)
+      select(target)
+      loadDocument(target, `<p>Új</p><p>Vége</p>${IMAGE}`)
+      const loaded = html(target)
+      const { selection } = target.state
+      expect(selection).toBeInstanceOf(TextSelection)
+      expect(selection.empty).toBe(true)
+      expect(selection.$from.nodeBefore?.text).toBe("Vége")
+      expect(target.can().toggleBold()).toBe(true)
+      // One key adds to the body and replaces nothing of it.
+      target.view.dispatch(target.state.tr.insertText("!"))
+      expect(html(target)).toBe(loaded.replace("Vége", "Vége!"))
+    }
+  )
+
+  it("selects nothing in any body that the editor stores (E1), whatever was selected before", () => {
+    const target = createEditor()
+    const harness = storedHtmlHarness()
+    const files = editorGoldenFiles(harness)
+    harness.destroy()
+    expect(files.size).toBeGreaterThan(0)
+    for (const [name, body] of files) {
+      loadDocument(target, body)
+      const { selection } = target.state
+      expect(selection.empty, name).toBe(true)
+      expect(
+        selection instanceof TextSelection || selection instanceof GapCursor,
+        name
+      ).toBe(true)
+      target.commands.selectAll()
+    }
+  })
+
+  it("starts a new undo history, so that no undo brings back a part of the body before", () => {
+    const target = createEditor()
+    loadDocument(target, `<p>Első</p>${IMAGE}`)
+    // Undone after the load, this step would put the image at the end of the
+    // new body.
+    target.commands.setNodeSelection(target.state.doc.content.size - 1)
+    target.commands.deleteSelection()
+    // Two steps, not one group of quick edits.
+    target.view.dispatch(closeHistory(target.state.tr))
+    target.commands.insertContent("<p>Új</p>")
+    target.commands.undo()
+    expect(undoDepth(target.state)).toBeGreaterThan(0)
+    expect(redoDepth(target.state)).toBeGreaterThan(0)
+    loadDocument(target, "<p>Tárolt</p>")
+    expect(undoDepth(target.state)).toBe(0)
+    expect(redoDepth(target.state)).toBe(0)
+    expect(target.commands.undo()).toBe(false)
+    expect(target.commands.redo()).toBe(false)
+    expect(html(target)).toBe("<p>Tárolt</p>")
+    // The new history works, back to the loaded body.
+    target.commands.insertContent("!")
+    expect(target.commands.undo()).toBe(true)
+    expect(html(target)).toBe("<p>Tárolt</p>")
+  })
+
+  it("keeps the other plugins and their order when it starts a new history", () => {
+    const target = createEditor()
+    loadDocument(target, "<p>Első</p>")
+    const plugins = [...target.state.plugins]
+    target.commands.insertContent("x")
+    loadDocument(target, "<p>Második</p>")
+    expect(target.state.plugins).toEqual(plugins)
   })
 
   it.each<[string, (target: Editor) => void, string]>([

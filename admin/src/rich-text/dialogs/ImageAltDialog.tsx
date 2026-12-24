@@ -32,6 +32,11 @@ export interface ImageAltDialogProps {
   readonly alt: string | null
   /** Stores the new alt text; the dialog closes after it. */
   readonly onSave: (alt: string) => void
+  /**
+   * The element that takes the focus when the dialog closes, `null` for
+   * none. The one that had it may be gone: the badge goes with a saved text.
+   */
+  readonly returnFocus: () => HTMLElement | null
 }
 
 /** The form inside the dialog, mounted anew at each opening. */
@@ -80,11 +85,12 @@ export function ImageAltDialog({
   onOpenChange,
   alt,
   onSave,
+  returnFocus,
 }: ImageAltDialogProps) {
   const t = useT()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent finalFocus={returnFocus}>
         <DialogHeader>
           <DialogTitle>{t("editor.image.alt_title")}</DialogTitle>
           <DialogDescription>

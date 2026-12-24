@@ -356,8 +356,9 @@ the repository root, `LOCO_ENV=e2e cargo loco start`, which migrates backend3_e2
 on boot, and `LOCO_ENV=e2e cargo loco db seed`, which creates the seed account,
 the seed labels, authors, posts, pages, colleagues, events and canteen days below). Every admin page
 but the sign-in screen needs a session, so the E2E tests sign in with that
-account (`signIn` in `admin/e2e/fixtures.ts`). The password tests of `admin/e2e/sign-out.spec.ts`
-and the refused version of `admin/e2e/revision-refusal.spec.ts` write a state
+account (`signIn` in `admin/e2e/fixtures.ts`). The password tests of `admin/e2e/sign-out.spec.ts`,
+the refused version of `admin/e2e/revision-refusal.spec.ts` and the imported
+body of `admin/e2e/image-alt-and-canary.spec.ts` write a state
 that no admin route makes, so they also need the PostgreSQL client (`psql`)
 on the PATH. They write the database that the server runs on: the
 `DATABASE_URL` of the environment that `npm run e2e` runs in, which must then
@@ -373,6 +374,8 @@ which has no media server beside it here. `admin/e2e/authors.spec.ts`,
 `admin/e2e/colleague-forms.spec.ts` and `admin/e2e/colleague-trash.spec.ts`
 write their images into that directory,
 and `admin/e2e/media.spec.ts`, `admin/e2e/media-rename-move.spec.ts` and `admin/e2e/media-trash.spec.ts`, the media library's tests, each in a folder of its own below `uploads/`, and `admin/e2e/diaktoll.spec.ts`, which picks an issue's PDF and cover from the library, their files.
+`admin/e2e/image-alt-and-canary.spec.ts` copies an image into the folder of
+its post below `uploads/posts/`.
 `admin/e2e/banners.spec.ts` writes the one image that its banners name, which
 it never removes, so that a banner left by an interrupted run keeps it.
 `admin/e2e/storage.spec.ts` writes its files there too and opens them in

@@ -14,8 +14,11 @@
  * surface's two view buttons (§4.5, §11.3), whose layout
  * `EditingSurface.browser.test.tsx` measures, Ctrl+B, which is bold in the
  * body and the sidebar's shortcut elsewhere, the images uploaded into the
- * body, which hold back a save while they are under way (§5.4), and the
- * „Előnézet” tab (§12.1), whose own parts `BodyPreview.test.tsx` covers.
+ * body, which hold back a save while they are under way (§5.4), the images
+ * without an alternative text, which hold back a changed body (POS-C03,
+ * `requireImageAlt`), a change right before a save, which is in that save
+ * wherever the focus is and however the form is saved, and the „Előnézet” tab
+ * (§12.1), whose own parts `BodyPreview.test.tsx` covers.
  */
 import {
   act,
@@ -27,16 +30,19 @@ import {
 } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { TiptapEditorHTMLElement } from "@tiptap/core"
+import { closeHistory } from "@tiptap/pm/history"
 import {
   CoreAdminContext,
   Form,
+  required,
   ResourceContextProvider,
+  useInput,
   useNotificationContext,
   type AuthProvider,
 } from "ra-core"
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { useFormContext, type UseFormReturn } from "react-hook-form"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { keyMessage } from "@/api/error-envelope"
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
@@ -65,6 +71,23 @@ const RULE = hu.editor.toolbar.rule
 
 /** The form of the last mounted input, as the history panel reaches it. */
 let form: UseFormReturn | undefined
+
+/** Opens or closes the last mounted input, as `RecordBody` does while it
+ * reads another version's body. */
+let setReadOnly: ((readOnly: boolean) => void) | undefined
+
+/**
+ * The input, whose `readOnly` {@link setReadOnly} changes later.
+ *
+ * @param props - the input's own.
+ */
+function SwitchedInput(props: ComponentProps<typeof SiteRichTextInput>) {
+  const [readOnly, setState] = useState(props.readOnly)
+  useEffect(() => {
+    setReadOnly = setState
+  }, [])
+  return <SiteRichTextInput {...props} readOnly={readOnly} />
+}
 
 /**
  * Hands the surrounding form to the test.
@@ -121,7 +144,8 @@ function loadRevisionBody(value: string | null | undefined): void {
  *
  * @param options - `stored`: the served body; `refusal`: why it was refused;
  *   `readOnly`, `uploadImage`: the input's props; `canAccess`: what the
- *   account may do, everything when left out. The record is a post without a
+ *   account may do, everything when left out; `before`: the inputs above the
+ *   body, none when left out. The record is a post without a
  *   body member, as `PostResponse` is. The input stands in the layout's
  *   sidebar provider, as every screen does.
  * @returns the form's `onSubmit` stub.
@@ -132,12 +156,14 @@ function mountInput({
   readOnly,
   uploadImage,
   canAccess,
+  before,
 }: {
   readonly stored: string | null | undefined
   readonly refusal?: ContentRefusal
   readonly readOnly?: boolean
   readonly uploadImage?: UploadImage
   readonly canAccess?: AuthProvider["canAccess"]
+  readonly before?: ReactNode
 }) {
   const onSubmit = vi.fn()
   renderHungarian(
@@ -152,7 +178,8 @@ function mountInput({
         <Notices />
         <ResourceContextProvider value="posts">
           <Form record={{ id: 7, title: "Hír" }} onSubmit={onSubmit}>
-            <SiteRichTextInput
+            {before}
+            <SwitchedInput
               source="content"
               label="resources.posts.fields.content"
               helperText="resources.posts.help.content"
@@ -916,6 +943,274 @@ describe("the „Előnézet” tab", () => {
   })
 })
 
+/**
+ * The refusal of a body whose images lack their text.
+ *
+ * @param numbers - the images, as the message names them.
+ */
+const altRequired = (numbers: string) =>
+  hu.editor.image.alt_required.replace("%{numbers}", numbers)
+
+/** The style of every image that the editor stores. */
+const IMAGE_STYLE =
+  "display: block; height: auto; margin: 0 auto; max-width: 100%"
+
+/**
+ * An image of the library as the editor stores one.
+ *
+ * @param name - the file's name without its extension.
+ * @param alt - its alternative text, none when left out.
+ */
+const image = (name: string, alt?: string) =>
+  `<p><img src="/storage/uploads/${name}.jpg"${alt === undefined ? "" : ` alt="${alt}"`} style="${IMAGE_STYLE}"></p>`
+
+/**
+ * The badge of an image without an alternative text.
+ *
+ * @param number - the image's number.
+ */
+const badge = (number: number) =>
+  within(screen.getByRole("group", { name: `${number}. kép` })).getByRole(
+    "button",
+    { name: hu.editor.image.alt_missing }
+  )
+
+/** The editor of the surface, for what the toolbar cannot do. */
+const editorOf = async () =>
+  ((await surface()) as TiptapEditorHTMLElement).editor!
+
+/**
+ * Gives an image of the body its text, through the badge's dialog.
+ *
+ * @param number - the image's number.
+ * @param alt - the text.
+ */
+async function describeImage(number: number, alt: string): Promise<void> {
+  const T = hu.editor.image
+  const image = within(
+    await screen.findByRole("group", { name: `${number}. kép` })
+  )
+  await userEvent.click(image.getByRole("button", { name: T.alt_missing }))
+  await userEvent.type(await screen.findByLabelText(T.alt_label), alt)
+  await userEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: hu.ra.action.save,
+    })
+  )
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+}
+
+describe("an image without an alternative text", () => {
+  const T = hu.editor.image
+
+  /** A required title above the body, as both forms have one. */
+  function TitleInput() {
+    const { field } = useInput({ source: "title", validate: required() })
+    return <input {...field} aria-label="Cím" />
+  }
+
+  it("holds back a changed body, names every such image and leads to the first", async () => {
+    const onSubmit = mountInput({
+      stored: `<p>Hír</p>${image("a", "Az udvar")}${image("b")}<p>x</p>${image("c", "")}`,
+    })
+    await surface()
+    await changeBody()
+    await save()
+    // The same words as the server's, which names one image at a time.
+    expect(T.alt_required).toContain(
+      hu.errors.image_alt_missing
+        .replace("%{index}.", "%{numbers}")
+        .slice(0, -1)
+    )
+    expect(await screen.findByText(altRequired("2. és 3."))).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await waitFor(() => expect(badge(2)).toHaveFocus())
+    expect(await surface()).toHaveAccessibleDescription(
+      `${hu.resources.posts.help.content} ${altRequired("2. és 3.")}`
+    )
+
+    // The message follows the texts, one by one.
+    await describeImage(2, "A díjazottak")
+    expect(await screen.findByText(altRequired("3."))).toBeVisible()
+    await save()
+    await waitFor(() => expect(badge(3)).toHaveFocus())
+    await describeImage(3, "A névsor")
+    await waitFor(() =>
+      expect(screen.queryByText(altRequired("3."))).toBeNull()
+    )
+    await save()
+    // The cursor of a body that ends with an image is in its last text.
+    expect((await saved(onSubmit)).content).toBe(
+      `<p>Hír</p>${image("a", "Az udvar")}${image("b", "A díjazottak")}<h2>x</h2>${image("c", "A névsor")}`
+    )
+  })
+
+  it("loads as it is stored and holds back no save that sends no body", async () => {
+    // Imported images without a text (editor.md §9, "Images without alt").
+    const stored = `<p>Hír</p>${image("a")}${image("b", " ")}`
+    const onSubmit = mountInput({ stored, before: <TitleInput /> })
+    await surface()
+    expect(badge(1)).toBeVisible()
+    expect(badge(2)).toBeVisible()
+    expect(form?.getFieldState("content").isDirty).toBe(false)
+    await userEvent.type(screen.getByLabelText("Cím"), " 2")
+    await save()
+    const values = await saved(onSubmit)
+    expect(values.title).toBe("Hír 2")
+    expect(values.content).toBeUndefined()
+    onSubmit.mockClear()
+
+    // Any change of the body makes the rule hold for every image in it.
+    await changeBody()
+    await save()
+    expect(await screen.findByText(altRequired("1. és 2."))).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    // Back to the stored body, no body is sent again.
+    await changeBody()
+    await waitFor(() => {
+      expect(form?.getValues("content")).toBeUndefined()
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(altRequired("1. és 2."))).toBeNull()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+
+  it("is asked for again after an undo, and no longer after a redo", async () => {
+    const onSubmit = mountInput({ stored: `<p>Hír</p>${image("a")}` })
+    await surface()
+    await changeBody()
+    const editor = await editorOf()
+    // A step of its own, not one group with the heading.
+    act(() => editor.view.dispatch(closeHistory(editor.state.tr)))
+    await describeImage(1, "Az udvar")
+    act(() => {
+      editor.commands.undo()
+    })
+    await save()
+    expect(await screen.findByText(altRequired("1."))).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    act(() => {
+      editor.commands.redo()
+    })
+    await save()
+    expect((await saved(onSubmit)).content).toBe(
+      `<h2>Hír</h2>${image("a", "Az udvar")}`
+    )
+  })
+
+  it("can be described by an account without the media library", async () => {
+    const onSubmit = mountInput({
+      stored: `<p>Hír</p>${image("a")}`,
+      canAccess: ({ resource }) => Promise.resolve(resource !== "media"),
+    })
+    await surface()
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: hu.editor.toolbar.image })
+      ).toBeNull()
+    })
+    await changeBody()
+    await save()
+    expect(await screen.findByText(altRequired("1."))).toBeVisible()
+    await describeImage(1, "Az udvar")
+    await save()
+    expect((await saved(onSubmit)).content).toBe(
+      `<h2>Hír</h2>${image("a", "Az udvar")}`
+    )
+  })
+
+  it("leaves the focus in a refused field above, and in the field somebody types in", async () => {
+    const onSubmit = mountInput({
+      stored: `<p>Hír</p>${image("a")}`,
+      before: <TitleInput />,
+    })
+    await surface()
+    await changeBody()
+    const title = screen.getByLabelText("Cím")
+    await userEvent.clear(title)
+    await save()
+    expect(await screen.findByText(altRequired("1."))).toBeVisible()
+    await waitFor(() => expect(title).toHaveFocus())
+    // The checks that run while it is typed move nothing.
+    await userEvent.type(title, "Hír")
+    act(() => {
+      form?.setValue("title", "Hírek", { shouldValidate: true })
+      void form?.trigger("content")
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve)))
+    expect(title).toHaveFocus()
+    expect(screen.getByText(altRequired("1."))).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("has its buttons closed while the body is read only, and open again after it", async () => {
+    mountInput({ stored: `<p>Hír</p>${image("a")}` })
+    await surface()
+    const buttons = () => {
+      const inImage = within(screen.getByRole("group", { name: "1. kép" }))
+      return [
+        badge(1),
+        inImage.getByRole("button", { name: T.alt_edit }),
+        ...within(inImage.getByRole("group", { name: T.sizes })).getAllByRole(
+          "button"
+        ),
+      ]
+    }
+    expect(buttons().length).toBeGreaterThan(2)
+    for (const readOnly of [false, true, false]) {
+      act(() => setReadOnly?.(readOnly))
+      await waitFor(() => {
+        for (const button of buttons()) {
+          expect(button.hasAttribute("disabled")).toBe(readOnly)
+        }
+      })
+    }
+    // The switch itself is no change of the body.
+    expect(form?.getValues("content")).toBeUndefined()
+  })
+
+  it("is led to from the preview", async () => {
+    mountInput({ stored: `<p>Hír</p>${image("a")}` })
+    await surface()
+    await changeBody()
+    await openView("preview")
+    await save()
+    await waitFor(() => expect(badge(1)).toHaveFocus())
+  })
+
+  it("is judged by the version that is loaded, not by the body shown before it", async () => {
+    // The history loads and validates at once, before the editor has the
+    // version's body (`LoadedRevision.tsx`).
+    mountInput({ stored: `<p>Hír</p>${image("a")}` })
+    await surface()
+    loadRevisionBody(`<p>Régi</p>${image("a", "Az udvar")}`)
+    await waitFor(async () => {
+      expect(await surface()).toHaveTextContent("Régi")
+    })
+    expect(screen.queryByText(altRequired("1."))).toBeNull()
+    loadRevisionBody(`<p>Régebbi</p>${image("b", "Az udvar")}${image("a")}`)
+    expect(await screen.findByText(altRequired("2."))).toBeVisible()
+  })
+
+  it("is counted when there are more than the refusal names", async () => {
+    mountInput({
+      stored: `<p>Hír</p>${Array.from({ length: 13 }, () => image("a")).join("")}`,
+    })
+    await surface()
+    await changeBody()
+    await save()
+    expect(
+      await screen.findByText(
+        T.alt_required_more
+          .replace("%{numbers}", "1., 2., 3., 4., 5., 6., 7., 8., 9., 10.")
+          .replace("%{count}", "3")
+      )
+    ).toBeVisible()
+  })
+})
+
 describe("an image dropped into the body", () => {
   const T = hu.editor.image
   const PNG = new File(
@@ -975,11 +1270,19 @@ describe("an image dropped into the body", () => {
     await waitFor(() => {
       expect(form?.getValues("content")).toBe(`<p>Régi hír</p>${IMAGE}`)
     })
+    // The upload's refusal goes, and the image's own takes its place, for
+    // the library's image has no text yet.
     await waitFor(() => {
       expect(screen.queryByText(T.upload_running)).toBeNull()
     })
+    expect(await screen.findByText(altRequired("1."))).toBeVisible()
     await save()
-    expect((await saved(onSubmit)).content).toBe(`<p>Régi hír</p>${IMAGE}`)
+    expect(onSubmit).not.toHaveBeenCalled()
+    await describeImage(1, "Az udvar")
+    await save()
+    expect((await saved(onSubmit)).content).toBe(
+      `<p>Régi hír</p>${IMAGE.replace(' width="700"', ' alt="Az udvar" width="700"')}`
+    )
   })
 
   it("that failed says why, holds back nothing and is in no save", async () => {
@@ -1041,5 +1344,144 @@ describe("an image dropped into the body", () => {
     expect(screen.queryByText(T.uploading)).toBeNull()
     await save()
     expect((await saved(onSubmit)).content).toBeUndefined()
+  })
+})
+
+describe("a change right before a save", () => {
+  // Nothing here depends on the speed of the machine: the clock stands still,
+  // so whatever waits for a moment to pass waits for good.
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Lets everything happen that waits for no moment to pass. */
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(0))
+
+  /** A button of its own that saves the form, as „Mentés így is” does. */
+  function OwnSaveButton({
+    onSave,
+  }: {
+    readonly onSave: (values: Record<string, unknown>) => void
+  }) {
+    const { handleSubmit } = useFormContext()
+    return (
+      <button type="button" onClick={() => void handleSubmit(onSave)()}>
+        Más mentés
+      </button>
+    )
+  }
+
+  /** Every way to save, none of which moves the focus here. */
+  const WAYS: readonly (readonly [string, () => void])[] = [
+    [
+      "the save button",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: hu.ra.action.save }))
+      },
+    ],
+    [
+      "Enter in a field",
+      () => {
+        fireEvent.submit(
+          screen
+            .getByRole("button", { name: hu.ra.action.save })
+            .closest("form")!
+        )
+      },
+    ],
+    [
+      "a button that is no submit button",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Más mentés" }))
+      },
+    ],
+  ]
+
+  /**
+   * Mounts a stored body and stops the clock.
+   *
+   * @param stored - the body.
+   * @returns the stub that takes the values of a save, and the editor.
+   */
+  async function mountStopped(stored: string) {
+    const save = vi.fn<(values: Record<string, unknown>) => void>()
+    const onSubmit = mountInput({
+      stored,
+      before: <OwnSaveButton onSave={(values) => save(values)} />,
+    })
+    onSubmit.mockImplementation((values: Record<string, unknown>) =>
+      save(values)
+    )
+    const editor = await editorOf()
+    vi.useFakeTimers()
+    return { save, editor }
+  }
+
+  it.each(WAYS)(
+    "is in the save by %s, when the badge that had the focus went with it",
+    async (_name, saveNow) => {
+      const { save, editor } = await mountStopped(`<p>Hír</p>${image("a")}`)
+      act(() => {
+        editor.commands.insertContentAt(1, "Új ")
+      })
+      saveNow()
+      await settle()
+      expect(save).not.toHaveBeenCalled()
+      const missing = badge(1)
+      expect(missing).toHaveFocus()
+      // The image's text, as a redo gives it.
+      act(() => {
+        editor.commands.command(({ tr }) => {
+          tr.setNodeAttribute(tr.doc.child(0).nodeSize, "alt", "Az udvar")
+          return true
+        })
+      })
+      await settle()
+      expect(missing).not.toBeInTheDocument()
+      // The focus stays with the image.
+      expect(
+        screen.getByRole("button", { name: hu.editor.image.alt_edit })
+      ).toHaveFocus()
+      saveNow()
+      await settle()
+      expect(save).toHaveBeenCalledOnce()
+      expect(save.mock.calls[0]?.[0].content).toBe(
+        `<p>Új Hír</p>${image("a", "Az udvar")}`
+      )
+    }
+  )
+
+  it.each(WAYS)(
+    "is in the save by %s, while the text it was typed into keeps the focus",
+    async (_name, saveNow) => {
+      const { save, editor } = await mountStopped("<p>Hír</p>")
+      act(() => editor.view.focus())
+      for (const letter of "ek!") {
+        act(() => {
+          editor.commands.insertContent(letter)
+        })
+      }
+      saveNow()
+      await settle()
+      expect(editor.view.dom).toHaveFocus()
+      expect(save).toHaveBeenCalledOnce()
+      expect(save.mock.calls[0]?.[0].content).toBe("<p>Hírek!</p>")
+    }
+  )
+
+  it("is what the preview shows and what the form counts as unsaved", async () => {
+    const { editor } = await mountStopped("<p>Hír</p>")
+    act(() => editor.view.focus())
+    for (const letter of "ek") {
+      act(() => {
+        editor.commands.insertContent(letter)
+      })
+      expect(form?.getFieldState("content").isDirty).toBe(true)
+    }
+    fireEvent.click(
+      screen.getByRole("tab", { name: hu.editor.preview.preview })
+    )
+    await settle()
+    expect(previewed()).toBe("<p>Hírek</p>")
   })
 })

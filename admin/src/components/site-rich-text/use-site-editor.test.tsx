@@ -6,13 +6,23 @@
  * again for a newer version; a body that the form holds (a revision's copy)
  * is canonicalised at once, and over a refused stored body it is a change
  * even when it is empty; a save keeps the document while the new version is
- * read; and the loss of each load is measured.
+ * read; the loss of each load is measured; and only typing in the text waits
+ * before the form gets it, never past anything else that happens on the page
+ * and never lost to a new stored body, an undo during a save included.
  */
 import type { Editor } from "@tiptap/core"
 import { EditorContent } from "@tiptap/react"
-import { act, render, waitFor } from "@testing-library/react"
-import { useEffect, useRef, useState } from "react"
-import { afterAll, describe, expect, it } from "vitest"
+import { act, fireEvent, render } from "@testing-library/react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest"
 
 import type { LostFact } from "@/rich-text/loss-guard"
 import { editorGoldenFiles } from "@/test/golden-e1"
@@ -31,6 +41,9 @@ afterAll(() => {
 const STORED =
   '<h2>Órarend</h2><table style="border-collapse: collapse; max-width: fit-content"><tbody style="display: table-row-group"><tr><td>hétfő</td><td style="text-align: center">matek</td></tr></tbody></table>'
 
+/** A stored body that the editor writes as {@link STORED}. */
+const OTHER_SPELLING = STORED.replace("text-align: center", "text-align:center")
+
 /** What the page around the hook holds, and how a test changes it. */
 interface Mounted {
   /** Every value that the hook gave the form, in order. */
@@ -44,13 +57,20 @@ interface Mounted {
     readonly state: readonly LostFact[]
     readonly ref: readonly LostFact[]
   }
-  /** Sets the stored body and the form's value in one render. */
-  readonly set: (next: {
-    readonly stored?: string | null | undefined
-    readonly value?: string | undefined
-    readonly editable?: boolean
-    readonly refused?: boolean
-  }) => void
+  /**
+   * Sets the stored body and the form's value in one render; `rendered` runs
+   * right after it, before the hook's effects.
+   */
+  readonly set: (
+    next: {
+      readonly stored?: string | null | undefined
+      readonly value?: string | undefined
+      readonly editable?: boolean
+      readonly refused?: boolean
+      readonly saving?: boolean
+    },
+    rendered?: () => void
+  ) => void
 }
 
 /**
@@ -80,8 +100,10 @@ function mountEditor(
     value: string | undefined
     editable: boolean
     refused: boolean
+    saving: boolean
   }) => void = () => {}
-  let current = { stored, value, editable: true, refused }
+  let current = { stored, value, editable: true, refused, saving: false }
+  let afterRender: (() => void) | undefined
 
   function Page() {
     const [state, setState] = useState(current)
@@ -92,6 +114,7 @@ function mountEditor(
       value: state.value,
       editable: state.editable,
       refused: state.refused,
+      saving: state.saving,
       lossRef,
       onChange: (next) => {
         changes.push(next)
@@ -99,6 +122,11 @@ function mountEditor(
         held = next
         setState(current)
       },
+    })
+    useLayoutEffect(() => {
+      const run = afterRender
+      afterRender = undefined
+      run?.()
     })
     useEffect(() => {
       editor = result.editor
@@ -119,8 +147,9 @@ function mountEditor(
     },
     value: () => held,
     loss: () => lost,
-    set: (next) => {
+    set: (next, rendered) => {
       current = { ...current, ...next }
+      afterRender = rendered
       act(() => update(current))
     },
   }
@@ -160,22 +189,19 @@ describe("useSiteEditor", () => {
     }
   })
 
-  it("sends the stored HTML of an edit, and undefined once the edit is undone", async () => {
+  it("sends the stored HTML of an edit, and undefined once the edit is undone", () => {
     const page = mountEditor(STORED)
     act(() => {
       page.editor().chain().setTextSelection(1).insertContent("Új ").run()
     })
     const edited = storedHtmlOf(page.editor())
     expect(edited).toBe(STORED.replace("<h2>Ó", "<h2>Új Ó"))
-    // The first send of a fresh editor goes out at once.
     expect(page.changes).toEqual([edited])
     expect(page.value()).toBe(edited)
     act(() => {
       page.editor().commands.undo()
     })
-    await waitFor(() => {
-      expect(page.changes).toEqual([edited, undefined])
-    })
+    expect(page.changes).toEqual([edited, undefined])
     expect(page.value()).toBeUndefined()
     // The form's undefined loads nothing: the document stays as it is.
     expect(storedHtmlOf(page.editor())).toBe(STORED)
@@ -240,7 +266,7 @@ describe("useSiteEditor", () => {
     expect(page.changes).toEqual([])
   })
 
-  it("keeps the document while a saved version is read, and takes the answer as the stored body", async () => {
+  it("keeps the document while a saved version is read, and takes the answer as the stored body", () => {
     const page = mountEditor(STORED)
     act(() => {
       page.editor().chain().setTextSelection(1).insertContent("Új ").run()
@@ -261,13 +287,8 @@ describe("useSiteEditor", () => {
     act(() => {
       page.editor().commands.deleteRange({ from: 1, to: 2 })
     })
-    // Once the throttle has sent what waits: the edit, if it went out
-    // before its removal, and then the body as no change.
-    await act(
-      () => new Promise((resolve) => setTimeout(resolve, SEND_DELAY_MS * 3))
-    )
     expect(page.value()).toBeUndefined()
-    expect([saved, undefined]).toContain(page.changes.at(-1))
+    expect(page.changes).toEqual([saved, expect.any(String), undefined])
   })
 
   it("loads a stored body that differs from what it sent, as the server stored it", () => {
@@ -280,7 +301,7 @@ describe("useSiteEditor", () => {
     expect(storedHtmlOf(page.editor())).toBe("<p>Más</p>")
   })
 
-  it("knows the same stored body read again after the version moved, so an edit back to it is no change", async () => {
+  it("knows the same stored body read again after the version moved, so an edit back to it is no change", () => {
     // Another editor's save of the other fields moves the version, and the
     // body of the newer version is read: unchanged, canonical or not.
     for (const stored of [
@@ -298,9 +319,6 @@ describe("useSiteEditor", () => {
       act(() => {
         page.editor().commands.deleteRange({ from: 1, to: 2 })
       })
-      await act(
-        () => new Promise((resolve) => setTimeout(resolve, SEND_DELAY_MS * 3))
-      )
       expect(storedHtmlOf(page.editor())).toBe(shown)
       expect({ stored, value: page.value() }).toEqual({
         stored,
@@ -324,7 +342,7 @@ describe("useSiteEditor", () => {
     }
   })
 
-  it("takes an edit back to the empty document over a refused stored body as no change", async () => {
+  it("takes an edit back to the empty document over a refused stored body as no change", () => {
     const page = mountEditor("", undefined, true)
     act(() => {
       page.editor().chain().setTextSelection(1).insertContent("x").run()
@@ -333,9 +351,6 @@ describe("useSiteEditor", () => {
     act(() => {
       page.editor().commands.deleteRange({ from: 1, to: 2 })
     })
-    await act(
-      () => new Promise((resolve) => setTimeout(resolve, SEND_DELAY_MS * 3))
-    )
     expect(page.value()).toBeUndefined()
   })
 
@@ -360,5 +375,224 @@ describe("useSiteEditor", () => {
     expect(page.editor().isEditable).toBe(false)
     page.set({ editable: true })
     expect(page.editor().isEditable).toBe(true)
+  })
+})
+
+describe("what waits before the form gets it", () => {
+  // Nothing here depends on the speed of the machine: the clock stands still
+  // unless a test moves it.
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** The stored body with `text` typed at its start. */
+  const typed = (text: string) => STORED.replace("<h2>", `<h2>${text}`)
+
+  /**
+   * Types one letter after another at the start of the text, which has the
+   * focus.
+   *
+   * @param page - the page of {@link mountEditor}.
+   * @param letters - what is typed.
+   */
+  function typeLetters(page: Mounted, letters: string): void {
+    act(() => page.editor().view.focus())
+    for (const letter of letters) {
+      act(() => {
+        page.editor().commands.insertContent(letter)
+      })
+    }
+  }
+
+  /**
+   * Mounts the editor with a letter that the form holds and one that waits.
+   *
+   * @param stored - the stored body, which the editor writes as {@link STORED}.
+   * @returns the page.
+   */
+  function mountWaiting(stored = STORED): Mounted {
+    const page = mountEditor(stored)
+    act(() => {
+      page.editor().commands.setTextSelection(1)
+    })
+    typeLetters(page, "ab")
+    expect(storedHtmlOf(page.editor())).toBe(typed("ab"))
+    expect(page.changes).toEqual([typed("a")])
+    return page
+  }
+
+  it("lets typing wait over the change that the form holds, until the delay is over", () => {
+    const page = mountWaiting()
+    typeLetters(page, "c")
+    act(() => {
+      vi.advanceTimersByTime(SEND_DELAY_MS - 1)
+    })
+    expect(page.changes).toEqual([typed("a")])
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(page.changes).toEqual([typed("a"), typed("abc")])
+  })
+
+  it("sends what waits when the text loses the focus", () => {
+    const page = mountWaiting()
+    act(() => page.editor().view.dom.blur())
+    expect(page.value()).toBe(typed("ab"))
+  })
+
+  it.each(["click", "submit"] as const)(
+    "sends what waits before the handler of a %s that leaves the focus in the text",
+    (type) => {
+      const page = mountWaiting()
+      const form = document.createElement("form")
+      let read: string | undefined
+      form.addEventListener(
+        type,
+        (event) => {
+          event.preventDefault()
+          read = page.changes.at(-1)
+        },
+        true
+      )
+      document.body.append(form)
+      fireEvent[type](form)
+      form.remove()
+      expect(read).toBe(typed("ab"))
+      expect(page.editor().view.hasFocus()).toBe(true)
+    }
+  )
+
+  it("lets no change wait that is not typed into the text", () => {
+    // A toolbar's or a dialog's change, or an upload that ends while the
+    // focus is elsewhere: it may be on a button that goes with the change.
+    const page = mountEditor(STORED)
+    act(() => {
+      page.editor().commands.insertContentAt(1, "a")
+      page.editor().commands.insertContentAt(1, "b")
+    })
+    expect(page.changes).toEqual([typed("a"), typed("ba")])
+  })
+
+  it("takes back a change that the page has not rendered yet", () => {
+    const page = mountEditor(STORED)
+    act(() => {
+      page.editor().commands.insertContentAt(1, "a")
+      page.editor().commands.deleteRange({ from: 1, to: 2 })
+    })
+    expect(page.changes).toEqual([typed("a"), undefined])
+    expect(page.value()).toBeUndefined()
+  })
+
+  it("lets no typing wait while a save is under way, or while the form holds no change", () => {
+    const page = mountWaiting()
+    page.set({ saving: true })
+    typeLetters(page, "c")
+    expect(page.value()).toBe(typed("abc"))
+    // The save's answer: the form holds no change of the body any more.
+    page.set({ saving: false, value: undefined, stored: typed("abc") })
+    typeLetters(page, "d")
+    expect(page.value()).toBe(typed("abcd"))
+  })
+
+  it("lets no typing wait from the moment that the page shows the save, before its effects", () => {
+    const page = mountWaiting()
+    act(() => page.editor().view.dom.blur())
+    act(() => page.editor().view.focus())
+    page.set({ saving: true }, () => {
+      page.editor().commands.insertContent("c")
+    })
+    expect(page.value()).toBe(typed("abc"))
+  })
+
+  it.each([
+    ["is refused", [{ saving: false }], undefined],
+    [
+      "kept the body, which is read again",
+      [{ saving: false, stored: undefined }, { stored: OTHER_SPELLING }],
+      undefined,
+    ],
+    ["stored the sent body", [{ saving: false, stored: typed("ab") }], STORED],
+    ["stored another body", [{ saving: false, stored: "<p>Más</p>" }], STORED],
+    [
+      "stored another body, which is read",
+      [{ saving: false, stored: undefined }, { stored: "<p>Más</p>" }],
+      STORED,
+    ],
+  ] as const)(
+    "takes an undo during a save as a change until the save %s",
+    (_name, steps, value) => {
+      const page = mountWaiting(OTHER_SPELLING)
+      act(() => page.editor().view.dom.blur())
+      page.set({ saving: true })
+      act(() => {
+        page.editor().commands.deleteRange({ from: 1, to: 3 })
+      })
+      expect(page.value()).toBe(STORED)
+      for (const step of steps) {
+        page.set(step)
+      }
+      expect(storedHtmlOf(page.editor())).toBe(STORED)
+      expect(page.value()).toBe(value)
+    }
+  )
+
+  it("still knows the saved body after a sentence that was typed during the save", () => {
+    const page = mountWaiting()
+    act(() => page.editor().view.dom.blur())
+    page.set({ saving: true })
+    const during = " c, amit a mentés közben ír valaki"
+    typeLetters(page, during)
+    expect(page.value()).toBe(typed(`ab${during}`))
+    page.set({ saving: false, stored: typed("ab") })
+    act(() => {
+      page.editor().commands.deleteRange({ from: 3, to: 3 + during.length })
+    })
+    act(() => page.editor().view.dom.blur())
+    expect(storedHtmlOf(page.editor())).toBe(typed("ab"))
+    expect(page.value()).toBeUndefined()
+  })
+
+  it.each([
+    ["another body than the sent one", "<p>Más</p>"],
+    ["the sent body", typed("a")],
+  ])(
+    "keeps a change that waits when the server has stored %s, as typed meanwhile",
+    (_name, stored) => {
+      const page = mountWaiting()
+      page.set({ value: undefined, stored })
+      expect(storedHtmlOf(page.editor())).toBe(typed("ab"))
+      expect(page.value()).toBe(typed("ab"))
+      act(() => {
+        vi.advanceTimersByTime(SEND_DELAY_MS)
+      })
+      expect(page.value()).toBe(typed("ab"))
+    }
+  )
+
+  it("drops a change that waits with the form's body, when the form goes on to a newer version", () => {
+    // „Újabb változat betöltése”: the newer version's body is read next, and
+    // the old body must not come back over it.
+    const page = mountWaiting()
+    page.set({ value: undefined, stored: undefined })
+    act(() => {
+      vi.advanceTimersByTime(SEND_DELAY_MS)
+    })
+    expect(page.value()).toBeUndefined()
+    page.set({ stored: "<p>Más</p>" })
+    expect(storedHtmlOf(page.editor())).toBe("<p>Más</p>")
+    expect(page.changes).toEqual([typed("a")])
+  })
+
+  it("replaces the document, with a change that waits, by a version that is loaded", () => {
+    const page = mountWaiting()
+    page.set({ value: "<p>Régi hír</p>" })
+    act(() => {
+      vi.advanceTimersByTime(SEND_DELAY_MS)
+    })
+    expect(storedHtmlOf(page.editor())).toBe("<p>Régi hír</p>")
+    expect(page.value()).toBe("<p>Régi hír</p>")
   })
 })
