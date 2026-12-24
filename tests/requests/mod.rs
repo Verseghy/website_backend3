@@ -114,6 +114,7 @@ mod public_fixtures;
 mod public_global;
 mod public_harness;
 mod public_labels;
+mod public_menu;
 mod public_pages;
 mod public_post_preview;
 mod public_posts;

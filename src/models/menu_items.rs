@@ -12,12 +12,16 @@
 //! menu leaves the item out because that page is hidden (ADR 0018 §3.5), and
 //! the menücsoport's name, one page of the list at a time or, for the tree
 //! screen, every live item in the menu's order ([`Model::live_tree`], ADR
-//! 0018 §3.4). The history routes and the global trash read an item's
-//! revisions, entries and label through its [`Trashable`] impl (recipes 13
-//! and 14 of the project skill). [`Model::find_trashed`] is the opposite of
-//! [`Model::find_live`], for the steps of the trash and the list's trash
-//! filter ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::stored_names`]
-//! is no live finder: it reads the names of items in the trash too, the
+//! 0018 §3.4). The public API reads every live item with the slug of its page,
+//! while the public API shows that page, in one query
+//! ([`Model::live_public_menu`]; public-api.md §7.11), and
+//! `crate::domain::public_menu` makes the menu of them. The history routes and
+//! the global trash read an item's revisions, entries and label through its
+//! [`Trashable`] impl (recipes 13 and 14 of the project skill).
+//! [`Model::find_trashed`] is the opposite of [`Model::find_live`], for the
+//! steps of the trash and the list's trash filter
+//! ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::stored_names`] is no
+//! live finder: it reads the names of items in the trash too, the
 //! parents that a move's entry names, which the history shows by their last
 //! name (ADR 0098).
 //!
@@ -238,6 +242,7 @@ use crate::domain::{
         self, LinkedPage, MENU_MAX_DEPTH, MenuItemInput, MenuItemRevision, MenuMoveError,
         MenuParentError, MenuRestoreError, ParentItem,
     },
+    public_menu::StoredItem,
     revision::{Reason, RevisionSnapshot},
     trash::{Dependents, MAX_NAMED_DEPENDENTS},
     tree::{self, Node, PositionChange, Sibling, TreeMoveError, TreeMovePlan},
@@ -250,6 +255,9 @@ pub type MenuItems = Entity;
 /// parent's name: the list spec names its column `parents.name`
 /// (`crate::domain::menu::LIST`).
 pub const PARENTS_ALIAS: &str = "parents";
+
+/// The name of the visible pages that [`Model::live_public_menu`] joins.
+const VISIBLE_PAGES_ALIAS: &str = "visible_pages";
 
 /// The statement that serialises the creates of menu items (the module
 /// documentation says why).
@@ -294,6 +302,37 @@ pub struct MenuItemRow {
     /// `menu_items.updated_at`, also the version that an update states (ADR
     /// 0064).
     pub updated_at: DateTimeWithTimeZone,
+}
+
+/// A row of [`Model::live_public_menu`], read by the names of its columns.
+/// It exists beside [`StoredItem`], which says what each value is, because
+/// `crate::domain` knows nothing of the database (ADR 0008).
+#[derive(FromQueryResult)]
+struct PublicMenuRow {
+    id: i64,
+    name: String,
+    kind: String,
+    link: Option<String>,
+    parent_id: Option<i64>,
+    position: i32,
+    page_slug: Option<String>,
+}
+
+impl From<PublicMenuRow> for StoredItem {
+    /// The row as the rules of the public menu read it.
+    ///
+    /// - `row`: the row.
+    fn from(row: PublicMenuRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            kind: row.kind,
+            link: row.link,
+            parent_id: row.parent_id,
+            position: row.position,
+            page_slug: row.page_slug,
+        }
+    }
 }
 
 /// Which menu items count when a page asks which items link it
@@ -1302,6 +1341,60 @@ impl Model {
             .into_model::<MenuItemRow>()
             .all(db)
             .await?)
+    }
+
+    /// Every live menu item with what the public menu needs of it, in no
+    /// particular order: `crate::domain::public_menu::public_menu` decides
+    /// which of them the site shows, and in which order (public-api.md §7.11).
+    ///
+    /// One statement, so the items and the slugs are of one snapshot, and more
+    /// items never mean more queries (backend2 sent one per item). The linked
+    /// pages come from [`super::pages::Model::find_live_visible`], the start of
+    /// every public read of pages, so the menu links exactly the pages that
+    /// `GET /api/v1/pages/{slug}` answers (DEC-4b): the slug is `None` for an
+    /// item whose page is hidden or in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_public_menu<C>(db: &C) -> ModelResult<Vec<StoredItem>>
+    where
+        C: ConnectionTrait,
+    {
+        // Here only, for `equals` on a joined column (`super::pages` says why).
+        use sea_orm::sea_query::ExprTrait as _;
+
+        let visible_pages = Alias::new(VISIBLE_PAGES_ALIAS);
+        let visible = pages::Model::find_live_visible()
+            .select_only()
+            .columns([pages::Column::Id, pages::Column::Slug])
+            .into_query();
+        let mut select = Self::find_live()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Name,
+                Column::Kind,
+                Column::Link,
+                Column::ParentId,
+                Column::Position,
+            ])
+            .column_as(
+                Expr::col((visible_pages.clone(), pages::Column::Slug)),
+                "page_slug",
+            );
+        // sea-orm joins entities and relations only; a derived table is
+        // joined on the statement underneath.
+        QueryTrait::query(&mut select).join_subquery(
+            JoinType::LeftJoin,
+            visible,
+            visible_pages.clone(),
+            Expr::col((visible_pages, pages::Column::Id)).equals((Entity, Column::PageId)),
+        );
+        let rows = select.into_model::<PublicMenuRow>().all(db).await?;
+        Ok(rows.into_iter().map(StoredItem::from).collect())
     }
 
     /// The stored name of each menu item of `ids` that has a row, live or in

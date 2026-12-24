@@ -402,7 +402,7 @@ The OpenAPI document has one component for each: `AuthorDetail` of 6.2 is `Autho
 | `id` | int | Menu item id. New: backend2 hid it. Useful as a list key (DEC-15). |
 | `name` | string | Label shown in the sidebar. |
 | `type` | string | `page_link`, `internal_link` or `external_link`. |
-| `link` | string? | `null` for `page_link`; a site-relative path for `internal_link`; an absolute URL for `external_link`. |
+| `link` | string? | `null` for `page_link`; a site-relative path for `internal_link`; an absolute `http` or `https` URL for `external_link`. |
 | `slug` | string? | The linked page's slug for `page_link`; `null` for the other types. |
 | `children` | `MenuItem[]` | Children of a root item. Always `[]` on a child: the menu resource has two levels (research: DECISIONS 23b). |
 
@@ -781,6 +781,12 @@ Semantics:
 2. Two levels: root items and their children (research: DECISIONS 23b). Every child has `children: []`.
 3. Siblings are ordered by their stored position, then by id ([ADR 0018](adr/0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md)). The importer assigns positions that reproduce today's served order, in which the 5 legacy items without a nested-set position come first in their section (research: DECISIONS 23b; expected order in 17.2).
 4. `slug` for a `page_link` is the visible page's slug; `link` and `slug` otherwise follow 6.8.
+
+As built (`src/domain/public_menu.rs`, `src/controllers/v1/menu.rs`):
+
+- The whole menu comes from one query, the live items joined with the visible pages of 7.12, so the tree and the slugs are of one moment and more items never mean more queries.
+- The OpenAPI document publishes one schema, `MenuItem`, whose `children` refers to itself. That `children` is always `[]` on a child is said in its description: a rule for it would put a second schema beside the reference, which generated clients turn into a second type.
+- The admin refuses an item on a third level and a link that [ADR 0018](adr/0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.2 does not allow (an `internal_link` that is no path of the site, an `external_link` that is no absolute `http` or `https` URL with a host), but no constraint of the table does. Such a row, written by hand, is left out of the answer with everything under it, and logged once per process with its id and never its text, so a `javascript:` address cannot reach the site and one wrong row does not take the menu away. A row that the table's CHECKs refuse, such as one of an unknown `type`, is a `500` whose log line names the row.
 
 The Angular guard on `/information` redirects to the first root item of type `page_link`, which is `iskola-tortenet` today.
 

@@ -25,6 +25,8 @@
 //! - [`labels`]: the `Label` of `GET /api/v1/labels/{id}` and of a post's
 //!   labels, and the path parameter of the label routes (public-api.md §6.1,
 //!   §6.4, §7.5).
+//! - [`menu`]: the `MenuItem` of `GET /api/v1/menu`, whose schema refers to
+//!   itself (public-api.md §6.8).
 //! - [`pages`]: the `Page` of `GET /api/v1/pages/{slug}` with its constant
 //!   `PageTemplate` and `PageExtras` (public-api.md §6.9).
 //! - [`site_settings`]: the `SiteSettings` of `GET /api/v1/settings` and its
@@ -38,6 +40,7 @@ pub mod authors;
 pub mod canteen;
 pub mod error;
 pub mod labels;
+pub mod menu;
 pub mod pages;
 pub mod posts;
 pub mod site_settings;

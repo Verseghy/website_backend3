@@ -552,8 +552,11 @@ public DTOs and operations that steps 2 and 5 follow.
    section 3), but for a draft's preview, which reads through
    `posts::Model::find_live_preview_by_id` alone, by the id and the token
    together. Pages have the same pair, `pages::Model::find_live_visible`
-   over `domain::public_pages::VISIBLE`. A paged post list (section 5) adds
-   its filter as a variant of `posts::VisibleList` and reads its page through
+   over `domain::public_pages::VISIBLE`, and a read of another table that
+   needs a visible page joins that select instead of repeating the rule, as
+   the menu does (`menu_items::Model::live_public_menu`). A paged post list
+   (section 5) adds its filter as a variant of `posts::VisibleList` and reads
+   its page through
    `posts::Model::find_live_visible_page(db, list, before, limit)`, where
    `before` is the keyset of the checked cursor (`Cursor::keyset`); it has the
    order, the comparison with the keyset, the extra row of `hasPreviousPage`

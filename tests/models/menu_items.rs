@@ -2,7 +2,9 @@
 //! §3): the live finders leave trashed items out, a row carries its page's
 //! title and whether the public menu hides it for its page, and its parent's
 //! name, the admin list orders, searches and filters the live items, the
-//! tree reads them all in the menu's order, `stored_names` reads the names of
+//! tree reads them all in the menu's order, the public menu's read gives each
+//! live item the slug of its page while that page is visible, `stored_names`
+//! reads the names of
 //! live and trashed items (ADR 0098), and `App::truncate` empties the
 //! table. Rows are written in SQL with explicit ids, as the importer will
 //! write them. Every name is invented.
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::{
     app::App,
-    domain::{list_query::parse, menu::LIST},
+    domain::{list_query::parse, menu::LIST, public_menu::StoredItem, public_pages::PageState},
     models::menu_items::{Entity, MenuItemRow, Model},
 };
 use loco_rs::{app::Hooks, model::ModelError};
@@ -256,6 +258,83 @@ async fn the_tree_reads_every_live_item_the_top_level_first_then_each_parents_in
             )
         );
         assert_eq!(tree[6].parent_name.as_deref(), Some("Régi menüpont"));
+    })
+    .await;
+}
+
+/// The live item `id` as the public menu's read answers it.
+async fn public_item(db: &DatabaseConnection, id: i64) -> StoredItem {
+    let mut items = Model::live_public_menu(db).await.expect("the live items");
+    items.retain(|item| item.id == id);
+    items.pop().unwrap_or_else(|| panic!("{id} is not read"))
+}
+
+#[tokio::test]
+async fn the_public_menu_reads_every_live_item_once_with_its_own_columns() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        assert_eq!(Model::live_public_menu(db).await.expect("none"), []);
+        insert_menu(db).await;
+        let items = Model::live_public_menu(db).await.expect("the live items");
+        let mut ids: Vec<i64> = items.iter().map(|item| item.id).collect();
+        ids.sort_unstable();
+        // Not 7, which is in the trash.
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            public_item(db, 3).await,
+            StoredItem {
+                id: 3,
+                name: "Iskolatörténet".to_owned(),
+                kind: "page_link".to_owned(),
+                link: None,
+                parent_id: Some(1),
+                position: 1,
+                page_slug: Some("tortenet".to_owned()),
+            }
+        );
+        assert_eq!(
+            public_item(db, 2).await,
+            StoredItem {
+                id: 2,
+                name: "További információk".to_owned(),
+                kind: "external_link".to_owned(),
+                link: Some("https://example.org/".to_owned()),
+                parent_id: None,
+                position: 1,
+                page_slug: None,
+            }
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_menu_has_the_slug_of_a_page_exactly_while_the_page_is_visible() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_menu(db).await;
+        // Every state there is, against the one rule of public-api.md §3.
+        for (published, in_trash) in [(true, false), (true, true), (false, false), (false, true)] {
+            let deleted_at = if in_trash {
+                "CURRENT_TIMESTAMP"
+            } else {
+                "NULL"
+            };
+            db.execute_unprepared(&format!(
+                "UPDATE pages SET published = {published}, deleted_at = {deleted_at} WHERE id = 1"
+            ))
+            .await
+            .expect("the page's state");
+            let state = PageState {
+                published,
+                in_trash,
+            };
+            assert_eq!(
+                public_item(db, 3).await.page_slug.is_some(),
+                state.is_visible(),
+                "{state:?}"
+            );
+        }
     })
     .await;
 }

@@ -70,6 +70,7 @@ use serde_json::{Value, json};
 
 mod bodies;
 pub mod canteen_days;
+pub mod menu_items;
 pub mod pages;
 pub mod posts;
 pub mod site_settings;
@@ -249,6 +250,15 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Unlinked page",
         load: pages::load_unlinked_page,
+    },
+    // After the pages, which their items link.
+    Fixture {
+        name: "Menu tree",
+        load: menu_items::load_menu_tree,
+    },
+    Fixture {
+        name: "Menu edge cases",
+        load: menu_items::load_menu_edge_cases,
     },
 ];
 

@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.14.0"
+    "version": "1.15.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -633,6 +633,57 @@ expression: document
                 }
               }
             }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/menu": {
+      "get": {
+        "tags": [
+          "menu"
+        ],
+        "summary": "The menu of the information pages.",
+        "description": "The whole menu in one array: the top-level items in the order to show\nthem, each with the items under it in `children`. The menu has two levels.\nAn item that links an information page is listed only while the site shows\nthat page, and an item that is not listed takes the items under it with\nit. An empty menu is `[]`. The endpoint takes no parameters.",
+        "operationId": "getMenu",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The menu.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MenuItem"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
           },
           "500": {
             "description": "A database failure or a bug; the body has no internal details.",
@@ -1364,6 +1415,68 @@ expression: document
             "description": "The label's name, never empty."
           }
         }
+      },
+      "MenuItem": {
+        "type": "object",
+        "description": "One item of the menu of the information pages, with the items under it.",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "link",
+          "slug",
+          "children"
+        ],
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MenuItem"
+            },
+            "description": "The items under this one, in the order to show them. Only an item of\nthe answered array can have some: the menu has two levels, so on an\nitem inside `children` this is always `[]`."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The menu item's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the item leads: for an `internal_link` a path of the site that\nstarts with one `/`, for an `external_link` an absolute `http://` or\n`https://` address. `null` for a `page_link`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The label to show, plain text."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The slug of the linked page for a `page_link`, whose address on the\nsite is `/information/<slug>`; `/api/v1/pages/{slug}` answers the page.\n`null` for the other types.",
+            "maxLength": 191,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "type": {
+            "$ref": "#/components/schemas/MenuItemType",
+            "description": "What the item links, which says whether `slug` or `link` is set."
+          }
+        }
+      },
+      "MenuItemType": {
+        "type": "string",
+        "description": "What a menu item links: `page_link` an information page of the site, by\nits `slug`; `internal_link` another path of the site, and `external_link`\nanother site, both by their `link`.",
+        "enum": [
+          "page_link",
+          "internal_link",
+          "external_link"
+        ]
       },
       "Page": {
         "type": "object",
