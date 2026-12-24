@@ -63,6 +63,8 @@
 //! - [`canteen`]: `GET /api/v1/canteen/{isoYear}/{isoWeek}`, one ISO week of
 //!   the canteen's menus, and `GET /api/v1/canteen/current`, this week's and
 //!   the next's (public-api.md §7.8, §7.9).
+//! - [`events`]: `GET /api/v1/events/{year}/{month}`, the events on a
+//!   month's calendar grid (public-api.md §7.10).
 //! - [`labels`]: `GET /api/v1/labels/{id}`, one label, and
 //!   `GET /api/v1/labels/{id}/posts`, the published posts that carry it a page
 //!   at a time (public-api.md §7.5).
@@ -118,6 +120,7 @@ pub mod archive;
 pub mod authors;
 pub mod caching;
 pub mod canteen;
+pub mod events;
 pub mod labels;
 pub mod media;
 pub mod menu;
@@ -164,6 +167,7 @@ pub fn routes() -> Routes {
         .merge(canteen::routes())
         .merge(pages::routes())
         .merge(menu::routes())
+        .merge(events::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }

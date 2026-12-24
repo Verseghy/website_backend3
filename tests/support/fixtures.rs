@@ -70,6 +70,7 @@ use serde_json::{Value, json};
 
 mod bodies;
 pub mod canteen_days;
+pub mod events;
 pub mod menu_items;
 pub mod pages;
 pub mod posts;
@@ -259,6 +260,42 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Menu edge cases",
         load: menu_items::load_menu_edge_cases,
+    },
+    Fixture {
+        name: "Last grid Sunday",
+        load: events::load_last_grid_sunday,
+    },
+    Fixture {
+        name: "Across the grid start",
+        load: events::load_across_the_grid_start,
+    },
+    Fixture {
+        name: "Touching the edges",
+        load: events::load_touching_the_edges,
+    },
+    Fixture {
+        name: "All-day convention",
+        load: events::load_all_day_convention,
+    },
+    Fixture {
+        name: "Odd seconds",
+        load: events::load_odd_seconds,
+    },
+    Fixture {
+        name: "Summer and winter",
+        load: events::load_summer_and_winter,
+    },
+    Fixture {
+        name: "Autumn overlap",
+        load: events::load_autumn_overlap,
+    },
+    Fixture {
+        name: "Same start",
+        load: events::load_same_start,
+    },
+    Fixture {
+        name: "Trashed event",
+        load: events::load_trashed_event,
     },
 ];
 

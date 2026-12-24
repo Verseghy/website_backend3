@@ -8,13 +8,15 @@
 //! field, are in docs/design/openapi-spike.md §3.
 //!
 //! - [`archive`]: the `ArchiveMonth` of `GET /api/v1/archive` and the path
-//!   parameters of a month (public-api.md §6.5).
+//!   parameters of a month, which the events share (public-api.md §6.5).
 //! - [`canteen`]: the `CanteenDay` and `CanteenMenu` of
 //!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CurrentCanteenWeeks` of
 //!   `GET /api/v1/canteen/current` with its two `CanteenWeek`s, and the path
 //!   parameters of a week (public-api.md §6.6, §7.8, §7.9).
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
+//! - [`events`]: the `Event` of `GET /api/v1/events/{year}/{month}`
+//!   (public-api.md §6.7).
 //! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}`, and the
 //!   `PostList` of every paged post list with its `PostSummary` items, its
 //!   `PageInfo`, and the query parameters of those lists and of a draft's
@@ -39,6 +41,7 @@ pub mod archive;
 pub mod authors;
 pub mod canteen;
 pub mod error;
+pub mod events;
 pub mod labels;
 pub mod menu;
 pub mod pages;

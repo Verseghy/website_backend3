@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.15.0"
+    "version": "1.16.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -444,6 +444,91 @@ expression: document
           },
           "400": {
             "description": "`invalid_week`: `isoYear` is not 1 to 9999, or `isoWeek` is not a week of that ISO year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/{year}/{month}": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "The events on one month's calendar grid, the earliest first.",
+        "description": "The grid is the whole weeks, Monday to Sunday, that hold a day of the\nmonth, as a calendar page shows them: from the Monday on or before the\nfirst of the month to the Sunday on or after its last day, in the school's\ntime zone (Europe/Budapest). So the answer can hold events on up to six\ndays before the month and after it. Every event that touches the grid is\nlisted, also one that starts before it or ends after it, by its start, and\nof two that start at the same moment the one with the lower id first. A\nplain array, not paged; a grid without events is `[]`. A year outside 1 to\n9999 or a month outside 1 to 12 is `400 invalid_date`.",
+        "operationId": "listMonthEvents",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "The calendar year, 1 to 9999.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 9999,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "month",
+            "in": "path",
+            "description": "The month of that year: 1 for January to 12 for December.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 12,
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The events on the month's calendar grid, the earliest first; `[]` for a grid without any.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Event"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "description": "`invalid_date`: `year` is not 1 to 9999, or `month` is not 1 to 12.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1388,6 +1473,55 @@ expression: document
           "internal_server_error",
           "server_busy"
         ]
+      },
+      "Event": {
+        "type": "object",
+        "description": "One event of the school's calendar.",
+        "required": [
+          "id",
+          "dateFrom",
+          "dateTo",
+          "title",
+          "description",
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "The event's colour on the calendar, `#rrggbb`, in the letter case that\nthe editor gave it. Never `null`.",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "dateFrom": {
+            "$ref": "#/components/schemas/EventWallTime",
+            "description": "When the event starts."
+          },
+          "dateTo": {
+            "$ref": "#/components/schemas/EventWallTime",
+            "description": "When the event ends. It never ends before it starts; it may end at the\nmoment it starts. An event that lasts whole days usually ends at 23:59\nof its last day."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event's description, plain text, which can have line breaks;\n`null` for none."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The event's id."
+          },
+          "title": {
+            "type": "string",
+            "description": "The event's title."
+          }
+        }
+      },
+      "EventWallTime": {
+        "type": "string",
+        "description": "A date and time of day as the school's clocks show them (Europe/Budapest), written `YYYY-MM-DD HH:MM:SS`, such as `2026-09-28 08:00:00`, in whole seconds, with no `T`, no fraction and no offset. Show it as it is, whatever the reader's time zone. In the hour that the clocks repeat when summer time ends, two moments an hour apart have the same text.",
+        "example": "2026-09-28 08:00:00",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
       },
       "Label": {
         "type": "object",

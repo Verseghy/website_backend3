@@ -522,17 +522,15 @@ public DTOs and operations that steps 2 and 5 follow.
    path parameters with `utoipa::IntoParams`, camelCase through serde (ADR
    0005 sections 2-3). Instants, dates and event wall times use the forms of
    ADR 0010 and the shared newtypes of `src/dtos/shared.rs` (recipe 1 step
-   6). `CalendarDate` has its `ToSchema` derive, with the pattern of its
-   form and a description for API users of its own
-   (`CALENDAR_DATE_DESCRIPTION`), since the canteen week; the first public
-   DTO that uses `EventWallTime` adds its derive the same way. The derive
-   publishes the type's doc comment as the schema's `description` (rule 3),
-   which is written for API users (rule 5), while the type's doc comment is
-   written for the admin, whose TypeScript binding carries it too: that
-   slice rewords the comment for both readers, or gives the schema its own
-   text with `#[schema(description = ...)]`, as `CalendarDate` does. Every
-   `Option` field
-   carries `#[schema(required = true)]`, documented ranges are stated with
+   6). `CalendarDate` and `EventWallTime` have their `ToSchema` derive, with
+   the pattern of their form and a description of their own for API users
+   (`CALENDAR_DATE_DESCRIPTION`, `EVENT_WALL_TIME_DESCRIPTION`): the derive
+   would publish the type's doc comment as the schema's `description` (rule
+   3), which is written for API users (rule 5), while the comment of a shared
+   type is written for the admin, whose TypeScript binding carries it. A new
+   shared type gives its schema a text the same way, with
+   `#[schema(description = ...)]`. Every `Option` field carries
+   `#[schema(required = true)]`, documented ranges are stated with
    `minimum` and `maximum`, and a newtype states its pattern on the derive
    with `#[schema(value_type = String, pattern = ...)]` (openapi-spike.md
    section 3, rules 1, 3 and 4).
@@ -576,10 +574,11 @@ public DTOs and operations that steps 2 and 5 follow.
    of dates with `posts::Model::find_live_visible_between`; both make their
    items with `controllers::v1::posts::post_items`. A calendar month is a
    `domain::calendar_month::CalendarMonth`: `v1_params::year_month` reads one
-   from a path, and `bounds()` gives the Budapest midnights that a stored
-   date is compared with. The handler reads rows only through such
-   live-row finders, whose names have the word `live`; it calls
-   `serve_content` for a body and the read counter for a counted read
+   from a path, `bounds()` gives the Budapest midnights that a stored date is
+   compared with, and `grid_bounds()` those of the whole weeks that hold the
+   month, which the events' grid is (section 7.10). The handler reads rows
+   only through such live-row finders, whose names have the word `live`; it
+   calls `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`
    that gives the full `/api/v1/...` path (the module's `ROUTE` constant), a

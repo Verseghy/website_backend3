@@ -386,10 +386,10 @@ The OpenAPI document has one component for each: `AuthorDetail` of 6.2 is `Autho
 | Field | Type | Rule |
 |---|---|---|
 | `id` | int | Event id. |
-| `dateFrom`, `dateTo` | string | `YYYY-MM-DD HH:MM:SS`, Europe/Budapest (section 4). `dateTo` is never earlier than `dateFrom`; the admin validates it. |
+| `dateFrom`, `dateTo` | string | `YYYY-MM-DD HH:MM:SS`, Europe/Budapest (section 4). `dateTo` is never earlier than `dateFrom`, compared as the stored instants; the admin validates it, and a constraint of the table refuses any other row. |
 | `title` | string | — |
 | `description` | string? | — |
-| `color` | string | `#rrggbb`, **never null**. backend2's schema declared it nullable, but a `null` stops the Angular calendar from rendering (research: SYNTHESIS §5.12). |
+| `color` | string | `#rrggbb`, **never null**. backend2's schema declared it nullable, but a `null` stops the Angular calendar from rendering (research: SYNTHESIS §5.12). The table refuses a row without a colour or with one of another form, so the API replaces nothing. |
 
 ```json
 { "id": 300, "dateFrom": "2026-09-28 08:00:00", "dateTo": "2026-10-02 14:00:00", "title": "Témahét", "description": null, "color": "#43a047" }
@@ -769,6 +769,15 @@ The newest legacy event is from January 2023, and the Angular header link to `/e
 
 Tests: an event on the last Sunday of the grid is returned; an event that starts before `start` and ends inside is returned; an event that ends exactly at `start` is returned (inclusive) and one that starts exactly at `end` is not; summer-time and winter-time events render their wall times; an event stored inside the autumn overlap renders its wall time; equal `dateFrom` values are ordered by id; a trashed event is absent; `month=13` gives `400`.
 
+As built (`src/domain/calendar_month.rs`, `src/controllers/v1/events.rs`):
+
+- The grid is `CalendarMonth::grid_bounds`, beside the bounds of the archive month (7.7), and the path is read by the archive month's own function, so the two routes refuse the same texts with the same words; the `description` of a `400` names the parameter that is wrong, the year when both are.
+- Every month of the years 1 to 9999 has its grid. January of the year 1 starts on a Monday, so no grid needs a day before that year, and the grid of December 9999 ends on 10000-01-03; chrono and PostgreSQL hold both. Every day whose midnight the clocks skipped or gave twice in Budapest is a Sunday, but for one Thursday (1945-11-01), so each bound is one instant ([ADR 0041](adr/0041-budapest-midnight-parity-and-a-two-sided-tz-data-procedure.md)). A test walks all 119,988 months.
+- `dateFrom` and `dateTo` are compared, and the events ordered, as the stored instants. In the hour that the clocks repeat in autumn the texts of `dateFrom` can therefore go back from one event to the next.
+- An event that is longer than the grid is on it, and an event is on the grid of every month that it touches.
+- One query reads the events, however many there are. The index `events_starts_at_ends_at_idx` serves it when it saves reads: PostgreSQL uses it for the early months of a long calendar, and scans a table of a few hundred events, which fits in a few pages.
+- A stored time with a fraction of a second, which no write path leaves behind, is a `500` whose log line names the event; it is never rounded.
+
 ### 7.11 `GET /menu`: the navigation tree of the information pages
 
 Serves the `/information` redirect guard and the sidebar of `/information/:slug`. No parameters.
@@ -921,7 +930,7 @@ Paged lists are capped per request. Every other list has the stated bound in the
 | `/archive/{year}/{month}` | no | — | — | the posts of one calendar month: at most a few dozen (87 in the busiest year) |
 | `/canteen/{isoYear}/{isoWeek}` | no | — | — | at most 7 days |
 | `/canteen/current` | no | — | — | 2 ISO weeks: at most 14 days |
-| `/events/{year}/{month}` | no | — | — | events overlapping 4 to 6 weeks |
+| `/events/{year}/{month}` | no | — | — | events overlapping 4 to 6 weeks; no cap, because only editors enter them (293 in all) |
 | `/menu` | no | — | — | 2 levels; 23 items |
 | `/colleagues` | no | — | — | 70 |
 | `/notices` | no | — | — | unexpired notices only (section 3); none at the cut-over |
@@ -1184,11 +1193,11 @@ Each fixture is registered under its name in this section's tables in `tests/sup
 |---|---|---|
 | Last grid Sunday | an event on 2026-10-04 | included in September 2026 |
 | Across the grid start | an event from 2026-08-25 to 2026-09-01 | included |
-| Touching the edges | an event that ends exactly at the grid start; one that starts exactly at the grid end | inclusive start, exclusive end |
+| Touching the edges | an event that ends exactly at the grid start; one that starts exactly at the grid end; beside each, one a second on the other side of the bound | inclusive start, exclusive end |
 | All-day convention | an event from `00:01:00` to `23:59:00` local time | rendered unchanged |
 | Odd seconds | an event at `00:00:52` local time | seconds kept (136 legacy events) |
 | Summer and winter | one event in July, one in January | `+02:00` and `+01:00` conversions both render the local wall time |
-| Autumn overlap | an event whose stored instant is inside the hour that repeats on 2026-10-25 | renders `2026-10-25 02:xx:xx` |
+| Autumn overlap | two events whose stored instants are inside the hour that repeats on 2026-10-25, one in each pass; the later one has the earlier text and the lower id | renders `2026-10-25 02:xx:xx`; ordered by the instant |
 | Same start | two events with equal `dateFrom` | `id ASC` |
 | Trashed event | an event in the trash | absent |
 

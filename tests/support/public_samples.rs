@@ -53,6 +53,7 @@ use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
     canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
+    events::ROUTE as EVENTS_ROUTE,
     labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
     menu::ROUTE as MENU_ROUTE,
     openapi::DOCUMENT_ROUTE,
@@ -395,6 +396,17 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[("slug", "nyilt-napok")],
         query: &[],
         fixtures: &["Visible page"],
+        rows: Rows::Twinned,
+    },
+    // The events on a month's calendar grid (public-api.md §7.10): September
+    // 2026, which lists an event that starts in August, before the grid, and
+    // one on the grid's last day, in October, each with its twin. No query
+    // parameters.
+    RouteSamples {
+        route: EVENTS_ROUTE,
+        path: &[("year", "2026"), ("month", "9")],
+        query: &[],
+        fixtures: &["Last grid Sunday", "Across the grid start"],
         rows: Rows::Twinned,
     },
     // The menu (public-api.md §7.11): the two roots of `Menu tree` with the
