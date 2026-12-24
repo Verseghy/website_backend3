@@ -72,6 +72,7 @@ pub(crate) mod admin_posts_write;
 mod admin_reset_link;
 mod admin_routes;
 mod admin_site_settings;
+mod admin_sitemap;
 mod admin_stale_save;
 mod admin_temporary_password;
 mod admin_totp_reset;

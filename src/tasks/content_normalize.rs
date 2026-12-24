@@ -62,6 +62,12 @@
 //!    the summary. Every report file is created new (never overwriting one)
 //!    and readable by the owner only (mode `0600`), and synced to disk.
 //!
+//! **The sitemap.** A new body moves its row's `updated_at`, which the sitemap
+//! shows as the `lastmod` of a listed post or page (ADR 0019 §4). So an
+//! applying run that wrote one queues one job for the sitemap at its end, not
+//! one per row, and so does an applying run that failed, because the rows
+//! before the error are written. A new tag alone moves nothing.
+//!
 //! A run that finds the lock held prints one line and returns successfully.
 //! A second run after a successful `mode:apply` writes nothing: every row it
 //! selected is at the fixed point under the current tag by then. Each row is
@@ -98,6 +104,7 @@ use crate::{
         task_lock::{TaskLockOutcome, with_task_lock},
     },
     settings::Settings,
+    workers::generate_sitemap::enqueue_after_commit,
 };
 
 /// The mode of every report file: read and write for the owner only. The
@@ -159,7 +166,14 @@ impl Task for ContentNormalize {
         let media_root = settings.media.root.as_path();
         let stdout = &mut io::stdout();
         let outcome = with_task_lock(&ctx.db, &self.task().name, || async move {
-            normalize(db, sanitising, options_ref, started_at, media_root, stdout).await
+            let result =
+                normalize(db, sanitising, options_ref, started_at, media_root, stdout).await;
+            // Under the lock too, like all of a task's database work (ADR 0016
+            // §4), and before the run's error is returned.
+            if options_ref.mode == Mode::Apply && may_have_rewritten(&result) {
+                enqueue_after_commit(ctx).await;
+            }
+            result
         })
         .await?;
         match outcome {
@@ -178,6 +192,19 @@ impl Task for ContentNormalize {
             TaskLockOutcome::AlreadyRunning => print(&mut io::stdout(), SKIPPED_RUN)?,
         }
         Ok(())
+    }
+}
+
+/// Whether an applying run may have written a new body, and so needs a job for
+/// the sitemap (the module documentation, "The sitemap").
+///
+/// - `result`: how [`normalize`] ended. A run that failed does not say what it
+///   wrote before, so it counts as one that did: a job too many finds the file
+///   up to date.
+fn may_have_rewritten(result: &Result<Totals>) -> bool {
+    match result {
+        Ok(totals) => totals.posts.rewrite + totals.pages.rewrite > 0,
+        Err(_) => true,
     }
 }
 

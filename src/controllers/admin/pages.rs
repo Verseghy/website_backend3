@@ -127,6 +127,7 @@ use crate::{
         pages::{LIST, PageInput, PageSave},
         public_urls::page_url,
         rich_text::integrity::ContentEntity,
+        sitemap::SitemapEffect,
         v1_params,
     },
     dtos::admin::{
@@ -147,6 +148,7 @@ use crate::{
         stale_save,
     },
     settings::Settings,
+    workers::generate_sitemap,
 };
 
 /// What the page reads ask of the account: `edit pages`, or `edit menu` for
@@ -456,7 +458,8 @@ pub async fn create(
     match pages::Model::create(&txn, &sanitising, actor, &input, request_id_of(request_id)).await {
         Ok(page) => {
             let row = pages::Model::find_live_row_by_id(&txn, page.id).await?;
-            txn.commit().await?;
+            let effect = SitemapEffect::of_page(None, Some(page.sitemap_entry()));
+            generate_sitemap::commit_then_enqueue(&ctx, txn, effect).await?;
             Ok(format::render()
                 .status(StatusCode::CREATED)
                 .json(links.response(row))?)
@@ -574,17 +577,20 @@ pub async fn update(
     // `has_menu_item`.
     let saved = async {
         stale_save::lock_and_check::<pages::Entity>(&txn, id, based_on).await?;
-        pages::Model::find_live_by_id(&txn, id)
-            .await?
+        let page = pages::Model::find_live_by_id(&txn, id).await?;
+        let before = page.sitemap_entry();
+        let page = page
             .into_active_model()
             .edit(&txn, actor, edit, revert_of, request_id_of(request_id))
             .await?;
-        pages::Model::find_live_row_by_id(&txn, id).await
+        let effect = SitemapEffect::of_page(Some(before), Some(page.sitemap_entry()));
+        let row = pages::Model::find_live_row_by_id(&txn, id).await?;
+        Ok((row, effect))
     }
     .await;
     let error = match saved {
-        Ok(row) => {
-            txn.commit().await?;
+        Ok((row, effect)) => {
+            generate_sitemap::commit_then_enqueue(&ctx, txn, effect).await?;
             let mut response = links.response(row);
             // The drift canary: only for a body that the sanitiser changed.
             if let Some(accepted) = content.filter(|accepted| accepted.changed) {
@@ -680,7 +686,9 @@ pub async fn clone_page(
     {
         Ok(copied) => {
             let row = pages::Model::find_live_row_by_id(&txn, copied.id).await?;
-            txn.commit().await?;
+            // A copy is hidden, so this queues nothing today.
+            let effect = SitemapEffect::of_page(None, Some(copied.sitemap_entry()));
+            generate_sitemap::commit_then_enqueue(&ctx, txn, effect).await?;
             return Ok(format::render()
                 .status(StatusCode::CREATED)
                 .json(links.response(row))?);
@@ -765,7 +773,7 @@ pub async fn delete(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
-    match delete_page(&ctx.db, actor, request_id_of(request_id), id).await? {
+    match delete_page(&ctx, actor, request_id_of(request_id), id).await? {
         Ok(page) => Ok(format::json(links.response(page))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -803,7 +811,7 @@ pub async fn restore(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
-    match restore_page(&ctx.db, actor, request_id_of(request_id), id).await? {
+    match restore_page(&ctx, actor, request_id_of(request_id), id).await? {
         Ok(page) => Ok(format::json(links.response(page))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
@@ -870,7 +878,8 @@ fn step_refusal(error: ModelError, has_items: ErrorCode) -> Result<ErrorEnvelope
 /// and for the bulk delete ([`PageTrash`]): the deleted page, as the list of
 /// the trash shows it, or the refusal that [`delete`] documents.
 ///
-/// - `db`: the pool.
+/// - `ctx`: the application context: the pool, and the queue for the
+///   sitemap's job.
 /// - `actor`: who deletes it.
 /// - `request_id`: Loco's request id, for the entry.
 /// - `id`: the page's id, unchecked.
@@ -879,24 +888,32 @@ fn step_refusal(error: ModelError, has_items: ErrorCode) -> Result<ErrorEnvelope
 ///
 /// An internal error when the database fails.
 async fn delete_page(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     actor: Actor,
     request_id: Option<String>,
     id: i64,
 ) -> Result<StepOutcome<PageRow>> {
-    let txn = pages::begin_trash_step(db).await?;
+    let txn = pages::begin_trash_step(&ctx.db).await?;
     let deleted = async {
         let page = pages::Model::find_live_by_id(&txn, id)
             .await?
             .into_active_model()
             .move_to_trash(&txn, actor, request_id)
             .await?;
-        pages::Model::find_trashed_row_by_id(&txn, page.id).await
+        // The row before the step is the returned one outside the trash, and
+        // not the one read above, which was not locked: another save may have
+        // published the page since.
+        let after = page.sitemap_entry();
+        let mut before = after.clone();
+        before.state.in_trash = false;
+        let effect = SitemapEffect::of_page(Some(before), Some(after));
+        let row = pages::Model::find_trashed_row_by_id(&txn, page.id).await?;
+        Ok((row, effect))
     }
     .await;
     match deleted {
-        Ok(page) => {
-            txn.commit().await?;
+        Ok((page, effect)) => {
+            generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
             Ok(Ok(page))
         }
         Err(error) => {
@@ -911,7 +928,7 @@ async fn delete_page(
 /// restore and the global trash ([`PageTrash`]): the restored page, or the
 /// refusal that [`restore`] documents.
 ///
-/// - `db`: the pool.
+/// - `ctx`: as for [`delete_page`].
 /// - `actor`: who restores it.
 /// - `request_id`: Loco's request id, for the entry.
 /// - `id`: the page's id, unchecked.
@@ -920,12 +937,12 @@ async fn delete_page(
 ///
 /// An internal error when the database fails.
 async fn restore_page(
-    db: &DatabaseConnection,
+    ctx: &AppContext,
     actor: Actor,
     request_id: Option<String>,
     id: i64,
 ) -> Result<StepOutcome<PageRow>> {
-    let txn = pages::begin_trash_step(db).await?;
+    let txn = pages::begin_trash_step(&ctx.db).await?;
     let trashed = match pages::Model::find_trashed_by_id(&txn, id).await {
         Ok(page) => page,
         Err(ModelError::EntityNotFound) => {
@@ -937,17 +954,20 @@ async fn restore_page(
     // The slug of a page in the trash never changes, so the one read here is
     // the one that the index refuses.
     let slug = trashed.slug.clone();
+    let before = trashed.sitemap_entry();
     let restored = async {
         let page = trashed
             .into_active_model()
             .restore(&txn, actor, request_id)
             .await?;
-        pages::Model::find_live_row_by_id(&txn, page.id).await
+        let effect = SitemapEffect::of_page(Some(before), Some(page.sitemap_entry()));
+        let row = pages::Model::find_live_row_by_id(&txn, page.id).await?;
+        Ok((row, effect))
     }
     .await;
     match restored {
-        Ok(page) => {
-            txn.commit().await?;
+        Ok((page, effect)) => {
+            generate_sitemap::commit_then_enqueue(ctx, txn, effect).await?;
             Ok(Ok(page))
         }
         Err(ModelError::EntityNotFound) => {
@@ -960,7 +980,7 @@ async fn restore_page(
             // have moved to another slug or to the trash since; the slug
             // then stands for its title.
             txn.rollback().await?;
-            let title = pages::Model::live_title_by_slug(db, &slug).await?;
+            let title = pages::Model::live_title_by_slug(&ctx.db, &slug).await?;
             let title = title.unwrap_or_else(|| slug.clone());
             Ok(Err(restore_slug_taken_envelope(&slug, &title)))
         }
@@ -1030,13 +1050,13 @@ impl TrashedType for PageTrash {
 
     async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
         let request_id = caller.request_id.clone();
-        let deleted = delete_page(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        let deleted = delete_page(caller.ctx, caller.actor(), request_id, id).await?;
         Ok(deleted.map(|_| ()))
     }
 
     async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
         let request_id = caller.request_id.clone();
-        let restored = restore_page(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        let restored = restore_page(caller.ctx, caller.actor(), request_id, id).await?;
         Ok(restored.map(|_| ()))
     }
 

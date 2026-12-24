@@ -1167,11 +1167,11 @@ apart (ADR 0016 §4).
 3. **Idempotent**: two runs give the same result as one, because the
    `CronJob` retries a failed run. A task that needs the uploads volume only
    enqueues a job for the worker (ADR 0015 §3), as
-   `enqueue_media_trash_purge` does. The one task that reads the
-   volume itself, `orphan_sweep`, runs by hand in a backend3 pod, which
-   mounts it, never as a `CronJob`, and it too only lists the files and
-   leaves their removal to the `DeleteOwnedFiles` job (research: DECISIONS
-   R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
+   `enqueue_media_trash_purge` and `enqueue_sitemap` do. The one task that
+   reads the volume itself, `orphan_sweep`, runs by hand in a backend3 pod,
+   which mounts it, never as a `CronJob`, and it too only lists the files
+   and leaves their removal to the `DeleteOwnedFiles` job (research:
+   DECISIONS R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
    runs by hand too, in staging's backend3 pod and never on production
    (ADR 0113).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
@@ -1515,6 +1515,20 @@ this recipe follows.
    transaction by value, commits, then enqueues with `perform_all_later`
    (one round trip for several jobs), and after the commit it logs a
    failed enqueue rather than fail the request whose change stands.
+   A write of a post or a page that can change the sitemap has one too (ADR
+   0019 §4): it ends with `workers::generate_sitemap::commit_then_enqueue(ctx,
+   txn, effect)`, where `effect` is `domain::sitemap::SitemapEffect::of_post`
+   or `of_page` of the `sitemap_entry()` of the row before and after the
+   write. `tests/architecture/sitemap_writes.rs` fails for a function that
+   writes one of the two tables and is not on its list: add it there with its
+   decision, and to the table of public-api.md §3. A write that can never
+   change the file (a purge, a new preview token, the import, the seeds) is
+   listed there with the reason, and keeps the commit that it has.
+   A job that does the same work whoever asks for it is queued with
+   `perform_later_unique` under one key (`generate_sitemap::enqueue`), so a
+   burst leaves one job waiting. That is safe only for a job without
+   arguments that reads its input when it starts, and only after the commit:
+   Loco counts a waiting job as a duplicate and a running one not.
 7. **Tests** in `tests/workers/<name>.rs`: the work and its idempotence,
    each refusal of the arguments, each failure (it returns an error, and
    the other items were still done), the order around the commit (a commit
@@ -2533,6 +2547,8 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    also takes the file-owner registry and returns the files, which it collects
    under the lock, and its handler ends with `commit_then_enqueue` instead of
    `commit` (recipe 2 step 7; `controllers::admin::authors::purge_author`).
+   The delete and the restore of a post or a page end with the sitemap's
+   `commit_then_enqueue` (recipe 9 step 6).
 3. **The handlers** read no body: the id as in recipe 12 step 4, one
    transaction, `find_live_by_id(&txn, id)` for the delete or
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete

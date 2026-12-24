@@ -106,6 +106,7 @@ use backend3::{
         users::{Model, SignInOutcome},
     },
     settings::MediaSettings,
+    workers::generate_sitemap::Sitemap,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -424,7 +425,49 @@ fn run_time_key() -> String {
 /// with a plain `DROP DATABASE` that PostgreSQL refuses while the app's pool
 /// still holds connections (loco-rs 1.4.0 `testing/db.rs`, `cleanup_db`).
 /// This helper closes the pool first, so the database is always removed.
+///
+/// The sitemap's job writes nothing until the test gives it a volume of its
+/// own ([`keep_the_sitemap_off_the_shared_volume`]). Everything else is as
+/// the application boots it ([`with_app_as_booted`]).
 pub async fn with_app<F, Fut, T>(test: F) -> T
+where
+    F: FnOnce(axum::Router, AppContext) -> Fut,
+    Fut: Future<Output = T>,
+{
+    with_app_as_booted(|router, ctx| async move {
+        keep_the_sitemap_off_the_shared_volume(&ctx);
+        // Boxed, because the largest tests are futures so deep that one more
+        // around them passes the compiler's recursion limit.
+        Box::pin(test(router, ctx)).await
+    })
+    .await
+}
+
+/// Makes the sitemap's job wait for an import that never comes, as production
+/// does before the cut-over (ADR 0136), until the test inserts a
+/// [`Sitemap`] handle with a volume of its own.
+///
+/// The test configuration runs every job inline and gives all tests one
+/// media volume, and each save of a published post or page queues this job
+/// (ADR 0019 §4). The tests run in parallel, each on a database of its own,
+/// while the lock that keeps two runs apart is one database's. So without
+/// this, every test that publishes something would write the same file, and
+/// one test's run would remove what another's is staging.
+fn keep_the_sitemap_off_the_shared_volume(ctx: &AppContext) {
+    let handle = ctx
+        .shared_store
+        .get::<Sitemap>()
+        .expect("App::after_context stores the sitemap's handle");
+    ctx.shared_store.insert(Sitemap {
+        allow_without_import: false,
+        ..handle
+    });
+}
+
+/// [`with_app`] with the application exactly as it boots, the sitemap's
+/// handle on the shared volume included: for the tests of what the process
+/// stores. A test that publishes something uses [`with_app`].
+pub async fn with_app_as_booted<F, Fut, T>(test: F) -> T
 where
     F: FnOnce(axum::Router, AppContext) -> Fut,
     Fut: Future<Output = T>,

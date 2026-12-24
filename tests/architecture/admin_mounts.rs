@@ -147,7 +147,7 @@ fn is_word(pieces: &[Piece], index: usize, word: &str) -> bool {
 /// The index of the bracket that closes the one at `pieces[open]`, with
 /// `()`, `[]` and `{}` counted alike, or the last index when it never
 /// closes.
-fn matching(pieces: &[Piece], open: usize) -> usize {
+pub(super) fn matching(pieces: &[Piece], open: usize) -> usize {
     let mut level = 0usize;
     for (index, piece) in pieces.iter().enumerate().skip(open) {
         match piece {

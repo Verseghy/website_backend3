@@ -4,6 +4,7 @@ pub(crate) mod compare_import_reports;
 mod content_normalize;
 mod create_account;
 mod enqueue_media_trash_purge;
+mod enqueue_sitemap;
 mod events_tz_report;
 mod import_feature;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).

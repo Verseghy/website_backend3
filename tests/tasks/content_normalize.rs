@@ -64,7 +64,11 @@ use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, QueryOrder, Statement};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use crate::support::{ScratchDir, hold_task_lock, with_app};
+use crate::support::{
+    ScratchDir, create_queue_table, hold_task_lock,
+    queued::{queued_context, queued_jobs},
+    with_app,
+};
 
 /// A policy other than the current one, for the rows written under an
 /// older policy: never the current `POLICY_VERSION`, whatever it is.
@@ -728,6 +732,71 @@ async fn a_body_off_the_fixed_point_is_rewritten_with_its_revision_and_its_repor
         result.expect("a second run");
         assert!(named_rows(&output).is_empty(), "{output}");
         assert_eq!(history(&ctx).await, (2, 2));
+    })
+    .await;
+}
+
+/// ADR 0019 §4: a new body moves the row's `updated_at`, which the sitemap
+/// states, so an applying run that wrote one, of a page or of a post, queues
+/// one job at its end, however many it wrote, and also when a refused body
+/// fails it. A new tag alone, a dry run and a run that finds the lock held
+/// queue none.
+#[tokio::test]
+async fn an_applying_run_that_wrote_a_new_body_queues_one_job_for_the_sitemap() {
+    with_app(|_router, ctx| async move {
+        create_queue_table(&ctx).await;
+        let queued = queued_context(&ctx);
+        let scratch = ScratchDir::new("content-normalize-sitemap");
+        let report = |name: &str| format!("report:{}", scratch.path().join(name).display());
+        let job = ("GenerateSitemap".to_owned(), "queued".to_owned(), json!({}));
+
+        insert_post(&ctx, 1, Some(FIXED), None, None).await;
+        run(&queued, &["mode:apply", &report("tag")])
+            .await
+            .expect("a new tag");
+        assert_eq!(history(&ctx).await, (0, 1), "one entry, no new body");
+        assert_eq!(queued_jobs(&ctx).await, []);
+
+        insert_page(&ctx, 3, LEGACY, None, None).await;
+        run(&queued, &[&report("dry")]).await.expect("a dry run");
+        let other_run = hold_task_lock(&ctx.db, TASK_NAME).await;
+        run(&queued, &["mode:apply", &report("held")])
+            .await
+            .expect("exit 0 while the lock is held");
+        other_run.rollback().await.expect("release the other run");
+        assert_eq!(queued_jobs(&ctx).await, []);
+        // Page 3 alone, then a post alone, then one of each.
+        for (name, new_posts, new_pages) in [
+            ("page", &[][..], &[][..]),
+            ("post", &[2][..], &[]),
+            ("both", &[6], &[7]),
+        ] {
+            for &id in new_posts {
+                insert_post(&ctx, id, Some(LEGACY), None, None).await;
+            }
+            for &id in new_pages {
+                insert_page(&ctx, id, LEGACY, None, None).await;
+            }
+            run(&queued, &["mode:apply", &report(name)])
+                .await
+                .expect("new bodies");
+            assert_eq!(
+                queued_jobs(&ctx).await,
+                std::slice::from_ref(&job),
+                "{name}"
+            );
+            execute(&ctx.db, "DELETE FROM pg_loco_queue").await;
+        }
+
+        let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        insert_post(&ctx, 4, Some(LEGACY), None, None).await;
+        insert_post(&ctx, 5, Some(&deep), None, None).await;
+        run(&queued, &["mode:apply", &report("refused")])
+            .await
+            .expect_err("a refused body");
+        let rewritten = all_posts(&ctx).await.remove(2);
+        assert_eq!(rewritten.content.as_deref(), Some(NORMALISED));
+        assert_eq!(queued_jobs(&ctx).await, [job]);
     })
     .await;
 }
