@@ -3,12 +3,11 @@
 //! staging runs too (data-migration.md §11.4, cutover.md §5.2 and G3).
 //!
 //! The rehearsal and gate G3 decide by what the binary gives them: the exit
-//! code and the lines on stdout. A run that finds the task lock held exits 0
-//! like an equal pair, so only the line that starts with `EQUAL` tells the
-//! two apart. A run that printed nothing would make a skipped comparison
-//! look like a passed one, and a difference like one without a row to look
-//! up. So these tests read the child's exit code and its whole stdout, at
-//! `LOG_LEVEL=warn`, where it holds the result and nothing else, and at
+//! code and the lines on stdout. Only an equal pair exits with 0, so that a run
+//! that found the task lock held, and compared nothing, never looks like a
+//! passed one (ADR 0123). The lines say which failure it was and name the rows
+//! to look up. So these tests read the child's exit code and its whole stdout,
+//! at `LOG_LEVEL=warn`, where it holds the result and nothing else, and at
 //! production's default level, `info`, where the JSON log lines may join it
 //! (ADR 0023 §9). They write the words `EQUAL`, `DIFFERENT` and `SKIPPED`
 //! out, as a script has them, and not as the constants of the code.
@@ -178,19 +177,36 @@ async fn an_unusable_directory_exits_with_1_and_prints_no_result() {
     .await;
 }
 
-/// ADR 0016 §4: a run that finds the lock held exits with 0. The pair is an
-/// equal one, so the run says that it compared nothing even where a
-/// comparison would have passed.
+/// ADR 0123: a run that finds the lock held says that it compared nothing and
+/// exits with 1, unlike every other task (ADR 0016 §4). The pair is an equal
+/// one, and the same command passes once the other run has ended.
 #[tokio::test]
-async fn a_run_that_finds_the_lock_held_exits_with_0_and_says_skipped_alone() {
+async fn a_run_that_finds_the_lock_held_says_skipped_alone_and_exits_with_1() {
     with_app(|_router, ctx| async move {
+        let reports = Reports::equal();
         let other_run = hold_task_lock(&ctx.db, TASK_NAME).await;
-        for run in &compare(&ctx, &Reports::equal()).await {
-            let lines = result_lines(run, 0);
+        for run in &compare(&ctx, &reports).await {
+            let lines = result_lines(run, 1);
             assert_eq!(lines, [SKIPPED.trim_end()]);
             assert!(has_line(&lines, "SKIPPED"), "{lines:?}");
+            assert!(!has_line(&lines, "EQUAL"), "{lines:?}");
+            let stderr = &run.1.stderr;
+            assert!(
+                stderr.contains(
+                    "Error: compare_import_reports: SKIPPED: nothing was compared, because \
+                     another run of compare_import_reports holds the task lock; run the task \
+                     again once that run has ended"
+                ),
+                "{stderr}"
+            );
         }
+
         other_run.rollback().await.expect("release the other run");
+        for run in &compare(&ctx, &reports).await {
+            let lines = result_lines(run, 0);
+            assert!(has_line(&lines, "EQUAL"), "{lines:?}");
+            assert!(!has_line(&lines, "SKIPPED"), "{lines:?}");
+        }
     })
     .await;
 }

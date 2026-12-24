@@ -1117,9 +1117,12 @@ apart (ADR 0016 §4).
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
-   run that finds the lock held exits 0. Lock under the registered name, and
-   never take an advisory lock by hand. Write the call in the body of the
-   `impl Task for <Type>` that `cargo loco generate task` writes, with
+   run that finds the lock held exits 0. The one exception is
+   `compare_import_reports`, which fails then, because its exit code 0 says
+   that two reports are equal (ADR 0123); another one needs an ADR of its
+   own. Lock under the registered name, and never take an advisory lock by
+   hand. Write the call in the body of the `impl Task for <Type>` that
+   `cargo loco generate task` writes, with
    `&self.task().name` as its second argument, and keep the generated
    `tasks.register(tasks::<name>::<Type>);` line in `register_tasks` itself
    (a `#[cfg(...)]` in front of it is fine): `tests/architecture.rs` fails
@@ -1144,8 +1147,9 @@ apart (ADR 0016 §4).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
-   `loco_rs::boot::run_task::<App>`, and assert `Ok` and that none of the
-   work happened, as `tests/models/task_lock.rs` does for its probe task.
+   `loco_rs::boot::run_task::<App>`, and assert `Ok` (an error for the
+   exception of step 2) and that none of the work happened, as
+   `tests/models/task_lock.rs` does for its probe task.
 5. **CronJob**: a recurring task needs its `CronJob` in website_k8s, with the
    settings of the ADR 0016 §4 table; that PR is left for human review.
 
