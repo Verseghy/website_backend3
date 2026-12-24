@@ -117,7 +117,7 @@ describe("a create page whose record was saved", () => {
 })
 
 describe("a create page whose record was saved without its image", () => {
-  it("says so, and has no form to save again while the edit page is on its way", async () => {
+  it("says so, and cannot be saved again while the edit page is on its way", async () => {
     const create = vi
       .fn()
       .mockRejectedValue(
@@ -129,9 +129,7 @@ describe("a create page whose record was saved without its image", () => {
     // Whether the button was ever given back after the save had locked it.
     const states: boolean[] = []
     new MutationObserver(() => {
-      if (save.isConnected) {
-        states.push(save.matches(":disabled"))
-      }
+      states.push(save.matches(":disabled"))
     }).observe(document.body, {
       attributes: true,
       childList: true,
@@ -154,7 +152,8 @@ describe("a create page whose record was saved without its image", () => {
     expect(
       screen.getByRole("heading", { name: "Szerző létrehozása" })
     ).toBeInTheDocument()
-    expect(save).not.toBeInTheDocument()
+    // The form is still there, for the focus and the eye, and closed.
+    expect(save).toBeDisabled()
     expect(states).toContain(true)
     expect(states.slice(states.indexOf(true))).not.toContain(false)
     expect(create).toHaveBeenCalledOnce()

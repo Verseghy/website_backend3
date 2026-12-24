@@ -28,7 +28,7 @@ import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
 import { expectPostFormRead, purgePosts } from "./written-posts.ts"
@@ -271,7 +271,7 @@ test.describe("the post forms", () => {
     await expect(thumbnail).toHaveAttribute("src", INDEX_IMAGE)
     await expect(thumbnail).not.toHaveJSProperty("naturalWidth", 0)
     await rows.getByRole("link", { name: "Szerkesztés", exact: true }).click()
-    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await expectEditPage(page, /\/admin\/posts\/\d+$/)
     await expect(description).toHaveValue(text)
 
     await description.fill("")
@@ -318,7 +318,7 @@ test.describe("the post forms", () => {
       status: 201,
       body: { label_ids: both, author_name: "Őz szakkör" },
     })
-    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await expectEditPage(page, /\/admin\/posts\/\d+$/)
 
     // Only a label changes, and the history has the save (POS-H16).
     await page
@@ -373,7 +373,7 @@ test.describe("the post forms", () => {
       status: 201,
       body: { index_image: expect.stringMatching(INDEX_IMAGE) },
     })
-    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await expectEditPage(page, /\/admin\/posts\/\d+$/)
 
     await openImages(page)
     await expect(shown).toHaveAttribute("src", INDEX_IMAGE)
@@ -460,7 +460,7 @@ test.describe("the post forms", () => {
       }
     })
     expect((await save(page, goOn, "POST")).status).toBe(201)
-    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await expectEditPage(page, /\/admin\/posts\/\d+$/)
     await openImages(page)
     const [first, second] = await addresses(2)
     expect(uploads).toEqual([[first], [first, second]])
@@ -517,9 +517,7 @@ test.describe("the post forms", () => {
       body: { published: false, featured: false },
     })
     const { id } = created.body as { readonly id: number }
-    await expect(page).toHaveURL(`/admin/posts/${id}`)
-    // The address changes before the edit form stands in the create form's
-    // place, whose tab a click would open otherwise.
+    await expectEditPage(page, `/admin/posts/${id}`)
     await expectPostFormRead(page)
 
     await tab.click()
@@ -632,9 +630,7 @@ test.describe("the post forms", () => {
     const created = await save(page, "Mentés és szerkesztés", "POST")
     expect(created.status).toBe(201)
     const { id } = created.body as { readonly id: number }
-    await expect(page).toHaveURL(`/admin/posts/${id}`)
-    // The address changes before the edit form stands in the create form's
-    // place, whose tab a click would open otherwise.
+    await expectEditPage(page, `/admin/posts/${id}`)
     await expectPostFormRead(page)
 
     // No author yet: no link to copy (public-api.md O-6, D14).

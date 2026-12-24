@@ -37,7 +37,7 @@ Source: research: SYNTHESIS §2.2.
 | SHR-03 | Default sort per entity, then id descending; sortable column headers | port | [0005] | Header sorting on stored columns |
 | SHR-04 | One global search box over the entity's text columns | port-with-fix | [0020] | Case- and accent-insensitive substring match on the same columns. `%` and `_` are literal characters. |
 | SHR-05 | List cells truncated to 40 characters | port-with-fix | [0004] | Long values are truncated in the list and shown in full on the edit page. |
-| SHR-06 | Forms with save options (save and back, save and edit, save and new); tabs on posts | replaced | [0004], [0021] | The kit's form layout and save toolbar. Posts keep their tabs. Hungarian labels. |
+| SHR-06 | Forms with save options (save and back, save and edit, save and new); tabs on posts | replaced | [0004], [0021] | The kit's form layout and save toolbar. Posts keep their tabs. Hungarian labels. A new record is saved once: from the press of a save button until the next page is shown, or the save is refused, its form takes no second save and no input (awaiting the maintainer). A step back before that page is there leads to a new, empty form. |
 | SHR-07 | Required-field marker | port-with-fix | [0004] | Shown on every field the server requires, including the post index image |
 | SHR-08 | No hints, placeholders or explicit defaults | port-with-fix | [0021], [0018] | Hungarian help text where it helps (for example one award per line). Explicit defaults, such as today's date for a new post. |
 | SHR-09 | Inputs trimmed; empty text saved as NULL | port | [0005] | Applied at the API boundary to optional text fields |

@@ -383,9 +383,13 @@ describe("creating a colleague with an image", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/colleagues/7")
     }, AFTER_NAVIGATION)
-    await waitFor(async () => {
-      expect(await nameInput()).toHaveValue(COLLEAGUE.name)
-    })
+    // The create form holds the name too.
+    await screen.findByRole(
+      "heading",
+      { name: `Munkatárs szerkesztése: ${COLLEAGUE.name}` },
+      AFTER_NAVIGATION
+    )
+    expect(await nameInput()).toHaveValue(COLLEAGUE.name)
     expect(saves).toEqual(CREATE)
   })
 })

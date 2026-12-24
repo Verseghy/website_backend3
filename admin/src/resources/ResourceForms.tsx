@@ -20,12 +20,16 @@
  *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
+ * - A create form saves its record once, and takes no input from the press of
+ *   a save button until the next page is there or the save is refused
+ *   (`CreateOnce.tsx`): React may take seconds to show that page on a busy
+ *   computer. ra-core's form works on meanwhile, and would create the record a
+ *   second time. An editor who goes back before that page is there finds a
+ *   new form.
  * - A new record whose images could not be uploaded exists, without them
  *   (`SavedWithoutImageError`). The create page says so, with the names of the
  *   files that a gallery misses, and leads to the edit page, where they can be
- *   chosen again. Its form is gone at once, so
- *   that it cannot create the record a second time: React may take seconds to
- *   show the next page on a busy computer.
+ *   chosen again. Its form stays closed, as after any other save.
  * - „Mentés és új” on the create page mounts its form again, as a form
  *   opened anew, which asks the server again what it fills in (`new-form.tsx`):
  *   ra-core's page would only reset the saved form to the values it was
@@ -66,10 +70,11 @@ import {
   useRedirect,
   useResourceContext,
   useTranslate,
+  type OnSuccess,
   type RaRecord,
   type RedirectionSideEffect,
 } from "ra-core"
-import { Fragment, useCallback, useRef, useState } from "react"
+import { startTransition, useCallback, useRef, useState } from "react"
 
 import {
   Create,
@@ -83,6 +88,7 @@ import { SavedWithoutImageError } from "@/data-provider/write-handlers"
 import type { MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 
+import { ClosableFields, CreateOnce } from "./CreateOnce"
 import { SaveToolbar } from "./SaveToolbar"
 import { HistoryPanel } from "./history/HistoryPanel"
 import {
@@ -155,8 +161,9 @@ const NAMED_FILES = 10
  *   `mutationOptions.onSuccess` to the notice and that redirect, and
  *   `mutationOptions.onError` to the notification of the refusal, or, for a
  *   {@link SavedWithoutImageError}, to the way on to the edit page.
- * @returns the page; without the form once a record was saved without its
- *   images. „Mentés és új” of its form mounts the form again (`new-form.tsx`).
+ * @returns the page. Its form saves one record (`CreateOnce.tsx`). A new form
+ *   takes its place after „Mentés és új” (`new-form.tsx`), and also when the
+ *   page is still there once the save has led on.
  */
 export function ResourceCreate({
   redirect: to = "list",
@@ -171,15 +178,28 @@ export function ResourceCreate({
   const isMounted = useIsMounted()
   const onSuccess = useSaved("ra.notification.created", to, resource)
   const saveRejected = useSaveRejected()
-  const [isSaved, setIsSaved] = useState(false)
   // Each form that the page opens has a number of its own: a new one
-  // mounts the form again.
+  // mounts the form again. It is this form's number and one, however often a
+  // save asks for the next form.
   const [opened, setOpened] = useState(0)
   const openNewForm = useCallback(() => {
-    setOpened((count) => count + 1)
-  }, [])
+    setOpened(opened + 1)
+  }, [opened])
+  /**
+   * Has a new form ready behind the next page, for an editor who goes back
+   * before that page is there (`CreateOnce.tsx`).
+   *
+   * Call it right after what leads to the next page, before anything is
+   * awaited: React shows the transitions that start in one event together. So
+   * the new form comes with whatever the router shows in the end. That is the
+   * next page, which takes this page and the new form away unseen, or this
+   * page again. Until then the saved form stays, closed.
+   */
+  const onStored = () => {
+    startTransition(openNewForm)
+  }
 
-  const onError = (error: Error) => {
+  const onRejected = (error: Error) => {
     if (!(error instanceof SavedWithoutImageError)) {
       saveRejected(error)
       return
@@ -199,23 +219,32 @@ export function ResourceCreate({
       autoHideDuration: 15_000,
     })
     if (isMounted.current) {
-      setIsSaved(true)
       redirect("edit", resource, id)
     }
   }
+  // What a save does when its button says nothing.
+  const pageOnSuccess: OnSuccess = mutationOptions?.onSuccess ?? onSuccess
+  const pageOnError = mutationOptions?.onError ?? onRejected
 
   return (
     <Create
       {...props}
       redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onSuccess, onError, ...mutationOptions }}
+      mutationOptions={{
+        ...mutationOptions,
+        onSuccess: (...args: Parameters<OnSuccess>) => {
+          pageOnSuccess(...args)
+          onStored()
+        },
+        onError: pageOnError,
+      }}
     >
-      {isSaved ? null : (
-        <NewFormProvider openNewForm={openNewForm}>
-          <Fragment key={opened}>{children}</Fragment>
-        </NewFormProvider>
-      )}
+      <NewFormProvider openNewForm={openNewForm}>
+        <CreateOnce key={opened} onStored={onStored} onRejected={pageOnError}>
+          {children}
+        </CreateOnce>
+      </NewFormProvider>
     </Create>
   )
 }
@@ -328,7 +357,8 @@ export interface ResourceFormProps extends Omit<
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
  *   `resetOptions`, and `keepOnRevert` and `inPlace`.
- * @returns the form, wide enough for the toolbar's four buttons in a row, and
+ * @returns the form, whose inputs take nothing while a create page saves it
+ *   (`CreateOnce.tsx`), wide enough for the toolbar's four buttons in a row, and
  *   up to 992 px (62 rem) while a `wide` tab of `FormTabs` is open: the body
  *   editor's 960 px surface with a little ground on both sides, which is what
  *   a 1280 px window leaves beside the open sidebar (editor.md §4.5). On an
@@ -351,7 +381,7 @@ export function ResourceForm({
     >
       <StaleSaveNotice />
       <LoadedRevisionNotice keeps={keepOnRevert} />
-      {children}
+      <ClosableFields>{children}</ClosableFields>
     </SimpleForm>
   )
 }

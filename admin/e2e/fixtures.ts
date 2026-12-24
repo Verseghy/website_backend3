@@ -237,4 +237,26 @@ export async function signIn(page: Page): Promise<void> {
   ).toBeVisible()
 }
 
+/**
+ * Waits for a record's edit page: for its address, and for the title that a
+ * person sees there, „... szerkesztése: ...”.
+ *
+ * The address alone is too early. It changes first, and the page before it
+ * stays on screen until the edit page has been rendered. That page may be the
+ * create form, which has the same tabs, inputs and buttons, or a list, whose
+ * rows have „Törlés” too, so a click or a typed text could still reach it.
+ *
+ * @param page - the test's page.
+ * @param address - the edit page's address, as `toHaveURL` takes it.
+ */
+export async function expectEditPage(
+  page: Page,
+  address: string | RegExp
+): Promise<void> {
+  await expect(page).toHaveURL(address)
+  await expect(
+    page.getByRole("heading", { name: / szerkesztése: / })
+  ).toBeVisible()
+}
+
 export { expect }

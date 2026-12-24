@@ -39,7 +39,7 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { closeNotice, noticeWith } from "./sonner-notices.ts"
 import { expectLabelUsageShown, writtenLabelName } from "./written-labels.ts"
 
@@ -84,7 +84,7 @@ test("a delete's notice closes once the stack, spread by the pointer on its clos
   await page.getByRole("textbox", { name: /^Név/ }).fill(name)
   await page.locator('input[name="color"]').fill("#8E24AA")
   await button(page, "Mentés és szerkesztés").click()
-  await expect(page).toHaveURL(/\/admin\/labels\/\d+$/)
+  await expectEditPage(page, /\/admin\/labels\/\d+$/)
 
   const filter = encodeURIComponent(JSON.stringify({ q: name }))
   await page.goto(`/admin/labels?filter=${filter}`)

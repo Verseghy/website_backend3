@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import {
@@ -456,6 +456,7 @@ test.describe("the single-day canteen form", () => {
         dish_ids: [soupCreated.body.id, usedId, mainCreated.body.id],
       },
     })
+    await expectEditPage(page, new RegExp(`${LIST}/\\d+$`))
 
     // The new soup is used on one day now, which the picker shows.
     const again = await openPicker(page, 0)

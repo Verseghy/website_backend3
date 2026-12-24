@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 
 /** The accounts' endpoint. */
@@ -45,7 +45,7 @@ async function createAccount(page: Page, name: string, email: string) {
   await page.getByRole("textbox", { name: /^E-mail-cím/ }).fill(email)
   // Leads to the edit page, where the credential is issued next.
   await page.getByRole("button", { name: "Mentés és szerkesztés" }).click()
-  await expect(page).toHaveURL(/\/admin\/users\/\d+$/)
+  await expectEditPage(page, /\/admin\/users\/\d+$/)
 }
 
 test.describe("the temporary password", () => {

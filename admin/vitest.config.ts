@@ -10,7 +10,7 @@ import { defineConfig } from "vitest/config"
  * end-to-end tests in `e2e/` are not unit tests and are excluded. Every
  * test here runs under jsdom; `vitest.browser.config.ts` runs the paste
  * tests again in Chromium, Firefox and WebKit (`npm run test:browser`), and
- * the `*.browser.test.tsx` files, which measure a layout, only there.
+ * the `*.browser.test.tsx` files, which need a real browser, only there.
  */
 export default defineConfig({
   plugins: [react()],

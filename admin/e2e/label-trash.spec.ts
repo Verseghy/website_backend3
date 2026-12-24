@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import { noticeWith } from "./sonner-notices.ts"
 import {
@@ -40,7 +40,7 @@ async function createLabel(page: Page): Promise<string> {
   await page.getByRole("textbox", { name: /^Név/ }).fill(name)
   await page.locator('input[name="color"]').fill("#8E24AA")
   await button(page, "Mentés és szerkesztés").click()
-  await expect(page).toHaveURL(/\/admin\/labels\/\d+$/)
+  await expectEditPage(page, /\/admin\/labels\/\d+$/)
   return name
 }
 

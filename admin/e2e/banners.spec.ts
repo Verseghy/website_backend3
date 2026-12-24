@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { imageFixture } from "./image-field.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
@@ -219,7 +219,7 @@ test("an admin creates a banner with an image of the media library, edits it and
   expect(answer.status()).toBe(201)
   const { id } = (await answer.json()) as { id: number }
   written.push(id)
-  await expect(page).toHaveURL(new RegExp(`/admin/banners/${String(id)}$`))
+  await expectEditPage(page, new RegExp(`/admin/banners/${String(id)}$`))
   await expect(
     page.getByRole("textbox", { name: /^Alternatív szöveg/ })
   ).toHaveValue(alt)

@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
-import { expect, signIn, test } from "./fixtures.ts"
+import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import { deleteOpenLabel, writtenLabelName } from "./written-labels.ts"
 
@@ -51,7 +51,7 @@ async function openHistory(page: Page) {
   await name.fill(names[0])
   await color.fill("#43A047")
   await save.click()
-  await expect(page).toHaveURL(/\/admin\/labels\/\d+$/)
+  await expectEditPage(page, /\/admin\/labels\/\d+$/)
   await page.getByRole("button", { name: "Előzmények", exact: true }).click()
   return { names, name, color, save }
 }

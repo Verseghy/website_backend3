@@ -25,8 +25,10 @@ import { defineConfig } from "vitest/config"
  * both runs exercise the same step 6.
  *
  * A `*.browser.test.tsx` file runs only here: it measures what jsdom does not
- * compute, the layout and the cascade of the admin's real stylesheets, so the
- * Tailwind plugin compiles them as in `vite.config.ts`. The paste tests load
+ * compute, the layout and the cascade of the admin's real stylesheets, or needs
+ * an engine's own keys, clipboard and cursor
+ * (`src/resources/CreateOnce.browser.test.tsx`). The Tailwind plugin compiles
+ * the stylesheets as in `vite.config.ts`. The paste tests load
  * no stylesheet.
  */
 export default defineConfig({
