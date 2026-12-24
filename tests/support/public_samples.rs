@@ -54,6 +54,7 @@ use backend3::controllers::v1::{
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
     canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
     labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
+    menu::ROUTE as MENU_ROUTE,
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
     posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
@@ -394,6 +395,16 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[("slug", "nyilt-napok")],
         query: &[],
         fixtures: &["Visible page"],
+        rows: Rows::Twinned,
+    },
+    // The menu (public-api.md §7.11): the two roots of `Menu tree` with the
+    // items under them, each with its twin, which link the pages of the two
+    // page fixtures. No parameters.
+    RouteSamples {
+        route: MENU_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Visible page", "Hard-coded slug", "Menu tree"],
         rows: Rows::Twinned,
     },
 ];
