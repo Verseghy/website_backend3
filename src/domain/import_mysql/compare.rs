@@ -34,8 +34,9 @@
 //! **Two reports that say nothing are not equal.** A failed run, a check that
 //! did not pass, a report without digests of its rows, and the report of one
 //! run given twice are each refused, because "no difference" would mean
-//! nothing there. The task fails on each, as it does on a difference, so only
-//! an equal pair exits with 0 and prints a line that starts with [`EQUAL`].
+//! nothing there. The task fails on each, as it does on a difference and when
+//! another run keeps it from comparing at all ([`SKIPPED`]), so only an equal
+//! pair exits with 0 and prints a line that starts with [`EQUAL`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,16 +65,17 @@ pub const B: &str = "b";
 pub const USAGE: &str = "backend3-cli task compare_import_reports a:<report directory> \
                          b:<report directory>";
 
-/// How the line of an equal pair starts, which a script looks for beside the
-/// exit code 0: a run that found the task lock held exits with 0 too
-/// (ADR 0016 §4) and prints [`SKIPPED`] instead.
+/// How the line of an equal pair starts. Only an equal pair has such a line, and
+/// only an equal pair exits with 0 (ADR 0123), so a script that checks the exit
+/// code may look for the line too, but need not.
 pub const EQUAL: &str = "EQUAL";
 
 /// How the line of a pair that differs starts.
 pub const DIFFERENT: &str = "DIFFERENT";
 
-/// What a run prints when another run of the task holds its lock, so that an
-/// exit code of 0 is never read as an equal pair.
+/// What a run prints when another run of the task holds its lock, and what its
+/// error then says: it has compared nothing, so it fails, unlike every other
+/// task (ADR 0123, which amends ADR 0016 §4 for this one).
 pub const SKIPPED: &str = "SKIPPED: nothing was compared, because another run of \
                            compare_import_reports holds the task lock; run the task again once \
                            that run has ended\n";

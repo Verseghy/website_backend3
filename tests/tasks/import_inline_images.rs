@@ -27,6 +27,7 @@ use backend3::{
         },
         normalise::InlineImage,
         posts::PostRevision,
+        rich_text::integrity::ContentEntity,
     },
     models::{posts, revisions},
     tasks::import_mysql::inline_images::{TEMPORARY_FOLDER, store},
@@ -47,12 +48,12 @@ use super::{
 use crate::support::{ScratchDir, with_app_at};
 
 /// A PNG of 2×2 px.
-const SQUARE: &[u8] =
+pub(super) const SQUARE: &[u8] =
     b"\x89PNG\x0d\x0a\x1a\x0a\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02\x08\x02\0\0\0\xfd\xd4\x9as\0\0\
     \0\x0fIDATx\xdac`hh\0!\x08\x05\0\x1a\x0e\x04\x01B\x97\xe6y\0\0\0\0IEND\xaeB`\x82";
 
 /// A PNG of 3×1 px.
-const STRIPE: &[u8] =
+pub(super) const STRIPE: &[u8] =
     b"\x89PNG\x0d\x0a\x1a\x0a\0\0\0\x0dIHDR\0\0\0\x03\0\0\0\x01\x08\x02\0\0\0\x94\x82\x83\xe3\
     \0\0\0\x0dIDATx\xdac8!'\x07A\0\x11D\x03\x0d\x0b\xa9.\x1b\0\0\0\0IEND\xaeB`\x82";
 
@@ -64,7 +65,7 @@ const PIXEL: &[u8] =
 /// The base64 of `picture`, as a `data:` address holds it. It is made here
 /// and not written down, because a long base64 literal in a test reads as a
 /// committed key (`tests/boot/published_keys.rs`).
-fn base64(picture: &[u8]) -> String {
+pub(super) fn base64(picture: &[u8]) -> String {
     STANDARD.encode(picture)
 }
 
@@ -112,7 +113,7 @@ impl Folders {
 
     /// Runs the writer; returns its error and V7's outcome.
     fn store(&self, mode: Mode, images: &[InlineImage]) -> (Option<String>, CheckOutcome) {
-        let mut part = InlineImagesPart::new(images);
+        let mut part = InlineImagesPart::new(ContentEntity::Posts, images);
         let result = store(mode, &self.storage(), &self.report(), images, &mut part);
         (result.err().map(|error| error.to_string()), part.v7)
     }
@@ -420,7 +421,7 @@ fn the_storage_root_itself_may_be_a_link() {
     let link = folders.root.path().join("link");
     symlink(folders.storage(), &link).expect("a link");
     let images = three_files();
-    let mut part = InlineImagesPart::new(&images);
+    let mut part = InlineImagesPart::new(ContentEntity::Posts, &images);
     store(Mode::Apply, &link, &folders.report(), &images, &mut part).expect("written");
     assert_eq!(files(&folders.storage()).len(), 3);
 }
@@ -596,7 +597,7 @@ async fn an_import_turns_the_inline_images_into_files() {
             let original: PostRevision = history[0].read_snapshot().expect("a post snapshot");
             assert_eq!(history[0].reason, "import_original");
             assert_eq!(original.content, Some(body_91()));
-            Box::pin(assert_content_normalize_finds_nothing(&ctx, 2)).await;
+            Box::pin(assert_content_normalize_finds_nothing(&ctx, 2, 0)).await;
         })
         .await;
     })

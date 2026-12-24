@@ -38,7 +38,7 @@ use backend3::{
             events, labels,
             not_migrated::NOT_MIGRATED_TABLES,
             options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
-            posts,
+            pages, posts,
             report::{NO_STEP_YET, Outcome, ReportParts, RunSummary, escape_cell},
             resolutions::{FileDigest, MAX_FILE_BYTES, ResolutionFile},
             signoff,
@@ -221,7 +221,7 @@ impl Run {
 }
 
 /// The `DigestedTable` of every table that the import writes.
-pub(crate) const DIGESTED_TABLES: [&DigestedTable; 12] = [
+pub(crate) const DIGESTED_TABLES: [&DigestedTable; 13] = [
     &accounts::USER_DIGESTS,
     &accounts::USER_ROLE_DIGESTS,
     &accounts::USER_PERMISSION_DIGESTS,
@@ -234,6 +234,7 @@ pub(crate) const DIGESTED_TABLES: [&DigestedTable; 12] = [
     &canteen::DAY_DISH_DIGESTS,
     &events::DIGESTS,
     &colleagues::DIGESTS,
+    &pages::DIGESTS,
 ];
 
 /// The `tables` of `summary`, each as [`without_digests`] gives it.
@@ -425,6 +426,15 @@ fn empty_tables() -> Value {
             },
             "files": { "checked": 0, "missing": [] },
         },
+        {
+            "table": "pages", "source_table": "pages", "source_rows": 0, "rows": 0,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
+            "files": null,
+        },
     ])
 }
 
@@ -490,22 +500,22 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // D8, then the posts' four, then D6 and D7 ran over the empty tables,
-            // in the order of their steps, so the Defects part is complete
+            // D8, then the posts' four, then D6, D7 and D10 ran over the empty
+            // tables, in the order of their steps, so the Defects part is complete
             // without a record, and the sheet says for each, in the order of
             // §8.1, that no case was found. The two lists of the bodies follow,
             // empty too.
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7"], "uncovered": 0,
-                    "refused": 0,
+                    "complete": true, "uncovered": 0, "refused": 0,
+                    "checked": ["D8", "D1", "D5", "D4", "N7", "D6", "D7", "D10"],
                     "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7. Instances: 0 ("),
+                markdown.contains("\nChecked: D8, D1, D5, D4, N7, D6, D7, D10. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -522,6 +532,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                      ## D6: Többször szereplő menzanapok\n\n{none}\n\n\
                      ## D7: A 2-3 ételes szabálytól eltérő menzanapok\n\n{none}\n\n\
                      ## D8: Többször szereplő címkenevek\n\n{none}\n\n\
+                     ## D10: Oldalak, amelyekre sehonnan nem mutat hivatkozás\n\n{none}\n\n\
                      ## N7: Nem tervezett törlések a törzsszöveg HTML-tisztításakor\n\n{none}\n\n\
                      ## {dead_host}\n\n{no_post}\n\n## {without_alt}\n\n{no_post}\n",
                     complete = signoff::COMPLETE,
@@ -1108,7 +1119,7 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
         let owners = owner_tables(FILE_OWNERS);
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 12)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 13)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());

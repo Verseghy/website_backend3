@@ -10,6 +10,7 @@ import {
   parseContent,
   withStoredContent,
 } from "./content-handlers"
+import { onBodyChanges } from "./body-changes"
 import { createDataProvider, type ResourceHandlers } from "./data-provider"
 import { isRecord } from "./list-handlers"
 import { forgetSavedBodies, noteSavedBody, savedBodyAt } from "./saved-bodies"
@@ -142,12 +143,28 @@ describe("withStoredContent", () => {
     expect(parseSaved(SAVED_ROW)).toEqual(SAVED_ROW)
   })
 
-  it("reads the canary's stored body beside the record, and none of its counts", () => {
+  it("reads the canary's stored body beside the record", () => {
     const normalized = { content: "<p>x</p>", rules: [], removals: [] }
     expect(parseSaved({ ...SAVED_ROW, normalized })).toEqual({
       ...SAVED_ROW,
       storedContent: "<p>x</p>",
     })
+  })
+
+  it("reads what the canary counts, also beside a body it cannot read", () => {
+    const rules = [{ rule: "comment_removed", count: 2 }]
+    for (const content of ["<p>x</p>", 5]) {
+      expect(
+        parseSaved({
+          ...SAVED_ROW,
+          normalized: { content, rules, removals: [] },
+        })
+      ).toEqual({
+        ...SAVED_ROW,
+        storedContent: typeof content === "string" ? content : null,
+        bodyChanges: rules,
+      })
+    }
   })
 
   it.each([
@@ -357,6 +374,69 @@ describe("createContentHandlers", () => {
       kind: "written",
       content: "<p>Új</p>",
     })
+  })
+
+  it("reports what the server changed, once for the save, and answers the record without it", async () => {
+    const told = vi.fn()
+    const end = onBodyChanges(told)
+    const changes = [{ rule: "comment_removed", count: 2 }]
+    const { data } = provider({
+      answer: {
+        ...SAVED_ROW,
+        storedContent: "<p>Új</p>",
+        bodyChanges: changes,
+      },
+    })
+    const { data: saved } = await data.update("pages", {
+      id: 7,
+      data: { ...VALUES, content: "<p>Új<!-- x --></p>" },
+      previousData: SAVED_ROW,
+    })
+    end()
+    expect(saved).toEqual(SAVED_ROW)
+    expect(told).toHaveBeenCalledExactlyOnceWith({
+      resource: "pages",
+      record: SAVED_ROW,
+      changes,
+    })
+  })
+
+  it("reports a changed body of which no rule counted anything", async () => {
+    const told = vi.fn()
+    const end = onBodyChanges(told)
+    const { data } = provider({
+      answer: { ...SAVED_ROW, storedContent: "<p>Új</p>" },
+    })
+    await data.update("pages", {
+      id: 7,
+      data: { ...VALUES, content: "<p>Új</p >" },
+      previousData: SAVED_ROW,
+    })
+    end()
+    expect(told).toHaveBeenCalledExactlyOnceWith({
+      resource: "pages",
+      record: SAVED_ROW,
+      changes: [],
+    })
+  })
+
+  it("reports nothing for a save as it was sent, nor for a refused one", async () => {
+    const told = vi.fn()
+    const end = onBodyChanges(told)
+    const params = {
+      id: 7,
+      data: { ...VALUES, content: "<p>Új</p>" },
+      previousData: SAVED_ROW,
+    }
+    await provider().data.update("pages", params)
+    await expect(
+      provider({ answer: new Error("record_changed") }).data.update(
+        "pages",
+        params
+      )
+    ).rejects.toThrow("record_changed")
+    end()
+    expect(told).not.toHaveBeenCalled()
   })
 
   it("notes nothing for a canary whose body it cannot read", async () => {

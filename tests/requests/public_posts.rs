@@ -8,11 +8,8 @@
 //! `published_post_is_found_by_id`, whose missing post is a `404` here
 //! rather than GraphQL's `null`, and the first half of
 //! `unpublished_post_is_only_found_with_its_preview_token`, a draft without
-//! a token. The preview with a token, and §7.3's token rows, come with the
-//! preview's own slice; until then `token` is a parameter that the route
-//! does not know, which the global suite checks it ignores, so a published
-//! post is still answered with one: a known gap against §3 that the
-//! preview's slice closes.
+//! a token. The preview with a token, and §7.3's token rows, are in
+//! `tests/requests/public_post_preview.rs`.
 //!
 //! Beyond those, every field of §6.2 against the §17.1 fixtures of
 //! `tests/support/fixtures/posts.rs`: a NULL or empty body is `""`
@@ -60,6 +57,7 @@ use backend3::{
         content_serve::{ContentServing, ReadMetrics},
     },
 };
+use loco_rs::app::AppContext;
 use serde_json::{Value, json};
 
 use super::{
@@ -88,10 +86,10 @@ use crate::support::{
 
 /// `media.public_base_url` of `config/test.yaml`, which every media URL of
 /// an answer starts with.
-const MEDIA_BASE: &str = "http://localhost/storage";
+pub(super) const MEDIA_BASE: &str = "http://localhost/storage";
 
 /// The path of post `id`, or of any other path value.
-fn path_of(id: impl Display) -> String {
+pub(super) fn path_of(id: impl Display) -> String {
     ROUTE.replace("{id}", &id.to_string())
 }
 
@@ -138,7 +136,7 @@ async fn post_of(server: &TestServer, id: i64) -> Value {
 /// Asserts that `response` is the public error `code` with `status`, as §8
 /// writes every error: never stored, with the CORS header and a body that
 /// the operation declares.
-async fn assert_error(
+pub(super) async fn assert_error(
     server: &TestServer,
     response: &TestResponse,
     status: StatusCode,
@@ -160,11 +158,29 @@ async fn assert_error(
 }
 
 /// The warnings that `log` captured, as their text and JSON line.
-fn warnings(log: &Log) -> Vec<(String, Value)> {
+pub(super) fn warnings(log: &Log) -> Vec<(String, Value)> {
     log.take()
         .into_iter()
         .filter(|(_, line)| line["level"] == "WARN")
         .collect()
+}
+
+/// Gives the app a read path with one sanitiser permit, for which a read
+/// waits 20 ms, and returns the sanitising whose permit a test then holds.
+pub(super) fn one_permit_read_path(ctx: &AppContext) -> ContentSanitising {
+    let app = content_sanitising(ctx).expect("the app's");
+    let sanitising = ContentSanitising::new(
+        Sanitizer::new(app.policy().clone()).expect("the app's policy"),
+        NonZeroUsize::MIN,
+        Duration::from_millis(20),
+        CanaryMetrics::default(),
+        app.integrity().as_ref().clone(),
+    );
+    ctx.shared_store.insert(ContentServing::new(
+        sanitising.clone(),
+        ReadMetrics::default(),
+    ));
+    sanitising
 }
 
 #[tokio::test]
@@ -303,7 +319,7 @@ async fn a_published_post_is_found_by_id_and_a_missing_one_is_not() {
 /// The first half of backend2's
 /// `unpublished_post_is_only_found_with_its_preview_token`
 /// (`website_backend2@ced400b:tests/posts.rs`): without a token a draft is
-/// not found. The token half comes with the preview.
+/// not found. The token half is in `public_post_preview.rs`.
 #[tokio::test]
 async fn an_unpublished_post_is_not_found_without_a_token() {
     with_server(|server, ctx| async move {
@@ -458,19 +474,7 @@ async fn a_body_that_gets_no_turn_at_the_sanitiser_is_a_503_with_retry_after() {
             &format!("UPDATE posts SET content = '{DIRTY}' WHERE id = {GALLERY}"),
         )
         .await;
-        // A read path over one permit, for which a read waits 20 ms.
-        let app = content_sanitising(&ctx).expect("the app's");
-        let sanitising = ContentSanitising::new(
-            Sanitizer::new(app.policy().clone()).expect("the app's policy"),
-            NonZeroUsize::MIN,
-            Duration::from_millis(20),
-            CanaryMetrics::default(),
-            app.integrity().as_ref().clone(),
-        );
-        ctx.shared_store.insert(ContentServing::new(
-            sanitising.clone(),
-            ReadMetrics::default(),
-        ));
+        let sanitising = one_permit_read_path(&ctx);
         let (work, has_started, release) = held_run();
         let (released, ()) = tokio::join!(sanitising.run(work), async {
             has_started.await.expect("the run started");

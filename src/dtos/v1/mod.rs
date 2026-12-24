@@ -16,8 +16,8 @@
 //!   §6.15, §8).
 //! - [`posts`]: the `PostDetail` of `GET /api/v1/posts/{id}`, and the
 //!   `PostList` of every paged post list with its `PostSummary` items, its
-//!   `PageInfo` and the query parameters of those lists (public-api.md §5.4,
-//!   §6.1-§6.3).
+//!   `PageInfo`, and the query parameters of those lists and of a draft's
+//!   preview (public-api.md §5.4, §6.1-§6.3).
 //! - [`authors`]: the `Author` of `GET /api/v1/authors/{id}` and of a post's
 //!   detail, the `AuthorRef` of a list item and the path parameter of the
 //!   author routes (public-api.md §6.1, §6.2, §6.4, §7.4).

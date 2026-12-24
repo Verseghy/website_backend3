@@ -57,9 +57,13 @@ describe("useThrottle", () => {
       hook.result.current.call("a")
       hook.result.current.call("b")
     })
-    act(() => hook.result.current.flush())
+    act(() => {
+      expect(hook.result.current.flush()).toBe(true)
+    })
     expect(callback.mock.calls).toEqual([["a"], ["b"]])
-    act(() => hook.result.current.flush())
+    act(() => {
+      expect(hook.result.current.flush()).toBe(false)
+    })
     act(() => {
       vi.advanceTimersByTime(1000)
     })

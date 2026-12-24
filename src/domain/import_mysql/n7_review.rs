@@ -133,7 +133,7 @@ impl fmt::Display for N7Refusal {
                 row_name(*row),
                 removals_text(removals),
                 row_field(*row),
-                row_id(*row)
+                row.id()
             ),
             Self::PreconditionMismatch {
                 row,
@@ -382,7 +382,7 @@ impl<'a> N7Review<'a> {
 
 /// `post 91` or `page 50`, as the run report names a row.
 fn row_name(row: BodyRow) -> String {
-    format!("{} {}", row_kind(row), row_id(row))
+    format!("{} {}", row_kind(row), row.id())
 }
 
 /// The kind of row: `post` or `page`.
@@ -390,13 +390,6 @@ const fn row_kind(row: BodyRow) -> &'static str {
     match row {
         BodyRow::Post(_) => "post",
         BodyRow::Page(_) => "page",
-    }
-}
-
-/// The row's legacy id.
-const fn row_id(row: BodyRow) -> u32 {
-    match row {
-        BodyRow::Post(id) | BodyRow::Page(id) => id.get(),
     }
 }
 

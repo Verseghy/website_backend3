@@ -86,7 +86,9 @@ ADR 0005 (bindings) before changing anything here.
   body that the save stored (`src/data-provider/saved-bodies.ts` says when it
   does not), and never caches beyond the open form
   (`src/data-provider/content-methods.ts`), registered with the `update`
-  that notes the saved body by `createContentHandlers`
+  that notes the saved body, and reports what the server changed in it to the
+  layout's notice (`src/resources/BodyChangesNotice.tsx`, editor.md §7.7), by
+  `createContentHandlers`
   (`src/data-provider/content-handlers.ts`), and `uploadEditorImage`, the
   image that the body editor uploads into the record's folder of the media
   library, which changes no record and answers the address and the size, from
@@ -1053,7 +1055,9 @@ that file in its own `sign-out` project, after every other admin test has passed
 one test at a time. Its forced password change sets the account's
 `must_change_password` with `psql`, which must be on the PATH; so does a
 state that no admin route makes, such as the refused version of
-`e2e/revision-refusal.spec.ts`. Both go through `e2e/database.ts`, which
+`e2e/revision-refusal.spec.ts` or the imported body, with an image that lacks
+its alternative text, of `e2e/image-alt-and-canary.spec.ts`. All go through
+`e2e/database.ts`, which
 writes the `DATABASE_URL` of the run's environment, which must be the
 server's, or, while that is not set, `config/e2e.yaml`'s default,
 `backend3_e2e` on `localhost:5432`, and refuses one that is not local. A run

@@ -46,8 +46,9 @@
 //!    `snapshot_at` must not precede, and every row of the tables that the
 //!    steps import ([`session`]);
 //! 4. decodes the rows of every step, before any is written ([`row`]: a value
-//!    that breaks a global rule of §5.3, or a post's gallery of a shape that
-//!    §6.1 does not know, stops the run), and runs the table
+//!    that breaks a global rule of §5.3, a post's gallery of a shape that
+//!    §6.1 does not know, or a page that breaks an assertion of §6.10 about a
+//!    column that the import drops, stops the run), and runs the table
 //!    steps in the insert order of data-migration.md §4.3, so far the accounts
 //!    with their roles and grants ([`accounts`], with V10, and V3 of the
 //!    sequence of `roles`), the authors
@@ -57,19 +58,21 @@
 //!    are one day early or the 1970 sentinel, and with the bodies
 //!    normalised by the content write service, §7, which D4 and N7 judge,
 //!    and their inline images written as files below `storage_root` before
-//!    the first row of `posts`, [`inline_images`]),
+//!    the first row of `posts`, [`bodies`], [`inline_images`]),
 //!    the labels on the posts ([`post_labels`], re-pointed by D8), the
 //!    dishes, canteen days and their dishes ([`canteen`], whose dates become
 //!    Budapest midnights and whose audit values `canteen_audit_local_before`
 //!    reads, with D7, the days with fewer than two dishes, listed and
 //!    imported unchanged), the events ([`events`], whose Budapest wall times
-//!    become instants by ADR 0010 point 6) and the colleagues
-//!    ([`colleagues`], whose photos V7 looks for). A step builds the target
-//!    rows with pure functions and hands them to the shared [`writer`], which
-//!    writes them with their revisions and activity entry, sets the sequence,
-//!    runs the checks V1 to V4 (and V11 for the dishes, the canteen days and
-//!    the events), and looks for the files that the rows name below
-//!    `storage_root` (V7, [`files`]);
+//!    become instants by ADR 0010 point 6), the colleagues
+//!    ([`colleagues`], whose photos V7 looks for) and the pages ([`pages`],
+//!    whose bodies go the way of the posts', with D10, the pages linked from
+//!    nowhere, which the editors may import as hidden). A step builds the
+//!    target rows with pure functions and hands them to the shared [`writer`],
+//!    which writes them with their revisions and activity entry, sets the
+//!    sequence, runs the checks V1 to V4 (and V11 for the dishes, the canteen
+//!    days, the events and the pages), and looks for the files that the rows
+//!    name below `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -78,11 +81,11 @@
 //!    (§10).
 //!
 //! The other table steps follow. Each brings the defect rules of its tables,
-//! as the labels step brings D8, the posts step D1, D4, D5 and N7 and the
-//! canteen step D6 and D7, and runs them through the run's one `DefectDetector`, built from
-//! its mode and the validated resolution file
-//! (`domain::import_mysql::defects`). Until they arrive their tables stay
-//! empty. The rows of a legacy table are read with
+//! as the labels step brings D8, the posts step D1, D4, D5 and N7, the canteen
+//! step D6 and D7 and the pages step D10 and, for its own bodies, N7 again,
+//! and runs them through the run's one `DefectDetector`, built from its mode
+//! and the validated resolution file (`domain::import_mysql::defects`). Until
+//! they arrive their tables stay empty. The rows of a legacy table are read with
 //! [`source::select_rows`] on the session's connection, the source query
 //! layer, which reads only the tables of the source allow-list
 //! (`domain::import_mysql::source_tables`; the newsletter is never read,
@@ -95,6 +98,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod bodies;
 pub mod canteen;
 pub mod colleagues;
 pub mod events;
@@ -102,6 +106,7 @@ pub mod expected_schema;
 pub mod files;
 pub mod inline_images;
 pub mod labels;
+pub mod pages;
 mod paths;
 pub mod post_labels;
 pub mod posts;
@@ -123,7 +128,7 @@ use loco_rs::{
 use sea_orm::DatabaseConnection;
 use sqlx::MySqlPool;
 
-use self::{posts::BodyImport, resolutions::LoadedResolutions, writer::TableWriter};
+use self::{bodies::BodyImport, resolutions::LoadedResolutions, writer::TableWriter};
 use crate::{
     app,
     domain::import_mysql::{
@@ -251,7 +256,8 @@ impl Task for ImportMysql {
 /// `roles` table or a permission CHECK that differs from the code, a
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
-/// source, a legacy value that breaks a global rule (§5.3), legacy accounts,
+/// source, a legacy value that breaks a global rule (§5.3), a page that breaks
+/// an assertion of §6.10 about a column that the import drops, legacy accounts,
 /// roles or permissions that break a rule of §6.12-§6.15, a defect problem,
 /// N7's among them, or a row that a rule of the target refuses (`apply`), an
 /// inline image whose path is taken ([`inline_images`]), a failed check of
@@ -291,6 +297,7 @@ pub async fn run(
         let legacy_canteen = canteen::decode(&read)?;
         let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
+        let legacy_pages = pages::decode(&read)?;
         // In the insert order of data-migration.md §4.3.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
@@ -321,6 +328,15 @@ pub async fn run(
         .await?;
         events::import(&writer, &legacy_events, parts).await?;
         colleagues::import(&writer, &legacy_colleagues, parts).await?;
+        // Boxed for the same reason as the posts.
+        Box::pin(pages::import(
+            &writer,
+            &detector,
+            &legacy_pages,
+            BodyImport { content, options },
+            parts,
+        ))
+        .await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
         // and V7 over every table before a missing file fails either mode.

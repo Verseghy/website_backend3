@@ -18,6 +18,7 @@ function renderDialog(alt: string | null) {
       onOpenChange={onOpenChange}
       alt={alt}
       onSave={onSave}
+      returnFocus={() => null}
     />
   )
   return { onSave, onOpenChange }

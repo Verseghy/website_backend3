@@ -37,9 +37,9 @@
 //! events in one read-only transaction ([`read_only_transaction`]), under
 //! the task lock (ADR 0016 §4), and writes the report to stdout only once
 //! the read has ended, so a failed read prints no partial report. A run
-//! that finds the lock held exits 0, as every task's does (recipe 6 of the
-//! project skill), and prints `domain::events_tz_report::SKIPPED` in the
-//! place of the report, so that its saved output says that it is none.
+//! that finds the lock held exits 0 (recipe 6 of the project skill) and
+//! prints `domain::events_tz_report::SKIPPED` in the place of the report, so
+//! that its saved output says that it is none.
 
 use std::io::{self, Write};
 

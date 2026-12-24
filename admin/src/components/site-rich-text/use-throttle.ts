@@ -7,11 +7,10 @@
  * 150 ms (editor.md §4.5): `toStoredHtml` of a 150 KB body is not free, and
  * typing calls `onUpdate` on every key. The kit's hook calls at once when
  * the delay has passed and otherwise once at its end. This fork adds what a
- * form needs of it: `flush`, which makes the waiting call now (the editor
- * calls it when it loses the focus, so a click on „Mentés” right after
- * typing saves what was typed), and `cancel`, which drops it; and it drops a
- * waiting call when the component unmounts, so no form is changed after the
- * page has gone.
+ * form needs of it: `flush`, which makes the waiting call now, and
+ * `cancel`, which drops it (`use-site-editor.ts` says when it does which);
+ * and it drops a waiting call when the component unmounts, so no form is
+ * changed after the page has gone.
  */
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
@@ -19,8 +18,12 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 export interface Throttled<Args extends unknown[]> {
   /** Calls the callback now, or at the end of the delay. */
   readonly call: (...args: Args) => void
-  /** Makes the waiting call now; does nothing when none waits. */
-  readonly flush: () => void
+  /**
+   * Makes the waiting call now; does nothing when none waits.
+   *
+   * @returns whether one waited.
+   */
+  readonly flush: () => boolean
   /** Drops the waiting call. */
   readonly cancel: () => void
 }
@@ -77,9 +80,11 @@ export function useThrottle<Args extends unknown[]>(
   }, [])
 
   const flush = useCallback(() => {
-    if (waiting.current !== null) {
-      run(waiting.current)
+    if (waiting.current === null) {
+      return false
     }
+    run(waiting.current)
+    return true
   }, [run])
 
   const call = useCallback(

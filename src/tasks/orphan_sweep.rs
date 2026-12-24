@@ -60,11 +60,11 @@
 //!    when every folder was swept. stdout holds backend3's log lines too
 //!    (ADR 0023 §9).
 //!
-//! A run that finds the lock held exits 0, as every task's does (recipe 6
-//! of the project skill), and prints `SKIPPED_RUN`. Two runs give the result
-//! of one: the worker removes a file only once nothing refers to it, and a
-//! file already gone counts as removed, so a second apply queues what is
-//! left and removes nothing more.
+//! A run that finds the lock held exits 0 (ADR 0016 §4; recipe 6 of the
+//! project skill) and prints `SKIPPED_RUN`. Two runs give the result of one:
+//! the worker removes a file only once nothing refers to it, and a file
+//! already gone counts as removed, so a second apply queues what is left and
+//! removes nothing more.
 
 use std::{
     ffi::CStr,

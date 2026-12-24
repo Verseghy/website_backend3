@@ -1,6 +1,6 @@
 # 0003. Cut-over: one rehearsed flip, then a read-only parallel run
 
-- Status: Amended by [0026](0026-backend2-unchanged-and-running-until-decommissioning.md) (2026-10-25) and by [0112](0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (2026-12-21)
+- Status: Amended by [0026](0026-backend2-unchanged-and-running-until-decommissioning.md) (2026-10-25), by [0112](0112-hub-monitoring-of-the-edge-scrapes-through-its-api-server-pr.md) (2026-12-21) and by [0134](0134-the-cut-over-s-rotation-and-the-freeze-after-a-leak.md) (2026-12-23)
 - Decision questions: Q2, Q41, Q42, and the cut-over parts of Q31, Q32b and Q33
 
 The step-by-step plan is in [cutover.md](../cutover.md). The operator runbook, with commands and credential handling, lives in the private `Verseghy/runbooks` repository.

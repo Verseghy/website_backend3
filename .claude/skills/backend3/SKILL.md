@@ -549,7 +549,9 @@ public DTOs and operations that steps 2 and 5 follow.
 4. **Query on the model** using the live-row helper of recipe 2; every
    public read of posts starts from `posts::Model::find_live_visible`, which
    adds the one rule of a visible post (`domain::public_posts::VISIBLE`,
-   section 3). Pages have the same pair, `pages::Model::find_live_visible`
+   section 3), but for a draft's preview, which reads through
+   `posts::Model::find_live_preview_by_id` alone, by the id and the token
+   together. Pages have the same pair, `pages::Model::find_live_visible`
    over `domain::public_pages::VISIBLE`. A paged post list (section 5) adds
    its filter as a variant of `posts::VisibleList` and reads its page through
    `posts::Model::find_live_visible_page(db, list, before, limit)`, where
@@ -615,7 +617,10 @@ public DTOs and operations that steps 2 and 5 follow.
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
-   with `format::json`, which sets neither. The route layers give every
+   with `format::json`, which sets neither. A query parameter that carries a
+   secret, as the preview `token`, must not reach the log: Loco's span holds
+   the whole address, so `controllers::logger` takes it out there. The route
+   layers give every
    error `no-store`, and the OpenAPI document describes the caching headers
    of every `GET` operation by itself (openapi-spike.md section 3, rule 7).
 6. **Fixtures**: add every fixture that `public-api.md` section 17.1 lists for
@@ -732,17 +737,21 @@ is its specification; each slice adds the step for its own tables.
    sanitise the body again. A NULL body stays NULL and is not passed. Beside
    the body it returns the files of the inline `data:` images (N4), planned
    in the folder of the row, which `tasks::import_mysql::inline_images::store`
-   writes: call it once per table, after every row is judged and before the
-   first is written (`data-migration.md` section 4.3), and hand its
-   `InlineImagesPart` to `parts.inline_images`. `renormalise`, without
+   writes, once per table, after every row is judged and before the
+   first is written (`data-migration.md` section 4.3). `renormalise`, without
    `_legacy`, is for bodies that backend3 stored: it refuses such an image.
-   Bring every body to its fixed point before the first row is written, and
-   judge them all together: `domain::import_mysql::post_bodies` is the
-   model. Its `PostBody` is a row's source with what became of it, its `review` runs
-   D4 and N7 through the detector and through `n7_review::N7Review`, which
+   A step with bodies calls none of this itself: `tasks::import_mysql::bodies`
+   brings every body to its fixed point, reports and reviews them all
+   together (`BodyImport::normalise_and_review`), hands back what to store
+   (`StoredBodies::take`, `expected_body` for V4) and, after the step has
+   judged its rows, writes the files (`store_inline_images`), as the posts'
+   and the pages' steps use it. Its pure half is
+   `domain::import_mysql::bodies`: a `LegacyBody` is a row's source with what
+   became of it, `review` runs D4 (posts only) and N7 through the detector
+   and through `n7_review::N7Review`, which
    refuses a body with an unplanned removal unless an `N7-accept` entry
    accepts the row (a dry run collects every refusal, `apply` stops at the
-   first), and its `BodiesPart` is the bodies' part of the report. A body
+   first), and a `BodiesPart` is a table's bodies' part of the report. A body
    that the normaliser refuses refuses its row, by `TargetRule::Body`.
    A new normaliser rule adds its step to the pass in
    `src/domain/normalise/mod.rs`, its `Rule` variants, and a
@@ -836,8 +845,11 @@ is its specification; each slice adds the step for its own tables.
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
    (a field rule of `src/domain/` that the import keeps, the documented form
    of a legacy value that no save writes, `TargetRule::LegacyForm`, as a
-   post's legacy preview token, or a NULL for a `NOT NULL` target column,
-   `TargetRule::not_null`), `drop_row` (a resolution drops it, with the
+   post's legacy preview token, a NULL for a `NOT NULL` target column,
+   `TargetRule::not_null`, or a value that several legacy rows have and a
+   unique index of the target takes once, `TargetRule::Shared`, which the
+   step finds over all rows before the first is written and which refuses
+   every row of the group, naming the others, as a page's slug), `drop_row` (a resolution drops it, with the
    defect whose resolution does) or `merge_row` (D8 merges it into another
    row, which the report names). A row that the step leaves out otherwise
    fails V1 and V2, and so does a drop by a defect that section 10's
@@ -1105,9 +1117,12 @@ apart (ADR 0016 §4).
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
-   run that finds the lock held exits 0. Lock under the registered name, and
-   never take an advisory lock by hand. Write the call in the body of the
-   `impl Task for <Type>` that `cargo loco generate task` writes, with
+   run that finds the lock held exits 0. The one exception is
+   `compare_import_reports`, which fails then, because its exit code 0 says
+   that two reports are equal (ADR 0123); another one needs an ADR of its
+   own. Lock under the registered name, and never take an advisory lock by
+   hand. Write the call in the body of the `impl Task for <Type>` that
+   `cargo loco generate task` writes, with
    `&self.task().name` as its second argument, and keep the generated
    `tasks.register(tasks::<name>::<Type>);` line in `register_tasks` itself
    (a `#[cfg(...)]` in front of it is fine): `tests/architecture.rs` fails
@@ -1132,8 +1147,9 @@ apart (ADR 0016 §4).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
-   `loco_rs::boot::run_task::<App>`, and assert `Ok` and that none of the
-   work happened, as `tests/models/task_lock.rs` does for its probe task.
+   `loco_rs::boot::run_task::<App>`, and assert `Ok` (an error for the
+   exception of step 2) and that none of the work happened, as
+   `tests/models/task_lock.rs` does for its probe task.
 5. **CronJob**: a recurring task needs its `CronJob` in website_k8s, with the
    settings of the ADR 0016 §4 table; that PR is left for human review.
 

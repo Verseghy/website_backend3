@@ -54,7 +54,7 @@ use sqlx::{
 use super::{
     accounts, authors, canteen, colleagues, events,
     expected_schema::EXPECTED_SCHEMA,
-    labels, posts,
+    labels, pages, posts,
     source::{select_rows, source_error},
 };
 use crate::domain::import_mysql::{
@@ -69,6 +69,7 @@ use crate::domain::import_mysql::{
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
     options::{CanteenAuditLocalBefore, ImportOptions},
+    pages::{LEGACY_MENU_TABLE, LEGACY_TABLE as LEGACY_PAGES},
     posts::LEGACY_TABLE as LEGACY_POSTS,
     source_session::{
         self, AutoIncrement, SESSION_SETTINGS, SOURCE_TIMESTAMPS, SourceFacts, SourceTimestamp,
@@ -161,6 +162,20 @@ impl SourceSession {
     /// Those of `source::select_rows`.
     async fn rows_by_id(&mut self, table: &str, columns: &[&str]) -> Result<Vec<MySqlRow>> {
         select_rows(self.connection(), table, columns, &["id"]).await
+    }
+
+    /// Every row of a link table, `columns` only, in the order of these
+    /// columns, which are its key: `source::select_rows` on this session's
+    /// connection.
+    ///
+    /// - `table`: a legacy table whose key is `columns`.
+    /// - `columns`: the columns to read.
+    ///
+    /// # Errors
+    ///
+    /// Those of `source::select_rows`.
+    async fn links(&mut self, table: &str, columns: &[&str]) -> Result<Vec<MySqlRow>> {
+        select_rows(self.connection(), table, columns, columns).await
     }
 
     /// Every allow-listed table's `AUTO_INCREMENT`, the next id MySQL would
@@ -291,6 +306,11 @@ pub struct SourceRead {
     pub events: Vec<MySqlRow>,
     /// `colleagues_data`, with the columns of `colleagues::COLUMNS`.
     pub colleagues: Vec<MySqlRow>,
+    /// `pages`, with the columns of `pages::COLUMNS`: every column.
+    pub pages: Vec<MySqlRow>,
+    /// `menu_items`, with the columns of `pages::MENU_COLUMNS`: which pages
+    /// the legacy menu links to, for the pages step's D10.
+    pub menu_links: Vec<MySqlRow>,
 }
 
 /// Reads what the import needs from the source in one locked session:
@@ -327,39 +347,23 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         let permissions = session
             .rows_by_id(LEGACY_PERMISSIONS, &accounts::NAME_COLUMNS)
             .await?;
-        let role_links = select_rows(
-            session.connection(),
-            LEGACY_ROLE_LINKS,
-            &accounts::ROLE_LINK_COLUMNS,
-            &accounts::ROLE_LINK_COLUMNS,
-        )
-        .await?;
-        let user_roles = select_rows(
-            session.connection(),
-            LEGACY_USER_ROLES,
-            &accounts::USER_ROLE_COLUMNS,
-            &accounts::USER_ROLE_COLUMNS,
-        )
-        .await?;
-        let user_permissions = select_rows(
-            session.connection(),
-            LEGACY_USER_PERMISSIONS,
-            &accounts::USER_PERMISSION_COLUMNS,
-            &accounts::USER_PERMISSION_COLUMNS,
-        )
-        .await?;
+        let role_links = session
+            .links(LEGACY_ROLE_LINKS, &accounts::ROLE_LINK_COLUMNS)
+            .await?;
+        let user_roles = session
+            .links(LEGACY_USER_ROLES, &accounts::USER_ROLE_COLUMNS)
+            .await?;
+        let user_permissions = session
+            .links(LEGACY_USER_PERMISSIONS, &accounts::USER_PERMISSION_COLUMNS)
+            .await?;
         let authors = session
             .rows_by_id(LEGACY_AUTHORS, &authors::COLUMNS)
             .await?;
         let labels = session.rows_by_id(LEGACY_LABELS, &labels::COLUMNS).await?;
         let label_groups = session.label_groups().await?;
-        let post_labels = select_rows(
-            session.connection(),
-            LEGACY_POST_LABELS,
-            &labels::LINK_COLUMNS,
-            &labels::LINK_COLUMNS,
-        )
-        .await?;
+        let post_labels = session
+            .links(LEGACY_POST_LABELS, &labels::LINK_COLUMNS)
+            .await?;
         let posts = session.rows_by_id(LEGACY_POSTS, &posts::COLUMNS).await?;
         let dishes = session
             .rows_by_id(LEGACY_DISHES, &canteen::DISH_COLUMNS)
@@ -367,16 +371,14 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         let canteen_days = session
             .rows_by_id(LEGACY_DAYS, &canteen::DAY_COLUMNS)
             .await?;
-        let canteen_links = select_rows(
-            session.connection(),
-            LEGACY_LINKS,
-            &canteen::LINK_COLUMNS,
-            &canteen::LINK_COLUMNS,
-        )
-        .await?;
+        let canteen_links = session.links(LEGACY_LINKS, &canteen::LINK_COLUMNS).await?;
         let events = session.rows_by_id(LEGACY_EVENTS, &events::COLUMNS).await?;
         let colleagues = session
             .rows_by_id(LEGACY_COLLEAGUES, &colleagues::COLUMNS)
+            .await?;
+        let pages = session.rows_by_id(LEGACY_PAGES, &pages::COLUMNS).await?;
+        let menu_links = session
+            .rows_by_id(LEGACY_MENU_TABLE, &pages::MENU_COLUMNS)
             .await?;
         Ok(SourceRead {
             facts,
@@ -396,6 +398,8 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             canteen_links,
             events,
             colleagues,
+            pages,
+            menu_links,
         })
     }
     .await;

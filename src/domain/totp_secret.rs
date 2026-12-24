@@ -40,8 +40,9 @@ use super::{
     totp::{SECRET_LEN, TotpSecret},
 };
 
-/// The HKDF info string of the cipher key. Changing it changes the key, so
-/// every stored secret would need re-encrypting.
+/// The HKDF info string of the cipher key. Changing it changes the key, so no
+/// stored secret would decrypt any more, and everybody with two-factor sign-in
+/// on would enrol again: no task re-encrypts the secrets (ADR 0133).
 pub const KEY_INFO: &[u8] = b"backend3 totp-secret v1";
 
 /// The length of the GCM nonce.

@@ -5,8 +5,9 @@
  * (`GET <path>/<id>/content`, `serve_content`), `uploadEditorImage`, an image
  * for that body (`POST <path>/<id>/editor-images`, §10.1), and the `update`
  * around the resource's own, which notes what each stored save left as the
- * record's body (`./saved-bodies.ts`) and answers the record without the
- * canary's stored body. A slice registers them with one call of
+ * record's body (`./saved-bodies.ts`), reports what the server changed in it
+ * (`./body-changes.ts`) and answers the record without either. A slice
+ * registers them with one call of
  * {@link createContentHandlers}, after `createWriteHandlers`, whose answers
  * it reads with {@link withStoredContent}.
  *
@@ -15,12 +16,18 @@
  * (`PostEditRequest`, `PageEditRequest`). The body comes from its own route,
  * and the answer of a save whose body the sanitiser changed names the body
  * as stored (`normalized`, the drift canary, ADR 0013 §5), which only the
- * note of the save may keep: no cache and no form holds it.
+ * note of the save may keep, and counts what was changed, which only the
+ * notice of the save shows: no cache and no form holds them.
  */
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { ContentResponse } from "@/bindings/ContentResponse"
 import type { EditorImageResponse } from "@/bindings/EditorImageResponse"
 
+import {
+  parseBodyChanges,
+  reportBodyChanges,
+  type BodyChange,
+} from "./body-changes"
 import type { ResourceHandlers } from "./data-provider"
 import {
   UnreadableAnswerError,
@@ -103,29 +110,35 @@ export function parseEditorImage(
 /**
  * What the answer of a record's save adds to the record: the body as the
  * server stored it, which the drift canary names when the stored body
- * differs from the sent one (ADR 0013 §5, editor.md §7.7).
+ * differs from the sent one, and what was changed (ADR 0013 §5, editor.md
+ * §7.7). The update of {@link createContentHandlers} takes both off before
+ * ra-core gets the record. A create's answer never has them: a create takes
+ * no body.
  */
 export interface SavedContent {
   /**
    * The `content` of the answer's `normalized`, the body as stored; `null`
    * for a `normalized` whose `content` is no text, whose stored body the
    * page then does not know; missing when the answer carries no
-   * `normalized`. The update of {@link createContentHandlers} takes it off
-   * before ra-core gets the record. A create's answer never has it: a
-   * create takes no body.
+   * `normalized`.
    */
   readonly storedContent?: string | null
+  /**
+   * What the answer's `normalized` counts (`parseBodyChanges`); missing
+   * when it counts nothing, as for a rewrite that no rule of the server
+   * recorded, whose `storedContent` alone says that the body was changed.
+   */
+  readonly bodyChanges?: readonly BodyChange[]
 }
 
 /**
  * Reads the answer of a record's save with the resource's row reader and
- * the stored body of the drift canary. Only an update that sent a body that
- * the sanitiser changed answers one; the canary's counts are left for the
- * canary's notice (editor.md §7.7), which comes with a later unit.
+ * the stored body and the counts of the drift canary. Only an update that
+ * sent a body that the sanitiser changed answers one.
  *
  * @param parseRow - the resource's reader of one record, which reads the
  *   record's own members and ignores `normalized`.
- * @returns a reader that gives the record, with `storedContent` when the
+ * @returns a reader that gives the record, with {@link SavedContent} when the
  *   answer carries `normalized`, or `undefined` when the record cannot be
  *   read. A `normalized` that cannot be read does not make the answer
  *   unreadable: the server stored the save, whose version the next save must
@@ -146,9 +159,11 @@ export function withStoredContent<Row extends object>(
     const content: unknown = isRecord(normalized)
       ? normalized.content
       : undefined
+    const bodyChanges = parseBodyChanges(normalized)
     return {
       ...row,
       storedContent: typeof content === "string" ? content : null,
+      ...(bodyChanges.length > 0 && { bodyChanges }),
     }
   }
 }
@@ -186,9 +201,11 @@ export interface ContentHandlersOptions {
  *   answer that {@link parseContent} or {@link parseEditorImage} cannot read
  *   with `UnreadableAnswerError`. And `update`, which calls the resource's own,
  *   notes what the stored save left as the record's body (`noteSavedBody`)
- *   before ra-core hears of the save, and answers the record without
- *   `storedContent`. A refused save rejects as the resource's own does,
- *   and leaves the note of the page's last stored save as it was.
+ *   before ra-core hears of the save, reports what the server changed in it
+ *   (`reportBodyChanges`), and answers the record without
+ *   {@link SavedContent}. A refused save rejects as the resource's own does,
+ *   leaves the note of the page's last stored save as it was, and reports
+ *   nothing.
  */
 export function createContentHandlers(
   options: ContentHandlersOptions
@@ -200,7 +217,11 @@ export function createContentHandlers(
     async update(params, context) {
       const { data } = await update(params, context)
       // The resource's update reads every answer with `withStoredContent`.
-      const { storedContent, ...row } = data as VersionedRow & SavedContent
+      const {
+        storedContent,
+        bodyChanges = [],
+        ...row
+      } = data as VersionedRow & SavedContent
       // Before ra-core hears of the save: the form shows the saved version
       // once ra-core has cached it, and then takes the note
       // (`./saved-bodies.ts`).
@@ -216,6 +237,9 @@ export function createContentHandlers(
           overwrite: basis.overwrite,
         })
       )
+      if (storedContent !== undefined) {
+        reportBodyChanges({ resource, record: row, changes: bodyChanges })
+      }
       return { data: row }
     },
     async getContent({ id, signal }, context) {

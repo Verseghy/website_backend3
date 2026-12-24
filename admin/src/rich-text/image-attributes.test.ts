@@ -38,6 +38,50 @@ describe("isAltMissing", () => {
   })
 })
 
+describe("the white space that leaves an alt text missing", () => {
+  // `is_trimmed` of the server's `src/domain/input.rs`, whose own test
+  // (`the_trimmed_characters_are_ecmascripts`) holds the same list. The two
+  // must agree, or a body that the editor lets through is refused.
+  const TRIMMED_BY_THE_SERVER: readonly (readonly [number, number])[] = [
+    [0x09, 0x0d],
+    [0x20, 0x20],
+    [0xa0, 0xa0], // no-break space
+    [0x1680, 0x1680],
+    [0x2000, 0x200a],
+    [0x2028, 0x2029],
+    [0x202f, 0x202f],
+    [0x205f, 0x205f],
+    [0x3000, 0x3000],
+    [0xfeff, 0xfeff], // byte-order mark, once a zero-width no-break space
+  ]
+
+  it("is the server's, over every code unit", () => {
+    const blank: number[] = []
+    for (let code = 0; code <= 0xffff; code++) {
+      if (isAltMissing(String.fromCharCode(code))) {
+        blank.push(code)
+      }
+    }
+    expect(blank).toEqual(
+      TRIMMED_BY_THE_SERVER.flatMap(([first, last]) =>
+        Array.from({ length: last - first + 1 }, (_, index) => first + index)
+      )
+    )
+  })
+
+  it.each([
+    ["a next line", 0x85],
+    ["a soft hyphen", 0xad],
+    ["a Mongolian vowel separator", 0x180e],
+    ["a zero-width space", 0x200b],
+    ["a zero-width non-joiner", 0x200c],
+    ["a zero-width joiner", 0x200d],
+    ["a word joiner", 0x2060],
+  ])("does not hold %s, which both sides take for a text", (_name, code) => {
+    expect(isAltMissing(String.fromCharCode(code))).toBe(false)
+  })
+})
+
 describe("imageSize", () => {
   it.each<[number | null, number | null, number | null, number | null]>([
     [350, 495 / 350, 350, 495],

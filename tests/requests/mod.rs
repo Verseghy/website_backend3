@@ -115,6 +115,7 @@ mod public_global;
 mod public_harness;
 mod public_labels;
 mod public_pages;
+mod public_post_preview;
 mod public_posts;
 mod public_posts_list;
 mod public_record_routes;

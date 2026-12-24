@@ -152,6 +152,13 @@ const CURSOR_SPACED: Spaced = Spaced::Unobservable(
      are refused with the same 400 invalid_cursor and the same description",
 );
 
+/// Why the preview `token` of a post cannot show how `+` is decoded.
+const TOKEN_SPACED: Spaced = Spaced::Unobservable(
+    "no fixture's token has a space or a plus sign, as no token that the server makes or the \
+     legacy admin made has one, so both miss alike; tests/requests/public_post_preview.rs stores \
+     one of each and shows that `+` is a space and `%2B` a plus sign",
+);
+
 /// The paging of the posts of `Busy author and label`, the same list under the
 /// author and under the label: `limit=2` of the five, and the cursor of the
 /// newest, `fixtures::posts::BUSY_IDS[0]`, which gives the two of one day
@@ -280,13 +287,21 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
     // One published post (public-api.md §7.3): the post of `Label counts`
     // with six labels (`fixtures::posts::SIX_LABELS`), each also linked to its
     // label's trashed twin, so the twin check has a post, an author and six
-    // labels to miss. No query parameter: the preview `token` comes with its
-    // own slice, and until then it is an unknown parameter.
+    // labels to miss. With the preview `token`, the draft of `Draft with new
+    // token` (`fixtures::posts::NEW_DRAFT`), whose token ends in an upper-case
+    // `K`: the other value differs from it in that letter's case alone.
     RouteSamples {
         route: POST_ROUTE,
         path: &[("id", "132")],
-        query: &[],
-        fixtures: &["Label counts"],
+        query: &[QuerySample {
+            name: "token",
+            in_base: false,
+            path: Some(&[("id", "261")]),
+            accepted: "Uj7Tok3nAzElon3zethezAbCdEfGhIjK",
+            other: "Uj7Tok3nAzElon3zethezAbCdEfGhIjk",
+            spaced: TOKEN_SPACED,
+        }],
+        fixtures: &["Label counts", "Draft with new token"],
         rows: Rows::Twinned,
     },
     // One author (public-api.md §7.4): `fixtures::posts::BUSY_AUTHOR`, who
