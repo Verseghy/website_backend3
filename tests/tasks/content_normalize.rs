@@ -788,7 +788,13 @@ async fn an_applying_run_that_wrote_a_new_body_queues_one_job_for_the_sitemap() 
             execute(&ctx.db, "DELETE FROM pg_loco_queue").await;
         }
 
-        let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        // Nested deeper than settings.rich_text.max_nesting_depth (256), as in
+        // `a_refused_body_is_left_as_it_is_and_fails_the_run_after_the_others`.
+        let deep = format!(
+            "{}x{}",
+            "<blockquote>".repeat(300),
+            "</blockquote>".repeat(300)
+        );
         insert_post(&ctx, 4, Some(LEGACY), None, None).await;
         insert_post(&ctx, 5, Some(&deep), None, None).await;
         run(&queued, &["mode:apply", &report("refused")])
