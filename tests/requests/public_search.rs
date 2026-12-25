@@ -11,7 +11,8 @@
 //! Beyond those: the terms of ADR 0020's table; a term with combining accents;
 //! the page info within the matches, with a cursor of a post that does not
 //! match; the static path beside `/posts/{id}`; the refused parameters and
-//! their order; that no answer and no log line repeats the term
+//! their order (each refused `limit` is in `tests/requests/public_sizes.rs`,
+//! for every paged list); that no answer and no log line repeats the term
 //! (`super::public_search_log` has the spellings, the levels and the `503`);
 //! the `500` without a handle and without a database (§8); and the number of
 //! queries, which depends on neither the matches nor `limit`.
@@ -540,37 +541,6 @@ async fn the_page_info_is_computed_within_the_matches() {
 }
 
 #[tokio::test]
-async fn the_limit_defaults_to_20_and_takes_1_to_100() {
-    with_server(|server, ctx| async move {
-        fixtures::load(&ctx.db, &["Search texts"]).await;
-        write(
-            &ctx,
-            &format!(
-                "INSERT INTO posts (id, title, color, index_image, author_id, date, published, \
-                 preview_token) \
-                 SELECT 1000 + n, 'Tömeges ' || n, '{POST_COLOR}', '{INDEX_IMAGE}', \
-                 {SEARCH_AUTHOR}, \
-                 (DATE '2025-05-01' - n)::timestamp AT TIME ZONE 'Europe/Budapest', true, \
-                 'BulkPost' || n \
-                 FROM generate_series(1, 101) AS n"
-            ),
-        )
-        .await;
-        for (more, length) in [
-            ("", 20),
-            ("limit=1", 1),
-            ("limit=100", 100),
-            ("limit=007", 7),
-        ] {
-            let page = page_of(&server, "tomeges", more).await;
-            assert_eq!(ids_of(&page).len(), length, "{more}");
-            assert_eq!(page["pageInfo"]["hasPreviousPage"], true, "{more}");
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn the_term_is_the_first_q_decoded_and_trimmed() {
     with_server(|server, ctx| async move {
         fixtures::load(&ctx.db, &["Search texts"]).await;
@@ -646,9 +616,6 @@ async fn a_refused_parameter_is_its_400_limit_first_then_before_then_q() {
             (accented.as_str(), too_long),
             ("q=%00", nul),
             ("q=unnep%00", nul),
-            ("q=unnep&limit=0", limit),
-            ("q=unnep&limit=101", limit),
-            ("q=unnep&limit=%2B5", limit),
             (
                 "q=unnep&before=x",
                 ("invalid_cursor", "Wrong cursor format"),

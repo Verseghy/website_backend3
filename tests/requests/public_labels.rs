@@ -15,7 +15,8 @@
 //! longer does, is a position; the label is its three public fields; the items
 //! are the post list's; the refused parameters and their order; the `500`
 //! without a handle and without a database (§8); and the number of queries,
-//! which does not depend on `limit`.
+//! which does not depend on `limit`. The page size and its refusals are the
+//! same for every paged list (`tests/requests/public_sizes.rs`).
 //!
 //! The ids of the labels that the import merged away are tested where such a
 //! label comes from, through an import (§17.2;
@@ -45,10 +46,9 @@ use crate::support::{
     fixtures::{
         self,
         posts::{
-            BUSY_DATES, BUSY_DRAFT, BUSY_DRAFT_DATE, BUSY_IDS, BUSY_LABEL, DATE, INDEX_IMAGE,
-            KEPT_LABEL, LONELY_LABEL, LONELY_POST, POST_COLOR, SAME_DAY_AUTHOR, SAME_DAY_DATE,
-            SAME_DAY_IDS, SIX_LABEL_IDS, SIX_LABELS, TRASHED_LABEL, TRASHED_LABEL_POST,
-            label_color, label_name,
+            BUSY_DATES, BUSY_DRAFT, BUSY_DRAFT_DATE, BUSY_IDS, BUSY_LABEL, DATE, KEPT_LABEL,
+            LONELY_LABEL, LONELY_POST, SAME_DAY_DATE, SAME_DAY_IDS, SIX_LABEL_IDS, SIX_LABELS,
+            TRASHED_LABEL, TRASHED_LABEL_POST, label_color, label_name,
         },
         twin_id,
     },
@@ -410,42 +410,6 @@ async fn the_items_are_the_items_of_the_post_list_that_carry_the_label() {
             assert!(!expected.is_empty(), "{id}");
             let page = LABELS.page_of(&server, id, "limit=100").await;
             assert_eq!(page["items"], json!(expected), "{id}");
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn the_limit_defaults_to_20_and_takes_1_to_100() {
-    with_server(|server, ctx| async move {
-        fixtures::load(&ctx.db, &["Same-day posts", "Lonely label"]).await;
-        // 101 more published posts with the label, one a day, older than the
-        // fixture's one.
-        write(
-            &ctx,
-            &format!(
-                "INSERT INTO posts (id, title, color, index_image, author_id, date, published, \
-                 preview_token) \
-                 SELECT 900 + n, 'Tömeges ' || n, '{POST_COLOR}', '{INDEX_IMAGE}', \
-                 {SAME_DAY_AUTHOR}, \
-                 (DATE '2025-05-01' - n)::timestamp AT TIME ZONE 'Europe/Budapest', true, \
-                 'BulkPost' || n \
-                 FROM generate_series(1, 101) AS n; \
-                 INSERT INTO post_labels (post_id, label_id) \
-                 SELECT 900 + n, {LONELY_LABEL} FROM generate_series(1, 101) AS n"
-            ),
-        )
-        .await;
-        let every: Vec<i64> = std::iter::once(LONELY_POST).chain(901..=1001).collect();
-        for (query, length) in [
-            ("", 20),
-            ("limit=1", 1),
-            ("limit=100", 100),
-            ("limit=007", 7),
-        ] {
-            let page = LABELS.page_of(&server, LONELY_LABEL, query).await;
-            assert_eq!(ids_of(&page), every[..length], "{query}");
-            assert_eq!(page["pageInfo"]["hasPreviousPage"], true, "{query}");
         }
     })
     .await;

@@ -12,9 +12,9 @@
 //! then and never after, although no row changes (§9); an edit is in the next
 //! answer (ADR 0016); the message goes out as it is stored, markup included;
 //! any number of notices is one query; and without a visible notice the answer
-//! is `[]`. And rows that the admin refuses but a hand could write: a link
-//! that no save accepts and an end after the year 9999 leave the notice out,
-//! logged once without its text; an end that chrono cannot hold, such as
+//! is `[]`. And rows that the admin refuses but a hand could write: a link in
+//! a form that no save accepts and an end after the year 9999 leave the notice
+//! out, logged once without its text; an end that chrono cannot hold, such as
 //! `infinity`, is a `500`; and so is a priority that the table's CHECK
 //! refuses, whose log line names the row. Such rows are written with SQL, the
 //! last after its CHECK is dropped from the test's own database.

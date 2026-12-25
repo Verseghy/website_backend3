@@ -261,39 +261,58 @@ fn the_tests_resolve_the_client_address_from_the_router_hop() {
     assert_eq!(remote_ip.source, ClientIpSource::RightmostXForwardedFor);
 }
 
+/// The settings of `server.middlewares.<middleware>` in `config/<name>`, one
+/// line each, without comments. The indentation of the block itself is taken
+/// off and any deeper one kept, so that a line one level up or down, which is
+/// another setting to YAML, is another line here too.
+///
+/// config/production.yaml cannot be loaded here (the module documentation
+/// says why), so the tests below compare its text with that of
+/// config/test.yaml, which the tests above load.
+///
+/// - `name`: the file's name in `config/`.
+/// - `middleware`: the middleware's key, which the file has once.
+fn middleware_block(name: &str, middleware: &str) -> Vec<String> {
+    let path = repository_root().join("config").join(name);
+    let text = std::fs::read_to_string(&path).expect(name);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| without_comment(line).trim_end())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let key = format!("    {middleware}:");
+    let at = lines.iter().position(|line| *line == key);
+    let at = at.unwrap_or_else(|| panic!("{name}: no `{middleware}` at its place"));
+    // The nearest keys further out are its parents.
+    let parent = |most: usize| lines[..at].iter().rfind(|line| indent(line) <= most);
+    assert_eq!(parent(2), Some(&"  middlewares:"), "{name}");
+    assert_eq!(parent(0), Some(&"server:"), "{name}");
+    lines[at + 1..]
+        .iter()
+        .take_while(|line| indent(line) > 4)
+        .map(|line| line.strip_prefix("      ").unwrap_or(line).to_owned())
+        .collect()
+}
+
 #[test]
 fn production_resolves_the_client_address_as_the_tests_do() {
-    // ADR 0023 §2. config/production.yaml cannot be loaded here (the module
-    // documentation says why), so this compares the text: the same block, in
-    // the same place, as in config/test.yaml, which the test above loads.
+    // ADR 0023 §2.
     for name in ["production.yaml", "test.yaml"] {
-        let path = repository_root().join("config").join(name);
-        let text = std::fs::read_to_string(&path).expect(name);
-        let lines: Vec<&str> = text
-            .lines()
-            .map(|line| without_comment(line).trim_end())
-            .filter(|line| !line.is_empty())
-            .collect();
-        let at = lines.iter().position(|line| line.trim() == "remote_ip:");
-        let (before, block) = lines.split_at(at.expect(name));
         assert_eq!(
-            block[..3],
-            [
-                "    remote_ip:",
-                "      enable: true",
-                "      source: RightmostXForwardedFor"
-            ],
+            middleware_block(name, "remote_ip"),
+            ["enable: true", "source: RightmostXForwardedFor"],
             "{name}"
         );
-        // The nearest keys further out are its parents.
-        let parent = |indent: usize| {
-            before
-                .iter()
-                .rfind(|line| line.len() - line.trim_start().len() <= indent)
-        };
-        assert_eq!(parent(2), Some(&"  middlewares:"), "{name}");
-        assert_eq!(parent(0), Some(&"server:"), "{name}");
     }
+}
+
+#[test]
+fn production_sends_the_global_headers_that_the_tests_check() {
+    // ADR 0023 §6: the request tests check the headers of config/test.yaml.
+    let production = middleware_block("production.yaml", "secure_headers");
+    assert_eq!(production[..2], ["enable: true", "preset: github"]);
+    assert_eq!(production, middleware_block("test.yaml", "secure_headers"));
 }
 
 #[test]

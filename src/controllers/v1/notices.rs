@@ -11,10 +11,10 @@
 //!   for the request (ADR 0010 point 7).
 //! - **Order** (§7.14): `high`, `medium`, `low`, and within one priority the
 //!   newest first, by id (`crate::domain::public_notices`).
-//! - **A wrong row.** A notice whose link no save would have stored, such as
-//!   a `javascript:` address, or whose end is after the year 9999, can only
-//!   come from outside the admin. It is left out, so that one row does not
-//!   take the others away, and logged once per row and process
+//! - **A wrong row.** A notice whose link has neither of the two forms that a
+//!   save accepts, such as a `javascript:` address, or whose end is after the
+//!   year 9999, can only come from outside the admin. It is left out, so that
+//!   one row does not take the others away, and logged once per row and process
 //!   (`crate::controllers::row_warnings`), without the stored text, as the
 //!   menu does with its items (`super::menu`). A row with a priority that the
 //!   table's CHECK refuses (`crate::domain::public_notices::BrokenNotice`) is

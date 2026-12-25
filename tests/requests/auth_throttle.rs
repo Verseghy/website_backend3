@@ -12,8 +12,10 @@
 //! Per client address: the 21st attempt after twenty failures within 15
 //! minutes is refused the same way, whatever account it names, also when the
 //! twentieth fails while its password is being verified, while other clients
-//! still sign in. The addresses of one IPv6 /64 network count as one client
-//! (ADR 0050 §3), and the activity log keeps each of them in full.
+//! still sign in. A client address that a request names itself, before the one
+//! that the router appends, neither hides the client nor counts against that
+//! address (ADR 0023 §2). The addresses of one IPv6 /64 network count as one
+//! client (ADR 0050 §3), and the activity log keeps each of them in full.
 //!
 //! The metrics count every failure, lock and refusal, with and without an
 //! account (ADR 0023 §9).
@@ -413,6 +415,65 @@ async fn the_twenty_first_attempt_of_a_client_is_refused_whatever_it_names() {
         clock.advance(TimeDelta::minutes(5));
         let signed_in = sign_in_from(&server, CLIENT, LOGIN, KNOWN, PASSWORD).await;
         assert_eq!(signed_in.status_code(), StatusCode::OK);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_value_of_the_clients_own_neither_hides_nor_blames_an_address() {
+    // ADR 0023 §2: the rightmost value counts, the one that the router
+    // appends, in one header line or in the last of several.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        account(&ctx).await;
+        let attempt = async |forwarded_for: &[&str], password: &str| {
+            let mut request = server
+                .post(LOGIN)
+                .json(&json!({ "email": KNOWN, "password": password }));
+            for line in forwarded_for {
+                request = request.add_header("x-forwarded-for", *line);
+            }
+            request.await
+        };
+        let one_line = format!("{OTHER_CLIENT}, {CLIENT}");
+        let forms = [vec![one_line.as_str()], vec![OTHER_CLIENT, CLIENT]];
+
+        // The 19th and the 20th failure of the client count although it names
+        // another address before its own, so the 21st attempt is refused.
+        earlier_failures_of_the_client(&ctx, 18, instant()).await;
+        for form in &forms {
+            let failed = attempt(form, WRONG).await;
+            assert_eq!(failed.status_code(), StatusCode::UNAUTHORIZED, "{form:?}");
+        }
+        for form in &forms {
+            let refused = attempt(form, PASSWORD).await;
+            assert_throttled(&refused, "900", &format!("{form:?}"));
+        }
+        // The address that it named has no failure, and signs in while it
+        // names the client's.
+        let other = attempt(&[CLIENT, OTHER_CLIENT], PASSWORD).await;
+        assert_eq!(other.status_code(), StatusCode::OK);
+
+        // The activity log has the same addresses, never a named one.
+        let mut entries: Vec<_> = activity_log::Entity::find()
+            .all(&ctx.db)
+            .await
+            .expect("read the log")
+            .iter()
+            .map(|entry| {
+                let address = entry.client_address().expect("an address");
+                (entry.action.clone(), address.to_string())
+            })
+            .collect();
+        entries.sort_unstable();
+        assert_eq!(
+            entries,
+            [
+                ("login", OTHER_CLIENT),
+                ("login_failed", CLIENT),
+                ("login_failed", CLIENT)
+            ]
+            .map(|(action, address)| (action.to_owned(), address.to_owned()))
+        );
     })
     .await;
 }
