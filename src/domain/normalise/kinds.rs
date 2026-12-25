@@ -26,7 +26,9 @@
 //! nothing else would part the words. (No rule needs it where the text on
 //! either side is in a block of its own. A heading that rule 3 of
 //! `structure.rs` splits with nothing left gives the text on either side such
-//! a block, so it leaves no space.)
+//! a block, so it leaves no space.) The link that N2 puts into a line of text
+//! asks the same question of the words beside it ([`word_beside`];
+//! `embeds.rs`, "The words beside a link").
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008).
 
@@ -261,6 +263,27 @@ fn parts_words(html: &Html, id: NodeId) -> bool {
     true
 }
 
+/// Whether a word stands right beside the node `id` on its line of text, so
+/// that the two would run together: nothing but what shows nothing, or what N7
+/// removes, stands between them.
+///
+/// - `html`: a parsed body, after N4 and N5b's image rules: an image or an
+///   iframe that is left in a line of text goes, and so parts no words.
+/// - `id`: a node of it, whose own content is not looked at.
+/// - `direction`: on which side of the node.
+pub(super) fn word_beside(html: &Html, id: NodeId, direction: Direction) -> bool {
+    let mut walk = Walk {
+        at: dom::node(html, id),
+        enter: false,
+        direction,
+    };
+    loop {
+        if let Some(word) = walk.step() {
+            return word;
+        }
+    }
+}
+
 /// A walk along a line of text, to the nearest character.
 #[derive(Debug)]
 struct Walk<'a> {
@@ -372,6 +395,48 @@ mod tests {
         }
     }
 
+    /// Whether a word stands right before and right after the first `q` of
+    /// `body`.
+    fn words_beside(body: &str) -> (bool, bool) {
+        let html = dom::parse(body);
+        let id = dom::elements_named(&html, "q")[0];
+        (
+            word_beside(&html, id, Direction::Back),
+            word_beside(&html, id, Direction::Forward),
+        )
+    }
+
+    #[test]
+    fn a_word_is_beside_a_node_when_only_unseen_nodes_stand_between_them() {
+        for (body, expected) in [
+            ("a<q>x</q>b", (true, true)),
+            // What the node holds is not beside it.
+            ("<q>x</q>", (false, false)),
+            ("a <q>x</q>&nbsp;b", (false, false)),
+            ("a<br><q>x</q><br>b", (false, false)),
+            ("<p>a</p><q>x</q><p>b</p>", (false, false)),
+            ("<p>a<q>x</q></p>b", (true, false)),
+            // In and out of inline elements, past comments, empty marks and
+            // the images and iframes that N7 removes.
+            (
+                "<b>a<i></i></b><u><q>x</q></u><!-- c --><s><img>b</s>",
+                (true, true),
+            ),
+            ("a<img><q>x</q><iframe> y </iframe>b", (true, true)),
+            // Nothing in an element that N7 removes with its content counts.
+            (
+                "a<button><br></button><q>x</q><script> s </script>b",
+                (true, true),
+            ),
+            (
+                "a <svg><text>s</text></svg><q>x</q><button>s</button>",
+                (false, false),
+            ),
+        ] {
+            assert_eq!(words_beside(body), expected, "{body}");
+        }
+    }
+
     #[test]
     fn text_is_blank_only_when_a_browser_collapses_all_of_it() {
         assert_eq!(first(" \n\t"), Kind::Blank);
@@ -469,6 +534,30 @@ mod tests {
         );
     }
 
+    /// A few words, inline elements, breaks and blocks, in any nesting.
+    fn arb_beside() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec![
+                "a",
+                "b ",
+                " c",
+                "&nbsp;",
+                "<br>",
+                "<p>x</p>",
+                "<b>",
+                "</b>",
+                "<i></i>",
+                "<!-- x -->",
+                "<div>",
+                "</div>",
+                "<img>",
+                "<iframe></iframe>",
+            ]),
+            0..8,
+        )
+        .prop_map(|parts| parts.concat())
+    }
+
     proptest! {
         /// A block that goes joins no two words and parts none.
         #[test]
@@ -489,6 +578,23 @@ mod tests {
                 "{:?}",
                 once
             );
+        }
+
+        /// A word is beside a node exactly when the search text makes one word
+        /// of the two.
+        #[test]
+        fn a_word_beside_a_node_is_one_word_with_it(
+            before in arb_beside(),
+            after in arb_beside(),
+        ) {
+            let body = format!("{before}<q>0</q>{after}");
+            let text = html_to_search_text(&body);
+            let (left, right) = text.split_once('0').expect("the node's own text");
+            let expected = (
+                left.ends_with(|c: char| !c.is_whitespace()),
+                right.starts_with(|c: char| !c.is_whitespace()),
+            );
+            prop_assert_eq!(words_beside(&body), expected, "{:?}", body);
         }
 
         /// Every child is in one segment, in its order, and no two runs stand

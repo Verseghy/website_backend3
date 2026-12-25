@@ -370,6 +370,24 @@ fn many_legacy_embeds_are_read_and_placed_once() {
 }
 
 #[test]
+fn many_links_in_one_line_look_only_at_what_stands_between_them() {
+    // Each link looks for a word on either side of it and goes past what N7
+    // removes (`embeds.rs`, "Cost"). A look at the whole line, from its start
+    // or to its end, would pass the other links each time.
+    let piece = r#"<iframe src="https://video.example.org/1"></iframe><img><b><!-- c --></b>"#;
+    assert_linear(
+        |pieces| format!("<p>{}</p>", piece.repeat(pieces)),
+        |raw, pieces| {
+            let out = whole(raw);
+            let link = r#"<a href="https://video.example.org/1" target="_blank" rel="noopener noreferrer">https://video.example.org/1</a>"#;
+            let links = format!("{link} ").repeat(pieces);
+            assert_eq!(out.html, format!("<p>{}</p>", links.trim_end()));
+            assert_eq!(out.report.count(Rule::IframeToLink), pieces);
+        },
+    );
+}
+
+#[test]
 fn a_wrapper_deep_in_other_wrappers_is_read_once() {
     // Only the outermost wrapper is read, so a wrapper in a wrapper in a
     // wrapper is not walked again for each of them. On the rules alone: N1

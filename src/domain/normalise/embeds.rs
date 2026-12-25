@@ -67,10 +67,39 @@
 //! **N2, the iframes of other services** become a link to their address
 //! ([`Rule::IframeToLink`]), because ADR 0017 §2 turns "any other embed" into
 //! one: in the place of the iframe when its parent is a paragraph, kept
-//! apart from the words beside it by a space, and in a paragraph of its own
-//! elsewhere. As for N1, the address must be a web address that content-v1
-//! links to and the place one where a paragraph may stand; any other iframe
-//! is left for N7's review.
+//! apart from the words beside it by a space ("The words beside a link",
+//! below), and in a paragraph of its own elsewhere. As for N1, the address
+//! must be a web address that content-v1 links to and the place one where a
+//! paragraph may stand; any other iframe is left for N7's review.
+//!
+//! **The words beside a link.** A word that ran into the address of a link
+//! would be one word with it, for a reader and for the search
+//! (data-migration.md §10, V5(c); ADR 0148 §3). What stood between the two in
+//! the legacy body does not tell, because a later step may take it away:
+//!
+//! | Between the word and the link | What becomes of it | Parts them |
+//! |---|---|---|
+//! | an image of at most 1×1 px in a `data:` address | N4 removes it | no |
+//! | an image without a `src`, or with one that content-v1 refuses | N7 removes it | no |
+//! | an iframe without a `src`, with one that content-v1 refuses, or with text in it that no link may replace | N7 removes it | no |
+//! | any other image or embed, in a mark, or in a paragraph that is not at the top level | N5b moves it in front of the top-level block | no |
+//! | the same as the child of a paragraph at the top level | N5b splits the paragraph there | yes |
+//! | a `button`, a `script`, an `svg` or another element that N7 removes with its content, also with a `br` or white space in it | N7 removes it | no |
+//! | a comment, an empty mark | N5b or N7 removes it | no |
+//! | a `br` | it stays: N5 and N6 touch none, N5b trims a line only up to it, and N7 keeps it | yes |
+//! | white space, U+00A0 included | N5b leaves one space of a run, and every U+00A0 | yes |
+//!
+//! So N2 writes no space. [`part_links`] does, once N4 has run and N5b's image
+//! and embed rules have given every medium its place: what still stands beside
+//! a link then is there to stay, or is one of the elements that N7 removes,
+//! which its walk goes past ([`kinds::word_beside`]). A space that N2 wrote
+//! would have to be taken back where a split parts the two, and N5b would count
+//! it as white space of the legacy body where the split's trim does not reach
+//! it.
+//!
+//! A link in a paragraph of its own, N1's always, needs no space: N5b gives
+//! the text beside it a paragraph too, and takes a paragraph off only where
+//! it stands alone or in front of an item's lists (`structure.rs`, rule 5).
 //!
 //! **Text in an iframe.** An iframe's content is raw text to the parser, and
 //! no browser shows it. It may be the fallback of an old embed code, but also
@@ -99,7 +128,9 @@
 //! is left that these rules would change. **Cost.** One walk finds the
 //! wrappers, one reads each of them, none inside another, and one finds the
 //! iframes, so the rules take time in proportion to the body, plus the
-//! wrappers and iframes of other services times their depth (`cost.rs`).
+//! wrappers and iframes of other services times their depth (`cost.rs`). Each
+//! link looks along its line up to the nearest text on either side, so what
+//! stands between two links is passed at most twice.
 //! Like everything under `src/domain/`, the module is pure (ADR 0008).
 
 use std::borrow::Cow;
@@ -112,7 +143,7 @@ use scraper::node::Text;
 use scraper::{Html, Node};
 use url::Url;
 
-use super::dom;
+use super::dom::{self, Direction};
 use super::kinds;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::sanitize_style;
@@ -252,10 +283,14 @@ enum Reading {
 /// Turns the legacy embeds of `html` into the editor's iframes or into links
 /// (N1, then N2; see the module documentation), and counts them in `report`.
 ///
+/// Returns the links that N2 made, which [`part_links`] keeps apart from the
+/// words beside them later in the pass.
+///
 /// - `html`: a parsed body, before N3.
 /// - `report`: the report of the current run.
-pub(super) fn convert_embeds(html: &mut Html, report: &mut NormaliseReport) {
+pub(super) fn convert_embeds(html: &mut Html, report: &mut NormaliseReport) -> Vec<NodeId> {
     let policy = SanitizePolicy::content_v1();
+    let mut links = Vec::new();
     let wrappers = outermost(html, is_wrapper);
     for wrapper in wrappers {
         convert_wrapper(html, wrapper, &policy, report);
@@ -270,10 +305,29 @@ pub(super) fn convert_embeds(html: &mut Html, report: &mut NormaliseReport) {
             }
             Reading::Refused => {}
             Reading::Foreign => {
-                if link_iframe(html, iframe, &policy) {
+                if let Some(link) = link_iframe(html, iframe, &policy) {
                     report.record(Rule::IframeToLink);
+                    links.push(link);
                 }
             }
+        }
+    }
+    links
+}
+
+/// Puts a space between each of `links` and a word, or another link, that
+/// would run into it (see "The words beside a link" in the module
+/// documentation).
+///
+/// - `html`: a parsed body, after N4 and N5b's image and embed rules.
+/// - `links`: what [`convert_embeds`] returned for it in this pass.
+pub(super) fn part_links(html: &mut Html, links: &[NodeId]) {
+    for &link in links {
+        if kinds::word_beside(html, link, Direction::Back) {
+            dom::insert_before(html, link, text_node(" "));
+        }
+        if kinds::word_beside(html, link, Direction::Forward) {
+            dom::insert_after(html, link, text_node(" "));
         }
     }
 }
@@ -389,45 +443,38 @@ fn convert_wrapper(
 }
 
 /// Turns the bare iframe `iframe` into a link to its address (see "N2, the
-/// iframes of other services" in the module documentation), and returns
-/// whether it did.
+/// iframes of other services" in the module documentation), and returns the
+/// link's id, or `None` when it left the iframe.
 ///
 /// - `html`: a parsed body.
 /// - `iframe`: an iframe of it that [`read`] calls [`Reading::Foreign`].
 /// - `policy`: the sanitiser's policy.
-fn link_iframe(html: &mut Html, iframe: NodeId, policy: &SanitizePolicy) -> bool {
+fn link_iframe(html: &mut Html, iframe: NodeId, policy: &SanitizePolicy) -> Option<NodeId> {
     let node = dom::node(html, iframe);
     let paragraph = dom::parent(node).filter(|parent| dom::html_name(*parent) == Some("p"));
-    let Some(address) = attribute(node, "src")
+    let address = attribute(node, "src")
         .and_then(|src| link_address(src, policy))
-        .filter(|_| holds_no_text(node) && paragraph_may_replace(paragraph.unwrap_or(node)))
-    else {
-        return false;
-    };
-    // The words beside the iframe would run into the address, and a reader
-    // and the search would take both for one word.
-    let inline = paragraph.is_some();
-    let before = inline && runs_into(dom::prev_siblings(node), true);
-    let after = inline && runs_into(dom::next_siblings(node), false);
-    if before {
-        dom::node_mut(html, iframe).insert_before(text_node(" "));
-    }
-    if after {
-        dom::node_mut(html, iframe).insert_after(text_node(" "));
-    }
-    replace_with_link(html, iframe, &address, &address, !inline);
-    true
+        .filter(|_| holds_no_text(node) && paragraph_may_replace(paragraph.unwrap_or(node)))?;
+    let own_paragraph = paragraph.is_none();
+    let link = replace_with_link(html, iframe, &address, &address, own_paragraph);
+    Some(link)
 }
 
 /// Puts a link in the place of the node `id`, which goes with everything in
-/// it.
+/// it, and returns the link's id.
 ///
 /// - `html`: a parsed body.
 /// - `id`: a node of it.
 /// - `address`: where the link leads.
 /// - `text`: what the link shows.
 /// - `own_paragraph`: whether the link gets a paragraph of its own.
-fn replace_with_link(html: &mut Html, id: NodeId, address: &str, text: &str, own_paragraph: bool) {
+fn replace_with_link(
+    html: &mut Html,
+    id: NodeId,
+    address: &str,
+    text: &str,
+    own_paragraph: bool,
+) -> NodeId {
     let link = Node::Element(dom::new_element(local_name!("a"), &[("href", address)]));
     let link = if own_paragraph {
         let paragraph = Node::Element(dom::new_element(local_name!("p"), &[]));
@@ -438,6 +485,7 @@ fn replace_with_link(html: &mut Html, id: NodeId, address: &str, text: &str, own
     };
     dom::node_mut(html, link).append(text_node(text));
     dom::detach(html, id);
+    link
 }
 
 /// A new text node.
@@ -447,37 +495,6 @@ fn text_node(text: &str) -> Node {
     Node::Text(Text {
         text: StrTendril::from(text),
     })
-}
-
-/// Whether the words of a paragraph meet the place of one of its children
-/// without white space, a line break, an image or an iframe between them.
-///
-/// - `beside`: the child's siblings on one side, the nearest first.
-/// - `backwards`: whether they stand before the child.
-fn runs_into<'a>(beside: impl Iterator<Item = NodeRef<'a, Node>>, backwards: bool) -> bool {
-    beside
-        .flat_map(|sibling| {
-            let mut nodes: Vec<_> = dom::descendants(sibling).collect();
-            if backwards {
-                nodes.reverse();
-            }
-            nodes
-        })
-        .find_map(|node| match node.value() {
-            Node::Text(text) => {
-                let mut characters = text.chars();
-                let nearest = if backwards {
-                    characters.next_back()
-                } else {
-                    characters.next()
-                };
-                nearest.map(|c| !c.is_whitespace())
-            }
-            // Comments and empty inline elements show nothing: the walk goes
-            // past them.
-            _ => matches!(dom::html_name(node), Some("br" | "iframe" | "img")).then_some(false),
-        })
-        .unwrap_or(false)
 }
 
 /// Whether the iframe `node` holds nothing but white space (see "Text in an
@@ -853,8 +870,13 @@ mod tests {
     use super::super::image_layout::is_placeable;
     use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::tests::SANITIZER;
-    use super::super::{Normalised, Step, normalise};
+    use super::super::{
+        InlineImageFolder, InlineImages, NormaliseError, Normalised, Step, normalise,
+        normalise_with_images,
+    };
     use super::*;
+    use crate::domain::rich_text::integrity::ContentEntity;
+    use crate::domain::rich_text::search_text::html_to_search_text;
     use proptest::prelude::*;
 
     /// The forced attributes of every stored iframe (editor.md §3.2).
@@ -874,12 +896,21 @@ mod tests {
         )
     }
 
-    /// N1 and N2 alone over `body`: the output and the hits.
+    /// N1 and N2 alone over `body`, with the spaces beside their links: the
+    /// output and the hits.
     fn converted(body: &str) -> (String, Vec<(Rule, usize)>) {
         let mut html = dom::parse(body);
         let mut report = NormaliseReport::default();
-        convert_embeds(&mut html, &mut report);
+        let links = convert_embeds(&mut html, &mut report);
+        part_links(&mut html, &links);
         (dom::serialise(&html), report.hits().collect())
+    }
+
+    /// The normaliser as the import runs it over the body of a post, which may
+    /// hold inline `data:` images.
+    fn imported(body: &str) -> Result<Normalised, NormaliseError> {
+        let folder = InlineImageFolder::new(ContentEntity::Posts, 91);
+        normalise_with_images(body, &SANITIZER, InlineImages::PlannedIn(folder))
     }
 
     /// What [`read`] makes of `src` with the content-v1 policy.
@@ -1417,6 +1448,161 @@ mod tests {
         );
     }
 
+    /// The addresses that the generated bodies ([`PIECES`] and [`BESIDE`])
+    /// lead to and that N1 or N2 may insert.
+    const ADDRESSES: [&str; 3] = [
+        "https://player.example.org/1",
+        "https://a.example/1",
+        "https://youtu.be/AbCdEfGhIjK",
+    ];
+
+    /// An iframe of another service for the first of [`ADDRESSES`], and one
+    /// for the second.
+    const IFRAMES: [&str; 2] = [
+        r#"<iframe src="https://player.example.org/1"></iframe>"#,
+        r#"<iframe src="https://a.example/1"></iframe>"#,
+    ];
+
+    /// A wrapper for the third, which shows no text.
+    const WRAPPER: &str = r#"<div data-oembed-url="https://youtu.be/AbCdEfGhIjK"></div>"#;
+
+    /// A picture of 1×1 px as a tracking pixel has it, which N4 removes.
+    const PIXEL: &str = r#"<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">"#;
+
+    /// An image that N7 keeps, in its stored form.
+    const IMAGE: &str = r#"<img src="/storage/uploads/a.jpg" alt="a" style="display: block; height: auto; margin: 0 auto; max-width: 100%">"#;
+
+    /// What a step after N2 takes away wherever it stands: every row of "The
+    /// words beside a link" in the module documentation that parts nothing, but
+    /// for an image or an embed that N5b moves.
+    const GOES: [&str; 10] = [
+        PIXEL,
+        "<img>",
+        r#"<img src="https://a.example/b.jpg">"#,
+        "<iframe></iframe>",
+        r#"<iframe src="https://www.youtube.com/embed/rovid"></iframe>"#,
+        r#"<iframe src="https://a.example/1"> x </iframe>"#,
+        "<button><br></button>",
+        "<svg><text> </text></svg>",
+        "<script> s </script>",
+        "<!-- c --><em></em>",
+    ];
+
+    /// The stored link to `address`.
+    fn stored_link(address: &str) -> String {
+        format!(r#"<a href="{address}" target="_blank" rel="noopener noreferrer">{address}</a>"#)
+    }
+
+    #[test]
+    fn a_word_is_kept_apart_from_a_link_when_what_stood_between_them_goes() {
+        let [first, second] = [ADDRESSES[0], ADDRESSES[1]].map(stored_link);
+        let [iframe, other] = IFRAMES;
+        let image = format!("<p>{IMAGE}</p>");
+        let video = format!(
+            r#"<p data-youtube-video="">{}</p>"#,
+            youtube("AbCdEfGhIjK", YOUTUBE_TITLE)
+        );
+        let player = r#"<iframe src="https://www.youtube.com/embed/AbCdEfGhIjK"></iframe>"#;
+        // Each with what it puts in front of the block that it leaves.
+        let mut cases: Vec<(String, &str)> = GOES
+            .into_iter()
+            .flat_map(|goes| [(goes.to_owned(), ""), (format!("<b>{goes}</b>"), "")])
+            .collect();
+        cases.push((format!("<b>{IMAGE}</b>"), &image));
+        cases.push((format!("<b>{player}</b>"), &video));
+        for (goes, moved) in &cases {
+            let moved = moved.repeat(2);
+            for (raw, expected) in [
+                (
+                    format!("<p>a{goes}{iframe}{goes}b</p>"),
+                    format!("{moved}<p>a {first} b</p>"),
+                ),
+                (
+                    format!("<p>{iframe}{goes}{goes}{other}</p>"),
+                    format!("{moved}<p>{first} {second}</p>"),
+                ),
+            ] {
+                let out = imported(&raw).expect("a body that settles");
+                assert_eq!(out.html, expected, "{raw}");
+                assert_eq!(out.report.count(Rule::WhiteSpaceCollapsed), 0, "{raw}");
+            }
+        }
+        // An image or an embed that is the child of a paragraph parts the
+        // words only at the top level: it leaves a list in front of it.
+        for (goes, moved) in [(IMAGE, &image), (player, &video)] {
+            let raw = format!("<ul><li><p>a{goes}{iframe}{goes}b</p></li></ul>");
+            let out = imported(&raw).expect("a body that settles");
+            assert_eq!(
+                out.html,
+                format!("{}<ul><li>a {first} b</li></ul>", moved.repeat(2)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_space_is_written_where_something_else_parts_a_link_from_a_word() {
+        let link = stored_link(ADDRESSES[0]);
+        let [iframe, _] = IFRAMES;
+        let video = youtube("AbCdEfGhIjK", YOUTUBE_TITLE);
+        let split = |medium: &str| format!("<p>a</p>{medium}<p>{link}</p>{medium}<p>b</p>");
+        for (between, expected) in [
+            // A line break stays in every step, and so does white space.
+            ("<br>", format!("<p>a<br>{link}<br>b</p>")),
+            (" ", format!("<p>a {link} b</p>")),
+            ("&nbsp;", format!("<p>a&nbsp;{link}&nbsp;b</p>")),
+            // An image or an embed that stays beside the link.
+            (IMAGE, split(&format!("<p>{IMAGE}</p>"))),
+            (
+                &video,
+                split(&format!(r#"<p data-youtube-video="">{video}</p>"#)),
+            ),
+        ] {
+            // Whatever goes beside it, on either side of it.
+            for goes in GOES.into_iter().chain([""]) {
+                let raw = format!("<p>a{goes}{between}{goes}{iframe}{goes}{between}{goes}b</p>");
+                let out = imported(&raw).expect("a body that settles");
+                assert_eq!(out.html, expected, "{raw}");
+                assert_eq!(out.report.count(Rule::WhiteSpaceCollapsed), 0, "{raw}");
+            }
+        }
+        // Nor at the start and the end of the paragraph.
+        for goes in GOES {
+            let raw = format!("<p>{goes}{iframe}{goes}</p>");
+            let out = imported(&raw).expect("a body that settles");
+            assert_eq!(out.html, format!("<p>{link}</p>"), "{raw}");
+            assert_eq!(out.report.count(Rule::WhiteSpaceCollapsed), 0, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_link_in_a_paragraph_of_its_own_needs_no_space() {
+        // N1 writes no other link, and N2 writes one outside a paragraph. The
+        // text beside it gets a paragraph too.
+        for (embed, address) in [(WRAPPER, ADDRESSES[2]), (IFRAMES[0], ADDRESSES[0])] {
+            let link = stored_link(address);
+            for goes in GOES.into_iter().chain([""]) {
+                let body = format!("a{goes}{embed}{goes}{embed}{goes}b");
+                let blocks = format!("<p>a</p><p>{link}</p><p>{link}</p><p>b</p>");
+                for (raw, expected) in [
+                    (body.clone(), blocks.clone()),
+                    (
+                        format!("<ul><li>{body}</li></ul>"),
+                        format!("<ul><li>{blocks}</li></ul>"),
+                    ),
+                    // Alone in an item, it stands without the paragraph.
+                    (
+                        format!("<ul><li>{goes}{embed}{goes}</li></ul>"),
+                        format!("<ul><li>{link}</li></ul>"),
+                    ),
+                ] {
+                    let out = imported(&raw).expect("a body that settles");
+                    assert_eq!(out.html, expected, "{raw}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_bare_iframe_that_no_link_can_replace_is_left_for_review() {
         for body in [
@@ -1466,6 +1652,70 @@ mod tests {
     /// `PIECES` in any order, without those that hold `without`.
     fn arb_body(without: &'static [&'static str]) -> impl Strategy<Value = String> {
         arb_legacy_soup(PIECES, without, 25)
+    }
+
+    /// The two iframes that become links, and what may stand beside them in a
+    /// paragraph: words, and everything that a later step takes away, moves
+    /// or keeps. No white space here ([`WHITE_SPACE`]).
+    #[rustfmt::skip]
+    const BESIDE: &[&str] = &[
+        IFRAMES[0], IFRAMES[1], IFRAMES[0], IFRAMES[1], "a", "bc", "é", "a", "bc", "é",
+        GOES[0], GOES[1], GOES[2], GOES[3], GOES[4], GOES[5], GOES[6], GOES[7], GOES[8], GOES[9],
+        IMAGE, "<iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjK\"></iframe>",
+        "<img src=\"data:image/gif;base64,R0lGODlhAgABAAAAAA==\" alt=\"a\">",
+        WRAPPER, "<b>", "</b>", "<a href=\"/x\">", "</a>", "<q>", "</q>", "<br>",
+    ];
+
+    /// The white space that may stand among [`BESIDE`].
+    const WHITE_SPACE: &[&str] = &[" ", "\n", "&nbsp;", "<b> </b>"];
+
+    /// A few of `pieces` in each of one or two blocks, where a paragraph
+    /// stands at the top level, below it, or nowhere.
+    fn arb_line(pieces: &[&'static str]) -> impl Strategy<Value = String> + use<> {
+        let place = prop::sample::select(vec![
+            ("<p>", "</p>"),
+            ("<p>", "</p>"),
+            ("<p style=\"text-align: center\">", "</p>"),
+            ("<center><p>", "</p></center>"),
+            ("<div><p>", "</p></div>"),
+            ("<ul><li><p>", "</p></li></ul>"),
+            ("<blockquote><p>", "</p></blockquote>"),
+            ("<table><tr><td><p>", "</p></td></tr></table>"),
+            ("<ul><li>", "</li></ul>"),
+            ("", ""),
+        ]);
+        let line = prop::collection::vec(prop::sample::select(pieces.to_vec()), 0..10);
+        prop::collection::vec((place, line), 1..3).prop_map(|blocks| {
+            blocks
+                .iter()
+                .flat_map(|((open, close), line)| {
+                    [*open]
+                        .into_iter()
+                        .chain(line.iter().copied())
+                        .chain([*close])
+                })
+                .collect()
+        })
+    }
+
+    /// How many of the words of `out` are an address that N1 or N2 inserted.
+    /// Fails when one of them runs into a word or into another address.
+    ///
+    /// [`words_stay`] cannot see that, because the inserted addresses have to
+    /// be taken out before it compares the words.
+    fn inserted_addresses(raw: &str, out: &Normalised) -> Result<usize, TestCaseError> {
+        let text = html_to_search_text(&out.html);
+        let addresses: Vec<&str> = text
+            .split_whitespace()
+            .filter(|word| word.contains("://"))
+            .collect();
+        prop_assert!(
+            addresses.iter().all(|address| ADDRESSES.contains(address)),
+            "{:?} -> {:?}",
+            raw,
+            out.html
+        );
+        Ok(addresses.len())
     }
 
     #[test]
@@ -1563,14 +1813,64 @@ mod tests {
             };
             if let Ok(out) = normalise(&raw, &SANITIZER) {
                 prop_assert_eq!(images(&out.html), images(&raw), "{:?}", out.html);
-                let without_addresses = [
-                    "https://player.example.org/1",
-                    "https://a.example/1",
-                    "https://youtu.be/AbCdEfGhIjK",
-                ]
-                .into_iter()
-                .fold(out.html, |html, address| html.replace(address, ""));
+                inserted_addresses(&raw, &out)?;
+                let without_addresses = ADDRESSES
+                    .into_iter()
+                    .fold(out.html, |html, address| html.replace(address, ""));
                 words_stay(&raw, &without_addresses)?;
+            }
+        }
+
+        // No word and no other address runs into an address that N1 or N2
+        // inserted, whatever the later steps take away beside it, and the
+        // output settles (P4).
+        #[test]
+        fn nothing_runs_into_an_inserted_address(
+            raw in arb_line(&[BESIDE, WHITE_SPACE].concat()),
+        ) {
+            let out = imported(&raw)
+                .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
+            let links = out.report.count(Rule::IframeToLink) + out.report.count(Rule::OembedToLink);
+            prop_assert_eq!(inserted_addresses(&raw, &out)?, links, "{:?} -> {:?}", raw, out.html);
+            let twice = imported(&out.html)
+                .map_err(|error| TestCaseError::fail(format!("{raw:?}: the output was refused: {error}")))?;
+            prop_assert_eq!(&twice.html, &out.html, "{:?}", raw);
+            prop_assert!(!twice.report.has_hits(), "{:?}: {:?}", raw, twice.report);
+        }
+
+        // In a body without white space, the only spaces are the ones that
+        // part an inserted address from a word or from another address, and
+        // no rule counts white space that the body never had.
+        #[test]
+        fn a_space_is_written_only_to_part_an_address(raw in arb_line(BESIDE)) {
+            let out = imported(&raw)
+                .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
+            inserted_addresses(&raw, &out)?;
+            for rule in [Rule::WhiteSpaceCollapsed, Rule::BlockWhiteSpaceRemoved] {
+                prop_assert_eq!(out.report.count(rule), 0, "{:?} -> {:?}", raw, out.html);
+            }
+            // The text with a line feed at each `br` and at the edges of each
+            // block.
+            let text: String = dom::traverse(*dom::parse(&out.html).root_element())
+                .filter_map(|edge| match edge {
+                    Edge::Open(node) if node.value().is_text() => {
+                        node.value().as_text().map(|text| text.to_string())
+                    }
+                    Edge::Open(node) | Edge::Close(node) => dom::html_name(node)
+                        .filter(|name| *name == "br" || BLOCK_ELEMENTS.contains(name))
+                        .map(|_| "\n".to_owned()),
+                })
+                .collect();
+            for line in text.split('\n') {
+                let words: Vec<&str> = line.split(' ').collect();
+                for pair in words.windows(2) {
+                    prop_assert!(
+                        pair.iter().any(|word| ADDRESSES.contains(word)) && !pair.contains(&""),
+                        "{:?} -> {:?}",
+                        raw,
+                        out.html
+                    );
+                }
             }
         }
 

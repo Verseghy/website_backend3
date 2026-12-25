@@ -522,7 +522,7 @@ fn apply_rules_and_extract(
 ) -> Result<(), NormaliseError> {
     // N1 and N2 before N3: a `center` around an embed is just removed, and
     // the link that they make of any other embed is centred like text.
-    embeds::convert_embeds(html, report);
+    let links = embeds::convert_embeds(html, report);
     center::unwrap_centres(html, report);
     // N4 before N5b, which then places an extracted image like any other,
     // and before N7, whose size limit a body with a photograph in it would
@@ -543,6 +543,10 @@ fn apply_rules_and_extract(
     // content-v1's by then, and N3's centred paragraph around an image
     // becomes the plain image paragraph (`image_layout.rs`, "Order").
     image_layout::place_media(html, report);
+    // The space between a word and N2's link, now that N4 and the rules above
+    // have taken away or moved what stood between the two (`embeds.rs`, "The
+    // words beside a link").
+    embeds::part_links(html, &links);
     // N5b's table rules, once no cell holds a medium any more, and then its
     // structure rules, which find the paragraphs that the media and the
     // captions left, and the marks that they emptied (D147).
