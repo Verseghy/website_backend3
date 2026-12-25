@@ -116,7 +116,7 @@ function mount() {
     <ResourceEdit>
       <ResourceForm>
         <TextInput source="title" />
-        <RecordContent resource="posts" texts={TEXTS} />
+        <RecordContent resource="posts" publicPage="post" texts={TEXTS} />
       </ResourceForm>
     </ResourceEdit>
   )

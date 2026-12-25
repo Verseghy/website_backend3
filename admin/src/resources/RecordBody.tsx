@@ -48,6 +48,7 @@ import {
   ImageUploadError,
   type UploadImage,
 } from "@/rich-text/extensions/pending-images"
+import type { PublicPage } from "@/rich-text/preview/preview-document"
 
 import { MEDIA_RESOURCE } from "./media/media-handlers"
 import { refusalMessage } from "./media/refusal-message"
@@ -88,7 +89,8 @@ function contentQueryKey(
  *   that did, reads the body again, while the version of this form's own
  *   save takes the body that the save stored when the form knows it;
  *   `readOnly`: whether the editor may not change the body (a post's writer
- *   lock); `texts`: the tab's texts.
+ *   lock); `publicPage`: the page of the public site that shows the body,
+ *   for its preview; `texts`: the tab's texts.
  * @returns the editor once the body is known; until then the notice of its
  *   read, or why it could not be read with „Újra”, beside the guard that
  *   holds back the save of a version's body loaded meanwhile.
@@ -98,12 +100,14 @@ function RecordBody({
   id,
   version,
   readOnly,
+  publicPage,
   texts,
 }: {
   readonly resource: string
   readonly id: number
   readonly version: string
   readonly readOnly: boolean
+  readonly publicPage: PublicPage
   readonly texts: RecordBodyTexts
 }) {
   const t = useT()
@@ -208,6 +212,7 @@ function RecordBody({
         source="content"
         label={texts.label}
         helperText={texts.helperText}
+        publicPage={publicPage}
         stored={data === undefined ? undefined : data.content}
         refusal={data?.refusal}
         // Also while another version's body is read, so that nothing is
@@ -226,16 +231,19 @@ function RecordBody({
  * @param props - `resource`: the ra-core resource name of the form's
  *   records, which `getContent`, the image uploads and the notes of the
  *   saved bodies are keyed by; `readOnly`: whether the editor may not change
- *   the body, by default `false`; `texts`: the tab's texts.
+ *   the body, by default `false`; `publicPage`: the page of the public site
+ *   that shows the body, for its preview; `texts`: the tab's texts.
  * @returns the tab's content.
  */
 export function RecordContent({
   resource,
   readOnly = false,
+  publicPage,
   texts,
 }: {
   readonly resource: string
   readonly readOnly?: boolean
+  readonly publicPage: PublicPage
   readonly texts: RecordBodyTexts
 }) {
   const t = useT()
@@ -259,6 +267,7 @@ export function RecordContent({
       id={record.id}
       version={typeof version === "string" ? version : record.version}
       readOnly={readOnly}
+      publicPage={publicPage}
       texts={texts}
     />
   )

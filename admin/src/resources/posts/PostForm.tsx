@@ -362,6 +362,7 @@ function PostContent() {
     <RecordContent
       resource={POSTS_RESOURCE}
       readOnly={locked}
+      publicPage="post"
       texts={POST_BODY_TEXTS}
     />
   )

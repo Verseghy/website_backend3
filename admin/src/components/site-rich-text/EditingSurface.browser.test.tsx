@@ -50,6 +50,7 @@ async function showBody(stored: string) {
               <SiteRichTextInput
                 source="content"
                 label="resources.posts.fields.content"
+                publicPage="post"
                 stored={stored}
               />
               <button type="submit">{hu.ra.action.save}</button>
@@ -105,7 +106,7 @@ function showStored(
 async function openPreview(): Promise<HTMLElement> {
   fireEvent.click(screen.getByRole("tab", { name: hu.editor.preview.preview }))
   const frame = await screen.findByTitle<HTMLIFrameElement>(
-    hu.editor.preview.frame
+    hu.editor.preview.frame.replace("%{site}", hu.editor.preview.frontend2)
   )
   return waitFor(() => {
     const body =

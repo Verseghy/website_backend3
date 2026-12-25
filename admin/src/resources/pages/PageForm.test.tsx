@@ -817,6 +817,24 @@ describe("the body on the „Tartalom” tab (PAGE-02, EDIT-01)", () => {
     expect(saves[0]?.[1]).not.toHaveProperty("content")
   })
 
+  it("is previewed as the live site shows a page", async () => {
+    mount("/admin/pages/7")
+    await openBody()
+    await userEvent.click(
+      screen.getByRole("tab", { name: hu.editor.preview.preview })
+    )
+    await click(hu.editor.preview.angular)
+    const frame = screen.getByTitle<HTMLIFrameElement>(
+      hu.editor.preview.frame.replace("%{site}", hu.editor.preview.angular)
+    )
+    // Its box is narrower than that of a post (editor.md §12.1).
+    expect(
+      new DOMParser()
+        .parseFromString(frame.srcdoc, "text/html")
+        .querySelector("verseghy-information article")?.textContent
+    ).toBe(STORED_TEXT)
+  })
+
   it("saves a changed body with the page, shows the saved version without reading it again, and sends none after it", async () => {
     // Each save stores a new version, as the server's does. The stub
     // answers after `mount` has returned, so `saves` is set.

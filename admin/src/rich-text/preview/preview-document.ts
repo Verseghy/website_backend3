@@ -17,10 +17,11 @@
  *      address only, frames from the embed providers only. The Vite dev
  *      server sends none, so only a built admin has this one;
  *   3. the document's own policy, {@link PREVIEW_CSP};
- *   4. links without an address ({@link withoutLinkTargets}): the sandbox
- *      stops a plain click on a link, but not the browser's own "open in a
- *      new tab";
- *   5. the site's own cleaning, which its {@link SiteRenderer} does.
+ *   4. links without an address ({@link takeAddresses}): the sandbox stops a
+ *      plain click on a link, but not the browser's own "open in a new tab";
+ *   5. the site's own cleaning, if it has one, which its {@link SiteRenderer}
+ *      does. The live site's has no such step (`angular/renderer.ts`), so
+ *      the four before it have to be enough.
  */
 
 /**
@@ -43,6 +44,9 @@ export const PREVIEW_PAGE = "[data-preview-page]"
  */
 const PAGE_STYLES = `${PREVIEW_PAGE} { display: flow-root; padding-block: 20px; }`
 
+/** The page of a public site that a body stands on: a post's, or a page's. */
+export type PublicPage = "post" | "page"
+
 /** How one public site shows a stored body. */
 export interface SiteRenderer {
   /** The site's stylesheet, as text. */
@@ -61,8 +65,8 @@ export interface SiteRenderer {
 }
 
 /**
- * Takes the address off every link of a page, so that nothing in the preview
- * leads anywhere.
+ * Takes the address off every link, so that nothing in the preview leads
+ * anywhere, and takes away what would give a link one later.
  *
  * Why: the preview says that links do not open. In a frame without
  * `allow-popups` a plain click opens nothing, but in Chromium and Firefox a
@@ -72,22 +76,16 @@ export interface SiteRenderer {
  * address there is nothing to open, by the mouse, the keyboard or the
  * context menu. The site styles `a`, not `a:link`, so a link looks the same.
  *
- * It is done here and not in a renderer, so that it holds for every site.
- *
- * @param html - the HTML of the site's page.
- * @param host - the admin's own document, which only makes the inert one that
- *   the HTML is parsed in: it has no window, so nothing in it runs or loads.
- * @returns the same HTML without the addresses. An `a` that had one keeps the
- *   role of a link, one that is disabled, for a screen reader.
+ * @param root - what holds the links, in an inert document. An `a` that had
+ *   an address keeps the role of a link, one that is disabled, for a screen
+ *   reader.
+ * @returns whether there was anything to take.
  */
-function withoutLinkTargets(html: string, host: Document): string {
-  // Beside the inert document's tree, not in it: there, an element's `name`
-  // could hide a function of the document.
-  const page = host.implementation.createHTMLDocument("").createElement("div")
-  page.innerHTML = html
+function takeAddresses(root: ParentNode): boolean {
   // Every element, not only `a`: an `area`, a link of an SVG (`xlink:href`)
   // and, in Firefox and WebKit, any MathML element lead somewhere too.
-  for (const link of page.querySelectorAll("[*|href]")) {
+  const links = [...root.querySelectorAll("[*|href]")]
+  for (const link of links) {
     link.removeAttribute("href")
     link.removeAttribute("xlink:href")
     if (link.localName === "a") {
@@ -95,28 +93,85 @@ function withoutLinkTargets(html: string, host: Document): string {
       link.setAttribute("aria-disabled", "true")
     }
   }
-  return page.innerHTML
+  // A frame's own document, whose links the search above does not reach. No
+  // policy stops it: `frame-src` is not asked about a `srcdoc`.
+  const documents = [...root.querySelectorAll("[srcdoc]")]
+  for (const frame of documents) {
+    frame.removeAttribute("srcdoc")
+  }
+  // The search does not enter a template either, and the parser of the
+  // frame's document makes a shadow root, which is shown, of one with this
+  // attribute. A site shows none: there, `innerHTML` leaves it a template.
+  const shadows = [...root.querySelectorAll("[shadowrootmode]")]
+  for (const template of shadows) {
+    template.removeAttribute("shadowrootmode")
+  }
+  // An animation of an SVG gives the link around it an address, without a
+  // script. The name may have a prefix, as in `xlink:href`.
+  const animations = [...root.querySelectorAll("[attributeName]")].filter(
+    (animation) =>
+      /href\s*$/i.test(animation.getAttribute("attributeName") ?? "")
+  )
+  for (const animation of animations) {
+    animation.remove()
+  }
+  return [links, documents, shadows, animations].some(
+    ({ length }) => length > 0
+  )
 }
+
+/**
+ * How often the addresses are taken off a page before it is given up. Once is
+ * enough for any page that says the same when it is written down and read
+ * again, as every body of the server or the editor does.
+ */
+const ROUNDS = 5
 
 /**
  * Makes the frame's document.
  *
+ * The addresses are taken off here and not in a renderer, so that it holds
+ * for every site. It is done in a tree, but the frame gets text and reads it
+ * again, and hostile HTML can say something else then: a form in a form, for
+ * one, cannot be written down, and without it a text further on may turn into
+ * elements, a link among them. So the text is read here as the frame will
+ * read it, and is used only when nothing in it has an address.
+ *
  * @param renderer - the site.
  * @param stored - the stored HTML.
  * @param host - the admin's own document (see {@link SiteRenderer.render}).
- * @returns the document, for the frame's `srcdoc`.
+ * @returns the document, for the frame's `srcdoc`. It throws on a body that
+ *   the site's own steps throw on, and on one that has an address again after
+ *   each of the {@link ROUNDS}.
  */
 export function previewDocument(
   renderer: SiteRenderer,
   stored: string,
   host: Document
 ): string {
-  const page = withoutLinkTargets(renderer.render(stored, host), host)
-  // The policy comes first: it holds only for what stands after it.
-  return (
-    '<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8">' +
-    `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">` +
-    `<style>${renderer.styles}</style><style>${PAGE_STYLES}</style></head>` +
-    `<body><div data-preview-page>${page}</div></body></html>`
-  )
+  // Inert: it has no window, so nothing in it runs or loads. Both trees stand
+  // beside the document's own, not in it. There, an element's `name` could
+  // hide a function of the document, and Firefox would read a `<style>`: the
+  // frame's, whose text is the same, would then get what it read there, which
+  // is without the fonts.
+  const inert = host.implementation.createHTMLDocument("")
+  let page = renderer.render(stored, host)
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const tree = inert.createElement("div")
+    tree.innerHTML = page
+    takeAddresses(tree)
+    page = tree.innerHTML
+    // The policy comes first: it holds only for what stands after it.
+    const html =
+      '<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8">' +
+      `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">` +
+      `<style>${renderer.styles}</style><style>${PAGE_STYLES}</style></head>` +
+      `<body><div data-preview-page>${page}</div></body></html>`
+    const read = inert.createElement("html")
+    read.innerHTML = html
+    if (!takeAddresses(read)) {
+      return html
+    }
+  }
+  throw new Error("The body still has an address each time that it is read.")
 }

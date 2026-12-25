@@ -12,6 +12,21 @@ import type { BrowserContext, Page } from "@playwright/test"
 import { openBody } from "./body-editor.ts"
 import { expect } from "./fixtures.ts"
 
+/** A site that the preview shows: `PreviewSite` of `BodyPreview.tsx`. */
+export type Site = "frontend2" | "angular"
+
+/** The name of each site's button, which the frame's own name ends in. */
+export const SITE_NAMES: Readonly<Record<Site, string>> = {
+  frontend2: "Új honlap",
+  angular: "Élő oldal (Angular)",
+}
+
+/** Finds, in the frame's document, the element that holds the body. */
+export const SITE_BODY: Readonly<Record<Site, string>> = {
+  frontend2: ".content > div",
+  angular: "article",
+}
+
 /** A moment, as the API writes one. */
 const VERSION = "2026-12-01T10:00:00.000000Z"
 
@@ -72,27 +87,51 @@ export async function answerPage(
 }
 
 /**
- * Opens „Előnézet” over the body on screen and waits for its frame.
+ * Opens „Előnézet” over the body on screen, which shows the coming site
+ * first, and waits for its frame.
  *
  * @param page - the test's page, on the form's „Tartalom” tab.
  */
 export async function openPreview(page: Page): Promise<void> {
   await page.getByRole("tab", { name: "Előnézet", exact: true }).click()
-  await expectPreviewShown(page)
+  await expectPreviewShown(page, "frontend2")
 }
 
 /**
- * Waits until the open preview has its frame, with a document in it: there is
- * none while the stored body is read.
+ * Presses the button of a site in the open preview.
  *
  * @param page - the test's page, with „Előnézet” open.
+ * @param site - the site.
  */
-export async function expectPreviewShown(page: Page): Promise<void> {
+export async function chooseSite(page: Page, site: Site): Promise<void> {
+  await page
+    .getByRole("button", { name: SITE_NAMES[site], exact: true })
+    .click()
+}
+
+/**
+ * Waits until the open preview has its frame, by the name of the site that it
+ * shows, with that site's document in it: there is none while the stored body
+ * is read.
+ *
+ * @param page - the test's page, with „Előnézet” open.
+ * @param site - the site that it shows.
+ */
+export async function expectPreviewShown(
+  page: Page,
+  site: Site
+): Promise<void> {
+  await expect(
+    page.getByTitle(`A tartalom előnézete: ${SITE_NAMES[site]}`, {
+      exact: true,
+    })
+  ).toBeAttached()
   await page.waitForFunction(
-    () =>
+    (selector) =>
       document
         .querySelector<HTMLIFrameElement>("[data-testid=body-preview] iframe")
-        ?.contentDocument?.querySelector(".content > div") != null
+        ?.contentDocument?.querySelector(selector) != null,
+    SITE_BODY[site]
   )
 }
 

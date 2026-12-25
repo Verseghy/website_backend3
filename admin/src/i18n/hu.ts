@@ -2222,18 +2222,26 @@ export const hu = {
       phone: "Telefonnézet",
     },
     // The two views of the body editor, „Szerkesztés” and „Előnézet”
-    // (editor.md §12.1): the preview's two window widths, what does not work
-    // in its frame, and the lines in the place of a body that it cannot show.
+    // (editor.md §12.1): the two sites that the preview can show, its two
+    // window widths, what does not work in its frame, and the lines in the
+    // place of a body that it cannot show.
     preview: {
       views: "A tartalom nézetei",
       edit: "Szerkesztés",
       preview: "Előnézet",
+      sites: "Az előnézetben látható honlap",
+      // The site that is being made, website_frontend2. Not „Új oldal”: an
+      // „oldal” is a page here (`resources.pages.name`).
+      frontend2: "Új honlap",
+      // The site that readers see today, by the name of ADR 0013 §9.
+      angular: "Élő oldal (Angular)",
       widths: "Az előnézet szélessége",
       desktop: "Asztali (%{width} px)",
       phone: "Telefon (%{width} px)",
       inert:
         "Az előnézetben a hivatkozások nem nyílnak meg, a videók és a Padletek pedig nem működnek: csak a helyük és a méretük látszik.",
-      frame: "A tartalom előnézete",
+      // `site` is the shown site's name, one of the two above.
+      frame: "A tartalom előnézete: %{site}",
       reading: "A tárolt tartalom betöltése folyamatban…",
       // Also of a body that the server refused, which the warning above names.
       empty: "Nincs megjeleníthető tartalom.",

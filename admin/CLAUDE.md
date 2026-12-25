@@ -991,18 +991,27 @@ ADR 0005 (bindings) before changing anything here.
   with `data-vfg-ui`, where the utilities work. A style that only the editor
   needs goes into `src/components/site-rich-text/editing-surface.css`.
   `vfg-content.css` declares Roboto in 400 and 700; declare no other Roboto
-  face anywhere, least of all an italic one, which would replace the slant
-  that the site shows.
+  face in the admin's page, least of all an italic one, which would replace
+  the slant that the site shows. (`preview/angular/site.css` declares one in
+  the preview's frame, a document of its own.)
 - **The preview of a body (editor.md §12).** `src/rich-text/preview/` shows a
   body in a frame with `sandbox="allow-same-origin"`. Never add
   `allow-scripts` to it, never loosen its document's policy, and never put a
   body into the admin's own page: a preview shows what the server's sanitiser
   has not seen. A renderer's cleaning is the site's look, not a protection.
-  Links in it have no address (`previewDocument` takes it off): the sandbox
-  does not stop a middle click from opening one.
-  `frontend2/site.css` and `frontend2/sanitize.ts` are copies of
-  website_frontend2's; a change of the site's look goes into both `site.css`
-  and `vfg-content.css`.
+  Links in it have no address (`previewDocument` takes it off, with what
+  could give one later): the sandbox does not stop a middle click from
+  opening one.
+  It shows a body as either of two sites. `frontend2/site.css` and
+  `frontend2/sanitize.ts` are copies of website_frontend2's; a change of that
+  site's look goes into both `site.css` and `vfg-content.css`. `angular/` is
+  the live site, website_frontend, under MPL-2.0 (its own `LICENSE`): never
+  edit, format or lint-fix the lines between the marks of
+  `process-custom-tags.ts`, nor a rule of its `site.css`: tests hold the
+  checksums of both, and both are copied again as a whole when the live site
+  changes (editor.md §12.1, "When the copy must be updated"). It has no
+  cleaning step, so only the frame and the policies stand between a pasted
+  script and the admin.
 - **Fonts and images are files.** `build.assetsInlineLimit` is 0, because the
   CSP refuses the `data:` addresses that Vite writes for small ones;
   `src/recorder/production-bundle.test.ts` checks the build.
@@ -1161,7 +1170,8 @@ Two specs run in all three engines, in the `engine-*` projects of
 `npx playwright install --with-deps chromium firefox webkit`:
 `e2e/storage.spec.ts` opens files under `/storage`, and
 `e2e/body-preview-engines.spec.ts` shows hostile bodies in the body editor's
-preview and compares its geometry with the editor's (editor.md §12.2, §13.7).
+preview, as each of its two sites, and compares its geometry with the
+editor's and that of the sites with each other (editor.md §12.2, §13.7).
 The tests of hostile files and bodies do not use that guard: what the browser
 stops is reported as exactly those errors, which is what they test. They
 import `unguardedTest` of `e2e/fixtures.ts`, the same cleanup of request
@@ -1182,7 +1192,8 @@ runs only in the browsers: it measures the layout and the cascade of the
 admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
 the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
-preview's frame), or needs an engine's own keys, clipboard and cursor
+preview's frame and what the live site does differently in it), or needs an
+engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
 a form whose save leads away, and
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a

@@ -294,7 +294,11 @@ function pageTabs(edit: boolean): FormTabsProps["tabs"] {
       name: "content",
       label: "resources.pages.tabs.content",
       content: (
-        <RecordContent resource={PAGES_RESOURCE} texts={PAGE_BODY_TEXTS} />
+        <RecordContent
+          resource={PAGES_RESOURCE}
+          publicPage="page"
+          texts={PAGE_BODY_TEXTS}
+        />
       ),
       wide: true,
     },
