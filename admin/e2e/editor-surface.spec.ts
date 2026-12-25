@@ -53,6 +53,18 @@ test.afterEach(async ({ page }) => {
 const sidebar = (page: Page) =>
   page.locator('[data-slot="sidebar"][data-state]')
 
+/**
+ * Waits until the sidebar stands still. It slides open and shut, and moves the
+ * editor's toolbar with it, so a click on a toolbar button before that can
+ * meet the place that the button has just left. A slide that another one
+ * replaces rejects its `finished`, hence `allSettled`.
+ */
+const sidebarAtRest = (page: Page) =>
+  sidebar(page).evaluate(async (element) => {
+    const running = element.getAnimations({ subtree: true })
+    await Promise.allSettled(running.map(({ finished }) => finished))
+  })
+
 /** The part of the page that scrolls the surface sideways. */
 const container = (page: Page) => page.getByTestId("editing-surface")
 
@@ -94,6 +106,7 @@ for (const { name, path, create, purge } of FORMS) {
       await button.click()
       await expect(button).toHaveAttribute("aria-pressed", "true")
       await expect(sidebar(page)).toHaveAttribute("data-state", "collapsed")
+      await sidebarAtRest(page)
       expect((await body.boundingBox())?.width).toBe(960)
       expect(await pageScrolls(page)).toBe(false)
       await button.click()
