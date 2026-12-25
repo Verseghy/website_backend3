@@ -1,6 +1,6 @@
 //! Loco's `logger` middleware with one exception: the address of a request
-//! is logged without a query that holds a preview token or the term of a
-//! public search.
+//! is logged without a query that holds a preview token or what a person
+//! searched for.
 //!
 //! The middleware opens a span around each request, whose field `http.uri` is
 //! the whole URI, the query included (loco-rs 1.4.0
@@ -8,14 +8,14 @@
 //! open spans on every event. At the `info` level of production a request
 //! that goes well logs nothing inside that span, but a warning about a stored
 //! value, a `503` and a `500` do: the framework logs every answer of 500 or
-//! above there ("response failed"). Two queries stay out of it:
+//! above there ("response failed"). Two things stay out of it:
 //!
 //! - **A preview's token** (`GET /api/v1/posts/{id}?token=`, public-api.md
 //!   §7.3) is a secret, because whoever holds it reads the draft, and no
 //!   token reaches a log (ADR 0023 §9).
-//! - **The term of a public search** (`GET /api/v1/posts/search?q=`, §7.2) is
-//!   the visitor's own text, perhaps a person's name, and nobody needs it to
-//!   find out why a search failed.
+//! - **What a person types into a search box**, public or in the admin, is
+//!   that person's own text, perhaps somebody's name (ADR 0141). A fault that
+//!   only one search causes is found with the help of who searched.
 //!
 //! Loco's middleware takes no setting but `enable` and builds the span from
 //! the request it is given, so `App::middlewares` puts [`Logger`] in its
@@ -29,24 +29,43 @@
 //!    `controllers::request_log` logs the route's template, so nothing outside
 //!    needs it.
 //!
-//! **A token is found by its name**, on every path but the search's, whose
-//! query is hidden whole anyway (below). It is what the handler takes for one:
-//! the query is read by the same `domain::v1_params::Query`, so a name that is
-//! percent-encoded (`%74oken=`) counts too. The log still says that the request
-//! asked for a preview, and for which post.
-//!
 //! **A search is found by its route**, the one that axum matched, and its
-//! query is hidden whole, whatever is in it. So no spelling of the parameter
-//! (percent-encoded, repeated, in capitals, behind a `;`) and none of the path
-//! that is still answered as a search (a trailing slash) brings the term into
-//! the log. The path stays, which says that it was a search.
+//! query is hidden whole, whatever is in it (`hides_whole_query`). So no
+//! spelling of the parameter (percent-encoded, repeated, in capitals, behind
+//! a `;`) and none of the path that is still answered as a search (a trailing
+//! slash) brings the words into the log. The path stays, which says which list
+//! or search it was. These are the routes:
 //!
-//! The other parameters of such a request are left out as well, because there
-//! is no reason to rebuild a query for the log. Every other request keeps its
-//! address in the span. The other parameters of the public API are ids, days,
-//! cursors, numbers, a flag and the slug of a page, which say nothing about
-//! the visitor. The search of an `/api/admin` list is not a public one, so its
-//! address stays as well.
+//! - the public search (`GET /api/v1/posts/search?q=`, public-api.md §7.2);
+//! - every route under `/api/admin`, not only the lists with a search box and
+//!   the dish picker, whose parameter is `q`. So a new list is covered without
+//!   a word here, and so is another parameter that carries what somebody
+//!   typed, as the media library's `path` does with the name of a folder;
+//! - the admin UI under `/admin`: ra-core keeps the search of a list in the
+//!   address of its screen (`?filter=`), which a browser asks the server for
+//!   on a reload or from a bookmark. `admin_ui::ADMIN_SECURITY_HEADERS` keeps
+//!   that address out of the `Referer` that other servers get.
+//!
+//! The page, the sort and the filters of an admin list are hidden with its
+//! search, although they could help to find a fault that only one page causes.
+//! To keep them, the query would have to be read and written again for the
+//! log, and every spelling that this missed would show the words. A stored row
+//! that is wrong is found without them: its warning names the row's id.
+//!
+//! **A token is found by its name**, on every other path. It is what the
+//! handler takes for one: the query is read by the same
+//! `domain::v1_params::Query`, so a name that is percent-encoded (`%74oken=`)
+//! counts too. The log still says that the request asked for a preview, and
+//! for which post. The other parameters of such a request are left out as
+//! well, because there is no reason to rebuild a query for the log.
+//!
+//! Every other request keeps its address in the span. The other parameters of
+//! the public API are ids, days, cursors, numbers, a flag and the slug of a
+//! page, which say nothing about the visitor. An address that no route matches
+//! keeps its query too, but for a token, also when it looks like a search: its
+//! `404` logs nothing inside the span but the framework's lines at `debug`,
+//! which production does not write. A `405` comes from the route, so its query
+//! is hidden like that of the route's other answers.
 
 use axum::{
     Router as AxumRouter,
@@ -64,19 +83,22 @@ use loco_rs::{
     environment::Environment,
 };
 
-use super::v1::posts::SEARCH_ROUTE;
-use crate::domain::v1_params::{Query, TOKEN_PARAM};
+use super::{admin_ui, v1::posts::SEARCH_ROUTE};
+use crate::domain::{
+    api_path::{ApiFamily, api_family},
+    v1_params::{Query, TOKEN_PARAM},
+};
 
 /// The query that the log shows instead of one with a token.
 const TOKEN_QUERY: &str = "token=redacted";
 
-/// The query that the log shows instead of a search's. It names no parameter,
-/// because the search may have been sent without its own.
-const SEARCH_QUERY: &str = "redacted";
+/// The query that the log shows instead of one that is hidden whole. It names
+/// no parameter, because the request may have been sent without the search's.
+const HIDDEN_QUERY: &str = "redacted";
 
-/// Loco's `logger` middleware, which never sees a preview token or the term of
-/// a public search (the module documentation). It has the same name, setting
-/// and place in the stack.
+/// Loco's `logger` middleware, which never sees a preview token or what a
+/// person searched for (the module documentation). It has the same name,
+/// setting and place in the stack.
 #[derive(Debug)]
 pub struct Logger(LocoLogger);
 
@@ -149,18 +171,30 @@ async fn restore_uri(mut request: Request) -> Request {
     request
 }
 
+/// Whether the log shows nothing of a query that `route` is asked with,
+/// because it can hold what a person searched for or typed: the public search,
+/// every route of the admin API and every route of the admin UI. The module
+/// documentation has the reasons.
+///
+/// - `route`: the template of the route that axum matched.
+fn hides_whole_query(route: &str) -> bool {
+    route == SEARCH_ROUTE
+        || api_family(route) == Some(ApiFamily::Admin)
+        || admin_ui::ROUTES.contains(&route)
+}
+
 /// The address to log for `uri` when it is not `uri` itself: the same one with
-/// [`SEARCH_QUERY`] as its query for a public search, and with [`TOKEN_QUERY`]
-/// for any other request with a token. `None` when the address is logged as it
-/// is.
+/// [`HIDDEN_QUERY`] as its query where [`hides_whole_query`] says so, and with
+/// [`TOKEN_QUERY`] for any other request with a token. `None` when the address
+/// is logged as it is.
 ///
 /// - `route`: the template of the route that axum matched, if any.
 /// - `uri`: the address that the request was sent to.
 fn uri_to_log(route: Option<&str>, uri: &Uri) -> Option<Uri> {
     let sent = uri.query()?;
-    let query = if route == Some(SEARCH_ROUTE) {
+    let query = if route.is_some_and(hides_whole_query) {
         // Whatever the query holds, a token included.
-        SEARCH_QUERY
+        HIDDEN_QUERY
     } else {
         Query::parse(Some(sent)).first(TOKEN_PARAM)?;
         TOKEN_QUERY
@@ -285,6 +319,49 @@ mod tests {
         assert_eq!(logged(SEARCH_ROUTE), None);
     }
 
+    #[test]
+    fn every_query_of_the_admin_is_hidden_whole() {
+        for route in [
+            "/api/admin/labels",
+            "/api/admin/dishes/picker",
+            "/api/admin/media",
+            "/api/admin/posts/{id}",
+            // The admin's own address holds the search of a list too.
+            "/admin",
+            "/admin/",
+            "/admin/{*path}",
+        ] {
+            let logged = |query: &str| uri_to_log(Some(route), &uri(&format!("/x/?{query}")));
+            for query in [
+                "q=Titkos",
+                "page=2&perPage=25&sort=name&order=ASC&q=Titkos&trashed=true",
+                // The name encoded, in capitals, repeated and missing, and a
+                // separator that is none.
+                "%71=Titkos",
+                "Q=Titkos",
+                "q=&q=Titkos",
+                "Titkos",
+                "page=2;q=Titkos",
+                // Another parameter, and a token beside it.
+                "path=uploads%2FTitkos",
+                "filter=%7B%22q%22%3A%22Titkos%22%7D",
+                "q=Titkos&token=Titkos",
+                "page=2",
+                "",
+            ] {
+                assert_eq!(logged(query), Some(uri("/x/?redacted")), "{route}: {query}");
+            }
+            // Nothing to hide.
+            assert_eq!(uri_to_log(Some(route), &uri("/x")), None, "{route}");
+        }
+        // The route decides: not a path that no route answers, nor a route
+        // whose name only starts the same.
+        let sent = uri("/api/admin/labels?q=Titkos");
+        for route in [None, Some("/api/adminx"), Some("/administrators")] {
+            assert_eq!(uri_to_log(route, &sent), None, "{route:?}");
+        }
+    }
+
     #[tokio::test]
     async fn the_sent_address_comes_back_and_leaves_no_copy() {
         for (sent, logged) in [
@@ -323,7 +400,8 @@ mod tests {
             prop_assert_eq!(logged.query(), Some(TOKEN_QUERY));
         }
 
-        /// Whatever a search is sent with, its logged address is one text.
+        /// Whatever a search is sent with, public or in the admin, its
+        /// logged address is one text.
         #[test]
         fn no_term_is_ever_in_the_logged_address(
             pairs in proptest::collection::vec((any::<String>(), any::<String>()), 0..4),
@@ -333,9 +411,11 @@ mod tests {
                 .extend_pairs(&pairs)
                 .finish();
             for query in [encoded, raw] {
-                let sent = uri(&format!("{SEARCH_ROUTE}?{query}"));
-                let logged = uri_to_log(Some(SEARCH_ROUTE), &sent).expect("a query");
-                prop_assert_eq!(logged.to_string(), format!("{SEARCH_ROUTE}?{SEARCH_QUERY}"));
+                for route in [SEARCH_ROUTE, "/api/admin/labels", "/admin/{*path}"] {
+                    let sent = uri(&format!("/x?{query}"));
+                    let logged = uri_to_log(Some(route), &sent).expect("a query");
+                    prop_assert_eq!(logged.to_string(), format!("/x?{HIDDEN_QUERY}"));
+                }
             }
         }
     }

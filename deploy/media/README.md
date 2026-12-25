@@ -60,8 +60,9 @@ The local and CI run starts the image the way restricted-v2 runs it: an
 arbitrary UID with GID 0, no capabilities, no privilege escalation, a
 read-only root filesystem and a tmpfs at `/tmp`. Each run uses a free
 loopback port and its own container name, so parallel runs do not collide.
-It also checks that the access and error logs reach stdout, and the
-exporter's listener (`tests/media_contract/nginx/stub_status.rs`):
+It also checks that the access and error logs reach stdout, that the access
+log does not say which page asked for a file ([below](#the-access-log-has-no-referrer)),
+and the exporter's listener (`tests/media_contract/nginx/stub_status.rs`):
 
 - On port 8080, `/stub_status` and the other usual status paths
   (`/nginx_status`, `/status`, `/basic_status`, `/storage/stub_status`,
@@ -87,8 +88,10 @@ without an engine. It requires one `stub_status` directive, inside the
 server whose only `listen` is `127.0.0.1:8081`; exactly two servers, that
 one and the media server on `8080 default_server`, and no `listen`
 elsewhere; no `include` but the image's `mime.types`; and no `*_pass`
-directive, which could proxy port 8080 to the loopback listener. The `check`
-command runs none of these checks.
+directive, which could proxy port 8080 to the loopback listener. It also
+requires that no directive names the referrer and that no access log has
+nginx's predefined format, which has it. The `check` command runs none of
+these checks.
 
 The suite checks the server itself, never a Route: a router picks its Route
 by the `Host` header that the suite varies. The `check` command speaks plain
@@ -126,6 +129,21 @@ anyway. Ranges themselves are unchanged: a file's `200` still sends
 `Accept-Ranges: bytes`, and a `Range` still gets `206` or `416`. Never add
 `Accept-Ranges` or `*` to the list; the suite fails both, on this server
 and on the fallback router.
+
+## The access log has no referrer
+
+A browser names the page that shows a file in the header `Referer`. The
+address of a page can hold what somebody searched for, or the preview token of
+a draft, and neither belongs in a log
+([ADR 0141](../../docs/design/adr/0141-what-people-search-for-kept-out-of-the-log.md)
+points 1 and 7; [ADR 0023](../../docs/design/adr/0023-operations-hardening-rate-limits-monitoring-backups-secrets.md)
+§9). So the format `media` leaves the header out, and every `access_log` that
+is not `off` names that format: nginx's predefined one has the referrer.
+
+nginx adds the referrer to an error-log line about a request itself, and no
+directive changes that. Such a line is rare: a missing file writes none. The
+admin's pages send only their scheme and host there, by their
+`Referrer-Policy` (ADR 0141 point 6).
 
 ## How the cluster runs it
 

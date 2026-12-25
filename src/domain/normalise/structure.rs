@@ -68,9 +68,10 @@
 //! read as the end of a line. Each text gets the paragraph or the item that it
 //! would get beside any other block, `<p>a</p><p>b</p>`, and no space is
 //! written, because the words are on two lines
-//! (data-migration.md §7.4, "Text and blocks"; awaiting the maintainer). The
-//! borders go before rule 6, so N7 never sees one. They stay out of the rows
-//! of items outside a list, which a heading that shows nothing does not part.
+//! (data-migration.md §7.4, "Text and blocks"; research: DECISIONS R90
+//! (D419)). The borders go before rule 6, so N7 never sees one. They stay out
+//! of the rows of items outside a list, which a heading that shows nothing
+//! does not part.
 //! `kinds.rs`, "A block that goes", is for the blocks that leave a space.
 //!
 //! **Cost.** Each rule walks the body a constant number of times, and an

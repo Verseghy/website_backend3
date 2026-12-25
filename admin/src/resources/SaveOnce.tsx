@@ -61,7 +61,7 @@
  * does (`noPendingUploads` of the body editor). So the save goes out without
  * the choice, which reaches the closed form afterwards: a refused save keeps
  * it, and with a stored one it goes away with the form, without a word
- * (awaiting the maintainer). The new dish itself is stored.
+ * (research: DECISIONS R90 (D417)). The new dish itself is stored.
  */
 import {
   SaveContextProvider,

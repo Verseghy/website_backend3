@@ -1566,9 +1566,12 @@ source for a path under `/api/admin` and for the table's router builders
 outside the table; its documentation lists what a text check cannot see.
 
 1. **Write the handler** in `src/controllers/admin/<name>.rs` (recipe 1
-   step 7). It takes `AdminSession` when it needs the account, and never
-   checks a permission itself: the table's guard has done that before the
-   handler runs. There are two exceptions. The dashboard's handler
+   step 7). It never logs a value of the query, which can be what a person
+   searched for: `controllers::logger` shows the log the path of every
+   `/api/admin` route with `redacted` as its query (ADR 0141), and a new route
+   needs nothing for that. It takes `AdminSession` when it needs the account,
+   and never checks a permission itself: the table's guard has done that
+   before the handler runs. There are two exceptions. The dashboard's handler
    (`controllers/admin/dashboard.rs`), whose route every signed-in account
    may call, asks `domain::dashboard::Section` which sections of its one
    answer the account may see, and neither reads nor names the others (ADR
@@ -1908,7 +1911,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    It matches a row when one of the searched columns contains it, whatever
    the case and accents, with `%`, `_` and `\` as plain characters. That
    predicate is `models::search`, the only place that writes it: never a
-   `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
+   `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. The term
+   reaches no log (ADR 0141; recipe 10 step 1). A spec's
    column is the entity's own, or a joined table's as `<table>.<column>`
    (the posts' `authors.name`), whose to-one join the model's select makes.
    The other kinds, each given once (`domain::users::LIST` has them all but
