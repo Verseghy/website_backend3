@@ -1336,6 +1336,9 @@ export const hu = {
     move_out: "Kijjebb",
     move_out_help:
       "„%{name}” áthelyezése egy szinttel kijjebb, közvetlenül a mostani szülője után",
+    // The tooltip of a node's handle, which only a mouse finds: the buttons
+    // above do every move that a drag does.
+    drag_help: "„%{name}” áthelyezése húzással",
     // The status line after a move, which a screen reader reads: where the
     // node went among how many; after a move to another parent, also under
     // which one (`parent` is its name), or that it is on the top level.

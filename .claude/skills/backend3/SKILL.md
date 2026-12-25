@@ -287,9 +287,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     `tests/fixtures/images/`) in `tests/domain/`, because `src/domain/` may
     not read files; model tests in `tests/models/`; request tests in
     `tests/requests/`; admin unit tests next to the components (`npm test`),
-    and for paste code and the body editor's look also in Chromium, Firefox
-    and WebKit (`npm run test:browser`, `admin/vitest.browser.config.ts`,
-    editor.md §13.5);
+    and for paste code, the body editor's look and the tree's drag and drop
+    also in Chromium, Firefox and WebKit (`npm run test:browser`,
+    `admin/vitest.browser.config.ts`, editor.md §13.5);
     one Playwright test of the main flow
     (`npm run e2e`), which signs the seed account in first with `signIn(page)`
     of `admin/e2e/fixtures.ts` and lists any HTTP error answer it expects in
@@ -2158,9 +2158,12 @@ for each plan, runs in both test suites. The data-provider method is
 „Le”, „Beljebb” and „Kijjebb” on the selected node, each disabled where the
 cap or a cycle rules its move out (`nodeMoves`), which apply the move at once
 and then show the server's tree, or roll it back with the Hungarian message
-(`src/components/tree/MoveButtons.tsx`). A create form picks the parent with
-`TreeParentInput` (`src/components/tree/`), the whole tree as radio buttons
-with the nodes at the cap disabled.
+(`src/components/tree/MoveButtons.tsx`). With a mouse, a node is also dragged
+by its handle: `src/components/tree/tree-drop.ts` turns the place under the
+pointer into a parent and an index, asks the same `planTreeMove`, and the drop
+goes the way of the buttons (`admin/CLAUDE.md`, "List screens"). A create
+form picks the parent with `TreeParentInput` (`src/components/tree/`), the
+whole tree as radio buttons with the nodes at the cap disabled.
 
 A flat list whose order the editors set by hand, so far the partner banners
 (`POST /banners/{id}/move` with `{index}`, `src/controllers/admin/banners.rs`,

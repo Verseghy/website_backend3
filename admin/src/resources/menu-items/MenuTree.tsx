@@ -28,7 +28,10 @@
  * level (parity MENU-03, `POST /api/admin/menu-items/{id}/move`). The generic
  * screen holds them too, and disables every move that would make a third
  * level ({@link MENU_MAX_DEPTH}): a menücsoport with items cannot go into
- * another. Drag and drop comes with its own slice.
+ * another. Every item can also be dragged by its handle, to a place before or
+ * after another item or into a menücsoport, within the same two levels. The
+ * badges read the tree that the screen shows, so they follow a move at once:
+ * the menücsoport that lost its last item says so before the server answers.
  *
  * „Lomtár” in the header, for an account that may restore items, shows the
  * items in the trash in place of the tree (`./MenuTrashList.tsx`, ADR 0011

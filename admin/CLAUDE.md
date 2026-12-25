@@ -161,10 +161,24 @@ ADR 0005 (bindings) before changing anything here.
   edit forms in a details pane beside it, offers the new top-level and
   new child buttons behind the `create` access gate, and „Fel”, „Le”,
   „Beljebb” and „Kijjebb” on the selected node behind the `edit` gate
-  (`MoveButtons.tsx`), each disabled where the depth cap or a cycle rules
-  its move out: the move shows at once, the server's tree replaces it, a
-  refused one is put back with its message, and the focus stays on the
-  node's buttons, also when the node is mounted anew under another parent.
+  (`MoveButtons.tsx`), on a line of their own below its name, since the
+  column has no room for them beside it, each disabled where the depth cap or
+  a cycle rules its move out: the move shows at once, the server's tree
+  replaces it, a refused one is put back with its message, and the focus
+  stays on the node's buttons, also when the node is mounted anew under
+  another parent.
+  Behind the same gate every node has a handle to drag it by
+  (`TreeDragParts.tsx`, `use-tree-drag.ts`), and a drop is the same move,
+  through the same `useTreeMove`: `tree-drop.ts` turns the pointer's height
+  into a parent and an index and asks `planTreeMove`, so it holds no rule of
+  its own. The tree marks the place, a refused one as not allowed; a closed
+  node opens when the pointer rests in it. The handle is for a mouse alone:
+  it takes no focus, a screen reader does not meet it, and it is not shown
+  where the main pointer is a finger, so whatever a drag can do the buttons
+  must do too. Drags inside a page go through
+  `@atlaskit/pragmatic-drag-and-drop` (its `adapter/element-adapter` and
+  `utils/combine` entries; the older `element/adapter` and `combine` are
+  deprecated); add no second library for them.
   A create form picks the parent with `TreeParentInput.tsx`, the whole
   tree as radio buttons with the nodes at the cap disabled. Its pure rules
   (`tree-moves.ts`) are the server's `domain::tree` (`plan_move`,
@@ -1186,6 +1200,14 @@ preview's frame), or needs an engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
 a form whose save leads away, and
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a
-list in a form whose save stays). Its tests import `@/index.css` themselves.
+list in a form whose save stays), or the browser's own drags, which jsdom does
+not have (`src/components/tree/TreeDrag.browser.test.tsx`, the drag and drop
+of the tree and the layout of its rows). Its tests import `@/index.css`
+themselves. A test that looks at the page in the middle of a drag moves the
+mouse with the command `mouse` of `vitest.browser.config.ts`, twice on the
+same spot: during a drag, Playwright's Chromium sends `dragover` only for a
+move within one element, while a real mouse repeats it even at rest. An E2E
+test does the same with `page.mouse` (`pointAt` in
+`e2e/menu-items.spec.ts`).
 `vitest` and `@vitest/browser-playwright` move together: vitest names the
 plugin's exact version as its peer (one Dependabot group).

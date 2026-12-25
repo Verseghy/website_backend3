@@ -40,6 +40,11 @@
  *   reader reads, says where the node is once the server has moved it (and
  *   under which parent, when it changed), and is cleared by a refusal, whose
  *   notification says why.
+ * - **Drag and drop**, for the same account: every node has a handle, and a
+ *   drop beside or inside another node, or below the last one, is the same
+ *   move as a button's, with everything that follows from it. Where the
+ *   depth cap or a cycle refuses a drop, the tree marks the place as not
+ *   allowed (`./Tree.tsx`, `./use-tree-drag.ts`).
  * - **The trash** (ADR 0011 §8), for a resource that hands one over
  *   ({@link TreeTrash}): the header's „Lomtár” opens the resource's list of
  *   the records in the trash at `/admin/<resource>/trash`, in place of the
@@ -57,7 +62,7 @@
  * the access-denied page on a no (`src/auth/AccessPages.tsx`). The
  * resource's `<Resource>` has only this screen as its `list`, with
  * `hasCreate` and `hasEdit`: ra-core's own routes for the forms would hide
- * the tree. Drag and drop comes with its own slice.
+ * the tree.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Plus, RefreshCw, Trash2 } from "lucide-react"
@@ -171,8 +176,9 @@ export interface TreeWithDetailsProps<R extends TreeRecord> {
   readonly resource: string
   /**
    * The depth cap, 1 being the top level (ADR 0018 §3.2); by default the
-   * tree has any depth. It decides which nodes offer a new child and which
-   * moves the buttons offer; the server's rule is the one that counts.
+   * tree has any depth. It decides which nodes offer a new child, which
+   * moves the buttons offer and which drops the tree takes; the server's rule
+   * is the one that counts.
    */
   readonly maxDepth?: number
   /** The screen's texts, see {@link TreeWithDetailsMessages}. */
@@ -342,9 +348,11 @@ function NewChildButton<R extends TreeRecord>({
 }
 
 /**
- * The buttons beside a node: „Fel”, „Le”, „Beljebb” and „Kijjebb” on the
- * selected node, for an account that may edit records of the resource
- * (ADR 0018 §3.4, "on the selected node"), and the new child's.
+ * The buttons of a node: the new child's beside its name, and „Fel”, „Le”,
+ * „Beljebb” and „Kijjebb” on the selected node, for an account that may edit
+ * records of the resource (ADR 0018 §3.4, "on the selected node"). The four
+ * have a line of their own below the name: the column is too narrow for them
+ * beside it, and they would reach over the form.
  *
  * @param props.state - the node and what the tree knows of it.
  * @param props.screen - the screen's props.
@@ -370,18 +378,20 @@ function NodeActions<R extends TreeRecord>({
   const { record } = state.node
   return (
     <>
+      <NewChildButton state={state} screen={screen} />
       {state.selected ? (
         <ResourceAccessGate action="edit" resource={screen.resource}>
-          <MoveButtons
-            record={record}
-            moves={nodeMoves(records, record, screen.maxDepth)}
-            name={screen.nodeName(record)}
-            move={move}
-            pressedRef={pressedRef}
-          />
+          <div className="flex basis-full flex-wrap gap-1">
+            <MoveButtons
+              record={record}
+              moves={nodeMoves(records, record, screen.maxDepth)}
+              name={screen.nodeName(record)}
+              move={move}
+              pressedRef={pressedRef}
+            />
+          </div>
         </ResourceAccessGate>
       ) : null}
-      <NewChildButton state={state} screen={screen} />
     </>
   )
 }
@@ -451,6 +461,12 @@ function TreeColumn<R extends TreeRecord>({
     setMoved("")
   }, [])
   const { move } = useTreeMove<R>(screen.resource, { onMoved, onRefused })
+  // The question of the buttons' gate (`NodeActions`), for the whole tree:
+  // no handle until the answer is yes.
+  const { canAccess: canEdit } = useCanAccess({
+    action: "edit",
+    resource: screen.resource,
+  })
   // The last press of a move button, which outlives the node's buttons when
   // the node moves to another parent and is mounted anew.
   const pressedRef = usePressedMove()
@@ -505,6 +521,7 @@ function TreeColumn<R extends TreeRecord>({
               pressedRef={pressedRef}
             />
           )}
+          onDrop={canEdit === true ? move : undefined}
         />
       )}
       <p role="status" className="sr-only">

@@ -11,7 +11,8 @@
  * the menu's screen shows, what it asks for, and where its links and
  * buttons lead, with the real forms in its pane and their parent picker,
  * which offers the menücsoportok of the tree, a move with „Le”, and moves
- * with „Beljebb” and „Kijjebb” under the menu's two levels; the test setup
+ * with „Beljebb” and „Kijjebb” under the menu's two levels, with the badges
+ * while the server's answer is still held back; the test setup
  * fails a test on a missing Hungarian key. The move buttons'
  * access gate and their focus are tested in
  * `src/components/tree/MoveButtons.test.tsx`.
@@ -146,6 +147,8 @@ interface MountOptions {
   readonly failures?: number
   /** The items in the trash. */
   readonly trashed?: readonly MenuItemResponse[]
+  /** What each move's answer waits for. */
+  readonly beforeMoveAnswer?: () => Promise<void>
 }
 
 /**
@@ -161,6 +164,7 @@ function mountMenu({
   actions,
   failures = 0,
   trashed: inTrash = [],
+  beforeMoveAnswer = async () => undefined,
 }: MountOptions = {}) {
   const stored = [...items]
   const trashed = [...inTrash]
@@ -240,7 +244,9 @@ function mountMenu({
             stored[stored.indexOf(each)] = { ...each, position }
           })
         }
-        return Response.json({ data: stored, total: stored.length })
+        const answer = { data: [...stored], total: stored.length }
+        await beforeMoveAnswer()
+        return Response.json(answer)
       }
       if (method === "POST") {
         const parent = stored.find(({ id }) => id === body.parent_id)
@@ -856,6 +862,59 @@ describe("the „Információk menü” tree", () => {
         name: "Tanulóknak",
       })
     ).toBeNull()
+  })
+})
+
+describe("the badges during a move", () => {
+  it("shows „Üres menücsoport” by the tree on the screen, before the server answers: gone with the first item, back with the last one", async () => {
+    const answers: (() => void)[] = []
+    mountMenu({
+      entry: "/admin/menu_items/4",
+      items: ITEMS.filter((item) => item.parent_id === null),
+      beforeMoveAnswer: () =>
+        new Promise((resolve) => {
+          answers.push(resolve)
+        }),
+    })
+    const nav = await findTree()
+    const badges = () => within(nav).queryAllByText(tree.no_children).length
+    // The tree's status line, which speaks after the server's answer.
+    const told = () => screen.queryByText(/^„Tanulóknak” új helye: /)
+    expect(badges()).toBe(2)
+    await screen.findByDisplayValue("Tanulóknak")
+
+    // „Tanulóknak” becomes the first item of „Rólunk”: neither is empty now.
+    await userEvent.click(
+      await within(nav).findByRole("button", { name: hu.tree.move_in })
+    )
+    await waitFor(() => {
+      expect(badges()).toBe(0)
+    })
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    expect(told()).toBeNull()
+    answers[0]()
+    await waitFor(() => {
+      expect(told()).toHaveTextContent("„Rólunk” alatt 1. a(z) 1 közül.")
+    })
+    expect(badges()).toBe(0)
+
+    // And out again, the last one: both are empty menücsoportok.
+    await userEvent.click(
+      within(nav).getByRole("button", { name: hu.tree.move_out })
+    )
+    await waitFor(() => {
+      expect(badges()).toBe(2)
+    })
+    await waitFor(() => {
+      expect(answers).toHaveLength(2)
+    })
+    answers[1]()
+    await waitFor(() => {
+      expect(told()).toHaveTextContent("2. a(z) 2 közül.")
+    })
+    expect(badges()).toBe(2)
   })
 })
 

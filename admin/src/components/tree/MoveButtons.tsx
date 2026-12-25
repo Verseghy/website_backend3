@@ -6,7 +6,8 @@
  * move needs no mouse. Each button is disabled where the node has nowhere
  * to go that way, or where the server would refuse the move: a cycle, or a
  * subtree deeper than the tree's cap (`nodeMoves` of `./tree-moves.ts`).
- * Drag and drop comes with its own slice.
+ * A drop in the tree (`./use-tree-drag.ts`) is the same move, through the
+ * same {@link useTreeMove}: what follows holds for both.
  *
  * The move follows ADR 0018 §3.4's "Server is authoritative": the tree shows
  * it at once (`moveInTree` of `./tree-moves.ts`, the server's own plan of
@@ -65,9 +66,9 @@ import { treeKey, type TreeRecord } from "./tree-model"
 import { moveInTree, type NodeMoves, type TreeTarget } from "./tree-moves"
 import { treeMoveKey, treeQueryKey } from "./tree-queries"
 
-/** One press of a move button. */
+/** One press of a move button, or one drop. */
 interface Move<R extends TreeRecord> {
-  /** The record, as the tree showed it when the button was pressed. */
+  /** The record, as the tree showed it at the press or the drop. */
   readonly record: R
   /** Where it goes: the parent and the index among its other children. */
   readonly to: TreeTarget
@@ -79,7 +80,7 @@ export interface TreeMoveCallbacks<R extends TreeRecord> {
    * The server has moved a record: called for every answered move, also one
    * whose answer does not replace the tree since a later move is pending.
    *
-   * @param record - the record, as the tree showed it when it was pressed.
+   * @param record - the record, as the tree showed it at the press or drop.
    * @param tree - the whole tree that the server answered.
    */
   readonly onMoved?: (record: R, tree: readonly R[]) => void
@@ -143,8 +144,9 @@ export function useTreeMove<R extends TreeRecord>(
       // A read that is on its way may hold the tree before the move.
       await queryClient.cancelQueries({ queryKey })
       const before = queryClient.getQueryData<R[]>(queryKey)
-      // The buttons offer only moves within the cap, so the shown move asks
-      // no cap of its own; the server's answer is the one that counts.
+      // The buttons and the drops offer only moves within the cap, so the
+      // shown move asks no cap of its own; the server's answer is the one
+      // that counts.
       const moved =
         before === undefined
           ? undefined
