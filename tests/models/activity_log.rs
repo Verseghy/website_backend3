@@ -6,9 +6,10 @@
 //! transaction ends; `App::truncate` leaves the log alone; the table's
 //! CHECKs allow exactly the actions and actor kinds of `src/domain/activity.rs`
 //! and refuse an address or a name that skips the model;
-//! `has_import_entry` answers only for a committed `import` entry; and
+//! `has_import_entry` answers only for a committed `import` entry;
 //! `imported_tables` names exactly the asked tables whose `import` entry the
-//! import's table writer committed (research: DECISIONS R65 (D298)).
+//! import's table writer committed (research: DECISIONS R65 (D298)); and
+//! `count_about` counts every entry about a table and its records.
 //!
 //! The SQL rules of the triggers themselves are tested in
 //! `tests/migration/activity_log.rs`. Addresses come from the documentation
@@ -849,6 +850,37 @@ async fn imported_tables_names_exactly_the_asked_tables_whose_import_entry_commi
             .await
             .expect("record");
         assert_eq!(imported(db, &owners).await, set(&owners));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn count_about_counts_every_entry_of_a_table_and_no_other() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let count = async |table: &str| activity_log::count_about(db, table).await.expect("count");
+        assert_eq!(count("banners").await, 0);
+        // About the table, about two of its records, and by whomever.
+        record(db, Actor::Import, table_import("banners", 3))
+            .await
+            .expect("record");
+        for (id, action) in [(1, Action::Create), (2, Action::Reorder)] {
+            let entry = Entry {
+                entity: Some(EntityRef::record("banners", id)),
+                ..Entry::new(action)
+            };
+            record(db, Actor::System, entry).await.expect("record");
+        }
+        // About another table, and about none.
+        record(db, Actor::Import, table_import("notices", 1))
+            .await
+            .expect("record");
+        record(db, Actor::Import, Entry::new(Action::Import))
+            .await
+            .expect("record");
+        assert_eq!(count("banners").await, 3);
+        assert_eq!(count("notices").await, 1);
+        assert_eq!(count("banner").await, 0);
     })
     .await;
 }

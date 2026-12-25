@@ -197,7 +197,7 @@ describe("HistoryPanel", () => {
         "1. változat",
         "2026. 10. 24. 11:00",
         "Importálás",
-        "Importálás a régi adminból",
+        "Importálás a régi honlapról",
         hu.history.revert.action,
       ],
     ])

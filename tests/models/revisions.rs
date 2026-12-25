@@ -6,7 +6,8 @@
 //! revisions of many imported records at once, under the same rules;
 //! `record_save` writes a save's revision and its activity entry together,
 //! with the changed field names read across an upcast, and fails when the
-//! latest revision cannot be upcast; a
+//! latest revision cannot be upcast; `record_save_or_seed` writes the entry for
+//! every save but the release-1 seed's; a
 //! failed entry rolls the save back; `delete_for_record` removes exactly one
 //! record's revisions in a permanent delete, including those of a save that
 //! was still running; `App::truncate` leaves the table alone; the table's
@@ -29,7 +30,7 @@ use backend3::{
         activity_log,
         revisions::{
             self, ImportedRecord, MissingRecord, Model, ReadSnapshotError, Save, append,
-            append_imported, delete_for_record, record_save,
+            append_imported, delete_for_record, record_save, record_save_or_seed,
         },
     },
 };
@@ -1326,6 +1327,51 @@ async fn app_truncate_leaves_the_revisions_alone() {
                 .get("title"),
             Some(&Value::from("Próba jegyzet"))
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn record_save_or_seed_writes_no_entry_for_what_the_seed_creates() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        probe_notes::create_table(db).await;
+        let note = first_note();
+        let labelled = |id, reason| Save {
+            label: Some("Próba".to_owned()),
+            ..Save::new(id, reason, &note)
+        };
+
+        // The seed's record: the revision alone.
+        let seeded = committed_note(db).await;
+        let txn = db.begin().await.expect("begin");
+        record_save_or_seed(&txn, Actor::Import, labelled(seeded, Reason::Create))
+            .await
+            .expect("the seed's record");
+        txn.commit().await.expect("commit");
+        assert_eq!(entry_count(db).await, 0);
+        let stored = revisions::Entity::find().all(db).await.expect("read");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].reason, Reason::Import.as_str());
+        assert_eq!((stored[0].revision_no, stored[0].created_by), (1, None));
+
+        // Everybody else's: as `record_save` writes it.
+        let created = committed_note(db).await;
+        let txn = db.begin().await.expect("begin");
+        record_save_or_seed(&txn, Actor::System, labelled(created, Reason::Create))
+            .await
+            .expect("a save");
+        txn.commit().await.expect("commit");
+        assert_eq!((revision_count(db).await, entry_count(db).await), (2, 1));
+
+        // The importer edits nothing, and a second first revision is refused.
+        for (id, reason) in [(seeded, Reason::Update), (seeded, Reason::Create)] {
+            let txn = db.begin().await.expect("begin");
+            let outcome = record_save_or_seed(&txn, Actor::Import, labelled(id, reason)).await;
+            txn.rollback().await.expect("rollback");
+            assert!(outcome.is_err(), "{reason:?}");
+        }
+        assert_eq!((revision_count(db).await, entry_count(db).await), (2, 1));
     })
     .await;
 }

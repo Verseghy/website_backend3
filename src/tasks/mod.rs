@@ -53,6 +53,13 @@
 //! the new tags, and the new bodies with their revisions, each only while
 //! its row is still the one it read, so a second run writes nothing.
 //!
+//! `seed_release1` runs once, right after the cut-over import, and in each
+//! rehearsal after its import (ADR 0142). It writes the partner banners, the site
+//! settings and one Diáktoll issue from the reviewed files of
+//! `data/seed/release1/`. Before the import it is refused in every environment, a
+//! second run over the untouched rows writes nothing, and one over an editor's
+//! work is refused.
+//!
 //! `staging_seed` runs by hand only, in staging's backend3 pod after the
 //! go-live step, and fills an empty database with invented content. It never
 //! runs on production: four guards each refuse by themselves (ADR 0113 §2).
@@ -70,4 +77,5 @@ pub mod orphan_sweep;
 pub mod purge_login_throttle;
 pub mod rebuild_search_text;
 pub mod rich_text_manifest;
+pub mod seed_release1;
 pub mod staging_seed;

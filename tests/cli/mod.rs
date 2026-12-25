@@ -27,6 +27,7 @@ mod png_effort;
 mod precheck;
 mod public_site_url;
 mod queue_table;
+mod seed_release1;
 mod session_secret;
 mod sitemap_without_import;
 mod staging_seed;

@@ -583,6 +583,7 @@ ADR 0137 was accepted on 2026-12-24; it amends one sentence of ADR 0013's Conseq
 ADR 0138 was accepted on 2026-12-24; it amends ADR 0114 §1 and §2.
 ADR 0139 was accepted on 2026-12-24; it amends point 5 of ADR 0018 §3.6 for a dry run of the import, and the first and second bullets of ADR 0047 §3 for D9.
 ADR 0141 was accepted on 2026-12-25; it amends the "Logs" paragraph of ADR 0023 §9 and the `Referrer-Policy` of `/admin` in its §6.
+ADR 0142 is proposed (2026-12-25) and awaits the maintainer's answer to its one question.
 ADR 0148 was accepted on 2026-12-24; it amends, for imported bodies only, ADR 0037 §2 and the structural-pass bullet of ADR 0013 §5.
 The [ADR index](adr/README.md) has longer summaries and the template.
 
@@ -693,6 +694,7 @@ The [ADR index](adr/README.md) has longer summaries and the template.
 | [0138](adr/0138-the-pages-on-the-two-lists-of-the-sign-off-sheet.md) | The pages on the two lists of the sign-off sheet | Accepted | Amends ADR 0114 §1 and §2: each of the two lists gets a second table, for the pages, by the rule for the posts, with the page's id, its path `/information/<slug>` and numbers only (D400). |
 | [0139](adr/0139-a-broken-menu-item-listed-in-a-dry-run-of-the-import.md) | A broken menu item listed in a dry run of the import | Accepted | Amends ADR 0018 §3.6 for a dry run only: a menu item whose parent or page does not exist, or a page item with a link, is listed and left out with the items under it, and the run goes on and fails at its end; `apply` still stops before its first table, and a third level or two items with the same place number stop both (D402, D403). Amends ADR 0047 §3 for D9: the sign-off sheet leaves a refused menu item out of the order to sign. |
 | [0141](adr/0141-what-people-search-for-kept-out-of-the-log.md) | What people search for, kept out of the log | Accepted | Amends ADR 0023 §9, "Logs": what a person types into a search box, public or in the admin, reaches no log; the whole query of the public search, of every `/api/admin` route and of the admin UI's addresses is hidden there, and the path stays (D418). Amends ADR 0023 §6: `/admin` is served with `Referrer-Policy: strict-origin`; the media server's access log has no referrer. |
+| [0142](adr/0142-the-release-1-seed-as-the-last-step-of-the-import.md) | The release-1 seed as the last step of the import | Proposed | The task `seed_release1` writes the release-1 seed of ADR 0019 §5 once, only after the import has written every one of its tables, and never over anybody's work; its rows are the importer's, its pictures the reviewed files byte for byte, and its report a file of its own. |
 | [0148](adr/0148-the-inner-link-kept-and-words-kept-apart-in-imported-texts.md) | The inner link kept, and words kept apart, in imported texts | Accepted | Amends ADR 0037 §2 and ADR 0013 §5 for imported bodies only: the inner of two nested links, and of a `sub` in a `sup`, is kept, while a save keeps the outer one as before; a space takes the place of a removed element that alone parted two words (D408, D409). |
 
 ## Specs

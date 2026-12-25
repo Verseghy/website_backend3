@@ -1,0 +1,73 @@
+# The release-1 seed: what the public site hard-codes today and backend3
+# serves from its first day (ADR 0019 §5; research: DECISIONS R9, D17). The
+# `seed_release1` task writes it once, right after the cut-over import
+# (data-migration.md §13 item 7; ADR 0142). src/domain/release1_seed.rs has
+# the rules of this file, and README.md beside it says what may be in it.
+#
+# Every value is what Verseghy/website_frontend shows at commit
+# 33bcfab4a28f2a7043fa4232def2d3a882770e20, but for the title and the date of
+# the Diáktoll issue, which the site does not show.
+#
+# Two answers of the maintainer are still open, each marked below: whether the
+# banners and the settings are right as they are, and the title and the date of
+# the Diáktoll issue.
+
+version = 1
+
+# The partner banners of the home page, in its order (awaiting the
+# maintainer): apps/frontend/src/app/modules/home/components/banners/
+# banners.component.html. A banner without `height` is shown in the height of
+# its picture. `picture` is a file of this directory, whose SHA-256 is
+# `picture_sha256`; the task stores it in the media library byte for byte.
+
+[[banner]]
+picture = "hatartalanul.jpg"
+picture_sha256 = "0a2e962b3543f669253fd66f89fe38aa686d045f5877fbc411908a678896db76"
+alt = "Határtalanul"
+link = "/pages/hatartalanul"
+visible = true
+
+[[banner]]
+picture = "ntp.png"
+picture_sha256 = "9050473f4259ec53cfac2bcba469aa65ed9f04885fd61a391432235a3de8a06c"
+alt = "Nemzeti Tehetség Program"
+link = "/pages/nemzeti-tehetseg-program"
+height = 160
+visible = true
+
+[[banner]]
+picture = "bazisintezmeny_logo.png"
+picture_sha256 = "4eeb6ce2c94d5eb00995caac18c89ecc22e3e024fb5572bc51761223d248cd44"
+alt = "Oktatási Hivatal Bázisintézménye"
+link = "/pages/bazisintezmeny"
+height = 136
+visible = true
+
+# The site settings, from the site's footer (awaiting the maintainer):
+# apps/frontend/src/app/components/footer/footer.component.html. The address,
+# the phone numbers, the contact e-mail and the OM identifier are its contact
+# block; `footer_email` is the address for feedback on its bottom line.
+
+[site_settings]
+address = "5000 Szolnok, Tisza park 1."
+contact_email = "verseghygimnazium@verseghy.net"
+footer_email = "contact@zoltanszepesi.com"
+om_identifier = "035992"
+
+[[site_settings.phone]]
+number = "56/514-953"
+
+[[site_settings.phone]]
+number = "20/540-4896"
+
+# The one Diáktoll issue that the site shows, in its viewer:
+# apps/frontend/src/app/modules/misc/modules/diaktoll-viewer/. The site names
+# only the file, so the title and the date are proposed here (awaiting the
+# maintainer). The PDF is not in this directory: the media library has it from
+# the old site.
+
+[diaktoll]
+title = "2021. ősz"
+date = 2021-12-13
+pdf = "uploads/diaktoll/ujsag_final_2021osz.pdf"
+published = true

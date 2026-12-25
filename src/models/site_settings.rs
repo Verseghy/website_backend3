@@ -136,7 +136,7 @@ fn saved_columns(actor: Actor, input: &SiteSettingsInput) -> ModelResult<ActiveM
 }
 
 /// Writes the revision and the entry of a stored save
-/// (`revisions::record_save`), without a label (ADR 0011 §5).
+/// (`revisions::record_save_or_seed`), without a label (ADR 0011 §5).
 ///
 /// - `txn`: the save's transaction.
 /// - `actor`: who saves it.
@@ -149,7 +149,7 @@ fn saved_columns(actor: Actor, input: &SiteSettingsInput) -> ModelResult<ActiveM
 ///
 /// [`UnreadablePhones`] inside [`ModelError::Any`] for a stored `phones`
 /// value that is no list of phones, and every error of
-/// `revisions::record_save`.
+/// `revisions::record_save_or_seed`.
 async fn record_save(
     txn: &DatabaseTransaction,
     actor: Actor,
@@ -159,7 +159,7 @@ async fn record_save(
     request_id: Option<String>,
 ) -> ModelResult<()> {
     let snapshot = record.revision_snapshot()?;
-    revisions::record_save(
+    revisions::record_save_or_seed(
         txn,
         actor,
         Save {
@@ -168,8 +168,7 @@ async fn record_save(
             ..Save::new(record.id, reason, &snapshot)
         },
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Begins the transaction of a settings save ([`Model::save`]) under `READ
@@ -296,7 +295,9 @@ impl Model {
     ///   it, or rolls it back on any error.
     /// - `actor`: who saves it: the signed-in account ([`Actor::User`]),
     ///   whose id becomes `updated_by` (and `created_by` on the insert), or
-    ///   [`Actor::System`], which leaves them NULL (ADR 0011 §2).
+    ///   [`Actor::System`], which leaves them NULL (ADR 0011 §2). So does
+    ///   [`Actor::Import`], the release-1 seed, whose first save writes an
+    ///   `import` revision and no entry of its own (ADR 0142).
     /// - `input`: the checked fields.
     /// - `based_on`: the version that the save is based on: the stored
     ///   record's `updated_at`, or [`NEVER_SAVED_VERSION`] for the empty

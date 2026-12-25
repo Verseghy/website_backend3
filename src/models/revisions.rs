@@ -490,6 +490,38 @@ pub async fn record_save<S: RevisionSnapshot>(
     Ok(Saved { revision, entry })
 }
 
+/// Writes what the first save of a record leaves beside its row, for the three
+/// entities that the release-1 seed creates too (ADR 0142): for a user or the
+/// system the revision and the entry of [`record_save`], and for
+/// [`Actor::Import`], the seed, only the record's `import` revision
+/// ([`append_imported`]).
+///
+/// - `txn`: the transaction that wrote the record.
+/// - `actor`: who saved it.
+/// - `save`: as for [`record_save`]. The seed's has no request and no extra
+///   details, and its label is left out: imported content has one activity
+///   entry per table, which the seed's task writes, and not one per record
+///   (ADR 0011 §5).
+///
+/// Any other save by [`Actor::Import`] stays refused, as [`record_save`]
+/// refuses it.
+///
+/// # Errors
+///
+/// Those of [`record_save`], or of [`append_imported`].
+pub async fn record_save_or_seed<S: RevisionSnapshot>(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    save: Save<'_, S>,
+) -> ModelResult<()> {
+    if (actor, save.reason) == (Actor::Import, Reason::Create) {
+        let record = ImportedRecord::new(save.entity_id, save.snapshot);
+        return append_imported(txn, &[record]).await;
+    }
+    record_save(txn, actor, save).await?;
+    Ok(())
+}
+
 /// The refusal of a save whose `revert_of` names no revision of its record,
 /// which the write contract answers with a `422`
 /// (`dtos::admin::write::revert_of_envelope`).

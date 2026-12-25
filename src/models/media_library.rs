@@ -54,13 +54,15 @@
 //!   PDF is one (ADR 0019 §5).
 //!
 //! The calls run on a blocking thread, like every file-system call of an
-//! upload. [`upload`] adds a file, [`relocate`] renames and moves an entry,
-//! and [`trash`] deletes one into the media trash, restores it and deletes it
-//! for good (ADR 0111). [`references`] tells which records name an entry, and
+//! upload. [`upload`] adds a file, [`shipped`] adds an image that backend3
+//! brings along itself (ADR 0142), [`relocate`] renames and moves an entry, and
+//! [`trash`] deletes one into the media trash, restores it and deletes it for
+//! good (ADR 0111). [`references`] tells which records name an entry, and
 //! refuses those steps while a Diáktoll issue or a partner banner does.
 
 pub mod references;
 pub mod relocate;
+pub mod shipped;
 pub mod trash;
 pub mod upload;
 

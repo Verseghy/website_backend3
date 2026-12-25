@@ -18,7 +18,10 @@
 //!   `data/import/resolutions.toml` under `/app/`;
 //! - the committed file passes the importer's own validation and its size
 //!   limit, so a broken list fails the PR, not the nightly;
-//! - `data/import/` holds only the files its README allows;
+//! - `data/import/` and `data/seed/release1/` hold only the files that their
+//!   READMEs allow;
+//! - the committed release-1 seed passes the `seed_release1` task's own
+//!   validation, and its pictures are the reviewed ones (ADR 0142);
 //! - data-migration.md §8.2 documents exactly the sections and fields of the
 //!   schema (`domain::import_mysql::resolutions::Section`).
 //!
@@ -44,6 +47,7 @@ use backend3::domain::{
         options::DEFAULT_RESOLUTIONS,
         resolutions::{self, MAX_FILE_BYTES, Section},
     },
+    release1_seed::{self, DEFAULT_SEED_DIR, MAX_PICTURE_BYTES, MAX_SEED_BYTES, SEED_FILE},
 };
 
 use crate::support::repository_root;
@@ -502,29 +506,86 @@ fn the_committed_resolution_file_is_valid() {
     });
 }
 
-#[test]
-fn data_import_holds_only_the_files_its_readme_allows() {
-    let listed: BTreeSet<String> = fs::read_dir(repository_root().join("data/import"))
-        .expect("data/import")
+/// Fails unless `directory` holds exactly the files `allowed` and its
+/// `README.md` lists each of them in its table.
+///
+/// - `directory`: a directory of the repository.
+/// - `allowed`: the names of its files, `README.md` included.
+fn assert_holds_only(directory: &str, allowed: &BTreeSet<String>) {
+    let listed: BTreeSet<String> = fs::read_dir(repository_root().join(directory))
+        .expect(directory)
         .map(|entry| {
             entry
-                .expect("an entry of data/import")
+                .expect("an entry of the directory")
                 .file_name()
                 .to_string_lossy()
                 .into_owned()
         })
         .collect();
-    let allowed = BTreeSet::from(["README.md".to_owned(), "resolutions.toml".to_owned()]);
     assert_eq!(
-        listed, allowed,
-        "data/import/ holds other files than README.md allows; change the README (and this \
+        &listed, allowed,
+        "{directory}/ holds other files than README.md allows; change the README (and this \
          test) first if a new file belongs there"
     );
-    let readme = read("data/import/README.md");
-    for file in &allowed {
+    let readme = read(&format!("{directory}/README.md"));
+    let rows = readme.lines().filter(|line| line.starts_with("| `"));
+    assert_eq!(rows.count(), allowed.len(), "{directory}/README.md");
+    for file in allowed {
         assert!(
             readme.contains(&format!("| `{file}` |")),
-            "README.md does not list {file}"
+            "{directory}/README.md does not list {file}"
+        );
+    }
+}
+
+#[test]
+fn data_import_holds_only_the_files_its_readme_allows() {
+    let allowed = BTreeSet::from(["README.md".to_owned(), "resolutions.toml".to_owned()]);
+    assert_holds_only("data/import", &allowed);
+}
+
+#[test]
+fn the_committed_release_1_seed_is_valid_and_its_pictures_are_the_reviewed_ones() {
+    let in_repository = DEFAULT_SEED_DIR
+        .strip_prefix("/app/")
+        .expect("the default lies under /app/, where the image keeps data/");
+    assert_eq!(in_repository, "data/seed/release1");
+    let directory = repository_root().join(in_repository);
+    let length = |file: &str| fs::metadata(directory.join(file)).expect(file).len();
+
+    // The task's own reading of the file, so that a seed that it would refuse
+    // fails the PR and not the cut-over.
+    assert!(length(SEED_FILE) <= MAX_SEED_BYTES, "{SEED_FILE}");
+    let text = read(&format!("{in_repository}/{SEED_FILE}"));
+    let seed = release1_seed::parse(&text).unwrap_or_else(|error| panic!("{SEED_FILE}: {error}"));
+    let mut files = BTreeSet::from(["README.md".to_owned(), SEED_FILE.to_owned()]);
+    for banner in &seed.banners {
+        let name = banner.picture.name.as_str();
+        assert!(length(name) <= MAX_PICTURE_BYTES, "{name}");
+        let bytes = fs::read(directory.join(name)).expect(name);
+        banner
+            .picture
+            .check_bytes(&bytes)
+            .unwrap_or_else(|error| panic!("{error}"));
+        files.insert(name.to_owned());
+    }
+    assert_holds_only(in_repository, &files);
+
+    // The pinned commit, which both files name, and the marks' rows.
+    let commit = "33bcfab4a28f2a7043fa4232def2d3a882770e20";
+    let third_party = read("THIRD_PARTY.md");
+    for (file, text) in [
+        ("README.md", read(&format!("{in_repository}/README.md"))),
+        (SEED_FILE, text),
+        ("THIRD_PARTY.md", third_party.clone()),
+    ] {
+        assert!(text.contains(commit), "{file} does not name {commit}");
+    }
+    for banner in &seed.banners {
+        let path = format!("| `{in_repository}/{}` |", banner.picture.name.as_str());
+        assert!(
+            third_party.contains(&path),
+            "THIRD_PARTY.md has no row {path}"
         );
     }
 }

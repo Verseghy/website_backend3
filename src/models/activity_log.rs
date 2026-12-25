@@ -42,7 +42,7 @@ use std::{collections::BTreeSet, net::IpAddr};
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    QueryFilter, QuerySelect, Select,
+    PaginatorTrait, QueryFilter, QuerySelect, Select,
     entity::prelude::{ActiveModelBehavior, IpNetwork},
 };
 use serde_json::{Map, Value};
@@ -309,8 +309,11 @@ pub async fn with_permanent_delete_flag(txn: &DatabaseTransaction) -> ModelResul
 /// - `db`: the connection or transaction to read on.
 ///
 /// The import writes one `import` entry per table, all with its run's
-/// commit (data-migration.md §5.4); a dry run rolls them back, and nothing
-/// else writes that action. The log is append-only (ADR 0011 §5), so the
+/// commit (data-migration.md §5.4); a dry run rolls them back. Only the
+/// release-1 seed writes that action too, and never before the import: it asks
+/// for the import's own entries first
+/// (`crate::domain::release1_seed::check_imported`, ADR 0142), so its entries
+/// change no answer. The log is append-only (ADR 0011 §5), so the
 /// answer never turns back to `false`. The account-creation task asks it
 /// before it creates an account where its pre-import guard is on
 /// (`crate::domain::create_account::ImportGuard`; `AGENTS.md`, "The
@@ -355,6 +358,11 @@ where
 /// the run's commit; a dry run rolls it back. An `import` entry of another
 /// table, of a record, or by another actor answers nothing here.
 ///
+/// The release-1 seed writes an entry of the same form for each of the three
+/// tables that it fills, `crate::domain::release1_seed::SEEDED_TABLES`, none of
+/// which the import writes. So for those tables the answer is about the seed,
+/// and for every other one about the import (ADR 0142).
+///
 /// One statement, which reads the distinct `entity_type` of the matching
 /// entries and nothing else of them: never their details. An empty `tables`
 /// reads nothing. The `orphan_sweep` task asks it which owner tables have
@@ -393,6 +401,31 @@ fn imported_tables_query(tables: &[&str]) -> Select<Entity> {
         .filter(Column::ActorId.is_null())
         .filter(Column::EntityId.is_null())
         .filter(Column::EntityType.is_in(tables.iter().copied()))
+}
+
+/// How many entries the log holds about `table`: about the table as a whole
+/// and about its records, whoever wrote them.
+///
+/// - `db`: the connection or transaction to read on.
+/// - `table`: the table's name, which the entries hold as `entity_type`.
+///
+/// Every write of an admin-editable entity records an entry in its own
+/// transaction, and no entry goes again (ADR 0011 §5, §7). So `0` says that
+/// nobody has ever written a record of `table` through the models, and an
+/// unchanged number that nobody has since. The release-1 seed asks it to tell
+/// its own rows from an editor's work (`crate::domain::release1_seed::plan`).
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails.
+pub async fn count_about<C>(db: &C, table: &str) -> ModelResult<u64>
+where
+    C: ConnectionTrait,
+{
+    Ok(Entity::find()
+        .filter(Column::EntityType.eq(table))
+        .count(db)
+        .await?)
 }
 
 impl Model {

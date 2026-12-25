@@ -1742,12 +1742,14 @@ export const hu = {
       action: "Művelet",
     },
     // Why a revision was written. The old site's own text is the only kind
-    // that no check has seen (editor.md §12.3).
+    // that no check has seen (editor.md §12.3). `import` is also the reason of
+    // the release-1 seed's records, which were in the old site's code and never
+    // in its admin (ADR 0142 §3), so its text names the site.
     reason: {
       create: "Létrehozás",
       update: "Módosítás",
       revert: "Visszaállítás egy korábbi változatra",
-      import: "Importálás a régi adminból",
+      import: "Importálás a régi honlapról",
       import_original: "A régi adminban tárolt eredeti (nem ellenőrzött)",
     } satisfies Record<RevisionReason, string>,
     compare: {

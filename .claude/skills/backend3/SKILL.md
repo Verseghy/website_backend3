@@ -386,7 +386,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    take a transaction, never the pool: the row lock that numbers concurrent
    saves lasts until the save ends (`src/models/revisions.rs`). The importer
    writes its `import` revisions with `append_imported` (`Actor::Import`)
-   and one entry per table (recipe 4). `append` writes a bare revision with
+   and one entry per table (recipe 4), and so does the release-1 seed, whose
+   three tables' models therefore call `revisions::record_save_or_seed`
+   instead of `record_save` (ADR 0142). `append` writes a bare revision with
    no entry: nothing in `src/` calls it, only the tests, to set up such a
    revision.
 4. **The live-row helper**: one finder that adds `deleted_at IS NULL`, used by
@@ -1170,8 +1172,8 @@ apart (ADR 0016 §4).
    refuse one of the task's keys that comes twice, which Loco's map of the
    pairs hides by keeping only the last: pass `vars.args()` and the task's
    keys to `task_arguments::repeated_key`, as `create_account`,
-   `import_mysql`, `compare_import_reports`, `content_normalize` and
-   `staging_seed` do.
+   `import_mysql`, `compare_import_reports`, `content_normalize`,
+   `staging_seed` and `seed_release1` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
@@ -1201,7 +1203,9 @@ apart (ADR 0016 §4).
    and leaves their removal to the `DeleteOwnedFiles` job (research:
    DECISIONS R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
    runs by hand too, in staging's backend3 pod and never on production
-   (ADR 0113).
+   (ADR 0113), and `seed_release1`, which stores the partner banners'
+   pictures, runs by hand in a backend3 pod right after the import (ADR
+   0142).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
@@ -1316,7 +1320,8 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    `models::activity_log::Entry`):
    - `entity`: `EntityRef::record("<table>", id)`, or
      `EntityRef::table("<table>")` for an entry about a whole table (the
-     importer writes one `import` entry per table per run, with counts);
+     importer writes one `import` entry per table per run, with counts, and
+     `seed_release1` one for each of its three tables);
    - `revision_id`: the revision the action wrote, if any; it needs a
      record. A create, update or revert gets its entry from
      `models::revisions::record_save`, which sets the record and the
