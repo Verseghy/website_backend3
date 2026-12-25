@@ -67,6 +67,8 @@
 //!   the next's (public-api.md §7.8, §7.9).
 //! - [`colleagues`]: `GET /api/v1/colleagues`, the school's staff by name
 //!   (public-api.md §7.13).
+//! - [`diaktoll`]: `GET /api/v1/diaktoll`, the published issues of the
+//!   student paper Diáktoll, the 100 newest (public-api.md §7.17).
 //! - [`events`]: `GET /api/v1/events/{year}/{month}`, the events on a
 //!   month's calendar grid (public-api.md §7.10).
 //! - [`labels`]: `GET /api/v1/labels/{id}`, one label, and
@@ -128,6 +130,7 @@ pub mod banners;
 pub mod caching;
 pub mod canteen;
 pub mod colleagues;
+pub mod diaktoll;
 pub mod events;
 pub mod labels;
 pub mod media;
@@ -180,6 +183,7 @@ pub fn routes() -> Routes {
         .merge(colleagues::routes())
         .merge(notices::routes())
         .merge(banners::routes())
+        .merge(diaktoll::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }

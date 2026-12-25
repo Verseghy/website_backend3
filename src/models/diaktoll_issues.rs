@@ -8,6 +8,12 @@
 //! one place that leaves such rows out, and every live finder starts from
 //! it; [`Model::find_trashed`] is its twin for the trash.
 //!
+//! **Listed on the public site** is a live issue whose `published` flag is
+//! set. [`Model::live_public_issues`], the read of the public `GET /diaktoll`,
+//! is the one place that states that rule, the order and the cap
+//! (public-api.md §3, §7.17); what the answer does with a wrong row is
+//! `crate::domain::public_diaktoll`'s.
+//!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
 //! [`crate::domain::diaktoll::DiaktollInput`], the only value they write, so
@@ -43,7 +49,9 @@
 
 use chrono::NaiveDate;
 use loco_rs::prelude::*;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, Select};
+use sea_orm::{
+    DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, QueryOrder, QuerySelect, Select,
+};
 
 pub use super::_entities::diaktoll_issues::{ActiveModel, Column, Entity, Model, Relation};
 use super::{
@@ -60,6 +68,7 @@ use crate::{
         diaktoll::{self, DiaktollInput, DiaktollRevision},
         library_refs::PDF_HEAD_BYTES,
         list_query::ListQuery,
+        public_diaktoll::{MAX_ISSUES, StoredIssue},
         revision::Reason,
     },
     settings::MediaSettings,
@@ -99,6 +108,24 @@ impl Versioned for Entity {
 
     fn updated_at_column() -> Column {
         Column::UpdatedAt
+    }
+}
+
+impl From<Model> for StoredIssue {
+    /// The row as the rules of the public issues read it, without its flag,
+    /// which the read has applied, and its audit columns. The conversion is
+    /// here, because `crate::domain` knows nothing of the database (ADR
+    /// 0008).
+    ///
+    /// - `row`: the stored issue.
+    fn from(row: Model) -> Self {
+        Self {
+            id: row.id,
+            title: row.title,
+            date: row.date.to_utc(),
+            pdf: row.pdf,
+            cover_image: row.cover_image,
+        }
     }
 }
 
@@ -284,6 +311,32 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The issues that the public site lists (`GET /api/v1/diaktoll`,
+    /// public-api.md §3, §7.17): the live ones whose `published` flag is set,
+    /// by date, the latest first, and two of one date by id, the higher
+    /// first; at most the [`MAX_ISSUES`] newest.
+    ///
+    /// - `db`: the connection or transaction to read with; one query, whose
+    ///   rows PostgreSQL sorts and caps.
+    ///
+    /// # Errors
+    ///
+    /// A database error, also for a listed issue whose date chrono cannot
+    /// hold (PostgreSQL's `infinity`, which the table's CHECK lets by).
+    pub async fn live_public_issues<C>(db: &C) -> ModelResult<Vec<StoredIssue>>
+    where
+        C: ConnectionTrait,
+    {
+        let rows = Self::find_live()
+            .filter(Column::Published.eq(true))
+            .order_by_desc(Column::Date)
+            .order_by_desc(Column::Id)
+            .limit(MAX_ISSUES)
+            .all(db)
+            .await?;
+        Ok(rows.into_iter().map(StoredIssue::from).collect())
     }
 
     /// The issue with `id` in the trash.

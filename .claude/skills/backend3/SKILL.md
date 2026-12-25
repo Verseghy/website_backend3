@@ -579,7 +579,10 @@ public DTOs and operations that steps 2 and 5 follow.
    month, which the events' grid is (section 7.10). A list by name, as the
    colleagues' (`colleagues::Model::live_in_public_order`), sorts in the
    database with `list_page::order_expr`, the admin lists' own expression, and
-   then by id ascending (ADR 0020 §4). The handler reads rows only through
+   then by id ascending (ADR 0020 §4). A list with a hard cap, as the
+   Diáktoll issues' (`diaktoll_issues::Model::live_public_issues`), orders and
+   limits in its one query, by a constant of `src/domain/`. The handler reads
+   rows only through
    such live-row finders, whose names have the word `live`; it calls
    `serve_content` for a body and the read counter for a counted read
    directly, because they take no database connection (recipe 2 step 4).
