@@ -56,6 +56,12 @@
 //! chunk it writes stands for an input chunk at least as large, and the
 //! image data is the input's stream cut at its end. That keeps the
 //! optimiser's "never larger" rule when the encoder cannot beat the input.
+//!
+//! For one kind of still image the walk also writes a second PNG, which only
+//! the encoder reads ([`Rewrite::eight_bit`]): a 16-bit image with a
+//! transparent colour whose samples all fit 8 bits, at 8 bits.
+
+use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use super::apng;
 use super::zlib::{self, Pass};
@@ -93,15 +99,28 @@ const ADAM7: [(u64, u64, u64, u64); 7] = [
 /// The rewrite of an upload, and what the encoder must be told about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rewrite {
-    /// The rewritten PNG.
+    /// The rewritten PNG, which may be stored.
     pub(super) png: Vec<u8>,
-    /// Whether the image is 16-bit with a kept `tRNS` sample whose two bytes
-    /// differ. Such a colour matches no pixel once every sample repeats its
-    /// high byte in its low byte, which is when oxipng 10.2.1 reduces the
-    /// image to 8 bits; it then keeps the 16-bit `tRNS` value, whose low
-    /// byte decoders compare with the 8-bit samples, so opaque pixels would
-    /// turn transparent. The encoder must keep the bit depth for it.
-    pub(super) wide_transparency: bool,
+    /// The same pixels as [`Self::png`] in 8-bit samples, for the encoder
+    /// alone. It is there for a still 16-bit image with a kept `tRNS` whose
+    /// samples all repeat their high byte in their low byte.
+    ///
+    /// oxipng 10.2.1 reduces such an image to 8 bits itself, but it keeps the
+    /// 16-bit value of the `tRNS`, and that value is wrong in two ways:
+    ///
+    /// - `0x4444`, the colour of a pixel, is out of range at 8 bits. When
+    ///   oxipng goes on to 4, 2 or 1 bits, it compares the value with `0x44`,
+    ///   finds that no pixel can have it and drops the `tRNS`, so the
+    ///   transparent pixels turn opaque.
+    /// - `0x0144`, the colour of no pixel, is read by its low byte at 8 bits,
+    ///   so opaque pixels of `0x4444` turn transparent.
+    ///
+    /// Here the reduction to 8 bits is made for both the samples and the
+    /// `tRNS`, and oxipng starts from there, with every further reduction
+    /// open to it. Any other 16-bit image with a `tRNS` stays at 16 bits in
+    /// oxipng: one with a sample that needs them, because `scale_16` is off,
+    /// and an animation, because oxipng reduces none.
+    pub(super) eight_bit: Option<Vec<u8>>,
     /// Whether a `cICP` chunk is kept, which describes RGB samples; the
     /// encoder must then keep the image in colour.
     pub(super) coded_colour: bool,
@@ -109,6 +128,14 @@ pub(super) struct Rewrite {
     /// kept animation after the image data, each at its own size. The
     /// encoder's preset is chosen by it (ADR 0033 §5).
     pub(super) pixels: u64,
+}
+
+impl Rewrite {
+    /// The PNG that the encoder reads: the 8-bit one where there is one, and
+    /// otherwise the rewrite itself.
+    pub(super) fn for_encoder(&self) -> &[u8] {
+        self.eight_bit.as_deref().unwrap_or(&self.png)
+    }
 }
 
 /// Why the walk refuses an upload.
@@ -398,42 +425,93 @@ impl<'a> Walk<'a> {
             self.ihdr[6],
             self.ihdr[7],
         ]));
-        let wide_transparency = self.depth == 16
-            && self
-                .transparency
-                .as_ref()
-                .is_some_and(|trns| trns.chunks(2).any(|sample| sample[0] != sample[1]));
+        let parts = Parts {
+            ihdr: self.ihdr,
+            kept: &self.kept,
+            palette: self.palette,
+            transparency: self.transparency.as_deref(),
+            data: &self.data[..stream],
+            animation: animation.as_ref(),
+        };
+        Ok(Rewrite {
+            png: parts.write(),
+            eight_bit: parts.eight_bit(&rows),
+            coded_colour: self.kept.iter().any(|(kind, _)| kind == b"cICP"),
+            pixels: animation.as_ref().map_or(canvas, apng::Animation::pixels),
+        })
+    }
+}
 
+/// The parts of a PNG that the walk writes, already checked.
+struct Parts<'p> {
+    /// The 13 bytes of `IHDR`.
+    ihdr: &'p [u8],
+    /// The colour, HDR and `eXIf` chunks, in the order they came.
+    kept: &'p [([u8; 4], Vec<u8>)],
+    /// The `PLTE` data of an indexed image.
+    palette: Option<&'p [u8]>,
+    /// The `tRNS` data.
+    transparency: Option<&'p [u8]>,
+    /// The zlib stream of the image data, cut at its end.
+    data: &'p [u8],
+    /// The animation, when a frame of one is kept.
+    animation: Option<&'p apng::Animation<'p>>,
+}
+
+impl Parts<'_> {
+    /// The PNG of these parts.
+    fn write(&self) -> Vec<u8> {
         let mut out = SIGNATURE.to_vec();
         write_chunk(&mut out, *b"IHDR", self.ihdr);
-        for (kind, data) in &self.kept {
+        for (kind, data) in self.kept {
             write_chunk(&mut out, *kind, data);
         }
-        if let Some(animation) = &animation {
+        if let Some(animation) = self.animation {
             animation.write_control(&mut out);
         }
         if let Some(palette) = self.palette {
             write_chunk(&mut out, *b"PLTE", palette);
         }
-        if let Some(trns) = &self.transparency {
+        if let Some(trns) = self.transparency {
             write_chunk(&mut out, *b"tRNS", trns);
         }
-        if let Some(animation) = &animation {
+        if let Some(animation) = self.animation {
             animation.write_first(&mut out);
         }
-        for piece in self.data[..stream].chunks(MAX_CHUNK) {
+        for piece in self.data.chunks(MAX_CHUNK) {
             write_chunk(&mut out, *b"IDAT", piece);
         }
-        if let Some(animation) = &animation {
+        if let Some(animation) = self.animation {
             animation.write_frames(&mut out);
         }
         write_chunk(&mut out, *b"IEND", &[]);
-        Ok(Rewrite {
-            png: out,
-            wide_transparency,
-            coded_colour: self.kept.iter().any(|(kind, _)| kind == b"cICP"),
-            pixels: animation.map_or(canvas, |animation| animation.pixels()),
-        })
+        out
+    }
+
+    /// The PNG of the same image at 8 bits, for the images that
+    /// [`Rewrite::eight_bit`] names; `None` for every other.
+    ///
+    /// - `rows`: the rows that the image data holds, as [`image_rows`] gives
+    ///   them for the `IHDR`.
+    fn eight_bit(&self, rows: &[Pass]) -> Option<Vec<u8>> {
+        let colour = self.transparency?;
+        if self.ihdr[8] != 16 || self.animation.is_some() {
+            return None;
+        }
+        let rows = zlib::eight_bit_rows(self.data, rows)?;
+        let mut ihdr = self.ihdr.to_vec();
+        ihdr[8] = 8;
+        Some(
+            Parts {
+                ihdr: &ihdr,
+                transparency: eight_bit_colour(colour).as_deref(),
+                // Stored blocks (level 0): the encoder inflates them at
+                // once, and no file ever holds them.
+                data: &compress_to_vec_zlib(&rows, 0),
+                ..*self
+            }
+            .write(),
+        )
     }
 }
 
@@ -644,6 +722,20 @@ fn valid_transparency(
     }
 }
 
+/// The `tRNS` data of a 16-bit image whose samples all have two equal bytes,
+/// for the same image at 8 bits; `None` when a sample of the colour has two
+/// different bytes, because the colour then matches no pixel and the image is
+/// opaque without a `tRNS`.
+///
+/// - `colour`: the `tRNS` data at 16 bits, one 2-byte sample per channel.
+fn eight_bit_colour(colour: &[u8]) -> Option<Vec<u8>> {
+    colour
+        .chunks(2)
+        .all(|sample| sample[0] == sample[1])
+        // An 8-bit sample still takes two bytes in tRNS, the high one zero.
+        .then(|| colour.chunks(2).flat_map(|sample| [0, sample[1]]).collect())
+}
+
 /// The palette an indexed image can use: at most 2^`depth` entries of the
 /// `PLTE` data, or `None` when it is not a valid palette (1 to 256 entries
 /// of three bytes), which libpng refuses.
@@ -730,7 +822,6 @@ mod tests {
     use super::super::samples::{chunk, icc, ihdr, image, pixels, profile, rgb};
     use super::*;
     use crate::domain::image_optimise::png::zlib::samples::stored;
-    use miniz_oxide::deflate::compress_to_vec_zlib;
     use proptest::{collection::vec, prelude::*};
 
     /// The chunk types of a PNG, in order.
@@ -866,7 +957,7 @@ mod tests {
             Orientation::from_tiff(&camera()).map(|o| o.tiff_replacing(camera().len()))
         );
         assert!(out.png.len() < input.len());
-        assert!(!out.wide_transparency);
+        assert_eq!(out.for_encoder(), out.png);
     }
 
     #[test]
@@ -1094,38 +1185,101 @@ mod tests {
         assert_eq!(data_of(&out, b"tRNS"), Some(vec![0, 2, 0, 4, 0, 6]));
     }
 
+    /// The rewrite of a still image of `ihdr` whose rows are `rows`, with the
+    /// `tRNS` data `trns`.
+    fn transparent(ihdr: &[u8], trns: &[u8], rows: &[u8]) -> Rewrite {
+        canonical(&image(ihdr, &[chunk(b"tRNS", trns)], &[stored(rows)], &[])).unwrap()
+    }
+
     #[test]
-    fn a_wide_transparent_colour_is_reported_for_16_bit_images() {
-        let grey16 = |trns: &[u8]| {
-            let data = stored(&[0, 0x12, 0x12, 0x34, 0x34]);
-            canonical(&image(
-                &ihdr(2, 1, 16, 0, 0),
-                &[chunk(b"tRNS", trns)],
-                &[data],
-                &[],
-            ))
-            .unwrap()
+    fn a_16_bit_image_with_a_transparent_colour_goes_to_the_encoder_at_8_bits() {
+        // Greyscale, 2x2: a row of filter type 0 and one of type 2 (Up),
+        // whose bytes stay as they are, less one of each pair.
+        let grey = |trns: &[u8]| {
+            transparent(
+                &ihdr(2, 2, 16, 0, 0),
+                trns,
+                &[0, 0x44, 0x44, 0x34, 0x34, 2, 0, 0, 0xCC, 0xCC],
+            )
         };
-        assert!(grey16(&[0, 0x34]).wide_transparency);
-        assert!(!grey16(&[0x34, 0x34]).wide_transparency);
-        let rgb16 = |trns: &[u8]| {
-            let data = stored(&[0; 7]);
+        let grey_8 = |before: &[Vec<u8>]| {
+            let rows = compress_to_vec_zlib(&[0, 0x44, 0x34, 2, 0, 0xCC], 0);
+            image(&ihdr(2, 2, 8, 0, 0), before, &[rows], &[])
+        };
+        // The colour of a pixel, and one of no pixel that 8 bits can hold.
+        for value in [0x44, 0x12] {
+            let out = grey(&[value, value]);
+            assert_eq!(out.for_encoder(), grey_8(&[chunk(b"tRNS", &[0, value])]));
+            // The rewrite, which may be stored, stays as the upload has it.
+            assert_eq!(data_of(&out.png, b"IHDR").unwrap()[8], 16);
+            assert_eq!(data_of(&out.png, b"tRNS"), Some(vec![value, value]));
+        }
+        // Two different bytes match no pixel, although one of them does.
+        for trns in [[0, 0x44], [0x44, 0], [0x45, 0x44]] {
+            assert_eq!(grey(&trns).for_encoder(), grey_8(&[]), "{trns:?}");
+        }
+
+        // Truecolour, one sample per channel; the kept chunks stay.
+        let rgb = |trns: &[u8]| {
             canonical(&image(
                 &ihdr(1, 1, 16, 2, 0),
-                &[chunk(b"tRNS", trns)],
-                &[data],
+                &[chunk(b"sRGB", &[0]), chunk(b"tRNS", trns)],
+                &[stored(&[0, 1, 1, 2, 2, 3, 3])],
                 &[],
             ))
             .unwrap()
         };
-        assert!(rgb16(&[1, 1, 2, 2, 3, 4]).wide_transparency);
-        assert!(!rgb16(&[1, 1, 2, 2, 3, 3]).wide_transparency);
-        // No transparency, or 8 bits: nothing to report.
-        assert!(
-            !canonical(&rgb(&[chunk(b"tRNS", &[0, 1, 0, 2, 0, 3])], &[]))
-                .unwrap()
-                .wide_transparency
+        let out = rgb(&[1, 1, 2, 2, 3, 3]);
+        assert_eq!(kinds(out.for_encoder()), kinds(&out.png));
+        assert_eq!(
+            data_of(out.for_encoder(), b"tRNS"),
+            Some(vec![0, 1, 0, 2, 0, 3])
         );
+        let out = rgb(&[1, 1, 2, 2, 3, 4]);
+        assert_eq!(
+            kinds(out.for_encoder()),
+            ["IHDR", "sRGB", "IDAT", "IEND"],
+            "one sample of two different bytes is enough"
+        );
+    }
+
+    #[test]
+    fn every_other_image_goes_to_the_encoder_as_it_is() {
+        // A sample that needs its 16 bits, in the last byte of the image.
+        let wide = transparent(
+            &ihdr(2, 1, 16, 0, 0),
+            &[0x44, 0x44],
+            &[0, 0x44, 0x44, 0x34, 0x35],
+        );
+        // 8 bits already, and 16 bits without a transparent colour, where
+        // oxipng has no colour to forget.
+        let eight = transparent(&ihdr(1, 1, 8, 0, 0), &[0, 0x44], &[0, 0x44]);
+        let opaque = image(&ihdr(1, 1, 16, 0, 0), &[], &[stored(&[0, 0x44, 0x44])], &[]);
+        // An animation, which oxipng does not reduce.
+        let animated = image(
+            &ihdr(1, 1, 16, 0, 0),
+            &[
+                chunk(b"acTL", &actl(2, 0)),
+                chunk(b"fcTL", &fctl(0, (1, 1), (0, 0))),
+                chunk(b"tRNS", &[0x44, 0x44]),
+            ],
+            &[stored(&[0, 0x44, 0x44])],
+            &[
+                chunk(b"fcTL", &fctl(1, (1, 1), (0, 0))),
+                chunk(b"fdAT", &fdat(2, &stored(&[0, 0x34, 0x34]))),
+            ],
+        );
+        let animated = canonical(&animated).unwrap();
+        assert!(kinds(&animated.png).contains(&"fdAT".to_owned()));
+        for (what, out) in [
+            ("a wide sample", wide),
+            ("8 bits", eight),
+            ("no transparent colour", canonical(&opaque).unwrap()),
+            ("an animation", animated),
+        ] {
+            assert_eq!(out.eight_bit, None, "{what}");
+            assert_eq!(out.for_encoder(), out.png, "{what}");
+        }
     }
 
     #[test]

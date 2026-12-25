@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bde6c898e92c2ff22844bb251d3d3be6c00160dbe65edcd3b584cd0ac0c70357 # shrinks to a 16-bit greyscale image of one pixel, 0xFFFF, whose tRNS is that colour
