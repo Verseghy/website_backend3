@@ -19,7 +19,8 @@
 //!    counts, as on the editor's load and, for a link, on a click in a
 //!    browser. N7 would keep the outer one of each, and so lose the address
 //!    that a click opens today (ADR 0037, ADR 0013 §5); it never meets one
-//!    now (data-migration.md §7.4, reading (e); awaiting the maintainer).
+//!    now (data-migration.md §7.4, reading (e); ADR 0148; research: DECISIONS
+//!    R89 (D408)).
 //! 2. Marks nest in the editor's order, outermost first: `a`, `span`,
 //!    `strong`, `em`, `s`, `u`, then `sub` or `sup` ([`slot`]). A mark that
 //!    stands in a later one than itself moves out of it

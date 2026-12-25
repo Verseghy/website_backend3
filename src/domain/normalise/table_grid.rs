@@ -30,7 +30,7 @@
 //! first row is short, or the last short row follows the first one), which
 //! would move the text of the row into other columns. Both results are
 //! rectangular, so the editor keeps either
-//! (data-migration.md §7.4, reading (a); awaiting the maintainer).
+//! (data-migration.md §7.4, reading (a); research: DECISIONS R89 (D407)).
 //!
 //! **Cost.** The rules see a rowspan as one range of columns, however wide,
 //! so the work grows with the cells, plus one step for each row that a cell

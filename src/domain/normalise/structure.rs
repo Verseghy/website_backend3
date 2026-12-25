@@ -21,8 +21,8 @@
 //!    of text and every paragraph inside a heading becomes a heading of its
 //!    own. The editor ends the heading at the first block and makes the rest
 //!    paragraphs; the import keeps what a reader sees as a heading
-//!    (data-migration.md §7.4, reading (b); awaiting the maintainer). A
-//!    heading of which nothing is left still ends the line in front of it
+//!    (data-migration.md §7.4, reading (b); research: DECISIONS R89 (D409)).
+//!    A heading of which nothing is left still ends the line in front of it
 //!    (below, "The line that a split heading ends").
 //! 4. **A list holds items only.** A nested list goes into the item before
 //!    it, as a browser shows it; anything else gets an item of its own
@@ -40,7 +40,7 @@
 //!    For a nested list that is the maintainer's answer to D148; for a
 //!    heading, a table, a quote or a line the same reading applies, because
 //!    the editor would take the block out of the list
-//!    (data-migration.md §7.4, reading (c); awaiting the maintainer).
+//!    (data-migration.md §7.4, reading (c); research: DECISIONS R89 (D409)).
 //! 6. **Every line of text** gets its marks and its white space
 //!    (`text_blocks.rs`), and white space between blocks goes
 //!    ([`Rule::BlockWhiteSpaceRemoved`]).

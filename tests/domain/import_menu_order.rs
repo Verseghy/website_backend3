@@ -115,11 +115,11 @@ fn stored(tree: &[ServedLevel]) -> Vec<LegacyMenuItem> {
 /// gives them, the top level under `None`.
 fn imported(menu: &Menu) -> BTreeMap<Option<u32>, Vec<u32>> {
     let mut levels: BTreeMap<Option<u32>, Vec<(i32, u32)>> = BTreeMap::new();
-    for (item, position) in menu.placed() {
+    for (_, place) in menu.placed(&BTreeSet::new()) {
         levels
-            .entry(item.parent.map(NonZeroU32::get))
+            .entry(place.parent.map(NonZeroU32::get))
             .or_default()
-            .push((position, item.id.get()));
+            .push((place.position, place.id.get()));
     }
     levels
         .into_iter()
@@ -164,7 +164,7 @@ fn the_rule_gives_the_order_that_the_document_pins() {
     );
 
     let rows = stored(&tree);
-    let menu = Menu::new(&rows, &BTreeSet::new()).expect("a sound menu");
+    let menu = Menu::new(&rows, &BTreeSet::new(), Mode::Apply).expect("a sound menu");
     let mut expected: BTreeMap<Option<u32>, Vec<u32>> = tree
         .iter()
         .map(|(parent, children)| {
@@ -209,10 +209,14 @@ fn the_documents_example_entry_signs_the_order_of_its_level() {
     assert_eq!(order, without_place);
 
     // And D9 takes it: of the menu's levels, only the other is unsigned.
-    let menu = Menu::new(&stored(&tree), &BTreeSet::new()).expect("a sound menu");
+    let menu = Menu::new(&stored(&tree), &BTreeSet::new(), Mode::DryRun).expect("a sound menu");
     let mut part = DefectsPart::default();
     DefectDetector::new(Mode::DryRun, &file)
-        .run(&Unpositioned, &menu.levels(&BTreeMap::new()), &mut part)
+        .run(
+            &Unpositioned::default(),
+            &menu.levels(&BTreeMap::new(), &BTreeSet::new()),
+            &mut part,
+        )
         .expect("a dry run goes on");
     let unsigned = part.conclude().expect_err("the other level has no entry");
     assert_eq!(unsigned.lines.len(), 1, "{unsigned}");

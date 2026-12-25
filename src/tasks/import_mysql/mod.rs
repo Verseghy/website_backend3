@@ -49,7 +49,8 @@
 //!    that breaks a global rule of §5.3, a post's gallery of a shape that
 //!    §6.1 does not know, a page that breaks an assertion of §6.10 about a
 //!    column that the import drops, or a menu that breaks a rule of §6.11
-//!    about its shape, stops the run), and runs the table
+//!    about its shape or, in `apply`, has an item that points at nothing,
+//!    stops the run), and runs the table
 //!    steps in the insert order of data-migration.md §4.3: the accounts
 //!    with their roles and grants ([`accounts`], with V10, and V3 of the
 //!    sequence of `roles`), the authors ([`authors`], after D2 has said
@@ -266,8 +267,9 @@ impl Task for ImportMysql {
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
 /// source, a legacy value that breaks a global rule (§5.3), a page that breaks
 /// an assertion of §6.10 about a column that the import drops, a menu that
-/// breaks a rule of §6.11 about its shape, legacy accounts, roles or permissions
-/// that break a rule of §6.12-§6.15, a defect problem, N7's among them, or a row
+/// breaks a rule of §6.11 about its shape or, in `apply`, has an item that
+/// points at nothing (ADR 0139), legacy accounts, roles or permissions that
+/// break a rule of §6.12-§6.15, a defect problem, N7's among them, or a row
 /// that a rule of the target refuses (`apply`), an inline image whose path is
 /// taken ([`inline_images`]), a failed check of §10, and the problems that the
 /// run collected (`RunProblems`); and any failed exchange with either database.
@@ -306,7 +308,7 @@ pub async fn run(
         let legacy_events = events::decode(&read)?;
         let legacy_colleagues = colleagues::decode(&read)?;
         let legacy_pages = pages::decode(&read)?;
-        let legacy_menu = menu_items::decode(&read)?;
+        let legacy_menu = menu_items::decode(&read, options.mode)?;
         // In the insert order of data-migration.md §4.3.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         // D2, before the authors: a post may need the generic author.

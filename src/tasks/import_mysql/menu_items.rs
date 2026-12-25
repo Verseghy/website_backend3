@@ -15,23 +15,31 @@
 //!
 //! In this order:
 //!
-//! 1. **The checks of the menu's shape**, over every row, when the rows are
-//!    decoded ([`decode`]) and so before the first table of the run is written.
-//!    A row that breaks one stops both modes (§4.2).
+//! 1. **The checks of the whole menu**, over every row, when the rows are
+//!    decoded ([`decode`]) and so before the first table of the run is written
+//!    (§4.2). A row that breaks a rule about the menu's shape, such as an item
+//!    on a third level, stops both modes. An item that points at nothing (a
+//!    missing parent, a `page_link` without its page or with a `link` too) stops
+//!    `apply` alone (ADR 0018 §3.6; D402, ADR 0139).
 //! 2. **D9** (§8.1): every level with an item without a position needs a
 //!    signed `[[menu_unpositioned]]` entry with exactly the order that the
 //!    source gives. `apply` stops at the first that does not hold, and a dry
 //!    run lists it and goes on with the source's order.
 //! 3. **The rows**, parents first, because an item's foreign key names its
 //!    parent. A kind, a name or a link that no save would take refuses its row,
-//!    which stops `apply` there and which a dry run leaves out. The step runs
-//!    after the pages step, whose rows the `page_link`s name. A page that a dry
-//!    run left out refuses the item that links it, by the foreign key, and a
-//!    refused item the items under it.
+//!    which stops `apply` there and which a dry run leaves out, as it does an
+//!    item that points at nothing. The step runs after the pages step, whose
+//!    rows the `page_link`s name: a page that a dry run left out refuses the
+//!    item that links it, and a refused item the items under it. The step works
+//!    all of them out first (`Menu::left_out`), so that the items that it writes
+//!    stand without a gap.
 //! 4. **V9** (§10), on the menu read back as the admin's tree route reads it
 //!    ([`check_order`]).
 
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
@@ -49,7 +57,8 @@ use crate::{
             DIGESTS, LEGACY_TABLE, LegacyMenuItem, Menu, MenuPart, TIME_COLUMNS, Unpositioned,
             resolved, verify_order,
         },
-        pages::{LEGACY_TABLE as LEGACY_PAGES, LegacyPage},
+        options::Mode,
+        pages::{DIGESTS as PAGES, LEGACY_TABLE as LEGACY_PAGES, LegacyPage},
         report::ReportParts,
         source_tables::SourceTable,
         tables::{CheckOutcome, RowRefusal},
@@ -84,13 +93,15 @@ pub const COLUMNS: [&str; 12] = [
 /// with.
 ///
 /// - `read`: what the source session read.
+/// - `mode`: the run's mode, because an item that points at nothing stops only
+///   `apply` here, and is a refused row of a dry run (ADR 0139).
 ///
 /// # Errors
 ///
 /// The first value that breaks a global rule (§5.3), naming the row and the
-/// column, or every item that breaks a rule about the shape of the menu
-/// ([`Menu::new`]). Either stops both modes, before a table is written.
-pub fn decode(read: &SourceRead) -> Result<Decoded<Menu>> {
+/// column, or every item that breaks a rule of `mode` about the whole menu
+/// ([`Menu::new`]). Either stops the run before a table is written.
+pub fn decode(read: &SourceRead, mode: Mode) -> Result<Decoded<Menu>> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
     let items = read
         .menu_items
@@ -117,7 +128,7 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<Menu>> {
     )?;
     Ok(Decoded {
         read: source_rows(table, &read.menu_items)?,
-        rows: Menu::new(&items, pages.ids()).map_err(Error::msg)?,
+        rows: Menu::new(&items, pages.ids(), mode).map_err(Error::msg)?,
     })
 }
 
@@ -135,9 +146,9 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<Menu>> {
 /// - `parts`: the run's report, which gains the D9 records, the Menu part and
 ///   the table report of `menu_items`, also when the step fails.
 ///
-/// A row that a rule of the target refuses (`MenuItem::import`) is handed to
-/// the writer as refused, which stops `apply` there and leaves it out of a dry
-/// run (ADR 0047 §2).
+/// A row that a rule of the target refuses, and every item under it
+/// ([`Menu::left_out`]), is handed to the writer as refused, which stops `apply`
+/// at the first and leaves them out of a dry run (ADR 0047 §2).
 ///
 /// # Errors
 ///
@@ -153,24 +164,38 @@ pub async fn import(
     parts: &mut ReportParts,
 ) -> Result<()> {
     let menu = &source.rows;
+    // The pages that a dry run left out: the pages step has run before.
+    let refused_pages: &[RowRefusal] = parts
+        .tables
+        .iter()
+        .find(|table| table.table == PAGES.table)
+        .map_or(&[], |table| &table.refused);
+    let refusals = menu.left_out(refused_pages);
+    let left_out: BTreeSet<NonZeroU32> = refusals.iter().map(|(id, _)| *id).collect();
     // Before D9 runs, so that the report of a run that D9 stops lists the
     // items without a position with the places that they would get. Its V9 is
     // "not run" until `check_order` has said how it ended.
-    let part = parts.menu.insert(MenuPart::new(menu));
+    let part = parts.menu.insert(MenuPart::new(menu, &left_out));
     let paths: BTreeMap<i64, PublicPath> = pages
         .iter()
         .filter_map(|page| Some((page.id.get().into(), page.path()?)))
         .collect();
-    let levels = menu.levels(&paths);
+    let levels = menu.levels(&paths, &left_out);
+    let placed = menu.placed(&left_out);
     let decisions = detector
-        .run(&Unpositioned, &levels, &mut parts.defects)
+        .run(&Unpositioned { left_out }, &levels, &mut parts.defects)
         .map_err(Error::msg)?;
 
     let mut table = EntityTable::new(source.read.clone(), &DIGESTS);
-    table.resolved = resolved(&levels);
+    table.resolved = resolved(&part.unpositioned);
+    for (id, rule) in refusals {
+        table.refuse(id, rule);
+    }
     let snapshot_at = writer.snapshot_at;
     let mut expected = ExpectedTimes::new(&TIME_COLUMNS);
-    for (item, position) in menu.placed() {
+    for (item, place) in placed {
+        // `left_out` holds every item that a rule refuses, so none is here. If
+        // one ever were, it would be a refused row and not a silent gap.
         let (snapshot, exempted) = match item.import() {
             Ok(imported) => imported,
             Err(refused) => {
@@ -178,7 +203,7 @@ pub async fn import(
                 continue;
             }
         };
-        let expected_cells = item.expected_cells(&snapshot, position, snapshot_at);
+        let expected_cells = item.expected_cells(&snapshot, place, snapshot_at);
         table.exempted.extend(exempted);
         let id = i64::from(item.id.get());
         expected
@@ -192,8 +217,8 @@ pub async fn import(
                 kind: Set(snapshot.kind.clone()),
                 page_id: Set(snapshot.page_id),
                 link: Set(snapshot.link.clone()),
-                parent_id: Set(item.parent.map(|parent| parent.get().into())),
-                position: Set(position),
+                parent_id: Set(place.parent.map(|parent| parent.get().into())),
+                position: Set(place.position),
                 created_at: Set(item.created_at.unwrap_or(snapshot_at).fixed_offset()),
                 updated_at: Set(item.updated_at.unwrap_or(snapshot_at).fixed_offset()),
                 created_by: Set(None),
@@ -211,7 +236,8 @@ pub async fn import(
     };
     writer.write(table, Some(times), &mut parts.tables).await?;
 
-    // The rows that a dry run left out, those of the foreign keys included.
+    // The rows that a dry run left out: the step's own and any other that the
+    // database refused.
     let refused: &[RowRefusal] = parts.tables.last().map_or(&[], |table| &table.refused);
     check_order(writer.txn, menu, &decisions, refused, part).await
 }

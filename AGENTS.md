@@ -268,11 +268,13 @@ first in their level and in the order in which the source stores them, so the
 session reads that one table without an `ORDER BY` and nothing may sort its
 rows on the way to the rule; `apply` goes on only while a
 `[[menu_unpositioned]]` entry pins exactly their order; a row that breaks a
-rule about the shape of the menu, such as a third level or a `page_link`
-without its page, stops both modes before the first table, while an unknown
-kind or a link that a save refuses refuses only its row, and with it the items
-under it; `page_id` stays on a `page_link` alone; and V9 compares the stored
-menu with the entries and the source's rows):
+rule about the shape of the menu, such as a third level or the place number of
+a sibling, stops both modes before the first table; a parent or a page that
+does not exist, or a link beside the page, stops `apply` there too, and in a
+dry run refuses only its row (ADR 0139), as an unknown kind or a link that a
+save refuses does in both modes, and with it the items under it; `page_id`
+stays on a `page_link` alone; and V9 compares the stored menu with the entries
+and the source's rows):
 bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
