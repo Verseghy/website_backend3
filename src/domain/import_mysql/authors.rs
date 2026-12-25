@@ -108,8 +108,8 @@ pub struct ImportedAuthors {
 
 /// The author of the source that is the generic one: the author called exactly
 /// [`GENERIC_AUTHOR_NAME`], the one with the lowest id if there are several
-/// (which of several is meant is awaiting the maintainer). `None` when there
-/// is none, so that the import has to add it.
+/// ("Yes, the oldest", research: DECISIONS R90 (D416)). `None` when there is
+/// none, so that the import has to add it.
 ///
 /// - `authors`: every author of the source.
 #[must_use]

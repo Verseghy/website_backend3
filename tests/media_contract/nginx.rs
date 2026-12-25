@@ -9,14 +9,16 @@
 //! the volume's `app/public`. Each run publishes on a free loopback port and
 //! uses its own container name, so runs in parallel do not collide. Beyond
 //! [`run`], it checks what only nginx must do: its probe, nothing outside
-//! `/storage`, both logs on stdout, no alarming log line, and the loopback
-//! `stub_status` listener of the media exporter ([`stub_status`]).
+//! `/storage`, both logs on stdout, no alarming log line, no referrer in the
+//! access log (ADR 0141), and the loopback `stub_status` listener of the media
+//! exporter ([`stub_status`]).
 //!
 //! It is `#[ignore]`d because it needs a container engine and pulls the
 //! image. The Test job runs it in its own step:
 //! `cargo nextest run --locked --workspace --all-targets --run-ignored only -E 'test(/^media_contract::nginx::/)'`.
 //! [`config`] reads the file itself, without an engine, in every test run:
-//! it shows where the file serves `stub_status`, whatever the request.
+//! it shows where the file serves `stub_status`, and that its access log
+//! names no referrer, whatever the request.
 
 use std::{
     fs,
@@ -29,7 +31,13 @@ use std::{
 
 use axum::http::{Method, StatusCode};
 
-use super::{HyperTransport, Origin, Server, Transport, fixtures::LINKS, http::Request, run, seed};
+use super::{
+    HyperTransport, Origin, Server, Transport,
+    fixtures::{ENTITY_IMAGE, LINKS, MISSING},
+    http::Request,
+    rules::storage_target,
+    run, seed,
+};
 use crate::support::{repository_root, time_limit};
 
 mod config;
@@ -85,10 +93,12 @@ async fn the_deployed_config_meets_the_media_contract() {
     let report = run(&transport, &origin, Server::Nginx).await;
     let mut failures = Vec::new();
     failures.extend(outside_storage(&transport, &origin).await);
+    failures.extend(shown_by_a_page(&transport, &origin).await);
     // Before the logs are read, so that its reads would show in them.
     failures.extend(stub_status::check(&container, &transport).await);
     let (stdout, stderr) = container.logs();
     failures.extend(stub_status::logged_reads(&stdout));
+    failures.extend(logged_pages(&stdout));
     let logs = format!("{stdout}{stderr}");
     failures.extend(
         logs.lines()
@@ -148,7 +158,7 @@ fn nginx_lines_are_told_from_an_engine_note() {
     for line in [
         "2026/10/25 16:02:39 [notice] 1#1: using the \"epoll\" event method",
         "2026/10/25 16:02:39 [emerg] 1#1: open() \"/tmp/nginx.pid\" failed",
-        "10.0.1.0 \"-\" [2026-10-25T15:54:11+00:00] \"GET /healthz HTTP/1.1\" 200 3 0.000 \"-\" \"x\"",
+        "10.0.1.0 \"-\" [2026-10-25T15:54:11+00:00] \"GET /healthz HTTP/1.1\" 200 3 0.000 \"x\"",
     ] {
         assert!(from_nginx(line), "{line}");
     }
@@ -281,6 +291,99 @@ async fn outside_storage(transport: &HyperTransport, origin: &Origin) -> Vec<Str
         }
     }
     failures
+}
+
+/// The word that somebody searched for on the page of [`PAGES`]. It is made
+/// up, and in no path of the fixture tree.
+const SEARCHED: &str = "Zqxterm";
+
+/// The addresses of two pages that show files of `/storage` on their own
+/// host: a list of the admin, which keeps its search in the query, and the
+/// search page of the public site, which has it in the path
+/// (public-api.md §7.2).
+const PAGES: [&str; 2] = [
+    "https://backend3.microshift.verseghy-gimnazium.net/admin/authors?filter=%7B%22q%22%3A%22Zqxterm%22%7D",
+    "https://verseghy-gimnazium.net/search/term/Zqxterm",
+];
+
+/// The `User-Agent` of the requests of [`shown_by_a_page`], so that
+/// [`logged_pages`] finds their lines.
+const PAGE_AGENT: &str = "media-contract-page";
+
+/// Asks for a file and for a missing one as a browser does for each of
+/// [`PAGES`], with the page's address in `Referer`. [`logged_pages`] then
+/// reads the log.
+async fn shown_by_a_page(transport: &HyperTransport, origin: &Origin) -> Vec<String> {
+    let mut failures = Vec::new();
+    for page in PAGES {
+        for (path, expected) in [
+            (ENTITY_IMAGE.path, StatusCode::OK),
+            (MISSING[0], StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::new(Method::GET, storage_target(path))
+                .header("referer", page)
+                .header("user-agent", PAGE_AGENT);
+            match transport.send(origin, &request).await {
+                Ok(response) if response.status == expected => {}
+                Ok(response) => failures.push(format!(
+                    "{request}: status must be {expected}, got {}",
+                    response.status
+                )),
+                Err(error) => failures.push(error),
+            }
+        }
+    }
+    failures
+}
+
+/// What is wrong with the log of the requests of [`shown_by_a_page`]: each
+/// has its line in the access log, and none says which page asked, because a
+/// page's address can hold what somebody searched for (ADR 0141).
+///
+/// - `stdout`: the container's standard output, where the access log goes.
+fn logged_pages(stdout: &str) -> Vec<String> {
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.contains(PAGE_AGENT))
+        .collect();
+    let mut problems = Vec::new();
+    // A file and a missing one for each page.
+    if lines.len() != 2 * PAGES.len() {
+        problems.push(format!(
+            "the access log must have one line for each of the {} requests from a page, got {lines:?}",
+            2 * PAGES.len()
+        ));
+    }
+    problems.extend(
+        lines
+            .iter()
+            .filter(|line| line.contains(SEARCHED) || line.contains("://"))
+            .map(|line| format!("the access log names the page that shows a file: {line}")),
+    );
+    problems
+}
+
+#[test]
+fn a_log_line_that_names_the_page_is_told() {
+    for page in PAGES {
+        assert!(page.contains(SEARCHED), "{page}");
+    }
+    let line = |referrer: &str| {
+        format!(
+            "10.0.1.0 \"-\" [2026-12-25T15:54:11+00:00] \"GET /storage/a.jpg HTTP/1.1\" 200 3 \
+             0.000 {referrer}\"{PAGE_AGENT}\"\n"
+        )
+    };
+    let clean = line("");
+    assert_eq!(logged_pages(&clean.repeat(4)), Vec::<String>::new());
+    // One that is missing, a page's whole address, and its host alone.
+    assert_eq!(logged_pages(&clean.repeat(3)).len(), 1);
+    for referrer in [PAGES[0], PAGES[1], "https://verseghy-gimnazium.net/"] {
+        let named = line(&format!("\"{referrer}\" "));
+        let problems = logged_pages(&format!("{}{named}", clean.repeat(3)));
+        assert_eq!(problems.len(), 1, "{referrer}");
+        assert!(problems[0].contains(referrer), "{problems:?}");
+    }
 }
 
 /// A name suffix that no other fixture directory or container of this suite

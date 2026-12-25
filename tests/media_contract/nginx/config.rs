@@ -1,8 +1,8 @@
-//! The static half of the `stub_status` checks: where
-//! `deploy/media/nginx.conf` names the directive, whatever path or `Host` a
-//! request carries (research: DECISIONS R15, D93).
+//! What `deploy/media/nginx.conf` itself shows, whatever a request carries:
+//! where it serves `stub_status` (research: DECISIONS R15, D93), and that its
+//! access log names no referrer (ADR 0141).
 //!
-//! The container test asks the running server, so it covers the requests it
+//! **`stub_status`.** The container test asks the running server, so it covers the requests it
 //! sends and no others. A configuration that served the page on port 8080
 //! under a path it does not try, or in a server that also listens on 8080
 //! under a `server_name` it does not send, would pass it. nginx serves the
@@ -19,6 +19,13 @@
 //! - no `*_pass` directive, because a proxy on 8080 to the loopback listener
 //!   would publish the page. The media server serves files only (ADR 0015
 //!   §1).
+//!
+//! **The referrer.** The page that shows a file can have what somebody
+//! searched for in its address, and a browser sends that address to the
+//! server of the file in `Referer`. [`referrer_problems`] requires that no
+//! directive names nginx's variable for the header, and that each access log
+//! has a format of this file, because nginx's predefined one has the
+//! referrer.
 //!
 //! [`parse`] reads nginx's configuration syntax the way nginx 1.26 tokenises
 //! it (`ngx_conf_read_token` in `src/core/ngx_conf_file.c`): words separated
@@ -432,6 +439,63 @@ pub(super) fn stub_status_problems(config: &[Directive]) -> Vec<String> {
     problems
 }
 
+/// What in `config` could write a request's `Referer` into the access log
+/// (ADR 0141): one message per breach, each naming its line where there is
+/// one.
+///
+/// nginx also names the referrer in each error-log line about a request.
+/// No directive changes that, so this check says nothing about `error_log`.
+///
+/// - `config`: the directives of `deploy/media/nginx.conf`, from [`parse`].
+pub(super) fn referrer_problems(config: &[Directive]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut formats = Vec::new();
+    let mut logs = Vec::new();
+    walk(config, &mut Vec::new(), &mut |ancestors, directive| {
+        // `$http_referer` or `${http_referer}`, in any case, as nginx reads a
+        // variable; in a format, or in a `map` whose variable a format has.
+        if directive
+            .text()
+            .to_ascii_lowercase()
+            .contains("http_referer")
+        {
+            problems.push(format!(
+                "line {}: `{}` names the referrer, the address of the page that shows the file, \
+                 which can hold what somebody searched for",
+                directive.line,
+                directive.text()
+            ));
+        }
+        match directive.name.as_str() {
+            "log_format" => formats.extend(directive.args.first()),
+            "access_log" => logs.push((
+                ancestors.last().is_some_and(|outer| outer.name == "http"),
+                directive,
+            )),
+            _ => {}
+        }
+    });
+    for (_, log) in &logs {
+        let own_format = log.args.get(1).is_some_and(|name| formats.contains(&name));
+        if log.args != ["off"] && !own_format {
+            problems.push(format!(
+                "line {}: `{}` must be `off` or name a log_format of this file: nginx's \
+                 predefined format has the referrer",
+                log.line,
+                log.text()
+            ));
+        }
+    }
+    if !logs.iter().any(|(in_http, _)| *in_http) {
+        problems.push(
+            "the http block has no access_log, so nginx writes one in its predefined format, \
+             which has the referrer"
+                .to_owned(),
+        );
+    }
+    problems
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -473,12 +537,15 @@ mod tests {
         }
     }
 
-    /// The problems of [`CONFIG`] with `from` replaced by `to` once; `from`
-    /// must occur in it.
-    fn problems_with(from: &str, to: &str) -> Vec<String> {
+    /// [`CONFIG`] with `from` replaced by `to` once; `from` must occur in it.
+    fn config_with(from: &str, to: &str) -> Vec<Directive> {
         assert!(CONFIG.contains(from), "{from:?} is not in nginx.conf");
-        let changed = CONFIG.replacen(from, to, 1);
-        stub_status_problems(&parse(&changed).expect("the changed file parses"))
+        parse(&CONFIG.replacen(from, to, 1)).expect("the changed file parses")
+    }
+
+    /// The `stub_status` problems of [`config_with`].
+    fn problems_with(from: &str, to: &str) -> Vec<String> {
+        stub_status_problems(&config_with(from, to))
     }
 
     #[test]
@@ -587,6 +654,69 @@ mod tests {
             ("return 200 \"ok\\n\";", "return 200 \"stub_status; }\";"),
         ] {
             assert_eq!(problems_with(from, to), Vec::<String>::new(), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn the_access_log_names_no_referrer() {
+        let config = parse(CONFIG).expect("deploy/media/nginx.conf parses");
+        assert_eq!(referrer_problems(&config), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_access_log_with_the_referrer_is_refused() {
+        const LOG: &str = "access_log /dev/stdout media;";
+        for (from, to, message) in [
+            // In the format, in each way nginx reads a variable, and through
+            // a map.
+            (
+                "\"$request\" $status",
+                "\"$request\" \"$http_referer\" $status",
+                "names the referrer",
+            ),
+            (
+                "\"$request\" $status",
+                "\"$request\" \"${HTTP_REFERER}\" $status",
+                "names the referrer",
+            ),
+            (
+                "map $status $media_nosniff {",
+                "map $request $page {\n        default $http_referer;\n    }\n\n    \
+                 map $status $media_nosniff {",
+                "names the referrer",
+            ),
+            // nginx's predefined format: by default, by its name, in one
+            // location, and with no access_log at all.
+            (LOG, "access_log /dev/stdout;", "predefined format"),
+            (LOG, "access_log /dev/stdout combined;", "predefined format"),
+            (
+                "location = /healthz {",
+                "location = /healthz {\n            access_log /dev/stdout;",
+                "predefined format",
+            ),
+            (LOG, "", "the http block has no access_log"),
+        ] {
+            let problems = referrer_problems(&config_with(from, to));
+            assert!(
+                problems.iter().any(|problem| problem.contains(message)),
+                "{to:?}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_referrer_in_a_comment_and_a_log_that_is_off_are_no_problem() {
+        const LOG: &str = "access_log /dev/stdout media;";
+        for to in [
+            "# $http_referer\n    access_log /dev/stdout media;",
+            "access_log /dev/stdout media buffer=8k;",
+            "access_log off;",
+        ] {
+            assert_eq!(
+                referrer_problems(&config_with(LOG, to)),
+                Vec::<String>::new(),
+                "{to:?}"
+            );
         }
     }
 
@@ -724,7 +854,8 @@ mod tests {
 
         #[test]
         fn the_reader_never_panics(text in "\\PC*") {
-            let _ = parse(&text).map(|config| stub_status_problems(&config));
+            let _ = parse(&text)
+                .map(|config| (stub_status_problems(&config), referrer_problems(&config)));
         }
     }
 }

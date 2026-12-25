@@ -189,8 +189,8 @@ pub const UNLINKED_PAGES_TEXT: &str = "Ezekre az oldalakra nem mutat sem menüpo
 
 /// What stands above the table of D2: that every post needs an author, who
 /// the proposed one is, and that a number is an author's id, because the sheet
-/// holds no person's name (data-migration.md §8.1, §8.2; the wording is
-/// awaiting the maintainer).
+/// holds no person's name (data-migration.md §8.1, §8.2; confirmed as written:
+/// research: DECISIONS R90 (D414)).
 pub const MISSING_AUTHORS_TEXT: &str = "Ezeknek a közzétett bejegyzéseknek nincs szerzőjük, az új \
                                         honlapon viszont minden közzétett bejegyzésnek van. A \
                                         szerkesztők mindegyiknél megírják, ki a szerzője. Ha ezt \
@@ -200,8 +200,8 @@ pub const MISSING_AUTHORS_TEXT: &str = "Ezeknek a közzétett bejegyzéseknek ni
                                         megoldás egy szám, az a megadott szerző azonosítója.";
 
 /// What stands above the table of D3: that the editors choose the image and
-/// set it themselves, and until when (data-migration.md §8.1; the wording is
-/// awaiting the maintainer).
+/// set it themselves, and until when (data-migration.md §8.1; confirmed as
+/// written: research: DECISIONS R90 (D415)).
 pub const MISSING_INDEX_IMAGES_TEXT: &str = "Ezeknek a közzétett bejegyzéseknek hiányzik vagy \
                                              eredetileg hiányzott az indexképük. Az import nem tud \
                                              képet választani, és közzétett bejegyzést indexkép \

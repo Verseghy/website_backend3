@@ -85,6 +85,11 @@ use crate::{
 /// The path prefix of the admin UI (ADR 0014).
 pub const ADMIN_PREFIX: &str = "/admin";
 
+/// The routes of the admin UI, each [`ADMIN_PREFIX`] or below it: [`router`]
+/// mounts these and no other. The address of a screen can hold what somebody
+/// searched for, so `super::logger` hides the query of each of them.
+pub const ROUTES: [&str; 3] = ["/admin", "/admin/", "/admin/{*path}"];
+
 /// The file every client route and `/admin` itself answer with.
 pub const INDEX_FILE: &str = "index.html";
 
@@ -107,10 +112,16 @@ pub const ADMIN_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 
 
 /// The security headers that every `/admin` response carries, overriding the
 /// global API values (ADR 0023 §6).
+///
+/// The referrer policy is `strict-origin` (ADR 0141): the address of a list
+/// holds what somebody searched for, and a browser would otherwise send it
+/// in `Referer` with each request to the admin's own host, where the media
+/// server answers `/storage`. Never `no-referrer`: the `Origin` of the
+/// admin's writes would be `null`, and each would be refused (ADR 0044).
 pub const ADMIN_SECURITY_HEADERS: &[(&str, &str)] = &[
     ("content-security-policy", ADMIN_CONTENT_SECURITY_POLICY),
     ("x-frame-options", "DENY"),
-    ("referrer-policy", "strict-origin-when-cross-origin"),
+    ("referrer-policy", "strict-origin"),
     (
         "permissions-policy",
         "camera=(), microphone=(), geolocation=(), payment=()",
@@ -244,10 +255,11 @@ where
 
     // `get` also answers HEAD; every other method gets axum's 405 with an
     // `Allow` header and no `Cache-Control`, as the routing table requires.
-    let mut router = Router::new()
-        .route(ADMIN_PREFIX, get(serve))
-        .route(&format!("{ADMIN_PREFIX}/"), get(serve))
-        .route(&format!("{ADMIN_PREFIX}/{{*path}}"), get(serve))
+    let mut router = ROUTES
+        .into_iter()
+        .fold(Router::new(), |router, route| {
+            router.route(route, get(serve))
+        })
         .with_state(ui);
     for (name, value) in ADMIN_SECURITY_HEADERS {
         router = router.layer(SetResponseHeaderLayer::overriding(
@@ -412,6 +424,18 @@ mod tests {
     }
 
     #[test]
+    fn every_route_is_the_prefix_or_below_it() {
+        assert_eq!(ROUTES[0], ADMIN_PREFIX);
+        for route in ROUTES {
+            let rest = route.strip_prefix(ADMIN_PREFIX);
+            assert!(
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
     fn the_csp_matches_adr_0023() {
         // ADR 0023 §6's value, with `data:` dropped from img-src as §6 directs
         // once the CSP-violation E2E passes without it.
@@ -427,8 +451,9 @@ mod tests {
 
     #[test]
     fn the_other_security_headers_match_adr_0023() {
-        // The rest of ADR 0023 §6's table. The request tests compare the
-        // answers with the constant, so the values are written out here.
+        // The rest of ADR 0023 §6's table, whose referrer policy ADR 0141
+        // amends. The request tests compare the answers with the constant, so
+        // the values are written out here.
         let (csp, others) = ADMIN_SECURITY_HEADERS.split_first().expect("headers");
         assert_eq!(
             *csp,
@@ -438,7 +463,7 @@ mod tests {
             others,
             [
                 ("x-frame-options", "DENY"),
-                ("referrer-policy", "strict-origin-when-cross-origin"),
+                ("referrer-policy", "strict-origin"),
                 (
                     "permissions-policy",
                     "camera=(), microphone=(), geolocation=(), payment=()"

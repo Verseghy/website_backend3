@@ -10,7 +10,8 @@
 //! `DB_LOGGING` turns on in development, writes the statement with
 //! placeholders. The address of another public list stays in the span as it
 //! was sent. `super::public_post_preview` has the same tests for a preview
-//! token. Every value is invented.
+//! token, and `super::admin_search_log` for the admin's searches, with the
+//! helpers of this module. Every value is invented.
 
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -39,7 +40,7 @@ use crate::support::{public_get, test_server, with_app, with_server};
 
 /// What the visitor searches for: accents, spaces, `&` and `%`, each of which
 /// an address writes in another way.
-const TERM: &str = "Titkos őszi vásár & 50% zsákbamacska";
+pub(super) const TERM: &str = "Titkos őszi vásár & 50% zsákbamacska";
 
 /// Parts of [`TERM`] in lower case, none of which a line has otherwise. Two
 /// are ASCII, so they also show in an encoding that [`holds_the_term`] does
@@ -48,7 +49,7 @@ const PARTS: [&str; 5] = ["titkos", "bamacska", "őszi", "vásár", "50%"];
 
 /// Whether `text` holds a part of [`TERM`], as it is or as an address writes
 /// it: percent-encoded, with `+` or `%20` for a space.
-fn holds_the_term(text: &str) -> bool {
+pub(super) fn holds_the_term(text: &str) -> bool {
     let spaced = text.replace('+', " ");
     let decoded = percent_decode_str(&spaced).decode_utf8_lossy();
     [text, &*decoded].into_iter().any(|text| {
@@ -82,31 +83,87 @@ fn searches() -> Vec<String> {
 }
 
 /// The lines that `log` captured, each checked to hold nothing of [`TERM`],
-/// and to name the search without its query in every span of Loco's logger.
+/// and to show `path` with `redacted` as its query in every span of Loco's
+/// logger.
 ///
+/// - `path`: the path that the request was sent to, without a trailing slash.
 /// - `context`: the request, for the failure message.
-fn lines_without_the_term(log: &Log, context: &str) -> Vec<Value> {
+pub(super) fn lines_without_the_term(log: &Log, path: &str, context: &str) -> Vec<Value> {
     let lines = log.take();
     for (text, line) in &lines {
         assert!(!holds_the_term(text), "{context}: {text}");
         if let Some(uri) = logged_uri(line) {
-            assert_eq!(
-                uri,
-                &json!(format!("{SEARCH_ROUTE}?redacted")),
-                "{context}: {text}"
-            );
+            assert_eq!(uri, &json!(format!("{path}?redacted")), "{context}: {text}");
         }
     }
     lines.into_iter().map(|(_, line)| line).collect()
 }
 
+/// Asserts what the lines of one request say besides: the last is the request
+/// log's, with `route`, and an answer of 500 and above, and no other, has one
+/// line of the framework, in its span, with the status and the time.
+///
+/// - `lines`: the lines, from [`lines_without_the_term`].
+/// - `route`: the template of the route that answered.
+/// - `status`: the status of the answer.
+/// - `context`: the request, for the failure message.
+pub(super) fn assert_request_lines(
+    lines: &[Value],
+    route: &str,
+    status: StatusCode,
+    context: &str,
+) {
+    let answered = lines.last().expect("the line of the request log");
+    assert_eq!(answered["fields"]["message"], "request answered");
+    assert_eq!(answered["fields"]["route"], route, "{context}");
+    let failures: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["target"] == "tower_http::trace::on_failure")
+        .collect();
+    if status.is_server_error() {
+        let [failure] = failures[..] else {
+            panic!("{context}: one line of the framework expected: {lines:?}");
+        };
+        let fields = &failure["fields"];
+        assert_eq!(fields["message"], "response failed", "{context}");
+        assert_eq!(
+            fields["classification"],
+            json!(format!("Status code: {status}")),
+            "{context}"
+        );
+        assert!(fields["latency"].is_string(), "{context}: {fields}");
+        assert!(logged_uri(failure).is_some(), "{context}: {failure}");
+    } else {
+        assert!(failures.is_empty(), "{context}: {failures:?}");
+    }
+}
+
 /// The address in the span of Loco's logger, on a line that has the span.
-fn logged_uri(line: &Value) -> Option<&Value> {
+pub(super) fn logged_uri(line: &Value) -> Option<&Value> {
     line["spans"]
         .as_array()?
         .iter()
         .find(|span| span["name"] == "http-request")
         .map(|span| &span["http.uri"])
+}
+
+/// Asserts that `lines` have the database driver's line about a search, whose
+/// statement has a placeholder for the term.
+///
+/// - `lines`: the lines, from [`lines_without_the_term`], which found no term.
+/// - `context`: the request, for the failure message.
+pub(super) fn assert_search_statement(lines: &[Value], context: &str) {
+    let statements: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["target"] == "sqlx::query")
+        .map(|line| &line["fields"]["db.statement"])
+        .collect();
+    assert!(
+        statements.iter().any(|sql| sql
+            .as_str()
+            .is_some_and(|sql| sql.contains("unaccent") && sql.contains("$1"))),
+        "{context}: {lines:?}"
+    );
 }
 
 /// Sends every one of [`searches`] at the level of production and at `trace`,
@@ -123,30 +180,8 @@ async fn assert_no_term(server: &TestServer, ctx: &AppContext, status: StatusCod
             assert_eq!(response.status_code(), status, "{context}");
             assert!(!holds_the_term(&response.text()), "{context}");
 
-            let lines = lines_without_the_term(&log, &context);
-            let answered = lines.last().expect("the line of the request log");
-            assert_eq!(answered["fields"]["message"], "request answered");
-            assert_eq!(answered["fields"]["route"], SEARCH_ROUTE, "{context}");
-            let failures: Vec<&Value> = lines
-                .iter()
-                .filter(|line| line["target"] == "tower_http::trace::on_failure")
-                .collect();
-            if status.is_server_error() {
-                let [failure] = failures[..] else {
-                    panic!("{context}: one line of the framework expected: {lines:?}");
-                };
-                let fields = &failure["fields"];
-                assert_eq!(fields["message"], "response failed", "{context}");
-                assert_eq!(
-                    fields["classification"],
-                    json!(format!("Status code: {status}")),
-                    "{context}"
-                );
-                assert!(fields["latency"].is_string(), "{context}: {fields}");
-                assert!(logged_uri(failure).is_some(), "{context}: {failure}");
-            } else {
-                assert!(failures.is_empty(), "{context}: {failures:?}");
-            }
+            let lines = lines_without_the_term(&log, SEARCH_ROUTE, &context);
+            assert_request_lines(&lines, SEARCH_ROUTE, status, &context);
             if matches!(level, LogLevel::Trace) {
                 // The framework's lines about every request, in the span.
                 assert!(lines.iter().any(|line| logged_uri(line).is_some()));
@@ -203,7 +238,7 @@ async fn a_search_that_is_refused_for_a_parameter_logs_no_term_either() {
             let response = public_get(&server, &format!("{SEARCH_ROUTE}?{query}")).await;
             drop(guard);
             assert_eq!(response.status_code(), StatusCode::BAD_REQUEST, "{query}");
-            let lines = lines_without_the_term(&log, &query);
+            let lines = lines_without_the_term(&log, SEARCH_ROUTE, &query);
             assert!(lines.iter().any(|line| logged_uri(line).is_some()));
         }
     })
@@ -254,18 +289,9 @@ async fn the_database_driver_logs_a_search_with_a_placeholder_for_its_term() {
         pool.close().await.expect("close the second pool");
         for (status, log) in searched {
             assert_eq!(status, StatusCode::OK);
-            let lines = lines_without_the_term(&log, "a search with a logged statement");
-            let statements: Vec<&Value> = lines
-                .iter()
-                .filter(|line| line["target"] == "sqlx::query")
-                .map(|line| &line["fields"]["db.statement"])
-                .collect();
-            assert!(
-                statements.iter().any(|sql| sql
-                    .as_str()
-                    .is_some_and(|sql| sql.contains("unaccent") && sql.contains("$1"))),
-                "{lines:?}"
-            );
+            let context = "a search with a logged statement";
+            let lines = lines_without_the_term(&log, SEARCH_ROUTE, context);
+            assert_search_statement(&lines, context);
         }
     })
     .await;

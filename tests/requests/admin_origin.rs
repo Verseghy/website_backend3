@@ -590,7 +590,7 @@ async fn a_context_without_an_admin_origin_lets_no_checked_write_through() {
 }
 
 #[test]
-fn the_admin_pages_let_their_writes_carry_the_admin_origin() {
+fn the_admin_pages_send_their_origin_and_no_address() {
     // Under the Fetch standard, a same-origin `POST` carries the page's
     // origin unless the page's referrer policy is `no-referrer`, which turns
     // it into `null`; with `same-origin` or a `strict-*` policy it is the
@@ -598,9 +598,14 @@ fn the_admin_pages_let_their_writes_carry_the_admin_origin() {
     // admin's own writes therefore depend on the policy its pages are served
     // with (ADR 0023 §6): `no-referrer` there would refuse every write of the
     // admin. The E2E sign-out pins the header a real browser sends.
+    //
+    // `strict-origin` is the policy that also keeps a page's address out of
+    // `Referer` on every request, those to its own host included. The address
+    // of a list holds what was searched for (ADR 0141), and the media server,
+    // on the same host, gets the header with each image of the list.
     let policy = ADMIN_SECURITY_HEADERS
         .iter()
         .find(|(name, _)| *name == "referrer-policy")
         .map(|(_, value)| *value);
-    assert_eq!(policy, Some("strict-origin-when-cross-origin"));
+    assert_eq!(policy, Some("strict-origin"));
 }
