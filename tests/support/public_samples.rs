@@ -52,6 +52,7 @@ use std::collections::BTreeSet;
 use backend3::controllers::v1::{
     archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
     authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
+    banners::ROUTE as BANNERS_ROUTE,
     canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
     colleagues::ROUTE as COLLEAGUES_ROUTE,
     events::ROUTE as EVENTS_ROUTE,
@@ -438,6 +439,15 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[],
         query: &[],
         fixtures: &["Notices"],
+        rows: Rows::Twinned,
+    },
+    // The partner banners (public-api.md §7.15): the three of `Banners` that
+    // are shown, each with its twin. No parameters.
+    RouteSamples {
+        route: BANNERS_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Banners"],
         rows: Rows::Twinned,
     },
 ];

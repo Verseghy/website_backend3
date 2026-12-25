@@ -101,8 +101,8 @@ pub const HEIGHT_MAX: i64 = 1000;
 /// starts with a single `/` and holds no white space or control character
 /// (`super::menu::is_internal_link`; today's banners link `/pages/<slug>`,
 /// public-api.md §6.12), or an address with a host
-/// (`super::menu::is_external_link`). Otherwise the link is stored as
-/// typed, so the editor sees the address that the site gets.
+/// (`super::menu::is_external_link`), both through [`is_link`]. Otherwise the
+/// link is stored as typed, so the editor sees the address that the site gets.
 ///
 /// # Errors
 ///
@@ -111,11 +111,27 @@ pub const HEIGHT_MAX: i64 = 1000;
 /// neither shape.
 pub fn check_link(raw: &str) -> Result<String, FieldError> {
     let link = input::required_text(LINK_FIELD, raw, LINK_MAX_CHARS)?;
-    if menu::is_internal_link(&link) || menu::is_external_link(&link) {
+    if is_link(&link) {
         Ok(link)
     } else {
         Err(FieldError::new(LINK_FIELD, FieldRule::InvalidLink))
     }
+}
+
+/// Whether `text` has one of the two forms of a banner's link: a path of the
+/// public site (`super::menu::is_internal_link`) or an absolute `http` or
+/// `https` address (`super::menu::is_external_link`).
+///
+/// - `text`: the link as it is, neither trimmed nor checked; an empty or a
+///   padded one has neither form.
+///
+/// The length is not looked at. A save checks the form with it
+/// ([`check_link`], which limits the length too), and so does the public API
+/// before it sends a stored link (`super::public_banners`), because the table
+/// has no CHECK on the form.
+#[must_use]
+pub fn is_link(text: &str) -> bool {
+    menu::is_internal_link(text) || menu::is_external_link(text)
 }
 
 /// The fields of a banner save, checked: what a create or an update writes,
@@ -391,6 +407,7 @@ mod tests {
             "HTTPS://Example.org/Ő",
         ] {
             assert_eq!(check_link(link), Ok(link.to_owned()), "{link}");
+            assert!(is_link(link), "{link}");
         }
         for link in [
             "pages/partner",
@@ -410,7 +427,10 @@ mod tests {
                 refused(LINK_FIELD, FieldRule::InvalidLink),
                 "{link}"
             );
+            assert!(!is_link(link), "{link}");
         }
+        assert!(!is_link(""));
+        assert!(!is_link(" /a"));
         assert_eq!(check_link("  "), refused(LINK_FIELD, FieldRule::Required));
         assert_eq!(
             check_link("/a\0"),
@@ -677,9 +697,13 @@ mod tests {
             match input::required_text(LINK_FIELD, &raw, LINK_MAX_CHARS) {
                 Err(error) => prop_assert_eq!(checked, Err(error)),
                 Ok(text) if menu::is_internal_link(&text) || menu::is_external_link(&text) => {
+                    prop_assert!(is_link(&text));
                     prop_assert_eq!(checked, Ok(text));
                 }
-                Ok(_) => prop_assert_eq!(checked, refused(LINK_FIELD, FieldRule::InvalidLink)),
+                Ok(text) => {
+                    prop_assert!(!is_link(&text));
+                    prop_assert_eq!(checked, refused(LINK_FIELD, FieldRule::InvalidLink));
+                }
             }
         }
 

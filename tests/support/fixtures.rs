@@ -68,6 +68,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+pub mod banners;
 mod bodies;
 pub mod canteen_days;
 pub mod colleagues;
@@ -322,6 +323,10 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Notices",
         load: notices::load,
+    },
+    Fixture {
+        name: "Banners",
+        load: banners::load,
     },
 ];
 

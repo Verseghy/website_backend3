@@ -10,6 +10,12 @@
 //! routes and the global trash read a banner's revisions, entries and label
 //! through its [`Trashable`] impl (recipes 13 and 14 of the project skill).
 //!
+//! **Visible on the home page** is a live banner whose `visible` flag is set.
+//! [`Model::live_public_banners`], the read of the public `GET /banners`, is
+//! the one place that states that rule (public-api.md §3, §7.15), over the
+//! flag that the admin's list and form show and set; the order of the answer,
+//! and what it does with a wrong row, are `crate::domain::public_banners`'s.
+//!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
 //! [`crate::domain::banners::BannerInput`], the only value they write besides
@@ -107,6 +113,7 @@ use crate::domain::{
     activity::{Action, Actor},
     banners::{BannerInput, BannerRevision},
     list_query::ListQuery,
+    public_banners::StoredBanner,
     revision::{Reason, RevisionSnapshot},
     tree::{self, MoveError, PositionChange, Sibling},
 };
@@ -151,6 +158,25 @@ impl Versioned for Entity {
 
     fn updated_at_column() -> Column {
         Column::UpdatedAt
+    }
+}
+
+impl From<Model> for StoredBanner {
+    /// The row as the rules of the public banners read it, without its flag,
+    /// which the read has applied, and its audit columns. The conversion is
+    /// here, because `crate::domain` knows nothing of the database (ADR
+    /// 0008).
+    ///
+    /// - `row`: the stored banner.
+    fn from(row: Model) -> Self {
+        Self {
+            id: row.id,
+            image: row.image,
+            alt: row.alt,
+            link: row.link,
+            height: row.height,
+            position: row.position,
+        }
     }
 }
 
@@ -408,6 +434,31 @@ impl Model {
     #[must_use]
     pub fn find_live() -> Select<Entity> {
         Entity::find().filter(Column::DeletedAt.is_null())
+    }
+
+    /// The banners that the public site shows, in no particular order:
+    /// `crate::domain::public_banners::public_banners` orders them
+    /// (public-api.md §3, §7.15).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    ///
+    /// A banner is shown while it is live and its `visible` flag is set. One
+    /// query, however many banners there are: an editor enters each one by
+    /// hand, so the table fits in a page or two, which PostgreSQL reads
+    /// faster than an index.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_public_banners<C>(db: &C) -> ModelResult<Vec<StoredBanner>>
+    where
+        C: ConnectionTrait,
+    {
+        let rows = Self::find_live()
+            .filter(Column::Visible.eq(true))
+            .all(db)
+            .await?;
+        Ok(rows.into_iter().map(StoredBanner::from).collect())
     }
 
     /// The select of every banner in the trash.

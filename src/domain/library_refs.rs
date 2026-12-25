@@ -8,7 +8,8 @@
 //! picker hands over, never an address: the admin API answers the address
 //! that the admin shows beside it with [`file_src`], over
 //! `super::storage_rules::library_file_url`, and the public API builds its
-//! own with `media.public_base_url` (public-api.md §2.3). The file is a
+//! own with `media.public_base_url` (public-api.md §2.3), each only for a
+//! path that names a file ([`stored_file`]). The file is a
 //! media-library file, not an owned file, so no purge removes it (ADR 0011
 //! §6).
 //!
@@ -233,10 +234,24 @@ pub fn pdf_content(field: &'static str, head: Option<&[u8]>) -> Result<(), Field
 /// file as missing rather than an address that leads nowhere.
 #[must_use]
 pub fn file_src(stored: &str) -> Option<String> {
+    stored_file(stored).map(|path| library_file_url(&path))
+}
+
+/// The path of a stored file of the media library, or `None` for a stored
+/// value that is no file's path of the library, `uploads` itself included,
+/// which no save writes.
+///
+/// - `stored`: the stored path, such as `uploads/partnerek/logo.png`.
+///
+/// Both APIs ask it before they send an address: the admin's ([`file_src`])
+/// and the public API's (`super::public_banners`), so a file that the admin
+/// shows as missing is none that the public site gets an address of. Whether
+/// the file is on the volume is not asked.
+#[must_use]
+pub fn stored_file(stored: &str) -> Option<UploadsPath> {
     UploadsPath::parse(stored)
         .ok()
         .filter(|path| path.segments().count() >= 2)
-        .map(|path| library_file_url(&path))
 }
 
 #[cfg(test)]
@@ -487,6 +502,15 @@ mod tests {
             "uploads/.rejtett.png",
         ] {
             assert_eq!(file_src(stored), None, "{stored}");
+            assert_eq!(stored_file(stored), None, "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_stored_file_is_its_path_byte_for_byte_whatever_its_folder_and_type() {
+        for stored in ["uploads/a.png", "uploads/régi képek/Terv (1).docx"] {
+            let file = stored_file(stored).expect(stored);
+            assert_eq!(file.as_str(), stored);
         }
     }
 
@@ -589,6 +613,7 @@ mod tests {
             let file = UploadsPath::parse(&stored)
                 .ok()
                 .filter(|path| path.segments().count() >= 2);
+            prop_assert_eq!(&stored_file(&stored), &file);
             match file_src(&stored) {
                 Some(src) => {
                     prop_assert!(file.is_some());

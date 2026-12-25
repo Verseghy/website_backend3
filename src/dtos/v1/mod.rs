@@ -9,6 +9,8 @@
 //!
 //! - [`archive`]: the `ArchiveMonth` of `GET /api/v1/archive` and the path
 //!   parameters of a month, which the events share (public-api.md §6.5).
+//! - [`banners`]: the `Banner` of `GET /api/v1/banners` (public-api.md
+//!   §6.12).
 //! - [`canteen`]: the `CanteenDay` and `CanteenMenu` of
 //!   `GET /api/v1/canteen/{isoYear}/{isoWeek}`, the `CurrentCanteenWeeks` of
 //!   `GET /api/v1/canteen/current` with its two `CanteenWeek`s, and the path
@@ -43,6 +45,7 @@
 
 pub mod archive;
 pub mod authors;
+pub mod banners;
 pub mod canteen;
 pub mod colleagues;
 pub mod error;

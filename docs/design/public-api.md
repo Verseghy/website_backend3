@@ -122,7 +122,7 @@ Rules:
 - `media.public_base_url` is a required configuration value without a trailing slash. It sits beside `media.root`, `media.tmp_dir` and `media.trash_dir` in the media settings of [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §3, which use the same name. It is passed explicitly to the code that builds URLs; it is never read from the environment inside that code (engineering standard, [ADR 0008](adr/0008-code-layout-a-pure-src-domain-beside-loco-models.md)). Startup fails with a clear message when it is missing, is not an absolute URL, or ends with a slash. In production it is `https://backend.microshift.verseghy-gimnazium.net/storage`, the value backend2 uses today, because the Angular `environment.origin`, the service worker's `images` group and cached `og:image` URLs all point there (research: SYNTHESIS §5.15.1, §5.17.3).
 - Each path segment is percent-encoded as an RFC 3986 path segment (unreserved characters kept, everything else as UTF-8 `%XX`); `/` separators are kept. Media-library paths contain spaces, accents, brackets and parentheses (research: SYNTHESIS §5.15.2). The legacy hex names contain only unreserved characters, so their URLs are byte-identical to backend2's.
 - The URL for every imported row equals backend2's URL for that row. A rehearsal check verifies this (section 16.4).
-- A missing file reference is `null`, never a directory URL (DEC-5d). As built, a stored value names no file when the path rule of `media_rules::relative_segments` refuses it: an empty value, an absolute one (a leading `/`), or one with a segment that is empty (`a//b`, a trailing `/`), starts with a dot (`.`, `..`, `.kep.jpg`, which the media server never serves, [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §1), holds a backslash or a control character, or is longer than 255 bytes. Such a value is answered as `null` with a warning, logged once per row and process (`controllers::row_warnings`, which the admin shares for its own warnings about such values; research: DECISIONS R77 (D358)), so that a repeated request does not repeat it. backend3 never stores one; it guards against a row changed outside backend3.
+- A missing file reference is `null`, never a directory URL (DEC-5d). As built, a stored value names no file when the path rule of `media_rules::relative_segments` refuses it: an empty value, an absolute one (a leading `/`), or one with a segment that is empty (`a//b`, a trailing `/`), starts with a dot (`.`, `..`, `.kep.jpg`, which the media server never serves, [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §1), holds a backslash or a control character, or is longer than 255 bytes. Such a value is answered as `null`, or, for a banner, whose `image` is never `null`, by leaving the banner out (7.15, whose path rule is stricter), with a warning, logged once per row and process (`controllers::row_warnings`, which the admin shares for its own warnings about such values; research: DECISIONS R77 (D358)), so that a repeated request does not repeat it. backend3 never stores one; it guards against a row changed outside backend3.
 
 ### 2.4 HTML content
 
@@ -505,10 +505,10 @@ Partner banners replace the three hard-coded images on the home page, each of wh
 | Field | Type | Rule |
 |---|---|---|
 | `id` | int | — |
-| `image` | string | Absolute URL (2.3). |
-| `alt` | string | Alternative text, never empty. |
-| `link` | string | A site-relative path (today all three point at `/pages/<slug>`) or an absolute URL. |
-| `height` | int? | Display height in CSS pixels, or `null` for the image's natural height. Two of today's banners set one. |
+| `image` | string | Absolute URL (2.3), never `null`. |
+| `alt` | string | Alternative text, plain text as stored, never empty. |
+| `link` | string | As stored: a site-relative path that starts with one `/` (today all three point at `/pages/<slug>`) or an absolute `http` or `https` URL. |
+| `height` | int? | Display height in CSS pixels, 1 to 1000, or `null` for the image's natural height. Two of today's banners set one. |
 
 ### 6.13 `SiteSettings` (release 1)
 
@@ -883,7 +883,15 @@ Serves the partner banners on the home page. No parameters.
 
 Response `200`: `Banner[]` of visible banners (section 3), ordered by the editor-defined position, then id. [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) seeds today's three banners at the cut-over.
 
-Tests: order; a hidden banner and a trashed banner are absent; an image path with spaces and accents is percent-encoded.
+As built (`src/domain/public_banners.rs`, `src/controllers/v1/banners.rs`):
+
+- The rule of section 3 is in one place, the query that reads the visible banners (`banners::Model::live_public_banners`), over the flag that the admin shows and sets.
+- The order does not rely on the dense positions of [ADR 0082](adr/0082-the-partner-banners-order-kept-dense-not-a-content-update.md): a gap changes nothing, and two banners at one position, which a unique index keeps out, go by their id.
+- One query reads the banners, however many there are. There is no server cache, so a save, a move or a delete in the admin is in the next answer.
+- The admin refuses a banner without an alternative text, one with a link that is neither a path of the site nor an absolute `http` or `https` URL with a host, and one whose image is no image file of the media library, but no constraint of the table does: its `alt` is only `NOT NULL`, and its `image` only starts with `uploads/`. A banner written by hand with an empty `alt` (white space alone included), with such a link or with an image path that names no file is left out of the answer and logged once per process with its id and never its texts, as a menu item is (7.11), so no answer has an empty `alt` or a `javascript:` address, and one wrong row does not take the other banners away. The image path must be one that the media library can name (`library_refs::stored_file`). That is stricter than the rule of 2.3: a segment that hides a `/`, a `\`, a NUL or a leading dot behind percent-encoding (`%2F`, `%5C`, `%00`, a leading `%2E`) leaves the banner out too. The admin shows the image of such a path as missing. The lengths that a save limits are not checked again, so a longer `alt` or `link` is sent as stored. Whether the file is on the volume is not asked, as for every other image (2.3).
+- A row that the table's CHECKs refuse, one with an image outside `uploads/` or a height outside 1 to 1000, is a `500` whose log line names the row.
+
+Tests: order; two banners at one position go by their id; a hidden banner and a trashed banner are absent; an image path with spaces and accents is percent-encoded; the members are exactly those of 6.12; a move, an edit, a delete and a restore are in the next answer with a new `ETag`; a text with `<` and `&` is sent as stored; a banner with an empty `alt`, with a link of neither form or with an image that names no file is left out, and logged once.
 
 ### 7.16 `GET /settings` (release 1)
 
@@ -971,7 +979,7 @@ Paged lists are capped per request. Every other list has the stated bound in the
 | `/menu` | no | — | — | 2 levels; 23 items |
 | `/colleagues` | no | — | — | 70 |
 | `/notices` | no | — | — | unexpired notices only (section 3); no cap, because only editors enter them; none at the cut-over |
-| `/banners` | no | — | — | editor-curated; three at the cut-over |
+| `/banners` | no | — | — | visible banners only (section 3); no cap, because only editors enter them; three at the cut-over |
 | `/diaktoll` | no | — | the 100 newest issues | one issue at the cut-over |
 | `q` | — | — | 200 characters | — |
 
@@ -1265,7 +1273,7 @@ Each fixture is registered under its name in this section's tables in `tests/sup
 | Fixture | Shape | Pins |
 |---|---|---|
 | Notices | one `high` with a future expiry, one `medium` without expiry and a newer one that expires a second after the test's "now", one `low`, one expired, one that expires exactly at the test's "now", one in the trash; expiries in winter and in summer; ids in an order other than the answer's | filter, order, UTC rendering |
-| Banners | three visible banners whose positions differ from id order, one hidden, one in the trash, one image path with a space and an accent | order, visibility, URL encoding |
+| Banners | three visible banners whose positions differ from id order and leave a gap, one hidden and one in the trash at places between them, one image path with a space, an accent and an upper-case extension; one with a height and one without | order, visibility, URL encoding, `null` height |
 | Site settings | an empty record, and a filled record with two phone numbers (one labelled) and a leading-zero `omIdentifier` | `null` fields, phone shape, string identifier |
 | Diáktoll issues | two published issues, one with a cover image and one at the legacy path `uploads/diaktoll/ujsag_final_2021osz.pdf`; one unpublished; one in the trash | order, visibility, URL equal to today's hard-coded one |
 

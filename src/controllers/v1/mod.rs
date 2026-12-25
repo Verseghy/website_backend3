@@ -57,6 +57,8 @@
 //! - [`authors`]: `GET /api/v1/authors/{id}`, one author, and
 //!   `GET /api/v1/authors/{id}/posts`, the author's published posts a page at
 //!   a time (public-api.md §7.4).
+//! - [`banners`]: `GET /api/v1/banners`, the home page's partner banners in
+//!   the editors' order (public-api.md §7.15).
 //! - [`caching`]: the caching headers of public-api.md §9: the `200`
 //!   helpers with `no-cache` and the weak `ETag` (or `no-store` for a
 //!   preview), the error mapper and the `304` middleware.
@@ -122,6 +124,7 @@ use crate::{
 
 pub mod archive;
 pub mod authors;
+pub mod banners;
 pub mod caching;
 pub mod canteen;
 pub mod colleagues;
@@ -176,6 +179,7 @@ pub fn routes() -> Routes {
         .merge(events::routes())
         .merge(colleagues::routes())
         .merge(notices::routes())
+        .merge(banners::routes())
         // Last: `Routes::layer` wraps only the handlers merged above.
         .layer(public_layers())
 }
