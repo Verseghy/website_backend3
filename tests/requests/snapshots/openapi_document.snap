@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.18.0"
+    "version": "1.19.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -318,6 +318,57 @@ expression: document
                 }
               }
             }
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/banners": {
+      "get": {
+        "tags": [
+          "banners"
+        ],
+        "summary": "The partner banners of the home page.",
+        "description": "The banners to show, in the order to show them, which the school's editors\nchoose. A plain array, not paged; `[]` when there is none to show. The\nendpoint takes no parameters.",
+        "operationId": "listBanners",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The banners to show, in the editors' order; `[]` for none.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Banner"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
           },
           "500": {
             "description": "A database failure or a bug; the body has no internal details.",
@@ -1430,6 +1481,48 @@ expression: document
           "name": {
             "type": "string",
             "description": "The author's name, never empty."
+          }
+        }
+      },
+      "Banner": {
+        "type": "object",
+        "description": "One partner banner of the home page: an image that links to the partner.",
+        "required": [
+          "id",
+          "image",
+          "alt",
+          "link",
+          "height"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string",
+            "description": "The alternative text of the image, plain text, never empty."
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The height to show the image at, in CSS pixels, or `null` for the\nimage's natural height.",
+            "maximum": 1000,
+            "minimum": 1
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The banner's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "image": {
+            "type": "string",
+            "description": "The absolute URL of the image, percent-encoded."
+          },
+          "link": {
+            "type": "string",
+            "description": "Where the banner leads: a path of the site that starts with one `/`,\nor an absolute `http://` or `https://` address."
           }
         }
       },

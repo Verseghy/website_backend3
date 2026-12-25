@@ -623,10 +623,14 @@ public DTOs and operations that steps 2 and 5 follow.
    `domain::public_media` with the base of
    `controllers::v1::media::public_media(&ctx)`, and a stored value that
    the answer cannot send as stored (an image value that names no file, a
-   gallery that is no array of strings) answers `null` or `[]` with a
-   warning that `controllers::row_warnings::row_warnings(&ctx)` lets through
-   once per row, kind and process, under a `RowWarning::kind` of the
-   handler's own. Answer a `200` with
+   gallery that is no array of strings) answers `null` or `[]`. Where the
+   contract has no empty value for it (a banner's image), the whole item is
+   left out instead, and so is every item with a link in a form that no save
+   accepts, also where the contract's `link` may be `null` (the menu, the
+   notices, the banners). Each logs a warning that
+   `controllers::row_warnings::row_warnings(&ctx)` lets through once per row,
+   kind and process, under a `RowWarning::kind` of the handler's own. Answer
+   a `200` with
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never

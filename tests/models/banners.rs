@@ -8,6 +8,7 @@
 //! an edit keeps the banner's place and lists exactly the fields it changed;
 //! an edit of a missing or trashed banner is `EntityNotFound`, and one
 //! without an id `NoId`; each finder reads only its own side of the trash;
+//! the public read takes exactly the live banners with the visible flag;
 //! the list comes in the editors' order and searches the texts; and a page
 //! of the trash says when and by whom each banner was deleted. The order of
 //! the list is `tests/models/banners_order.rs`'s. Banners are written through
@@ -20,6 +21,7 @@ use backend3::{
         banners::{BannerInput, BannerRevision, LIST},
         history::ShownActor,
         list_query,
+        public_banners::StoredBanner,
         revision::Reason,
     },
     models::{
@@ -463,6 +465,66 @@ async fn each_finder_reads_only_its_own_side_of_the_trash() {
             Model::find_live_by_id(db, 999_999).await,
             Err(ModelError::EntityNotFound)
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_read_takes_exactly_the_live_banners_that_the_admin_shows_as_visible() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // The four states of a banner: shown or hidden, live or in the trash.
+        let mut ids = Vec::new();
+        for (alt, visible, trashed) in [
+            ("Látható próba", true, false),
+            ("Rejtett próba", false, false),
+            ("Törölt próba", true, true),
+            ("Rejtett és törölt próba", false, true),
+        ] {
+            let checked = BannerInput::check("uploads/a.png", alt, "/a", Some(80), visible)
+                .expect("a banner that a save accepts");
+            let id = run(db, async |txn| {
+                Model::create(txn, Actor::System, &checked, None).await
+            })
+            .await
+            .expect("created")
+            .id;
+            if trashed {
+                run(db, async |txn| {
+                    banner(id).move_to_trash(txn, Actor::System, None).await
+                })
+                .await
+                .expect("trashed");
+            }
+            ids.push(id);
+        }
+
+        let public = Model::live_public_banners(db)
+            .await
+            .expect("the visible banners");
+        // Every value of the row, without the flag and the audit columns.
+        assert_eq!(
+            public,
+            [StoredBanner {
+                id: ids[0],
+                image: "uploads/a.png".to_owned(),
+                alt: "Látható próba".to_owned(),
+                link: "/a".to_owned(),
+                height: Some(80),
+                position: 0,
+            }]
+        );
+        // It is the flag that the admin's list shows beside each live banner.
+        let query = list_query::parse(&LIST, None).expect("valid");
+        let shown: Vec<i64> = Model::list_live_page(db, &query)
+            .await
+            .expect("a page")
+            .rows
+            .into_iter()
+            .filter(|row| row.visible)
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(shown, [ids[0]]);
     })
     .await;
 }
