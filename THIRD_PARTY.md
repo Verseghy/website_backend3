@@ -127,6 +127,23 @@ too: synthetic documents shaped like Google Docs, Google Sheets,
 LibreOffice, Safari and web-page clipboards, with invented text (its
 README).
 
+## Marks of other organisations
+
+Pictures that the public site shows and that show the name or the mark of
+another organisation. They are committed as data for the `seed_release1` task,
+which stores them in the media library
+([ADR 0142](docs/design/adr/0142-the-release-1-seed-as-the-last-step-of-the-import.md);
+research: DECISIONS R9 (D18)). None of them is under this repository's
+licence: each mark belongs to its owner, and the picture is here only so that
+backend3 can show it where the site shows it today, as a link to the school's
+page about that programme.
+
+| Path | What it shows | Source | Licence | Modified |
+|---|---|---|---|---|
+| `data/seed/release1/hatartalanul.jpg` | the mark of the „Határtalanul” programme | [website_frontend](https://github.com/Verseghy/website_frontend), `apps/frontend/src/assets/banners/hatartalanul.jpg`, commit `33bcfab4a28f2a7043fa4232def2d3a882770e20` | Not under the repository licence; a mark of a third party | No |
+| `data/seed/release1/ntp.png` | the mark of the Nemzeti Tehetség Program | the same directory and commit, `ntp.png` | Not under the repository licence; a mark of a third party | No |
+| `data/seed/release1/bazisintezmeny_logo.png` | the mark of the Oktatási Hivatal's bázisintézmény title | the same directory and commit, `bazisintezmeny_logo.png` | Not under the repository licence; a mark of a third party | No |
+
 ## Generated starting points
 
 `loco new` 1.2.0 (the [`loco`](https://crates.io/crates/loco/1.2.0) CLI crate,

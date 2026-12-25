@@ -308,9 +308,9 @@ Each one gets an admin screen, an admin API and a public read endpoint. The Angu
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | NEW-01 | Home-page notices: message, link, priority (`low`, `medium`, `high`), visible until | new | [0019] | [public-api.md][api] §6.11, §7.14. Replaces the array hard-coded in Angular's `alert.service.ts`. |
-| NEW-02 | Partner banners: image, alt text, link, height, position, visible flag | new | [0019] | §6.12, §7.15. The three current banners are seeded at cut-over. |
-| NEW-03 | Site settings: address, phone numbers (each with an optional label), the contact e-mail shown in the footer, the website-feedback e-mail on the footer's bottom line, OM identifier | new | [0019] | §6.13, §7.16. One record, seeded from the current Angular footer. |
-| NEW-04 | Diáktoll issues: title, date, PDF, optional cover image, published flag | new | [0019] | §6.14, §7.17. The existing PDF is seeded as the first issue. |
+| NEW-02 | Partner banners: image, alt text, link, height, position, visible flag | new | [0019] | §6.12, §7.15. The `seed_release1` task writes the three current banners at the cut-over, right after the import ([cutover.md](cutover.md) P14). |
+| NEW-03 | Site settings: address, phone numbers (each with an optional label), the contact e-mail shown in the footer, the website-feedback e-mail on the footer's bottom line, OM identifier | new | [0019] | §6.13, §7.16. One record, which `seed_release1` writes from the current Angular footer. |
+| NEW-04 | Diáktoll issues: title, date, PDF, optional cover image, published flag | new | [0019] | §6.14, §7.17. `seed_release1` writes the existing PDF as the first issue. |
 
 ## 20. Other new capabilities (NEW-05 to NEW-14)
 

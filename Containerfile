@@ -210,8 +210,8 @@ COPY --from=rust /src/config/ /app/config/
 # (the defect resolution list, whose in-image path
 # /app/data/import/resolutions.toml is the import_mysql default of
 # `resolutions`; data/import/README.md says what may be committed there)
-# and, once they land, data/seed/ (the release-1 seed files, at
-# /app/data/seed/).
+# and data/seed/release1/ (the release-1 seed files, whose in-image path is
+# the seed_release1 default of `seed`; it has a README of its own).
 # GitHub Actions never builds this file, so tests/image_data/ fails a PR whose
 # runtime stage stops copying data/. The rust stage's `COPY . .` brought the
 # directory in, owned by root and readable as committed, like config/.

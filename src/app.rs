@@ -1019,6 +1019,7 @@ impl Hooks for App {
         tasks.register(tasks::enqueue_media_trash_purge::EnqueueMediaTrashPurge);
         tasks.register(tasks::enqueue_sitemap::EnqueueSitemap);
         tasks.register(tasks::staging_seed::StagingSeed);
+        tasks.register(tasks::seed_release1::SeedRelease1);
         // tasks-inject (do not remove)
     }
 

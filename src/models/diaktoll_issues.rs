@@ -142,7 +142,7 @@ pub enum EditIssueError {
 }
 
 /// Writes the revision and the entry of a stored issue save
-/// (`revisions::record_save`), labelled with the title (ADR 0011 §5).
+/// (`revisions::record_save_or_seed`), labelled with the title (ADR 0011 §5).
 ///
 /// - `txn`: the save's transaction.
 /// - `actor`: who saves it.
@@ -154,7 +154,7 @@ pub enum EditIssueError {
 /// # Errors
 ///
 /// The error of [`Model::day`] for a stored date that is no Budapest
-/// midnight, and every error of `revisions::record_save`.
+/// midnight, and every error of `revisions::record_save_or_seed`.
 async fn record_save(
     txn: &DatabaseTransaction,
     actor: Actor,
@@ -164,7 +164,7 @@ async fn record_save(
     request_id: Option<String>,
 ) -> ModelResult<()> {
     let snapshot = issue.revision_snapshot()?;
-    revisions::record_save(
+    revisions::record_save_or_seed(
         txn,
         actor,
         Save {
@@ -174,8 +174,7 @@ async fn record_save(
             ..Save::new(issue.id, reason, &snapshot)
         },
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// The columns that a create and an edit both write from the checked
@@ -366,7 +365,9 @@ impl Model {
     ///   back on any error.
     /// - `actor`: who creates it: the signed-in account ([`Actor::User`]),
     ///   whose id becomes `created_by` and `updated_by`, or [`Actor::System`],
-    ///   which leaves both NULL (ADR 0011 §2).
+    ///   which leaves both NULL (ADR 0011 §2). So does [`Actor::Import`], the
+    ///   release-1 seed, whose issue gets an `import` revision and no entry of
+    ///   its own (ADR 0142).
     /// - `input`: the checked fields; the caller has checked the PDF's file.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.

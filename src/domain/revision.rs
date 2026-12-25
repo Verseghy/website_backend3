@@ -139,7 +139,8 @@ impl Reason {
     /// The activity action that records a save of this reason: `create`,
     /// `update` or `revert`, each written with its revision in one
     /// transaction (ADR 0011 §5). `None` for the two import reasons: the
-    /// importer writes one `import` entry per table, not one per row.
+    /// importer, and the release-1 seed (ADR 0142), write one `import` entry
+    /// per table, not one per row.
     #[must_use]
     pub const fn save_action(self) -> Option<Action> {
         match self {

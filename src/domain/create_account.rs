@@ -235,8 +235,9 @@ impl AccountOptions {
 
 /// Whether a run must find the cut-over import's trace before it creates an
 /// account: an `import` entry in the activity log, which the import writes
-/// for every table when it commits (data-migration.md §5.4) and nothing else
-/// writes.
+/// for every table when it commits (data-migration.md §5.4). The release-1
+/// seed writes such entries too, but only once the import's own are there
+/// (`domain::release1_seed`, ADR 0142), so the first one is always the import's.
 ///
 /// The guard is on in every environment whose database need not be local,
 /// that is every environment but development, test and e2e

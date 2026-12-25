@@ -20,7 +20,8 @@
 //! refuse such a run also reads the arguments as they were typed
 //! (`Vars::args`) and asks [`repeated_key`], the one reading of that rule,
 //! which `domain::create_account`, `domain::import_mysql::options`,
-//! `domain::content_normalize` and `domain::staging_seed` share.
+//! `domain::content_normalize`, `domain::staging_seed` and
+//! `domain::release1_seed` share.
 
 /// The names of Loco's `task` subcommand: its own and its alias (loco-rs 1.4.0
 /// `src/cli.rs`, `Commands::Task`).

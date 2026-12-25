@@ -398,6 +398,12 @@ impl ReceivedImage {
     pub const fn received_bytes(&self) -> u64 {
         self.upload.bytes
     }
+
+    /// The staged upload as it arrived, for a caller that stores it without
+    /// the optimiser (`media_library::shipped`).
+    pub(super) fn into_received(self) -> Received {
+        self.upload
+    }
 }
 
 /// An entity image in place under `media.root`.
