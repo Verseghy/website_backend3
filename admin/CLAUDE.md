@@ -349,8 +349,11 @@ ADR 0005 (bindings) before changing anything here.
   never opens again: an editor who goes back before the next page is there
   finds a new form, an empty one on a create page and one of the stored record
   on an edit page. A save that stays on its page, „Mentés és szerkesztés” of
-  an edit form and the „Mentés” of a form edited in place, closes no input and
-  keeps what is typed during it. The button of a save says which it is, with
+  an edit form, the „Mentés” of a form edited in place and that of „Fiókom”
+  (Authentication below), closes no input and keeps what is typed during it:
+  `showSavedValues` (`src/resources/saved-values.ts`) puts the stored values
+  into the form, except in the fields that changed since the press, which stay
+  unsaved for the next save. The button of a save says which it is, with
   `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
   save that says nothing leads away, as Enter in an input does. The week editor
   „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save
@@ -619,7 +622,12 @@ ADR 0005 (bindings) before changing anything here.
   to the password change. A new address needs the current password. The
   provider keeps the saved account, so the in-place sign-in below uses the new
   address, and the page then asks ra-core for the identity again, which the
-  user menu shows too. Below it, „Kétlépcsős azonosítás”
+  user menu shows too. What is typed during the save stays for the next one,
+  as in the forms above, but no stored save leaves a password in the form; a
+  refusal of an input that has been changed since the press stands above the
+  form, not at the input. The form takes no reading of the account that ra-core
+  gets during the save (react-query reads it whenever the tab comes back into
+  view) before the save's own answer. Below it, „Kétlépcsős azonosítás”
   (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
   with the provider's `startTotp` and `confirmTotp`, and off with
   `disableTotp`; both of the last two take the password and a code

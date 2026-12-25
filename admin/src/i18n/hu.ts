@@ -1953,6 +1953,10 @@ export const hu = {
       password_hint:
         "Új e-mail-címhez a jelenlegi jelszavadat is meg kell adnod.",
       saved: "A fiókod adatait elmentettük.",
+      // A refusal of an input that was changed during the save, or that is no
+      // longer there: `message` is the server's reason, a whole sentence.
+      refused_before_change:
+        "A mentés nem sikerült. %{field}: %{message} Ha közben már javítottad, mentsd el újra!",
       // No answer, or one without a readable envelope: the server may have
       // saved the account all the same.
       failed:

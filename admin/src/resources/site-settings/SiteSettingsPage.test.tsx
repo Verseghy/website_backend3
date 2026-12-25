@@ -29,6 +29,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { refusal } from "@/test/labels-admin"
+import { held, settled } from "@/test/saved-form"
 
 /** The version of a record that was never saved, as backend3 sends it. */
 const NEVER_SAVED = "1970-01-01T00:00:00Z"
@@ -113,7 +114,8 @@ function stored(body: SiteSettingsRequest, saves: number) {
  *
  * @param entry - the initial path.
  * @param options - `record`: the stored record, {@link EMPTY} by default;
- *   `refuse`: the answer to the first save, if it is refused.
+ *   `refuse`: the answer to the first save, if it is refused; `release`:
+ *   what every answer to a save waits for, nothing by default.
  * @returns the memory router and the saves received so far, each as its
  *   method and path and its body, parsed.
  */
@@ -122,7 +124,12 @@ function mount(
   {
     record = EMPTY,
     refuse,
-  }: { record?: SiteSettingsResponse; refuse?: () => Response } = {}
+    release,
+  }: {
+    record?: SiteSettingsResponse
+    refuse?: () => Response
+    release?: Promise<void>
+  } = {}
 ) {
   let current = record
   const saves: [string, SiteSettingsRequest][] = []
@@ -136,8 +143,10 @@ function mount(
       if (saves.length === 1 && refuse !== undefined) {
         return refuse()
       }
-      current = stored(body, saves.length)
-      return Response.json(current)
+      const answer = stored(body, saves.length)
+      current = answer
+      await release
+      return Response.json(answer)
     }
     switch (path) {
       case "/auth/me":
@@ -368,6 +377,97 @@ describe("the saved site settings", () => {
       ])
     })
   })
+
+  /** The phones on the screen, each as its number and its label. */
+  const shownPhones = () =>
+    screen
+      .queryAllByRole<HTMLInputElement>("textbox", { name: phone.label })
+      .map((label, index) => [
+        (phoneInputs(index).number as HTMLInputElement).value,
+        label.value,
+      ])
+
+  /** The buttons that take a phone out of the list, in its order. */
+  const removeButtons = () =>
+    screen.queryAllByRole("button", { name: hu.ra.action.remove })
+
+  it.each<[string, () => Promise<void>, [string, string][]]>([
+    [
+      "added",
+      async () => {
+        await click(hu.ra.action.add)
+        await userEvent.type(phoneInputs(2).number, "76/481-222")
+      },
+      [
+        ["56/514-953", "Titkárság"],
+        ["20/540-4896", ""],
+        ["76/481-222", ""],
+      ],
+    ],
+    [
+      "changed",
+      () => userEvent.type(phoneInputs(1).label, "Porta"),
+      [
+        ["56/514-953", "Titkárság"],
+        ["20/540-4896", "Porta"],
+      ],
+    ],
+    [
+      "removed",
+      async () => {
+        for (const remove of removeButtons().slice(0, 1)) {
+          await userEvent.click(remove)
+        }
+      },
+      [["20/540-4896", ""]],
+    ],
+    [
+      "all removed",
+      async () => {
+        for (const remove of removeButtons().reverse()) {
+          await userEvent.click(remove)
+        }
+      },
+      [],
+    ],
+  ])(
+    "keep the phones that were %s during a save, on the screen and for the next save",
+    async (_what, change, phones) => {
+      const { promise: release, letGo } = held<void>()
+      const { saves } = mount("/admin/site_settings", {
+        record: FILLED,
+        release,
+      })
+      await userEvent.type(await input(fields.address), " ")
+      await click(hu.ra.action.save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await change()
+      expect(shownPhones()).toEqual(phones)
+
+      letGo()
+      // As stored, without the space.
+      await waitFor(async () => {
+        expect(await input(fields.address)).toHaveValue(FILLED.address)
+      })
+      await settled()
+      expect(shownPhones()).toEqual(phones)
+
+      await click(hu.ra.action.save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(2)
+      })
+      expect(saves[1]?.[1]).toMatchObject({
+        address: FILLED.address,
+        phones: phones.map(([number, label]) => ({
+          number,
+          label: label === "" ? null : label,
+        })),
+        version: "2026-12-11T09:00:00.000001Z",
+      })
+    }
+  )
 
   it("show the phones of a revision as text", async () => {
     mount("/admin/site_settings", { record: FILLED })

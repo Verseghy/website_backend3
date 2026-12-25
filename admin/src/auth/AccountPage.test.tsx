@@ -3,9 +3,20 @@
  * real auth provider, retry queue and sign-in dialog, with a `fetch` stub for
  * the admin API. Above all, a wrong current password shows at its input and
  * never opens the sign-in dialog, and no link fills the form.
+ *
+ * The page stays open after its save, so what is typed during the save stays
+ * too. Those tests hold the answer back until the text is typed, so none of
+ * them depends on how fast anything is.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   RouterProvider,
@@ -20,6 +31,7 @@ import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { adminRoutes } from "@/router"
+import { held, settled } from "@/test/saved-form"
 
 import { createAuthProvider } from "./auth-provider"
 import { createSessionExpiry } from "./session-expiry"
@@ -37,6 +49,7 @@ const ME: MeResponse = {
   access: {},
 }
 const NEW_EMAIL = "uj@example.test"
+const THIRD_EMAIL = "harmadik@example.test"
 
 // ra-core marks a required input with an asterisk after its label.
 const NAME = "Név *"
@@ -82,42 +95,59 @@ function versionAfter(n: number): string {
  *
  * @param entry - the initial path, or a location with a query or a state.
  * @param refusals - the answers to the first saves that the version lets
- *   through, in order; every later one is stored and answered.
+ *   through, in order, an `Error` for one that no answer comes to; every later
+ *   one is stored and answered.
  * @returns the bodies of the saves, a setter of the stored account, a switch
- *   after which every read fails, and the router.
+ *   after which every read fails, what holds the answers to the saves, and
+ *   what holds those to the reads, back until its own answer is called, and
+ *   the router. A held answer says what was stored when it was asked for.
  */
 function mountAdmin(
   entry: string | Partial<Location>,
-  ...refusals: Response[]
+  ...refusals: (Response | Error)[]
 ) {
   const saves: unknown[] = []
   let stored = ME
   let versions = 0
   let readsFail = false
-  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-    if (String(input) === "/api/admin/account" && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body)) as Record<string, string> & {
-        overwrite?: boolean
-      }
-      saves.push(body)
-      if (body.version !== stored.version && body.overwrite !== true) {
-        return refusal(409, "record_changed")
-      }
-      const refused = refusals.shift()
-      if (refused !== undefined) {
-        return refused
-      }
-      versions += 1
-      stored = {
-        ...stored,
-        name: body.name.trim(),
-        email: body.email.trim(),
-        version: versionAfter(versions),
-      }
-    } else if (readsFail) {
-      return new Response(null, { status: 500 })
+  let released = Promise.resolve()
+  let readsReleased = Promise.resolve()
+  /** The server's part of a save: it is stored, or refused, at once. */
+  const answerSave = (
+    body: Record<string, string> & { overwrite?: boolean }
+  ): Response | Error => {
+    if (body.version !== stored.version && body.overwrite !== true) {
+      return refusal(409, "record_changed")
+    }
+    const refused = refusals.shift()
+    if (refused !== undefined) {
+      return refused
+    }
+    versions += 1
+    stored = {
+      ...stored,
+      name: body.name.trim(),
+      email: body.email.trim(),
+      version: versionAfter(versions),
     }
     return Response.json(stored)
+  }
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    if (String(input) === "/api/admin/account" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as Record<string, string>
+      saves.push(body)
+      const answer = answerSave(body)
+      await released
+      if (answer instanceof Error) {
+        throw answer
+      }
+      return answer
+    }
+    const answer = readsFail
+      ? new Response(null, { status: 500 })
+      : Response.json(stored)
+    await readsReleased
+    return answer
   })
   const sessionExpiry = createSessionExpiry()
   const options = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
@@ -144,7 +174,23 @@ function mountAdmin(
   const failReads = () => {
     readsFail = true
   }
-  return { saves, store, failReads, router }
+  const holdAnswers = () => {
+    const { promise, letGo } = held<void>()
+    released = promise
+    return async () => {
+      letGo()
+      await settled()
+    }
+  }
+  const holdReads = () => {
+    const { promise, letGo } = held<void>()
+    readsReleased = promise
+    return async () => {
+      letGo()
+      await settled()
+    }
+  }
+  return { saves, store, failReads, holdAnswers, holdReads, router }
 }
 
 /** Replaces what an input holds, once the page shows it. */
@@ -153,6 +199,28 @@ async function type(label: string, value: string) {
   const input = await screen.findByLabelText(label, {}, AFTER_NAVIGATION)
   await user.clear(input)
   await user.type(input, value)
+}
+
+/** Reads the account again, as a user does who returns to the tab. */
+function returnToTheTab() {
+  act(() => {
+    window.dispatchEvent(new Event("visibilitychange"))
+  })
+}
+
+/**
+ * Waits until ra-core knows an account with this name: the user menu shows its
+ * initials, whatever the form does with the answer.
+ *
+ * @param initials - the initials of the name.
+ */
+async function untilRead(initials: string) {
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Profil" })).toHaveTextContent(
+      new RegExp(`^${initials}$`)
+    )
+  )
+  await settled()
 }
 
 /** Clicks „Mentés”. */
@@ -204,9 +272,7 @@ describe("AccountPage", () => {
     await type(NAME, "Minta Olga")
     store({ name: "Másik Név", email: NEW_EMAIL })
     // The user returns to the tab, and react-query reads the account again.
-    act(() => {
-      window.dispatchEvent(new Event("visibilitychange"))
-    })
+    returnToTheTab()
     await waitFor(() =>
       expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
     )
@@ -253,9 +319,7 @@ describe("AccountPage", () => {
     const { saves, store } = mountAdmin("/admin/account")
     await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
     store({ name: "Másik Név" })
-    act(() => {
-      window.dispatchEvent(new Event("visibilitychange"))
-    })
+    returnToTheTab()
     await waitFor(() =>
       expect(screen.getByLabelText(NAME)).toHaveValue("Másik Név")
     )
@@ -470,5 +534,537 @@ describe("AccountPage", () => {
       { name: ME.name, email: ME.email, version: ME.version },
     ])
     expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
+  })
+})
+
+describe("AccountPage during a save", () => {
+  /** „Mentés”, which a save closes until its answer. */
+  const saveButton = () => screen.getByRole("button", { name: "Mentés" })
+
+  /** Presses „Mentés” and waits until the save is on its way. */
+  async function press(saves: readonly unknown[]) {
+    const before = saves.length
+    await save()
+    await waitFor(() => expect(saves).toHaveLength(before + 1))
+  }
+
+  it("keeps a name that was typed meanwhile, unsaved, for the next save, and shows the saved one in the user menu", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga ")
+    const name = screen.getByLabelText<HTMLInputElement>(NAME)
+    await press(saves)
+    await userEvent.type(name, "Bea")
+    // The cursor stands in the middle of the text.
+    name.setSelectionRange(3, 3)
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Profil" })).toHaveTextContent(
+        /^MO$/
+      )
+    )
+    expect(screen.getByLabelText(NAME)).toBe(name)
+    expect(name).toHaveValue("Minta Olga Bea")
+    expect(name).toHaveFocus()
+    expect(name.selectionStart).toBe(3)
+
+    await press(saves)
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    expect(saves).toEqual([
+      { name: "Minta Olga ", email: ME.email, version: ME.version },
+      { name: "Minta Olga Bea", email: ME.email, version: versionAfter(1) },
+    ])
+    expect(name).toHaveValue("Minta Olga Bea")
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+  })
+
+  it("keeps an address that was typed meanwhile, whose password is typed anew, and shows the name as stored", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, " Minta Olga ")
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    await type(EMAIL, THIRD_EMAIL)
+    await userEvent.type(screen.getByLabelText(PASSWORD), "!")
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(THIRD_EMAIL)
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+    // Never kept beyond the save, not even when it was typed meanwhile.
+    expect(screen.getByLabelText(PASSWORD)).toHaveValue("")
+
+    // Nothing is sent without the password.
+    await save()
+    expect(await screen.findByText("Kötelező")).toBeInTheDocument()
+    expect(saves).toHaveLength(1)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    await waitFor(() =>
+      expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    )
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: THIRD_EMAIL,
+      current_password: "jó jelszó",
+      version: versionAfter(1),
+    })
+  })
+
+  it("takes the password input away with a stored address when only the name was typed meanwhile", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    await type(NAME, "Minta Olga")
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+    await press(saves)
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: NEW_EMAIL,
+      version: versionAfter(1),
+    })
+  })
+
+  it("keeps the old name that was typed back meanwhile, also when the account is read again", async () => {
+    const { saves, store, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga")
+    await press(saves)
+    await type(NAME, ME.name)
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(screen.getByLabelText(NAME)).toHaveValue(ME.name)
+    // Another browser saves, and this one reads the account: the typed name
+    // is based on the version that this page saved, not on that one.
+    store({ name: "Másik Név", email: NEW_EMAIL })
+    returnToTheTab()
+    await waitFor(() =>
+      expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+    )
+    expect(screen.getByLabelText(NAME)).toHaveValue(ME.name)
+    await press(saves)
+    expect(await screen.findByTestId("stale-save")).toHaveTextContent(
+      hu.errors.record_changed
+    )
+    expect(saves.at(-1)).toEqual({
+      name: ME.name,
+      email: NEW_EMAIL,
+      version: versionAfter(1),
+    })
+    expect(screen.getByLabelText(NAME)).toHaveValue(ME.name)
+  })
+
+  it("keeps the old name that was typed back meanwhile when the account is read before the answer", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga")
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    await type(NAME, ME.name)
+    // The account as this save stored it.
+    returnToTheTab()
+    await untilRead("MO")
+    expect(screen.getByLabelText(NAME)).toHaveValue(ME.name)
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(screen.getByLabelText(NAME)).toHaveValue(ME.name)
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+    expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    await press(saves)
+    expect(saves.at(-1)).toEqual({
+      name: ME.name,
+      email: NEW_EMAIL,
+      version: versionAfter(1),
+    })
+  })
+
+  it("keeps the old address that was typed back meanwhile when the account is read before the answer", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga")
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    await type(EMAIL, ME.email)
+    returnToTheTab()
+    await untilRead("MO")
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+    // The old address is a new one now, which takes the password again.
+    expect(screen.getByLabelText(PASSWORD)).toHaveValue("")
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: ME.email,
+      current_password: "jó jelszó",
+      version: versionAfter(1),
+    })
+  })
+
+  it("shows a change made elsewhere that was read before the answer as stored, not as typed", async () => {
+    const { saves, store, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga")
+    await press(saves)
+    store({ name: "Kis Pál", email: NEW_EMAIL })
+    returnToTheTab()
+    await untilRead("KP")
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+    )
+    // Nobody typed the address, so it needs no password.
+    expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    expect(screen.getByLabelText(NAME)).toHaveValue("Kis Pál")
+    await type(NAME, "Minta Olga")
+    await press(saves)
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: NEW_EMAIL,
+      version: versionAfter(2),
+    })
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+  })
+
+  it("never goes back to the save before, whose reading came while this one was under way", async () => {
+    const { saves, failReads, holdAnswers, holdReads } =
+      mountAdmin("/admin/account")
+    await type(NAME, "Minta Olga")
+    const letReadsGo = holdReads()
+    await press(saves)
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+
+    const letGo = holdAnswers()
+    await type(NAME, "Kis Pál")
+    await press(saves)
+    await letReadsGo()
+    await untilRead("MO")
+    // No reading comes after this save, which would put it right.
+    failReads()
+    await letGo()
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    await settled()
+    expect(screen.getByLabelText(NAME)).toHaveValue("Kis Pál")
+
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    await press(saves)
+    expect(saves.at(-1)).toEqual({
+      name: "Kis Pál",
+      email: NEW_EMAIL,
+      current_password: "jó jelszó",
+      version: versionAfter(2),
+    })
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+  })
+
+  it("takes what was stored for a text that is again as it was sent", async () => {
+    const { saves, store, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga ")
+    await press(saves)
+    await userEvent.type(screen.getByLabelText(NAME), "B{Backspace}")
+
+    await letGo()
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+    // It counts as saved: a newer answer about the account replaces it.
+    store({ name: "Másik Név" })
+    returnToTheTab()
+    await waitFor(() =>
+      expect(screen.getByLabelText(NAME)).toHaveValue("Másik Név")
+    )
+  })
+
+  it("keeps what was typed while „Mentés így is” was under way", async () => {
+    const { saves, store, holdAnswers } = mountAdmin("/admin/account")
+    await type(NAME, "Minta Olga")
+    store({ name: "Másik Név" })
+    await save()
+    const notice = await screen.findByTestId("stale-save")
+    const letGo = holdAnswers()
+    await userEvent.click(
+      within(notice).getByRole("button", { name: OVERWRITE })
+    )
+    await waitFor(() => expect(saves).toHaveLength(2))
+    await userEvent.type(screen.getByLabelText(NAME), " Bea")
+
+    await letGo()
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga Bea")
+    await press(saves)
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga Bea",
+      email: ME.email,
+      version: versionAfter(2),
+    })
+  })
+
+  it("sends one request, however often it is pressed, also after a newer answer about the account", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    const letGo = holdAnswers()
+    await type(NAME, "Minta Olga ")
+    const name = screen.getByLabelText(NAME)
+    await press(saves)
+    expect(saveButton()).toBeDisabled()
+    const pressAgain = async () => {
+      await userEvent.dblClick(saveButton())
+      await userEvent.type(name, "{Enter}")
+      // What a browser sends for Enter while the submit button works.
+      fireEvent.submit(name)
+      await settled()
+    }
+    await pressAgain()
+    // The account is stored, and this answer about it comes before the save's.
+    returnToTheTab()
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Profil" })).toHaveTextContent(
+        /^MO$/
+      )
+    )
+    await settled()
+    expect(saveButton()).toBeDisabled()
+    await pressAgain()
+    expect(saves).toHaveLength(1)
+
+    await letGo()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(name).toHaveValue("Minta Olga")
+    expect(saveButton()).toBeEnabled()
+    expect(saves).toHaveLength(1)
+  })
+
+  it("sends one request for two presses before React has rendered", async () => {
+    const { saves, holdAnswers } = mountAdmin("/admin/account")
+    holdAnswers()
+    await type(NAME, "Minta Olga")
+    act(() => {
+      saveButton().click()
+      saveButton().click()
+    })
+    await settled()
+    expect(saves).toHaveLength(1)
+    expect(saveButton()).toBeDisabled()
+  })
+
+  describe("that is refused", () => {
+    it.each([
+      [
+        "for a taken address",
+        () => refusal(409, "user.email_taken", "email", { email: NEW_EMAIL }),
+        EMAIL,
+        `A(z) „${NEW_EMAIL}” címmel már van másik fiók.`,
+      ],
+      [
+        "for an invalid address",
+        () => refusal(422, "field_invalid_email", "email"),
+        EMAIL,
+        hu.errors.field_invalid_email,
+      ],
+      [
+        "for a wrong password",
+        () => refusal(401, "invalid_credentials", "current_password"),
+        PASSWORD,
+        "A jelenlegi jelszó hibás.",
+      ],
+    ])(
+      "%s keeps everything typed and says so at the input",
+      async (_why, answer, label, message) => {
+        const { saves, holdAnswers } = mountAdmin("/admin/account", answer())
+        const letGo = holdAnswers()
+        await type(EMAIL, NEW_EMAIL)
+        await type(PASSWORD, "jelszó")
+        await press(saves)
+        await type(NAME, "Minta Olga")
+
+        await letGo()
+        await waitFor(() =>
+          expect(screen.getByLabelText(label)).toHaveAccessibleDescription(
+            expect.stringContaining(message)
+          )
+        )
+        expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+        expect(screen.getByLabelText(NAME)).toHaveFocus()
+        expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+        expect(screen.getByLabelText(PASSWORD)).toHaveValue("jelszó")
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+        await press(saves)
+        expect(await screen.findByText(SAVED)).toBeInTheDocument()
+        expect(saves.at(-1)).toEqual({
+          name: "Minta Olga",
+          email: NEW_EMAIL,
+          current_password: "jelszó",
+          version: ME.version,
+        })
+      }
+    )
+
+    /** What stands above the form about an input that was changed since. */
+    const above = (field: string, message: string) =>
+      `A mentés nem sikerült. ${field}: ${message} Ha közben már javítottad, mentsd el újra!`
+
+    it.each([
+      ["address", EMAIL, "E-mail-cím", "email", THIRD_EMAIL],
+      [
+        "password",
+        PASSWORD,
+        "Jelenlegi jelszó",
+        "current_password",
+        "jó jelszó",
+      ],
+      ["name", NAME, "Név", "name", "Minta Olga"],
+    ])(
+      "says so above the form when the refused %s was corrected meanwhile, whose input shows no error",
+      async (_which, label, field, member, corrected) => {
+        const { saves, holdAnswers } = mountAdmin(
+          "/admin/account",
+          refusal(422, "field_required", member)
+        )
+        const letGo = holdAnswers()
+        await type(NAME, "Minta")
+        await type(EMAIL, NEW_EMAIL)
+        await type(PASSWORD, "jelszó")
+        await press(saves)
+        await type(label, corrected)
+
+        await letGo()
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          above(field, hu.errors.field_required)
+        )
+        const input = screen.getByLabelText(label)
+        expect(input).toHaveValue(corrected)
+        expect(input).toBeValid()
+        expect(input).toHaveFocus()
+
+        await press(saves)
+        expect(await screen.findByText(SAVED)).toBeInTheDocument()
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+        expect(saves.at(-1)).toEqual({
+          ...(saves[0] as object),
+          [member]: corrected,
+        })
+      }
+    )
+
+    it("says so at the input also when a change made elsewhere was read before the refusal, which shows after it", async () => {
+      const { saves, store, holdAnswers } = mountAdmin(
+        "/admin/account",
+        refusal(409, "user.email_taken", "email", { email: NEW_EMAIL })
+      )
+      await type(EMAIL, NEW_EMAIL)
+      await type(PASSWORD, "jó jelszó")
+      store({ name: "Kis Pál" })
+      await save()
+      const notice = await screen.findByTestId("stale-save")
+      const letGo = holdAnswers()
+      await userEvent.click(
+        within(notice).getByRole("button", { name: OVERWRITE })
+      )
+      await waitFor(() => expect(saves).toHaveLength(2))
+      store({ name: "Nagy Éva" })
+      returnToTheTab()
+      await untilRead("NÉ")
+
+      await letGo()
+      await waitFor(() =>
+        expect(screen.getByLabelText(NAME)).toHaveValue("Nagy Éva")
+      )
+      expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
+      expect(screen.getByLabelText(EMAIL)).toHaveAccessibleDescription(
+        expect.stringContaining("címmel már van másik fiók")
+      )
+      expect(screen.getByLabelText(PASSWORD)).toHaveValue("jó jelszó")
+    })
+
+    it("says above the form that the password was wrong when its input has gone with the new address", async () => {
+      const { saves, holdAnswers } = mountAdmin(
+        "/admin/account",
+        refusal(401, "invalid_credentials", "current_password")
+      )
+      const letGo = holdAnswers()
+      await type(NAME, "Minta Olga")
+      await type(EMAIL, NEW_EMAIL)
+      await type(PASSWORD, "rossz jelszó")
+      await press(saves)
+      await type(EMAIL, ME.email)
+      expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+
+      await letGo()
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        above("Jelenlegi jelszó", "A jelenlegi jelszó hibás.")
+      )
+      expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+      await press(saves)
+      expect(await screen.findByText(SAVED)).toBeInTheDocument()
+      expect(saves.at(-1)).toEqual({
+        name: "Minta Olga",
+        email: ME.email,
+        version: ME.version,
+      })
+    })
+
+    it("keeps everything typed when the account was saved elsewhere, and when no answer comes", async () => {
+      const { saves, store, holdAnswers } = mountAdmin(
+        "/admin/account",
+        new TypeError("Failed to fetch")
+      )
+      let letGo = holdAnswers()
+      await type(NAME, "Minta")
+      await press(saves)
+      await userEvent.type(screen.getByLabelText(NAME), " Olga")
+      await letGo()
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        hu.auth.account.failed
+      )
+      expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+
+      store({ email: NEW_EMAIL })
+      letGo = holdAnswers()
+      await press(saves)
+      await userEvent.type(screen.getByLabelText(NAME), " Bea")
+      // The notice takes the focus while React renders. user-event answers the
+      // blur of a typed input with an event of its own, which React does not
+      // expect there, so the input is left first.
+      await userEvent.tab()
+      await letGo()
+      const notice = await screen.findByTestId("stale-save")
+      expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga Bea")
+      await userEvent.click(
+        within(notice).getByRole("button", { name: OVERWRITE })
+      )
+      expect(await screen.findByText(SAVED)).toBeInTheDocument()
+      // All three are based on the version that the form showed.
+      expect(saves).toEqual([
+        { name: "Minta", email: ME.email, version: ME.version },
+        { name: "Minta Olga", email: ME.email, version: ME.version },
+        {
+          name: "Minta Olga Bea",
+          email: ME.email,
+          version: ME.version,
+          overwrite: true,
+        },
+      ])
+    })
   })
 })
