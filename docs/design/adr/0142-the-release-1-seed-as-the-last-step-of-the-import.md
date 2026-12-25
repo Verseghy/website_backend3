@@ -1,7 +1,7 @@
 # 0142. The release-1 seed as the last step of the import
 
-- Status: Proposed (2026-12-25)
-- Decision questions: Q1 (end of the Context), on the rules of the task that writes the release-1 seed of [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5. The task is built as proposed here while the question is open. What it writes, and where that comes from, is answered already: an agent prepares the seed files from a pinned commit of the public site and the maintainer reviews them, and the pictures of the partner banners are committed here, listed as other organisations' marks (research: DECISIONS R9 (D17, D18)).
+- Status: Accepted (2026-12-25)
+- Decision questions: Q1 (end of the Context), on the rules of the task that writes the release-1 seed of [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5. The task was built as proposed here while the question was open. The maintainer answered it on 2026-12-25 with the recommended option, as item D423 of the third decision register (research: DECISIONS R91 (D423)); the answer stands under the question. What the task writes, and where that comes from, had been answered before: an agent prepares the seed files from a pinned commit of the public site and the maintainer reviews them, and the pictures of the partner banners are committed here, listed as other organisations' marks (research: DECISIONS R9 (D17, D18)). That review was on 2026-12-25 too (R91 (D420, D421)).
 
 ## Context
 
@@ -13,7 +13,9 @@
 | Every write of an editor's save records its revision and its activity entry in the same transaction, and no activity entry is ever removed. | [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §5 |
 | `compare_import_reports` compares everything in the `summary.json` of two import runs, but for what describes the run itself. | [data-migration.md](../data-migration.md) §11.4 |
 
-**Q1. Are the five rules below right as built?** ADR 0019 §5 names the content, and neither it nor an answer says how the task tells that the import has run, that nobody has worked on the tables, and that it has run before. *Recommended: yes.* They refuse in every case of doubt, so a wrong refusal costs a look at the tables or a database recreated before the go-live, and never an editor's work. (awaiting the maintainer)
+**Q1. Are the five rules below right as built?** ADR 0019 §5 names the content, and neither it nor an answer says how the task tells that the import has run, that nobody has worked on the tables, and that it has run before. *Recommended: yes.* They refuse in every case of doubt, so a wrong refusal costs a look at the tables or a database recreated before the go-live, and never an editor's work.
+
+The maintainer answered on 2026-12-25: "Yes, as built" (research: DECISIONS R91 (D423)).
 
 ## Decision
 
@@ -79,5 +81,5 @@ It writes `release1-seed.json` into the import's report directory, with counts a
 
 ## References
 
-- research: DECISIONS R9 (D17, D18)
+- research: DECISIONS R9 (D17, D18), R91 (D420, D421, D423)
 - [data-migration.md](../data-migration.md) §13; [cutover.md](../cutover.md) §4 (P14), §5.2, §6, §7 (G2)

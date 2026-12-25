@@ -26,8 +26,9 @@ Every value and every picture is what the public site shows. They come from
 `Verseghy/website_frontend` at commit
 `33bcfab4a28f2a7043fa4232def2d3a882770e20`, where the pictures are in
 `apps/frontend/src/assets/banners/`, except the title and the date of the
-Diáktoll issue, which the site does not show. An agent prepared the files and
-the maintainer reviews them (research: DECISIONS R9 (D17)).
+Diáktoll issue, which the site does not show. An agent prepared the files, and
+the maintainer reviewed them on 2026-12-25 (research: DECISIONS R9 (D17), R91
+(D420, D421)).
 
 The three pictures are byte copies of that commit's. They are other
 organisations' marks and not under this repository's licence: `THIRD_PARTY.md`

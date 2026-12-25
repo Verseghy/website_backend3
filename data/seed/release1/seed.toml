@@ -6,16 +6,13 @@
 #
 # Every value is what Verseghy/website_frontend shows at commit
 # 33bcfab4a28f2a7043fa4232def2d3a882770e20, but for the title and the date of
-# the Diáktoll issue, which the site does not show.
-#
-# Two answers of the maintainer are still open, each marked below: whether the
-# banners and the settings are right as they are, and the title and the date of
-# the Diáktoll issue.
+# the Diáktoll issue, which the site does not show. The maintainer reviewed all
+# of them on 2026-12-25 (research: DECISIONS R91 (D420, D421)).
 
 version = 1
 
-# The partner banners of the home page, in its order (awaiting the
-# maintainer): apps/frontend/src/app/modules/home/components/banners/
+# The partner banners of the home page, in its order:
+# apps/frontend/src/app/modules/home/components/banners/
 # banners.component.html. A banner without `height` is shown in the height of
 # its picture. `picture` is a file of this directory, whose SHA-256 is
 # `picture_sha256`; the task stores it in the media library byte for byte.
@@ -43,7 +40,7 @@ link = "/pages/bazisintezmeny"
 height = 136
 visible = true
 
-# The site settings, from the site's footer (awaiting the maintainer):
+# The site settings, from the site's footer:
 # apps/frontend/src/app/components/footer/footer.component.html. The address,
 # the phone numbers, the contact e-mail and the OM identifier are its contact
 # block; `footer_email` is the address for feedback on its bottom line.
@@ -62,9 +59,9 @@ number = "20/540-4896"
 
 # The one Diáktoll issue that the site shows, in its viewer:
 # apps/frontend/src/app/modules/misc/modules/diaktoll-viewer/. The site names
-# only the file, so the title and the date are proposed here (awaiting the
-# maintainer). The PDF is not in this directory: the media library has it from
-# the old site.
+# only the file, so the maintainer chose the title and the date; the date is
+# the day on which the PDF was made. The PDF is not in this directory: the
+# media library has it from the old site.
 
 [diaktoll]
 title = "2021. ősz"
