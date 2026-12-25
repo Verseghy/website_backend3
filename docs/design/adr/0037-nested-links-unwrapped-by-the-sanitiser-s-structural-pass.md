@@ -1,6 +1,6 @@
 # 0037. Nested links unwrapped by the sanitiser's structural pass
 
-- Status: Accepted (2026-10-31)
+- Status: Amended by [0148](0148-the-inner-link-kept-and-words-kept-apart-in-imported-texts.md) (2026-12-24)
 - Decision questions: none: records the maintainer's answer of 2026-10-31 to the third decision register's item D112 (research: DECISIONS R21), which settles a rule of the structural pass that the `sanitizer-structural-pass` slice built where [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) §5 is silent. It amends the structural-pass bullet of ADR 0013 §5.
 
 ## Context
@@ -46,6 +46,8 @@ Everything else in ADR 0013, §5's properties, its invariants and its validation
 - **The report.** Each unwrapped link is counted once in the removal report as `nested_link_unwrapped` (`RemovalRule::NestedLinkUnwrapped`). The drift canary, the import, revert and `content_normalize` read that report ([editor.md](../editor.md) §7.2), so the repair shows wherever it happens.
 - **Editor output.** The editor never nests links, so `S(e) == e` holds as before.
 - **Implemented by:** `sanitizer-structural-pass` (this ADR's PR), in `src/domain/rich_text/structure.rs`, specified in [editor.md](../editor.md) §7.5.
+
+Editorial note (2026-12-24, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): in the legacy import, the normaliser settles nested links before this rule applies, and keeps the inner one ([ADR 0148](0148-the-inner-link-kept-and-words-kept-apart-in-imported-texts.md); research: DECISIONS R89 (D408)).
 
 ### 3. Why: the output settles
 

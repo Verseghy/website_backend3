@@ -136,7 +136,8 @@
 //! a refusal. Since then N5b collapses the line feeds of a `pre` or
 //! `listing` and keeps the inner of two nested links, both before N7, so the
 //! structural pass meets no nested link of an imported body
-//! (data-migration.md §7.4, reading (e); awaiting the maintainer).
+//! (data-migration.md §7.4, reading (e); ADR 0148; research: DECISIONS R89
+//! (D408)).
 //! None of these is a shape `CKEditor` writes; the tests measure that tag
 //! soup no longer meets a refusal, and `settle` keeps the loop's rule
 //! tested.

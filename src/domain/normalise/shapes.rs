@@ -316,7 +316,7 @@ pub(super) mod tests {
     /// `structure.rs` (`EMPTIED`): what is left of the block parts the texts, or
     /// their words join. A generator needs it as one piece. Built from single
     /// tags and words, `szöveg<h2><p></h2>szöveg` is five pieces in a row, which
-    /// about one body in a million has.
+    /// a run of a few hundred bodies seldom has.
     ///
     /// - `without`: what the block must not hold, for a property that leaves out
     ///   a tag.

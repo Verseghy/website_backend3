@@ -6,7 +6,10 @@
 //! never see a report: the maintainer hands them this sheet, taken from a
 //! staging dry-run report, and records in the private runbook who signed
 //! and when (§8.2). Because a dry run lists every defect instance instead of
-//! stopping at the first (ADR 0047), one sheet holds them all.
+//! stopping at the first (ADR 0047), one sheet holds them all, but for the menu
+//! items that the run refuses: D9's table leaves them out, because they get no
+//! position, so D9 is signed from the sheet of a run that refused none of the
+//! items without one (ADR 0139).
 //!
 //! The sheet lists, per defect whose detector ran, every instance with its
 //! legacy row ids, the paths to open on the live site (`/posts/<id>`,
@@ -209,7 +212,8 @@ pub const MISSING_INDEX_IMAGES_TEXT: &str = "Ezeknek a közzétett bejegyzésekn
 /// What stands above the table of D9, whose rows are the menu items without a
 /// position of one menücsoport, or of the top level: that the proposed
 /// resolution is their order, and how the editors compare it with the live
-/// site (data-migration.md §6.11; awaiting the maintainer).
+/// site (data-migration.md §8.1; confirmed as written: research: DECISIONS
+/// R89 (D405)).
 pub const UNPOSITIONED_ITEMS_TEXT: &str = "Ezeknek a menüpontoknak a jelenlegi adatbázisban nincs \
                                            rögzített helyük, ezért az élő honlap a menücsoportjuk \
                                            elején, a többi menüpont előtt mutatja őket. Minden sor \
@@ -748,12 +752,15 @@ pub const fn null_text(defect: DefectId) -> &'static str {
 
 /// Whether `record` gets a row on the sheet: every instance, and every row
 /// fixed in the source as signed; not a stale entry, nor an N7 entry that
-/// is no longer needed.
+/// is no longer needed, nor a menu level (D9) whose items without a position
+/// are all left out of the run, because it has nothing to order (ADR 0139).
 fn on_sheet(record: &DefectRecord) -> bool {
-    !matches!(
-        record.outcome,
-        DefectOutcome::Stale | DefectOutcome::EntryUnused
-    )
+    let nothing_to_order = record.defect == DefectId::D9 && record.rows.is_empty();
+    !nothing_to_order
+        && !matches!(
+            record.outcome,
+            DefectOutcome::Stale | DefectOutcome::EntryUnused
+        )
 }
 
 /// The row ids of an instance, `12, 13`, or [`NOTHING`].
@@ -1069,19 +1076,23 @@ mod tests {
              44]\nserved_order = [42, 44, 43]\n",
         )
         .expect("a valid synthetic file");
-        let sheet = |levels: &[Level]| {
+        let sheet = |levels: &[Level], left_out: &[u32]| {
+            let rule = Unpositioned {
+                left_out: left_out.iter().copied().map(id).collect(),
+            };
             let mut part = DefectsPart::default();
             DefectDetector::new(Mode::DryRun, &signed)
-                .run(&Unpositioned, levels, &mut part)
+                .run(&rule, levels, &mut part)
                 .expect("a dry run goes on");
             let _ = part.conclude();
             render(snapshot(), &part, &DuplicateMenus::default(), None)
         };
         // The top level is not signed: its order is the source's.
-        let listed = sheet(&[
+        let levels = [
             level(None, &[51, 50], None),
             level(Some(41), &[42, 44, 43], Some(44)),
-        ]);
+        ];
+        let listed = sheet(&levels, &[]);
         let section = "\n## D9: Menüpontok sorrendi hely nélkül\n\n";
         assert!(
             listed.ends_with(&format!(
@@ -1093,6 +1104,22 @@ mod tests {
             "{listed}"
         );
         assert_eq!(first_refused(&listed, &DuplicateMenus::default()), None);
+
+        // Nobody orders an item that is left out (ADR 0139). A level of which
+        // nothing is left has no row, and without a row there is nothing to
+        // explain.
+        let listed = sheet(&levels, &[42, 50, 51]);
+        assert!(
+            listed.contains(&format!("{section}{UNPOSITIONED_ITEMS_TEXT}\n")),
+            "{listed}"
+        );
+        assert!(listed.ends_with("| 44, 43 |\n"), "{listed}");
+        assert!(!listed.contains("\n| 5"), "{listed}");
+        let listed = sheet(&levels, &[42, 43, 44, 50, 51]);
+        assert!(
+            listed.ends_with(&format!("{section}{NO_INSTANCE}\n")),
+            "{listed}"
+        );
     }
 
     #[test]

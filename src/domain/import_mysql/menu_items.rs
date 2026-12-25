@@ -23,7 +23,7 @@
 //! as a list: no map, no index and no sort may stand between the source's
 //! answer and [`Menu::levels`]. Within each level the items without `lft`
 //! come first, in that order, then the numbered ones by `lft`, and the
-//! positions are 0 to n-1 ([`Menu::placed`]).
+//! positions of the items that are written are 0 to n-1 ([`Menu::placed`]).
 //!
 //! **D9** (§8.1, [`Unpositioned`]): physical order is an accident of storage,
 //! so every level that holds an item without `lft` needs a signed
@@ -32,44 +32,54 @@
 //! it holds only while the source has exactly these items without `lft`, in
 //! exactly this order.
 //!
-//! **The checks of the whole menu** ([`Menu::new`], [`MenuRule`]). They are
-//! about the shape of the tree and about values that the import would lose, and
-//! a row that breaks one stops both modes, before the first row of any table is
-//! written, as the pages' assertions do (§4.2). ADR 0018 §3.6 names four of
-//! them, "pre-checks" that "stop the import with a report": a parent that is
-//! not there, a third level, a `page_link` without its page, and a `link` on a
-//! `page_link`. The others are a value in the dropped `deleted_at` (§6.11), a
-//! cycle, whose items are on no level at all, and two items of one parent with
-//! one `lft`: MySQL shows such a pair in an order that no document pins, so the
-//! import refuses to choose. That a missing parent, a missing page and the
-//! `link` of a `page_link` stop a dry run too is ADR 0018's text taken
-//! literally: rules of the target refuse the same rows, and ADR 0047 §2 has a
-//! dry run list such a row and go on (both awaiting the maintainer).
+//! **The checks of the whole menu** ([`Menu::new`], [`MenuRule`]) come before
+//! the first row of any table is written, as the pages' assertions do (§4.2),
+//! and name every row that breaks one. Two groups:
+//!
+//! - **The shape of the tree, and a value that the import would lose.** A row
+//!   that breaks one of these stops both modes: a value in the dropped
+//!   `deleted_at` (§6.11), a third level (ADR 0018 §3.6), a cycle, whose items
+//!   are on no level at all, and two items of one parent with one `lft`. MySQL
+//!   shows such a pair in an order that no document pins, so the import refuses
+//!   to choose, in a dry run too: the maintainer's answer to D403 ("Yes, stop
+//!   and name them, as built", research: DECISIONS R89 (D403)).
+//! - **An item that points at nothing**: a parent that no item is, a
+//!   `page_link` without its page, and a `page_link` that has a `link` too.
+//!   ADR 0018 §3.6 has these among the pre-checks that stop the import, and
+//!   they still stop `apply`. In a dry run each refuses its row alone, by the
+//!   name of the target's own constraint ([`PARENT_KEY`], [`PAGE_KEY`],
+//!   [`PAGE_CHECK`], [`LINK_CHECK`]): the maintainer had it list them and go on
+//!   (D402, ADR 0139).
 //!
 //! **The rules of a single row** ([`MenuItem::import`]) refuse it alone, so a
 //! dry run lists it, goes on without it and fails at its end, while `apply`
-//! stops there (§4.2, ADR 0047 §2). They are the target's rules about the kind
-//! and the rules of a menu item save, with the differences that §4.3 makes for
-//! an imported row: a NULL or an unknown kind, a name that is empty or only
-//! white space, and an `internal_link` or `external_link` without a link or
-//! with one that a save would refuse ([`crate::domain::menu`]). A name or a
-//! link over its length limit is imported and reported
-//! ([`Exemption::LengthLimit`]). Nothing is trimmed, so a link with white space
-//! around it breaks the link's rule.
+//! stops there (§4.2, ADR 0047 §2): in a dry run the second group above, and in
+//! both modes the rules of the kind and of a menu item save, with the
+//! differences that §4.3 makes for an imported row: a NULL or an unknown kind, a
+//! name that is empty or only white space, and an `internal_link` or
+//! `external_link` without a link or with one that a save would refuse
+//! ([`crate::domain::menu`]). A name or a link over its length limit is
+//! imported and reported ([`Exemption::LengthLimit`]). Nothing is trimmed, so a
+//! link with white space around it breaks the link's rule.
 //!
-//! An item under a refused one has no parent in the target, so the foreign key
-//! refuses it in its turn, and the dry run lists it as well; the same happens
-//! to a `page_link` whose page a dry run refused. A refused item still counts
-//! in the order of its level, so the positions of a dry run that refused one
-//! have a gap there, and V9 does not expect it.
+//! **What a refused row takes with it** ([`Menu::left_out`]). An item under a
+//! refused one has no parent in the target, and a `page_link` whose page a dry
+//! run left out has no page, so each is refused in its turn and listed, by the
+//! foreign key that the database would name. The menu works them all out before
+//! a row is written, because the items that are left stand at 0 to n-1 without a
+//! gap, as they do once the editors have deleted a refused item. D9 still
+//! compares an entry with the whole list of the source, so that an entry that
+//! was signed stays valid while an item of its level is broken; but nothing asks
+//! the editors to order an item that is left out ([`Unpositioned`]).
 //!
 //! **V9** (§10, [`verify_order`]): the stored menu, read back in the order of
 //! its positions, is the signed order of each level followed by its other
 //! items with `lft` ascending. It reads the entries and the legacy rows, not
 //! the positions that this module computed, so a mistake there fails it. It
 //! names no id of production: the pinned order of §6.11 is the resolution
-//! file's, and `tests/domain/import_menu_order.rs` holds the table of §6.11
-//! against the rules here.
+//! file's, as the maintainer confirmed (research: DECISIONS R89 (D404)), and
+//! `tests/domain/import_menu_order.rs` holds the table of §6.11 against the
+//! rules here.
 //!
 //! No message shows a stored value: a refusal names the rule and the ids.
 //!
@@ -86,6 +96,7 @@ use chrono::{DateTime, Utc};
 use super::{
     defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
     digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail},
+    options::Mode,
     resolutions::MenuUnpositioned,
     tables::{CheckOutcome, ExemptedRow, ResolvedIds, RowRefusal, TargetRule, first_ids},
     times::SourceTime,
@@ -113,6 +124,22 @@ pub const TIME_COLUMNS: [&str; 2] = ["created_at", "updated_at"];
 /// unknown kind names. `tests/tasks/import_menu_items.rs` checks that the
 /// database names the same.
 pub const KIND_CHECK: &str = "menu_items_kind_known";
+
+/// The foreign key of the table that refuses an item whose parent is not
+/// there. This one and the next three are the database's names too, as
+/// [`KIND_CHECK`] is, and the same test checks them.
+pub const PARENT_KEY: &str = "menu_items_parent_id_fkey";
+
+/// The foreign key of the table that refuses a `page_link` whose page is not
+/// there.
+pub const PAGE_KEY: &str = "menu_items_page_id_fkey";
+
+/// The CHECK of the table that a `page_link`, and no other kind, has a page.
+pub const PAGE_CHECK: &str = "menu_items_page_link_has_page";
+
+/// The CHECK of the table that every kind but `page_link` has a link, and that
+/// one none.
+pub const LINK_CHECK: &str = "menu_items_other_kinds_have_link";
 
 /// The form of the link of an `internal_link` ([`is_internal_link`]), as
 /// [`TargetRule::LegacyForm`] names it. A save's own message covers both kinds
@@ -189,9 +216,7 @@ impl LegacyMenuItem {
     /// [`KIND_CHECK`] for a text that is none of the three kinds.
     fn known_kind(&self) -> Result<MenuItemKind, TargetRule> {
         let kind = TargetRule::not_null(KIND_FIELD, self.kind.as_deref())?;
-        MenuItemKind::from_stored(kind).ok_or_else(|| TargetRule::Check {
-            constraint: KIND_CHECK.to_owned(),
-        })
+        MenuItemKind::from_stored(kind).ok_or_else(|| check(KIND_CHECK))
     }
 
     /// The link of an item that links no page, as stored.
@@ -222,74 +247,127 @@ impl LegacyMenuItem {
         }
     }
 
-    /// What the item links, or the rule of the target that refuses its row
-    /// ([`MenuItem::import`]).
+    /// What the item links.
     ///
     /// - `pages`: the ids of the legacy pages.
     ///
     /// # Errors
     ///
-    /// The [`MenuRule`] that a `page_link` breaks, which stops the run.
-    fn target(&self, pages: &BTreeSet<i64>) -> Result<Result<MenuTarget, TargetRule>, MenuRule> {
-        let kind = match self.known_kind() {
-            Ok(kind) => kind,
-            Err(refused) => return Ok(Err(refused)),
-        };
-        match kind {
-            MenuItemKind::PageLink if self.link.is_some() => Err(MenuRule::LinkOfPageLink),
-            MenuItemKind::PageLink => self
-                .page_id
-                .filter(|page| pages.contains(page))
-                .map(|page| Ok(MenuTarget::Page(page)))
-                .ok_or(MenuRule::Page),
-            MenuItemKind::InternalLink => Ok(self
+    /// The rule of the target that refuses the row: that of [`Self::known_kind`]
+    /// or [`Self::own_link`], and for a `page_link` [`LINK_CHECK`] when it has a
+    /// link, also an empty one, which the import would lose, [`PAGE_CHECK`]
+    /// when it names no page, and [`PAGE_KEY`] when the source has no page of
+    /// that id.
+    fn target(&self, pages: &BTreeSet<i64>) -> Result<MenuTarget, TargetRule> {
+        match self.known_kind()? {
+            MenuItemKind::PageLink if self.link.is_some() => Err(check(LINK_CHECK)),
+            MenuItemKind::PageLink => {
+                let page = self.page_id.ok_or_else(|| check(PAGE_CHECK))?;
+                if pages.contains(&page) {
+                    Ok(MenuTarget::Page(page))
+                } else {
+                    Err(foreign_key(PAGE_KEY))
+                }
+            }
+            MenuItemKind::InternalLink => self
                 .own_link(is_internal_link, INTERNAL_LINK_FORM)
-                .map(MenuTarget::Internal)),
-            MenuItemKind::ExternalLink => Ok(self
+                .map(MenuTarget::Internal),
+            MenuItemKind::ExternalLink => self
                 .own_link(is_external_link, EXTERNAL_LINK_FORM)
-                .map(MenuTarget::External)),
+                .map(MenuTarget::External),
         }
     }
 }
 
+/// The CHECK `constraint` as the rule that refuses a row.
+fn check(constraint: &str) -> TargetRule {
+    TargetRule::Check {
+        constraint: constraint.to_owned(),
+    }
+}
+
+/// The foreign key `constraint` as the rule that refuses a row.
+fn foreign_key(constraint: &str) -> TargetRule {
+    TargetRule::ForeignKey {
+        constraint: constraint.to_owned(),
+    }
+}
+
 /// A rule that every row of the legacy menu has to meet, or the run stops
-/// (the module documentation says why).
+/// before its first table: the first four in both modes, and the others, those
+/// with a [`Self::constraint`], in `apply` alone (the module documentation says
+/// why).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MenuRule {
     /// `deleted_at` is NULL: the import drops the column.
     DeletedAt,
-    /// `parent_id` is NULL or the id of an item.
-    Parent,
     /// No item is its own parent or stands under itself.
     Cycle,
     /// No item is on a level below [`MENU_MAX_DEPTH`].
     Depth,
-    /// A `page_link` names a page that the source has.
-    Page,
-    /// A `page_link` has no `link`.
-    LinkOfPageLink,
     /// No two items of one parent have the same `lft`.
     SharedLft,
+    /// `parent_id` is NULL or the id of an item.
+    Parent,
+    /// The page that a `page_link` names is one that the source has.
+    Page,
+    /// A `page_link` names a page.
+    NoPage,
+    /// A `page_link` has no `link`, not even an empty one.
+    LinkOfPageLink,
+}
+
+impl MenuRule {
+    /// The rules that only `apply` stops at.
+    const OF_APPLY: [Self; 4] = [Self::Parent, Self::Page, Self::NoPage, Self::LinkOfPageLink];
+
+    /// The constraint of the target that refuses a row which breaks the rule,
+    /// and by which a dry run lists that row and goes on (ADR 0139); `None` for
+    /// a rule that stops a dry run too.
+    #[must_use]
+    pub fn constraint(self) -> Option<TargetRule> {
+        match self {
+            Self::DeletedAt | Self::Cycle | Self::Depth | Self::SharedLft => None,
+            Self::Parent => Some(foreign_key(PARENT_KEY)),
+            Self::Page => Some(foreign_key(PAGE_KEY)),
+            Self::NoPage => Some(check(PAGE_CHECK)),
+            Self::LinkOfPageLink => Some(check(LINK_CHECK)),
+        }
+    }
+
+    /// The rule that stops `apply` before the first table at a row that
+    /// `refused` refuses, or `None` for a rule of the kind or of a save, which
+    /// stops `apply` only when it comes to the row.
+    fn of_apply(refused: &TargetRule) -> Option<Self> {
+        Self::OF_APPLY
+            .into_iter()
+            .find(|rule| rule.constraint().as_ref() == Some(refused))
+    }
 }
 
 impl fmt::Display for MenuRule {
-    /// How the rows break the rule, such as `` `deleted_at` is not NULL ``.
+    /// How the rows break the rule, such as `` `deleted_at` is not NULL ``, and
+    /// the [`Self::constraint`] behind it, if any, by which a dry run lists the
+    /// same row.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DeletedAt => f.write_str("`deleted_at` is not NULL"),
-            Self::Parent => f.write_str("`parent_id` names no menu item"),
             Self::Cycle => f.write_str("the item is its own parent or stands under itself"),
             Self::Depth => write!(
                 f,
                 "the item is on a level below the {MENU_MAX_DEPTH} that the menu has"
             ),
-            Self::Page => f.write_str("a `page_link` whose `page_id` names no page"),
-            Self::LinkOfPageLink => f.write_str("a `page_link` with a `link`"),
             Self::SharedLft => f.write_str(
                 "`lft` is also the `lft` of another item under the same parent, so the order of \
                  the two is not known",
             ),
-        }
+            Self::Parent => f.write_str("`parent_id` names no menu item"),
+            Self::Page => f.write_str("a `page_link` whose `page_id` names no page"),
+            Self::NoPage => f.write_str("a `page_link` without a `page_id`"),
+            Self::LinkOfPageLink => f.write_str("a `page_link` with a `link`"),
+        }?;
+        self.constraint()
+            .map_or(Ok(()), |constraint| write!(f, " ({constraint})"))
     }
 }
 
@@ -330,8 +408,8 @@ impl fmt::Display for MenuRefusal {
 
 impl std::error::Error for MenuRefusal {}
 
-/// A legacy menu item that meets every [`MenuRule`]. A rule of the target may
-/// still refuse its row ([`Self::import`]).
+/// A legacy menu item that meets every [`MenuRule`] of the run's mode. A rule of
+/// the target may still refuse its row ([`Self::import`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     /// The item's id, which it keeps.
@@ -339,10 +417,12 @@ pub struct MenuItem {
     /// The name, as stored.
     pub name: String,
     /// The page, path or address that the item links, or the rule about the
-    /// kind or the link that refuses the row.
+    /// kind, the page or the link that refuses the row.
     pub target: Result<MenuTarget, TargetRule>,
-    /// The item that this one stands under, `None` on the top level.
-    pub parent: Option<NonZeroU32>,
+    /// The item that this one stands under, `None` on the top level, or
+    /// [`PARENT_KEY`], which refuses the row, when no item is the parent that
+    /// it names. Such an item is on no level.
+    pub parent: Result<Option<NonZeroU32>, TargetRule>,
     /// The legacy place among the items of its parent, `None` for an item
     /// without one.
     pub lft: Option<u32>,
@@ -357,7 +437,7 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    /// Checks the item against the rules of a menu item save, as the module
+    /// Checks the item against the rules of a single row, as the module
     /// documentation says, and returns the state that the row and its `import`
     /// revision hold (§5.4), with the rules that the row is exempted from.
     ///
@@ -368,13 +448,16 @@ impl MenuItem {
     /// ([`MenuItemInput::check`](crate::domain::menu::MenuItemInput::check)): a
     /// [`TargetRule::Field`] for a name that is empty or only white space, then
     /// [`TargetRule::NotNull`] for a NULL kind, the [`TargetRule::Check`]
-    /// [`KIND_CHECK`] for an unknown one, a [`TargetRule::Field`] for a missing
-    /// link, and a [`TargetRule::LegacyForm`] for one that is no link of its
-    /// kind.
+    /// [`KIND_CHECK`] for an unknown one, then, for a `page_link`,
+    /// [`LINK_CHECK`], [`PAGE_CHECK`] or [`PAGE_KEY`], and for the other kinds a
+    /// [`TargetRule::Field`] for a missing link and a
+    /// [`TargetRule::LegacyForm`] for one that is no link of its kind, and last
+    /// the [`TargetRule::ForeignKey`] [`PARENT_KEY`] for a missing parent.
     pub fn import(&self) -> Result<(MenuItemRevision, Vec<ExemptedRow>), TargetRule> {
         // No upper limits here: the lengths are only reported.
         input::required_text(NAME_FIELD, &self.name, usize::MAX).map_err(TargetRule::Field)?;
         let target = self.target.as_ref().map_err(Clone::clone)?;
+        self.parent.as_ref().map_err(Clone::clone)?;
         let link = target.link();
         let name_over = ExemptedRow::over_length(self.id, NAME_FIELD, &self.name, NAME_MAX_CHARS);
         let link_over = link
@@ -393,13 +476,14 @@ impl MenuItem {
     /// (§11.2).
     ///
     /// - `imported`: what [`Self::import`] made of the row.
-    /// - `position`: the item's place among its siblings ([`Menu::placed`]).
+    /// - `place`: the item's parent and its place among its siblings
+    ///   ([`Menu::placed`]).
     /// - `snapshot_at`: the run's argument.
     #[must_use]
     pub fn expected_cells(
         &self,
         imported: &MenuItemRevision,
-        position: i32,
+        place: PlacedItem,
         snapshot_at: DateTime<Utc>,
     ) -> Vec<ExpectedCell> {
         let instant = |stored: Option<DateTime<Utc>>| {
@@ -413,8 +497,8 @@ impl MenuItem {
             DigestValue::text(&imported.kind).into(),
             DigestValue::optional_integer(imported.page_id).into(),
             DigestValue::optional_text(imported.link.as_deref()).into(),
-            DigestValue::optional_integer(self.parent.map(|id| id.get().into())).into(),
-            DigestValue::Integer(position.into()).into(),
+            DigestValue::optional_integer(place.parent.map(|id| id.get().into())).into(),
+            DigestValue::Integer(place.position.into()).into(),
             instant(self.created_at),
             instant(self.updated_at),
         ];
@@ -435,18 +519,20 @@ impl MenuItem {
 }
 
 /// The items of one parent, or of the top level, in the two groups that the
-/// live site shows one after the other.
+/// live site shows one after the other, those that the target does not take
+/// included ([`Menu::left_out`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Level {
     /// The parent, `None` for the top level.
     pub parent: Option<NonZeroU32>,
-    /// The items without `lft`, in the order in which the source stores them.
+    /// The items without `lft`, in the order in which the source stores them,
+    /// which is what a D9 entry signs.
     pub unpositioned: Vec<NonZeroU32>,
     /// The other items, by `lft`.
     pub numbered: Vec<NonZeroU32>,
     /// Where the live site shows the pages that the items without `lft`
     /// link, in the order of these items. An item with a link of its own has
-    /// none.
+    /// none, and neither has one that is left out.
     pub paths: Vec<PublicPath>,
 }
 
@@ -457,30 +543,39 @@ impl Level {
     }
 }
 
-/// The legacy menu, whose rows meet every [`MenuRule`] ([`Menu::new`]), in the
-/// order in which the source stores them.
+/// The legacy menu, whose rows meet every [`MenuRule`] of the run's mode
+/// ([`Menu::new`]), in the order in which the source stores them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menu {
     items: Vec<MenuItem>,
 }
 
 impl Menu {
-    /// Checks every row of the legacy menu against every [`MenuRule`].
+    /// Checks every row of the legacy menu against every [`MenuRule`] of
+    /// `mode`.
     ///
     /// - `rows`: every row of the table, **in the order in which the source
     ///   answered a `SELECT` without an `ORDER BY`** (§6.11, step 1). The
     ///   menu keeps this order.
     /// - `pages`: the ids of every row of the legacy `pages`.
+    /// - `mode`: what the run does with an item that points at nothing (ADR
+    ///   0139). `apply` refuses the menu, so it writes no table before it stops
+    ///   and names all of them at once. A dry run takes the menu, and
+    ///   [`MenuItem::import`] refuses the row.
     ///
     /// # Errors
     ///
     /// [`MenuRefusal`], with every row that breaks a rule, under each rule
-    /// that it breaks. A `page_link` with a `link` is not listed for its page
-    /// as well. An item that stands under a missing parent or a cycle is not
-    /// listed for its depth, which nobody can tell; the row that causes it is.
-    /// A row that a rule of the target refuses by itself is no error here:
-    /// [`MenuItem::import`] refuses it.
-    pub fn new(rows: &[LegacyMenuItem], pages: &BTreeSet<i64>) -> Result<Self, MenuRefusal> {
+    /// that it breaks. An item that stands under a missing parent or a cycle is
+    /// not listed for its depth, which nobody can tell, and an item under a
+    /// refused one only for a rule that it breaks itself. A kind, a name or a
+    /// link that no save would take is no error here in either mode:
+    /// [`MenuItem::import`] refuses its row.
+    pub fn new(
+        rows: &[LegacyMenuItem],
+        pages: &BTreeSet<i64>,
+        mode: Mode,
+    ) -> Result<Self, MenuRefusal> {
         let ids: BTreeMap<i64, NonZeroU32> = rows
             .iter()
             .map(|row| (row.id.get().into(), row.id))
@@ -503,12 +598,6 @@ impl Menu {
             if row.deleted_at.is_some() {
                 refusal.add(MenuRule::DeletedAt, row.id);
             }
-            if row
-                .parent_id
-                .is_some_and(|parent| !ids.contains_key(&parent))
-            {
-                refusal.add(MenuRule::Parent, row.id);
-            }
             match tree::depth(&nodes, id) {
                 Some(depth) if depth > usize::from(MENU_MAX_DEPTH) => {
                     refusal.add(MenuRule::Depth, row.id);
@@ -521,21 +610,34 @@ impl Menu {
             if shared.contains(&row.id) {
                 refusal.add(MenuRule::SharedLft, row.id);
             }
-            match row.target(pages) {
-                Ok(target) => items.push(MenuItem {
-                    id: row.id,
-                    name: row.name.clone(),
-                    // Of an unknown kind, nobody can tell; its row is refused.
-                    drops_page_id: row.page_id.is_some()
-                        && row.known_kind().is_ok_and(|kind| !kind.links_a_page()),
-                    target,
-                    parent: row.parent_id.and_then(|parent| ids.get(&parent).copied()),
-                    lft: row.lft,
-                    created_at: row.created_at,
-                    updated_at: row.updated_at,
-                }),
-                Err(rule) => refusal.add(rule, row.id),
+            let target = row.target(pages);
+            let parent = row.parent_id.map_or(Ok(None), |parent| {
+                ids.get(&parent)
+                    .copied()
+                    .map(Some)
+                    .ok_or_else(|| foreign_key(PARENT_KEY))
+            });
+            if mode == Mode::Apply {
+                // Read from the parent and the target and not from `import`,
+                // which stops at the first rule: a row with a blank name and a
+                // missing parent is named here too.
+                let refused = [parent.as_ref().err(), target.as_ref().err()];
+                for rule in refused.into_iter().flatten().filter_map(MenuRule::of_apply) {
+                    refusal.add(rule, row.id);
+                }
             }
+            items.push(MenuItem {
+                id: row.id,
+                name: row.name.clone(),
+                target,
+                parent,
+                lft: row.lft,
+                // Of an unknown kind, nobody can tell; its row is refused.
+                drops_page_id: row.page_id.is_some()
+                    && row.known_kind().is_ok_and(|kind| !kind.links_a_page()),
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            });
         }
         if refusal == MenuRefusal::default() {
             Ok(Self { items })
@@ -555,8 +657,13 @@ impl Menu {
     /// and every item are levels that a D9 entry can name.
     ///
     /// - `paths`: where the live site shows each legacy page, by its id.
+    /// - `left_out`: the items of [`Self::left_out`], whose pages get no path.
     #[must_use]
-    pub fn levels(&self, paths: &BTreeMap<i64, PublicPath>) -> Vec<Level> {
+    pub fn levels(
+        &self,
+        paths: &BTreeMap<i64, PublicPath>,
+        left_out: &BTreeSet<NonZeroU32>,
+    ) -> Vec<Level> {
         let mut parents: Vec<Option<NonZeroU32>> =
             self.items.iter().map(|item| Some(item.id)).collect();
         parents.push(None);
@@ -564,7 +671,11 @@ impl Menu {
         parents
             .into_iter()
             .map(|parent| {
-                let children = || self.items.iter().filter(move |item| item.parent == parent);
+                let children = || {
+                    self.items
+                        .iter()
+                        .filter(move |item| item.parent == Ok(parent))
+                };
                 // In the order of `items`, which nothing may sort.
                 let unpositioned = || children().filter(|item| item.lft.is_none());
                 let mut numbered: Vec<(u32, NonZeroU32)> = children()
@@ -577,6 +688,7 @@ impl Menu {
                     unpositioned: unpositioned().map(|item| item.id).collect(),
                     numbered: numbered.into_iter().map(|(_, id)| id).collect(),
                     paths: unpositioned()
+                        .filter(|item| !left_out.contains(&item.id))
                         .filter_map(|item| {
                             let page = item.target.as_ref().ok()?.page_id()?;
                             paths.get(&page).cloned()
@@ -587,28 +699,80 @@ impl Menu {
             .collect()
     }
 
-    /// Every item with its position, 0 to n-1 among the items of its parent
-    /// in the served order, and every parent before its children, so that the
-    /// writer inserts no item before the one that it stands under.
+    /// Every item that the target does not take, once, with the rule that
+    /// refuses its row: first the items that are refused by themselves, as the
+    /// source stores them, then the items under a refused one, each after its
+    /// parent. So `apply`, which stops at the first, names a row that the
+    /// editors can fix, and a dry run lists every row that it leaves out.
+    ///
+    /// - `refused_pages`: the rows of `pages` that a dry run left out, because a
+    ///   rule of the target refuses them (ADR 0047 §2). A `page_link` to one is
+    ///   refused by [`PAGE_KEY`], as one to a page that the source does not
+    ///   have.
     #[must_use]
-    pub fn placed(&self) -> Vec<(&MenuItem, i32)> {
+    pub fn left_out(&self, refused_pages: &[RowRefusal]) -> Vec<(NonZeroU32, TargetRule)> {
+        let refused_pages: BTreeSet<&RowKey> = refused_pages.iter().map(|page| &page.key).collect();
+        let by_itself = |item: &MenuItem| {
+            item.import().err().or_else(|| {
+                let page = item.target.as_ref().ok()?.page_id()?;
+                refused_pages
+                    .contains(&RowKey::id(page))
+                    .then(|| foreign_key(PAGE_KEY))
+            })
+        };
+        let mut left_out: Vec<(NonZeroU32, TargetRule)> = self
+            .items
+            .iter()
+            .filter_map(|item| Some((item.id, by_itself(item)?)))
+            .collect();
+        let mut ids: BTreeSet<NonZeroU32> = left_out.iter().map(|(id, _)| *id).collect();
+        // The list grows while it is read. An item is added once, so this ends.
+        let mut next = 0;
+        while let Some((parent, _)) = left_out.get(next) {
+            let parent = Ok(Some(*parent));
+            for item in self.items.iter().filter(|item| item.parent == parent) {
+                if ids.insert(item.id) {
+                    left_out.push((item.id, foreign_key(PARENT_KEY)));
+                }
+            }
+            next += 1;
+        }
+        left_out
+    }
+
+    /// Every item that is written, with its place, 0 to n-1 among the written
+    /// items of its parent in the served order, and every parent before its
+    /// children, so that the writer inserts no item before the one that it
+    /// stands under.
+    ///
+    /// - `left_out`: the items of [`Self::left_out`], which get no place and
+    ///   leave no gap.
+    #[must_use]
+    pub fn placed(&self, left_out: &BTreeSet<NonZeroU32>) -> Vec<(&MenuItem, PlacedItem)> {
         let by_id: BTreeMap<NonZeroU32, &MenuItem> =
             self.items.iter().map(|item| (item.id, item)).collect();
         let levels: BTreeMap<Option<NonZeroU32>, Level> = self
-            .levels(&BTreeMap::new())
+            .levels(&BTreeMap::new(), left_out)
             .into_iter()
             .map(|level| (level.parent, level))
             .collect();
         let mut placed = Vec::with_capacity(self.items.len());
-        // Level by level from the top. The menu has no cycle and no missing
-        // parent, so this comes to every item once.
+        // Level by level from the top. The menu has no cycle, and an item with a
+        // missing parent is left out with everything under it, so this comes to
+        // every other item once.
         let mut parents = VecDeque::from([None]);
         while let Some(parent) = parents.pop_front() {
             let Some(level) = levels.get(&parent) else {
                 continue;
             };
-            for (position, id) in (0_i32..).zip(level.served()) {
-                placed.extend(by_id.get(&id).map(|item| (*item, position)));
+            let written = level.served().filter(|id| !left_out.contains(id));
+            for (position, id) in (0_i32..).zip(written) {
+                let place = PlacedItem {
+                    id,
+                    parent,
+                    position,
+                };
+                placed.extend(by_id.get(&id).map(|item| (*item, place)));
                 parents.push_back(Some(id));
             }
         }
@@ -657,7 +821,37 @@ fn is_below_itself(nodes: &[Node<i64>], id: i64) -> bool {
 /// order in which the source stores them, which is the order that the live
 /// site shows and the import keeps. An entry pins it
 /// ([`Value::ServedOrder`]); a dry run goes on with it where no entry does.
-pub struct Unpositioned;
+///
+/// An item that a dry run leaves out still counts for the entry: it is in the
+/// source, and an entry that was signed with it is no second problem. But it
+/// gets no position, so neither the rows of the instance nor the order that the
+/// editors are asked to approve name it (ADR 0139).
+#[derive(Debug, Clone, Default)]
+pub struct Unpositioned {
+    /// The items of [`Menu::left_out`].
+    pub left_out: BTreeSet<NonZeroU32>,
+}
+
+impl Unpositioned {
+    /// `order` without the items that are left out.
+    fn written(&self, order: &[NonZeroU32]) -> Vec<NonZeroU32> {
+        order
+            .iter()
+            .filter(|id| !self.left_out.contains(id))
+            .copied()
+            .collect()
+    }
+
+    /// `order`, without the items that are left out, as a resolution of D9,
+    /// shown as itself.
+    fn proposal(&self, order: &[NonZeroU32]) -> Proposal<Vec<NonZeroU32>> {
+        let order = self.written(order);
+        Proposal {
+            resolution: order.clone(),
+            shown: Value::ServedOrder(order),
+        }
+    }
+}
 
 impl DefectRule for Unpositioned {
     type Row = Level;
@@ -665,6 +859,9 @@ impl DefectRule for Unpositioned {
     type Resolution = Vec<NonZeroU32>;
     const DEFECT: DefectId = DefectId::D9;
 
+    /// Every level with an item without `lft`, also one whose items without
+    /// `lft` are all left out: its entry is judged like any other, and the
+    /// sign-off sheet leaves it out, because it has nothing to order.
     fn detect(&self, rows: &[Level]) -> Vec<Instance<Vec<NonZeroU32>>> {
         rows.iter()
             .filter(|level| !level.unpositioned.is_empty())
@@ -673,9 +870,9 @@ impl DefectRule for Unpositioned {
                     Subject::MenuLevel(level.parent),
                     Value::ServedOrder(level.unpositioned.clone()),
                 )
-                .with_rows(level.unpositioned.clone())
+                .with_rows(self.written(&level.unpositioned))
                 .with_paths(level.paths.clone())
-                .with_proposed(proposal(&level.unpositioned))
+                .with_proposed(self.proposal(&level.unpositioned))
             })
             .collect()
     }
@@ -689,28 +886,20 @@ impl DefectRule for Unpositioned {
     }
 
     fn resolution(&self, entry: &MenuUnpositioned) -> Proposal<Vec<NonZeroU32>> {
-        proposal(&entry.served_order)
-    }
-}
-
-/// `order` as a resolution of D9, shown as itself.
-fn proposal(order: &[NonZeroU32]) -> Proposal<Vec<NonZeroU32>> {
-    Proposal {
-        resolution: order.to_vec(),
-        shown: Value::ServedOrder(order.to_vec()),
+        self.proposal(&entry.served_order)
     }
 }
 
 /// The ids that D9 gives a position, for the menu's `import` activity entry
 /// (§5.4); empty when every item has one.
 ///
-/// - `levels`: the levels of the menu.
+/// - `unpositioned`: the items without `lft` that are written
+///   ([`MenuPart::unpositioned`]).
 #[must_use]
-pub fn resolved(levels: &[Level]) -> ResolvedIds {
-    let ids: BTreeSet<i64> = levels
+pub fn resolved(unpositioned: &[PlacedItem]) -> ResolvedIds {
+    let ids: BTreeSet<i64> = unpositioned
         .iter()
-        .flat_map(|level| &level.unpositioned)
-        .map(|id| id.get().into())
+        .map(|item| item.id.get().into())
         .collect();
     if ids.is_empty() {
         ResolvedIds::new()
@@ -777,10 +966,13 @@ pub fn verify_order(
         .collect();
     numbered.sort_by_key(|item| item.lft);
     for item in numbered {
-        expected
-            .entry(item.parent.map(|id| id.get().into()))
-            .or_default()
-            .push(item.id.get().into());
+        // An item whose parent is missing is on no level.
+        if let Ok(parent) = &item.parent {
+            expected
+                .entry(parent.map(|id| id.get().into()))
+                .or_default()
+                .push(item.id.get().into());
+        }
     }
     let refused: BTreeSet<&RowKey> = refused.iter().map(|refusal| &refusal.key).collect();
     for ids in expected.values_mut() {
@@ -810,7 +1002,7 @@ pub fn verify_order(
     }
 }
 
-/// A menu item without a legacy position, and the one that it gets.
+/// The place that a menu item gets in the target ([`Menu::placed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacedItem {
     /// The item.
@@ -826,8 +1018,9 @@ pub struct PlacedItem {
 /// no value of a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuPart {
-    /// Every item without `lft` with the position that it gets (ADR 0018
-    /// §3.6), the top level's first, then by parent, each level in its order.
+    /// Every item without `lft` that is written, with the position that it
+    /// gets (ADR 0018 §3.6), the top level's first, then by parent, each level
+    /// in its order.
     pub unpositioned: Vec<PlacedItem>,
     /// The items whose `page_id` became NULL, because they link no page, by
     /// id.
@@ -840,21 +1033,19 @@ pub struct MenuPart {
 }
 
 impl MenuPart {
-    /// The part of `menu` before V9 has run. It describes every legacy row,
-    /// also one that a dry run then leaves out.
+    /// The part of `menu` before V9 has run. Its positions are those of the
+    /// items that are written; the rest describes every legacy row, also one
+    /// that a dry run leaves out.
     ///
     /// - `menu`: the legacy menu.
+    /// - `left_out`: the items of [`Menu::left_out`].
     #[must_use]
-    pub fn new(menu: &Menu) -> Self {
+    pub fn new(menu: &Menu, left_out: &BTreeSet<NonZeroU32>) -> Self {
         let mut unpositioned: Vec<PlacedItem> = menu
-            .placed()
+            .placed(left_out)
             .into_iter()
             .filter(|(item, _)| item.lft.is_none())
-            .map(|(item, position)| PlacedItem {
-                id: item.id,
-                parent: item.parent,
-                position,
-            })
+            .map(|(_, place)| place)
             .collect();
         unpositioned.sort_unstable_by_key(|item| (item.parent, item.position));
         let mut cleared_page_ids: Vec<NonZeroU32> = menu
@@ -885,7 +1076,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         import_mysql::{
-            defects::{DefectDetector, DefectsPart, PageSlug},
+            defects::{DefectDetector, DefectOutcome, DefectRecord, DefectsPart, PageSlug},
             digests::testing::row_by_column,
             options::Mode,
             resolutions::{ResolutionFile, parse},
@@ -936,23 +1127,57 @@ mod tests {
         }
     }
 
-    /// The menu of `rows` over a source with the pages 1 to 9.
+    /// The menu of `rows` over a source with the pages 1 to 9, in a dry run.
     fn menu(rows: &[LegacyMenuItem]) -> Result<Menu, MenuRefusal> {
-        Menu::new(rows, &(1..=9).collect())
+        menu_in(Mode::DryRun, rows)
     }
 
-    /// Every item of `menu` as its id, its parent and its position, in the
-    /// order in which the writer gets them.
+    /// The menu of `rows` over a source with the pages 1 to 9, in `mode`.
+    fn menu_in(mode: Mode, rows: &[LegacyMenuItem]) -> Result<Menu, MenuRefusal> {
+        Menu::new(rows, &(1..=9).collect(), mode)
+    }
+
+    /// The items of `menu` that are left out while every page is imported.
+    fn left_out(menu: &Menu) -> BTreeSet<NonZeroU32> {
+        menu.left_out(&[]).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Every item of `menu` that is written, as its id, its parent and its
+    /// position, in the order in which the writer gets them.
     fn placed(menu: &Menu) -> Vec<(u32, Option<u32>, i32)> {
-        menu.placed()
+        menu.placed(&left_out(menu))
             .into_iter()
-            .map(|(item, position)| (item.id.get(), item.parent.map(NonZeroU32::get), position))
+            .map(|(item, place)| {
+                assert_eq!(item.id, place.id);
+                let parent = place.parent.map(NonZeroU32::get);
+                (place.id.get(), parent, place.position)
+            })
             .collect()
     }
 
-    /// What a refused menu names: the rules with the ids under each.
-    fn refused(rows: &[LegacyMenuItem]) -> Vec<(MenuRule, Vec<u32>)> {
-        menu(rows)
+    /// The items of `menu` that are left out, each with the text of its rule,
+    /// in the order in which the writer gets them.
+    ///
+    /// - `refused_pages`: the ids of the pages that a dry run left out.
+    fn refusals(menu: &Menu, refused_pages: &[i64]) -> Vec<(u32, String)> {
+        let refused_pages: Vec<RowRefusal> = refused_pages
+            .iter()
+            .map(|page| RowRefusal {
+                table: "pages",
+                key: RowKey::id(*page),
+                rule: TargetRule::Field(FieldError::new("title", FieldRule::Required)),
+            })
+            .collect();
+        menu.left_out(&refused_pages)
+            .into_iter()
+            .map(|(id, rule)| (id.get(), rule.to_string()))
+            .collect()
+    }
+
+    /// What a menu that `mode` refuses names: the rules with the ids under
+    /// each.
+    fn refused(mode: Mode, rows: &[LegacyMenuItem]) -> Vec<(MenuRule, Vec<u32>)> {
+        menu_in(mode, rows)
             .expect_err("a refused menu")
             .iter()
             .map(|(rule, ids)| (rule, ids.iter().map(|id| id.get()).collect()))
@@ -1018,9 +1243,10 @@ mod tests {
     #[test]
     fn an_empty_menu_has_only_an_empty_top_level() {
         let menu = menu(&[]).expect("a menu");
-        assert_eq!(menu.placed(), Vec::new());
+        assert_eq!(menu.left_out(&[]), Vec::new());
+        assert_eq!(menu.placed(&BTreeSet::new()), Vec::new());
         assert_eq!(
-            menu.levels(&BTreeMap::new()),
+            menu.levels(&BTreeMap::new(), &BTreeSet::new()),
             [Level {
                 parent: None,
                 unpositioned: Vec::new(),
@@ -1041,11 +1267,16 @@ mod tests {
         ])
         .expect("a menu");
         let paths = BTreeMap::from([(1, path("egy")), (2, path("ketto")), (3, path("harom"))]);
-        let top = menu.levels(&paths).remove(0);
+        let top = menu.levels(&paths, &BTreeSet::new()).remove(0);
         assert_eq!(top.parent, None);
         assert_eq!(top.unpositioned, [id(5), id(6), id(4)]);
         // 6 links no page, and 3 has a place.
         assert_eq!(top.paths, [path("harom"), path("ketto")]);
+        // An item that is left out stays in the list that an entry signs, and
+        // its page needs no look.
+        let top = menu.levels(&paths, &BTreeSet::from([id(5)])).remove(0);
+        assert_eq!(top.unpositioned, [id(5), id(6), id(4)]);
+        assert_eq!(top.paths, [path("ketto")]);
     }
 
     /// The top-level item `number` of the kind `kind` with `link` and no page.
@@ -1065,12 +1296,6 @@ mod tests {
         };
         let cases = [
             (vec![deleted], MenuRule::DeletedAt, vec![2]),
-            (
-                vec![item(3, Some(8), None), item(4, Some(3), None)],
-                // 4 hangs below the row that is to be fixed.
-                MenuRule::Parent,
-                vec![3],
-            ),
             (vec![item(3, Some(3), None)], MenuRule::Cycle, vec![3]),
             (
                 // 5 hangs below the cycle of 3 and 4 and is not on it.
@@ -1105,52 +1330,150 @@ mod tests {
             ),
         ];
         for (rows, rule, ids) in cases {
-            assert_eq!(refused(&rows), [(rule, ids)], "{rule:?}");
+            for mode in [Mode::DryRun, Mode::Apply] {
+                assert_eq!(refused(mode, &rows), [(rule, ids.clone())], "{rule:?}");
+            }
+            assert_eq!(rule.constraint(), None, "{rule:?}");
         }
     }
 
+    /// ADR 0139 (D402): in a dry run, an item that points at nothing refuses
+    /// only its row, by the target's own constraint, and takes the items under
+    /// it with it. The other items stand as they do in a source without it.
+    /// `apply` takes no such menu, and names the item under each rule that it
+    /// breaks, and not the one under it, which breaks none.
     #[test]
-    fn a_rule_about_the_page_names_each_row_that_breaks_it() {
-        let cases = [
+    fn an_item_that_points_at_nothing_is_left_out_of_a_dry_run_and_stops_apply() {
+        let no_parent = "FOREIGN KEY menu_items_parent_id_fkey";
+        let no_page = "FOREIGN KEY menu_items_page_id_fkey";
+        let page_is_null = "CHECK menu_items_page_link_has_page";
+        let with_link = "CHECK menu_items_other_kinds_have_link";
+        let linked = |page, link: &str| LegacyMenuItem {
+            link: Some(link.to_owned()),
+            ..page_item(3, page, None, None)
+        };
+        let null_page = LegacyMenuItem {
+            page_id: None,
+            ..page_item(3, 1, None, None)
+        };
+        let only = |rule| vec![(rule, vec![3])];
+        for (broken, rule, stops) in [
+            (item(3, Some(8), None), no_parent, only(MenuRule::Parent)),
+            (page_item(3, 10, None, None), no_page, only(MenuRule::Page)),
+            (null_page, page_is_null, only(MenuRule::NoPage)),
             (
-                vec![
-                    page_item(3, 10, None, None),
-                    LegacyMenuItem {
-                        page_id: None,
-                        ..page_item(4, 1, None, None)
-                    },
-                ],
-                MenuRule::Page,
-                vec![3, 4],
+                linked(1, "/titkos"),
+                with_link,
+                only(MenuRule::LinkOfPageLink),
             ),
+            // An empty text is a value that the import would lose.
+            (linked(1, ""), with_link, only(MenuRule::LinkOfPageLink)),
+            // One rule about the page is enough to find the row.
             (
-                vec![
-                    LegacyMenuItem {
-                        link: Some("/a".to_owned()),
-                        ..page_item(3, 1, None, None)
-                    },
-                    // An empty text is a value that the import would lose.
-                    LegacyMenuItem {
-                        link: Some(String::new()),
-                        ..page_item(4, 1, None, None)
-                    },
-                ],
-                MenuRule::LinkOfPageLink,
-                vec![3, 4],
+                linked(10, "/titkos"),
+                with_link,
+                only(MenuRule::LinkOfPageLink),
             ),
+            // The item's own rule comes first, then its parent.
             (
-                // One rule about the page is enough to find the row.
-                vec![LegacyMenuItem {
-                    link: Some("/a".to_owned()),
-                    ..page_item(3, 10, None, None)
-                }],
-                MenuRule::LinkOfPageLink,
-                vec![3],
+                page_item(3, 10, Some(8), None),
+                no_page,
+                vec![(MenuRule::Parent, vec![3]), (MenuRule::Page, vec![3])],
             ),
-        ];
-        for (rows, rule, ids) in cases {
-            assert_eq!(refused(&rows), [(rule, ids)], "{rule:?}");
+        ] {
+            let rows = [
+                item(4, Some(3), None),
+                item(5, None, None),
+                broken.clone(),
+                item(6, None, None),
+                item(7, Some(5), Some(2)),
+            ];
+            assert_eq!(refused(Mode::Apply, &rows), stops, "{broken:?}");
+            let menu = menu(&rows).expect("a dry run takes the menu");
+            assert_eq!(
+                refusals(&menu, &[]),
+                [(3, rule.to_owned()), (4, no_parent.to_owned())],
+                "{broken:?}"
+            );
+            assert_eq!(
+                placed(&menu),
+                [(5, None, 0), (6, None, 1), (7, Some(5), 0)],
+                "{broken:?}"
+            );
         }
+    }
+
+    /// ADR 0139, ADR 0018 §3.6: `apply` stops before the first table at a row
+    /// that points at nothing also where a rule of a save refuses it first, and
+    /// at no other row that such a rule refuses.
+    #[test]
+    fn apply_takes_a_menu_whose_only_broken_rows_are_those_of_a_save() {
+        let blank = |row| LegacyMenuItem {
+            name: " ".to_owned(),
+            ..row
+        };
+        let rows = [
+            blank(item(3, None, Some(1))),
+            of_kind(4, None, Some("/proba")),
+            of_kind(5, Some("internal_link"), Some("proba")),
+            item(6, Some(3), None),
+        ];
+        assert_eq!(menu_in(Mode::Apply, &rows), menu(&rows));
+        assert_eq!(
+            refused(
+                Mode::Apply,
+                &[
+                    blank(item(3, Some(8), None)),
+                    blank(page_item(4, 10, None, None))
+                ]
+            ),
+            [(MenuRule::Parent, vec![3]), (MenuRule::Page, vec![4])]
+        );
+    }
+
+    /// Nobody can tell the level of an item under a missing parent, so the
+    /// whole branch is left out, and the row that the editors can fix is named
+    /// first.
+    #[test]
+    fn a_branch_without_a_root_is_left_out_whole_and_from_its_top() {
+        let menu = menu(&[
+            item(7, Some(6), Some(3)),
+            item(6, Some(5), Some(2)),
+            item(5, Some(77), Some(1)),
+            item(4, None, Some(1)),
+        ])
+        .expect("the shape of the menu is sound");
+        let no_parent = || "FOREIGN KEY menu_items_parent_id_fkey".to_owned();
+        assert_eq!(
+            refusals(&menu, &[]),
+            [(5, no_parent()), (6, no_parent()), (7, no_parent())]
+        );
+        assert_eq!(placed(&menu), [(4, None, 0)]);
+    }
+
+    /// ADR 0047 §2: a page that a dry run left out is not there for the menu.
+    #[test]
+    fn a_refused_page_leaves_out_its_items_and_no_other() {
+        let menu = menu(&[
+            page_item(3, 4, None, Some(1)),
+            page_item(5, 6, None, Some(2)),
+            item(6, Some(3), None),
+            // The id of a page means nothing on another kind.
+            LegacyMenuItem {
+                page_id: Some(4),
+                ..item(7, None, Some(3))
+            },
+        ])
+        .expect("a menu");
+        assert_eq!(refusals(&menu, &[]), []);
+        assert_eq!(refusals(&menu, &[8]), []);
+        assert_eq!(
+            refusals(&menu, &[4]),
+            [
+                (3, "FOREIGN KEY menu_items_page_id_fkey".to_owned()),
+                (6, "FOREIGN KEY menu_items_parent_id_fkey".to_owned()),
+            ]
+        );
     }
 
     /// ADR 0047 §2, data-migration.md §4.3: the kind and the link are the
@@ -1184,17 +1507,24 @@ mod tests {
             (external, Some("ftp://example.org/titkos"), no_address),
             (external, Some("https://example.org/titkos "), no_address),
         ] {
-            let menu = menu(&[of_kind(3, kind, link), item(4, Some(3), None)])
-                .expect("the shape of the menu is sound");
-            let [refused, under] = menu.items() else {
-                panic!("two items");
-            };
-            let message = refused.import().expect_err("a refused row").to_string();
-            assert_eq!(message, rule, "{kind:?} {link:?}");
-            // The item under it keeps its place, and the target's foreign key
-            // refuses it.
-            assert!(under.import().is_ok());
-            assert_eq!(placed(&menu), [(3, None, 0), (4, Some(3), 0)]);
+            let menu = menu(&[
+                of_kind(3, kind, link),
+                item(4, Some(3), None),
+                item(5, None, Some(50)),
+            ])
+            .expect("the shape of the menu is sound");
+            // The item under it breaks no rule of its own; its parent is not
+            // there.
+            assert!(menu.items()[1].import().is_ok());
+            assert_eq!(
+                refusals(&menu, &[]),
+                [
+                    (3, rule.to_owned()),
+                    (4, "FOREIGN KEY menu_items_parent_id_fkey".to_owned()),
+                ],
+                "{kind:?} {link:?}"
+            );
+            assert_eq!(placed(&menu), [(5, None, 0)]);
         }
         // A save looks at the name first.
         let blank = LegacyMenuItem {
@@ -1222,7 +1552,10 @@ mod tests {
             with_page(of_kind(5, Some("proba"), Some("/proba"))),
         ])
         .expect("a menu");
-        assert_eq!(MenuPart::new(&menu).cleared_page_ids, [id(3)]);
+        assert_eq!(
+            MenuPart::new(&menu, &left_out(&menu)).cleared_page_ids,
+            [id(3)]
+        );
     }
 
     #[test]
@@ -1235,38 +1568,53 @@ mod tests {
         let rows = [
             LegacyMenuItem {
                 name: "titkos név".to_owned(),
-                deleted_at: Some(snapshot()),
-                ..item(3, Some(77), None)
-            },
-            LegacyMenuItem {
                 link: Some("titkos link".to_owned()),
-                ..page_item(4, 1, None, None)
+                deleted_at: Some(snapshot()),
+                ..item(3, Some(3), None)
             },
+            // A dry run refuses only the row, so there it is no reason to stop.
+            item(4, Some(77), None),
         ];
-        let message = menu(&rows).expect_err("refused").to_string();
+        let both = "refusing to import: `menu_items` holds rows that the menu cannot take \
+                    (data-migration.md §6.11, §4.2). The editors fix the items in the current \
+                    admin before the final dump, or the importer gets a rule for them. Never edit \
+                    the legacy database (ADR 0017 §4):\n\
+                    - `deleted_at` is not NULL: `menu_items` id 3\n\
+                    - the item is its own parent or stands under itself: `menu_items` id 3";
+        let message = |mode| menu_in(mode, &rows).expect_err("refused").to_string();
+        assert_eq!(message(Mode::DryRun), both);
         assert_eq!(
-            message,
-            "refusing to import: `menu_items` holds rows that the menu cannot take \
-             (data-migration.md §6.11, §4.2). The editors fix the items in the current admin \
-             before the final dump, or the importer gets a rule for them. Never edit the legacy \
-             database (ADR 0017 §4):\n\
-             - `deleted_at` is not NULL: `menu_items` id 3\n\
-             - `parent_id` names no menu item: `menu_items` id 3\n\
-             - a `page_link` with a `link`: `menu_items` id 4"
+            message(Mode::Apply),
+            format!(
+                "{both}\n- `parent_id` names no menu item (FOREIGN KEY \
+                 menu_items_parent_id_fkey): `menu_items` id 4"
+            )
         );
-        for rule in [
-            MenuRule::Cycle,
-            MenuRule::Depth,
-            MenuRule::Page,
-            MenuRule::SharedLft,
+        for (rule, text) in [
+            (
+                MenuRule::Depth,
+                "the item is on a level below the 2 that the menu has",
+            ),
+            (
+                MenuRule::SharedLft,
+                "`lft` is also the `lft` of another item under the same parent, so the order of \
+                 the two is not known",
+            ),
+            (
+                MenuRule::Page,
+                "a `page_link` whose `page_id` names no page (FOREIGN KEY menu_items_page_id_fkey)",
+            ),
+            (
+                MenuRule::NoPage,
+                "a `page_link` without a `page_id` (CHECK menu_items_page_link_has_page)",
+            ),
+            (
+                MenuRule::LinkOfPageLink,
+                "a `page_link` with a `link` (CHECK menu_items_other_kinds_have_link)",
+            ),
         ] {
-            assert_ne!(rule.to_string(), "", "{rule:?}");
-            assert!(!message.contains(&rule.to_string()), "{rule}");
+            assert_eq!(rule.to_string(), text, "{rule:?}");
         }
-        assert_eq!(
-            MenuRule::Depth.to_string(),
-            "the item is on a level below the 2 that the menu has"
-        );
     }
 
     #[test]
@@ -1307,7 +1655,8 @@ mod tests {
                 revision(6, "internal_link", None, Some("/proba/6")),
             ]
         );
-        assert_eq!(MenuPart::new(&menu).cleared_page_ids, [id(4), id(5)]);
+        let part = MenuPart::new(&menu, &BTreeSet::new());
+        assert_eq!(part.cleared_page_ids, [id(4), id(5)]);
     }
 
     #[test]
@@ -1367,8 +1716,16 @@ mod tests {
         .expect("a menu");
         let linked = &menu.items()[1];
         let (imported, _) = linked.import().expect("imported");
+        let place = PlacedItem {
+            id: linked.id,
+            parent: Some(id(2)),
+            position: 5,
+        };
         assert_eq!(
-            row_by_column(&DIGESTS, linked.expected_cells(&imported, 5, snapshot())),
+            row_by_column(
+                &DIGESTS,
+                linked.expected_cells(&imported, place, snapshot())
+            ),
             [
                 ("id", DigestValue::Integer(3).into()),
                 ("name", DigestValue::text("Próbapont 3").into()),
@@ -1391,7 +1748,7 @@ mod tests {
                 SourceTime::Instant(snapshot()),
             ]
         );
-        assert_eq!(MenuPart::new(&menu).null_instants, 1);
+        assert_eq!(MenuPart::new(&menu, &BTreeSet::new()).null_instants, 1);
     }
 
     /// `[[menu_unpositioned]]` entries that sign `order` under `parent`.
@@ -1411,6 +1768,26 @@ mod tests {
         parse(&format!("version = 1\n{}", entries.concat())).expect("a valid synthetic file")
     }
 
+    /// The entries that sign every level of `menu` as the source stores it.
+    fn signed_as_stored(menu: &Menu) -> ResolutionFile {
+        let levels: Vec<(Option<u32>, Vec<u32>)> = menu
+            .levels(&BTreeMap::new(), &BTreeSet::new())
+            .into_iter()
+            .filter(|level| !level.unpositioned.is_empty())
+            .map(|level| {
+                (
+                    level.parent.map(NonZeroU32::get),
+                    level.unpositioned.iter().map(|id| id.get()).collect(),
+                )
+            })
+            .collect();
+        let entries: Vec<(Option<u32>, &[u32])> = levels
+            .iter()
+            .map(|(parent, order)| (*parent, order.as_slice()))
+            .collect();
+        signed(&entries)
+    }
+
     /// The outcome of D9 over `menu` with `file`: what the detector decided,
     /// or the problem at which `apply` stopped.
     fn judged(
@@ -1418,12 +1795,20 @@ mod tests {
         file: &ResolutionFile,
         mode: Mode,
     ) -> Result<Decisions<Vec<NonZeroU32>>, String> {
+        judged_into(menu, file, mode, &mut DefectsPart::default())
+    }
+
+    /// [`judged`], whose records go into `part`.
+    fn judged_into(
+        menu: &Menu,
+        file: &ResolutionFile,
+        mode: Mode,
+        part: &mut DefectsPart,
+    ) -> Result<Decisions<Vec<NonZeroU32>>, String> {
+        let left_out = left_out(menu);
+        let levels = menu.levels(&BTreeMap::new(), &left_out);
         DefectDetector::new(mode, file)
-            .run(
-                &Unpositioned,
-                &menu.levels(&BTreeMap::new()),
-                &mut DefectsPart::default(),
-            )
+            .run(&Unpositioned { left_out }, &levels, part)
             .map_err(|error| error.to_string())
     }
 
@@ -1466,21 +1851,83 @@ mod tests {
         }
     }
 
+    /// ADR 0139: a broken item without a place is still in the source, so the
+    /// entries that were signed hold and make no second problem, while nothing
+    /// asks the editors to order it: neither the rows nor the order of the
+    /// record names it. A level of which nothing is left has a record without
+    /// rows, which the sheet leaves out.
+    #[test]
+    fn d9_takes_the_signed_order_and_names_no_item_that_is_left_out() {
+        let mut rows = stored_rows();
+        for row in &mut rows {
+            // 36 is alone on its level, and 31 stands between 37 and 35.
+            if [31, 36].contains(&row.id.get()) {
+                row.kind = Some("page_link".to_owned());
+                row.page_id = Some(77);
+                row.link = None;
+            }
+        }
+        let menu = menu(&rows).expect("the shape of the menu is sound");
+        let file = signed(&[(None, &[36]), (Some(20), &[37, 31, 35])]);
+        let shown = |order: &[u32]| Value::ServedOrder(order.iter().copied().map(id).collect());
+        for (what, file, outcome) in [
+            ("signed", file, DefectOutcome::Covered),
+            (
+                "not signed",
+                ResolutionFile::default(),
+                DefectOutcome::Uncovered,
+            ),
+        ] {
+            let mut part = DefectsPart::default();
+            let decisions =
+                judged_into(&menu, &file, Mode::DryRun, &mut part).expect("a dry run goes on");
+            let records: Vec<&DefectRecord> = part.records().iter().collect();
+            let [top, under] = records[..] else {
+                panic!("{what}: two levels: {records:?}");
+            };
+            assert_eq!((top.outcome, under.outcome), (outcome, outcome), "{what}");
+            // What the source holds, which an entry signs.
+            assert_eq!(top.found, Some(shown(&[36])), "{what}");
+            assert_eq!(under.found, Some(shown(&[37, 31, 35])), "{what}");
+            // What the editors look at.
+            assert_eq!(top.rows, [], "{what}");
+            assert_eq!(under.rows, [id(37), id(35)], "{what}");
+            assert_eq!(under.proposed, Some(shown(&[37, 35])), "{what}");
+            // And what the run writes, over which V9 passes.
+            assert_eq!(
+                decisions.resolution(&Subject::MenuLevel(Some(id(20)))),
+                Some(&vec![id(37), id(35)]),
+                "{what}"
+            );
+            assert_eq!(
+                verify_order(&menu, &decisions, &reported(&menu), &read_back(&menu)),
+                Ok(()),
+                "{what}"
+            );
+        }
+        let part = MenuPart::new(&menu, &left_out(&menu));
+        assert_eq!(
+            resolved(&part.unpositioned),
+            ResolvedIds::from([(DefectId::D9, BTreeSet::from([35, 37]))])
+        );
+    }
+
     #[test]
     fn the_activity_entry_gets_every_item_that_d9_places() {
-        let menu = menu(&stored_rows()).expect("a menu");
+        let resolved_of = |rows: &[LegacyMenuItem]| {
+            let menu = menu(rows).expect("a menu");
+            resolved(&MenuPart::new(&menu, &left_out(&menu)).unpositioned)
+        };
         assert_eq!(
-            resolved(&menu.levels(&BTreeMap::new())),
+            resolved_of(&stored_rows()),
             ResolvedIds::from([(DefectId::D9, BTreeSet::from([31, 35, 36, 37]))])
         );
-        let all_placed = super::Menu::new(&[item(3, None, Some(1))], &BTreeSet::new());
-        let levels = all_placed.expect("a menu").levels(&BTreeMap::new());
-        assert_eq!(resolved(&levels), ResolvedIds::new());
+        assert_eq!(resolved_of(&[item(3, None, Some(1))]), ResolvedIds::new());
     }
 
     #[test]
     fn the_part_lists_the_items_without_a_place_by_level() {
-        let part = MenuPart::new(&menu(&stored_rows()).expect("a menu"));
+        let part = MenuPart::new(&menu(&stored_rows()).expect("a menu"), &BTreeSet::new());
         let listed: Vec<(u32, Option<u32>, i32)> = part
             .unpositioned
             .iter()
@@ -1506,13 +1953,20 @@ mod tests {
 
     /// The menu as V9 reads it back: each item with its parent, by position.
     fn read_back(menu: &Menu) -> Vec<(i64, Option<i64>)> {
-        menu.placed()
+        placed(menu)
             .into_iter()
-            .map(|(item, _)| {
-                (
-                    item.id.get().into(),
-                    item.parent.map(|parent| parent.get().into()),
-                )
+            .map(|(id, parent, _)| (id.into(), parent.map(i64::from)))
+            .collect()
+    }
+
+    /// The refusals of `menu`'s items that a dry run reports.
+    fn reported(menu: &Menu) -> Vec<RowRefusal> {
+        menu.left_out(&[])
+            .into_iter()
+            .map(|(id, rule)| RowRefusal {
+                table: LEGACY_TABLE,
+                key: RowKey::id(id.get().into()),
+                rule,
             })
             .collect()
     }
@@ -1590,6 +2044,36 @@ mod tests {
             })
     }
 
+    /// The rows of [`any_rows`], and the same rows with some of them broken in
+    /// one of the ways that refuse a single row.
+    fn any_broken_rows() -> impl Strategy<Value = (Vec<LegacyMenuItem>, Vec<LegacyMenuItem>)> {
+        any_rows()
+            .prop_flat_map(|rows| {
+                let ways =
+                    proptest::collection::vec(proptest::option::weighted(0.3, 0..6), rows.len());
+                (Just(rows), ways)
+            })
+            .prop_map(|(rows, ways)| {
+                let mut broken = rows.clone();
+                for (row, way) in broken.iter_mut().zip(ways) {
+                    match way {
+                        None => {}
+                        Some(0) => row.parent_id = Some(1_000),
+                        Some(1) => row.name = " ".to_owned(),
+                        Some(2) => row.kind = None,
+                        // A `page_link` with a link, to a page that is not
+                        // there, and to none.
+                        Some(way) => {
+                            row.kind = Some("page_link".to_owned());
+                            row.page_id = (way < 5).then_some(1_000);
+                            row.link = row.link.take().filter(|_| way == 3);
+                        }
+                    }
+                }
+                (rows, broken)
+            })
+    }
+
     /// Any legacy items whose parents, places and `deleted_at` nobody
     /// checked, with distinct ids.
     fn any_tangle() -> impl Strategy<Value = Vec<LegacyMenuItem>> {
@@ -1619,7 +2103,8 @@ mod tests {
         /// row has exactly one, and a parent comes before its children.
         #[test]
         fn siblings_stand_as_the_live_site_serves_them(rows in any_rows()) {
-            let menu = Menu::new(&rows, &BTreeSet::new()).expect("a menu");
+            let menu = Menu::new(&rows, &BTreeSet::new(), Mode::Apply).expect("a menu");
+            prop_assert_eq!(menu.left_out(&[]), Vec::new());
             let placed = placed(&menu);
             let ids = |mut ids: Vec<u32>| {
                 ids.sort_unstable();
@@ -1659,24 +2144,13 @@ mod tests {
             one in any::<proptest::sample::Index>(),
             other in any::<proptest::sample::Index>(),
         ) {
-            let menu = Menu::new(&rows, &BTreeSet::new()).expect("a menu");
+            let menu = Menu::new(&rows, &BTreeSet::new(), Mode::Apply).expect("a menu");
             let proposed = judged(&menu, &ResolutionFile::default(), Mode::DryRun)
                 .expect("a dry run goes on");
             let stored = read_back(&menu);
             prop_assert_eq!(verify_order(&menu, &proposed, &[], &stored), Ok(()));
 
-            let levels: Vec<(Option<u32>, Vec<u32>)> = menu
-                .levels(&BTreeMap::new())
-                .into_iter()
-                .filter(|level| !level.unpositioned.is_empty())
-                .map(|level| (
-                    level.parent.map(NonZeroU32::get),
-                    level.unpositioned.iter().map(|id| id.get()).collect(),
-                ))
-                .collect();
-            let entries: Vec<(Option<u32>, &[u32])> =
-                levels.iter().map(|(parent, order)| (*parent, order.as_slice())).collect();
-            let decided = judged(&menu, &signed(&entries), Mode::Apply);
+            let decided = judged(&menu, &signed_as_stored(&menu), Mode::Apply);
             prop_assert_eq!(decided.map(|signed| verify_order(&menu, &signed, &[], &stored)), Ok(Ok(())));
 
             let (one, other) = (one.index(stored.len()), other.index(stored.len()));
@@ -1691,12 +2165,91 @@ mod tests {
             prop_assert!(verify_order(&menu, &proposed, &[], &without).is_err());
         }
 
-        /// Whatever the parents and places are, a menu that is taken has no
-        /// item in the trash, no missing parent, no cycle, two levels at most
-        /// and no shared `lft`, and a refusal names rows for the reason that
-        /// each has.
+        /// ADR 0139: a broken item is left out with the items under it, each
+        /// named once and after the item that it stands under, and all the
+        /// others stand in the order that they have in the sound menu, at 0 to
+        /// n-1. Entries that sign the source's order hold as they do in
+        /// `apply`, broken items included, and V9 passes. `apply` itself takes
+        /// the same menu, unless an item points at nothing: then it names every
+        /// such item, and no other.
         #[test]
-        fn only_a_sound_tree_is_taken(rows in any_tangle()) {
+        fn a_broken_item_leaves_the_others_in_their_order(
+            (sound, broken) in any_broken_rows(),
+        ) {
+            let sound = Menu::new(&sound, &BTreeSet::new(), Mode::DryRun).expect("a menu");
+            let menu = Menu::new(&broken, &BTreeSet::new(), Mode::DryRun)
+                .expect("only rows are refused");
+            let mut stops: BTreeMap<MenuRule, Vec<NonZeroU32>> = BTreeMap::new();
+            for row in &broken {
+                // The ways of `any_broken_rows` that are not a save's rules.
+                let target = match (row.kind.as_deref(), &row.link, row.page_id) {
+                    (Some("page_link"), Some(_), _) => Some(MenuRule::LinkOfPageLink),
+                    (Some("page_link"), None, None) => Some(MenuRule::NoPage),
+                    (Some("page_link"), None, Some(_)) => Some(MenuRule::Page),
+                    _ => None,
+                };
+                let parent = (row.parent_id == Some(1_000)).then_some(MenuRule::Parent);
+                for rule in parent.into_iter().chain(target) {
+                    stops.entry(rule).or_default().push(row.id);
+                }
+            }
+            match Menu::new(&broken, &BTreeSet::new(), Mode::Apply) {
+                Ok(applied) => {
+                    prop_assert_eq!(stops, BTreeMap::new());
+                    prop_assert_eq!(&applied, &menu);
+                }
+                Err(refusal) => prop_assert_eq!(refusal.0, stops),
+            }
+            let refused: Vec<u32> =
+                refusals(&menu, &[]).into_iter().map(|(id, _)| id).collect();
+            let was_under: BTreeMap<u32, Option<u32>> =
+                placed(&sound).into_iter().map(|(id, parent, _)| (id, parent)).collect();
+            for row in &broken {
+                let id = row.id.get();
+                let by_itself = menu.items().iter().any(|item| item.id == row.id && item.import().is_err());
+                let parent = was_under[&id].and_then(|parent| refused.iter().position(|id| *id == parent));
+                let at = refused.iter().position(|refused| *refused == id);
+                prop_assert_eq!(at.is_some(), by_itself || parent.is_some(), "{}", id);
+                prop_assert_eq!(
+                    refused.iter().filter(|refused| **refused == id).count(),
+                    usize::from(at.is_some())
+                );
+                if !by_itself {
+                    prop_assert!(parent <= at, "{} before its parent", id);
+                }
+            }
+
+            let mut next: BTreeMap<Option<u32>, i32> = BTreeMap::new();
+            let expected: Vec<(u32, Option<u32>, i32)> = placed(&sound)
+                .into_iter()
+                .filter(|(id, ..)| !refused.contains(id))
+                .map(|(id, parent, _)| {
+                    let position = next.entry(parent).or_default();
+                    *position += 1;
+                    (id, parent, *position - 1)
+                })
+                .collect();
+            prop_assert_eq!(placed(&menu), expected);
+
+            let decisions = judged(&menu, &signed_as_stored(&menu), Mode::Apply)
+                .expect("signed as the source stores them");
+            let stored = read_back(&menu);
+            prop_assert_eq!(
+                verify_order(&menu, &decisions, &reported(&menu), &stored),
+                Ok(())
+            );
+        }
+
+        /// Whatever the parents and places are, a menu that is taken has no
+        /// item in the trash, no cycle, two levels at most and no shared `lft`,
+        /// and leaves out exactly the items on a branch whose root is missing,
+        /// of which `apply` takes none; and a refusal names rows for the reason
+        /// that each has.
+        #[test]
+        fn only_a_sound_tree_is_taken(
+            rows in any_tangle(),
+            mode in proptest::sample::select(vec![Mode::DryRun, Mode::Apply]),
+        ) {
             let by_id: BTreeMap<u32, &LegacyMenuItem> =
                 rows.iter().map(|row| (row.id.get(), row)).collect();
             let parent = |row: &LegacyMenuItem| row.parent_id.and_then(|id| u32::try_from(id).ok());
@@ -1707,9 +2260,12 @@ mod tests {
                     .collect::<Vec<u32>>()
             };
             let mut expected: BTreeMap<MenuRule, Vec<NonZeroU32>> = BTreeMap::new();
+            let mut rootless = BTreeSet::new();
             for row in &rows {
                 let above = above(row);
-                let missing = parent(row).is_some_and(|id| !by_id.contains_key(&id));
+                if above.iter().any(|id| !by_id.contains_key(id)) {
+                    rootless.insert(row.id);
+                }
                 let cycle = above.contains(&row.id.get());
                 let ends = above.iter().all(|id| by_id.contains_key(id)) && above.len() <= rows.len();
                 let shared = row.lft.is_some()
@@ -1718,20 +2274,25 @@ mod tests {
                     });
                 for (rule, broken) in [
                     (MenuRule::DeletedAt, row.deleted_at.is_some()),
-                    (MenuRule::Parent, missing),
                     (MenuRule::Cycle, cycle),
                     (MenuRule::Depth, ends && above.len() > 1),
                     (MenuRule::SharedLft, shared),
+                    (
+                        MenuRule::Parent,
+                        mode == Mode::Apply
+                            && parent(row).is_some_and(|parent| !by_id.contains_key(&parent)),
+                    ),
                 ] {
                     if broken {
                         expected.entry(rule).or_default().push(row.id);
                     }
                 }
             }
-            match Menu::new(&rows, &BTreeSet::new()) {
+            match Menu::new(&rows, &BTreeSet::new(), mode) {
                 Ok(menu) => {
                     prop_assert_eq!(expected, BTreeMap::new());
-                    prop_assert_eq!(menu.placed().len(), rows.len());
+                    prop_assert_eq!(left_out(&menu), rootless.clone());
+                    prop_assert_eq!(placed(&menu).len(), rows.len() - rootless.len());
                 }
                 Err(refusal) => {
                     prop_assert_eq!(&refusal.0, &expected);
@@ -1744,7 +2305,8 @@ mod tests {
         /// The import takes the target of an item exactly where a menu item
         /// save takes it, but for a white space around a link that a save
         /// trims, a length, and a `page_id` that the kind does not use, which
-        /// the import drops. Only a `page_link` can stop the whole menu.
+        /// the import drops. A `page_link` is refused by the constraint that
+        /// the database has for what is wrong with it.
         #[test]
         fn the_import_keeps_the_target_rules_of_a_menu_item_save(
             kind in proptest::sample::select(MenuItemKind::ALL.to_vec()),
@@ -1767,15 +2329,7 @@ mod tests {
             let saved_target = MenuItemInput::check("Próba", kind, used, link.as_deref());
             let trimmed = link.as_deref().is_none_or(|link| input::trim(link) == link);
             let page_is_there = page_id.is_none_or(|page| page <= 9);
-            let Ok(menu) = menu(std::slice::from_ref(&legacy)) else {
-                prop_assert!(kind.links_a_page(), "{:?}", legacy);
-                prop_assert!(
-                    // A save reads an empty link of a `page_link` as none.
-                    saved_target.is_err() || !page_is_there || link.is_some(),
-                    "{:?}", legacy
-                );
-                return Ok(());
-            };
+            let menu = menu(std::slice::from_ref(&legacy)).expect("only the row is refused");
             let item = &menu.items()[0];
             prop_assert_eq!(item.drops_page_id, page_id.is_some() && used.is_none());
             match item.import() {
@@ -1820,7 +2374,22 @@ mod tests {
                         "{:?}", legacy
                     );
                 }
-                Err(rule) => prop_assert!(false, "{rule}"),
+                Err(rule) => {
+                    prop_assert!(kind.links_a_page(), "{:?}: {}", legacy, rule);
+                    let expected = if link.is_some() {
+                        check(LINK_CHECK)
+                    } else if page_id.is_none() {
+                        check(PAGE_CHECK)
+                    } else {
+                        foreign_key(PAGE_KEY)
+                    };
+                    prop_assert_eq!(rule, expected);
+                    prop_assert!(
+                        // A save reads an empty link of a `page_link` as none.
+                        saved_target.is_err() || !page_is_there || link.is_some(),
+                        "{:?}", legacy
+                    );
+                }
             }
         }
 
@@ -1840,8 +2409,9 @@ mod tests {
             }]).expect("a menu");
             let item = &menu.items()[0];
             let (imported, _) = item.import().expect("imported");
+            let place = PlacedItem { id: item.id, parent: None, position };
             let cells =
-                row_by_column(&DIGESTS, item.expected_cells(&imported, position, snapshot()));
+                row_by_column(&DIGESTS, item.expected_cells(&imported, place, snapshot()));
             let cell = |name: &str| {
                 cells.iter().find(|(column, _)| *column == name).map(|(_, cell)| cell.clone())
             };
@@ -1859,7 +2429,7 @@ mod tests {
                 prop_assert_eq!(time, SourceTime::Instant(stored.map_or(snapshot(), at)));
             }
             prop_assert_eq!(
-                MenuPart::new(&menu).null_instants,
+                MenuPart::new(&menu, &BTreeSet::new()).null_instants,
                 usize::from(created.is_none()) + usize::from(updated.is_none())
             );
         }

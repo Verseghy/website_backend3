@@ -212,7 +212,7 @@ async fn run_step(ctx: &AppContext, read: &SourceRead, step: Step, lose: Option<
                 pages::import(&writer, &detector, &source, bodies, &mut parts).await
             }
             Step::MenuItems => {
-                let mut source = menu_items::decode(read)?;
+                let mut source = menu_items::decode(read, Mode::DryRun)?;
                 source.rows = menu_of(&source.rows, kept);
                 menu_items::import(&writer, &detector, &source, &[], &mut parts).await
             }
@@ -242,13 +242,14 @@ fn menu_of(menu: &Menu, kept: impl Fn(NonZeroU32) -> bool) -> Menu {
         .filter(|item| kept(item.id))
         .map(|item| {
             let target = item.target.as_ref().expect("a known kind with its link");
+            let parent = item.parent.as_ref().expect("a parent that is there");
             LegacyMenuItem {
                 id: item.id,
                 name: item.name.clone(),
                 kind: Some(target.kind().as_str().to_owned()),
                 link: target.link().map(ToOwned::to_owned),
                 page_id: target.page_id(),
-                parent_id: item.parent.map(|parent| parent.get().into()),
+                parent_id: parent.map(|parent| parent.get().into()),
                 lft: item.lft,
                 created_at: item.created_at,
                 updated_at: item.updated_at,
@@ -256,7 +257,7 @@ fn menu_of(menu: &Menu, kept: impl Fn(NonZeroU32) -> bool) -> Menu {
             }
         })
         .collect();
-    Menu::new(&rows, &BTreeSet::new()).expect("the menu without the lost row")
+    Menu::new(&rows, &BTreeSet::new(), Mode::DryRun).expect("the menu without the lost row")
 }
 
 /// Writes the report of a run that ended in `step` with `result`, as the task

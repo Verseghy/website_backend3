@@ -339,8 +339,8 @@ pub enum Rule {
     WhiteSpaceCollapsed,
     /// N5b: a mark inside the same mark was unwrapped; for a span, a link and
     /// `sub` or `sup`, the inner one counted (data-migration.md §7.4, D147;
-    /// for a link and for `sub` and `sup` reading (e), awaiting the
-    /// maintainer).
+    /// for a link and for `sub` and `sup` reading (e), ADR 0148; research:
+    /// DECISIONS R89 (D408)).
     NestedMarkUnwrapped,
     /// N5b: a mark moved out of one that the editor's order puts further in
     /// (D147).

@@ -13,6 +13,11 @@
 //!   parent that is not there.
 //! - Every rule about the shape of the menu, which stops both modes before the
 //!   first table.
+//! - An item that points at nothing (a missing parent, a missing page, a page
+//!   beside a link; ADR 0139): a dry run lists it with the items under it and
+//!   every other fault of the night, goes on and fails at its end, and `apply`
+//!   stops before the first table and names every one. The order of the others,
+//!   D9, D10 and the sign-off sheet without it.
 //! - A kind, a name and a link that a save refuses, each with its row alone and
 //!   the items under it, and an entry that hides a page of the menu.
 //! - V9 over a stored menu whose items stand in another order.
@@ -32,8 +37,8 @@ use backend3::{
         import_mysql::{
             defects::{DefectDetector, DefectsPart},
             menu_items::{
-                EXTERNAL_LINK_FORM, INTERNAL_LINK_FORM, KIND_CHECK, LegacyMenuItem, Menu, MenuPart,
-                Unpositioned,
+                EXTERNAL_LINK_FORM, INTERNAL_LINK_FORM, KIND_CHECK, LINK_CHECK, LegacyMenuItem,
+                Menu, MenuPart, PAGE_CHECK, PAGE_KEY, PARENT_KEY, Unpositioned,
             },
             options::Mode,
             resolutions::ResolutionFile,
@@ -545,10 +550,17 @@ async fn d9_stops_apply_unless_the_entries_hold_the_source_s_order() {
     .await;
 }
 
+/// How the message begins of a run that a check of the whole menu stops.
+const REFUSED_MENU: &str = "refusing to import: `menu_items` holds rows that the menu cannot take \
+                            (data-migration.md §6.11, §4.2). The editors fix the items in the \
+                            current admin before the final dump, or the importer gets a rule for \
+                            them. Never edit the legacy database (ADR 0017 §4):";
+
 /// data-migration.md §4.2, §6.11, ADR 0018 §3.6: a row that breaks a rule
 /// about the shape of the menu stops both modes before the first table of the
 /// run, with the table, the rule and the ids of every such row, and never a
-/// value.
+/// value. An item that points at nothing breaks a rule of `apply` alone (ADR
+/// 0139), so the message of the dry run does not name it.
 #[tokio::test]
 async fn a_row_that_breaks_a_rule_of_the_menu_stops_both_modes_before_the_first_table() {
     let internal = "'internal_link', '/titkos', NULL";
@@ -557,12 +569,13 @@ async fn a_row_that_breaks_a_rule_of_the_menu_stops_both_modes_before_the_first_
         item_sql(2, internal, "1, 2"),
         // A third level.
         item_sql(3, internal, "2, 3"),
-        // A parent that is not there, itself, and a cycle.
-        item_sql(6, internal, "77, 12"),
+        // Itself as its parent, and a cycle.
         item_sql(7, internal, "7, 13"),
         item_sql(8, internal, "9, 14"),
         item_sql(9, internal, "8, 15"),
-        // A page that is not there, none, and a link beside the page.
+        // A parent that is not there, a page that is not there, none, and a link
+        // beside the page.
+        item_sql(6, internal, "77, 12"),
         item_sql(10, "'page_link', NULL, 88", "NULL, 16"),
         item_sql(11, "'page_link', NULL, NULL", "NULL, 17"),
         item_sql(12, "'page_link', '/titkos', 3", "NULL, 18"),
@@ -580,21 +593,28 @@ async fn a_row_that_breaks_a_rule_of_the_menu_stops_both_modes_before_the_first_
         with_app_at(start(), |_router, ctx, _clock| async move {
             for mode in ["dry-run", "apply"] {
                 let run = import(&ctx, &url, mode, "").await;
-                let message = run.error.clone().expect(mode);
+                let of_apply = "\n\
+                     - `parent_id` names no menu item (FOREIGN KEY menu_items_parent_id_fkey): \
+                     `menu_items` id 6\n\
+                     - a `page_link` whose `page_id` names no page (FOREIGN KEY \
+                     menu_items_page_id_fkey): `menu_items` id 10\n\
+                     - a `page_link` without a `page_id` (CHECK menu_items_page_link_has_page): \
+                     `menu_items` id 11\n\
+                     - a `page_link` with a `link` (CHECK menu_items_other_kinds_have_link): \
+                     `menu_items` id 12";
                 assert_eq!(
-                    message,
-                    "refusing to import: `menu_items` holds rows that the menu cannot take \
-                     (data-migration.md §6.11, §4.2). The editors fix the items in the current \
-                     admin before the final dump, or the importer gets a rule for them. Never edit \
-                     the legacy database (ADR 0017 §4):\n\
-                     - `deleted_at` is not NULL: `menu_items` id 19\n\
-                     - `parent_id` names no menu item: `menu_items` id 6\n\
-                     - the item is its own parent or stands under itself: `menu_items` id 7, 8, 9\n\
-                     - the item is on a level below the 2 that the menu has: `menu_items` id 3\n\
-                     - a `page_link` whose `page_id` names no page: `menu_items` id 10, 11\n\
-                     - a `page_link` with a `link`: `menu_items` id 12\n\
-                     - `lft` is also the `lft` of another item under the same parent, so the \
-                     order of the two is not known: `menu_items` id 17, 18",
+                    run.error.clone().expect(mode),
+                    format!(
+                        "{REFUSED_MENU}\n\
+                         - `deleted_at` is not NULL: `menu_items` id 19\n\
+                         - the item is its own parent or stands under itself: `menu_items` id 7, \
+                         8, 9\n\
+                         - the item is on a level below the 2 that the menu has: `menu_items` id \
+                         3\n\
+                         - `lft` is also the `lft` of another item under the same parent, so the \
+                         order of the two is not known: `menu_items` id 17, 18{}",
+                        if mode == "apply" { of_apply } else { "" }
+                    ),
                     "{mode}"
                 );
                 assert_eq!(run.summary["tables"], json!([]), "{mode}");
@@ -611,9 +631,306 @@ async fn a_row_that_breaks_a_rule_of_the_menu_stops_both_modes_before_the_first_
     .await;
 }
 
+/// The refused rows of the table `name`, each with its rule, in the order of
+/// the report.
+fn refused_rows(run: &Run, name: &str) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().expect("a text").to_owned();
+    run.table(name)["refused"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|row| (text(&row["row"]), text(&row["rule"])))
+        .collect()
+}
+
+/// The entry that signs `order` for the top level, and the one of [`SIGNED`]
+/// for the items under 20.
+fn signed_top(order: &str) -> String {
+    let (_, under_20) = SIGNED
+        .split_once("served_order = [25]\n")
+        .expect("the entry of the top level comes first");
+    format!(
+        "[[menu_unpositioned]]\nparent_id = \"none\"\nexpect_null_lft = [{order}]\n\
+         served_order = [{order}]\n{under_20}"
+    )
+}
+
+/// Checks that a dry run over [`legacy_rows`] with a broken item 40 and an item
+/// 41 under it left out these two and nothing else: every other row is there,
+/// in the order of the live site, and the sheet asks nobody to order item 40.
+///
+/// - `rule`: the rule that refused item 40, which a failure names.
+fn assert_the_rest_is_there(run: &Run, rule: &str) {
+    assert_eq!(run.table("pages")["rows"], 2, "{rule}");
+    let table = run.table("menu_items");
+    assert_eq!(
+        (&table["source_rows"], &table["rows"], &table["checks"]),
+        (
+            &json!(13),
+            &json!(11),
+            &json!({
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
+                "V11": "passed",
+            })
+        ),
+        "{rule}"
+    );
+    assert_eq!(
+        run.summary["menu"],
+        json!({
+            "unpositioned": [
+                { "id": 25, "parent_id": null, "position": 0 },
+                { "id": 35, "parent_id": 20, "position": 0 },
+                { "id": 37, "parent_id": 20, "position": 1 },
+                { "id": 31, "parent_id": 20, "position": 2 },
+            ],
+            "cleared_page_ids": [10, 13],
+            "null_timestamps": 2,
+            "v9": "passed",
+        }),
+        "{rule}"
+    );
+    for line in [
+        "\n| 25 | - | 25 |\n",
+        "\n| 35, 37, 31 | /information/rendek | 35, 37, 31 |\n",
+    ] {
+        assert!(run.sheet.contains(line), "{line} in {}", run.sheet);
+    }
+    assert!(!run.sheet.contains("40"), "{rule}: {}", run.sheet);
+}
+
+/// ADR 0139 (D402), ADR 0047 §2, data-migration.md §4.2, §6.11: an item that
+/// points at nothing, here one without a place on a level that the editors
+/// signed, is refused by the target's own constraint. A dry run lists it with
+/// the item under it, writes every other row of every table, the others of its
+/// level without a gap, and fails at its end with nothing else to say: the
+/// entry that was signed with the item still holds. The sheet asks nobody to
+/// order the item. `apply` stops before its first table, as ADR 0018 §3.6 has
+/// it, and names the item and not the one under it, whose own row is sound.
+#[tokio::test]
+async fn an_item_that_points_at_nothing_is_listed_by_a_dry_run_and_stops_apply() {
+    let no_parent = format!("FOREIGN KEY {PARENT_KEY}");
+    let cases = [
+        (
+            "'internal_link', '/titkos', NULL",
+            "77, NULL",
+            SIGNED.to_owned(),
+            no_parent.clone(),
+        ),
+        (
+            "'page_link', NULL, 88",
+            "NULL, NULL",
+            signed_top("25, 40"),
+            format!("FOREIGN KEY {PAGE_KEY}"),
+        ),
+        (
+            "'page_link', NULL, NULL",
+            "NULL, NULL",
+            signed_top("25, 40"),
+            format!("CHECK {PAGE_CHECK}"),
+        ),
+        (
+            "'page_link', '/titkos', 3",
+            "NULL, NULL",
+            signed_top("25, 40"),
+            format!("CHECK {LINK_CHECK}"),
+        ),
+    ];
+    for (target, place, entries, rule) in cases {
+        let sql = legacy_rows()
+            + &item_sql(40, target, place)
+            + &item_sql(41, "'internal_link', '/titkos', NULL", "40, 1");
+        let refused = [
+            ("id 40".to_owned(), rule.clone()),
+            ("id 41".to_owned(), no_parent.clone()),
+        ];
+        with_legacy_rows(&sql, |url| async move {
+            with_app_at(start(), |_router, ctx, _clock| async move {
+                let run = import(&ctx, &url, "dry-run", &entries).await;
+                let message = run.error.clone().expect("the dry run fails at its end");
+                assert!(
+                    message.starts_with("a rule of the target refuses 2 rows"),
+                    "{message}"
+                );
+                for (id, rule) in &refused {
+                    let line = format!("\n- `menu_items` {id} is refused by {rule}");
+                    assert!(message.contains(&line), "{line} in {message}");
+                }
+                assert!(!message.contains("D9"), "{rule}: {message}");
+                assert_eq!(refused_rows(&run, "menu_items"), refused);
+
+                assert_the_rest_is_there(&run, &rule);
+                for text in [
+                    &message,
+                    &run.summary.to_string(),
+                    &run.markdown,
+                    &run.sheet,
+                ] {
+                    assert!(!text.contains("titkos"), "{rule}: {text}");
+                }
+                assert_nothing_written(&ctx, "the dry run").await;
+
+                let run = import(&ctx, &url, "apply", &entries).await;
+                let message = run.error.clone().expect("apply stops");
+                let faults = message.strip_prefix(REFUSED_MENU).expect("the pre-check");
+                assert_eq!(faults.lines().count(), 2, "{message}");
+                assert!(
+                    faults.ends_with(&format!(" ({rule}): `menu_items` id 40")),
+                    "{message}"
+                );
+                assert_eq!(run.summary["tables"], json!([]), "{rule}");
+                assert_eq!(run.summary["menu"], Value::Null, "{rule}");
+                assert!(!message.contains("titkos"), "{message}");
+                assert_nothing_written(&ctx, "apply").await;
+            })
+            .await;
+        })
+        .await;
+    }
+}
+
+/// ADR 0139 (D402): one night shows every fault, those of the menu beside those
+/// of the other tables and the levels that nobody has signed. D10 reads the
+/// links of the menu before the menu step, and a broken item neither disturbs
+/// it nor hides a page from it: 5 and 6 are linked, 6 only by an item that is
+/// refused for its own link, and 7 by nothing. An item whose page a dry run
+/// refused goes with that page, and the sibling after it moves up. The sheet
+/// names only the items that are left on a level, and no level of which none
+/// is.
+#[tokio::test]
+async fn one_dry_run_lists_every_broken_item_and_every_other_fault() {
+    let internal = "'internal_link', '/titkos', NULL";
+    let sql = pages_sql(&[(5, "bemutato"), (6, "rendek"), (7, "arva"), (8, "Titkos")])
+        + &item_sql(20, "'page_link', NULL, 5", "NULL, 6")
+        // The top level's items without a place. Two of them go, each from
+        // between two that stay: 32 because the source has no page 88, and 37
+        // because the pages step refuses page 8, which only that step knows.
+        + &item_sql(31, internal, "NULL, NULL")
+        + &item_sql(32, "'page_link', NULL, 88", "NULL, NULL")
+        + &item_sql(33, internal, "NULL, NULL")
+        + &item_sql(37, "'page_link', NULL, 8", "NULL, NULL")
+        + &item_sql(39, internal, "NULL, NULL")
+        // Under 20, the only one without a place.
+        + &item_sql(34, "'page_link', '/titkos', 6", "20, NULL")
+        + &item_sql(35, internal, "20, 9")
+        + &item_sql(36, internal, "77, 1")
+        + &item_sql(38, internal, "37, 1");
+    let refused = [
+        (32, format!("FOREIGN KEY {PAGE_KEY}")),
+        (34, format!("CHECK {LINK_CHECK}")),
+        (36, format!("FOREIGN KEY {PARENT_KEY}")),
+        (37, format!("FOREIGN KEY {PAGE_KEY}")),
+        (38, format!("FOREIGN KEY {PARENT_KEY}")),
+    ]
+    .map(|(id, rule)| (format!("id {id}"), rule));
+    with_legacy_rows(&sql, |url| async move {
+        with_app_at(start(), |_router, ctx, _clock| async move {
+            let run = import(&ctx, &url, "dry-run", "").await;
+            let message = run.error.clone().expect("the dry run fails at its end");
+            assert!(
+                message.contains("a rule of the target refuses 6 rows"),
+                "{message}"
+            );
+            assert!(
+                message.contains("\n- `pages` id 8 is refused by legacy form rule: slug"),
+                "{message}"
+            );
+            for (id, rule) in &refused {
+                let line = format!("\n- `menu_items` {id} is refused by {rule}");
+                assert!(message.contains(&line), "{line} in {message}");
+            }
+            // What an entry has to sign is the list of the source.
+            for level in [
+                "D9 menu root level is not covered by the resolution file (its source value is \
+                 [31, 32, 33, 37, 39])",
+                "D9 menu parent 20 is not covered by the resolution file (its source value is \
+                 [34])",
+            ] {
+                assert!(message.contains(level), "{level} in {message}");
+            }
+            let mut listed = refused_rows(&run, "menu_items");
+            listed.sort();
+            assert_eq!(listed, refused);
+            assert_eq!(run.table("menu_items")["rows"], 5);
+            assert_eq!(run.summary["menu"]["v9"], "passed");
+            assert_eq!(
+                run.summary["menu"]["unpositioned"],
+                json!([
+                    { "id": 31, "parent_id": null, "position": 0 },
+                    { "id": 33, "parent_id": null, "position": 1 },
+                    { "id": 39, "parent_id": null, "position": 2 },
+                ])
+            );
+            // The count is not that of the D9 records, and says why.
+            assert!(
+                run.markdown
+                    .contains("\nItems without a legacy position, less the refused ones: 3. "),
+                "{}",
+                run.markdown
+            );
+
+            let unlinked: Vec<&Value> = run.summary["defects"]["records"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .filter(|record| record["defect"] == "D10")
+                .map(|record| &record["subject"])
+                .collect();
+            assert_eq!(unlinked, [&json!("page 7")]);
+
+            let (_, d9) = run.sheet.split_once("\n## D9: ").expect("a section of D9");
+            let (d9, _) = d9.split_once("\n## ").unwrap_or((d9, ""));
+            let rows: Vec<&str> = d9.lines().filter(|line| line.starts_with("| 3")).collect();
+            assert_eq!(rows, ["| 31, 33, 39 | - | 31, 33, 39 |"], "{d9}");
+            for text in [
+                &message,
+                &run.summary.to_string(),
+                &run.markdown,
+                &run.sheet,
+            ] {
+                assert!(!text.contains("titkos"), "{text}");
+            }
+            assert_nothing_written(&ctx, "the dry run").await;
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The step refuses a row by the name of the constraint that the database
+/// would have named, so a refusal reads the same whoever finds it.
+#[tokio::test]
+async fn the_constraints_that_the_step_names_are_the_database_s() {
+    with_app(|_router, ctx| async move {
+        for (constraint, columns, values) in [
+            (KIND_CHECK, "link", "'ismeretlen', '/pont'"),
+            (
+                PARENT_KEY,
+                "link, parent_id",
+                "'internal_link', '/pont', 77",
+            ),
+            (PAGE_KEY, "page_id", "'page_link', 88"),
+            (PAGE_CHECK, "page_id", "'page_link', NULL"),
+            // The page is not there either, and the CHECK comes first.
+            (LINK_CHECK, "page_id, link", "'page_link', 88, '/pont'"),
+        ] {
+            let error = ctx
+                .db
+                .execute_unprepared(&format!(
+                    "INSERT INTO menu_items (name, position, kind, {columns}) \
+                     VALUES ('Pont', 0, {values})"
+                ))
+                .await
+                .expect_err(constraint);
+            assert!(error.to_string().contains(constraint), "{error}");
+        }
+    })
+    .await;
+}
+
 /// The SQL of twelve items, and for the nine that are refused the rule, by id:
-/// the step refuses seven, and the database the two under one of those. 3, 4
-/// and 12, which has no place, can be imported.
+/// seven break one by themselves, and two stand under one of those. 3, 4 and
+/// 12, which has no place, can be imported.
 fn rows_that_a_save_refuses() -> (String, BTreeMap<i64, String>) {
     let sql = "INSERT INTO menu_items (id, name, type, link, lft) VALUES \
                (1, '\u{a0} ', 'internal_link', '/titkos', 1); "
@@ -689,18 +1006,11 @@ async fn a_refused_item_takes_the_items_under_it() {
                 (&table["source_rows"], &table["rows"]),
                 (&json!(12), &json!(3))
             );
-            let listed: BTreeMap<String, Value> = table["refused"]
-                .as_array()
-                .expect("a list")
+            let listed: BTreeMap<String, String> =
+                refused_rows(&run, "menu_items").into_iter().collect();
+            let expected: BTreeMap<String, String> = refused
                 .iter()
-                .map(|row| {
-                    let key = row["row"].as_str().expect("a key").to_owned();
-                    (key, row["rule"].clone())
-                })
-                .collect();
-            let expected: BTreeMap<String, Value> = refused
-                .iter()
-                .map(|(id, rule)| (format!("id {id}"), json!(rule)))
+                .map(|(id, rule)| (format!("id {id}"), rule.clone()))
                 .collect();
             assert_eq!(listed, expected);
             assert_eq!(run.summary["menu"]["v9"], "passed");
@@ -721,18 +1031,6 @@ async fn a_refused_item_takes_the_items_under_it() {
             );
             assert_eq!(run.summary["menu"]["v9"], "not_run");
             assert_nothing_written(&ctx, "apply").await;
-
-            // The CHECK that the step names is the one that the database would
-            // have named.
-            let error = ctx
-                .db
-                .execute_unprepared(
-                    "INSERT INTO menu_items (name, kind, link, position) \
-                     VALUES ('Pont', 'ismeretlen', '/pont', 0)",
-                )
-                .await
-                .expect_err("the CHECK refuses it");
-            assert!(error.to_string().contains(KIND_CHECK), "{error}");
         })
         .await;
     })
@@ -762,11 +1060,11 @@ async fn v9_reads_the_stored_positions_back_and_fails_on_another_order() {
         item(3, Some(1), Some(2)),
         item(4, Some(1), Some(3)),
     ];
-    let menu = Menu::new(&rows, &BTreeSet::new()).expect("a sound menu");
+    let menu = Menu::new(&rows, &BTreeSet::new(), Mode::DryRun).expect("a sound menu");
     let decisions = DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
         .run(
-            &Unpositioned,
-            &menu.levels(&BTreeMap::new()),
+            &Unpositioned::default(),
+            &menu.levels(&BTreeMap::new(), &BTreeSet::new()),
             &mut DefectsPart::default(),
         )
         .expect("a dry run goes on");
@@ -782,7 +1080,7 @@ async fn v9_reads_the_stored_positions_back_and_fails_on_another_order() {
              (4, 'Pont 4', 'internal_link', '/4', 1, 1)",
         )
         .await;
-        let mut part = MenuPart::new(&menu);
+        let mut part = MenuPart::new(&menu, &BTreeSet::new());
         assert_eq!(part.v9, CheckOutcome::NotRun);
         check_order(&ctx.db, &menu, &decisions, &[], &mut part)
             .await

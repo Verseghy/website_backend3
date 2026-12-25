@@ -77,7 +77,9 @@
 //! The seventh is the menu step's (data-migration.md §6.11): every item
 //! without a legacy position with the one that it gets, the items whose
 //! `page_id` became NULL, the NULL timestamps that became `snapshot_at`, and
-//! V9 ([`super::menu_items`]). It holds ids and positions, and no name.
+//! V9 ([`super::menu_items`]). It holds ids and positions, and no name. An item
+//! that a dry run leaves out gets no position, so it is not among the first;
+//! the Tables part has it with its rule.
 //!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in either part (ADR 0047), and any run whose rows name
@@ -212,9 +214,9 @@ pub const STEP_SECTIONS: [(&str, &str); 5] = [
     ),
     (
         MENU,
-        "Every menu item without a legacy position with the position that it gets, the items whose \
-         page_id became NULL because they link no page, NULL timestamps that became snapshot_at, \
-         and V9.",
+        "Every menu item without a legacy position with the position that it gets, less the \
+         refused ones, which the Tables part lists, the items whose page_id became NULL because \
+         they link no page, NULL timestamps that became snapshot_at, and V9.",
     ),
 ];
 
@@ -1197,7 +1199,8 @@ struct MenuJson {
     v9: &'static str,
 }
 
-/// A menu item without a legacy position, and the one that it gets.
+/// A menu item without a legacy position that no rule refuses, and the position
+/// that it gets.
 #[derive(Serialize)]
 struct PlacedItemJson {
     id: u32,
@@ -1281,8 +1284,9 @@ impl RunSummary {
     /// `skipped_role_permissions` (`role` and `permission`), `v10`,
     /// `roles_sequence` (`next_id` and `v3`) and `digest`, over all accounts.
     /// `menu` is the menu step's part, `null` when the run stopped before it:
-    /// `unpositioned`, one object per item without a legacy position (`id`,
-    /// `parent_id`, `null` on the top level, and the `position` that it gets),
+    /// `unpositioned`, one object per item without a legacy position that no
+    /// rule refuses (`id`, `parent_id`, `null` on the top level, and the
+    /// `position` that it gets),
     /// `cleared_page_ids`, the ids of the items whose `page_id` became NULL,
     /// `null_timestamps`, a count, and `v9`.
     /// `bodies` is the bodies' part, one object per table whose bodies the
@@ -1827,7 +1831,8 @@ impl RunSummary {
 
     /// The text of the Menu section: the count, the cleared `page_id`s and V9,
     /// and a table of the items without a legacy position, or a line that says
-    /// the run stopped before the menu.
+    /// the run stopped before the menu. The count says that it leaves the
+    /// refused items out, because the D9 records of the same report have them.
     fn menu(&self) -> String {
         let Some(part) = &self.parts.menu else {
             return "The run stopped before it had imported the menu; the error above says why.\n"
@@ -1839,9 +1844,9 @@ impl RunSummary {
             id_list(&part.cleared_page_ids)
         };
         let mut text = format!(
-            "Items without a legacy position: {}. Items whose page\\_id became NULL: {cleared}. \
-             NULL timestamps that became snapshot\\_at: {}. V9, the stored menu is in the served \
-             order: {}.\n",
+            "Items without a legacy position, less the refused ones: {}. Items whose page\\_id \
+             became NULL: {cleared}. NULL timestamps that became snapshot\\_at: {}. V9, the stored \
+             menu is in the served order: {}.\n",
             part.unpositioned.len(),
             part.null_instants,
             escape_cell(part.v9.as_str()),
@@ -2519,10 +2524,10 @@ mod tests {
         let markdown = run.to_markdown();
         assert!(
             markdown.contains(
-                "\nItems without a legacy position: 2. Items whose page\\_id became NULL: 43, 44. \
-                 NULL timestamps that became snapshot\\_at: 3. V9, the stored menu is in the served \
-                 order: passed.\n\n| Item | Parent | Position |\n|---|---|---|\n| 50 | top level | \
-                 0 |\n| 42 | 41 | 0 |\n"
+                "\nItems without a legacy position, less the refused ones: 2. Items whose page\\_id \
+                 became NULL: 43, 44. NULL timestamps that became snapshot\\_at: 3. V9, the stored \
+                 menu is in the served order: passed.\n\n| Item | Parent | Position \
+                 |\n|---|---|---|\n| 50 | top level | 0 |\n| 42 | 41 | 0 |\n"
             ),
             "{markdown}"
         );
@@ -2537,9 +2542,9 @@ mod tests {
         let markdown = run.to_markdown();
         assert!(
             markdown.contains(
-                "\nItems without a legacy position: 0. Items whose page\\_id became NULL: none. \
-                 NULL timestamps that became snapshot\\_at: 0. V9, the stored menu is in the served \
-                 order: not\\_run.\n\n## Not migrated\n"
+                "\nItems without a legacy position, less the refused ones: 0. Items whose page\\_id \
+                 became NULL: none. NULL timestamps that became snapshot\\_at: 0. V9, the stored \
+                 menu is in the served order: not\\_run.\n\n## Not migrated\n"
             ),
             "{markdown}"
         );
