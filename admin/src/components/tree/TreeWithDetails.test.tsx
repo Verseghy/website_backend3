@@ -4,10 +4,11 @@
  * over a data provider whose `getTree` the test controls, and probe forms
  * that show what the screen hands them. These tests check what any tree
  * screen gets: the links of the nodes, the pane that the address names, the
- * new-record buttons and their access gate, a new create form for each
- * parent, the read after a save, and the failed reads. The menu's screen
- * over the whole admin is tested in
- * `src/resources/menu-items/MenuTree.test.tsx`.
+ * new-record buttons and their access gate, the gate of the handles that drag
+ * a node, a new create form for each parent, the read after a save, and the
+ * failed reads. The menu's screen over the whole admin is tested in
+ * `src/resources/menu-items/MenuTree.test.tsx`, and the drag itself in
+ * `./TreeDrag.browser.test.tsx`.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -29,6 +30,7 @@ import {
 } from "react-router-dom"
 import { describe, expect, it, vi } from "vitest"
 
+import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { accessChecksAnswered } from "@/test/access-checks"
@@ -167,6 +169,8 @@ interface MountOptions {
   readonly reads?: readonly (readonly Probe[] | "fails")[]
   /** What the access map allows. */
   readonly actions?: readonly Action[]
+  /** The answer to the question of `edit`; by default what `actions` says. */
+  readonly mayEdit?: () => Promise<boolean>
   /** The trash that the screen gets; none by default. */
   readonly trash?: TreeTrash
 }
@@ -181,6 +185,7 @@ function mountTree({
   entry = "/probes",
   reads = [PROBES],
   actions = ["list", "create", "edit"],
+  mayEdit = async () => actions.includes("edit"),
   trash,
 }: MountOptions = {}) {
   let count = 0
@@ -194,6 +199,8 @@ function mountTree({
   })
   let location: Location | undefined
   const queryClient = new QueryClient()
+  // An access question that fails is not asked again: its retries take seconds.
+  queryClient.setQueryDefaults(CAN_ACCESS_QUERY_KEY, { retry: false })
   render(
     <TestMemoryRouter
       initialEntries={[entry]}
@@ -208,7 +215,9 @@ function mountTree({
           checkAuth: async () => undefined,
           checkError: async () => undefined,
           canAccess: async ({ action }: { action: string }) =>
-            (actions as readonly string[]).includes(action),
+            action === "edit"
+              ? mayEdit()
+              : (actions as readonly string[]).includes(action),
         }}
         dataProvider={testDataProvider({ getTree })}
         i18nProvider={createI18nProvider({
@@ -268,6 +277,14 @@ const findTree = () => screen.findByRole("navigation", { name: tree.label })
 const newChild = (name: string) => tree.new_child.replace("%{name}", name)
 
 /**
+ * The handles of the tree's nodes.
+ *
+ * @param nav - the tree's landmark.
+ * @returns the elements that a drag of a node can start on.
+ */
+const handles = (nav: HTMLElement) => nav.querySelectorAll('[draggable="true"]')
+
+/**
  * The label of a node's expand button.
  *
  * @param name - the node's name.
@@ -325,6 +342,35 @@ describe("TreeWithDetails", () => {
     await accessChecksAnswered(queryClient, 2)
     expect(screen.queryByRole("link", { name: tree.new_top_level })).toBeNull()
     expect(within(nav).queryByRole("link", { name: newChild("A") })).toBeNull()
+  })
+
+  it("gives every node a handle to drag it by once the account is known to be allowed to edit, and none before", async () => {
+    let answer!: (allowed: boolean) => void
+    mountTree({
+      mayEdit: () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+    })
+    const nav = await findTree()
+    // The question of `create`, asked by the same nodes, has its answer.
+    await within(nav).findByRole("link", { name: newChild("A") })
+    expect(handles(nav)).toHaveLength(0)
+    answer(true)
+    await waitFor(() => {
+      expect(handles(nav)).toHaveLength(PROBES.length)
+    })
+  })
+
+  it.each<[string, () => Promise<boolean>]>([
+    ["the answer is no", () => Promise.resolve(false)],
+    ["the question fails", () => Promise.reject(new Error("no answer"))],
+  ])("gives no node a handle when %s", async (_name, mayEdit) => {
+    const { queryClient } = mountTree({ mayEdit })
+    const nav = await findTree()
+    await within(nav).findByRole("link", { name: newChild("A") })
+    await accessChecksAnswered(queryClient, 3)
+    expect(handles(nav)).toHaveLength(0)
   })
 
   it("opens the edit form that the address names without its breadcrumb, a new one for another record, and reads the tree again after a save", async () => {

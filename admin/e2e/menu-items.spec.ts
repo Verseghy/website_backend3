@@ -12,7 +12,14 @@
  * among the items of its menücsoport with „Fel” and „Le” from the keyboard,
  * and out of its menücsoport with „Kijjebb” and back into it with
  * „Beljebb”, the focus staying on the buttons, and a reload shows the
- * places that the server keeps.
+ * places that the server keeps. With the mouse, an item is dragged by its
+ * handle into another menücsoport and down in its own, each shown with its
+ * badges before the server answers and kept after a reload; a drop that would
+ * make a third level is marked as not allowed and asks nothing, as does a
+ * drag that Escape ends; and where the main pointer is a finger, the tree has
+ * the buttons and no handle. How a drag meets the tree's other cases is
+ * tested in three engines in
+ * `src/components/tree/TreeDrag.browser.test.tsx`.
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
  * which, a hidden one, it links. Each test's items are deleted for good
@@ -254,6 +261,97 @@ async function pressMove(page: Page): Promise<unknown> {
   const tree = (await response.json()) as { data: unknown[] }
   expect(tree.data.length).toBeGreaterThanOrEqual(3)
   return response.request().postDataJSON() as unknown
+}
+
+/** Where on a node's row the pointer goes: near its edges, or its middle. */
+const PARTS = { upper: 0.1, middle: 0.5, lower: 0.9 } as const
+
+/**
+ * A node's own row, without its children's: its handle, link and buttons.
+ *
+ * @param page - the test's page.
+ * @param name - the node's name.
+ * @returns its locator.
+ */
+function rowOf(page: Page, name: string): Locator {
+  return treeOf(page)
+    .locator("[data-tree-row]")
+    .filter({ has: page.getByRole("link", { name, exact: true }) })
+}
+
+/**
+ * The mark of the place that a drop would name, on a node's row.
+ *
+ * @param page - the test's page, during a drag.
+ * @param name - the node's name.
+ * @param zone - whether the place is before, after or inside the node.
+ * @returns its locator, which matches nothing without the mark.
+ */
+function markOn(
+  page: Page,
+  name: string,
+  zone: "before" | "after" | "inside"
+): Locator {
+  return rowOf(page, name).locator(`[data-drop-mark="${zone}"]`)
+}
+
+/**
+ * Moves the mouse, with a button held or not, over a node's row.
+ *
+ * @param page - the test's page.
+ * @param name - the node's name.
+ * @param part - which part of the row.
+ */
+async function pointAt(page: Page, name: string, part: keyof typeof PARTS) {
+  const box = await rowOf(page, name).boundingBox()
+  expect(box, `the row of ${name}`).not.toBeNull()
+  const { x, y, width, height } = box ?? { x: 0, y: 0, width: 0, height: 0 }
+  // Twice on the same spot: during a drag, Playwright's Chromium answers the
+  // move onto another element with `dragenter` alone, and sends `dragover`,
+  // which a real mouse repeats even at rest, with the next move.
+  const point = [x + width / 2, y + height * PARTS[part]] as const
+  expect(point[1], `the row of ${name} is in the window`).toBeLessThan(
+    page.viewportSize()?.height ?? 0
+  )
+  await page.mouse.move(...point)
+  await page.mouse.move(...point)
+}
+
+/**
+ * Presses the mouse on a node's handle and moves it a little, which starts
+ * the browser's own drag, and waits until the tree shows the node as held.
+ *
+ * @param page - the test's page.
+ * @param name - the node's name.
+ */
+async function grab(page: Page, name: string) {
+  const row = rowOf(page, name)
+  await row.locator('[draggable="true"]').hover()
+  await page.mouse.down()
+  await pointAt(page, name, "middle")
+  await expect(row).toHaveClass(/opacity-50/)
+}
+
+/**
+ * Holds the moves' requests back until the test lets them go, so that what
+ * the tree shows meanwhile is its own.
+ *
+ * @param page - the test's page.
+ * @returns the bodies of the moves asked so far, and `letGo`, which sends
+ *   them on, with every later one.
+ */
+async function holdMoves(page: Page) {
+  const asked: unknown[] = []
+  let letGo!: () => void
+  const gate = new Promise<void>((resolve) => {
+    letGo = resolve
+  })
+  await page.route(`**${MENU_ITEMS_PATH}/*/move`, async (route) => {
+    asked.push(route.request().postDataJSON())
+    await gate
+    await route.continue()
+  })
+  return { asked, letGo }
 }
 
 /**
@@ -614,5 +712,170 @@ test.describe("the „Információk menü”", () => {
     await expect(
       page.getByRole("heading", { name: `Menüpont szerkesztése: ${second}` })
     ).toBeVisible()
+  })
+})
+
+test.describe("the „Információk menü” under the mouse", () => {
+  // Room for the whole tree, with the items of the tests that run beside
+  // these: the mouse of a test cannot point below the window, where a real
+  // drag would scroll the page.
+  test.use({ viewport: { width: 1280, height: 2400 } })
+
+  test("drag an item into an empty menücsoport and down in its own, shown with the badges before the server answers, and keep both after a reload", async ({
+    page,
+  }) => {
+    const [from, to] = [writtenName("E2E honnan"), writtenName("E2E hová")]
+    const only = `${from} egyetlen`
+    const [first, second, third] = ["első", "második", "harmadik"].map(
+      (what) => `${to} ${what}`
+    )
+    await signIn(page)
+    await page.goto(TREE)
+    const fromId = await createItem(page, from, null)
+    const toId = await createItem(page, to, null)
+    await createItem(page, only, fromId)
+    await page.goto(TREE)
+    await expect(rowOf(page, to)).toContainText("Üres menücsoport")
+    await expect(rowOf(page, from)).not.toContainText("Üres menücsoport")
+
+    // Into the empty menücsoport: its first item, and the other's last one.
+    const { asked, letGo } = await holdMoves(page)
+    await grab(page, only)
+    await pointAt(page, to, "middle")
+    await expect(markOn(page, to, "inside")).toHaveAttribute(
+      "data-drop-refused",
+      "false"
+    )
+    expect(asked).toEqual([])
+    await page.mouse.up()
+    // At once, while the server's answer is held back.
+    await expect(rowOf(page, from)).toContainText("Üres menücsoport")
+    await expect(rowOf(page, to)).not.toContainText("Üres menücsoport")
+    const { list } = await childrenOf(page, to)
+    await expect(list.getByRole("link")).toHaveText([only])
+    await expect.poll(() => asked).toEqual([{ parentId: toId, index: 0 }])
+    const status = page.getByRole("status").filter({ hasText: `„${only}”` })
+    await expect(status).toHaveCount(0)
+    letGo()
+    await expect(status).toHaveText(
+      `„${only}” új helye: „${to}” alatt 1. a(z) 1 közül.`
+    )
+
+    // Down in one list: counted without the item itself.
+    for (const name of [first, second, third]) {
+      await createItem(page, name, toId)
+    }
+    await page.reload()
+    await expect(list.getByRole("link")).toHaveText([
+      only,
+      first,
+      second,
+      third,
+    ])
+    await grab(page, first)
+    await pointAt(page, third, "upper")
+    await expect(markOn(page, third, "before")).toBeVisible()
+    await page.mouse.up()
+    const reordered = [only, second, first, third]
+    await expect(list.getByRole("link")).toHaveText(reordered)
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${first}”` })
+    ).toHaveText(`„${first}” új helye: 3. a(z) 4 közül.`)
+    expect(asked).toEqual([
+      { parentId: toId, index: 0 },
+      { parentId: toId, index: 2 },
+    ])
+
+    // The server keeps both.
+    await page.reload()
+    await expect(
+      (await childrenOf(page, to)).list.getByRole("link")
+    ).toHaveText(reordered)
+    await expect(rowOf(page, from)).toContainText("Üres menücsoport")
+  })
+
+  test("refuse a drop that would make a third level, and end a drag with Escape, without a request", async ({
+    page,
+  }) => {
+    const [group, other] = [writtenName("E2E teli"), writtenName("E2E másik")]
+    const [item, otherItem] = [`${group} elem`, `${other} elem`]
+    await signIn(page)
+    await page.goto(TREE)
+    const groupId = await createItem(page, group, null)
+    const otherId = await createItem(page, other, null)
+    await createItem(page, item, groupId)
+    await createItem(page, otherItem, otherId)
+    await page.goto(TREE)
+    const { asked, letGo } = await holdMoves(page)
+    letGo()
+
+    // A menücsoport with an item, into another and beside its item.
+    await grab(page, group)
+    for (const [target, part, zone] of [
+      [other, "middle", "inside"],
+      [otherItem, "upper", "before"],
+    ] as const) {
+      await pointAt(page, target, part)
+      await expect(markOn(page, target, zone)).toHaveAttribute(
+        "data-drop-refused",
+        "true"
+      )
+    }
+    await page.mouse.up()
+    await expect(rowOf(page, group)).not.toHaveClass(/opacity-50/)
+    await expect(treeOf(page).locator("[data-drop-mark]")).toHaveCount(0)
+
+    // An allowed place, but Escape before the mouse is let go.
+    await grab(page, item)
+    await pointAt(page, other, "middle")
+    await expect(markOn(page, other, "inside")).toHaveAttribute(
+      "data-drop-refused",
+      "false"
+    )
+    await page.keyboard.press("Escape")
+    await expect(rowOf(page, item)).not.toHaveClass(/opacity-50/)
+    await expect(treeOf(page).locator("[data-drop-mark]")).toHaveCount(0)
+    await page.mouse.up()
+
+    // The third drag is the only one that asks, so the two before it, whose
+    // requests would have come first, asked nothing.
+    await grab(page, item)
+    await pointAt(page, otherItem, "lower")
+    await expect(markOn(page, otherItem, "after")).toBeVisible()
+    await page.mouse.up()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${item}”` })
+    ).toHaveText(`„${item}” új helye: „${other}” alatt 2. a(z) 2 közül.`)
+    expect(asked).toEqual([{ parentId: otherId, index: 1 }])
+  })
+})
+
+test.describe("the „Információk menü” where the main pointer is a finger", () => {
+  test.use({ hasTouch: true, isMobile: true })
+
+  test("has the move buttons, and no handle to drag", async ({ page }) => {
+    const group = writtenName("E2E érintés")
+    const [first, second] = [`${group} első`, `${group} második`]
+    await signIn(page)
+    await page.goto(TREE)
+    const groupId = await createItem(page, group, null)
+    await createItem(page, first, groupId)
+    const secondId = await createItem(page, second, groupId)
+    await page.goto(`${TREE}/${String(secondId)}`)
+    const row = rowOf(page, second)
+    const up = row.getByRole("button", { name: "Fel", exact: true })
+    await expect(up).toBeEnabled()
+    await expect(row.locator('[draggable="true"]')).toBeHidden()
+    await up.tap()
+    await expect(
+      (await childrenOf(page, group)).list.getByRole("link")
+    ).toHaveText([second, first])
+    // The form's read of the item, and the move's answer, before the cleanup.
+    await expect(
+      page.getByRole("heading", { name: `Menüpont szerkesztése: ${second}` })
+    ).toBeVisible()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${second}”` })
+    ).toHaveText(`„${second}” új helye: 1. a(z) 2 közül.`)
   })
 })

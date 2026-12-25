@@ -31,6 +31,8 @@
  *   record last under the sibling above it, „Kijjebb” right after its
  *   parent, in the parent's own list; each is offered only where the rules
  *   above take it.
+ * - **A drop** (`./tree-drop.ts`) names a parent and an index as the buttons
+ *   do, and asks {@link planTreeMove} about them.
  *
  * Siblings are the records whose `parent_id` names the same parent, the top
  * level (`null`) being one list, in `compareSiblings` order (`position`,
@@ -233,7 +235,7 @@ export type TreeMoveOutcome =
   | { readonly plan: TreePlan; readonly refusal?: undefined }
   | { readonly refusal: TreeMoveRefusal; readonly plan?: undefined }
 
-/** Where a move button takes the selected record. */
+/** Where a move takes a record: a button the selected one, a drop any. */
 export interface TreeTarget {
   /** The parent that the move names, `null` for the top level. */
   readonly parentId: Identifier | null
@@ -451,7 +453,7 @@ export function checkNewParent(
  * @param parentId - the parent, `null` for the top level.
  * @returns its children.
  */
-function childrenOf<R extends TreeRecord>(
+export function childrenOf<R extends TreeRecord>(
   records: readonly R[],
   parentId: Identifier | null
 ): R[] {

@@ -1,7 +1,7 @@
 import { resolve } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { playwright } from "@vitest/browser-playwright"
+import { defineBrowserCommand, playwright } from "@vitest/browser-playwright"
 import { defineConfig } from "vitest/config"
 
 /**
@@ -27,10 +27,38 @@ import { defineConfig } from "vitest/config"
  * A `*.browser.test.tsx` file runs only here: it measures what jsdom does not
  * compute, the layout and the cascade of the admin's real stylesheets, or needs
  * an engine's own keys, clipboard and cursor
- * (`src/resources/SaveOnce.browser.test.tsx`). The Tailwind plugin compiles
- * the stylesheets as in `vite.config.ts`. The paste tests load
+ * (`src/resources/SaveOnce.browser.test.tsx`), or its own drags, which start
+ * only from the mouse ({@link mouse};
+ * `src/components/tree/TreeDrag.browser.test.tsx`). The Tailwind plugin
+ * compiles the stylesheets as in `vite.config.ts`. The paste tests load
  * no stylesheet.
  */
+
+/**
+ * The browser command `mouse`: one step of the page's own mouse, for a test
+ * that looks at the page in the middle of a drag, which Vitest's
+ * `userEvent.dragAndDrop` makes in one go.
+ *
+ * @param step - `move` to the point, or `down` or `up` where the mouse is.
+ * @param x - the point in the test's own window, for `move`.
+ * @param y - as `x`.
+ */
+const mouse = defineBrowserCommand<
+  [step: "move" | "down" | "up", x?: number, y?: number]
+>(async ({ iframe, page }, step, x = 0, y = 0) => {
+  if (step !== "move") {
+    await page.mouse[step]()
+    return
+  }
+  // The test runs in a frame, which Vitest may place anywhere in the page.
+  const frame = await iframe.owner().boundingBox()
+  // Two moves: during a drag, Playwright's Chromium answers the move onto
+  // another element with `dragenter` alone, and sends `dragover`, which a real
+  // mouse repeats even at rest, with the next one.
+  await page.mouse.move((frame?.x ?? 0) + x, (frame?.y ?? 0) + y - 1)
+  await page.mouse.move((frame?.x ?? 0) + x, (frame?.y ?? 0) + y)
+})
+
 export default defineConfig({
   // Vitest serves its own pages; Vite must serve none. Its default, "spa",
   // answers a request for a missing file, such as the `/storage/...` images of
@@ -65,6 +93,7 @@ export default defineConfig({
         launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
       }),
       headless: true,
+      commands: { mouse },
       // No screenshots: the suite asserts markup, not pixels.
       screenshotFailures: false,
       instances: [

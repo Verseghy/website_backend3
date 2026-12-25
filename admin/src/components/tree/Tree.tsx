@@ -24,6 +24,13 @@
  * selected node arrives later than the address that names it, or comes to
  * sit under another node.
  *
+ * Drag and drop, for a screen that takes the drops (`onDrop`): each node gets
+ * a handle, and while one is dragged the tree marks the place under the
+ * pointer, before, after or inside a node or below the last one, and whether
+ * the depth cap or a cycle refuses it (`./use-tree-drag.ts`,
+ * `./tree-drop.ts`). The tree only says where a node was dropped; the screen
+ * moves it. Without `onDrop` there is no handle, and nothing follows a drag.
+ *
  * The tree tells a screen whether each node may take a child under the
  * depth cap (`canHaveChildren` of `./tree-model.ts`), for its new-child
  * button. `./TreeWithDetails.tsx` is the screen around it that ADR 0018
@@ -46,6 +53,9 @@ import {
   type TreeNode,
   type TreeRecord,
 } from "./tree-model"
+import type { TreeTarget } from "./tree-moves"
+import { DragHandle, DropMarkLine } from "./TreeDragParts"
+import { useTreeDrag, type TreeDrag } from "./use-tree-drag"
 
 /**
  * The most nodes for which a tree starts fully expanded. The Információk
@@ -93,11 +103,22 @@ export interface TreeProps<R extends TreeRecord> {
    */
   readonly renderNode: (state: TreeNodeState<R>) => ReactNode
   /**
-   * The node's buttons, after what it shows, such as a new child's.
+   * The node's buttons, after what it shows, such as a new child's. The row
+   * wraps, so buttons that leave the name too little room go into an element
+   * of the row's whole width (`basis-full`), which takes a line of its own.
    *
    * @param state - the node and what the tree knows of it.
    */
   readonly renderActions?: (state: TreeNodeState<R>) => ReactNode
+  /**
+   * Moves a node that was dropped at another place; without it, no node can
+   * be dragged. Never called for a place that the depth cap or a cycle
+   * refuses, nor for the node's own place.
+   *
+   * @param record - the node's record.
+   * @param to - its parent and its index among the parent's other children.
+   */
+  readonly onDrop?: (record: R, to: TreeTarget) => void
 }
 
 /** What every node of one tree shares, passed down to {@link TreeItem}. */
@@ -110,11 +131,14 @@ interface TreeContext<R extends TreeRecord> {
   readonly nodeName: TreeProps<R>["nodeName"]
   readonly renderNode: TreeProps<R>["renderNode"]
   readonly renderActions: TreeProps<R>["renderActions"]
+  /** The drag under way, or `undefined` in a tree without drag and drop. */
+  readonly drag: Pick<TreeDrag, "held" | "mark"> | undefined
 }
 
 /**
- * One node: its expand button (or the button's room, so the names line up),
- * what the screen shows of it, its buttons, and the list of its children.
+ * One node: its handle in a tree with drag and drop, its expand button (or
+ * the button's room, so the names line up), what the screen shows of it, its
+ * buttons, and the list of its children.
  *
  * @param props.node - the node.
  * @param props.tree - what the tree's nodes share.
@@ -140,14 +164,24 @@ function TreeItem<R extends TreeRecord>({
   // and an id read before still names this node's list, never another's.
   const groupId = `${tree.idPrefix}-${treeIdPart(node.key)}`
   const Chevron = open ? ChevronDown : ChevronRight
+  const mark = tree.drag?.mark
   return (
     <li>
       <div
+        data-tree-row={node.key}
         className={cn(
-          "flex items-start gap-1 rounded-md px-1 py-0.5",
-          state.selected && "bg-muted"
+          "relative flex flex-wrap items-start gap-1 rounded-md px-1 py-0.5",
+          state.selected && "bg-muted",
+          tree.drag?.held === node.key && "opacity-50"
         )}
       >
+        {tree.drag === undefined ? null : (
+          <DragHandle
+            tree={tree.idPrefix}
+            nodeKey={node.key}
+            name={tree.nodeName(node.record)}
+          />
+        )}
         {hasChildren ? (
           <Button
             type="button"
@@ -166,6 +200,11 @@ function TreeItem<R extends TreeRecord>({
         )}
         <div className="min-w-0 flex-1 py-1">{tree.renderNode(state)}</div>
         {tree.renderActions?.(state)}
+        {mark !== undefined &&
+        mark.place.zone !== "end" &&
+        mark.place.key === node.key ? (
+          <DropMarkLine zone={mark.place.zone} refused={mark.refused} />
+        ) : null}
       </div>
       {hasChildren ? (
         // Always in the DOM, hidden while closed, so that the button's
@@ -194,6 +233,7 @@ export function Tree<R extends TreeRecord>({
   nodeName,
   renderNode,
   renderActions,
+  onDrop,
 }: TreeProps<R>) {
   const idPrefix = useId()
   const built = useMemo(() => buildTree(records), [records])
@@ -232,25 +272,46 @@ export function Tree<R extends TreeRecord>({
       })
     }
   }
+  const isOpen = (node: TreeNode<R>) =>
+    choices.get(node.key) ?? (small || selectedWay.has(node.key))
+  const setOpen = (key: string, open: boolean) =>
+    setChoices((previous) => new Map(previous).set(key, open))
+  const { areaRef, held, mark } = useTreeDrag<R>({
+    tree: idPrefix,
+    records,
+    built,
+    maxDepth,
+    isOpen,
+    open: (key) => setOpen(key, true),
+    onDrop,
+  })
   const tree: TreeContext<R> = {
     idPrefix,
     maxDepth,
     selectedKey,
-    isOpen: (node) =>
-      choices.get(node.key) ?? (small || selectedWay.has(node.key)),
-    setOpen: (key, open) =>
-      setChoices((previous) => new Map(previous).set(key, open)),
+    isOpen,
+    setOpen,
     nodeName,
     renderNode,
     renderActions,
+    drag: onDrop === undefined ? undefined : { held, mark },
   }
   return (
-    <nav aria-label={label}>
+    <nav ref={areaRef} aria-label={label}>
       <ul>
         {built.roots.map((node) => (
           <TreeItem key={node.key} node={node} tree={tree} />
         ))}
       </ul>
+      {/* Always there, not only during a drag: a tree that grew when a drag
+          starts would move under the pointer. */}
+      {onDrop === undefined ? null : (
+        <div className="relative h-6">
+          {mark?.place.zone === "end" ? (
+            <DropMarkLine zone="end" refused={mark.refused} />
+          ) : null}
+        </div>
+      )}
     </nav>
   )
 }

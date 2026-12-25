@@ -16,9 +16,9 @@
  * - A disabled node says why in its tooltip (`tree.parent_over_cap`), and
  *   the radio group's arrow keys pass it by.
  * - A new record has no subtree of its own, so the picker asks only about
- *   the depth; moving a record to another parent is the tree's buttons'
- *   work (`./MoveButtons.tsx`), never a form's (ADR 0018 §3.3: an update
- *   never moves a record).
+ *   the depth; moving a record to another parent is the tree's work, with
+ *   its buttons (`./MoveButtons.tsx`) or by dragging (`./use-tree-drag.ts`),
+ *   never a form's (ADR 0018 §3.3: an update never moves a record).
  */
 import type { Identifier } from "ra-core"
 import { useInput } from "ra-core"
