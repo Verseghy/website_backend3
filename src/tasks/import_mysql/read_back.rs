@@ -24,8 +24,9 @@ use crate::domain::import_mysql::{
 };
 
 /// How a row read back gives its id and the instants of the columns that V11
-/// compares, in their order ([`super::writer::TimesPlan::found`]).
-pub type TimesOf<M> = fn(&M) -> (i64, Vec<DateTime<Utc>>);
+/// compares, in their order, `None` for a NULL
+/// ([`super::writer::TimesPlan::found`]).
+pub type TimesOf<M> = fn(&M) -> (i64, Vec<Option<DateTime<Utc>>>);
 
 /// Reads every row of the table of `E` back.
 ///

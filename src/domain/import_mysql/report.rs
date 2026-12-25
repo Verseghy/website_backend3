@@ -81,9 +81,21 @@
 //! that a dry run leaves out gets no position, so it is not among the first;
 //! the Tables part has it with its rule.
 //!
+//! The eighth is the data shapes' (ADR 0019 §2): how often each known shape
+//! occurs in the source, the rows that took a fallback branch of a transform,
+//! and those with a value of a form that data-migration.md §6 does not
+//! describe ([`super::shapes`]).
+//!
+//! The ninth is V8's: how many rows break each invariant, and the first of
+//! their ids ([`super::invariants`]), in the Tables section.
+//!
+//! **The result of every check, V1 to V12, is in the Summary section** and in
+//! the list `checks` of `summary.json`, one line per check, summed up from the
+//! parts above ([`super::checks`]).
+//!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
-//! collected a problem in either part (ADR 0047), and any run whose rows name
-//! a missing file (V7, data-migration.md §10).
+//! collected a problem in any part (ADR 0047), and any run whose rows name
+//! a missing file (V7, data-migration.md §10) or break an invariant (V8).
 //!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
@@ -101,6 +113,7 @@ use serde_json::Value;
 use super::{
     accounts::AccountsPart,
     bodies::{BodiesPart, BodyFindings, tables_left},
+    checks::{self, CheckResult},
     defects::{
         DefectId, DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef,
         SHOWN_PROBLEMS, id_list,
@@ -108,15 +121,17 @@ use super::{
     digests::{ColumnDigest, DIGEST_FORMAT, RowDetail, RowId, RunValue, TableDigests},
     files::{MissingFile, TableFiles},
     inline_images::{ExtractedImage, InlineImagesPart, v7_of_all},
+    invariants::{InvariantResult, InvariantsPart},
     menu_items::MenuPart,
     n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     resolutions::{BodyRow, FileDigest},
+    shapes::{ShapeClass, ShapeCount, ShapesPart, UnknownShape},
     signoff::{self, BodyLists, DuplicateMenus},
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
-    tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
+    tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport, first_ids},
 };
 use crate::domain::{
     authz::Role,
@@ -171,7 +186,11 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 section 6 leaves out. A dry run goes on without a refused row; \
                                 apply stops at the first. A row that an open defect leaves out \
                                 is one of them, and its problem is the one in the Defects \
-                                part. A missing file fails both at their end.";
+                                part. A missing file fails both at their end. The \
+                                last table is V8: the invariants of the imported data that \
+                                queries ask the target after every table, how many rows break \
+                                each, and the first of their ids; one such row fails both modes \
+                                at their end.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
 /// save-time rule.
@@ -187,10 +206,13 @@ const ACCOUNTS: &str = "Accounts";
 /// The section of [`STEP_SECTIONS`] that the menu step fills.
 const MENU: &str = "Menu";
 
+/// The section of [`STEP_SECTIONS`] with the data shapes of the source.
+const SHAPES: &str = "Shapes";
+
 /// The sections that the import steps fill, each with what it will hold
 /// (data-migration.md §11.3), in the order the Markdown report shows them,
 /// after the Tables section.
-pub const STEP_SECTIONS: [(&str, &str); 5] = [
+pub const STEP_SECTIONS: [(&str, &str); 6] = [
     (
         RULE_HITS,
         "Per row, the hits of N1-N7 (N5b included), the unplanned removals of N7, the occurrences \
@@ -217,6 +239,14 @@ pub const STEP_SECTIONS: [(&str, &str); 5] = [
         "Every menu item without a legacy position with the position that it gets, less the \
          refused ones, which the Tables part lists, the items whose page_id became NULL because \
          they link no page, NULL timestamps that became snapshot_at, and V9.",
+    ),
+    (
+        SHAPES,
+        "How often each data shape of ADR 0019 section 2 occurs in the source: the legacy rows \
+         that have it, and its occurrences in them (images, embeds, tables, dates or groups). \
+         Then the rows that took a fallback branch of a transform, which a rule imports, and the \
+         rows with a value of a form that data-migration.md section 6 does not describe, which \
+         fail the run. Legacy ids, counts and fixed words only.",
     ),
 ];
 
@@ -254,6 +284,8 @@ pub struct RunSummary {
     /// The app clock's reading when the run ended, just before the report
     /// was written.
     pub finished_at: DateTime<Utc>,
+    /// The SHA-256 of the resolution file that the run validated and used.
+    pub resolutions: FileDigest,
     /// How it ended.
     pub outcome: Outcome,
     /// What the import found, part by part.
@@ -293,21 +325,28 @@ pub struct ReportParts {
     /// ([`super::inline_images`]), one part per table whose bodies the run
     /// normalised, in the same order; the report shows them as one.
     pub inline_images: Vec<InlineImagesPart>,
+    /// The known data shapes of the source with their counts, the fallback
+    /// branches and the unknown shapes ([`super::shapes`]), or `None` when the
+    /// run stopped before it had decoded every row.
+    pub shapes: Option<ShapesPart>,
+    /// V8 ([`super::invariants`]), or `None` when the run stopped before it.
+    pub invariants: Option<InvariantsPart>,
 }
 
 impl ReportParts {
     /// Ends the run's checks, after its last step: marks the defect check
     /// complete and fails when the run collected a problem. Only a dry run
-    /// collects defect problems and refused rows, at which `apply` stops (ADR
-    /// 0047); V7's missing files are collected, and fail the run here, in
-    /// both modes.
+    /// collects defect problems, refused rows and unknown shapes, at which
+    /// `apply` stops (ADR 0047); V7's missing files and V8's broken invariants
+    /// are collected, and fail the run here, in both modes.
     ///
     /// # Errors
     ///
     /// [`RunProblems`], which counts the problems and names them: the defect
     /// problems, the rows that a rule of the target refuses (but for those
-    /// that a defect among the first leaves out), and the missing files.
-    pub fn conclude(&mut self) -> Result<(), RunProblems> {
+    /// that a defect among the first leaves out), the missing files, the rows
+    /// with an unknown shape and the broken invariants.
+    pub fn conclude(&mut self) -> Result<(), Box<RunProblems>> {
         let defects = self.defects.conclude().err();
         // A row that an open defect leaves out is no second problem: the
         // defect's own line names it. Only while there is such a line, so that
@@ -317,15 +356,26 @@ impl ReportParts {
             .filter(|refusal| defects.is_none() || !refusal.rule.is_open_defect())
             .cloned()
             .collect();
-        let missing: Vec<MissingFile> = self.missing_files().cloned().collect();
-        if defects.is_none() && refused.is_empty() && missing.is_empty() {
-            return Ok(());
-        }
-        Err(RunProblems {
+        let problems = RunProblems {
             defects,
             refused,
-            missing,
-        })
+            missing: self.missing_files().cloned().collect(),
+            unknown: self
+                .shapes
+                .as_ref()
+                .map_or_else(Vec::new, |shapes| shapes.unknown().to_vec()),
+            broken: self
+                .invariants
+                .iter()
+                .flat_map(InvariantsPart::broken)
+                .cloned()
+                .collect(),
+        };
+        if problems == RunProblems::default() {
+            Ok(())
+        } else {
+            Err(Box::new(problems))
+        }
     }
 
     /// Every row that a rule of the target refuses, table by table.
@@ -344,8 +394,9 @@ impl ReportParts {
 }
 
 /// The problems a run collected, which fail it at its end: those of a dry run
-/// (ADR 0047 §2), and the missing files of either mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (ADR 0047 §2), and the missing files and the broken invariants of either
+/// mode. An `apply` that finds an unknown shape stops with that part alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunProblems {
     /// The defect problems, if any.
     pub defects: Option<DefectProblems>,
@@ -353,24 +404,37 @@ pub struct RunProblems {
     pub refused: Vec<RowRefusal>,
     /// The files that the written rows name and that are not there (V7).
     pub missing: Vec<MissingFile>,
+    /// The legacy rows with a value of a form that data-migration.md §6 does
+    /// not describe ([`super::shapes`]).
+    pub unknown: Vec<UnknownShape>,
+    /// The invariants of V8 that do not hold.
+    pub broken: Vec<InvariantResult>,
 }
 
 impl fmt::Display for RunProblems {
     /// The defect problems as [`DefectProblems`] writes them, then the
-    /// refused rows and the missing files, one line each. Together they name
-    /// the first 50 problems (`SHOWN_PROBLEMS`), in that order; the rest are
-    /// counted.
+    /// refused rows, the missing files, the unknown shapes and the broken
+    /// invariants, one line each. Together they name the first 50 problems
+    /// (`SHOWN_PROBLEMS`), in that order; the rest are counted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut shown = SHOWN_PROBLEMS;
+        let mut is_first = true;
+        // Every group but the first starts on a line of its own.
+        let mut start = |f: &mut fmt::Formatter<'_>| {
+            if std::mem::take(&mut is_first) {
+                Ok(())
+            } else {
+                f.write_str("\n")
+            }
+        };
         if let Some(defects) = &self.defects {
+            start(f)?;
             write!(f, "{defects}")?;
             shown = shown.saturating_sub(defects.lines.len());
         }
         let total = self.refused.len();
         if total > 0 {
-            if self.defects.is_some() {
-                f.write_str("\n")?;
-            }
+            start(f)?;
             write!(
                 f,
                 "a rule of the target refuses {total} row{} (data-migration.md §4.2, §11.1). An \
@@ -383,9 +447,7 @@ impl fmt::Display for RunProblems {
         }
         let total = self.missing.len();
         if total > 0 {
-            if self.defects.is_some() || !self.refused.is_empty() {
-                f.write_str("\n")?;
-            }
+            start(f)?;
             write!(
                 f,
                 "V7 failed: {total} file{} that the imported rows name {} not under storage_root \
@@ -396,6 +458,34 @@ impl fmt::Display for RunProblems {
                 if total == 1 { "is" } else { "are" },
             )?;
             write_lines(f, &self.missing, &mut shown)?;
+        }
+        let total = self.unknown.len();
+        if total > 0 {
+            start(f)?;
+            write!(
+                f,
+                "{total} legacy row{} a value of a form that data-migration.md §6 does not \
+                 describe. An apply run stops here before its first table; a dry run goes on and \
+                 fails at its end. The editors fix the row in the current admin before the final \
+                 dump, or the form is a new shape, which gets a rule in §6 and a row and a fixture \
+                 in ADR 0019 §2. The Shapes part of the report lists every one:",
+                if total == 1 { " holds" } else { "s hold" },
+            )?;
+            write_lines(f, &self.unknown, &mut shown)?;
+        }
+        let total = self.broken.len();
+        if total > 0 {
+            start(f)?;
+            write!(
+                f,
+                "V8 failed: {total} invariant{} of the imported data {} not hold \
+                 (data-migration.md §10), although a constraint of the schema or a rule of the \
+                 import should have kept every such row out: a defect of backend3 to fix before \
+                 the next run. The Tables part of the report lists every one:",
+                if total == 1 { "" } else { "s" },
+                if total == 1 { "does" } else { "do" },
+            )?;
+            write_lines(f, &self.broken, &mut shown)?;
         }
         Ok(())
     }
@@ -435,14 +525,149 @@ struct SummaryJson<'a> {
     finished_at: String,
     duration_ms: i64,
     arguments: BTreeMap<String, String>,
+    resolutions_sha256: String,
+    checks: Vec<CheckJson>,
     source: Option<SourceJson>,
     defects: DefectsJson,
     tables: Vec<TableJson>,
+    invariants: Option<Vec<InvariantJson>>,
     accounts: Option<AccountsJson>,
     menu: Option<MenuJson>,
     bodies: Vec<BodiesJson>,
     inline_images: Option<InlineImagesJson>,
+    shapes: Option<ShapesJson>,
     not_migrated: Vec<NotMigratedJson>,
+}
+
+/// The result of one check in `summary.json`'s `checks` list, which holds V1
+/// to V12.
+#[derive(Serialize)]
+struct CheckJson {
+    /// The check's id, `V1`.
+    check: &'static str,
+    /// `passed`, `failed` or `not_run`.
+    outcome: &'static str,
+    /// Where it failed or did not run, or why, `null` for one that passed.
+    detail: Option<String>,
+}
+
+impl CheckJson {
+    fn new(result: CheckResult) -> Self {
+        Self {
+            check: result.check.id(),
+            outcome: result.outcome.as_str(),
+            detail: result.detail,
+        }
+    }
+}
+
+/// One invariant of V8 in `summary.json`'s `invariants` list.
+#[derive(Serialize)]
+struct InvariantJson {
+    invariant: &'static str,
+    /// The target table whose rows are counted.
+    table: &'static str,
+    /// How many rows break it.
+    found: usize,
+    /// The first of their ids.
+    first: Vec<i64>,
+}
+
+impl InvariantJson {
+    fn new(result: &InvariantResult) -> Self {
+        Self {
+            invariant: result.invariant.name(),
+            table: result.invariant.table(),
+            found: result.found,
+            first: result.first.clone(),
+        }
+    }
+}
+
+/// `summary.json`'s `shapes` object.
+#[derive(Serialize)]
+struct ShapesJson {
+    known: Vec<ShapeJson>,
+    fallbacks: Vec<FallbackJson>,
+    unknown: Vec<UnknownShapeJson>,
+}
+
+/// One known shape: a row of the table in ADR 0019 §2.
+#[derive(Serialize)]
+struct ShapeJson {
+    /// The row's number.
+    id: usize,
+    shape: &'static str,
+    /// The legacy rows that have it, `null` for a shape of the bodies when the
+    /// run stopped before it had counted them all.
+    rows: Option<usize>,
+    /// How often it occurs in them, `null` as `rows`.
+    occurrences: Option<usize>,
+}
+
+/// The rows that took one fallback branch of a transform.
+#[derive(Serialize)]
+struct FallbackJson {
+    /// The legacy table.
+    table: &'static str,
+    rule: &'static str,
+    rows: usize,
+    /// The rows' legacy ids, `null` for the accounts, which are only counted.
+    ids: Option<Vec<u32>>,
+}
+
+/// One row with an unknown shape.
+#[derive(Serialize)]
+struct UnknownShapeJson {
+    /// The legacy table.
+    table: &'static str,
+    /// The row's legacy id.
+    id: u32,
+    column: &'static str,
+    /// The form that the value has not.
+    expected: &'static str,
+}
+
+impl ShapesJson {
+    fn new(part: &ShapesPart) -> Self {
+        Self {
+            known: ShapeClass::ALL
+                .into_iter()
+                .map(|class| {
+                    let count = part.count(class);
+                    ShapeJson {
+                        id: class.number(),
+                        shape: class.shape(),
+                        rows: count.map(|count| count.rows),
+                        occurrences: count.map(|count| count.occurrences),
+                    }
+                })
+                .collect(),
+            fallbacks: part
+                .fallbacks()
+                .iter()
+                .map(|taken| FallbackJson {
+                    table: taken.fallback.table(),
+                    rule: taken.fallback.rule(),
+                    rows: taken.rows,
+                    ids: taken
+                        .ids
+                        .as_ref()
+                        .map(|ids| ids.iter().map(|id| id.get()).collect()),
+                })
+                .collect(),
+            unknown: part
+                .unknown()
+                .iter()
+                .map(|row| UnknownShapeJson {
+                    table: row.table,
+                    id: row.id.get(),
+                    column: row.column,
+                    expected: row.form,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// `summary.json`'s `inline_images` object.
@@ -1246,8 +1471,12 @@ impl RunSummary {
     /// newline. Every instant is RFC 3339 in UTC ([`format_instant`]), the
     /// duration is in whole milliseconds (`duration_ms`, rounded towards
     /// zero), `arguments` spells out every argument of the run with its
-    /// defaults ([`ImportOptions::to_arguments`]), `error` is `null`
-    /// unless the run failed, and `source` is the source session's part,
+    /// defaults ([`ImportOptions::to_arguments`]), `resolutions_sha256` is the
+    /// digest of the resolution file, `error` is `null` unless the run failed,
+    /// `checks` is the result of every check V1 to V12 (`check`, `outcome`:
+    /// `passed`, `failed` or `not_run`, and `detail`, where it failed or did
+    /// not run or why, `null` for one that passed), and `source` is the source
+    /// session's part,
     /// `null` when the run stopped before the session ended: `fingerprint`
     /// (`matched`), `latest_timestamp` (`table`, `column` and `at`, or
     /// `null` for a source without one) and `auto_increment` by table.
@@ -1277,6 +1506,9 @@ impl RunSummary {
     /// `row_digests` (the SHA-256 of every row by its key, `null` for a sealed
     /// table and unless V4 passed). `digest_format` is the recipe of all these
     /// digests ([`DIGEST_FORMAT`]).
+    /// `invariants` is V8, `null` when the run stopped before it: per
+    /// `invariant` its `table`, the number of rows that break it, `found`, and
+    /// the `first` of their ids.
     /// `accounts` is the accounts step's part, `null` when the run stopped
     /// before it: the counts `source_users`, `users`, `users_without_role`,
     /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
@@ -1303,6 +1535,13 @@ impl RunSummary {
     /// `v7`, which is `not_run` for a run that stopped between the two tables
     /// ([`super::inline_images::v7_of_all`]), and `files`, each with its
     /// `path` below `storage_root`, `bytes`, `sha256`, `width` and `height`.
+    /// `shapes` is the data shapes of the source, `null` when the run stopped
+    /// before it had decoded every row: `known`, one object per row of the
+    /// table in ADR 0019 §2 (`id`, its number, `shape`, and the counts `rows`
+    /// and `occurrences`, `null` for a shape of the bodies when the run stopped
+    /// before it had seen them all), `fallbacks`, one per branch (`table`,
+    /// `rule`, `rows` and `ids`, `null` for the accounts), and `unknown`
+    /// (`table`, `id`, `column` and the form that was `expected`).
     /// Equal summaries give equal bytes.
     ///
     /// # Panics
@@ -1325,13 +1564,24 @@ impl RunSummary {
             finished_at: format_instant(self.finished_at),
             duration_ms: self.duration().num_milliseconds(),
             arguments: self.options.to_arguments(),
+            resolutions_sha256: self.resolutions.to_string(),
+            checks: checks::results(&self.parts)
+                .into_iter()
+                .map(CheckJson::new)
+                .collect(),
             source: self.parts.source.as_ref().map(SourceJson::new),
             defects: DefectsJson::new(&self.parts.defects),
             tables: self.parts.tables.iter().map(TableJson::new).collect(),
+            invariants: self
+                .parts
+                .invariants
+                .as_ref()
+                .map(|part| part.results().iter().map(InvariantJson::new).collect()),
             accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
             menu: self.parts.menu.as_ref().map(MenuJson::new),
             bodies: self.parts.bodies.iter().map(BodiesJson::new).collect(),
             inline_images: InlineImagesJson::new(&self.parts.inline_images),
+            shapes: self.parts.shapes.as_ref().map(ShapesJson::new),
             not_migrated: NOT_MIGRATED_TABLES
                 .iter()
                 .map(|row| NotMigratedJson {
@@ -1364,6 +1614,10 @@ impl RunSummary {
             ("Duration".to_owned(), format_duration(self.duration())),
         ];
         rows.extend(self.options.to_arguments());
+        rows.push((
+            "SHA-256 of the resolution file".to_owned(),
+            self.resolutions.to_string(),
+        ));
 
         let mut markdown = String::from(
             "# import_mysql run report\n\n\
@@ -1377,6 +1631,7 @@ impl RunSummary {
         for (label, value) in rows {
             markdown.push_str(&table_row(&label, &value));
         }
+        markdown.push_str(&self.checks());
         if let Outcome::Failed { message } = &self.outcome {
             markdown.push_str("\n## Error\n\n");
             markdown.push_str(&fenced(message));
@@ -1392,6 +1647,7 @@ impl RunSummary {
                 FILES => self.inline_images(),
                 ACCOUNTS => self.accounts(),
                 MENU => self.menu(),
+                SHAPES => self.shapes(),
                 _ => [NO_STEP_YET, "\n"].concat(),
             };
             markdown.push_str(&["\n## ", title, "\n\n", holds, "\n\n", &reported].concat());
@@ -1405,6 +1661,100 @@ impl RunSummary {
             markdown.push_str(&table_row(row.table, row.reason));
         }
         markdown
+    }
+
+    /// The second table of the Summary section: the result of every check V1
+    /// to V12 ([`checks::results`]), with where or why for one that did not
+    /// pass.
+    fn checks(&self) -> String {
+        let mut text =
+            "\n| Check | What it checks | Result | Where or why |\n|---|---|---|---|\n".to_owned();
+        for result in checks::results(&self.parts) {
+            text.push_str(&cells_row(&[
+                result.check.id(),
+                result.check.title(),
+                result.outcome.as_str(),
+                result.detail.as_deref().unwrap_or("-"),
+            ]));
+        }
+        text
+    }
+
+    /// V8 in the Tables section: a row per invariant with the number of rows
+    /// that break it and the first of their ids, or nothing when V8 did not
+    /// run, which the Summary says.
+    fn invariants(&self) -> String {
+        let Some(part) = &self.parts.invariants else {
+            return String::new();
+        };
+        let mut text = "\n| Table | V8 counts | Rows | First ids |\n|---|---|---|---|\n".to_owned();
+        for result in part.results() {
+            text.push_str(&cells_row(&[
+                result.invariant.table(),
+                result.invariant.name(),
+                &result.found.to_string(),
+                &first_ids(&result.first),
+            ]));
+        }
+        text
+    }
+
+    /// The text of the Shapes section: the known shapes, the fallback branches
+    /// and the rows with an unknown shape, or a line that says the run stopped
+    /// before it had read every row.
+    fn shapes(&self) -> String {
+        let Some(part) = &self.parts.shapes else {
+            return "The run stopped before it had decoded the legacy rows; the error above says \
+                    why.\n"
+                .to_owned();
+        };
+        let mut text =
+            "| Row of ADR 0019 | Shape | Rows | Occurrences |\n|---|---|---|---|\n".to_owned();
+        for class in ShapeClass::ALL {
+            let count = part.count(class);
+            let shown = |of: fn(ShapeCount) -> usize| {
+                count.map_or_else(
+                    || "not counted: the run stopped before every body was read".to_owned(),
+                    |count| of(count).to_string(),
+                )
+            };
+            text.push_str(&cells_row(&[
+                &class.number().to_string(),
+                class.shape(),
+                &shown(|count| count.rows),
+                &shown(|count| count.occurrences),
+            ]));
+        }
+        text.push_str("\n| Legacy table | Fallback branch | Rows | Ids |\n|---|---|---|---|\n");
+        for taken in part.fallbacks() {
+            text.push_str(&cells_row(&[
+                taken.fallback.table(),
+                taken.fallback.rule(),
+                &taken.rows.to_string(),
+                &match &taken.ids {
+                    None => "counted only".to_owned(),
+                    Some(ids) if ids.is_empty() => "-".to_owned(),
+                    Some(ids) => id_list(ids),
+                },
+            ]));
+        }
+        if part.unknown().is_empty() {
+            text.push_str("\nRows with a value of a form that section 6 does not describe: 0.\n");
+            return text;
+        }
+        text.push_str(
+            "\n| Legacy table | Row with an unknown shape | Column | Expected |\n\
+             |---|---|---|---|\n",
+        );
+        for row in part.unknown() {
+            text.push_str(&cells_row(&[
+                row.table,
+                &format!("id {}", row.id),
+                row.column,
+                row.form,
+            ]));
+        }
+        text
     }
 
     /// The files of the bodies' inline images, for the Files section: their
@@ -1664,6 +2014,7 @@ impl RunSummary {
             }
         }
         section.push_str(&self.differing_columns());
+        section.push_str(&self.invariants());
         section
     }
 
@@ -2075,10 +2426,12 @@ mod tests {
             verify_digests,
         },
         files::FileProblem,
+        invariants::{self, Invariant},
         menu_items::PlacedItem,
         options::{CanteenAuditLocalBefore, Mode},
         published_posts::{INDEX_IMAGE_CHECK, MissingIndexImages, PostNeeds},
         resolutions::{N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
+        shapes,
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
         source_tables::SourceTable,
         tables::{CheckOutcome, Exemption, JoinDrops, TargetRule},
@@ -2120,11 +2473,15 @@ mod tests {
         }
     }
 
+    /// The digest of the resolution file of these runs.
+    const LIST: FileDigest = FileDigest([0xab; 32]);
+
     fn summary(outcome: Outcome) -> RunSummary {
         RunSummary {
             options: options(),
             started_at: instant("2026-10-31T18:00:00Z"),
             finished_at: instant("2026-10-31T18:00:04.25Z"),
+            resolutions: LIST,
             outcome,
             parts: ReportParts::default(),
         }
@@ -2173,18 +2530,249 @@ mod tests {
             "\"finished_at\"",
             "\"duration_ms\"",
             "\"arguments\"",
+            "\"resolutions_sha256\"",
+            "\"checks\"",
             "\"source\"",
             "\"defects\"",
             "\"tables\"",
+            "\"invariants\"",
             "\"accounts\"",
             "\"menu\"",
+            "\"bodies\"",
             "\"inline_images\"",
+            "\"shapes\"",
             "\"not_migrated\"",
         ]
         .iter()
         .map(|key| text.find(key).unwrap_or_else(|| panic!("{key} in {text}")))
         .collect();
         assert!(positions.is_sorted(), "{text}");
+    }
+
+    /// Every check has a line in both files, one that did not run included,
+    /// with the reason: a reader never takes a missing line for a pass.
+    #[test]
+    fn the_summary_has_the_result_of_every_check() {
+        let mut run = summary(Outcome::Completed);
+        run.parts = checks::testing::passed_parts();
+        let json = parsed(&run);
+        let listed = json["checks"].as_array().expect("a list");
+        assert_eq!(listed.len(), 12);
+        for (entry, check) in listed.iter().zip(1..) {
+            assert_eq!(entry["check"], format!("V{check}"));
+            let expected = match check {
+                5 | 6 => serde_json::json!({
+                    "check": format!("V{check}"),
+                    "outcome": "not_run",
+                    "detail": "this build does not have the check yet",
+                }),
+                12 => serde_json::json!({
+                    "check": "V12",
+                    "outcome": "not_run",
+                    "detail": "checked by compare_import_reports, over the reports of two runs",
+                }),
+                _ => serde_json::json!({
+                    "check": format!("V{check}"), "outcome": "passed", "detail": null,
+                }),
+            };
+            assert_eq!(*entry, expected);
+        }
+        let markdown = run.to_markdown();
+        for row in [
+            "| Check | What it checks | Result | Where or why |\n|---|---|---|---|\n\
+             | V1 | Row counts | passed | - |\n",
+            "| V5 | Body checks | not\\_run | this build does not have the check yet |\n",
+            "| V12 | Determinism | not\\_run | checked by compare\\_import\\_reports, over the \
+             reports of two runs |\n",
+        ] {
+            assert!(markdown.contains(row), "{row} in {markdown}");
+        }
+
+        // A run that stopped before the pages.
+        run.parts.tables.truncate(12);
+        run.parts.invariants = None;
+        let json = parsed(&run);
+        assert_eq!(
+            json["checks"][0],
+            serde_json::json!({
+                "check": "V1",
+                "outcome": "not_run",
+                "detail": "the run stopped before it had checked: pages, menu_items",
+            })
+        );
+        assert_eq!(json["checks"][7]["outcome"], "not_run");
+        assert_eq!(json["invariants"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_invariants_are_in_the_tables_part_with_their_first_ids() {
+        let mut run = summary(Outcome::Completed);
+        run.parts = checks::testing::passed_parts();
+        run.parts.invariants = Some(invariants::testing::part(Some((
+            Invariant::LiveLabelNames,
+            &[3, 7],
+        ))));
+        let json = parsed(&run);
+        let listed = json["invariants"].as_array().expect("a list");
+        assert_eq!(listed.len(), Invariant::ALL.len());
+        assert_eq!(
+            listed[3],
+            serde_json::json!({
+                "invariant": "duplicate_live_label_name", "table": "labels", "found": 2,
+                "first": [3, 7],
+            })
+        );
+        assert_eq!(listed[0]["found"], 0);
+        let markdown = run.to_markdown();
+        let table = concat!(
+            "\n| Table | V8 counts | Rows | First ids |\n|---|---|---|---|\n",
+            "| posts | published\\_post\\_without\\_author\\_or\\_date | 0 | none |\n",
+        );
+        let row = "| labels | duplicate\\_live\\_label\\_name | 2 | 3, 7 |\n";
+        assert!(markdown.contains(table), "{markdown}");
+        assert!(markdown.contains(row), "{markdown}");
+
+        let problems = run.parts.conclude().expect_err("a broken invariant");
+        let text = problems.to_string();
+        assert!(
+            text.starts_with("V8 failed: 1 invariant of the imported data does not hold"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\n- labels: duplicate_live_label_name: 2 rows: id 3, 7"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_shapes_part_has_every_class_and_branch_and_the_unknown_rows() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.shapes = Some(shapes::testing::part(&[12]));
+        let json = parsed(&run);
+        let shapes = &json["shapes"];
+        let known = shapes["known"].as_array().expect("a list");
+        assert_eq!(known.len(), ShapeClass::ALL.len());
+        assert_eq!(
+            known[4],
+            serde_json::json!({
+                "id": 5, "shape": "Gallery stored as a JSON object, not an array", "rows": 5,
+                "occurrences": 10,
+            })
+        );
+        let fallbacks = shapes["fallbacks"].as_array().expect("a list");
+        assert_eq!(
+            fallbacks[0],
+            serde_json::json!({
+                "table": "posts_data", "rule": "blank description became NULL", "rows": 2,
+                "ids": [20, 21],
+            })
+        );
+        // The accounts are counted, and nothing says which.
+        assert_eq!(
+            fallbacks[fallbacks.len() - 1],
+            serde_json::json!({
+                "table": "users", "rule": "NULL created_at or updated_at became snapshot_at",
+                "rows": 2, "ids": null,
+            })
+        );
+        assert_eq!(
+            shapes["unknown"],
+            serde_json::json!([{
+                "table": "posts_data", "id": 12, "column": "index_image",
+                "expected": "a path index/<32 lower-case hexadecimal digits>.<extension>",
+            }])
+        );
+        let markdown = run.to_markdown();
+        for row in [
+            "| 5 | Gallery stored as a JSON object, not an array | 5 | 10 |\n",
+            "| posts\\_data | blank description became NULL | 2 | 20, 21 |\n",
+            "| posts\\_data | NULL previewToken became a new token | 0 | - |\n",
+            "| users | NULL created\\_at or updated\\_at became snapshot\\_at | 2 | counted only \
+             |\n",
+            "| posts\\_data | id 12 | index\\_image | a path index/\\<32 lower-case hexadecimal \
+             digits>.\\<extension> |\n",
+        ] {
+            assert!(markdown.contains(row), "{row} in {markdown}");
+        }
+
+        run.parts.shapes = Some(shapes::testing::part(&[]));
+        let markdown = run.to_markdown();
+        assert!(
+            markdown
+                .contains("\nRows with a value of a form that section 6 does not describe: 0.\n"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("unknown shape"), "{markdown}");
+    }
+
+    /// The counts of the bodies are missing, not 0, in a run that stopped
+    /// before it had read them all.
+    #[test]
+    fn a_shape_of_the_bodies_has_no_count_until_they_are_all_read() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.shapes = Some(ShapesPart::default());
+        let known = &parsed(&run)["shapes"]["known"];
+        assert_eq!(known[0]["rows"], serde_json::Value::Null);
+        assert_eq!(known[0]["occurrences"], serde_json::Value::Null);
+        assert_eq!(known[1]["rows"], 0);
+        assert!(run.to_markdown().contains(
+            "| 21 | Base64 images inside bodies | not counted: the run stopped before every body \
+             was read |"
+        ));
+    }
+
+    /// An unknown shape is a problem of its own kind, which a dry run names
+    /// with the others.
+    #[test]
+    fn a_dry_run_ends_with_the_rows_of_an_unknown_shape() {
+        let mut parts = ReportParts {
+            shapes: Some(shapes::testing::part(&[12, 14])),
+            ..ReportParts::default()
+        };
+        let text = parts
+            .conclude()
+            .expect_err("two unknown shapes")
+            .to_string();
+        assert!(
+            text.starts_with(
+                "2 legacy rows hold a value of a form that data-migration.md §6 does not describe."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\n- posts_data id 12: index_image is not a path index/<32 lower-case hexadecimal \
+                 digits>.<extension>\n\
+                 - posts_data id 14: index_image is not a path index/<32 lower-case hexadecimal \
+                 digits>.<extension>"
+            ),
+            "{text}"
+        );
+        // Every kind together, in one order and once each.
+        parts.defects = dry_run_defects();
+        parts.tables = vec![authors_report(&[5]), labels_report()];
+        parts.invariants = Some(invariants::testing::part(Some((
+            Invariant::MenuDepth,
+            &[9],
+        ))));
+        let all = parts.conclude().expect_err("every kind").to_string();
+        let places: Vec<usize> = [
+            "a rule of the target refuses 2 rows",
+            "V7 failed: 1 file",
+            "2 legacy rows hold",
+            "V8 failed: 1 invariant",
+        ]
+        .iter()
+        .map(|group| {
+            assert_eq!(
+                all.matches(&format!("\n{group}")).count(),
+                1,
+                "{group} in {all}"
+            );
+            all.find(group).expect("found above")
+        })
+        .collect();
+        assert!(places.is_sorted(), "{all}");
     }
 
     #[test]
@@ -2325,6 +2913,7 @@ mod tests {
             "| snapshot\\_at | 2026-10-23T17:01:02Z |",
             "| canteen\\_audit\\_local\\_before | 2022-01-21T00:00:00Z |",
             "| storage\\_root | /storage |",
+            &format!("| SHA-256 of the resolution file | {LIST} |"),
         ] {
             assert!(markdown.contains(row), "{row} in {markdown}");
         }
@@ -2339,6 +2928,7 @@ mod tests {
             "Files",
             "Accounts",
             "Menu",
+            "Shapes",
             "Not migrated",
         ] {
             let at = markdown
@@ -2347,11 +2937,15 @@ mod tests {
             assert!(at > last, "{title} out of order");
             last = at;
         }
-        // The Files, Accounts and Menu sections say themselves that the run
-        // did not reach them.
+        // The Files, Accounts, Menu and Shapes sections say themselves that
+        // the run did not reach them.
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 3
+            STEP_SECTIONS.len() - 4
+        );
+        assert!(
+            markdown.contains("\nThe run stopped before it had decoded the legacy rows;"),
+            "{markdown}"
         );
         assert!(
             markdown.contains(
@@ -2453,7 +3047,7 @@ mod tests {
         }
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 4
+            STEP_SECTIONS.len() - 5
         );
     }
 
@@ -2544,7 +3138,7 @@ mod tests {
             markdown.contains(
                 "\nItems without a legacy position, less the refused ones: 0. Items whose page\\_id \
                  became NULL: none. NULL timestamps that became snapshot\\_at: 0. V9, the stored \
-                 menu is in the served order: not\\_run.\n\n## Not migrated\n"
+                 menu is in the served order: not\\_run.\n\n## Shapes\n"
             ),
             "{markdown}"
         );
@@ -3660,6 +4254,7 @@ mod tests {
                 }),
                 refused: vec![refusal.clone(); refused],
                 missing: vec![missing_photo(5); missing],
+                ..RunProblems::default()
             };
             let text = problems.to_string();
             let named = |table: &str| text.matches(&format!("\n- `{table}` id 5")).count();
@@ -4118,6 +4713,14 @@ mod tests {
                 proptest::option::of(Just(menu_part(CheckOutcome::Failed))),
                 proptest::option::of(Just(bodies_part())),
                 proptest::option::of(Just(inline_images_part())),
+                proptest::option::of(prop_oneof![
+                    Just(shapes::testing::part(&[])),
+                    Just(shapes::testing::part(&[12, 14])),
+                ]),
+                proptest::option::of(Just(invariants::testing::part(Some((
+                    Invariant::LiveLabelNames,
+                    &[3, 7],
+                ))))),
             ),
         )
             .prop_map(
@@ -4128,7 +4731,17 @@ mod tests {
                     cutoff,
                     (started_at, finished_at),
                     message,
-                    (source, defects, tables, accounts, menu, bodies, inline_images),
+                    (
+                        source,
+                        defects,
+                        tables,
+                        accounts,
+                        menu,
+                        bodies,
+                        inline_images,
+                        shapes,
+                        invariants,
+                    ),
                 )| {
                     RunSummary {
                         options: ImportOptions {
@@ -4141,6 +4754,7 @@ mod tests {
                         },
                         started_at,
                         finished_at,
+                        resolutions: LIST,
                         outcome: message
                             .map_or(Outcome::Completed, |message| Outcome::Failed { message }),
                         parts: ReportParts {
@@ -4152,6 +4766,8 @@ mod tests {
                             duplicate_menus: DuplicateMenus::default(),
                             bodies: bodies.into_iter().collect(),
                             inline_images: inline_images.into_iter().collect(),
+                            shapes,
+                            invariants,
                         },
                     }
                 },
@@ -4256,7 +4872,7 @@ mod tests {
             message in proptest::option::of(".{0,80}"),
         ) {
             let outcome = message.clone().map_or(Outcome::Completed, |message| Outcome::Failed { message });
-            let run = RunSummary { options: options(), started_at, finished_at, outcome, parts: ReportParts::default() };
+            let run = RunSummary { options: options(), started_at, finished_at, resolutions: LIST, outcome, parts: ReportParts::default() };
             let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
             let (started, finished) = (format_instant(started_at), format_instant(finished_at));
             prop_assert_eq!(json["started_at"].as_str(), Some(started.as_str()));
@@ -4293,7 +4909,7 @@ mod tests {
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
                 STEP_SECTIONS.len()
-                    - 3
+                    - 4
                     - usize::from(!run.parts.tables.is_empty() || !run.parts.bodies.is_empty())
             );
 
@@ -4313,7 +4929,9 @@ mod tests {
                 .collect();
             let source_tables = usize::from(run.parts.source.is_some());
             prop_assert_eq!(tables.len(), 2 + source_tables);
-            prop_assert_eq!(tables[0].len(), 2 + 4 + run.options.to_arguments().len());
+            // The outcome, the three times, the arguments and the digest of
+            // the resolution file.
+            prop_assert_eq!(tables[0].len(), 2 + 5 + run.options.to_arguments().len());
             if source_tables == 1 {
                 prop_assert_eq!(tables[1].len(), 2 + SOURCE_TABLES.len());
             }
@@ -4327,8 +4945,9 @@ mod tests {
             // The wider tables, each there only when it has a row: the
             // Defects table, the target tables, the merged rows, the created
             // rows, the refused rows, the missing files, the exempted rows, the findings of the
-            // bodies, the inline images, the roles and the menu items. Every
-            // row is one line with all of its cells.
+            // bodies, the inline images, the roles, the menu items, the
+            // checks, V8 and the three of the shapes. Every row is one line
+            // with all of its cells.
             let tables = &run.parts.tables;
             for (head, rows) in [
                 (
@@ -4392,6 +5011,28 @@ mod tests {
                 (
                     "| Item | Parent | Position |",
                     run.parts.menu.iter().map(|part| part.unpositioned.len()).sum(),
+                ),
+                ("| Check | What it checks | Result | Where or why |", 12),
+                (
+                    "| Table | V8 counts | Rows | First ids |",
+                    run.parts
+                        .invariants
+                        .iter()
+                        .filter(|_| !tables.is_empty())
+                        .map(|_| Invariant::ALL.len())
+                        .sum(),
+                ),
+                (
+                    "| Row of ADR 0019 | Shape | Rows | Occurrences |",
+                    run.parts.shapes.iter().map(|_| ShapeClass::ALL.len()).sum(),
+                ),
+                (
+                    "| Legacy table | Fallback branch | Rows | Ids |",
+                    run.parts.shapes.iter().map(|part| part.fallbacks().len()).sum(),
+                ),
+                (
+                    "| Legacy table | Row with an unknown shape | Column | Expected |",
+                    run.parts.shapes.iter().map(|part| part.unknown().len()).sum(),
                 ),
             ] {
                 let cells = unescaped_pipes(head) - 1;

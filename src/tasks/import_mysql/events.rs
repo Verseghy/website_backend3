@@ -22,7 +22,7 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter, TimesPlan},
 };
@@ -55,28 +55,24 @@ pub const COLUMNS: [&str; 8] = [
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), naming
-/// the row and the column; a zero `DATETIME` counts as NULL in a column that
-/// is `NOT NULL`.
-pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyEvent>>> {
+/// Every row with a value that breaks a global rule (data-migration.md §5.3),
+/// naming the row and its first such column ([`decoded`]); a zero `DATETIME`
+/// counts as NULL in a column that is `NOT NULL`.
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyEvent>>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let rows = read
-        .events
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyEvent {
-                id: row.id("id")?,
-                title: row.text("title")?,
-                description: row.optional_text("description")?,
-                color: row.text("color")?,
-                date_from: row.wall_datetime("date_from")?,
-                date_to: row.wall_datetime("date_to")?,
-                created_at: row.utc_datetime("created_at")?,
-                updated_at: row.utc_datetime("updated_at")?,
-            })
+    let rows = decoded(read.events.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyEvent {
+            id: row.id("id")?,
+            title: row.text("title")?,
+            description: row.optional_text("description")?,
+            color: row.text("color")?,
+            date_from: row.wall_datetime("date_from")?,
+            date_to: row.wall_datetime("date_to")?,
+            created_at: row.utc_datetime("created_at")?,
+            updated_at: row.utc_datetime("updated_at")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    }))?;
     Ok(Decoded {
         read: source_rows(table, &read.events)?,
         rows,
@@ -144,14 +140,14 @@ pub async fn import(
 
 /// The id of a row read back from `events`, and its instants in the order of
 /// `TIME_COLUMNS`, for V11.
-fn stored_times(row: &events::Model) -> (i64, Vec<DateTime<Utc>>) {
+fn stored_times(row: &events::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
     (
         row.id,
         vec![
-            row.starts_at.to_utc(),
-            row.ends_at.to_utc(),
-            row.created_at.to_utc(),
-            row.updated_at.to_utc(),
+            Some(row.starts_at.to_utc()),
+            Some(row.ends_at.to_utc()),
+            Some(row.created_at.to_utc()),
+            Some(row.updated_at.to_utc()),
         ],
     )
 }

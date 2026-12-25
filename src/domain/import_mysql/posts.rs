@@ -76,22 +76,26 @@
 //! the legacy row, and the others with their transforms, the body's four
 //! columns with what the content write service made of the legacy body
 //! ([`ImportedBody`]). That the service's output is right is V5's, which
-//! comes with its own slice; V4 says that the row holds it.
+//! comes with its own slice; V4 says that the row holds it. V11
+//! ([`super::times`]) compares the date and the two audit instants with the
+//! legacy row and the signed dates ([`LegacyPost::expected_times`]), past the
+//! transforms.
 //!
 //! No message shows a stored value: the gallery's refusals and exemptions
 //! name the entry's place, never its file name.
 
 use std::{fmt, num::NonZeroU32};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde_json::Value;
 
 use super::{
     bodies::ImportedBody,
     digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
-    post_dates::PostDates,
+    post_dates::{PostDates, PostDay, SignedDates},
     published_posts::PostAuthors,
     tables::{ExemptedRow, Exemption, TargetRule},
+    times::SourceTime,
     values::RowKey,
 };
 use crate::domain::{
@@ -128,6 +132,10 @@ pub const CREATED_AT_COLUMN: &str = "created_at";
 
 /// The target column of the instant the post was last changed.
 pub const UPDATED_AT_COLUMN: &str = "updated_at";
+
+/// The columns that V11 compares, in the order of
+/// [`LegacyPost::expected_times`].
+pub const TIME_COLUMNS: [&str; 3] = [DATE_FIELD, CREATED_AT_COLUMN, UPDATED_AT_COLUMN];
 
 /// How V4 compares `posts` ([`LegacyPost::expected_cells`]). The rows are
 /// listed in the report: a published post is public, and a draft's row holds
@@ -588,6 +596,25 @@ impl LegacyPost {
         cells.extend(ExpectedCell::unset_audit());
         cells
     }
+
+    /// The legacy values of the columns [`TIME_COLUMNS`], which V11 compares
+    /// with the stored instants (data-migration.md §10): the Budapest midnight
+    /// of the post's day, or none, and the two audit instants, which the
+    /// legacy row holds in UTC.
+    ///
+    /// - `signed`: the days that D1 and D5 give, read from the legacy row and
+    ///   the signed entries and not from [`Self::import`], whose result this
+    ///   is compared with.
+    #[must_use]
+    pub fn expected_times(&self, signed: &SignedDates) -> [Option<SourceTime>; TIME_COLUMNS.len()] {
+        [
+            signed
+                .day_of(&PostDay::from(self))
+                .map(|day| SourceTime::BudapestWall(day.and_time(NaiveTime::MIN))),
+            Some(SourceTime::Instant(self.created_at)),
+            Some(SourceTime::Instant(self.updated_at)),
+        ]
+    }
 }
 
 impl ImportedPost {
@@ -694,7 +721,7 @@ mod tests {
             options::Mode,
             post_dates::{EarlyDates, PostDay, SentinelDates},
             published_posts::{ChosenAuthors, MissingAuthors, PostNeeds},
-            resolutions::{AuthorChoice, ResolutionFile, SENTINEL_DATE},
+            resolutions::{AuthorChoice, PostSentinelDate, ResolutionFile, SENTINEL_DATE},
         },
         posts::{PostFlags, PostInput, PostInputError},
     };
@@ -1459,6 +1486,43 @@ mod tests {
             "legacy form rule: preview_token is not 80 ASCII letters and digits"
         );
         assert!(LEGACY_TOKEN_FORM.starts_with(&format!("{LEGACY_TOKEN_CHARS} ")));
+    }
+
+    #[test]
+    fn the_expected_times_are_the_legacy_ones_with_the_signed_date() {
+        let legacy = post();
+        let audit = [
+            Some(SourceTime::Instant(legacy.created_at)),
+            Some(SourceTime::Instant(legacy.updated_at)),
+        ];
+        let midnight =
+            |day: NaiveDate| Some(SourceTime::BudapestWall(day.and_time(NaiveTime::MIN)));
+        let none = SignedDates::default();
+        assert_eq!(TIME_COLUMNS, ["date", "created_at", "updated_at"]);
+        // Created before D1's cut-off: the day after the legacy one.
+        let next = legacy.date.and_then(|day| day.succ_opt()).expect("a day");
+        assert_eq!(
+            legacy.expected_times(&none),
+            [midnight(next), audit[0], audit[1]]
+        );
+        // A post without a date has none, and a sentinel its entry's.
+        let undated = LegacyPost {
+            date: None,
+            ..legacy.clone()
+        };
+        assert_eq!(undated.expected_times(&none), [None, audit[0], audit[1]]);
+        let sentinel = LegacyPost {
+            date: Some(SENTINEL_DATE),
+            ..legacy
+        };
+        let signed = SignedDates::new(&[PostSentinelDate {
+            post_id: sentinel.id,
+            set_date: Some(day(2020, 5, 6)),
+        }]);
+        assert_eq!(
+            sentinel.expected_times(&signed),
+            [midnight(day(2020, 5, 6)), audit[0], audit[1]]
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@ use super::dom;
 use super::image_layout::{Bounds, is_placeable};
 use super::report::{AltState, ImageWithoutAlt, WideImage};
 use crate::domain::rich_text::SanitizePolicy;
+use crate::domain::rich_text::css::values::Hundredths;
 use crate::domain::rich_text::validate::is_blank;
 
 /// Every image of `html` without alt text or with a blank one, in document
@@ -87,6 +88,28 @@ pub(super) fn wider_than_bound(html: &Html) -> Vec<WideImage> {
             })
         })
         .collect()
+}
+
+/// How many images of `html` declare a width above `max_px` in their `style`.
+/// The width is read as N5b reads it ([`Bounds::styled_width`]), so in a body
+/// that N5b has shaped, an image without one shows at its natural width, which
+/// only its file tells, and is not counted.
+///
+/// - `html`: a parsed body.
+/// - `max_px`: the widest that is not counted, in px.
+pub(super) fn wider_than(html: &Html, max_px: u32) -> usize {
+    let bounds = Bounds::of_policy();
+    let max = Hundredths::whole(max_px);
+    dom::elements_named(html, "img")
+        .into_iter()
+        .filter(|&id| {
+            dom::node(html, id)
+                .value()
+                .as_element()
+                .and_then(|element| bounds.styled_width(element.attr("style")?))
+                .is_some_and(|width| width > max)
+        })
+        .count()
 }
 
 /// `src` as the report shows it: a `data:` URL (ASCII case-insensitive
@@ -162,7 +185,6 @@ mod tests {
 
     #[test]
     fn images_wider_than_the_bound_are_listed_by_position() {
-        use crate::domain::rich_text::css::values::Hundredths;
         let listed = wider_than_bound(&dom::parse(concat!(
             r#"<p><img src="/storage/uploads/a.jpg" style="width: 2000px"></p>"#,
             r#"<p><img src="/storage/uploads/b.jpg" style="display: block; width: 2000.01px"></p>"#,
@@ -187,6 +209,22 @@ mod tests {
             ],
             "a width at the bound, one only in the attribute and one that a later declaration replaces are not listed"
         );
+    }
+
+    #[test]
+    fn images_over_a_width_are_counted_by_their_declared_width() {
+        let body = dom::parse(concat!(
+            r#"<p><img src="/storage/uploads/a.jpg" style="width: 700px"></p>"#,
+            r#"<p><img src="/storage/uploads/b.jpg" style="width: 700.01px"></p>"#,
+            r#"<p><img src="/storage/uploads/c.jpg" style="width: 1000px"></p>"#,
+            // Only its file knows how wide it is.
+            r#"<p><img src="/storage/uploads/d.jpg"></p>"#,
+            r#"<table style="width: 1000px"><tbody><tr><td>1000px</td></tr></tbody></table>"#,
+        ));
+        assert_eq!(wider_than(&body, 700), 2);
+        assert_eq!(wider_than(&body, 699), 3);
+        assert_eq!(wider_than(&body, 1000), 0);
+        assert_eq!(wider_than(&dom::parse(""), 700), 0);
     }
 
     #[test]
@@ -260,6 +298,26 @@ mod tests {
                 .collect();
             let listed: Vec<_> = images(&body).into_iter().map(|image| (image.position, image.alt)).collect();
             prop_assert_eq!(listed, expected);
+        }
+
+        // The images over a width are counted by the number in their style,
+        // whatever stands around them.
+        #[test]
+        fn exactly_the_images_over_the_width_are_counted(
+            widths in prop::collection::vec(proptest::option::of(1_u32..3000), 0..8),
+            max in 1_u32..3000,
+        ) {
+            let body: String = widths
+                .iter()
+                .map(|width| match width {
+                    Some(width) => format!(
+                        r#"<p>sz&ouml;veg <img src="/storage/uploads/a.jpg" style="width: {width}px"></p>"#
+                    ),
+                    None => r#"<p><img src="/storage/uploads/a.jpg"></p>"#.to_owned(),
+                })
+                .collect();
+            let expected = widths.iter().flatten().filter(|&&width| width > max).count();
+            prop_assert_eq!(crate::domain::normalise::images_wider_than(&body, max), expected);
         }
 
         // A shown source is never longer than the source plus the ellipsis,

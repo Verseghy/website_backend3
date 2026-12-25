@@ -859,7 +859,12 @@ is its specification; each slice adds the step for its own tables.
    `canteen_audit_local_before` decides), `date` and `optional_date` (a
    `DATE`), `json` and `boolean` apply the global rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
-   column; a new kind of value gets its rule and its method there.
+   column; a new kind of value gets its rule and its method there. The step
+   collects the rows of each table with `row::decoded`. A step with several
+   tables keeps each result in a `row::Unread` and returns that when one is
+   missing, never a `?` between two tables, and `run` does the same with the
+   steps: so the run stops only once every table is decoded, and names every
+   such row (the first 50, then a count).
    `code` and `optional_code` read a `smallint unsigned` code as it stands
    (section 5.3, "Codes"): the step's domain rule checks that the target
    knows it, so an unknown code refuses only its row. Read a
@@ -930,9 +935,12 @@ is its specification; each slice adds the step for its own tables.
    `SourceTime::BudapestWall` for an event's start or end, a canteen day's
    date (its midnight) or a `canteen_data` audit value before the run's
    `canteen_audit_local_before`, which the stored instant must give back in
-   Budapest to the second, and a `SourceTime::Instant` for a UTC column) and
+   Budapest to the second, a `SourceTime::Instant` for a UTC column, or `None`
+   for a column that must be NULL) and
    a plain function that gives the same columns' instants of a row read back;
-   `events.rs` and `canteen.rs` are the models.
+   `events.rs` and `canteen.rs` are the models. Such a table joins
+   `checks::TIMED_TABLES`, and a join table joins `JOIN_TABLES` beside it, so
+   that the report's list of checks looks for the result.
    V7 looks below `storage_root` for every file
    that a written row names in a column of the file-owner registry
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
@@ -979,8 +987,13 @@ is its specification; each slice adds the step for its own tables.
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
 5. **Verification and report**: the writer runs V1 to V4 and V7, and V11 with
-   a `TimesPlan`, and reports the table; add the other checks of section 10
-   that touch it, and the step's further data to the run report of section
+   a `TimesPlan`, and reports the table, and V8 runs once after the last step;
+   add the other checks of section 10
+   that touch it (an invariant that a query can ask for is a variant of
+   `domain::import_mysql::invariants::Invariant` and of the V8 row), the data
+   shapes and fallback branches of its rows to
+   `src/domain/import_mysql/shapes.rs` (ADR 0019 section 2, section 11.3), and
+   the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that
    `run` receives as soon as the step ends, so the report of a run that

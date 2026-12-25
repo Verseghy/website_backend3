@@ -252,7 +252,7 @@ pub fn check_dropped_columns(pages: &[LegacyPage]) -> Result<(), PagesRefusal> {
     };
     let refusal = PagesRefusal {
         template: breaking(|page| page.template != TEMPLATE),
-        extras: breaking(|page| !says_nothing(&page.extras)),
+        extras: breaking(|page| !page.has_empty_extras()),
         deleted_at: breaking(|page| page.deleted_at.is_some()),
     };
     if refusal == PagesRefusal::default() {
@@ -368,6 +368,13 @@ impl LegacyPage {
             published: !hidden.0.contains(&self.id),
         };
         Ok((imported, title.into_iter().chain(note).collect()))
+    }
+
+    /// Whether `extras` holds nothing: the object with exactly
+    /// [`EXTRAS_KEYS`], each null.
+    #[must_use]
+    pub fn has_empty_extras(&self) -> bool {
+        says_nothing(&self.extras)
     }
 
     /// The legacy name as the internal note, or `None` when it says no more

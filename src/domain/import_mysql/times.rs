@@ -14,15 +14,19 @@
 //! shift (a fraction of a second, a session time zone), and only a read-back
 //! shows that it did not.
 //!
-//! So far the events step runs it, over their start, end and audit
-//! instants, the canteen steps, over the dishes' audit instants and
-//! each canteen day's date, a Budapest midnight, and audit values, which
-//! the run's `canteen_audit_local_before` reads as Budapest wall time or as
-//! UTC (§5.2), the pages step, over the audit instants, and the menu step,
-//! over the audit instants of the items, whose NULLs become the run's
-//! `snapshot_at`. V11's other parts that §10 lists (the UTC columns of
-//! `users` and `posts` and the Budapest midnights of `posts.date`) are not
-//! checked yet.
+//! Every table with a time of the legacy row is checked: the events' start,
+//! end and audit instants; the dishes' audit instants; each canteen day's
+//! date, a Budapest midnight, and its audit values, which the run's
+//! `canteen_audit_local_before` reads as Budapest wall time or as UTC (§5.2);
+//! the pages' audit instants; those of the menu items and of the accounts,
+//! whose NULLs become the run's `snapshot_at`; and each post's audit instants
+//! and its date, the Budapest midnight of the legacy day or of the day that
+//! D1 and D5 give (`super::post_dates::SignedDates`), or none. The labels, the
+//! authors and the colleagues have no legacy time: both their instants are
+//! `snapshot_at`, which V4 compares.
+//!
+//! A column may hold NULL on purpose: a draft without a date. The legacy side
+//! is then `None`, which only a stored NULL gives back.
 //!
 //! The table writer (`tasks::import_mysql::writer`) reads the written rows
 //! back once for V4 and V11 and calls [`verify_times`], which fails the run
@@ -71,7 +75,7 @@ impl SourceTime {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedTimes {
     columns: &'static [&'static str],
-    rows: BTreeMap<i64, Vec<SourceTime>>,
+    rows: BTreeMap<i64, Vec<Option<SourceTime>>>,
 }
 
 /// The column count of a row differs from the compared columns: a mistake of
@@ -105,13 +109,19 @@ impl ExpectedTimes {
     /// Adds the legacy values of row `id`, which replace any it had.
     ///
     /// - `id`: the row's id, which the target row keeps.
-    /// - `values`: one value per compared column, in their order.
+    /// - `values`: one value per compared column, in their order: a
+    ///   [`SourceTime`], or `None` for a column that must be NULL.
     ///
     /// # Errors
     ///
     /// [`ColumnCountMismatch`] when `values` has another length than the
     /// columns.
-    pub fn insert(&mut self, id: i64, values: Vec<SourceTime>) -> Result<(), ColumnCountMismatch> {
+    pub fn insert<T: Into<Option<SourceTime>>>(
+        &mut self,
+        id: i64,
+        values: impl IntoIterator<Item = T>,
+    ) -> Result<(), ColumnCountMismatch> {
+        let values: Vec<Option<SourceTime>> = values.into_iter().map(Into::into).collect();
         if values.len() != self.columns.len() {
             return Err(ColumnCountMismatch {
                 id,
@@ -139,8 +149,19 @@ impl ExpectedTimes {
 }
 
 /// The target's side of V11: per row read back, the instant of each compared
-/// column, in the order of [`ExpectedTimes::columns`].
-pub type FoundTimes = BTreeMap<i64, Vec<DateTime<Utc>>>;
+/// column, `None` for a NULL, in the order of [`ExpectedTimes::columns`].
+pub type FoundTimes = BTreeMap<i64, Vec<Option<DateTime<Utc>>>>;
+
+/// Whether `stored`, the value of a column read back, gives back the legacy
+/// one: a stored instant does so by [`SourceTime::is_given_back_by`], and a
+/// NULL is given back by a NULL alone.
+fn gives_back(value: Option<SourceTime>, stored: Option<DateTime<Utc>>) -> bool {
+    match (value, stored) {
+        (Some(value), Some(stored)) => value.is_given_back_by(stored),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
 
 /// V11 failed for a table: the message names the table, each column whose
 /// stored values do not give back the source's with its first ids, and the
@@ -195,7 +216,7 @@ pub fn verify_times(
         // `insert` holds every expected row to the column count, so both
         // sides have one value per column here.
         for (index, (value, stored)) in values.iter().zip(stored).enumerate() {
-            if !value.is_given_back_by(*stored) {
+            if !gives_back(*value, *stored) {
                 differing[index].insert(*id);
             }
         }
@@ -271,6 +292,11 @@ mod tests {
         text.parse().expect("a test instant")
     }
 
+    /// The columns of a row as read back, none of them NULL.
+    fn read(texts: &[&str]) -> Vec<Option<DateTime<Utc>>> {
+        texts.iter().map(|text| Some(instant(text))).collect()
+    }
+
     /// The expected values of rows 1 and 2: a summer evening and a winter
     /// one, each with its creation instant.
     fn expected() -> ExpectedTimes {
@@ -295,20 +321,8 @@ mod tests {
     /// The instants that rows 1 and 2 of [`expected`] store.
     fn stored() -> FoundTimes {
         FoundTimes::from([
-            (
-                1,
-                vec![
-                    instant("2019-07-01T21:30:00Z"),
-                    instant("2019-06-01T10:00:00Z"),
-                ],
-            ),
-            (
-                2,
-                vec![
-                    instant("2019-12-01T22:30:07Z"),
-                    instant("2019-11-01T10:00:00Z"),
-                ],
-            ),
+            (1, read(&["2019-07-01T21:30:00Z", "2019-06-01T10:00:00Z"])),
+            (2, read(&["2019-12-01T22:30:07Z", "2019-11-01T10:00:00Z"])),
         ])
     }
 
@@ -349,20 +363,8 @@ mod tests {
     fn a_failure_names_each_column_and_the_rows_never_a_value() {
         let mut found = stored();
         // Row 1 stored as UTC wall time, row 2 created an hour off.
-        found.insert(
-            1,
-            vec![
-                instant("2019-07-01T23:30:00Z"),
-                instant("2019-06-01T10:00:00Z"),
-            ],
-        );
-        found.insert(
-            2,
-            vec![
-                instant("2019-12-01T22:30:07Z"),
-                instant("2019-11-01T11:00:00Z"),
-            ],
-        );
+        found.insert(1, read(&["2019-07-01T23:30:00Z", "2019-06-01T10:00:00Z"]));
+        found.insert(2, read(&["2019-12-01T22:30:07Z", "2019-11-01T11:00:00Z"]));
         let failure = verify_times("events", &expected(), &found).expect_err("two differ");
         assert_eq!(
             failure.to_string(),
@@ -374,10 +376,40 @@ mod tests {
     }
 
     #[test]
+    fn a_null_is_given_back_by_a_null_alone() {
+        let midnight = SourceTime::BudapestWall(wall("2019-07-01 00:00:00"));
+        let mut expected = ExpectedTimes::new(&COLUMNS[..1]);
+        for (id, value) in [(1, Some(midnight)), (2, None)] {
+            expected.insert(id, [value]).expect("one value");
+        }
+        let at = Some(instant("2019-06-30T22:00:00Z"));
+        let found = |first, second| FoundTimes::from([(1, vec![first]), (2, vec![second])]);
+        assert_eq!(
+            verify_times("posts", &expected, &found(at, None)),
+            Ok(CheckOutcome::Passed)
+        );
+        // A day that was lost, and one that came from nowhere.
+        for (stored, ids) in [
+            (found(None, None), "id 1"),
+            (found(at, at), "id 2"),
+            (found(None, at), "id 1, id 2"),
+        ] {
+            assert_eq!(
+                verify_times("posts", &expected, &stored)
+                    .expect_err("a NULL on one side")
+                    .lines,
+                [format!(
+                    "`starts_at` does not give back the legacy value in {ids}"
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn rows_that_one_side_lacks_fail_the_check() {
         let mut found = stored();
         found.remove(&2);
-        found.insert(9, vec![instant("2019-01-01T00:00:00Z"); 2]);
+        found.insert(9, read(&["2019-01-01T00:00:00Z"; 2]));
         assert_eq!(
             verify_times("events", &expected(), &found)
                 .expect_err("missing rows")
@@ -394,11 +426,11 @@ mod tests {
         let mut found = stored();
         // Row 1 a value short, row 2 with its two right values and one more:
         // neither is compared column by column.
-        found.insert(1, vec![instant("2019-07-01T21:30:00Z")]);
+        found.insert(1, read(&["2019-07-01T21:30:00Z"]));
         found
             .get_mut(&2)
             .expect("row 2")
-            .push(instant("2019-11-01T10:00:00Z"));
+            .push(Some(instant("2019-11-01T10:00:00Z")));
         assert_eq!(
             verify_times("events", &expected(), &found)
                 .expect_err("miscounted rows")
@@ -419,7 +451,7 @@ mod tests {
             expected
                 .insert(id, vec![SourceTime::Instant(source)])
                 .expect("one value");
-            found.insert(id, vec![source + TimeDelta::seconds(1)]);
+            found.insert(id, vec![Some(source + TimeDelta::seconds(1))]);
         }
         assert_eq!(
             verify_times("events", &expected, &found)
@@ -497,7 +529,7 @@ mod tests {
                         vec![SourceTime::BudapestWall(*wall), SourceTime::Instant(*created)],
                     )
                     .expect("two values");
-                found.insert(*id, vec![*stored, *created]);
+                found.insert(*id, vec![Some(*stored), Some(*created)]);
             }
             if let Some(id) = left_out {
                 expected.retain(|kept| kept != id);
@@ -507,14 +539,14 @@ mod tests {
             let shifted = shifted.filter(|(id, ..)| present(*id) && missing != Some(*id));
             if let Some((id, column, seconds)) = shifted {
                 let values = found.get_mut(&id).expect("a written row");
-                values[column] += TimeDelta::seconds(seconds);
+                values[column] = values[column].map(|at| at + TimeDelta::seconds(seconds));
             }
             let missing = missing.filter(|id| present(*id));
             if let Some(id) = missing {
                 found.remove(&id);
             }
             if let Some(id) = extra {
-                found.insert(id, vec![instant("2019-01-01T00:00:00Z"); 2]);
+                found.insert(id, read(&["2019-01-01T00:00:00Z"; 2]));
             }
 
             let mut lines = Vec::new();

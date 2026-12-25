@@ -429,6 +429,9 @@ pub struct MenuItem {
     /// Whether the legacy row has a `page_id` that the import does not keep,
     /// because the item is no `page_link`.
     pub drops_page_id: bool,
+    /// Whether that `page_id` names no legacy page: a shape that the report
+    /// counts ([`super::shapes`]).
+    pub drops_missing_page: bool,
     /// When the item was created, `None` where the legacy row does not say.
     pub created_at: Option<DateTime<Utc>>,
     /// When the item was last changed, `None` where the legacy row does not
@@ -626,15 +629,18 @@ impl Menu {
                     refusal.add(rule, row.id);
                 }
             }
+            // Of an unknown kind, nobody can tell; its row is refused.
+            let dropped_page = row
+                .page_id
+                .filter(|_| row.known_kind().is_ok_and(|kind| !kind.links_a_page()));
             items.push(MenuItem {
                 id: row.id,
                 name: row.name.clone(),
                 target,
                 parent,
                 lft: row.lft,
-                // Of an unknown kind, nobody can tell; its row is refused.
-                drops_page_id: row.page_id.is_some()
-                    && row.known_kind().is_ok_and(|kind| !kind.links_a_page()),
+                drops_page_id: dropped_page.is_some(),
+                drops_missing_page: dropped_page.is_some_and(|page| !pages.contains(&page)),
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             });

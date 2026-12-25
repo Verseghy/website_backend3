@@ -10,7 +10,7 @@
 use backend3::{
     domain::import_mysql::{source_tables::SourceTable, tables::TargetRule},
     tasks::import_mysql::{
-        row::{LegacyRow, source_rows},
+        row::{LegacyRow, Unread, decoded, source_rows},
         source::select_rows,
     },
 };
@@ -528,4 +528,83 @@ async fn a_required_code_and_a_required_date_decode() {
             "{message}"
         );
     }
+}
+
+/// A row's error as a step returns it.
+fn bad(message: &str) -> loco_rs::Error {
+    loco_rs::Error::Message(message.to_owned())
+}
+
+/// Every row that cannot be decoded is named, in the order of the source, and
+/// a single error stays what it was.
+#[test]
+fn the_decoding_of_a_table_names_every_bad_row() {
+    let rows = decoded([Ok(1), Ok(2)].into_iter()).expect("no bad row");
+    assert_eq!(rows, [1, 2]);
+    assert_eq!(
+        decoded(std::iter::empty::<loco_rs::Result<i32>>()).expect("no row"),
+        Vec::<i32>::new()
+    );
+
+    let one = decoded([Ok(1), Err(loco_rs::Error::NotFound), Ok(3)].into_iter())
+        .expect_err("a bad row")
+        .into_error();
+    assert!(matches!(one, loco_rs::Error::NotFound), "{one:?}");
+
+    let several = decoded([Err(bad("row 1")), Ok(2), Err(bad("row 3"))].into_iter())
+        .expect_err("two bad rows");
+    // As a caller with `?` gets it.
+    assert_eq!(loco_rs::Error::from(several).to_string(), "row 1\nrow 3");
+}
+
+/// The decoded table of `rows`, each of which is bad with its own message.
+fn bad_table(rows: impl IntoIterator<Item = String>) -> Result<Vec<i32>, Unread> {
+    decoded(rows.into_iter().map(|row| Err(bad(&row))))
+}
+
+/// The run keeps the errors of every table and says each row once, also when
+/// two steps read its table and find other rows of it bad beside it.
+#[test]
+fn the_run_names_the_bad_rows_of_every_table_once() {
+    let mut unread = Unread::default();
+    assert_eq!(unread.keep(Ok::<_, Unread>(7)), Some(7));
+    let of_menu = ["menu 4", "menu 9"].map(str::to_owned);
+    for table in [
+        bad_table(["label 1".to_owned()]),
+        bad_table(of_menu.clone()),
+        bad_table(of_menu.into_iter().chain(["menu 12".to_owned()])),
+    ] {
+        assert_eq!(unread.keep(table), None);
+    }
+    // A rule about a whole table comes as a plain error.
+    assert_eq!(unread.keep::<i32>(Err(bad("the pages"))), None);
+    assert_eq!(
+        unread.into_error().to_string(),
+        "label 1\nmenu 4\nmenu 9\nmenu 12\nthe pages"
+    );
+}
+
+/// The message shows the first 50 rows of all tables together, not of each,
+/// and a row that is said once counts once.
+#[test]
+fn the_message_shows_fifty_rows_of_all_tables_together() {
+    let rows = |table: &str, count: usize| -> Vec<String> {
+        (1..=count).map(|row| format!("{table} {row}")).collect()
+    };
+    let message = |tables: [Vec<String>; 3]| {
+        let mut unread = Unread::default();
+        for table in tables {
+            unread.keep(bad_table(table));
+        }
+        unread.into_error().to_string()
+    };
+    let text = message([rows("dish", 30), rows("day", 21), rows("day", 22)]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 51);
+    assert_eq!(lines[29..31], ["dish 30", "day 1"]);
+    assert_eq!(lines[49..], ["day 20", "and 2 more"]);
+
+    let text = message([rows("dish", 30), rows("day", 20), rows("day", 20)]);
+    assert_eq!(text.lines().count(), 50);
+    assert!(text.ends_with("\nday 20"), "{text}");
 }

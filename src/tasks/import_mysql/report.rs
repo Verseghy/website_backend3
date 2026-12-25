@@ -28,6 +28,7 @@ use crate::domain::import_mysql::{
     report::{
         MARKDOWN_FILE, Outcome, ReportParts, RunSummary, SIGNOFF_FILE, SUMMARY_FILE, TASK_NAME,
     },
+    resolutions::FileDigest,
 };
 
 /// The mode of every report file: read and write for the owner only.
@@ -41,6 +42,7 @@ pub const REPORT_FILE_MODE: u32 = 0o600;
 /// - `started_at`: the app clock's reading at the start of the run.
 /// - `finished_at`: the app clock's reading at its end, taken after the
 ///   import returned.
+/// - `resolutions`: the SHA-256 of the resolution file that the run validated.
 /// - `parts`: what the import's steps found, filled by each step as it
 ///   ended, so a run that failed later still reports them.
 /// - `result`: what the import returned. An error becomes the `failed`
@@ -59,6 +61,7 @@ pub fn finish(
     options: &ImportOptions,
     started_at: DateTime<Utc>,
     finished_at: DateTime<Utc>,
+    resolutions: FileDigest,
     parts: ReportParts,
     result: Result<()>,
 ) -> Result<()> {
@@ -66,6 +69,7 @@ pub fn finish(
         options: options.clone(),
         started_at,
         finished_at,
+        resolutions,
         outcome: match &result {
             Ok(()) => Outcome::Completed,
             Err(error) => Outcome::Failed {

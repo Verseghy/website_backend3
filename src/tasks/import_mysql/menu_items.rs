@@ -46,7 +46,7 @@ use loco_rs::{Error, Result};
 use sea_orm::{ActiveValue::Set, ConnectionTrait};
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter, TimesPlan},
 };
@@ -98,38 +98,51 @@ pub const COLUMNS: [&str; 12] = [
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (§5.3), naming the row and the
-/// column, or every item that breaks a rule of `mode` about the whole menu
-/// ([`Menu::new`]). Either stops the run before a table is written.
-pub fn decode(read: &SourceRead, mode: Mode) -> Result<Decoded<Menu>> {
-    let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let items = read
-        .menu_items
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyMenuItem {
-                id: row.id("id")?,
-                name: row.text("name")?,
-                kind: row.optional_text("type")?,
-                link: row.optional_text("link")?,
-                page_id: row.optional_reference("page_id")?,
-                parent_id: row.optional_reference("parent_id")?,
-                lft: row.optional_number("lft")?,
-                created_at: row.optional_instant("created_at")?,
-                updated_at: row.optional_instant("updated_at")?,
-                deleted_at: row.optional_instant("deleted_at")?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+/// Those of [`decode_items`] or, once every row can be read, every item that
+/// breaks a rule of `mode` about the whole menu ([`Menu::new`]): with a row
+/// missing, the items under it would seem to have no parent. Either stops the
+/// run before a table is written.
+pub fn decode(read: &SourceRead, mode: Mode) -> Result<Decoded<Menu>, Unread> {
+    let items = decode_items(read)?;
     let pages = source_rows(
         SourceTable::from_name(LEGACY_PAGES).map_err(Error::msg)?,
         &read.pages,
     )?;
+    let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
     Ok(Decoded {
         read: source_rows(table, &read.menu_items)?,
         rows: Menu::new(&items, pages.ids(), mode).map_err(Error::msg)?,
     })
+}
+
+/// Decodes the rows of `menu_items`, in the order in which the session read
+/// them. The pages step, which reads the links of the menu, takes them from
+/// here too (`super::pages::decode`), so that both find the same error in a bad
+/// row and the run says it once ([`Unread::into_error`]).
+///
+/// - `read`: what the source session read.
+///
+/// # Errors
+///
+/// Every row with a value that breaks a global rule (§5.3), naming the row and
+/// its first such column ([`decoded`]).
+pub(super) fn decode_items(read: &SourceRead) -> Result<Vec<LegacyMenuItem>, Unread> {
+    let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
+    decoded(read.menu_items.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyMenuItem {
+            id: row.id("id")?,
+            name: row.text("name")?,
+            kind: row.optional_text("type")?,
+            link: row.optional_text("link")?,
+            page_id: row.optional_reference("page_id")?,
+            parent_id: row.optional_reference("parent_id")?,
+            lft: row.optional_number("lft")?,
+            created_at: row.optional_instant("created_at")?,
+            updated_at: row.optional_instant("updated_at")?,
+            deleted_at: row.optional_instant("deleted_at")?,
+        })
+    }))
 }
 
 /// Resolves D9, writes the legacy menu items into `menu_items` in the served
@@ -284,9 +297,9 @@ where
 
 /// The id of a row read back from `menu_items`, and its instants in the order
 /// of `TIME_COLUMNS`, for V11.
-fn stored_times(row: &menu_items::Model) -> (i64, Vec<DateTime<Utc>>) {
+fn stored_times(row: &menu_items::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
     (
         row.id,
-        vec![row.created_at.to_utc(), row.updated_at.to_utc()],
+        vec![Some(row.created_at.to_utc()), Some(row.updated_at.to_utc())],
     )
 }

@@ -280,7 +280,14 @@ fn finish(
         .cloned()
         .unwrap_or_else(|| panic!("no report of `{}`", step.table()));
     let start = options.snapshot_at;
-    let returned = report::finish(options, start, start, parts, result);
+    let returned = report::finish(
+        options,
+        start,
+        start,
+        FileDigest::of(RESOLUTIONS.as_bytes()),
+        parts,
+        result,
+    );
     let text = fs::read_to_string(options.report.join("summary.json")).expect("summary.json");
     StepRun {
         error: returned.err().map(|error| error.to_string()),

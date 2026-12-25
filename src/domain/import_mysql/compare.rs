@@ -32,8 +32,9 @@
 //! the column where it breaks off.
 //!
 //! **Two reports that say nothing are not equal.** A failed run, a check that
-//! did not pass, a report without digests of its rows, and the report of one
-//! run given twice are each refused, because "no difference" would mean
+//! did not pass, of a table or in the run's list of V1 to V12, a report
+//! without that list or without digests of its rows, and the report of one run
+//! given twice are each refused, because "no difference" would mean
 //! nothing there. The task fails on each, as it does on a difference and when
 //! another run keeps it from comparing at all ([`SKIPPED`]), so only an equal
 //! pair exits with 0 and prints a line that starts with [`EQUAL`].
@@ -47,8 +48,10 @@ use std::{
 use serde_json::{Map, Value};
 
 use super::{
+    checks::Check,
     digests::{RUN_COLUMNS, RunColumn},
     report,
+    tables::CheckOutcome,
 };
 use crate::domain::task_arguments::repeated_key;
 
@@ -262,6 +265,21 @@ pub enum ReportError {
         /// The check, `V4`.
         check: String,
     },
+    /// The report of an importer without the list of the checks.
+    #[error(
+        "it has no `checks`: an importer older than the list of the results of V1 to V12 wrote \
+         it, so nothing says that its run passed them; run the import again with this image"
+    )]
+    NoChecks,
+    /// A check of the whole run did not pass.
+    #[error(
+        "the check {check} did not pass in its run: read its report, fix that and run the import \
+         again"
+    )]
+    RunCheckNotPassed {
+        /// The check, `V8`.
+        check: &'static str,
+    },
     /// A value that the digests leave out and that data-migration.md §11.2
     /// does not list.
     #[error(
@@ -389,6 +407,7 @@ impl ImportReport {
         {
             return Err(malformed(ACCOUNTS_DIGEST));
         }
+        require_passed_checks(&rest["checks"])?;
         Ok(Self {
             digest_format,
             tables,
@@ -439,6 +458,34 @@ fn is_name(text: &str) -> bool {
 /// anything.
 fn shown_name(text: &str) -> &str {
     if is_name(text) { text } else { HIDDEN_NAME }
+}
+
+/// Refuses a report whose list `checks` (`report::RunSummary::to_json`) does
+/// not say that every check of a run passed.
+///
+/// A completed run writes no other list, so this holds the file and not the
+/// run to it: a check that did not run must not pass for one that did because
+/// both files say the same. The checks that no run has a result for
+/// ([`Check::not_run_here`]) must say so in both.
+fn require_passed_checks(checks: &Value) -> Result<(), ReportError> {
+    let listed = checks.as_array().ok_or(ReportError::NoChecks)?;
+    if listed.len() != Check::ALL.len() {
+        return Err(malformed("checks"));
+    }
+    for (entry, check) in listed.iter().zip(Check::ALL) {
+        if entry["check"] != check.id() {
+            return Err(malformed("checks"));
+        }
+        let has = |outcome: CheckOutcome| entry["outcome"] == outcome.as_str();
+        if check.not_run_here().is_some() {
+            if !has(CheckOutcome::NotRun) {
+                return Err(malformed("checks"));
+            }
+        } else if !has(CheckOutcome::Passed) {
+            return Err(ReportError::RunCheckNotPassed { check: check.id() });
+        }
+    }
+    Ok(())
 }
 
 /// Checks an entry of `tables` and takes the digests of its rows and columns
@@ -830,7 +877,7 @@ impl Comparison {
 }
 
 /// The members that name an entry of a list, tried in this order.
-const IDENTITIES: [&str; 4] = ["table", "column", "role", "id"];
+const IDENTITIES: [&str; 5] = ["check", "table", "column", "role", "id"];
 
 /// The entries of `list` by what their member `member` names (`posts`,
 /// `id 5`), or `None` when an entry has none, or two have the same.
@@ -941,6 +988,22 @@ mod tests {
         })
     }
 
+    /// The list `checks` of a completed run.
+    fn run_checks() -> Value {
+        Check::ALL
+            .into_iter()
+            .map(|check| {
+                let reason = check.not_run_here();
+                let outcome = if reason.is_some() {
+                    "not_run"
+                } else {
+                    "passed"
+                };
+                json!({ "check": check.id(), "outcome": outcome, "detail": reason })
+            })
+            .collect()
+    }
+
     /// The report of a completed run, with an entity table, a join table and
     /// a sealed one, which started at `started_at`.
     fn document(started_at: &str) -> Value {
@@ -953,6 +1016,7 @@ mod tests {
             "task": report::TASK_NAME, "outcome": "completed", "started_at": started_at,
             "finished_at": started_at, "duration_ms": 5,
             "arguments": { "mode": "apply", "report": started_at, "snapshot_at": "x" },
+            "checks": run_checks(),
             "tables": [
                 {
                     "table": "posts", "rows": 3, "checks": checks, "sealed": false,
@@ -1318,6 +1382,8 @@ mod tests {
             ("outcome", json!("failed"), ReportError::NotCompleted),
             ("tables", json!([]), malformed("tables")),
             ("tables", json!({}), malformed("tables")),
+            ("checks", Value::Null, ReportError::NoChecks),
+            ("checks", json!([]), malformed("checks")),
             ("accounts", Value::Null, malformed("accounts.digest")),
         ] {
             assert_eq!(
@@ -1326,6 +1392,96 @@ mod tests {
                 "{member}"
             );
         }
+    }
+
+    /// The list of the run's checks says for each that it passed, and for the
+    /// ones that no run has a result for that it did not run: "not run" in
+    /// both reports is no pass.
+    #[test]
+    fn a_run_whose_list_of_checks_says_less_than_passed_is_refused() {
+        for (at, outcome, check) in [
+            (7, "failed", "V8"),
+            (7, "not_run", "V8"),
+            (0, "not_run", "V1"),
+            (10, "yes", "V11"),
+        ] {
+            let error = refusal(&second(|document| {
+                document["checks"][at]["outcome"] = json!(outcome);
+            }));
+            assert_eq!(error, ReportError::RunCheckNotPassed { check }, "{outcome}");
+        }
+        assert_eq!(
+            ReportError::RunCheckNotPassed { check: "V8" }.to_string(),
+            "the check V8 did not pass in its run: read its report, fix that and run the import \
+             again"
+        );
+        let edits: [fn(&mut Value); 4] = [
+            // V5 and V12, which this build never passes.
+            |document| document["checks"][4]["outcome"] = json!("passed"),
+            |document| document["checks"][11]["outcome"] = json!("passed"),
+            // One missing, and two in each other's place.
+            |document| {
+                document["checks"].as_array_mut().expect("a list").pop();
+            },
+            |document| {
+                document["checks"]
+                    .as_array_mut()
+                    .expect("a list")
+                    .swap(0, 1);
+            },
+        ];
+        for edit in edits {
+            assert_eq!(refusal(&second(edit)), malformed("checks"));
+        }
+        assert!(
+            ReportError::NoChecks
+                .to_string()
+                .contains("run the import again with this image")
+        );
+    }
+
+    /// The parts beside the tables are compared member by member, and each
+    /// difference is named by its place.
+    #[test]
+    fn a_difference_in_the_new_parts_is_named_by_its_place() {
+        let with_parts = |rows: u32| {
+            move |document: &mut Value| {
+                document["resolutions_sha256"] = json!(digest('a'));
+                document["shapes"] = json!({
+                    "known": [{ "id": 5, "shape": SECRET, "rows": rows, "occurrences": rows }],
+                    "unknown": [],
+                });
+                document["checks"][7]["detail"] = if rows == 1 {
+                    Value::Null
+                } else {
+                    json!(SECRET)
+                };
+            }
+        };
+        let mut a = first();
+        with_parts(1)(&mut a);
+        let equal = compare(&parsed(&a), &parsed(&second(with_parts(1)))).expect("two runs");
+        assert!(equal.is_equal());
+        let differing = compare(&parsed(&a), &parsed(&second(with_parts(2)))).expect("two runs");
+        assert_eq!(
+            differing.fields,
+            [
+                "checks[V8].detail",
+                "shapes.known[id 5].occurrences",
+                "shapes.known[id 5].rows",
+            ]
+        );
+        assert!(!differing.to_string().contains(SECRET));
+        // Another list of resolutions is no run over the same input.
+        let other = compare(
+            &parsed(&a),
+            &parsed(&second(|document| {
+                with_parts(1)(document);
+                document["resolutions_sha256"] = json!(digest('b'));
+            })),
+        )
+        .expect("two runs");
+        assert_eq!(other.fields, ["resolutions_sha256"]);
     }
 
     #[test]
@@ -1490,10 +1646,10 @@ mod tests {
         /// Any file is either a report or refused by a text that shows
         /// nothing of it.
         #[test]
-        fn no_refusal_shows_a_value_of_the_file(member in 0_usize..8, value in any_json()) {
+        fn no_refusal_shows_a_value_of_the_file(member in 0_usize..9, value in any_json()) {
             let names = [
                 "tables", "accounts", "task", "outcome", "report_format", "digest_format",
-                "arguments", "started_at",
+                "arguments", "started_at", "checks",
             ];
             let edited = second(|document| document[names[member]] = value.clone());
             for text in [edited.to_string(), value.to_string(), format!("{SECRET}{value}")] {

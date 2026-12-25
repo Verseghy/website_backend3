@@ -50,7 +50,10 @@
 //!    §6.1 does not know, a page that breaks an assertion of §6.10 about a
 //!    column that the import drops, or a menu that breaks a rule of §6.11
 //!    about its shape or, in `apply`, has an item that points at nothing,
-//!    stops the run), and runs the table
+//!    stops the run, once every table is decoded, so that it names every such
+//!    row, §4.2), counts the data shapes of the rows for the report
+//!    (`domain::import_mysql::shapes`; a value of a form that §6 does not
+//!    describe stops `apply` here), and runs the table
 //!    steps in the insert order of data-migration.md §4.3: the accounts
 //!    with their roles and grants ([`accounts`], with V10, and V3 of the
 //!    sequence of `roles`), the authors ([`authors`], after D2 has said
@@ -75,14 +78,18 @@
 //!    for the items without a position and V9 checks). A step builds the
 //!    target rows with pure functions and hands them to the shared [`writer`],
 //!    which writes them with their revisions and activity entry, sets the
-//!    sequence, runs the checks V1 to V4 (and V11 for the dishes, the canteen
+//!    sequence, runs the checks V1 to V4 (and V11 for every table with a time
+//!    in the legacy data: the accounts, the posts, the dishes, the canteen
 //!    days, the events, the pages and the menu), and looks for the files that
 //!    the rows name below `storage_root` (V7, [`files`]);
-//! 5. concludes the run, last: a run that collected a defect problem, a row
-//!    that a rule of the target refuses or a missing file fails here, naming
-//!    every one (`ReportParts::conclude`). Only a dry run can collect the
-//!    first two, because `apply` stops at the first (ADR 0047,
-//!    data-migration.md §4.2, §11.1); a missing file fails both modes here
+//! 5. runs V8 over all of it, the queries for the invariants of the imported
+//!    data ([`invariants`]);
+//! 6. concludes the run, last: a run that collected a defect problem, a row
+//!    that a rule of the target refuses, a value of an unknown form, a missing
+//!    file or a broken invariant fails here, naming every one
+//!    (`ReportParts::conclude`). Only a dry run can collect the first three,
+//!    because `apply` stops at the first (ADR 0047, data-migration.md §4.2,
+//!    §11.1); a missing file and a broken invariant fail both modes here
 //!    (§10).
 //!
 //! Every table that the import writes has its step. Each brings the defect
@@ -112,6 +119,7 @@ pub mod events;
 pub mod expected_schema;
 pub mod files;
 pub mod inline_images;
+pub mod invariants;
 pub mod labels;
 pub mod menu_items;
 pub mod pages;
@@ -137,15 +145,26 @@ use sea_orm::DatabaseConnection;
 use sqlx::MySqlPool;
 
 use self::{
-    bodies::BodyImport, posts::PostReferences, resolutions::LoadedResolutions, writer::TableWriter,
+    bodies::BodyImport,
+    posts::PostReferences,
+    resolutions::LoadedResolutions,
+    row::Unread,
+    session::SourceRead,
+    writer::{Decoded, TableWriter},
 };
 use crate::{
     app,
     domain::import_mysql::{
+        accounts::LegacyAccounts,
+        authors::LegacyAuthor,
+        colleagues::LegacyColleague,
         defects::DefectDetector,
-        labels::PostLinks,
-        options::{ImportOptions, format_instant},
-        report::{ReportParts, TASK_NAME},
+        events::LegacyEvent,
+        labels::{LegacyPostLabel, PostLinks},
+        menu_items::Menu,
+        options::{ImportOptions, Mode, format_instant},
+        report::{ReportParts, RunProblems, TASK_NAME},
+        shapes::{LegacyRows, ShapesPart},
     },
     models::{content::ContentSanitising, posts::new_preview_token, task_lock::with_task_lock},
     settings::Settings,
@@ -227,7 +246,14 @@ impl Task for ImportMysql {
             // The end is read after the source is closed, so the run time
             // covers the whole run; `finish` writes the report, also for a
             // failed run, and returns the run's own error first.
-            report::finish(&options, started_at, clock.now(), parts, result)
+            report::finish(
+                &options,
+                started_at,
+                clock.now(),
+                loaded.digest,
+                parts,
+                result,
+            )
         })
         .await?;
         Ok(())
@@ -252,9 +278,10 @@ impl Task for ImportMysql {
 ///
 /// Everything runs in one transaction on the target ([`target`]): the
 /// checks of the code tables, the refusal of a target that holds data, the
-/// source session ([`session::read`]), the table steps, and, last, the
-/// conclusion of the run, which fails a dry run that collected a problem
-/// (ADR 0047) and any run that misses a file (V7). `apply` commits it,
+/// source session ([`session::read`]), the table steps, V8
+/// ([`invariants::check`]), and, last, the conclusion of the run, which fails
+/// a dry run that collected a problem (ADR 0047) and any run that misses a
+/// file (V7) or breaks an invariant (V8). `apply` commits it,
 /// `dry-run` rolls it back, and a failed run always rolls back. Every step
 /// runs its defect rules through the same [`DefectDetector`] and adds its
 /// part of the report.
@@ -297,35 +324,28 @@ pub async fn run(
             storage_root: &options.storage_root,
         };
         let detector = DefectDetector::new(options.mode, &resolutions.file);
-        // Decoded before the first table is written, so that a legacy value
-        // which no mode can import stops the run at once.
-        let legacy_accounts = accounts::decode(&read)?;
-        let legacy_authors = authors::decode(&read)?;
-        let legacy_labels = labels::decode(&read)?;
-        let legacy_links = labels::decode_links(&read.post_labels)?;
-        let legacy_posts = posts::decode(&read)?;
-        let legacy_canteen = canteen::decode(&read)?;
-        let legacy_events = events::decode(&read)?;
-        let legacy_colleagues = colleagues::decode(&read)?;
-        let legacy_pages = pages::decode(&read)?;
-        let legacy_menu = menu_items::decode(&read, options.mode)?;
+        // Before the first table is written: a value that no mode can import
+        // stops the run here, and one of an unknown form an `apply`.
+        let legacy = Legacy::decode(&read, options.mode)?;
+        let shapes = parts.shapes.insert(legacy.shapes(options));
+        refuse_unknown_shapes(options.mode, shapes)?;
         // In the insert order of data-migration.md §4.3.
-        accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
+        accounts::import(&writer, &legacy.accounts, Uuid::new_v4, parts).await?;
         // D2, before the authors: a post may need the generic author.
-        let chosen = posts::choose_authors(&detector, &legacy_posts.rows, parts)?;
+        let chosen = posts::choose_authors(&detector, &legacy.posts.rows, parts)?;
         let needs_generic = chosen.needs_generic();
-        let imported = authors::import(&writer, &legacy_authors, needs_generic, parts).await?;
+        let imported = authors::import(&writer, &legacy.authors, needs_generic, parts).await?;
         let post_authors = chosen.resolve(&imported);
-        let merges = labels::import(&writer, &detector, &legacy_labels, parts).await?;
+        let merges = labels::import(&writer, &detector, &legacy.labels, parts).await?;
         // The labels of the posts after D8, for the snapshots of the posts
         // and for `post_labels` alike.
-        let links = PostLinks::new(&legacy_links, &merges);
+        let links = PostLinks::new(&legacy.links, &merges);
         // Boxed: the state of the bodies' normalisation is most of this
         // future, which every caller would otherwise hold on its stack.
         Box::pin(posts::import(
             &writer,
             &detector,
-            &legacy_posts,
+            &legacy.posts,
             PostReferences {
                 links: &links,
                 authors: &post_authors,
@@ -339,18 +359,18 @@ pub async fn run(
         canteen::import(
             &writer,
             &detector,
-            &legacy_canteen,
+            &legacy.canteen,
             options.canteen_audit_local_before,
             parts,
         )
         .await?;
-        events::import(&writer, &legacy_events, parts).await?;
-        colleagues::import(&writer, &legacy_colleagues, parts).await?;
+        events::import(&writer, &legacy.events, parts).await?;
+        colleagues::import(&writer, &legacy.colleagues, parts).await?;
         // Boxed for the same reason as the posts.
         Box::pin(pages::import(
             &writer,
             &detector,
-            &legacy_pages,
+            &legacy.pages,
             BodyImport { content, options },
             parts,
         ))
@@ -359,15 +379,120 @@ pub async fn run(
         menu_items::import(
             &writer,
             &detector,
-            &legacy_menu,
-            &legacy_pages.rows.pages,
+            &legacy.menu,
+            &legacy.pages.rows.pages,
             parts,
         )
         .await?;
+        // V8, over everything that the steps wrote.
+        parts.invariants = Some(invariants::check(txn).await?);
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
-        // and V7 over every table before a missing file fails either mode.
+        // and V7 and V8 over every table before a missing file or a broken
+        // invariant fails either mode.
         parts.conclude().map_err(Error::msg)
     })
     .await
+}
+
+/// The decoded rows of every legacy table that a step imports.
+struct Legacy {
+    accounts: Decoded<LegacyAccounts>,
+    authors: Decoded<Vec<LegacyAuthor>>,
+    labels: Decoded<labels::SourceLabels>,
+    /// `posts_pivot_labels_data`.
+    links: Vec<LegacyPostLabel>,
+    posts: Decoded<Vec<posts::SourcePost>>,
+    canteen: canteen::SourceCanteen,
+    events: Decoded<Vec<LegacyEvent>>,
+    colleagues: Decoded<Vec<LegacyColleague>>,
+    pages: Decoded<pages::SourcePages>,
+    menu: Decoded<Menu>,
+}
+
+impl Legacy {
+    /// Decodes every table, also after one that holds a value which cannot be
+    /// read (data-migration.md §5.3), so that one run names every such row: the
+    /// first 50 and then a count ([`Unread::into_error`]). The rules about all
+    /// pages and about the whole menu are judged only once their own table can
+    /// be read (§4.2).
+    fn decode(read: &SourceRead, mode: Mode) -> Result<Self> {
+        // No `?` between the steps, as between the tables of one step.
+        let mut unread = Unread::default();
+        let decoded = (
+            unread.keep(accounts::decode(read)),
+            unread.keep(authors::decode(read)),
+            unread.keep(labels::decode(read)),
+            unread.keep(labels::decode_links(&read.post_labels)),
+            unread.keep(posts::decode(read)),
+            unread.keep(canteen::decode(read)),
+            unread.keep(events::decode(read)),
+            unread.keep(colleagues::decode(read)),
+            unread.keep(pages::decode(read)),
+            unread.keep(menu_items::decode(read, mode)),
+        );
+        let (
+            Some(accounts),
+            Some(authors),
+            Some(labels),
+            Some(links),
+            Some(posts),
+            Some(canteen),
+            Some(events),
+            Some(colleagues),
+            Some(pages),
+            Some(menu),
+        ) = decoded
+        else {
+            return Err(unread.into_error());
+        };
+        Ok(Self {
+            accounts,
+            authors,
+            labels,
+            links,
+            posts,
+            canteen,
+            events,
+            colleagues,
+            pages,
+            menu,
+        })
+    }
+
+    /// The data shapes of the rows, for the report. The rows are borrowed, and
+    /// only counts and ids are kept of them.
+    fn shapes(&self, options: &ImportOptions) -> ShapesPart {
+        ShapesPart::new(&LegacyRows {
+            posts: self.posts.rows.iter().map(|row| &row.post).collect(),
+            post_labels: &self.links,
+            labels: &self.labels.rows.labels,
+            label_groups: &self.labels.rows.grouped,
+            authors: &self.authors.rows,
+            dishes: &self.canteen.dishes.rows,
+            days: &self.canteen.days.rows,
+            day_dishes: &self.canteen.links,
+            events: &self.events.rows,
+            colleagues: &self.colleagues.rows,
+            pages: &self.pages.rows.pages,
+            menu_links: &self.pages.rows.menu,
+            menu: &self.menu.rows,
+            users: &self.accounts.rows.users,
+            canteen_audit_local_before: options.canteen_audit_local_before,
+        })
+    }
+}
+
+/// Stops an `apply` whose source holds a value of a form that
+/// data-migration.md §6 does not describe, naming every such row, before the
+/// first table is written. A dry run goes on, and fails on the same rows at its
+/// end ([`ReportParts::conclude`], ADR 0047).
+fn refuse_unknown_shapes(mode: Mode, shapes: &ShapesPart) -> Result<()> {
+    if mode == Mode::DryRun || shapes.unknown().is_empty() {
+        return Ok(());
+    }
+    Err(Error::msg(RunProblems {
+        unknown: shapes.unknown().to_vec(),
+        ..RunProblems::default()
+    }))
 }

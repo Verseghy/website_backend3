@@ -579,6 +579,25 @@ fn unclear_blocks(report: &NormaliseReport) -> usize {
     report.count(Rule::CenterAlignmentUnclear) + report.count(Rule::ParagraphAlignUnclear)
 }
 
+/// How many images of a stored body declare a width above `max_px`.
+///
+/// - `html`: the body as [`normalise`] returns it, which has every kept
+///   width in the image's `style` (N5b). An image without one shows at the
+///   width of its file, which no body tells, and is not counted.
+/// - `max_px`: the widest that is not counted, in px.
+///
+/// The import's report counts the images over the content column with it
+/// (ADR 0019 §2, row 27). It parses the body once more, outside the passes
+/// whose cost the normaliser's tests bound, and not at all for a body that
+/// holds no image.
+#[must_use]
+pub fn images_wider_than(html: &str, max_px: u32) -> usize {
+    if !html.contains("<img") {
+        return 0;
+    }
+    images::wider_than(&dom::parse(html), max_px)
+}
+
 #[cfg(test)]
 mod tests {
     use super::cost::{nested, rules};

@@ -32,10 +32,11 @@
 //!    legacy row (`domain::import_mysql::digests`);
 //! 8. V11, for a table whose step hands over a [`TimesPlan`]: every compared
 //!    time of the rows read back gives back the legacy value: an event's
-//!    start and end, a canteen day's date and its audit values before the
-//!    run's cut-off their Budapest wall time to the second, the other times
-//!    their UTC instant (`domain::import_mysql::times`). One pass over the
-//!    table serves both checks, and both have an outcome when one fails.
+//!    start and end, a canteen day's date, a post's date after D1 and D5 and
+//!    the days' audit values before the run's cut-off their Budapest wall
+//!    time to the second, the other times their UTC instant
+//!    (`domain::import_mysql::times`). One pass over the table serves both
+//!    checks, and both have an outcome when one fails.
 //!
 //! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
 //! It has no id and no history of its own (its rows are in their parent's

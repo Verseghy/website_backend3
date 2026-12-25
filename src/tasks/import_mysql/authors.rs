@@ -22,7 +22,7 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
@@ -51,23 +51,19 @@ pub const COLUMNS: [&str; 4] = ["id", "name", "description", "image"];
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), naming
-/// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyAuthor>>> {
+/// Every row with a value that breaks a global rule (data-migration.md §5.3),
+/// naming the row and its first such column ([`decoded`]).
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyAuthor>>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let rows = read
-        .authors
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyAuthor {
-                id: row.id("id")?,
-                name: row.text("name")?,
-                description: row.optional_text("description")?,
-                image: row.optional_text("image")?,
-            })
+    let rows = decoded(read.authors.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyAuthor {
+            id: row.id("id")?,
+            name: row.text("name")?,
+            description: row.optional_text("description")?,
+            image: row.optional_text("image")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    }))?;
     Ok(Decoded {
         read: source_rows(table, &read.authors)?,
         rows,

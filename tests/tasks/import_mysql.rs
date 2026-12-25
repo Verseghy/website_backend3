@@ -34,14 +34,19 @@ use backend3::{
         activity::{Action, Actor},
         clock::Clock,
         import_mysql::{
-            accounts, authors, canteen, colleagues,
+            accounts, authors, canteen,
+            checks::Check,
+            colleagues,
             digests::{DigestedTable, RowDetail},
-            events, labels, menu_items,
+            events,
+            invariants::Invariant,
+            labels, menu_items,
             not_migrated::NOT_MIGRATED_TABLES,
             options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
             pages, posts,
             report::{NO_STEP_YET, Outcome, ReportParts, RunSummary, escape_cell},
             resolutions::{FileDigest, MAX_FILE_BYTES, ResolutionFile},
+            shapes::ShapeClass,
             signoff,
             source_guard::COMPOSE_SOURCE_URL,
             source_session::{AutoIncrement, SourceFacts},
@@ -60,7 +65,7 @@ use backend3::{
 use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::{app::AppContext, boot::run_task, task::Vars};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{import_mysql_source::compose_source, legacy_rows::with_legacy_rows};
 use crate::support::{ScratchDir, hold_task_lock, with_app_at};
@@ -355,98 +360,55 @@ fn empty_tables() -> Value {
             "checks": { "V1": "passed", "V4": "passed" }, "files": null,
         })
     };
+    // `more`: V7 for a table with file columns, V11 for one with legacy times.
+    let entity = |table: &str, source: &str, more: &[&str]| {
+        let checks: Map<String, Value> = ["V1", "V2", "V3", "V4"]
+            .iter()
+            .chain(more)
+            .map(|check| ((*check).to_owned(), json!("passed")))
+            .collect();
+        let files = more
+            .contains(&"V7")
+            .then(|| json!({ "checked": 0, "missing": [] }));
+        json!({
+            "table": table, "source_table": source, "source_rows": 0, "rows": 0, "dropped": [],
+            "dropped_rows": 0, "merged": [], "refused": [], "exempted": [], "next_id": 1,
+            "checks": checks, "files": files,
+        })
+    };
     json!([
-        {
-            "table": "users", "source_table": "users", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
-            "files": null,
-        },
+        entity("users", "users", &["V11"]),
         join("user_roles", "model_has_roles"),
         join("user_permissions", "model_has_permissions"),
-        {
-            "table": "authors", "source_table": "posts_authors", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
-            },
-            "files": { "checked": 0, "missing": [] },
-        },
-        {
-            "table": "labels", "source_table": "posts_labels", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
-            "files": null,
-        },
-        {
-            "table": "posts", "source_table": "posts_data", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
-            },
-            "files": { "checked": 0, "missing": [] },
-        },
+        entity("authors", "posts_authors", &["V7"]),
+        entity("labels", "posts_labels", &[]),
+        entity("posts", "posts_data", &["V7", "V11"]),
         join("post_labels", "posts_pivot_labels_data"),
-        {
-            "table": "dishes", "source_table": "canteen_menus", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
-            },
-            "files": null,
-        },
-        {
-            "table": "canteen_days", "source_table": "canteen_data", "source_rows": 0,
-            "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
-            "exempted": [], "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
-            },
-            "files": null,
-        },
+        entity("dishes", "canteen_menus", &["V11"]),
+        entity("canteen_days", "canteen_data", &["V11"]),
         join("canteen_day_dishes", "canteen_pivot_menus_data"),
-        {
-            "table": "events", "source_table": "events_data", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
-            },
-            "files": null,
-        },
-        {
-            "table": "colleagues", "source_table": "colleagues_data", "source_rows": 0,
-            "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
-            "exempted": [], "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
-            },
-            "files": { "checked": 0, "missing": [] },
-        },
-        {
-            "table": "pages", "source_table": "pages", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
-            },
-            "files": null,
-        },
-        {
-            "table": "menu_items", "source_table": "menu_items", "source_rows": 0, "rows": 0,
-            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
-            "next_id": 1,
-            "checks": {
-                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
-            },
-            "files": null,
-        },
+        entity("events", "events_data", &["V11"]),
+        entity("colleagues", "colleagues_data", &["V7"]),
+        entity("pages", "pages", &["V11"]),
+        entity("menu_items", "menu_items", &["V11"]),
     ])
+}
+
+/// The `checks` part of `summary.json` after a run that completed: every check
+/// that this build runs passed, and each of the others says why it did not run.
+pub(crate) fn passed_checks() -> Value {
+    Check::ALL
+        .into_iter()
+        .map(|check| {
+            let reason = check.not_run_here();
+            let outcome = if reason.is_some() {
+                "not_run"
+            } else {
+                "passed"
+            };
+            json!({ "check": check.id(), "outcome": outcome, "detail": reason })
+        })
+        .collect()
 }
 
 /// The defects that a whole run looks for, in the order in which its steps run
@@ -527,6 +489,19 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 "2022-01-21T00:00:00Z"
             );
             assert_eq!(tables_without_digests(&summary), empty_tables(), "{mode}");
+            assert_eq!(
+                summary["resolutions_sha256"],
+                FileDigest::of(&fs::read(paths.resolutions()).expect("the list")).to_string(),
+                "{mode}"
+            );
+            assert_eq!(summary["checks"], passed_checks(), "{mode}");
+            // No row breaks an invariant or has a shape, and each is there.
+            let invariants = summary["invariants"].as_array().expect("V8's results");
+            assert_eq!(invariants.len(), Invariant::ALL.len(), "{mode}");
+            assert!(invariants.iter().all(|row| row["found"] == 0), "{mode}");
+            let known = summary["shapes"]["known"].as_array().expect("the shapes");
+            assert_eq!(known.len(), ShapeClass::ALL.len(), "{mode}");
+            assert!(known.iter().all(|shape| shape["rows"] == 0), "{mode}");
             // The source session's part: the source matched the expected DDL
             // and holds no timestamp.
             assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");
@@ -1357,6 +1332,7 @@ fn the_report_writer_never_overwrites_a_file() {
         options: options_into(report),
         started_at: start(),
         finished_at: start(),
+        resolutions: FileDigest::of(b"version = 1\n"),
         outcome: Outcome::Completed,
         parts: ReportParts::default(),
     };
@@ -1444,6 +1420,7 @@ fn a_failed_run_writes_its_report_and_returns_its_own_error() {
         &options_into(directory.path()),
         start(),
         finished_at,
+        FileDigest::of(b"version = 1\n"),
         parts,
         Err(loco_rs::Error::Message(message.to_owned())),
     )
@@ -1487,6 +1464,7 @@ fn a_report_that_cannot_be_written_fails_only_a_completed_run() {
         &options_into(directory.path()),
         start(),
         start(),
+        FileDigest::of(b"version = 1\n"),
         ReportParts::default(),
         Err(loco_rs::Error::Message("V3 failed".to_owned())),
     )
@@ -1498,6 +1476,7 @@ fn a_report_that_cannot_be_written_fails_only_a_completed_run() {
         &options_into(directory.path()),
         start(),
         start(),
+        FileDigest::of(b"version = 1\n"),
         ReportParts::default(),
         Ok(()),
     )

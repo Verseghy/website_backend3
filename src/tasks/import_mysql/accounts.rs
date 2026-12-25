@@ -1,7 +1,8 @@
 //! The accounts step (docs/design/data-migration.md §6.12-§6.15): `users`
 //! from the legacy `users`, `user_roles` from `model_has_roles` and
 //! `user_permissions` from `model_has_permissions`, then V10 and V3 of the
-//! sequence of `roles` (§10), which the import reads and does not write.
+//! sequence of `roles` (§10), which the import reads and does not write. V11
+//! compares the accounts' two instants with the legacy ones.
 //!
 //! An account keeps its id, name, address and bcrypt hash, which its first
 //! sign-in replaces with Argon2id (ADR 0006 §4). It starts active, without a
@@ -14,14 +15,18 @@
 //! before the first row is written. The writing is the shared
 //! [`TableWriter`]'s.
 
+use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result, prelude::Uuid};
 use sea_orm::{ActiveValue::Set, DatabaseTransaction, EntityTrait, PaginatorTrait, QuerySelect};
 use sqlx::mysql::MySqlRow;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
-    writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter, next_sequence_id},
+    writer::{
+        Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter, TimesPlan,
+        next_sequence_id,
+    },
 };
 use crate::{
     domain::{
@@ -32,13 +37,14 @@ use crate::{
                 LEGACY_ROLES, LEGACY_USER_PERMISSIONS, LEGACY_USER_ROLES, LEGACY_USERS,
                 LegacyAccounts, LegacyName, LegacyRoleLink, LegacyUser, LegacyUserLink,
                 RolesSequence, RolesSequenceFailure, USER_DIGESTS, USER_PERMISSION_DIGESTS,
-                USER_ROLE_DIGESTS, is_legacy_hash, per_role, verify_accounts,
+                USER_ROLE_DIGESTS, USER_TIME_COLUMNS, is_legacy_hash, per_role, verify_accounts,
                 verify_roles_sequence,
             },
             digests::sealed_digest,
             report::ReportParts,
             source_tables::SourceTable,
             tables::{RowRefusal, SourceRows, TargetRule},
+            times::ExpectedTimes,
         },
         users::UserRevision,
     },
@@ -76,11 +82,14 @@ pub const USER_PERMISSION_COLUMNS: [&str; 3] = ["permission_id", "model_id", "mo
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), naming
-/// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<Decoded<LegacyAccounts>> {
-    let accounts = LegacyAccounts {
-        users: decode_rows(LEGACY_USERS, &["id"], &read.users, |row| {
+/// Every row of the six tables with a value that breaks a global rule
+/// (data-migration.md §5.3), naming the row and its first such column
+/// ([`decoded`]).
+pub fn decode(read: &SourceRead) -> Result<Decoded<LegacyAccounts>, Unread> {
+    // No `?` between the tables: a bad account must not hide a bad role link.
+    let mut unread = Unread::default();
+    let decoded = (
+        unread.keep(decode_rows(LEGACY_USERS, &["id"], &read.users, |row| {
             Ok(LegacyUser {
                 id: row.id("id")?,
                 name: row.text("name")?,
@@ -89,10 +98,10 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<LegacyAccounts>> {
                 created_at: row.optional_instant("created_at")?,
                 updated_at: row.optional_instant("updated_at")?,
             })
-        })?,
-        roles: decode_names(LEGACY_ROLES, &read.roles)?,
-        permissions: decode_names(LEGACY_PERMISSIONS, &read.permissions)?,
-        role_links: decode_rows(
+        })),
+        unread.keep(decode_names(LEGACY_ROLES, &read.roles)),
+        unread.keep(decode_names(LEGACY_PERMISSIONS, &read.permissions)),
+        unread.keep(decode_rows(
             LEGACY_ROLE_LINKS,
             &ROLE_LINK_COLUMNS,
             &read.role_links,
@@ -102,18 +111,40 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<LegacyAccounts>> {
                     role_id: row.reference("role_id")?,
                 })
             },
-        )?,
-        user_roles: decode_user_links(LEGACY_USER_ROLES, "role_id", &read.user_roles)?,
-        user_permissions: decode_user_links(
+        )),
+        unread.keep(decode_user_links(
+            LEGACY_USER_ROLES,
+            "role_id",
+            &read.user_roles,
+        )),
+        unread.keep(decode_user_links(
             LEGACY_USER_PERMISSIONS,
             "permission_id",
             &read.user_permissions,
-        )?,
+        )),
+    );
+    let (
+        Some(users),
+        Some(roles),
+        Some(permissions),
+        Some(role_links),
+        Some(user_roles),
+        Some(user_permissions),
+    ) = decoded
+    else {
+        return Err(unread);
     };
-    let users = SourceTable::from_name(LEGACY_USERS).map_err(Error::msg)?;
+    let table = SourceTable::from_name(LEGACY_USERS).map_err(Error::msg)?;
     Ok(Decoded {
-        read: source_rows(users, &read.users)?,
-        rows: accounts,
+        read: source_rows(table, &read.users)?,
+        rows: LegacyAccounts {
+            users,
+            roles,
+            permissions,
+            role_links,
+            user_roles,
+            user_permissions,
+        },
     })
 }
 
@@ -124,15 +155,16 @@ fn decode_rows<T>(
     key: &[&'static str],
     rows: &[MySqlRow],
     decode: impl Fn(&LegacyRow<'_>) -> Result<T>,
-) -> Result<Vec<T>> {
+) -> Result<Vec<T>, Unread> {
     let table = SourceTable::from_name(table).map_err(Error::msg)?;
-    rows.iter()
-        .map(|row| decode(&LegacyRow::new(table, row, key)?))
-        .collect()
+    decoded(
+        rows.iter()
+            .map(|row| decode(&LegacyRow::new(table, row, key)?)),
+    )
 }
 
 /// Decodes the rows of `roles` or `permissions`.
-fn decode_names(table: &str, rows: &[MySqlRow]) -> Result<Vec<LegacyName>> {
+fn decode_names(table: &str, rows: &[MySqlRow]) -> Result<Vec<LegacyName>, Unread> {
     decode_rows(table, &["id"], rows, |row| {
         Ok(LegacyName {
             id: row.id("id")?,
@@ -148,7 +180,7 @@ fn decode_user_links(
     table: &str,
     given: &'static str,
     rows: &[MySqlRow],
-) -> Result<Vec<LegacyUserLink>> {
+) -> Result<Vec<LegacyUserLink>, Unread> {
     decode_rows(table, &[given, "model_id"], rows, |row| {
         Ok(LegacyUserLink {
             given_id: row.reference(given)?,
@@ -185,8 +217,8 @@ pub async fn import(
     let Decoded { read, rows: source } = source;
     let checked = source.check().map_err(Error::msg)?;
     let first = parts.tables.len();
-    let users = users_table(writer, read, source, &checked, new_pid);
-    writer.write(users, None, &mut parts.tables).await?;
+    let (users, times) = users_table(writer, read, source, &checked, new_pid)?;
+    writer.write(users, Some(times), &mut parts.tables).await?;
 
     let table = SourceTable::from_name(LEGACY_USER_ROLES).map_err(Error::msg)?;
     let mut roles = JoinTable::new(table, source.user_roles.len(), &USER_ROLE_DIGESTS);
@@ -260,21 +292,29 @@ async fn check_roles_sequence(
 }
 
 /// The rows of `users`, each with its revision snapshot, and what the session
-/// read of the legacy `users` (`read`).
+/// read of the legacy `users` (`read`), with the legacy instants of each row
+/// for V11.
 fn users_table(
     writer: &TableWriter<'_>,
     read: &SourceRows,
     source: &LegacyAccounts,
     checked: &CheckedAccounts,
     new_pid: impl Fn() -> Uuid,
-) -> EntityTable<users::ActiveModel, UserRevision> {
+) -> Result<(
+    EntityTable<users::ActiveModel, UserRevision>,
+    TimesPlan<users::Model>,
+)> {
     let mut table = EntityTable::new(read.clone(), &USER_DIGESTS);
+    let mut expected = ExpectedTimes::new(&USER_TIME_COLUMNS);
     for user in &source.users {
         if let Err(refused) = user.check() {
             table.refuse(user.id, TargetRule::Field(refused));
             continue;
         }
         let id = user.id.get().into();
+        expected
+            .insert(id, user.expected_times(writer.snapshot_at))
+            .map_err(Error::msg)?;
         let pid = new_pid();
         table.add(EntityRow {
             id: user.id,
@@ -307,7 +347,20 @@ fn users_table(
                 .into(),
         });
     }
-    table
+    let times = TimesPlan {
+        expected,
+        found: stored_times,
+    };
+    Ok((table, times))
+}
+
+/// The id of a row read back from `users`, and its instants in the order of
+/// `USER_TIME_COLUMNS`, for V11.
+fn stored_times(row: &users::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
+    (
+        row.id,
+        vec![Some(row.created_at.to_utc()), Some(row.updated_at.to_utc())],
+    )
 }
 
 /// Counts what V10 compares, in the rows read back from the target.

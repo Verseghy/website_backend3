@@ -4,9 +4,10 @@
 //! The rules of a post are pure (`domain::import_mysql::posts`): the gallery
 //! as an ordered array (SHR-16), the date as a Budapest midnight, the legacy
 //! preview token kept and a missing one generated (POS-H05), a title without
-//! an HTML tag, and the exemptions of §4.3. The writing, V1 to V4 and the
+//! an HTML tag, and the exemptions of §4.3. The writing, V1 to V4, the
 //! check that every index image and gallery file exists under
-//! `storage_root` (V7) are the shared [`TableWriter`]'s.
+//! `storage_root` (V7) and V11 over the post's date and audit instants are the
+//! shared [`TableWriter`]'s.
 //!
 //! **A gallery of a shape that §6.1 does not know stops the run** in both
 //! modes, when the rows are decoded ([`decode`]), before the first table is
@@ -67,22 +68,23 @@
 //! an `import_original` revision with the legacy bytes before its `import`
 //! one (§5.4, decision 19: "original kept as a revision").
 
+use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
     bodies::{BodyImport, NormalisedBodies, SourceBody},
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
-    writer::{Decoded, EntityRow, EntityTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, TableWriter, TimesPlan},
 };
 use crate::{
     domain::{
         import_mysql::{
             defects::{DefectDetector, DefectId, PublicPath},
             labels::PostLinks,
-            post_dates::{EarlyDates, PostDates, PostDay, SentinelDates},
-            posts::{DIGESTS, Gallery, ImportedPost, LEGACY_TABLE, LegacyPost},
+            post_dates::{EarlyDates, PostDates, PostDay, SentinelDates, SignedDates},
+            posts::{DIGESTS, Gallery, ImportedPost, LEGACY_TABLE, LegacyPost, TIME_COLUMNS},
             published_posts::{
                 ChosenAuthors, INDEX_IMAGE_CHECK, MissingAuthors, MissingIndexImages, PostAuthors,
                 PostNeeds, posts_without_image,
@@ -90,6 +92,7 @@ use crate::{
             report::ReportParts,
             source_tables::SourceTable,
             tables::TargetRule,
+            times::ExpectedTimes,
         },
         rich_text::integrity::ContentEntity,
     },
@@ -130,37 +133,33 @@ pub struct SourcePost {
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), or a
-/// gallery of a shape that §6.1 does not know, naming the row and the
-/// column. No mode can import either, so the run stops before a table is
-/// written.
-pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<SourcePost>>> {
+/// Every row with a value that breaks a global rule (data-migration.md §5.3),
+/// naming the row and its first such column ([`decoded`]), or with a gallery of
+/// a shape that §6.1 does not know. No mode can import either, so the run stops
+/// before a table is written.
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<SourcePost>>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let rows = read
-        .posts
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            let post = LegacyPost {
-                id: row.id("id")?,
-                title: row.text("title")?,
-                color: row.text("color")?,
-                description: row.optional_text("description")?,
-                content: row.optional_text("content")?,
-                index_image: row.optional_text("index_image")?,
-                author_id: row.optional_reference("author_id")?,
-                images: row.json("images")?,
-                date: row.optional_date("date")?,
-                created_at: row.utc_datetime("created_at")?,
-                updated_at: row.utc_datetime("updated_at")?,
-                featured: row.boolean("featured")?,
-                published: row.boolean("published")?,
-                preview_token: row.optional_text("previewToken")?,
-            };
-            let gallery = post.gallery().map_err(Error::msg)?;
-            Ok(SourcePost { post, gallery })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let rows = decoded(read.posts.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        let post = LegacyPost {
+            id: row.id("id")?,
+            title: row.text("title")?,
+            color: row.text("color")?,
+            description: row.optional_text("description")?,
+            content: row.optional_text("content")?,
+            index_image: row.optional_text("index_image")?,
+            author_id: row.optional_reference("author_id")?,
+            images: row.json("images")?,
+            date: row.optional_date("date")?,
+            created_at: row.utc_datetime("created_at")?,
+            updated_at: row.utc_datetime("updated_at")?,
+            featured: row.boolean("featured")?,
+            published: row.boolean("published")?,
+            preview_token: row.optional_text("previewToken")?,
+        };
+        let gallery = post.gallery().map_err(Error::msg)?;
+        Ok(SourcePost { post, gallery })
+    }))?;
     Ok(Decoded {
         read: source_rows(table, &read.posts)?,
         rows,
@@ -335,6 +334,10 @@ pub async fn import(
     if !with_author.is_empty() {
         table.resolved.insert(DefectId::D2, with_author);
     }
+    // For V11, from the legacy rows and the signed entries: `dates` is what
+    // the check is there to judge.
+    let signed = SignedDates::new(&detector.file().post_sentinel_date);
+    let mut times = ExpectedTimes::new(&TIME_COLUMNS);
     for (SourcePost { post, gallery }, body) in source.rows.iter().zip(&bodies) {
         let (imported, exempted) =
             match post.import(gallery.clone(), &dates, authors, &mut new_token) {
@@ -365,6 +368,9 @@ pub async fn import(
         table.exempted.extend(exempted);
         table.exempted.extend(body.exemption());
         let id = i64::from(post.id.get());
+        times
+            .insert(id, post.expected_times(&signed))
+            .map_err(Error::msg)?;
         let columns = columns_without_body(id, &imported);
         let content = stored.take(post.id);
         let expected_body = content
@@ -397,5 +403,22 @@ pub async fn import(
     // Before the first row, and only once every rule of the step has judged
     // the rows (`super::bodies`, stage 4).
     stored.store_inline_images(import.options, table.has_refused(), parts)?;
-    writer.write(table, None, &mut parts.tables).await
+    let times: TimesPlan<posts::Model> = TimesPlan {
+        expected: times,
+        found: stored_times,
+    };
+    writer.write(table, Some(times), &mut parts.tables).await
+}
+
+/// The id of a row read back from `posts`, and its instants in the order of
+/// `TIME_COLUMNS`, for V11. A draft may have no date.
+fn stored_times(row: &posts::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
+    (
+        row.id,
+        vec![
+            row.date.map(|date| date.to_utc()),
+            Some(row.created_at.to_utc()),
+            Some(row.updated_at.to_utc()),
+        ],
+    )
 }
