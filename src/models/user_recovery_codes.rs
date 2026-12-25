@@ -16,7 +16,7 @@
 //!
 //! Comparing a typed code with the hashes hashes, so it is no query here:
 //! `users::Model::find_recovery_code` and its kin compare inside
-//! `PasswordHashing::run` what [`Model::open_of`] read.
+//! `PasswordHashing::run_with` what [`Model::open_of`] read.
 
 use loco_rs::model::ModelResult;
 use sea_orm::{ActiveValue, DatabaseTransaction, QueryOrder, entity::prelude::*};

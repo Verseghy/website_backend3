@@ -29,19 +29,91 @@
 //!   a second time, and on a busy server that wait would show which path the
 //!   request took, for example that its password was right.
 //!
-//! The functions that hash (`crate::models::users::hash_password`,
-//! `check_stored_password` and the others) are plain blocking functions;
-//! `tests/architecture/password_hashing.rs` fails where async code calls one
-//! outside `run`.
+//! The hashes themselves are the three computations of a [`PasswordHasher`],
+//! and [`Argon2idAndBcrypt`], which makes them with the libraries, is the one
+//! of the application. The permits hold it, and [`PasswordHashing::run_with`]
+//! gives it to the work. The functions that decide what is hashed
+//! (`crate::models::users::check_stored_password_with` and the others) are
+//! plain blocking functions that take it as an argument, so that a test
+//! counts the hashes of a path (`tests/support/hashing_cost.rs`).
+//! `tests/architecture/password_hashing.rs` fails where async code hashes
+//! outside `run_with`, or where anything hashes with another hasher than the
+//! one that it was given.
 
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
 
-use loco_rs::model::{ModelError, ModelResult};
+use loco_rs::{
+    hash,
+    model::{ModelError, ModelResult},
+};
 use tokio::{sync::Semaphore, time::timeout};
 
 use crate::domain::hashing_limits::retry_after_secs;
 
-/// The permits under which this process hashes passwords.
+/// The computations that make and check the hash of a password, or of a
+/// recovery code. Each call computes one whole hash, which blocks its thread
+/// for tens of milliseconds.
+///
+/// It is a trait, and an argument of the functions that hash, because every
+/// failed check of a password costs the same hashes, whatever made it fail
+/// (ADR 0006 §4, "Same answer for every failure"). A test proves that by
+/// giving a path a hasher that also counts, and a count is the same on an
+/// idle and on a busy machine, which the time that hashes take is not.
+/// `src/` has one hasher, [`Argon2idAndBcrypt`].
+pub trait PasswordHasher: fmt::Debug + Send + Sync {
+    /// A new Argon2id hash of `password`, a PHC string with the argon2
+    /// crate's default parameters and a fresh random salt (ADR 0006 §4).
+    ///
+    /// - `password`: the plain text to hash.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hasher fails, which with the default
+    /// parameters only happens if the system random number generator fails.
+    fn hash_argon2id(&self, password: &str) -> ModelResult<String>;
+
+    /// Whether `password` matches the Argon2id hash `hash`, computed with the
+    /// parameters that `hash` carries. A value that is no PHC string matches
+    /// nothing, and nothing is computed for it.
+    ///
+    /// - `password`: the plain text to check.
+    /// - `hash`: the PHC string.
+    fn verify_argon2id(&self, password: &str, hash: &str) -> bool;
+
+    /// Whether `password` matches the bcrypt hash `hash`, computed with the
+    /// cost that `hash` carries, or `None` for a value that cannot be read as
+    /// a bcrypt hash, for which nothing is computed.
+    ///
+    /// - `password`: the plain text to check. bcrypt reads at most its first
+    ///   72 bytes.
+    /// - `hash`: the bcrypt hash (`$2y$`, `$2a$` or `$2b$`).
+    fn verify_bcrypt(&self, password: &str, hash: &str) -> Option<bool>;
+}
+
+/// The hasher of the application: Argon2id through `loco_rs::hash`, and the
+/// legacy bcrypt hashes through the `bcrypt` crate, because loco-rs has no
+/// verifier for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Argon2idAndBcrypt;
+
+impl PasswordHasher for Argon2idAndBcrypt {
+    fn hash_argon2id(&self, password: &str) -> ModelResult<String> {
+        hash::hash_password(password).map_err(ModelError::wrap)
+    }
+
+    fn verify_argon2id(&self, password: &str, hash: &str) -> bool {
+        hash::verify_password(password, hash)
+    }
+
+    fn verify_bcrypt(&self, password: &str, hash: &str) -> Option<bool> {
+        // The crate reads the value before it computes anything, so an error
+        // is a value that it cannot read.
+        bcrypt::verify(password, hash).ok()
+    }
+}
+
+/// The permits under which this process hashes passwords, and the hasher
+/// that it hashes them with.
 ///
 /// `App::after_context` creates one per process and puts it into the shared
 /// store; the controllers take it from there
@@ -55,6 +127,8 @@ pub struct PasswordHashing {
     permits: NonZeroUsize,
     /// How long [`PasswordHashing::run`] waits for one.
     wait: Duration,
+    /// What [`PasswordHashing::run_with`] hashes with.
+    hasher: Arc<dyn PasswordHasher>,
 }
 
 /// No permit became free in time, so nothing was hashed and nothing is known
@@ -71,7 +145,8 @@ pub struct Busy {
 }
 
 impl PasswordHashing {
-    /// A new set of permits, all of them free.
+    /// A new set of permits, all of them free, that hash with
+    /// [`Argon2idAndBcrypt`].
     ///
     /// - `permits`: how many computations may run at once
     ///   ([`crate::domain::hashing_limits::HashPermits::count`]).
@@ -82,7 +157,19 @@ impl PasswordHashing {
             free: Arc::new(Semaphore::new(permits.get())),
             permits,
             wait,
+            hasher: Arc::new(Argon2idAndBcrypt),
         }
+    }
+
+    /// The same permits with another hasher, for the tests that count the
+    /// hashes of a path (`tests/support/hashing_cost.rs`). Nothing in `src/`
+    /// calls it, which `tests/architecture/password_hashing.rs` checks.
+    ///
+    /// - `hasher`: what [`PasswordHashing::run_with`] gives the work from now
+    ///   on.
+    #[must_use]
+    pub fn with_hasher(self, hasher: Arc<dyn PasswordHasher>) -> Self {
+        Self { hasher, ..self }
     }
 
     /// How many computations may run at once.
@@ -131,6 +218,24 @@ impl PasswordHashing {
             work()
         });
         hashed.await.map(Ok).map_err(ModelError::wrap)
+    }
+
+    /// Runs `work` as [`PasswordHashing::run`] does, with the hasher of these
+    /// permits. Everything that hashes runs through it.
+    ///
+    /// - `work`: everything that the caller's answer hashes, with the hasher
+    ///   that it is given and no other.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when `work` panicked. Its permit is free again.
+    pub async fn run_with<T, F>(&self, work: F) -> ModelResult<Result<T, Busy>>
+    where
+        F: FnOnce(&dyn PasswordHasher) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let hasher = Arc::clone(&self.hasher);
+        self.run(move || work(&*hasher)).await
     }
 }
 

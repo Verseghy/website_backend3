@@ -1579,29 +1579,24 @@ outside the table; its documentation lists what a text check cannot see.
    `src/domain/authz.rs`). A handler that checks or sets a password (or a
    recovery code, ADR 0006 section 6) takes the permits with
    `controllers::admin::password_hashing(&ctx)` and passes them to its model,
-   which hashes inside `PasswordHashing::run`
-   (`src/models/password_hashing.rs`): one `run` for everything the answer
-   hashes, dummy hashes included, with no database connection or transaction
-   held across it, and after the throttle check
+   which hashes inside `PasswordHashing::run_with`
+   (`src/models/password_hashing.rs`), with the hasher that it gives and no
+   other: one `run_with` for everything the answer hashes, dummy hashes
+   included, with no database connection or transaction held across it, and
+   after the throttle check
    (`login_throttle::throttle_check`), whose refusal is answered with
-   `too_many_attempts_response`. What the `run` hashes beside a password
-   (new recovery codes, a typed recovery code's comparison) is hashed for a
-   wrong password too: a refusal after the hashing, `429` when others locked
-   the address meanwhile or `503`, is the same for both, so its time must
-   not tell that the password was right (ADR 0023 §3; research: DECISIONS
-   R39 (D171)). A model test holds each such path to it with
-   `tests/support/hashing_cost.rs`, which times paths of one hash or of a
-   password check alone, two hashes: every hash beyond that, such as the
-   new password's hash of an own password change, the ten verifications of
-   a recovery code's comparison or a new set's ten hashes, is proven by
-   counting it, through the hashing that the blocking helper takes as an
-   argument (`users::find_open_recovery_code`,
-   `users::check_password_for_new_codes`), and the model method that runs
-   the helper is held to a floor of half of them by
-   `assert_hashing_cost_floor`. A single counted hash has no floor, so its
-   count is taken on the model method that holds the permit, which takes the
-   hashing itself (`users::Model::check_password_change_with`; the module
-   documentation of `hashing_cost` says why, and what each way leaves out).
+   `too_many_attempts_response`. What the `run_with` hashes beside a
+   password (new recovery codes, a typed recovery code's comparison) is
+   hashed for a wrong password too: a refusal after the hashing, `429` when
+   others locked the address meanwhile or `503`, is the same for both, so its
+   time must not tell that the password was right (ADR 0023 §3; research:
+   DECISIONS R39 (D171)). A model test holds each such path to it with
+   `tests/support/hashing_cost.rs`: `counted_hashing()` gives permits whose
+   hasher makes the real hashes and counts them with their parameters, and
+   the test compares the count of each path, a right password's and every
+   failure's, with `password_check_and(n)`, one password check (one bcrypt
+   and one Argon2id hash) and the `n` hashes beside it. Never compare the
+   time of two paths: a busy machine changes it by more than a hash.
    The handler's two steps in the database, the throttle check with the
    lookup before the hashing and the record of the outcome after it, each
    run inside `SignInConnections::step`

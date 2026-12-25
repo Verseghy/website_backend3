@@ -74,6 +74,13 @@ fn migrator_url(url: &str) -> String {
     migrator_uri(url, bound(), PROCESS).expect("a URL").uri
 }
 
+/// `url` with one more query parameter.
+fn with_parameter(url: &str, name: &str, value: &str) -> String {
+    let mut url = url::Url::parse(url).expect("a URL");
+    url.query_pairs_mut().append_pair(name, value);
+    url.into()
+}
+
 /// Connects to the database of `url`.
 async fn connect(url: &str) -> DatabaseConnection {
     Database::connect(url)
@@ -215,11 +222,7 @@ async fn only_the_migrator_s_pool_gets_the_bound_of_its_configuration_and_its_na
         // pool has a URI of its own. The database URI names its sessions,
         // as one that the server shares could.
         let mut config: Config = load_committed_config(&Environment::Development);
-        let mut named = url::Url::parse(&url).expect("a URL");
-        named
-            .query_pairs_mut()
-            .append_pair("application_name", "server");
-        config.database.uri = named.into();
+        config.database.uri = with_parameter(&url, "application_name", "server");
         let Some(QueueConfig::Postgres(queue)) = &mut config.queue else {
             panic!("a Postgres queue, got {:?}", config.queue);
         };
@@ -335,7 +338,7 @@ async fn the_watch_sees_a_migrator_s_wait_and_who_holds_it() {
                 "the request ended before the watch read it: {outcome:?}"
             ),
         };
-        assert_eq!(seen, Some(expected_wait(holder_pid)));
+        assert_eq!(seen.map(|seen| seen.wait), Some(expected_wait(holder_pid)));
         // The sessions of another `db migrate`, and of anything else, are
         // not watched.
         for other in [
@@ -432,6 +435,90 @@ async fn a_migration_that_gave_up_is_named_with_its_lock_and_its_table() {
         .await
         .expect("the command goes through");
         for connection in [holder, migrator] {
+            connection.close().await.expect("close");
+        }
+    })
+    .await;
+}
+
+/// A schema whose `pg_blocking_pids` knows the holders at its first call and
+/// none at every later one. A read of the watch gets that answer when the
+/// wait ends between PostgreSQL's list of the locks, which still has it, and
+/// its question who holds them, a moment that no test can hit on purpose.
+/// The sequence `probe.reads` counts the calls.
+const HOLDERS_SEEN_ONCE: &str = "CREATE SCHEMA probe; CREATE SEQUENCE probe.reads; \
+     CREATE FUNCTION probe.pg_blocking_pids(integer) RETURNS integer[] LANGUAGE sql VOLATILE \
+     RETURN CASE WHEN nextval('probe.reads') = 1 THEN pg_catalog.pg_blocking_pids($1) \
+     ELSE '{}'::integer[] END";
+
+/// Polls until `sql`, which gives one boolean, is true.
+///
+/// - `db`: a connection to the test's database, outside the sessions that
+///   `sql` asks about.
+async fn until(db: &DatabaseConnection, sql: &str) {
+    while text(db, &format!("SELECT ({sql})::text")).await != "true" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_last_read_without_the_holder_does_not_forget_who_held_the_lock() {
+    // Nothing here depends on how long anything takes: the wait lasts until
+    // the holder ends, the watch connects once the wait shows, and the
+    // command fails once the watch has read the wait without its holder.
+    with_empty_database(|url| async move {
+        let (holder, held, holder_pid) = hold_the_table(&url).await;
+        let db = connect(&url).await;
+        db.execute_unprepared(HOLDERS_SEEN_ONCE)
+            .await
+            .expect("create the probe");
+        let name = migrator_application_name(PROCESS);
+        // The migrator's sessions, without their bound.
+        let migrator = connect(&with_parameter(&url, "application_name", &name)).await;
+        let refused = connect(&migrator_url(&url)).await;
+        // The watch asks the probe instead of PostgreSQL's own function.
+        let watcher_url = with_parameter(
+            &migrator_url(&url),
+            "options",
+            "-c search_path=probe,pg_catalog,public",
+        );
+
+        let mut request = Box::pin(add_a_foreign_key(&migrator));
+        let command = async {
+            tokio::select! {
+                // The third read began, so the watch has taken in the second.
+                () = until(&db, "SELECT is_called AND last_value >= 3 FROM probe.reads") => {}
+                outcome = &mut request => panic!("the request does not wait: {outcome:?}"),
+            }
+            ask_without_waiting(&refused).await
+        };
+        let connect_once_it_waits = Box::pin(async {
+            let waits = "SELECT count(*) = 1 FROM pg_locks WHERE NOT granted \
+                 AND waitstart IS NOT NULL AND relation = 'lock_probe'::regclass \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            until(&db, waits).await;
+            Some(connect(&watcher_url).await)
+        });
+        let longest = MigrationLockTimeout::new(10_000).expect("a bound in range");
+        let error = timeout(
+            time_limit(Duration::from_secs(60)),
+            watch(connect_once_it_waits, &name, longest, command),
+        )
+        .await
+        .expect("the watch reads the wait three times")
+        .expect_err("the command was refused")
+        .to_string();
+        assert!(
+            error.contains(&format!(
+                "It waited for ShareRowExclusiveLock on the table {TABLE}, which the session \
+                 with pid {holder_pid} held: "
+            )),
+            "{error}"
+        );
+
+        held.rollback().await.expect("end the holder's transaction");
+        request.await.expect("the request goes through");
+        for connection in [holder, db, migrator, refused] {
             connection.close().await.expect("close");
         }
     })

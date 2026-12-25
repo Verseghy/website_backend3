@@ -50,7 +50,7 @@
 //! - **Hash no password in the work.** A place is for the database only; the
 //!   hashing has permits of its own ([`super::password_hashing`]).
 //!   `tests/architecture/password_hashing.rs` accepts a hash only in a
-//!   `.run(...)`, so this module's method has another name.
+//!   `.run_with(...)`, so this module's method has another name.
 //! - **One step for everything that one answer records.** A second one waits
 //!   a second time, and on a busy server that wait would show which path the
 //!   request took, for example that its password was right.

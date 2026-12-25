@@ -189,8 +189,9 @@ pub fn typed_recovery_code(typed: &str) -> Result<RecoveryCode, RecoveryCodeForm
 ///   that many are open.
 /// - `verify`: one Argon2id verification of the typed code against the hash
 ///   it is given: whether the code is the one that the hash was made of. The
-///   caller passes the real verification (`users::verify_recovery_code`),
-///   which blocks; a test passes one that also counts what it is given.
+///   caller passes the real verification (that of a
+///   `models::password_hashing::PasswordHasher`), which blocks; a test passes
+///   one that writes down what it is given.
 ///
 /// The hashes are salted, so a code cannot be looked up: it is verified
 /// against each of them. `verify` is given every hash of `open`, in order,

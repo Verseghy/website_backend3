@@ -10,7 +10,8 @@
 //! Argon2id with the argon2 crate's default parameters (ADR 0006 §4). The
 //! one exception is the legacy bcrypt hash that the importer copies from
 //! Laravel (`$2y$10$...`, ADR 0017): loco-rs has no bcrypt verifier, so
-//! [`check_stored_password`] verifies it with the `bcrypt` crate, and a
+//! [`check_stored_password`] has it verified with the `bcrypt` crate
+//! ([`Argon2idAndBcrypt`] makes both computations), and a
 //! sign-in that it lets in stores an Argon2id hash of the same password in
 //! its place, on the sign-in's own `UPDATE` ([`AcceptedSignIn`],
 //! [`ActiveModel::record_sign_in`],
@@ -18,10 +19,13 @@
 //! verifier a stored value needs is [`crate::domain::password_hash`]; this
 //! module performs the verification.
 //!
-//! The functions that hash ([`hash_password`], [`check_stored_password`] and
-//! the others) block their thread for tens of milliseconds. Async code calls
-//! them only inside [`PasswordHashing::run`], which keeps them off the
-//! request threads and limits how many run at once.
+//! The functions that hash ([`check_stored_password_with`] and the others)
+//! block their thread for tens of milliseconds. Async code calls them only
+//! inside [`PasswordHashing::run_with`], which keeps them off the request
+//! threads, limits how many run at once and gives them the hasher that they
+//! take as an argument. [`hash_password`], [`check_stored_password`],
+//! [`verify_stored_password`] and [`Model::verify_password`] take none and
+//! hash with [`Argon2idAndBcrypt`].
 //!
 //! Every failed check costs one bcrypt and one Argon2id verification,
 //! whatever made it fail: a wrong password for either kind of hash, an
@@ -36,7 +40,8 @@
 //! parameters: backend3 stores no Argon2id value other than `hash_password`
 //! output, and every imported bcrypt hash has cost 10. A sign-in that is
 //! accepted computes one hash of each kind too ([`Model::authenticate`] says
-//! why).
+//! why). The tests count these hashes, with a hasher that counts
+//! (`tests/support/hashing_cost.rs`).
 //!
 //! Account events (sign-in, rehash, `token_version` and the two-factor
 //! columns) are not content updates: they write no revision and leave
@@ -168,7 +173,7 @@
 //! print both.
 
 use chrono::{DateTime, Utc};
-use loco_rs::{auth::jwt::JWT, hash, prelude::*};
+use loco_rs::{auth::jwt::JWT, prelude::*};
 use sea_orm::{
     DatabaseTransaction, DbBackend, FromQueryResult, Statement,
     sea_query::{Func, LockType},
@@ -178,7 +183,7 @@ pub use super::_entities::users::{self, ActiveModel, Column, Entity, Model};
 use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
     login_throttle,
-    password_hashing::{Busy, PasswordHashing},
+    password_hashing::{Argon2idAndBcrypt, Busy, PasswordHasher, PasswordHashing},
     password_reset_tokens,
     revisions::{self, Save},
     roles,
@@ -332,14 +337,15 @@ impl ActiveModelBehavior for ActiveModel {
 ///   rule of ADR 0006 §6 (12 to 128 characters) before hashing; this function
 ///   hashes whatever it is given.
 ///
-/// It blocks: async code calls it inside [`PasswordHashing::run`].
+/// It blocks, and hashes with [`Argon2idAndBcrypt`]: work that was given a
+/// hasher ([`PasswordHashing::run_with`]) hashes with that one.
 ///
 /// # Errors
 ///
 /// Returns [`ModelError::Any`] when the hasher fails, which with the default
 /// parameters only happens if the system random number generator fails.
 pub fn hash_password(password: &str) -> ModelResult<String> {
-    hash::hash_password(password).map_err(ModelError::wrap)
+    Argon2idAndBcrypt.hash_argon2id(password)
 }
 
 /// What [`check_stored_password`] found for a password and a stored hash.
@@ -365,17 +371,30 @@ impl PasswordCheck {
     }
 }
 
-/// Checks `password` against the stored hash `stored`, with the verifier
-/// that the hash's kind needs ([`password_hash::classify`]).
+/// [`check_stored_password_with`] with [`Argon2idAndBcrypt`].
 ///
 /// - `stored`: the account's `users.password_hash`, or `None` for an account
 ///   that has no password (pending, or anonymised).
 /// - `password`: the plain-text password to check.
 ///
-/// - An Argon2id hash is verified with `loco_rs::hash` and the parameters
-///   it carries: [`PasswordCheck::Matches`] or [`PasswordCheck::Fails`].
-/// - A legacy bcrypt hash is verified with the `bcrypt` crate and the cost
-///   it carries: [`PasswordCheck::MatchesLegacy`] or
+/// It blocks.
+#[must_use]
+pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCheck {
+    check_stored_password_with(&Argon2idAndBcrypt, stored, password)
+}
+
+/// Checks `password` against the stored hash `stored`, with the verifier
+/// that the hash's kind needs ([`password_hash::classify`]).
+///
+/// - `hasher`: what computes the hashes.
+/// - `stored`: the account's `users.password_hash`, or `None` for an account
+///   that has no password (pending, or anonymised).
+/// - `password`: the plain-text password to check.
+///
+/// - An Argon2id hash is verified with the parameters it carries:
+///   [`PasswordCheck::Matches`] or [`PasswordCheck::Fails`].
+/// - A legacy bcrypt hash is verified with the cost it carries:
+///   [`PasswordCheck::MatchesLegacy`] or
 ///   [`PasswordCheck::Fails`]. bcrypt reads at most the first 72 bytes of a
 ///   password, and the crate's `verify` truncates a longer one there, as
 ///   Laravel's `password_verify` did when the hash was made, so a legacy
@@ -401,27 +420,31 @@ impl PasswordCheck {
 /// It writes nothing: the sign-in stores the rehash of a legacy password
 /// ([`Model::authenticate`], [`ActiveModel::record_sign_in`]).
 ///
-/// It blocks: async code calls it inside [`PasswordHashing::run`].
+/// It blocks: async code calls it inside [`PasswordHashing::run_with`].
 #[must_use]
-pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCheck {
+pub fn check_stored_password_with(
+    hasher: &dyn PasswordHasher,
+    stored: Option<&str>,
+    password: &str,
+) -> PasswordCheck {
     let Some(stored) = stored else {
-        verify_both_dummies(password);
+        verify_both_dummies(hasher, password);
         return PasswordCheck::Fails;
     };
     match password_hash::classify(stored) {
         PasswordHashKind::Argon2id => {
-            if hash::verify_password(password, stored) {
+            if hasher.verify_argon2id(password, stored) {
                 return PasswordCheck::Matches;
             }
-            verify_dummy_legacy_password(password);
+            verify_dummy_legacy_password(hasher, password);
         }
-        PasswordHashKind::Bcrypt => match bcrypt::verify(password, stored) {
-            Ok(true) => return PasswordCheck::MatchesLegacy,
-            Ok(false) => verify_dummy_password(password),
-            // The crate refuses the value before any bcrypt work.
-            Err(_) => verify_both_dummies(password),
+        PasswordHashKind::Bcrypt => match hasher.verify_bcrypt(password, stored) {
+            Some(true) => return PasswordCheck::MatchesLegacy,
+            Some(false) => verify_dummy_password(hasher, password),
+            // The value cannot be read, so no bcrypt work was done for it.
+            None => verify_both_dummies(hasher, password),
         },
-        PasswordHashKind::Unknown => verify_both_dummies(password),
+        PasswordHashKind::Unknown => verify_both_dummies(hasher, password),
     }
     PasswordCheck::Fails
 }
@@ -434,7 +457,7 @@ pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCh
 ///   that has no password (pending, or anonymised).
 /// - `password`: the plain-text password to check.
 ///
-/// It blocks: async code calls it inside [`PasswordHashing::run`].
+/// It blocks.
 #[must_use]
 pub fn verify_stored_password(stored: Option<&str>, password: &str) -> bool {
     check_stored_password(stored, password).matched()
@@ -1308,41 +1331,45 @@ pub enum SeedOutcome {
 /// Spends one Argon2id verification of `password` against
 /// [`DUMMY_PASSWORD_HASH`] and discards the result.
 ///
+/// - `hasher`: what computes the hash.
 /// - `password`: the plain-text password of the failed attempt.
 ///
 /// A failed sign-in calls it when no Argon2id hash was verified for it, so
 /// that every failure takes the same time (ADR 0006 §4; research: DECISIONS
 /// R39 (D171)). Nothing depends on the verification's outcome.
 ///
-/// It blocks: async code calls it inside [`PasswordHashing::run`].
-pub fn verify_dummy_password(password: &str) {
+/// It blocks: async code calls it inside [`PasswordHashing::run_with`].
+pub fn verify_dummy_password(hasher: &dyn PasswordHasher, password: &str) {
     // The value is discarded on purpose: only the time spent matters.
-    let _ = hash::verify_password(password, DUMMY_PASSWORD_HASH);
+    let _ = hasher.verify_argon2id(password, DUMMY_PASSWORD_HASH);
 }
 
 /// Spends one bcrypt verification of `password` against
 /// [`DUMMY_BCRYPT_HASH`] and discards the result: [`verify_dummy_password`]
 /// for a sign-in for which no bcrypt hash was verified.
 ///
+/// - `hasher`: what computes the hash.
 /// - `password`: the plain-text password of the attempt.
 ///
-/// It blocks: async code calls it inside [`PasswordHashing::run`].
-pub fn verify_dummy_legacy_password(password: &str) {
-    let _ = bcrypt::verify(password, DUMMY_BCRYPT_HASH);
+/// It blocks: async code calls it inside [`PasswordHashing::run_with`].
+pub fn verify_dummy_legacy_password(hasher: &dyn PasswordHasher, password: &str) {
+    let _ = hasher.verify_bcrypt(password, DUMMY_BCRYPT_HASH);
 }
 
 /// Spends what a failed sign-in costs when nothing stored was verified for
 /// it: both dummies.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `password`: the plain-text password of the failed attempt.
-fn verify_both_dummies(password: &str) {
-    verify_dummy_password(password);
-    verify_dummy_legacy_password(password);
+fn verify_both_dummies(hasher: &dyn PasswordHasher, password: &str) {
+    verify_dummy_password(hasher, password);
+    verify_dummy_legacy_password(hasher, password);
 }
 
 /// The part of [`Model::authenticate`] that hashes: checks `password` for
 /// `user` and decides the outcome. It blocks.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `user`: the live account with the typed address, or `None`.
 /// - `password`: the password as typed.
 /// - `force_change_short_legacy_password` and `now`: as `authenticate` takes
@@ -1352,20 +1379,22 @@ fn verify_both_dummies(password: &str) {
 ///
 /// # Errors
 ///
-/// The error of [`hash_password`], for the rehash of a legacy password.
+/// The error of [`PasswordHasher::hash_argon2id`], for the rehash of a legacy
+/// password.
 fn check_sign_in(
+    hasher: &dyn PasswordHasher,
     user: Option<Model>,
     password: &str,
     force_change_short_legacy_password: bool,
     now: DateTime<Utc>,
 ) -> ModelResult<SignInOutcome> {
     let Some(user) = user else {
-        verify_both_dummies(password);
+        verify_both_dummies(hasher, password);
         return Ok(SignInOutcome::UnknownAccount);
     };
     // The password first, before any state check could end the evaluation,
     // so an account that may not sign in costs what a wrong password costs.
-    let check = check_stored_password(user.password_hash.as_deref(), password);
+    let check = check_stored_password_with(hasher, user.password_hash.as_deref(), password);
     let legacy = check == PasswordCheck::MatchesLegacy;
     let short_legacy =
         legacy && legacy_password_must_change(password, force_change_short_legacy_password);
@@ -1386,12 +1415,12 @@ fn check_sign_in(
     let rehashed_password = match check {
         PasswordCheck::Fails => None,
         PasswordCheck::Matches => {
-            verify_dummy_legacy_password(password);
+            verify_dummy_legacy_password(hasher, password);
             None
         }
-        PasswordCheck::MatchesLegacy if step.is_some() => Some(hash_password(password)?),
+        PasswordCheck::MatchesLegacy if step.is_some() => Some(hasher.hash_argon2id(password)?),
         PasswordCheck::MatchesLegacy => {
-            verify_dummy_password(password);
+            verify_dummy_password(hasher, password);
             None
         }
     };
@@ -1417,53 +1446,58 @@ fn check_sign_in(
 /// Whether `current` is the password of `stored`, at the same cost either
 /// way: one bcrypt and one Argon2id hash. It blocks.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
-fn check_current_password(stored: Option<&str>, current: &str) -> bool {
-    let check = check_stored_password(stored, current);
+fn check_current_password(
+    hasher: &dyn PasswordHasher,
+    stored: Option<&str>,
+    current: &str,
+) -> bool {
+    let check = check_stored_password_with(hasher, stored, current);
     // `Fails` has run both kinds; a match has run its own kind only.
     match check {
         PasswordCheck::Fails => {}
-        PasswordCheck::Matches => verify_dummy_legacy_password(current),
-        PasswordCheck::MatchesLegacy => verify_dummy_password(current),
+        PasswordCheck::Matches => verify_dummy_legacy_password(hasher, current),
+        PasswordCheck::MatchesLegacy => verify_dummy_password(hasher, current),
     }
     check.matched()
 }
 
 /// The part of [`Model::check_password_change`] that hashes: checks the
-/// current password and hashes the new one. It blocks while `hash_new` does.
+/// current password and hashes the new one. It blocks.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `new`: the new password, which met the password rule.
 /// - `must_differ`: whether `new` may not be `current` again.
-/// - `hash_new`: the hashing of the new password, given `new` once on every
-///   path but the one below, before `current` is checked, so that it cannot
-///   depend on the answer. It is [`Model::check_password_change_with`]'s,
-///   which says why it is an argument.
 ///
 /// Every path computes one bcrypt and one Argon2id hash for `current`
-/// ([`check_current_password`]) and `hash_new` once, but for a `new` that is
-/// refused as the same: nothing would store its hash, so a right and a wrong
-/// `current` both leave it out. The shorter time tells the caller only that
-/// the two passwords it sent are the same.
+/// ([`check_current_password`]) and one Argon2id hash of `new`, before
+/// `current` is checked, so that it cannot depend on the answer; but for a
+/// `new` that is refused as the same: nothing would store its hash, so a
+/// right and a wrong `current` both leave it out. The shorter time tells the
+/// caller only that the two passwords it sent are the same.
 ///
 /// # Errors
 ///
-/// The error of `hash_new`; `current` is not checked after it.
+/// The error of [`PasswordHasher::hash_argon2id`]; `current` is not checked
+/// after it.
 fn check_own_password(
+    hasher: &dyn PasswordHasher,
     stored: Option<&str>,
     current: &str,
     new: &str,
     must_differ: bool,
-    hash_new: impl FnOnce(&str) -> ModelResult<String>,
 ) -> ModelResult<PasswordChangeCheck> {
     let new_hash = if must_differ && is_same_password(current, new) {
         None
     } else {
-        Some(hash_new(new)?)
+        Some(hasher.hash_argon2id(new)?)
     };
-    Ok(match (check_current_password(stored, current), new_hash) {
+    let right = check_current_password(hasher, stored, current);
+    Ok(match (right, new_hash) {
         (false, _) => PasswordChangeCheck::WrongCurrent,
         (true, None) => PasswordChangeCheck::Unchanged,
         (true, Some(password_hash)) => PasswordChangeCheck::Accepted { password_hash },
@@ -1484,93 +1518,41 @@ pub enum RecoveryCodeCheck {
     Matched(i64),
 }
 
-/// The Argon2id hash of one code of a new set of recovery codes, made with
-/// [`hash_password`] (ADR 0006 §6: "Stored as Argon2id hashes"). It blocks.
+/// The row of the open recovery code that is `typed`, or `None`:
+/// [`recovery_codes::find_open_code`] over the codes' hashes. It blocks.
 ///
-/// - `code`: a new code, from
-///   [`crate::domain::recovery_codes::recovery_code_set`].
-///
-/// It is the hashing that [`Model::confirm_password_for_new_codes`] gives
-/// [`check_password_for_new_codes`], with nothing around it. It is public so
-/// that a test gives that helper this same hashing while it counts the codes
-/// that it hashes (`tests/models/users_recovery_codes.rs`; the count does
-/// not reach the method, so that test also holds it to a floor of half of
-/// the set's hashes by its time).
-///
-/// Async code calls it inside [`PasswordHashing::run`].
-///
-/// # Errors
-///
-/// The error of [`hash_password`].
-pub fn hash_recovery_code(code: &RecoveryCode) -> ModelResult<String> {
-    hash_password(code.as_str())
-}
-
-/// One Argon2id verification of the typed recovery code `typed` against
-/// `hash`: whether `typed` is the code that `hash` was made of. It blocks.
-///
-/// - `typed`: the code as typed, in its canonical form.
-/// - `hash`: an open code's Argon2id PHC string, or
-///   [`DUMMY_PASSWORD_HASH`].
-///
-/// It is the verification that [`Model::find_recovery_code`] and
-/// [`Model::confirm_password_and_recovery_code`] give the comparison
-/// ([`find_open_recovery_code`]), each with nothing around it. It is public
-/// so that a test gives the comparison this same verification while it
-/// counts what the comparison spends (`tests/models/users_recovery_codes.rs`;
-/// the count does not reach the two methods, so that test also holds each
-/// of them to a floor of half of it by its time).
-///
-/// Async code calls it inside [`PasswordHashing::run`].
-#[must_use]
-pub fn verify_recovery_code(typed: &RecoveryCode, hash: &str) -> bool {
-    hash::verify_password(typed.as_str(), hash)
-}
-
-/// The row of the open recovery code that the verification `verify` finds
-/// in `open`, or `None`: [`recovery_codes::find_open_code`] over the codes'
-/// hashes. It blocks while `verify` does.
-///
+/// - `hasher`: what computes the hashes.
 /// - `open`: the account's open codes, as
 ///   [`user_recovery_codes::Model::open_of`] read them.
-/// - `verify`: one verification of the typed code against the hash it is
-///   given. [`Model::find_recovery_code`] and
-///   [`Model::confirm_password_and_recovery_code`] pass
-///   [`verify_recovery_code`] with the typed code; a test passes one that
-///   also counts.
+/// - `typed`: the code as typed, in its canonical form.
 ///
 /// Every call costs
 /// [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT) verifications,
 /// whatever it finds: the comparison never stops at a match, and it verifies
 /// the dummy hash for each code that the set no longer has open, so that the
 /// time of a refusal tells neither which code matched nor how many are left
-/// (ADR 0006 §4, "Same answer for every failure"). The verification is an
-/// argument so that a test proves that number by counting, which a check of
-/// the time cannot do on a busy machine (`tests/support/hashing_cost.rs`);
-/// a closure costs nothing at run time.
-pub fn find_open_recovery_code(
+/// (ADR 0006 §4, "Same answer for every failure").
+fn find_open_recovery_code(
+    hasher: &dyn PasswordHasher,
     open: &[user_recovery_codes::OpenCode],
-    verify: impl FnMut(&str) -> bool,
+    typed: &RecoveryCode,
 ) -> Option<i64> {
-    let hashes = open.iter().map(|code| code.code_hash.as_str());
-    let found = recovery_codes::find_open_code(hashes, verify);
+    let code_hashes = open.iter().map(|code| code.code_hash.as_str());
+    let verify = |hash: &str| hasher.verify_argon2id(typed.as_str(), hash);
+    let found = recovery_codes::find_open_code(code_hashes, verify);
     found.and_then(|index| open.get(index)).map(|code| code.id)
 }
 
 /// The part of [`Model::confirm_password_for_new_codes`] that hashes: checks
-/// the current password and hashes the new codes. It blocks while
-/// `hash_code` does.
+/// the current password and hashes the new codes as a password is hashed
+/// (ADR 0006 §6: "Stored as Argon2id hashes"). It blocks.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
-/// - `codes`: the new codes.
-/// - `hash_code`: the hashing of one code, given each of `codes` once, in
-///   order. [`Model::confirm_password_for_new_codes`] passes
-///   [`hash_recovery_code`]. A test passes one that also counts, to prove
-///   that a wrong password hashes the whole set too, and one that hashes
-///   nothing, to measure the password's check on its own: a check of the
-///   time of a whole set could not tell a skipped hash on a busy machine
-///   (`tests/support/hashing_cost.rs`). A closure costs nothing at run time.
+/// - `codes`: the new codes, from
+///   [`crate::domain::recovery_codes::recovery_code_set`]. Each is hashed
+///   once, in order.
 ///
 /// The codes are hashed whatever the password, and dropped for a wrong one,
 /// so both cost what [`check_current_password`] and the codes' hashes cost.
@@ -1583,48 +1565,46 @@ pub fn find_open_recovery_code(
 ///
 /// # Errors
 ///
-/// The first error of `hash_code`; no code after it is hashed.
-pub fn check_password_for_new_codes(
+/// The first error of [`PasswordHasher::hash_argon2id`]; no code after it is
+/// hashed.
+fn check_password_for_new_codes(
+    hasher: &dyn PasswordHasher,
     stored: Option<&str>,
     current: &str,
     codes: &[RecoveryCode],
-    hash_code: impl FnMut(&RecoveryCode) -> ModelResult<String>,
 ) -> ModelResult<Option<Vec<String>>> {
-    let right = check_current_password(stored, current);
-    let hashes = codes
+    let right = check_current_password(hasher, stored, current);
+    let code_hashes = codes
         .iter()
-        .map(hash_code)
+        .map(|code| hasher.hash_argon2id(code.as_str()))
         .collect::<ModelResult<Vec<_>>>()?;
-    Ok(right.then_some(hashes))
+    Ok(right.then_some(code_hashes))
 }
 
 /// The part of [`Model::confirm_password_and_recovery_code`] that hashes:
 /// checks the current password and finds the recovery code among the open
 /// ones ([`find_open_recovery_code`]). It blocks.
 ///
+/// - `hasher`: what computes the hashes.
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `open`: the account's open recovery codes.
-/// - `verify`: one verification of the typed recovery code against the hash
-///   it is given, which [`find_open_recovery_code`] takes.
-///   [`Model::confirm_password_and_recovery_code`] passes
-///   [`verify_recovery_code`] with the typed code. A test passes one that
-///   counts, to prove that a wrong password is compared too, and one that
-///   hashes nothing, to measure the password's check on its own.
+/// - `typed`: the recovery code as typed, in its canonical form.
 ///
 /// The recovery code is compared whatever the password, and the result
 /// dropped for a wrong one, for the reason that
 /// [`check_password_for_new_codes`] gives: every path costs one password
 /// check and [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT)
 /// verifications.
-pub fn check_password_and_recovery_code(
+fn check_password_and_recovery_code(
+    hasher: &dyn PasswordHasher,
     stored: Option<&str>,
     current: &str,
     open: &[user_recovery_codes::OpenCode],
-    verify: impl FnMut(&str) -> bool,
+    typed: &RecoveryCode,
 ) -> RecoveryCodeCheck {
-    let right = check_current_password(stored, current);
-    let found = find_open_recovery_code(open, verify);
+    let right = check_current_password(hasher, stored, current);
+    let found = find_open_recovery_code(hasher, open, typed);
     match (right, found) {
         (false, _) => RecoveryCodeCheck::WrongPassword,
         (true, None) => RecoveryCodeCheck::WrongCode,
@@ -1739,7 +1719,7 @@ impl Model {
     /// checks it after the password, so a disabled account costs the same.
     /// Nothing is rehashed: only a sign-in replaces a legacy hash.
     ///
-    /// It blocks: async code calls it inside [`PasswordHashing::run`].
+    /// It blocks.
     #[must_use]
     pub fn verify_password(&self, password: &str) -> bool {
         verify_stored_password(self.password_hash.as_deref(), password)
@@ -1776,7 +1756,7 @@ impl Model {
     /// for a second permit, and on a busy server the longer answer would tell
     /// that the password was right (research: DECISIONS R41 (D182)).
     ///
-    /// All of it is one [`PasswordHashing::run`], which every address waits
+    /// All of it is one [`PasswordHashing::run_with`], which every address waits
     /// for alike. Without a permit in time the outcome is
     /// [`SignInOutcome::Busy`], whether or not the address has an account.
     ///
@@ -1824,7 +1804,7 @@ impl Model {
         let password = password.into();
         let force_change = force_change_short_legacy_password;
         let checked = hashing
-            .run(move || check_sign_in(account, &password, force_change, now))
+            .run_with(move |hasher| check_sign_in(hasher, account, &password, force_change, now))
             .await?;
         checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
     }
@@ -1847,7 +1827,7 @@ impl Model {
     ///
     /// The new password is hashed whether or not the current one is right,
     /// and a right one pays for the dummy of the other kind, in one
-    /// [`PasswordHashing::run`]. An attempt can still be refused after this,
+    /// [`PasswordHashing::run_with`]. An attempt can still be refused after this,
     /// because others locked the address meanwhile, and the time of that
     /// answer must not tell that the password was right, as at the sign-in
     /// ([`Model::authenticate`]; research: DECISIONS R39 (D171), R41 (D182)).
@@ -1874,50 +1854,11 @@ impl Model {
         new: String,
         must_differ: bool,
     ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
-        // `hash_password` is passed by name, not called here: `_with` calls it
-        // in its permit, the call that the hashing lint checks
-        // (`tests/architecture/password_hashing.rs`).
-        self.check_password_change_with(hashing, current, new, must_differ, hash_password)
-            .await
-    }
-
-    /// [`Model::check_password_change`] with the hashing of the new password
-    /// as an argument, which it calls in the same permit.
-    ///
-    /// - `hashing`, `current`, `new`, `must_differ`: as for
-    ///   [`Model::check_password_change`].
-    /// - `hash_new`: the hashing of `new`, given it once on every path but the
-    ///   one that `must_differ` refuses, before `current` is checked.
-    ///   [`Model::check_password_change`] passes [`hash_password`]. A test
-    ///   passes one that also counts, to prove that a wrong `current` hashes
-    ///   `new` too, and one that hashes nothing, to measure the check of
-    ///   `current` on its own: a check of the time of the whole path, three
-    ///   hashes, could not tell a skipped one on a busy machine
-    ///   (`tests/support/hashing_cost.rs`). The count is taken here, on the
-    ///   method that holds the permit, and not on the blocking helper that it
-    ///   runs, because a single hash gives a test of the method's time no
-    ///   floor to hold it to, as the recovery codes' many hashes do. A
-    ///   closure costs nothing at run time.
-    ///
-    /// Returns what the check found, or [`Busy`] when no permit became free in
-    /// time; then `hash_new` has not run.
-    ///
-    /// # Errors
-    ///
-    /// [`ModelError::Any`] when `hash_new` or the check panics, and the error
-    /// of `hash_new`.
-    pub async fn check_password_change_with(
-        &self,
-        hashing: &PasswordHashing,
-        current: String,
-        new: String,
-        must_differ: bool,
-        hash_new: impl FnOnce(&str) -> ModelResult<String> + Send + 'static,
-    ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || {
-                check_own_password(stored.as_deref(), &current, &new, must_differ, hash_new)
+            .run_with(move |hasher| {
+                let stored = stored.as_deref();
+                check_own_password(hasher, stored, &current, &new, must_differ)
             })
             .await?;
         checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
@@ -2200,7 +2141,7 @@ impl Model {
     ) -> ModelResult<Result<bool, Busy>> {
         let stored = self.password_hash.clone();
         hashing
-            .run(move || check_current_password(stored.as_deref(), &current))
+            .run_with(move |hasher| check_current_password(hasher, stored.as_deref(), &current))
             .await
     }
 
@@ -2237,15 +2178,8 @@ impl Model {
     ) -> ModelResult<Result<Option<Vec<String>>, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || {
-                // The hashing as it is, so that a test that counts with it
-                // counts what this spends.
-                check_password_for_new_codes(
-                    stored.as_deref(),
-                    &current,
-                    &codes,
-                    hash_recovery_code,
-                )
+            .run_with(move |hasher| {
+                check_password_for_new_codes(hasher, stored.as_deref(), &current, &codes)
             })
             .await?;
         checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
@@ -2283,11 +2217,8 @@ impl Model {
     ) -> ModelResult<Result<RecoveryCodeCheck, Busy>> {
         let stored = self.password_hash.clone();
         hashing
-            .run(move || {
-                // The verification as it is, so that a test that counts with
-                // it counts what this spends.
-                let verify = |hash: &str| verify_recovery_code(&typed, hash);
-                check_password_and_recovery_code(stored.as_deref(), &current, &open, verify)
+            .run_with(move |hasher| {
+                check_password_and_recovery_code(hasher, stored.as_deref(), &current, &open, &typed)
             })
             .await
     }
@@ -2315,7 +2246,7 @@ impl Model {
         open: Vec<user_recovery_codes::OpenCode>,
     ) -> ModelResult<Result<Option<i64>, Busy>> {
         hashing
-            .run(move || find_open_recovery_code(&open, |hash| verify_recovery_code(&typed, hash)))
+            .run_with(move |hasher| find_open_recovery_code(hasher, &open, &typed))
             .await
     }
 
@@ -2391,8 +2322,7 @@ impl Model {
     ///   before the transaction that writes the account begins.
     /// - `hashing`: the process's hashing permits.
     /// - `account`: the account to create; its password is hashed here, with
-    ///   [`hash_password`] and a fresh salt, so no hash of it is ever
-    ///   committed.
+    ///   Argon2id and a fresh salt, so no hash of it is ever committed.
     ///
     /// The address is compared as sign-in compares it (`lower(email)`), over
     /// every row, trashed ones included, because the unique index
@@ -2435,7 +2365,7 @@ impl Model {
         }
         let password = account.password;
         let password_hash = hashing
-            .run(move || hash_password(password))
+            .run_with(move |hasher| hasher.hash_argon2id(password))
             .await?
             .map_err(ModelError::wrap)??;
         let txn = db.begin().await?;

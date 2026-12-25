@@ -12,7 +12,9 @@
 //! after which nothing is set up, and a set-up that a session holding the
 //! table makes give up within its bound (ADR 0076), while a running
 //! server's readiness check, which waits behind it, answers within that
-//! bound and the moment that its answer takes.
+//! bound and the moment that its answer takes. The check has to come in while
+//! the set-up waits, which on a busy machine it may not: the test then stages
+//! that again (`crate::support::staged`).
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -21,6 +23,7 @@ use std::{
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use axum_test::TestServer;
 use backend3::app::App;
 use loco_rs::{
     app::{AppContext, Hooks},
@@ -40,6 +43,7 @@ use tokio::time::{sleep, timeout};
 use crate::support::{
     CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, LockRequest, cli_content_mac_key,
     cli_jwt_secret, cli_totp_key, load_committed_config, queue_jobs, queue_table_shape, run_cli,
+    staged::{TooLate, stage},
     test_server, time_limit, wait_for_lock_request, with_empty_database,
 };
 
@@ -457,6 +461,104 @@ async fn nothing_is_set_up_after_a_command_that_loco_failed() {
     .await;
 }
 
+/// Asserts that `run` is a `db migrate` with nothing to apply whose set-up
+/// of the queue's table gave up on its lock: its exit code and what its error
+/// says.
+fn assert_set_up_gave_up(run: &CliRun) {
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.starts_with(SET_UP_FAILED), "{}", run.stderr);
+    for part in [
+        "the set-up waited 2000 ms (settings.job_queue.setup_lock_timeout_ms) for a lock in \
+         vain and gave up",
+        "It takes an ACCESS EXCLUSIVE lock on pg_loco_queue",
+        "(ADR 0076)",
+        "the table is as it was",
+        "The migrations stay applied.",
+        "run `db migrate` again",
+    ] {
+        assert!(run.stderr.contains(part), "{part}: {}", run.stderr);
+    }
+    assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+}
+
+/// Runs `db migrate` as production's migrate Job runs it before every
+/// deployment, with no migration pending, while another session holds the
+/// queue's table, and asks the running server for its readiness while the
+/// set-up waits. The check's queue ping waits behind the set-up, and the
+/// check answers once the set-up has given up.
+///
+/// Asserts what holds however late the check comes in: the command waits at
+/// least the bound, gives up, exits and says why, and the check answers
+/// `200`, for which it would wait as long as the holder without the bound.
+///
+/// - `url`: the test's database, migrated, whose queue table is held.
+/// - `db`: a connection to it, outside the sessions that take part.
+/// - `probe`: the running server on it.
+///
+/// Returns [`TooLate`] when the set-up had given up before the check was seen
+/// waiting behind it, or when the check took longer than the bound and an
+/// [`ANSWER`].
+async fn set_up_with_a_check_behind(
+    url: &str,
+    db: &DatabaseConnection,
+    probe: &TestServer,
+) -> Result<(), TooLate> {
+    let started = Instant::now();
+    let migrate_url = url.to_owned();
+    let mut migrate =
+        tokio::task::spawn_blocking(move || run_in_production(&migrate_url, &["db", "migrate"]));
+    let assert_gave_up_in_time = |run: &CliRun| {
+        let took = started.elapsed();
+        assert!(took >= BOUND, "{took:?}");
+        assert_set_up_gave_up(run);
+    };
+    tokio::select! {
+        () = wait_for_lock_request(db, LockRequest::QueueTable("AccessExclusiveLock")) => {}
+        run = &mut migrate => {
+            assert_gave_up_in_time(&run.expect("the command ran"));
+            return Err(TooLate("the set-up gave up before it was seen waiting".to_owned()));
+        }
+    }
+    let asked = Instant::now();
+
+    let mut readiness = Box::pin(async {
+        let response = probe.get("/_readiness").await;
+        (response, Instant::now())
+    });
+    let too_early = tokio::select! {
+        () = wait_for_lock_request(db, LockRequest::QueueTable("AccessShareLock")) => None,
+        answer = &mut readiness => Some(answer),
+    };
+    let queued = too_early.is_none();
+    let (response, answered) = match too_early {
+        Some(answer) => answer,
+        // Without the bound, the check would wait as long as the holder.
+        None => timeout(time_limit(BOUND + SLACK), readiness)
+            .await
+            .expect("the readiness check answers within the bound"),
+    };
+    assert_eq!(response.status_code(), StatusCode::OK);
+
+    let run = migrate.await.expect("the command ran");
+    let exited = asked.elapsed();
+    assert!(exited <= time_limit(BOUND + SLACK), "{exited:?}");
+    assert_gave_up_in_time(&run);
+
+    if !queued {
+        return Err(TooLate(
+            "the set-up gave up before the check was seen waiting behind it".to_owned(),
+        ));
+    }
+    // The set-up's wait began before `asked`, so the check, which waited
+    // behind it, answers within the bound after it, give or take the moment
+    // that the answer takes.
+    let waited = answered.duration_since(asked);
+    if waited > BOUND + time_limit(ANSWER) {
+        return Err(TooLate(format!("the readiness check took {waited:?}")));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_set_up_held_up_by_a_reader_gives_up_in_time_and_keeps_the_migrations() {
     with_empty_database(|url| async move {
@@ -485,75 +587,13 @@ async fn a_set_up_held_up_by_a_reader_gives_up_in_time_and_keeps_the_migrations(
             .await
             .expect("read the table");
 
-        // The command runs as production's migrate Job runs it, before every
-        // deployment, with no migration pending.
-        let started = Instant::now();
-        let migrate_url = url.clone();
-        let mut migrate = tokio::task::spawn_blocking(move || {
-            run_in_production(&migrate_url, &["db", "migrate"])
-        });
-        // Its set-up asks for the table and waits behind the holder. Each
-        // watch of `pg_locks` races what it watches, so that a command or a
-        // check that ends before it is seen waiting fails with its own
-        // message, not with the bound's timeout below.
-        tokio::select! {
-            () = wait_for_lock_request(&db, LockRequest::QueueTable("AccessExclusiveLock")) => {}
-            run = &mut migrate => panic!(
-                "`db migrate` ended before its set-up was seen waiting for the table: {}",
-                stderr_of(run)
-            ),
-        }
-        let asked = Instant::now();
-        // Then a readiness check comes in. Its queue ping waits behind the
-        // set-up, and the check answers once the set-up has given up.
-        let mut readiness = Box::pin(async {
-            let response = probe.get("/_readiness").await;
-            (response, Instant::now())
-        });
-        tokio::select! {
-            () = wait_for_lock_request(&db, LockRequest::QueueTable("AccessShareLock")) => {}
-            (response, _) = &mut readiness => panic!(
-                "the readiness check answered {} before it was seen waiting behind the set-up",
-                response.status_code()
-            ),
-            run = &mut migrate => panic!(
-                "`db migrate` ended before the readiness check was seen waiting behind it: {}",
-                stderr_of(run)
-            ),
-        }
-        // Without the bound, the check would wait as long as the holder.
-        let (readiness, answered) = timeout(time_limit(BOUND + SLACK), readiness)
-            .await
-            .expect("the readiness check answers within the bound");
-        assert_eq!(readiness.status_code(), StatusCode::OK);
-        // The set-up's wait began before `asked`, so the check, which waited
-        // behind it, answers within the bound after it, give or take the
-        // moment that the answer takes.
-        let waited = answered.duration_since(asked);
-        assert!(waited <= BOUND + time_limit(ANSWER), "{waited:?}");
-
-        let run = migrate.await.expect("the command ran");
-        let took = started.elapsed();
-        // It gave up after its bound, and exited right after that.
-        let exited = asked.elapsed();
-        assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
-        assert!(took >= BOUND, "{took:?}");
-        assert!(exited <= time_limit(BOUND + SLACK), "{exited:?}");
-        assert!(run.stderr.starts_with(SET_UP_FAILED), "{}", run.stderr);
-        for part in [
-            "the set-up waited 2000 ms (settings.job_queue.setup_lock_timeout_ms) for a lock in \
-             vain and gave up",
-            "It takes an ACCESS EXCLUSIVE lock on pg_loco_queue",
-            "(ADR 0076)",
-            "the table is as it was",
-            "The migrations stay applied.",
-            "run `db migrate` again",
-        ] {
-            assert!(run.stderr.contains(part), "{part}: {}", run.stderr);
-        }
-        assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
-        assert_all_migrations_applied(&db).await;
-        assert_eq!(queue_table_shape(&db).await, shape);
+        stage(async || {
+            let outcome = set_up_with_a_check_behind(&url, &db, &probe).await;
+            assert_all_migrations_applied(&db).await;
+            assert_eq!(queue_table_shape(&db).await, shape);
+            outcome
+        })
+        .await;
 
         // Once the holder has ended, the next `db migrate` applies nothing
         // and sets the table up, changing nothing.

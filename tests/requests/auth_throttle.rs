@@ -59,7 +59,7 @@ use tracing::{
 
 use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
-    hashing_cost::assert_same_hashing_cost,
+    hashing_cost::{count_hashes_of, password_check},
     test_server, with_app_at, with_server_at,
 };
 
@@ -555,11 +555,12 @@ async fn a_right_password_that_fails_late_costs_what_a_wrong_one_costs() {
     with_server_at(instant(), |server, ctx, _clock| async move {
         account(&ctx).await;
         refuse_throttle_writes(&ctx, "login_throttle_accounts").await;
-        assert_same_hashing_cost(&[PASSWORD, WRONG], async |password| {
+        let count = count_hashes_of(&ctx);
+        for password in [PASSWORD, WRONG] {
             let response = sign_in(&server, LOGIN, KNOWN, password).await;
             assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        })
-        .await;
+            assert_eq!(count.take(), password_check(), "{password}");
+        }
     })
     .await;
 }

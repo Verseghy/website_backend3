@@ -307,7 +307,10 @@ pub async fn issue_temporary_password(
     }
     let password = new_temporary_password()?;
     let text = password.as_str().to_owned();
-    let password_hash = match hashing.run(move || users::hash_password(&text)).await? {
+    let password_hash = match hashing
+        .run_with(move |hasher| hasher.hash_argon2id(&text))
+        .await?
+    {
         Ok(hash) => hash?,
         Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
     };
@@ -427,7 +430,7 @@ pub async fn reset_password(
         Ok(None) => return refused_link(attempt).await,
         Err(refusal) => return Ok(refusal),
     }
-    let hashed = hashing.run(move || users::hash_password(&new_password));
+    let hashed = hashing.run_with(move |hasher| hasher.hash_argon2id(&new_password));
     let password_hash = match hashed.await? {
         Ok(hash) => hash?,
         Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),

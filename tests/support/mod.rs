@@ -35,11 +35,12 @@
 //!   §2).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
-//! - [`hashing_cost`]: the checks of the password hashing that a path spends,
-//!   in CPU time: that several paths of a few hashes spend the same, and that
-//!   a path of many hashes, counted elsewhere, spends at least half of them.
+//! - [`hashing_cost`]: a hasher that counts, for the tests that several paths
+//!   compute the same password hashes.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
 //!   test's database slow to answer.
+//! - [`staged`]: a scene that a test stages while a lock wait of backend3
+//!   runs out, once more when a busy machine was too late for it.
 //! - [`vacuum_truncate`]: the tables that vacuum must not truncate, rows
 //!   that each takes, and their storage parameters as the catalog holds
 //!   them, for the tests of the migration that sets them.
@@ -64,6 +65,7 @@ pub mod safety_net;
 pub mod session_refresh;
 pub mod sitemap_xml;
 pub mod slow_database;
+pub mod staged;
 pub mod stale_save;
 mod time_limit;
 pub mod trash;
@@ -824,8 +826,9 @@ pub enum LockRequest {
 ///
 /// A request that lasts only for the set-up's bound can end between two
 /// polls. So a caller races this wait with the operation that it watches
-/// (`tokio::select!`), and fails with a message of its own when that
-/// operation ends first, instead of waiting here for a request that is gone.
+/// (`tokio::select!`), and, when that operation ends first, fails with a
+/// message of its own or stages the scene again ([`staged`]), instead of
+/// waiting here for a request that is gone.
 ///
 /// - `db`: a connection to the test's database, other than the waiting one.
 /// - `request`: the lock that some session waits for.
