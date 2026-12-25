@@ -138,9 +138,7 @@ describe("ResetPasswordPage", () => {
     ])
 
     await userEvent.click(screen.getByRole("link", { name: "Bejelentkezés" }))
-    expect(
-      await screen.findByTestId("sign-in-page", {}, { timeout: 15_000 })
-    ).toBeInTheDocument()
+    expect(await screen.findByTestId("sign-in-page")).toBeInTheDocument()
     expect(router.state.location).toMatchObject({
       pathname: "/admin/login",
       hash: "",

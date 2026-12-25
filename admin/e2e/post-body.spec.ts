@@ -110,6 +110,7 @@ test.describe("the body of a post", () => {
     await page
       .getByRole("button", { name: "2. szintű címsor", exact: true })
       .click()
+    await expect(body).toBeFocused()
     await page.keyboard.press("End")
     await page.keyboard.press("Enter")
     await page.keyboard.type("A heti órák:")
@@ -117,6 +118,9 @@ test.describe("the body of a post", () => {
     await page
       .getByRole("menuitem", { name: "Táblázat beszúrása", exact: true })
       .click()
+    // The menu gives the focus back a moment after it closes, and until then
+    // the keys, Tab among them, would go to the menu.
+    await expect(body).toBeFocused()
     // The cursor is in the first header cell; Tab goes to the next cell.
     await page.keyboard.type("Nap")
     await page.keyboard.press("Tab")

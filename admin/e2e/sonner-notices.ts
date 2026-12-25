@@ -25,7 +25,7 @@
  * screen first.
  *
  * They fail on a press that does not close the notice only when the notice
- * outlasts their wait for its going (the assertion's 5 seconds): a refusal,
+ * outlasts their wait for its going ({@link CLOSED_WITHIN_MS}): a refusal,
  * which stays until it is closed, or a delete's notice, which stays 10
  * seconds, closed soon after it showed. Focus does not pause sonner's timer
  * (sonner 2.0.8 pauses it only while the pointer spreads the stack or presses
@@ -40,6 +40,13 @@ import { expect, type Locator, type Page } from "@playwright/test"
 
 /** The attribute that sonner gives each notice's element. */
 const NOTICE_SELECTOR = "[data-sonner-toast]"
+
+/**
+ * How long a closed notice may take to go: well under the 10 seconds after
+ * which a delete's notice goes by itself, so shorter than `expect`'s limit
+ * (`playwright.config.ts`), which would pass a press that did nothing.
+ */
+const CLOSED_WITHIN_MS = 5_000
 
 /** The accessible name of a notice's close button (`ra.action.close`). */
 const CLOSE_LABEL = "Bezárás"
@@ -95,7 +102,7 @@ export async function closeShownNotice(notice: Locator): Promise<void> {
   await close.focus()
   await expect(close).toBeFocused()
   await notice.page().keyboard.press("Enter")
-  await expect(notice).toHaveCount(0)
+  await expect(notice).toHaveCount(0, { timeout: CLOSED_WITHIN_MS })
 }
 
 /**

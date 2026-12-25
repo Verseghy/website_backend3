@@ -278,6 +278,31 @@ describe("RecordPicker with several records", () => {
     expect(screen.queryByRole("option")).toBeNull()
   })
 
+  it("marks the list as busy until the server has answered for the search box's term, before the first answer too", async () => {
+    const answers = new Map<unknown, () => void>()
+    mount([], {
+      getList: ({ filter }) =>
+        new Promise((resolve) => {
+          answers.set((filter as { readonly q?: string }).q, () => {
+            resolve({ data: ROWS.slice(0, 1), total: 1 })
+          })
+        }),
+    })
+    await userEvent.click(opener())
+    const list = await screen.findByRole("listbox", { name: picker.offered })
+    expect(list).toHaveAttribute("aria-busy", "true")
+    await userEvent.type(await searchBox(), "zs")
+    await waitFor(() => {
+      expect(answers.has("zs")).toBe(true)
+    })
+    expect(list).toHaveAttribute("aria-busy", "true")
+    answers.get("zs")?.()
+    await waitFor(() => {
+      expect(list).toHaveAttribute("aria-busy", "false")
+    })
+    expect(screen.getAllByRole("option")).toHaveLength(1)
+  })
+
   it("moves the highlight with the arrow keys, and stops at both ends", async () => {
     mount([], {
       getList: () => Promise.resolve({ data: ROWS.slice(0, 3), total: 3 }),

@@ -31,7 +31,7 @@
  */
 import { createServer } from "node:http"
 
-import type { Locator, Page } from "@playwright/test"
+import type { Locator, Page, Response } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
@@ -605,6 +605,31 @@ test.describe("turning two-factor sign-in on and off", () => {
   }
 
   /**
+   * Presses a button and waits for the server's answer, however long it takes:
+   * the test's own limit is the only one. The server hashes ten recovery codes
+   * for a new set, and checks a typed one against all ten, which takes the
+   * debug build seconds, and more than five on a loaded machine. The page
+   * shows the answer at once, so what the caller expects of the page next
+   * does not wait for the hashing.
+   *
+   * @param page - the test's page.
+   * @param button - the button, whose press sends one request to `path`.
+   * @param path - the path of the request.
+   * @returns the answer, refused or not.
+   */
+  async function answerTo(
+    page: Page,
+    button: Locator,
+    path: string
+  ): Promise<Response> {
+    const answer = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === path
+    )
+    await button.click()
+    return answer
+  }
+
+  /**
    * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
    * password and the first code (ADR 0069), and saves the first recovery
    * codes.
@@ -628,7 +653,9 @@ test.describe("turning two-factor sign-in on and off", () => {
     await section
       .locator('input[name="code"]')
       .fill(totpCode(secret, Date.now()))
-    await section.getByRole("button", { name: "Megerősítés" }).click()
+    const confirm = section.getByRole("button", { name: "Megerősítés" })
+    const answer = await answerTo(page, confirm, CONFIRM)
+    expect(answer.status()).toBe(200)
     await expect(section).toContainText("be van kapcsolva")
     return { secret, codes: await savedCodes(section) }
   }
@@ -773,10 +800,10 @@ test.describe("turning two-factor sign-in on and off", () => {
     // The server's hashing takes most of this test's time, and no step can go:
     // each of the five recovery codes that it tries costs ten Argon2id
     // verifications, whatever the code (`src/domain/recovery_codes.rs`), each
-    // of the two sets ten hashes, and seven steps check the password. That is
-    // most of the 22 seconds that it takes on a slow machine, and on a loaded
-    // one it took 33, more than the default of 30, so it gets three times
-    // that.
+    // of the two sets ten hashes, and seven steps check the password. So each
+    // of those presses waits for its answer (`answerTo`), and the test has
+    // three times the time of the others: where one answer takes the server six
+    // seconds, as on a busy machine, the whole test takes over 90.
     test.slow()
     await signIn(page)
     const { secret, codes } = await turnOn(page)
@@ -787,8 +814,9 @@ test.describe("turning two-factor sign-in on and off", () => {
       .getByRole("button", { name: "Helyreállító kódot használok" })
       .click()
     const recovery = page.getByLabel("Helyreállító kód")
+    const signInWith = page.getByRole("button", { name: "Bejelentkezés" })
     await recovery.fill(codes[0].toUpperCase())
-    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    expect((await answerTo(page, signInWith, TOTP)).status()).toBe(200)
     await expect(page.getByTestId("dashboard")).toBeVisible()
 
     // The same code again is refused, and another of the set signs in.
@@ -797,14 +825,14 @@ test.describe("turning two-factor sign-in on and off", () => {
       .getByRole("button", { name: "Helyreállító kódot használok" })
       .click()
     await recovery.fill(codes[0])
-    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    expect((await answerTo(page, signInWith, TOTP)).status()).toBe(401)
     await expect(page.getByRole("alert")).toContainText(
       "A helyreállító kód hibás, vagy már felhasználtad."
     )
     // What was typed stays for a fix.
     await expect(recovery).toHaveValue(codes[0])
     await recovery.fill(codes[1].replace("-", ""))
-    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    expect((await answerTo(page, signInWith, TOTP)).status()).toBe(200)
     await expect(page.getByTestId("dashboard")).toBeVisible()
 
     // A new set with the password and the app's code; the session holds.
@@ -819,11 +847,8 @@ test.describe("turning two-factor sign-in on and off", () => {
     await section
       .locator('input[name="code"]')
       .fill(totpCode(secret, Date.now() + STEP_MS))
-    const regenerated = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === RECOVERY_CODES
-    )
-    await section.getByRole("button", { name: "Új kódok kérése" }).click()
-    const answer = await regenerated
+    const regenerate = section.getByRole("button", { name: "Új kódok kérése" })
+    const answer = await answerTo(page, regenerate, RECOVERY_CODES)
     expect(answer.status()).toBe(200)
     // No new cookie: every session holds.
     expect(await answer.headerValue("set-cookie")).toBeNull()
@@ -842,7 +867,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     await password.fill(SEED_ACCOUNT.password)
     await turnOffWith.fill(codes[2])
     const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
-    await turnOff.click()
+    expect((await answerTo(page, turnOff, DISABLE)).status()).toBe(401)
     await expect(
       section.getByText("A helyreállító kód hibás, vagy már felhasználtad.", {
         exact: false,
@@ -850,7 +875,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     ).toBeVisible()
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await turnOffWith.fill(fresh[9])
-    await turnOff.click()
+    expect((await answerTo(page, turnOff, DISABLE)).status()).toBe(204)
     await expect(
       page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
         exact: false,

@@ -87,6 +87,9 @@ async function pick(
   await page.getByRole("button", { name: button, exact: true }).click()
   const search = page.getByRole("combobox", { name: "Keresés név szerint" })
   await search.fill(name)
+  // The search's answer first, as in `menu-items.spec.ts`: the list before it
+  // may offer the same one record, but takes no Enter.
+  await expect(page.getByRole("listbox")).toHaveAttribute("aria-busy", "false")
   await expect(page.getByRole("option")).toHaveText([name])
   await search.press("Enter")
   await expect(
@@ -501,6 +504,10 @@ test.describe("the post forms", () => {
   test("publish, feature and unpublish a post, which a writer cannot change", async ({
     page,
   }) => {
+    // Four saves and two reloads of the form: with the browser slowed four
+    // times on a busy machine that took from 57 to 100 seconds, so it gets three
+    // times the default.
+    test.slow()
     const { title, color } = inputs(page)
     const tab = page.getByRole("tab", { name: "Közzététel", exact: true })
     const published = page.getByRole("switch", { name: "Közzétéve" })
