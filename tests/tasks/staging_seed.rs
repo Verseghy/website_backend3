@@ -339,6 +339,10 @@ const NOT_GUARDED: &[(&str, &str)] = &[
         "each row belongs to an account, and `users` is guarded",
     ),
     (
+        "public_read_counts",
+        "the public API's read counts, which any visitor's request adds to",
+    ),
+    (
         "user_recovery_codes",
         "each row belongs to an account, and `users` is guarded",
     ),

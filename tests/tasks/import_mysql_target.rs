@@ -138,6 +138,11 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
         "the one-time reset links, which are issued in backend3 only",
     ),
     (
+        "public_read_counts",
+        "the public reads per day, which only the public API's answers add to (ADR 0019 §6): the \
+         legacy database counts none, and a count before the import says nothing about it",
+    ),
+    (
         "site_settings",
         "the release-1 settings record (ADR 0019 §5), which the cut-over seed writes after the \
          import, never the import itself",

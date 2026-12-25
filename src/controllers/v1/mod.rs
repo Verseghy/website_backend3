@@ -88,6 +88,9 @@
 //!   a time, `GET /api/v1/posts/search`, those that contain a term, and
 //!   `GET /api/v1/posts/{id}`, one published post, or a draft to the holder
 //!   of its preview token (public-api.md §7.1 to §7.3).
+//! - [`read_count`]: no route, but the layer that counts the reads of one post
+//!   and of one page (public-api.md §15), which `App::after_routes` puts around
+//!   Loco's middleware stack, and the note that the two handlers leave for it.
 //! - [`site_settings`]: `GET /api/v1/settings`, the site settings
 //!   (public-api.md §7.16).
 //!
@@ -139,6 +142,7 @@ pub mod notices;
 pub mod openapi;
 pub mod pages;
 pub mod posts;
+pub mod read_count;
 pub mod site_settings;
 
 /// The `Access-Control-Allow-Origin` value of every `/api/v1` response

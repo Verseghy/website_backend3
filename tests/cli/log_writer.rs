@@ -47,7 +47,7 @@ fn free_ports() -> [u16; 2] {
 }
 
 /// The response to one `GET`, over a connection that the server closes.
-async fn get(port: u16, path: &str) -> io::Result<String> {
+pub(super) async fn get(port: u16, path: &str) -> io::Result<String> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     timeout(time_limit(PATIENCE), async {
@@ -113,11 +113,12 @@ impl Reader {
 }
 
 /// A server started as the image starts it; killed when dropped.
-struct Server {
+pub(super) struct Server {
     child: Child,
     /// Taken when the server stops.
     reader: Option<Reader>,
-    http: u16,
+    /// The port of the application.
+    pub(super) http: u16,
     metrics: u16,
 }
 
@@ -132,7 +133,7 @@ impl Server {
     /// Starts a server on the test's own database, waits until it answers,
     /// and stops reading its log. Another process can take a free port first;
     /// the server then refuses to start, and this tries other ports.
-    async fn start(ctx: &AppContext, log_level: &str) -> Self {
+    pub(super) async fn start(ctx: &AppContext, log_level: &str) -> Self {
         for _ in 0..5 {
             let [http, metrics] = free_ports();
             let mut child = Command::new(env!("CARGO_BIN_EXE_backend3-cli"))
@@ -178,7 +179,7 @@ impl Server {
 
     /// Asks the server to stop as the kubelet does, reads its log again, and
     /// returns the exit status and the whole log, without colours.
-    async fn stop(mut self) -> (ExitStatus, String) {
+    pub(super) async fn stop(mut self) -> (ExitStatus, String) {
         kill_process(Pid::from_child(&self.child), Signal::TERM).expect("SIGTERM");
         let Reader { resume, log, .. } = self.reader.take().expect("a reader");
         drop(resume);

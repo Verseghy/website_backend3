@@ -158,7 +158,7 @@ fn resanitized(ctx: &AppContext) -> u64 {
 
 /// Sets page `id`'s body to `content` by SQL, as an out-of-band write would,
 /// leaving its policy and its tag as they were.
-async fn out_of_band(ctx: &AppContext, id: i64, content: &str) {
+pub(super) async fn out_of_band(ctx: &AppContext, id: i64, content: &str) {
     write(
         ctx,
         &format!("UPDATE pages SET content = '{content}' WHERE id = {id}"),

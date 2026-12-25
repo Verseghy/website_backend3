@@ -77,7 +77,7 @@ fn with_query(id: i64, query: &str) -> String {
 
 /// The path of the preview of post `id` with `token`, encoded as the public
 /// website sends it.
-fn preview_path(id: i64, token: &str) -> String {
+pub(super) fn preview_path(id: i64, token: &str) -> String {
     let query: String = form_urlencoded::Serializer::new(String::new())
         .append_pair("token", token)
         .finish();
@@ -122,7 +122,7 @@ async fn preview_of(server: &TestServer, id: i64, token: &str) -> Value {
 /// All of an answer but the two headers that differ between any two answers,
 /// the request id and `Date`, which changes with every second: the status,
 /// the other headers in order and the body's bytes.
-fn whole(response: &TestResponse) -> Answer {
+pub(super) fn whole(response: &TestResponse) -> Answer {
     let mut answer = Answer::of("the request".to_owned(), response);
     let before = answer.headers.len();
     answer

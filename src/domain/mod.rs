@@ -87,6 +87,7 @@ pub mod public_pages;
 pub mod public_posts;
 pub mod public_urls;
 pub mod queue_setup;
+pub mod read_count;
 pub mod recovery_codes;
 pub mod release1_seed;
 pub mod revision;

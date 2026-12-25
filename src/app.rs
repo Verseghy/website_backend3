@@ -41,7 +41,9 @@
 //!   body over the same sanitiser and permits, with its metrics
 //!   ([`ContentServing`], [`ReadMetrics`]), the places under
 //!   which the sign-ins and the public searches use the database pool
-//!   ([`SignInConnections`], [`SearchConnections`]), and
+//!   ([`SignInConnections`], [`SearchConnections`]), the public reads that
+//!   were counted and not yet written, with the metric of the failed flushes
+//!   ([`ReadCounts`], [`FlushFailures`], public-api.md §15), and
 //!   the admin origin (`settings.admin_auth.origin`), which the admin route
 //!   table's guard reads for the `Origin` check of cookie-authenticated
 //!   writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry
@@ -92,15 +94,18 @@
 //!   layer that drops a client's `x-request-id` header, so that Loco makes
 //!   the id of every request itself
 //!   ([`controllers::request_id::without_client_request_id`]; research:
-//!   DECISIONS R23 (D119)), then adds the fallback `/storage` router when
-//!   `settings.media.serve_storage` is on (ADR 0015 §4), outside Loco's
-//!   middleware stack and that layer, and then wraps the finished router,
-//!   middleware stack and `/storage` included, in the HTTP request metrics
-//!   layer.
+//!   DECISIONS R23 (D119)), then in the layer that counts the public reads of
+//!   posts and pages by their final answers
+//!   ([`count_reads`], public-api.md §15), then adds the fallback `/storage`
+//!   router when `settings.media.serve_storage` is on (ADR 0015 §4), outside
+//!   Loco's middleware stack and those layers, and then wraps the finished
+//!   router, middleware stack and `/storage` included, in the HTTP request
+//!   metrics layer.
 //! - `serve` puts [`trim_trailing_slash`] in front of the finished router,
 //!   so `/api/v1/posts/` is served exactly like `/api/v1/posts`
 //!   (public-api.md DEC-10, open item O-2), and runs the `/metrics` listener
-//!   of `settings.metrics` next to it ([`serve_until`]).
+//!   of `settings.metrics` and the loop that writes the public read counts to
+//!   the database next to it ([`serve_until`]).
 //! - `seed` creates the invented account of the development, test and E2E
 //!   seed, with the `admin` role, and refuses every other environment,
 //!   production and staging included (`domain::seed`, ADR 0040).
@@ -157,7 +162,10 @@ use loco_rs::{
 };
 use migration::Migrator;
 use prometheus_client::registry::Registry;
-use tokio::{net::TcpListener, sync::watch};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, watch},
+};
 use tower::Layer;
 use tower_http::normalize_path::{NormalizePath, NormalizePathLayer};
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
@@ -188,7 +196,11 @@ use crate::{
         request_log::RequestLog,
         row_warnings::{ROW_WARNING_CAPACITY, RowWarnings},
         storage,
-        v1::{caching::NotModifiedCors, media::PublicMedia},
+        v1::{
+            caching::NotModifiedCors,
+            media::PublicMedia,
+            read_count::{count_reads, read_counts},
+        },
     },
     domain::{
         clock::Clock,
@@ -209,6 +221,7 @@ use crate::{
         menu_items, notices, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
+        public_read_counts::{self, ReadCounts},
         search_connections::SearchConnections,
         sign_in_connections::SignInConnections,
         site_settings,
@@ -218,7 +231,10 @@ use crate::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
     workers::{
-        delete_owned_files::OwnedFiles, generate_sitemap::Sitemap, purge_media_trash::MediaTrash,
+        delete_owned_files::OwnedFiles,
+        generate_sitemap::Sitemap,
+        purge_media_trash::MediaTrash,
+        read_count_flush::{FLUSH_INTERVAL, FLUSH_LIMITS, FlushFailures, ReadCountFlush},
         read_only_queue,
     },
 };
@@ -522,13 +538,15 @@ pub async fn bind_metrics_listener(settings: &MetricsSettings) -> Result<Metrics
 
 /// Serves the application router on `http` and [`metrics::router`] on
 /// `metrics_listener` until `shutdown` resolves, then shuts both down
-/// gracefully.
+/// gracefully, and writes the public read counts meanwhile and at the end.
 ///
 /// - `http`: the HTTP server's listener.
 /// - `app`: the router Loco built; [`trim_trailing_slash`] goes in front of
 ///   it, with the client address as connect info, as in Loco's `serve`.
 /// - `metrics_listener`: the listener of `settings.metrics`.
 /// - `metrics`: the registry that the metrics listener serves.
+/// - `read_counts`: the loop that writes the public read counts
+///   (public-api.md §15).
 /// - `shutdown`: resolves when the process should stop (Loco's
 ///   `shutdown_signal`, or a channel in tests).
 /// - `on_shutdown`: `Hooks::on_shutdown`.
@@ -540,6 +558,12 @@ pub async fn bind_metrics_listener(settings: &MetricsSettings) -> Result<Metrics
 /// `tokio::spawn` (ADR 0008 "Enforcement", ADR 0016 §3); an initializer's
 /// `before_run` would need a spawn, because Loco awaits it before serving.
 ///
+/// The loop of the read counts runs beside them in the same way. It is told
+/// to stop when both servers have ended, also by an error, so its last flush
+/// has the reads of the requests that were open at the signal. It returns
+/// soon after ([`ReadCountFlush::run_until`]) and has no error to return, so
+/// it decides nothing about the outcome.
+///
 /// # Errors
 ///
 /// Returns the I/O error of the server that failed first; the other is
@@ -549,6 +573,7 @@ pub async fn serve_until(
     app: AxumRouter,
     metrics_listener: MetricsListener,
     metrics: Metrics,
+    read_counts: ReadCountFlush,
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
@@ -569,8 +594,21 @@ pub async fn serve_until(
             // server's future; the metrics listener stops then as well.
             let _ = metrics_stopping.wait_for(|stopping| *stopping).await;
         });
-    tokio::try_join!(http_server.into_future(), metrics_server.into_future())?;
-    Ok(())
+    let (served, stopped) = oneshot::channel::<()>();
+    let servers = async move {
+        let outcome = tokio::try_join!(http_server.into_future(), metrics_server.into_future());
+        // Resolves the loop's `stopped`, as would dropping this future.
+        drop(served);
+        outcome
+    };
+    let (outcome, ()) = tokio::join!(
+        servers,
+        read_counts.run_until(async {
+            // Always an error, that of the dropped sender: nothing is sent.
+            let _ = stopped.await;
+        })
+    );
+    outcome.map(|((), ())| ())
 }
 
 /// How many CPUs this process may use: the smallest of the machine's count,
@@ -606,6 +644,34 @@ fn log_pool_shares(max_connections: u32) {
              database.max_connections to {SMALLEST_SHARED_POOL} or more"
         );
     }
+}
+
+/// The loop that writes this context's public read counts, with the interval
+/// and the limits of a running server. `App::serve` runs it in
+/// [`serve_until`].
+///
+/// - `ctx`: the app context, which holds the counts that the requests add to,
+///   the pool, and the metric that `/metrics` exposes.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries no counts or no metric. A loop
+/// with counts or a metric of its own would write nothing, or hide its
+/// failures, without a word, so the server refuses to start instead.
+pub fn read_count_flush(ctx: &AppContext) -> Result<ReadCountFlush> {
+    let failures = ctx.shared_store.get::<FlushFailures>().ok_or_else(|| {
+        Error::string(
+            "the metric of the failed read count flushes is missing from the shared store; \
+             App::after_context registers it, so this context was not built by App::boot",
+        )
+    })?;
+    Ok(ReadCountFlush::new(
+        ctx.db.clone(),
+        read_counts(ctx)?,
+        failures,
+        FLUSH_INTERVAL,
+        FLUSH_LIMITS,
+    ))
 }
 
 /// The [`Metrics`] that `after_context` put into the shared store.
@@ -664,8 +730,9 @@ impl Hooks for App {
     /// stored body with its metrics ([`ContentServing`], [`ReadMetrics`]) and
     /// the sign-ins' and the public searches' shares of the database pool
     /// ([`SignInConnections`], [`SearchConnections`]), one set of each per process,
-    /// and the admin origin of `settings.admin_auth.origin`
-    /// ([`set_admin_origin`]). On a read-only database it also replaces the
+    /// the public read counts with the metric of their failed flushes
+    /// ([`ReadCounts`], [`FlushFailures`]), and the admin origin of
+    /// `settings.admin_auth.origin` ([`set_admin_origin`]). On a read-only database it also replaces the
     /// job queue, whose set-up would end the start there
     /// ([`read_only_queue::install`]).
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
@@ -684,6 +751,12 @@ impl Hooks for App {
         // The log lines that were not written, which `serve` hands to the log.
         ctx.shared_store
             .insert(DroppedLines::register(&mut registry));
+        // The public reads that this process counts, and the metric of the
+        // flushes that could not write them (public-api.md §15). Only a server
+        // counts and flushes; in a task both stay empty.
+        ctx.shared_store.insert(ReadCounts::default());
+        ctx.shared_store
+            .insert(FlushFailures::register(&mut registry));
         // The drift canary's family, which the content sanitiser below counts
         // (ADR 0013 §5).
         let canary = CanaryMetrics::register(&mut registry);
@@ -858,9 +931,9 @@ impl Hooks for App {
 
     /// Serves the router like Loco's default `serve` (same listener, connect
     /// info and graceful shutdown), with [`trim_trailing_slash`] in front of
-    /// it, and `/metrics` on the listener of `settings.metrics`
-    /// ([`serve_until`]). From the first request to the last, the log lines
-    /// are queued ([`LogWriter::queue`]).
+    /// it, `/metrics` on the listener of `settings.metrics`, and the loop that
+    /// writes the public read counts ([`serve_until`]). From the first request
+    /// to the last, the log lines are queued ([`LogWriter::queue`]).
     async fn serve(app: AxumRouter, ctx: &AppContext, serve_params: &ServeParams) -> Result<()> {
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let metrics = shared_metrics(ctx)?;
@@ -894,6 +967,7 @@ impl Hooks for App {
             app,
             metrics_listener,
             metrics,
+            read_count_flush(ctx)?,
             shutdown_signal(),
             async move { Self::on_shutdown(&shutdown_ctx).await },
         )
@@ -936,7 +1010,8 @@ impl Hooks for App {
     }
 
     /// Wraps Loco's router in the layer that drops a client's `x-request-id`
-    /// ([`controllers::request_id::without_client_request_id`]), adds the
+    /// ([`controllers::request_id::without_client_request_id`]) and in the one
+    /// that counts the public reads ([`count_reads`]), adds the
     /// fallback `/storage` router when `settings.media.serve_storage` is on
     /// ([`storage::mount`], ADR 0015 §4), then wraps everything in the HTTP
     /// request metrics layer ([`metrics::with_http_metrics`]).
@@ -945,16 +1020,19 @@ impl Hooks for App {
     /// (loco-rs 1.4.0 `boot::setup_routes`), so the request id layer sits
     /// outside Loco's middlewares: the header is gone before Loco's
     /// `request_id` middleware reads it, and Loco makes a UUID v4 for every
-    /// request (research: DECISIONS R23 (D119)). The `/storage` routes are
-    /// merged after it and stay outside both: no body limit, request
-    /// timeout, `etag`, compression or request id layer reaches them, and
-    /// they carry no request id to drop. The metrics layer comes last and
-    /// stays the outermost, so it times everything inside and counts
-    /// `/storage` requests too.
+    /// request (research: DECISIONS R23 (D119)). The layer of the read counts
+    /// is outside it too, so that it counts by the status that leaves the
+    /// stack, a `304` of the `etag` middleware included (public-api.md §15).
+    /// The `/storage` routes are merged after them and stay outside all: no
+    /// body limit, request timeout, `etag`, compression or request id layer
+    /// reaches them, and they carry no request id to drop. The metrics layer
+    /// comes last and stays the outermost, so it times everything inside and
+    /// counts `/storage` requests too.
     async fn after_routes(router: AxumRouter, ctx: &AppContext) -> Result<AxumRouter> {
         let metrics = shared_metrics(ctx)?;
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let router = controllers::request_id::without_client_request_id(router);
+        let router = count_reads(router, ctx)?;
         let router = storage::mount(router, &settings.media);
         Ok(metrics::with_http_metrics(router, metrics.http().clone()))
     }
@@ -1053,7 +1131,9 @@ impl Hooks for App {
     /// its dish. All but the two join tables also reference `users` (the
     /// audit columns), which this leaves alone. The sign-in throttle's
     /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
-    /// reference nothing, and without their rows every lock is simply over.
+    /// reference nothing, and without their rows every lock is simply over. So
+    /// does `public_read_counts`, whose counts name posts and pages by id
+    /// without referencing them (ADR 0019 §6).
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
@@ -1072,6 +1152,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, notices::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
+        truncate_table(&ctx.db, public_read_counts::Entity).await?;
         Ok(())
     }
 

@@ -14,6 +14,7 @@ mod menu_items;
 mod notices;
 mod pages;
 mod posts;
+mod public_read_counts;
 mod revisions;
 mod search_support;
 mod site_settings;
