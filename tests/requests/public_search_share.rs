@@ -78,7 +78,7 @@ use crate::support::{
 };
 
 /// The size of production's pool (config/production.yaml).
-const POOL: u32 = 5;
+pub(super) const POOL: u32 = 5;
 
 /// A wait for a place that ends within a test.
 const SHORT: Duration = Duration::from_millis(300);
@@ -87,7 +87,7 @@ const SHORT: Duration = Duration::from_millis(300);
 /// health routes, `/api/v1` and the browser sign-in. The searches and the
 /// sign-ins get the shares that a pool of `size` connections gives them, and
 /// wait `wait` for a place.
-fn app_on(
+pub(super) fn app_on(
     ctx: &AppContext,
     pool: &DatabaseConnection,
     size: u32,
@@ -420,15 +420,10 @@ async fn a_search_is_busy_while_other_requests_hold_the_whole_pool() {
             drop(guard);
             assert_busy(&server, &busy).await;
             // The framework logs every 5xx answer inside its own span, which
-            // holds the address with its query (`controllers::logger` keeps
-            // only preview tokens from it), so that line holds the term.
-            // backend3's own two do not, their spans included.
-            let (framework, own): (Vec<_>, Vec<_>) = log
-                .take()
-                .into_iter()
-                .partition(|(_, line)| line["target"] == "tower_http::trace::on_failure");
-            assert_eq!(framework.len(), 1, "{framework:?}");
-            let messages: Vec<_> = own
+            // gets the address without the query (`controllers::logger`), so
+            // no line holds the term.
+            let lines = log.take();
+            let messages: Vec<_> = lines
                 .iter()
                 .map(|(_, line)| (&line["level"], &line["fields"]["message"]))
                 .collect();
@@ -436,10 +431,11 @@ async fn a_search_is_busy_while_other_requests_hold_the_whole_pool() {
                 json!(messages),
                 json!([
                     ["WARN", "a search found no free database connection"],
+                    ["ERROR", "response failed"],
                     ["INFO", "request answered"],
                 ])
             );
-            for (text, _) in &own {
+            for (text, _) in &lines {
                 assert!(!text.contains("titkos"), "{text}");
             }
             other.rollback().await.expect("give the connection back");

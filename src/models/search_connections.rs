@@ -23,14 +23,13 @@
 //!   ADR 0130 §3 accepts this as an exception to ADR 0016 §3 (research:
 //!   DECISIONS R88 (D397)).
 //!
-//! **The warning here holds no term.** Loco's request span holds the address
-//! with its query, the visitor's term included, and stands beside every line
-//! that is logged inside it: `crate::controllers::logger` keeps only preview
-//! tokens from it. The read therefore runs outside that span, and the warning
-//! about a pool without a free connection is logged there. That is true of
-//! this warning only: the framework logs every `5xx` answer, the `503` of a
-//! refused search included, at `ERROR` inside its span ("response failed"),
-//! so the term is in that line (ADR 0130 §5).
+//! **No line of a refused search holds its term.** The warning about a pool
+//! without a free connection names the failure only, and the read logs it
+//! outside the request's span. The framework logs every `5xx` answer, the
+//! `503` of a refused search included, inside that span ("response failed"),
+//! which holds the request's address: `crate::controllers::logger` gives it
+//! the address of a search without the query. When ADR 0130 was written that
+//! line still had the term (its §5).
 
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -93,8 +92,8 @@ impl SearchConnections {
         let read = async move {
             read.await.inspect_err(|error| {
                 if is_pool_timeout(error) {
-                    // Here and not where the refusal is answered: this thread
-                    // is outside the request's span, which holds the term.
+                    // Here, where the error is known; the refusal that the
+                    // request answers has only the time to wait.
                     tracing::warn!(%error, "a search found no free database connection");
                 }
             })

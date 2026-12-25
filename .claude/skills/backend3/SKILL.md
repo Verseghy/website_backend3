@@ -631,9 +631,9 @@ public DTOs and operations that steps 2 and 5 follow.
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
    with `format::json`, which sets neither. A query parameter that carries a
-   secret, as the preview `token`, must not reach the log: Loco's span holds
-   the whole address, so `controllers::logger` takes it out there. The route
-   layers give every
+   secret, as the preview `token`, or a visitor's own text, as the search's
+   `q`, must not reach the log: Loco's span holds the whole address, so
+   `controllers::logger` takes it out there. The route layers give every
    error `no-store`, and the OpenAPI document describes the caching headers
    of every `GET` operation by itself (openapi-spike.md section 3, rule 7).
 6. **Fixtures**: add every fixture that `public-api.md` section 17.1 lists for

@@ -83,7 +83,8 @@
 //!   (ADR 0023 §2, §9). [`Compression`] takes the place of Loco's
 //!   `compression`, and leaves the files of the admin build alone, which the
 //!   build has compressed (ADR 0055), and [`RequestLogger`] that of its
-//!   `logger`, which gets the address of a draft's preview without the token.
+//!   `logger`, which gets the address of a draft's preview without the token
+//!   and that of a public search without its query.
 //! - `init_logger` sets up Loco's logger with its lines written by
 //!   [`LogWriter`], which queues them while `serve` answers requests, so that
 //!   no request waits for whoever reads the log (ADR 0023 §9).

@@ -19,12 +19,13 @@
 //!
 //! **No text of the client's choice.** The line holds the values of the HTTP
 //! metrics (`crate::domain::http_metrics`), not the URI, whose query can hold
-//! the preview token of a draft: tokens are never logged (ADR 0023 §9).
+//! the preview token of a draft, which is never logged (ADR 0023 §9), or what
+//! a visitor searched for.
 //! Loco's span has the whole URI, and the JSON format adds the open spans to
 //! every event, `parent: None` or not. The layer therefore sits outside
 //! Loco's `logger`, and writes the line after both spans have ended. The
-//! lines inside the span show the URI, but for a preview token, which
-//! `super::logger` keeps from it.
+//! lines inside the span show the URI, but for a preview token and the query
+//! of a public search, which `super::logger` keeps from it.
 //!
 //! **No line** for a successful health check that did not come through the
 //! router: the kubelet sends several a minute. It is logged at `debug`. A

@@ -63,9 +63,10 @@
 //!   such a `q` answers every visible post, as in the admin's lists, and is
 //!   not refused, because §2.5 counts characters as typed.
 //! - **The term is the visitor's text.** It reaches PostgreSQL as a bound
-//!   value only, no answer repeats it, and nothing here logs it: the request
-//!   log has the route's template (`controllers::request_log`, which also
-//!   says what Loco's own span holds), and an error is logged by its kind.
+//!   value only, no answer repeats it, and no log line holds it: the request
+//!   log has the route's template (`controllers::request_log`), Loco's own
+//!   span gets the address without its query (`controllers::logger`), and an
+//!   error is logged by its kind.
 //! - **A share of the pool** (ADR 0130). The search folds the posts' texts
 //!   without an index (ADR 0020 §3), so it holds its connection longer than
 //!   the other lists do. It therefore reads only under one of the few places
