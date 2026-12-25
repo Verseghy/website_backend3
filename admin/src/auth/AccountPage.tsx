@@ -25,7 +25,7 @@
  * stored save leaves one in the form, not even one that was typed during it.
  * A refused save changes nothing that was typed; a refusal of an input that has
  * been changed since stands above the form, because it says nothing about the
- * text that the input holds now.
+ * text that the input holds now (`src/resources/refused-values.ts`).
  *
  * ra-core may read the account while a save is under way, when the user returns
  * to the tab for example. The form takes that answer only after the save's own:
@@ -64,6 +64,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { placeNow, refusedBeforeChange } from "@/resources/refused-values"
 import { showSavedValues } from "@/resources/saved-values"
 import { StaleSaveAlert } from "@/resources/stale-save/StaleSaveAlert"
 import { hasTypedValue } from "@/resources/stale-save/typed-values"
@@ -87,8 +88,6 @@ const EMAIL_LABEL = "auth.account.email" satisfies MessageKey
 const PASSWORD_LABEL = "auth.change_password.current" satisfies MessageKey
 const PASSWORD_HINT = "auth.account.password_hint" satisfies MessageKey
 const SAVED = "auth.account.saved" satisfies MessageKey
-const REFUSED_BEFORE_CHANGE =
-  "auth.account.refused_before_change" satisfies MessageKey
 
 /** The labels of the inputs that a refused save can name. */
 const LABELS: Readonly<Record<AccountField, MessageKey>> = {
@@ -317,12 +316,10 @@ function AccountForm({
       display.kind === "key" ? t(display.key, display.values) : display.text
     const now = form.getValues()
     const isShown = !isPassword || isAsked || needsPasswordFor(now.email)
-    if (isShown && now[field] === sent[field]) {
+    if (isShown && placeNow(field, sent, now) !== undefined) {
       form.setError(field, { type: "server", message })
     } else {
-      setFailure(
-        keyMessage(REFUSED_BEFORE_CHANGE, { field: t(LABELS[field]), message })
-      )
+      setFailure(refusedBeforeChange(t(LABELS[field]), message))
     }
   }
 

@@ -37,7 +37,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { held } from "@/test/saved-form"
+import { held, settled } from "@/test/saved-form"
 
 /** A Monday with two main dishes in their slot order and a soup between. */
 const MONDAY: CanteenDayResponse = {
@@ -1338,6 +1338,79 @@ describe("the week editor", () => {
       within(tuesday).queryByText(hu.errors["canteen.dish_count"])
     ).toBeNull()
     expect(saves).toHaveLength(2)
+    logged()
+  })
+
+  it.each([
+    ["the row", "canteen.dish_count", "days.1.dish_ids"],
+    ["another slot of it", "canteen.dish_repeated", "days.1.dish_ids.1"],
+  ] as const)(
+    "tells in a notice of a refused row that was corrected during the save: %s",
+    async (_what, code, field) => {
+      const logged = expectRejections(`errors.${code}`)
+      const answer = held<Response>()
+      const { saves } = mountWeeks({
+        at: "/admin/canteen_weeks/2026/53",
+        access: EDITOR_ACCESS,
+        save: (_, count) =>
+          count === 0 ? answer.promise : held<Response>().promise,
+      })
+      const tuesday = await rowGroup("2026. 12. 29.")
+      await choose(tuesday, 0, "Húsleves")
+      await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await choose(tuesday, 2, "Lencsefőzelék")
+      answer.letGo(refusal(422, code, field))
+      const save = screen.getByRole("button", { name: "Mentés" })
+      await waitFor(() => {
+        expect(save).toBeEnabled()
+      })
+      await settled()
+
+      expect(within(tuesday).queryByText(hu.errors[code])).toBeNull()
+      expect(
+        await screen.findByText(
+          `A mentés nem sikerült. Kedd, 2026. 12. 29.: ${hu.errors[code]} Ha közben már javítottad, mentsd el újra!`
+        )
+      ).toBeVisible()
+      await userEvent.click(save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(2)
+      })
+      expect(saves[1]).toEqual({
+        days: W53_AS_LOADED.days.with(1, {
+          date: "2026-12-29",
+          loaded: null,
+          dish_ids: [14, null, 12],
+        }),
+      })
+      logged()
+    }
+  )
+
+  it("shows a refusal at its row when only another row was changed during the save", async () => {
+    const logged = expectRejections("errors.canteen.dish_count")
+    const answer = held<Response>()
+    const { saves } = mountWeeks({
+      at: "/admin/canteen_weeks/2026/53",
+      access: EDITOR_ACCESS,
+      save: () => answer.promise,
+    })
+    const tuesday = await rowGroup("2026. 12. 29.")
+    await choose(tuesday, 0, "Húsleves")
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    // The same dish as in the refused row.
+    await choose(await rowGroup("2026. 12. 30."), 0, "Húsleves")
+    answer.letGo(refusal(422, "canteen.dish_count", "days.1.dish_ids"))
+    expect(
+      await within(tuesday).findByText(hu.errors["canteen.dish_count"])
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/^A mentés nem sikerült\./)).toBeNull()
     logged()
   })
 

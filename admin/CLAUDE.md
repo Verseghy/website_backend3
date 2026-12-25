@@ -353,9 +353,19 @@ ADR 0005 (bindings) before changing anything here.
   (Authentication below), closes no input and keeps what is typed during it:
   `showSavedValues` (`src/resources/saved-values.ts`) puts the stored values
   into the form, except in the fields that changed since the press, which stay
-  unsaved for the next save. The button of a save says which it is, with
-  `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
-  save that says nothing leads away, as Enter in an input does. The week editor
+  unsaved for the next save. A refusal of such a save follows one rule
+  (`src/resources/refused-values.ts`), also on „Fiókom”, in its two-factor
+  forms and in the week editor below: an input that still holds what was
+  refused shows it, at its row's new place if the rows of its list were moved,
+  and a refusal of a value that was corrected meanwhile is told in a notice
+  that names the input, never at it. A field that the server judges together
+  with another one, such as an event's end with its start, stands in
+  `JUDGED_WITH` there: a change of either counts as a correction. The notice
+  takes the input's name from `resources.<resource>.fields`; a form whose
+  input has a label of its own names it in `ResourceForm`'s `ownLabels`. The
+  button of a save says which it is, with `staysOnPage` in the save's callbacks
+  (`src/resources/save-callbacks.ts`); a save that says nothing leads away, as
+  Enter in an input does. The week editor
   „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save
   puts the answer into the form itself, except in the rows that changed
   meanwhile (`weekValuesAfterSave` of
@@ -377,6 +387,10 @@ ADR 0005 (bindings) before changing anything here.
   handlers give `createWriteHandlers` a `recordPath`. A refusal of one item's
   field in a list input names it by its dotted path (`phones.1.number`), and
   `createWriteHandlers` shows it at that input when the save sent that item.
+  The rows of a list input are `ListRows` (`src/resources/ListRows.tsx`),
+  never the kit's `SimpleFormIterator` alone, whose rows are built anew at
+  every reset of the form: the answer to a save would take the cursor out of
+  the row that the editor types in.
   A colour is a `ColorInput`. A field that names other records
   by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
   autocomplete inputs, which hide an id whose record is in the trash. A
@@ -1170,6 +1184,8 @@ admin's real stylesheets, which jsdom does not compute
 the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
 preview's frame), or needs an engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
-a form whose save leads away). Its tests import `@/index.css` themselves.
+a form whose save leads away, and
+`src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a
+list in a form whose save stays). Its tests import `@/index.css` themselves.
 `vitest` and `@vitest/browser-playwright` move together: vitest names the
 plugin's exact version as its peer (one Dependabot group).

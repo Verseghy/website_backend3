@@ -2370,14 +2370,19 @@ updates, and both answer the saved record as the record route sends it.
    required text as `""`, so the server refuses it at its field. A refusal
    whose `field` is one of those members is shown at that input, so the
    form needs an input for each; any other refusal is a notification, with
-   its `params` filled in. The pages are a `ResourceCreate` and a
-   `ResourceEdit` around one `ResourceForm` (`resources/ResourceForms.tsx`),
-   which brings the save toolbar (`resources/labels/LabelForm.tsx` is the
-   first) and makes a save that leads to another page once
-   (`resources/SaveOnce.tsx`). Give every field the server requires
-   `validate={required()}` for its marker, and `aria-required` on a kit input,
-   whose marker screen readers do not read; leave every other rule to the
-   server. A colour is a
+   its `params` filled in. A form that stays on its page tells a refusal of a
+   value that was corrected during the save in a notice
+   (`resources/refused-values.ts`), which names an input with a label of its
+   own by the form's `ownLabels`; for a rule of the server about two inputs,
+   add the refused one to `JUDGED_WITH` there. The pages are a
+   `ResourceCreate` and a `ResourceEdit` around one `ResourceForm`
+   (`resources/ResourceForms.tsx`), which brings the save toolbar
+   (`resources/labels/LabelForm.tsx` is the first) and makes a save that
+   leads to another page once (`resources/SaveOnce.tsx`). Give every field the
+   server requires `validate={required()}` for its marker, and `aria-required`
+   on a kit input, whose marker screen readers do not read; leave every other
+   rule to the server. The rows of a list input are `resources/ListRows.tsx`
+   (`resources/site-settings/SiteSettingsPage.tsx`). A colour is a
    `resources/ColorInput.tsx`, a day a `resources/DateInput.tsx`, and a form
    with tabs has a `resources/FormTabs.tsx` in its `ResourceForm`
    (`resources/posts/PostForm.tsx`). A default that depends on today comes

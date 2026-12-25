@@ -91,6 +91,7 @@ import { ImageInput } from "@/resources/ImageInput"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
 import { RecordContent, type RecordBodyTexts } from "@/resources/RecordBody"
+import type { OwnLabels } from "@/resources/refused-values"
 import {
   ResourceCreate,
   ResourceEdit,
@@ -120,6 +121,16 @@ const KEEP_ON_REVERT: readonly KeptField[] = [
   { source: "published", label: PUBLISHED_LABEL },
   { source: "featured" },
 ]
+
+/**
+ * What the two pickers are called. `resources.posts.fields` has `label_ids` and
+ * `author_id` as the history shows them, „Címkék azonosítói” and „Szerző
+ * azonosítója”.
+ */
+const OWN_LABELS = {
+  label_ids: "resources.posts.fields.labels",
+  author_id: "resources.posts.fields.author_name",
+} as const satisfies OwnLabels
 
 /** The refusals of the writer lock (ADR 0018 §1.2). */
 const LOCK_REFUSALS: readonly string[] = [
@@ -249,13 +260,13 @@ function PostProperties() {
         source="label_ids"
         reference={LABELS_RESOURCE}
         multiple
-        label="resources.posts.fields.labels"
+        label={OWN_LABELS.label_ids}
         helperText="resources.posts.help.labels"
       />
       <RecordPicker
         source="author_id"
         reference={AUTHORS_RESOURCE}
-        label="resources.posts.fields.author_name"
+        label={OWN_LABELS.author_id}
         isRequired={published === true}
         helperText="resources.posts.help.author"
       />
@@ -463,6 +474,7 @@ function PostForm() {
       // an undated draft goes into the form as a record with the date.
       record={post?.date === null ? { ...post, date: date ?? null } : post}
       keepOnRevert={KEEP_ON_REVERT}
+      ownLabels={OWN_LABELS}
     >
       <LockNotice />
       <FormTabs label="resources.posts.tabs.label" tabs={POST_TABS} />

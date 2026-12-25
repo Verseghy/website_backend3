@@ -32,6 +32,7 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { held } from "@/test/saved-form"
 
 /**
  * The admin's clock: 2026-12-21 in Budapest, the month that the calendar
@@ -102,7 +103,7 @@ const SECOND_REVISION: RevisionFieldsResponse = {
 }
 
 const { save_and_back, save_and_edit } = hu.app.form
-const { help } = hu.resources.events
+const { fields, help } = hu.resources.events
 
 /**
  * Mounts the admin at `entry` over a stub that answers `event` to every read
@@ -110,8 +111,9 @@ const { help } = hu.resources.events
  *
  * @param entry - the initial path.
  * @param options - `event`: the stored event, {@link EVENT} by default;
- *   `refuse`: the answer to the first save, if it is refused; `me`: the
- *   signed-in account, {@link ME} by default.
+ *   `refuse`: the answer to the first save, if it is refused; `release`:
+ *   what that answer waits for, nothing by default; `me`: the signed-in
+ *   account, {@link ME} by default.
  * @returns the memory router, the query client, and the saves received so
  *   far, each as its method and path and its body, parsed (`null` for none).
  */
@@ -120,8 +122,14 @@ function mount(
   {
     event = EVENT,
     refuse,
+    release,
     me = ME,
-  }: { event?: EventResponse; refuse?: () => Response; me?: MeResponse } = {}
+  }: {
+    event?: EventResponse
+    refuse?: () => Response
+    release?: Promise<void>
+    me?: MeResponse
+  } = {}
 ) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -133,9 +141,11 @@ function mount(
       // A delete sends no body.
       const body = init?.body == null ? null : JSON.parse(String(init.body))
       saves.push([`${method} ${path}`, body])
-      return isFirst && refuse !== undefined
-        ? refuse()
-        : Response.json(event, { status: method === "POST" ? 201 : 200 })
+      if (isFirst && refuse !== undefined) {
+        await release
+        return refuse()
+      }
+      return Response.json(event, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
@@ -527,6 +537,38 @@ describe("a refused event", () => {
     })
     expect(router.state.location.pathname).toBe("/admin/events/create")
     expect(saves).toHaveLength(1)
+  })
+
+  it("tells in a notice of an end before the start, when the start was corrected during the save", async () => {
+    const { promise: release, letGo } = held<void>()
+    const { saves } = mount("/admin/events/7", {
+      event: { ...EVENT, starts_at: "2026-10-27 19:00:00" },
+      refuse: refusal(422, "event.ends_before_start", "ends_at"),
+      release,
+    })
+    await titleInput()
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    await retype(startInput(), "2026. 10. 24. 19:00")
+    letGo()
+    expect(
+      await screen.findByText(
+        `A mentés nem sikerült. ${fields.ends_at}: ${hu.errors["event.ends_before_start"]} Ha közben már javítottad, mentsd el újra!`
+      )
+    ).toBeVisible()
+    expect(endInput()).toHaveAccessibleDescription(help.ends_at)
+    expect(endInput()).not.toHaveAttribute("aria-invalid", "true")
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).toMatchObject({
+      starts_at: "2026-10-24 19:00:00",
+      ends_at: EVENT.ends_at,
+    })
   })
 
   it("keeps what was typed when the event was saved elsewhere meanwhile, and saves it on purpose (ADR 0064)", async () => {

@@ -70,6 +70,7 @@ import {
 } from "@/data-provider/stale-save"
 
 import { useRefreshHistory } from "../history/history-queries"
+import { useRefusalsAtInputs } from "../refused-values"
 import { pickCallbacks } from "../save-callbacks"
 import { StaleSaveAlert } from "./StaleSaveAlert"
 import { hasTypedValue } from "./typed-values"
@@ -246,6 +247,7 @@ function TrackedNotice({ stale }: { readonly stale: StaleSave }) {
   const resource = useResourceContext()
   const refreshHistory = useRefreshHistory()
   const { handleSubmit, reset, setError } = useFormContext()
+  const refusalsAtInputs = useRefusalsAtInputs()
   // Not `isDirty`, which a new reading of the record sets to `false` while
   // the typed values stay (`./typed-values.ts`).
   const { dirtyFields, isSubmitting } = useFormState()
@@ -291,9 +293,9 @@ function TrackedNotice({ stale }: { readonly stale: StaleSave }) {
   }
 
   const overwrite = handleSubmit(async (values) => {
-    const errors = await stale.saveOver(values)
-    if (errors !== undefined && errors !== null) {
-      setSubmissionErrors(errors as Record<string, string>, setError)
+    const errors = refusalsAtInputs(await stale.saveOver(values), values)
+    if (errors !== undefined) {
+      setSubmissionErrors(errors, setError)
     }
   })
 

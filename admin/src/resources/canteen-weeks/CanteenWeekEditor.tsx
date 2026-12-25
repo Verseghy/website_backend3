@@ -43,7 +43,9 @@
  * (`weekValuesAfterSave`), as „Mentés és szerkesztés” of a resource's form
  * keeps its inputs (research: DECISIONS R89 (D406)). So only the save fills
  * the form anew, at once with the answer: ra-core's `Form` would put any new
- * week over every row, a moment later.
+ * week over every row, a moment later. A refusal of a row that changed
+ * meanwhile comes as a notification that names the day, not at the row: it is
+ * about slots that are no longer there (`src/resources/refused-values.ts`).
  *
  * The grid is entered from the keyboard (ADR 0018 §4.2, "Keyboard"): Tab
  * moves from slot to slot, row by row, and Enter picks the highlighted dish,
@@ -82,7 +84,7 @@ import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { isRecord } from "@/data-provider/list-handlers"
 import { isRecordChanged } from "@/data-provider/stale-save"
 import { formatDay } from "@/i18n/dates"
-import { useT } from "@/i18n/keys"
+import { useT, type TypedTranslate } from "@/i18n/keys"
 import {
   CANTEEN_DAYS_RESOURCE,
   dishSlots,
@@ -91,8 +93,12 @@ import {
   SLOT_COURSES,
   SLOT_LABELS,
 } from "@/resources/canteen-days/DishSlotsInput"
-import { useNotifyRejection } from "@/resources/notify-rejection"
 import { DishPickerControl } from "@/resources/dishes/DishPicker"
+import { useNotifyRejection } from "@/resources/notify-rejection"
+import {
+  sortRefusals,
+  useNotifyRefusedBeforeChange,
+} from "@/resources/refused-values"
 
 import {
   CANTEEN_WEEKS_RESOURCE,
@@ -267,6 +273,22 @@ function sameDates(
 }
 
 /**
+ * What a day of the week is called in a sentence.
+ *
+ * @param t - fills a message key.
+ * @param week - the week.
+ * @param date - the day's date.
+ * @returns its day of the week and its date, „Kedd, 2026. 12. 29.”.
+ */
+function dayName(t: TypedTranslate, week: CanteenWeekResponse, date: string) {
+  const weekday = week.weekdays.find((row) => row.date === date)?.weekday
+  return t("canteen.week.confirm_trash.day", {
+    weekday: weekday === undefined ? "" : t(`enums.weekday.${weekday}`),
+    date: formatDay(date),
+  })
+}
+
+/**
  * The save of the editor's form, with its question and its refusals.
  *
  * @param week - the week that the form was filled with.
@@ -276,10 +298,12 @@ function sameDates(
  *   save button.
  */
 function useWeekSave(week: CanteenWeekResponse) {
+  const t = useT()
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
   const notify = useNotify()
   const notifyRejection = useNotifyRejection()
+  const notifyRefusedBeforeChange = useNotifyRefusedBeforeChange()
   const [question, setQuestion] = useState<readonly string[]>([])
   const [isChanged, setChanged] = useState(false)
   // The dates that the editor confirmed, for the one submit that follows.
@@ -329,8 +353,20 @@ function useWeekSave(week: CanteenWeekResponse) {
         isRecord(error.body) &&
         isRecord(error.body.errors)
       ) {
+        const { atInputs, late } = sortRefusals(
+          error.body.errors,
+          values,
+          form.current?.getValues() ?? values
+        )
+        for (const [path, message] of late) {
+          // The slots are all that changes in a row (`rowSource`).
+          const date = request.days[Number(path.split(".")[1])]?.date
+          if (date !== undefined) {
+            notifyRefusedBeforeChange(dayName(t, week, date), message)
+          }
+        }
         // A refusal of a row's slots: ra-core shows it there.
-        return error.body.errors
+        return atInputs
       }
       if (isRecordChanged(error)) {
         setChanged(true)
@@ -401,22 +437,9 @@ function TrashQuestion({
             {t("canteen.week.confirm_trash.content")}
           </DialogDescription>
           <ul className="list-disc pl-6 text-sm">
-            {dates.map((date) => {
-              const weekday = week.weekdays.find(
-                (row) => row.date === date
-              )?.weekday
-              return (
-                <li key={date}>
-                  {t("canteen.week.confirm_trash.day", {
-                    weekday:
-                      weekday === undefined
-                        ? ""
-                        : t(`enums.weekday.${weekday}`),
-                    date: formatDay(date),
-                  })}
-                </li>
-              )
-            })}
+            {dates.map((date) => (
+              <li key={date}>{dayName(t, week, date)}</li>
+            ))}
           </ul>
         </>
       }

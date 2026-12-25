@@ -33,7 +33,10 @@
  * this component's state only, never in ra-core's store or cache.
  *
  * The forms are react-hook-form's own, as on the account page: a password
- * input never goes into ra-core's `Form` (`AccountPage.tsx`).
+ * input never goes into ra-core's `Form` (`AccountPage.tsx`). Their inputs go
+ * on taking text while a step is under way, so a refusal of one that has been
+ * changed since, such as a code by the app's next one, stands above the form
+ * (`src/resources/refused-values.ts`).
  */
 import { useId, useState, type ReactNode } from "react"
 import { QRCodeSVG } from "qrcode.react"
@@ -56,8 +59,13 @@ import { TextInput } from "@/components/admin/text-input"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { placeNow, refusedBeforeChange } from "@/resources/refused-values"
 
-import { TWO_FACTOR_FAILED_KEY, TwoFactorError } from "./auth-provider"
+import {
+  TWO_FACTOR_FAILED_KEY,
+  TwoFactorError,
+  type TwoFactorField,
+} from "./auth-provider"
 
 const CODE_LABEL = "auth.two_factor.code" satisfies MessageKey
 const CODE_HINT = "auth.two_factor.code_hint" satisfies MessageKey
@@ -68,6 +76,13 @@ const REGENERATED = "auth.two_factor.regenerated" satisfies MessageKey
 const PASSWORD_LABEL = "auth.change_password.current" satisfies MessageKey
 const ENABLED = "auth.two_factor.enabled" satisfies MessageKey
 const DISABLED = "auth.two_factor.disabled" satisfies MessageKey
+
+/** The labels of the inputs that a refused step can name. */
+const LABELS: Readonly<Record<TwoFactorField, MessageKey>> = {
+  current_password: PASSWORD_LABEL,
+  code: CODE_LABEL,
+  recovery_code: RECOVERY_CODE_LABEL,
+}
 
 const REQUIRED = required()
 
@@ -254,18 +269,20 @@ function failureMessage(error: unknown): UiMessage {
 }
 
 /**
- * Shows a rejection of a step: at its input when it names one, otherwise
- * above the form, where it stays when the form changes
+ * Shows a rejection of a step: at its input when it names one that has not been
+ * changed since, otherwise above the form, where it stays when the form changes
  * ({@link TwoFactorSection}).
  *
  * @param error - what the step rejected with.
  * @param form - the step's form.
- * @param report - shows a failure of the whole request.
+ * @param sent - the form's values at the press.
+ * @param report - shows a message above the form.
  * @param translate - fills a message key.
  */
 function showRejection(
   error: unknown,
   form: UseFormReturn<FieldValues>,
+  sent: Readonly<FieldValues>,
   report: (message: UiMessage) => void,
   translate: ReturnType<typeof useT>
 ) {
@@ -274,13 +291,15 @@ function showRejection(
     return
   }
   const { field, display } = error
-  form.setError(field, {
-    type: "server",
-    message:
-      display.kind === "key"
-        ? translate(display.key, display.values)
-        : display.text,
-  })
+  const message =
+    display.kind === "key"
+      ? translate(display.key, display.values)
+      : display.text
+  if (placeNow(field, sent, form.getValues()) === undefined) {
+    report(refusedBeforeChange(translate(LABELS[field]), message))
+  } else {
+    form.setError(field, { type: "server", message })
+  }
 }
 
 /** Props of {@link Enrolment}. */
@@ -387,7 +406,7 @@ function ConfirmForm({
       notify(ENABLED, { type: "success" })
       done(codes)
     } catch (error) {
-      showRejection(error, form, report, t)
+      showRejection(error, form, values, report, t)
     }
   })
   return (
@@ -676,7 +695,7 @@ function RegenerateForm({
       notify(REGENERATED, { type: "success" })
       done(codes)
     } catch (error) {
-      showRejection(error, form, report, t)
+      showRejection(error, form, values, report, t)
     }
   })
   return (
@@ -758,7 +777,7 @@ function DisableForm({ disable, done, report }: DisableFormProps) {
       notify(DISABLED, { type: "success" })
       done()
     } catch (error) {
-      showRejection(error, form, report, t)
+      showRejection(error, form, values, report, t)
     }
   })
   const toggle = () => {

@@ -21,6 +21,8 @@ import { createI18nProvider } from "@/i18n/provider"
 import { adminRoutes } from "@/router"
 
 import { createAuthProvider } from "./auth-provider"
+import { held, settled } from "@/test/saved-form"
+
 import { createSessionExpiry } from "./session-expiry"
 import { formatRecoveryCode, secretGroups } from "./TwoFactorSection"
 
@@ -90,13 +92,17 @@ function refusal(
  * `enabled` says.
  *
  * @param enabled - whether two-factor is on at first.
- * @param refusals - the answers to the first two-factor requests, in order;
- *   every later one is answered as the server would answer a right one.
+ * @param refusals - the answers to the first two-factor requests, in order,
+ *   each at once or when the test lets it go; every later one is answered as
+ *   the server would answer a right one.
  * @returns the requests to the two-factor endpoints, with their bodies, a
  *   setter of the stored state, and a switch after which `/auth/me` keeps
  *   answering the state from before every change.
  */
-function mountAdmin(enabled: boolean, ...refusals: Response[]) {
+function mountAdmin(
+  enabled: boolean,
+  ...refusals: (Response | Promise<Response>)[]
+) {
   const sent: { path: string; body: unknown }[] = []
   let stored: MeResponse = { ...ME, totp_enabled: enabled }
   let frozen = false
@@ -110,7 +116,7 @@ function mountAdmin(enabled: boolean, ...refusals: Response[]) {
       })
       const refused = refusals.shift()
       if (refused !== undefined) {
-        return refused
+        return await refused
       }
       if (path.endsWith("/start")) {
         return Response.json(STARTED)
@@ -559,6 +565,144 @@ describe("TwoFactorSection recovery codes", () => {
       "Nem tudjuk, sikerült-e az új kódok kérése."
     )
     expect(screen.queryByTestId("recovery-codes")).not.toBeInTheDocument()
+  })
+})
+
+describe("TwoFactorSection, when an input was corrected before its refusal came", () => {
+  const RECOVERY = "Helyreállító kódot használok"
+  const WRONG_CODE =
+    "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!"
+  const USED_CODE =
+    "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!"
+
+  /** Opens „Új helyreállító kódok”. */
+  const askForCodes = () => click("Új helyreállító kódok")
+
+  it.each<
+    [
+      string,
+      boolean,
+      () => Promise<void>,
+      string,
+      string,
+      () => Response,
+      string,
+      string,
+    ]
+  >([
+    [
+      "the code of the set-up",
+      false,
+      async () => {
+        await click("Bekapcsolás")
+        await screen.findByTestId("totp-secret")
+      },
+      CODE,
+      "Megerősítés",
+      () => refusal(422, "totp.code_wrong", "code"),
+      "Hatjegyű kód",
+      WRONG_CODE,
+    ],
+    [
+      "the password of the set-up",
+      false,
+      async () => {
+        await click("Bekapcsolás")
+        await screen.findByTestId("totp-secret")
+      },
+      PASSWORD,
+      "Megerősítés",
+      () => refusal(401, "invalid_credentials", "current_password"),
+      "Jelenlegi jelszó",
+      "A jelenlegi jelszó hibás.",
+    ],
+    [
+      "the code for new recovery codes",
+      true,
+      askForCodes,
+      CODE,
+      "Új kódok kérése",
+      () => refusal(401, "invalid_credentials", "code"),
+      "Hatjegyű kód",
+      USED_CODE,
+    ],
+    [
+      "the code of the turn-off",
+      true,
+      async () => undefined,
+      CODE,
+      "Kikapcsolás",
+      () => refusal(401, "invalid_credentials", "code"),
+      "Hatjegyű kód",
+      USED_CODE,
+    ],
+    [
+      "the recovery code of the turn-off",
+      true,
+      () => click(RECOVERY),
+      RECOVERY_CODE,
+      "Kikapcsolás",
+      () => refusal(401, "invalid_credentials", "recovery_code"),
+      "Helyreállító kód",
+      "A helyreállító kód hibás, vagy már felhasználtad.",
+    ],
+  ])(
+    "says so above the form, and sends the corrected value next: %s",
+    async (_what, enabled, open, label, button, refused, name, message) => {
+      const answer = held<Response>()
+      const { sent } = mountAdmin(
+        enabled,
+        ...(enabled ? [] : [Response.json(STARTED)]),
+        answer.promise
+      )
+      await section()
+      await open()
+      const code = label === PASSWORD ? CODE : label
+      await type(PASSWORD, "jelszó")
+      await type(code, "111111")
+      await click(button)
+      const before = sent.length
+      await type(label, "222222")
+      answer.letGo(refused())
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: button })).toBeEnabled()
+      })
+      await settled()
+
+      const input = screen.getByLabelText(label)
+      expect(input).not.toHaveAccessibleDescription(
+        expect.stringContaining(message)
+      )
+      expect(input).toHaveValue("222222")
+      expect(
+        within(await section()).getByText(
+          `A mentés nem sikerült. ${name}: ${message} Ha közben már javítottad, mentsd el újra!`
+        )
+      ).toBeVisible()
+
+      await click(button)
+      await waitFor(() => {
+        expect(sent).toHaveLength(before + 1)
+      })
+      expect(Object.values(sent[before]?.body as object)).toContain("222222")
+    }
+  )
+
+  it("shows the refusal at its input when the other one was changed", async () => {
+    const answer = held<Response>()
+    mountAdmin(true, answer.promise)
+    await section()
+    await type(PASSWORD, "jelszó")
+    await type(CODE, "111111")
+    await click("Kikapcsolás")
+    await type(PASSWORD, "másik jelszó")
+    answer.letGo(refusal(401, "invalid_credentials", "code"))
+    await waitFor(() => {
+      expect(screen.getByLabelText(CODE)).toHaveAccessibleDescription(
+        expect.stringContaining(USED_CODE)
+      )
+    })
+    expect(screen.queryByText(/^A mentés nem sikerült\./)).toBeNull()
   })
 })
 
