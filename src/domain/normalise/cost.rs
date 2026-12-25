@@ -605,6 +605,30 @@ fn many_blocks_that_go_between_two_words_are_passed_once() {
 }
 
 #[test]
+fn many_headings_of_which_nothing_is_left_are_passed_once() {
+    // Each leaves a border until the lines have their blocks
+    // (`structure.rs`, "The line that a split heading ends"): one that ends a
+    // line of text, one that stands in a row of items, and many in one row.
+    const HEADING: &str = "<h2><p></p></h2>";
+    let bodies: [fn(usize) -> String; 3] = [
+        |pieces| format!("a{HEADING}").repeat(pieces),
+        |pieces| format!("<li>a</li>{HEADING}").repeat(pieces),
+        |pieces| format!("<li>a</li>{}<li>a</li>", HEADING.repeat(pieces)),
+    ];
+    for body in bodies {
+        assert_linear(body, |raw, pieces| {
+            let (out, report) = rules(raw);
+            assert_eq!(report.count(Rule::TextBlockSplit), pieces);
+            assert!(!out.contains("aa") && !out.contains("<div>"), "{out}");
+            assert_eq!(
+                out.matches("<ul>").count(),
+                usize::from(raw.contains("<li>"))
+            );
+        });
+    }
+}
+
+#[test]
 fn many_marks_in_one_line_are_joined_in_one_go() {
     // The line is read in one walk and written anew once (`text_blocks.rs`,
     // "Cost"); a line written again for each join would move its start each

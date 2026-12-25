@@ -33,6 +33,7 @@ pub(super) mod tests {
     use proptest::prelude::*;
     use scraper::{ElementRef, Html, Node};
 
+    use super::super::structure::tests::EMPTIED;
     use super::super::tests::SANITIZER;
     use super::super::*;
     use crate::domain::rich_text::RemovalRule;
@@ -276,9 +277,10 @@ pub(super) mod tests {
 
     /// Fails unless `out`, the normaliser's output for `raw`, shows the text of
     /// `raw`: the same characters in the same order, and no two words as one.
-    /// It shows no word as two either, but in two confirmed cases: an image
-    /// splits the line that it stands in, and N3 gives a paragraph to the part of
-    /// a line in front of a mark that holds a block (data-migration.md §7.4).
+    /// It shows no word as two either, but in two confirmed cases: an image or
+    /// an embed splits the line that it stands in, and N3 gives a paragraph to
+    /// the part of a line in front of a mark that holds a block
+    /// (data-migration.md §7.4).
     ///
     /// The search text is what tells: it reads the white space and the blocks of
     /// a body as a browser does.
@@ -301,15 +303,65 @@ pub(super) mod tests {
         prop_assert_eq!(after, before, "{:?} -> {:?}", raw, out);
         prop_assert!(gaps.is_subset(&new_gaps), "{:?} -> {:?}: joined", raw, out);
         let raw = raw.to_ascii_lowercase();
-        if !raw.contains("<img") && !raw.contains("<center>") {
+        if !["<img", "<iframe", "<center>"]
+            .iter()
+            .any(|tag| raw.contains(tag))
+        {
             prop_assert_eq!(gaps, new_gaps, "{:?} -> {:?}: parted", raw, out);
         }
         Ok(())
     }
 
+    /// Two texts with a block between them that shows none, from the table of
+    /// `structure.rs` (`EMPTIED`): what is left of the block parts the texts, or
+    /// their words join. A generator needs it as one piece. Built from single
+    /// tags and words, `szöveg<h2><p></h2>szöveg` is five pieces in a row, which
+    /// about one body in a million has.
+    ///
+    /// - `without`: what the block must not hold, for a property that leaves out
+    ///   a tag.
+    fn arb_emptied_line(without: &'static [&'static str]) -> impl Strategy<Value = String> + use<> {
+        let blocks = EMPTIED
+            .iter()
+            .map(|(block, _)| *block)
+            .filter(|block| !without.iter().any(|tag| block.contains(tag)))
+            .collect::<Vec<_>>();
+        let around = prop::sample::select(vec![
+            ("a", "b"),
+            ("<strong>a</strong>", "<strong>b</strong>"),
+            ("<em>a</em>", "b"),
+            ("a ", "b"),
+            ("a", ""),
+        ]);
+        (prop::sample::select(blocks), around)
+            .prop_map(|(block, (before, after))| format!("{before}{block}{after}"))
+    }
+
+    /// Fewer than `most` of `pieces` in any order, without those that hold one
+    /// of `without`, and with two [`arb_emptied_line`]s for each round of
+    /// `pieces`.
+    pub(in crate::domain::normalise) fn arb_legacy_soup(
+        pieces: &[&'static str],
+        without: &'static [&'static str],
+        most: usize,
+    ) -> impl Strategy<Value = String> + use<> {
+        let pieces = pieces
+            .iter()
+            .copied()
+            .filter(|piece| !without.iter().any(|tag| piece.contains(tag)))
+            .collect::<Vec<_>>();
+        let round = u32::try_from(pieces.len()).expect("a list written by hand");
+        let piece = prop_oneof![
+            round => prop::sample::select(pieces).prop_map(str::to_owned),
+            2 => arb_emptied_line(without),
+        ];
+        prop::collection::vec(piece, 0..most).prop_map(|pieces| pieces.concat())
+    }
+
     /// Tag soup that nests legacy blocks, marks and table parts in one another,
     /// with a few elements outside content-v1. The words differ in length only
-    /// by chance, so that a swap shows in the text.
+    /// by chance, so that a swap shows in the text. An [`arb_emptied_line`]
+    /// comes as often as any other leaf.
     fn arb_soup() -> impl Strategy<Value = String> {
         /// The start and end tags of what may hold more soup.
     #[rustfmt::skip]
@@ -349,6 +401,7 @@ pub(super) mod tests {
             r#"<img src="/storage/uploads/a.jpg" alt="g">"#,
         ])
         .prop_map(str::to_owned);
+        let leaf = prop_oneof![12 => leaf, 1 => arb_emptied_line(&[])];
         let one = leaf.prop_recursive(6, 60, 5, |inner| {
             (
                 prop::sample::select(AROUND),

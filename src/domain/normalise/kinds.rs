@@ -24,7 +24,9 @@
 //! `a<center></center>b` shows two words. A rule of any step that takes such
 //! an element away does it with [`remove_block`], which puts a space where
 //! nothing else would part the words. (No rule needs it where the text on
-//! either side is in a block of its own.)
+//! either side is in a block of its own. A heading that rule 3 of
+//! `structure.rs` splits with nothing left gives the text on either side such
+//! a block, so it leaves no space.)
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008).
 

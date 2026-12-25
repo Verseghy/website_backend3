@@ -21,7 +21,9 @@
 //!    of text and every paragraph inside a heading becomes a heading of its
 //!    own. The editor ends the heading at the first block and makes the rest
 //!    paragraphs; the import keeps what a reader sees as a heading
-//!    (data-migration.md §7.4, reading (b); awaiting the maintainer).
+//!    (data-migration.md §7.4, reading (b); awaiting the maintainer). A
+//!    heading of which nothing is left still ends the line in front of it
+//!    (below, "The line that a split heading ends").
 //! 4. **A list holds items only.** A nested list goes into the item before
 //!    it, as a browser shows it; anything else gets an item of its own
 //!    ([`Rule::ListContentMoved`]). A list without an item goes
@@ -57,6 +59,19 @@
 //!   The parts of a heading get only its name and the declarations that
 //!   content-v1 keeps, so nothing is listed once for each part;
 //! - a paragraph with an attribute for N7 is tightened in the next pass.
+//!
+//! **The line that a split heading ends.** A browser starts a new line at a
+//! heading, also at one that shows nothing, so `a<h2><p></p></h2>b` shows two
+//! lines. Rule 3 leaves nothing of that heading, and the two texts would then
+//! be one line, `ab`. So the rule leaves an empty `div` in the place of every
+//! block that it splits: a border of the kind above, which the rules after it
+//! read as the end of a line. Each text gets the paragraph or the item that it
+//! would get beside any other block, `<p>a</p><p>b</p>`, and no space is
+//! written, because the words are on two lines
+//! (data-migration.md §7.4, "Text and blocks"; awaiting the maintainer). The
+//! borders go before rule 6, so N7 never sees one. They stay out of the rows
+//! of items outside a list, which a heading that shows nothing does not part.
+//! `kinds.rs`, "A block that goes", is for the blocks that leave a space.
 //!
 //! **Cost.** Each rule walks the body a constant number of times, and an
 //! edit moves a node to its new parent once, because the outer element
@@ -101,10 +116,14 @@ pub(super) fn shape_blocks(
 ) -> Result<(), NormaliseError> {
     move_marks_into_blocks(html, policy, growth, report)?;
     open_foreign_blocks(html, report);
-    split_text_blocks(html, growth, report)?;
+    let borders = split_text_blocks(html, growth, report)?;
     fill_lists(html, report);
-    wrap_items(html, report);
+    wrap_items(html, &borders, report);
     place_paragraphs(html, report);
+    // Every line that a border ended is in a block of its own by now.
+    for border in borders {
+        dom::detach(html, border);
+    }
     shape_text(html, policy, growth, report)
 }
 
@@ -231,6 +250,10 @@ fn wrap_in_paragraph(html: &mut Html, run: &[NodeId], report: &mut NormaliseRepo
 /// Rule 3 of the module documentation. An outer element comes before the
 /// ones inside it, whose names are read when their turn comes.
 ///
+/// Returns the borders that it left, one in the place of each block that it
+/// split (see "The line that a split heading ends" in the module
+/// documentation). The caller takes them out of the body.
+///
 /// # Errors
 ///
 /// When the budget is spent.
@@ -238,7 +261,8 @@ fn split_text_blocks(
     html: &mut Html,
     growth: &mut Growth,
     report: &mut NormaliseReport,
-) -> Result<(), NormaliseError> {
+) -> Result<HashSet<NodeId>, NormaliseError> {
+    let mut borders = HashSet::new();
     for (id, block) in kinds::blocks(html) {
         if !matches!(block, Block::Paragraph | Block::Heading) {
             continue;
@@ -282,10 +306,12 @@ fn split_text_blocks(
                 Segment::Block(inner, _) => dom::move_before(html, id, inner),
             }
         }
+        let border = Node::Element(plain(local_name!("div")));
+        borders.insert(dom::insert_before(html, id, border));
         dom::set_aside(html, id);
         report.record(Rule::TextBlockSplit);
     }
-    Ok(())
+    Ok(borders)
 }
 
 /// The element that each part of the split text block `whole` gets: its name
@@ -350,7 +376,9 @@ fn fill_lists(html: &mut Html, report: &mut NormaliseReport) {
 
 /// Rule 4 of the module documentation, for the items outside a list: each
 /// row of them, with nothing that shows between them, gets one `ul`.
-fn wrap_items(html: &mut Html, report: &mut NormaliseReport) {
+///
+/// - `borders`: what [`split_text_blocks`] returned; none of them shows.
+fn wrap_items(html: &mut Html, borders: &HashSet<NodeId>, report: &mut NormaliseReport) {
     let mut parents = Vec::new();
     let mut seen = HashSet::new();
     for (id, block) in kinds::blocks(html) {
@@ -373,7 +401,10 @@ fn wrap_items(html: &mut Html, report: &mut NormaliseReport) {
                     row.append(&mut behind);
                     row.push(item);
                 }
-                Segment::Run(rest, false) if !row.is_empty() => behind = rest,
+                Segment::Run(rest, false) if !row.is_empty() => behind.extend(rest),
+                Segment::Block(border, _) if !row.is_empty() && borders.contains(&border) => {
+                    behind.push(border);
+                }
                 _ => {
                     behind.clear();
                     rows.push(std::mem::take(&mut row));
@@ -545,8 +576,9 @@ fn shape_text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::normalise;
+    use super::super::shapes::tests::words_stay;
     use super::super::tests::SANITIZER;
     use super::*;
     use crate::domain::rich_text::SanitizeError;
@@ -682,6 +714,195 @@ mod tests {
             "<h2><em>a</em></h2><h3><em>b</em></h3>",
             &[(Rule::MarkAroundBlockMoved, 1), (Rule::TextBlockSplit, 1)],
         );
+    }
+
+    #[test]
+    fn a_heading_of_which_nothing_is_left_ends_the_line_in_front_of_it() {
+        // Shrunk by proptest from the pieces of `marks.rs`, whose seed is in
+        // `proptest-regressions/`: it was `<p>szövegszöveg</p>`.
+        let raw = "sz&ouml;veg<h2><p></h2>sz&ouml;veg";
+        let out = normalise(raw, &SANITIZER).expect("a body that settles");
+        assert_eq!(out.html, "<p>szöveg</p><p>szöveg</p>");
+        assert_eq!(
+            out.report.hits().collect::<Vec<_>>(),
+            [(Rule::TextBlockSplit, 1), (Rule::LooseContentWrapped, 2)]
+        );
+        assert!(!out.report.has_unplanned_removals(), "{:?}", out.report);
+        // The border is gone before the marks and the white space are shaped.
+        assert_shaped(
+            "a<h2><p></p></h2>b",
+            "<p>a</p><p>b</p>",
+            &[(Rule::TextBlockSplit, 1), (Rule::LooseContentWrapped, 2)],
+        );
+        assert_shaped(
+            "<strong>a</strong> <h2><p></p></h2> <strong>b</strong>",
+            "<p><strong>a</strong></p><p><strong>b</strong></p>",
+            &[
+                (Rule::TextBlockSplit, 1),
+                (Rule::LooseContentWrapped, 2),
+                (Rule::WhiteSpaceCollapsed, 2),
+            ],
+        );
+        // One line of text beside such a heading needs no paragraph.
+        assert_shaped(
+            "<blockquote><h2><p></p></h2>a<h2><p></p></h2></blockquote>",
+            "<blockquote>a</blockquote>",
+            &[(Rule::TextBlockSplit, 2)],
+        );
+        // It shows nothing, so it does not part a list from its items.
+        assert_shaped(
+            "<li>a</li> <h2><p></p></h2> <h3><p></p></h3><li>b</li>",
+            "<ul><li>a</li><li>b</li></ul>",
+            &[
+                (Rule::TextBlockSplit, 2),
+                (Rule::ListItemWrapped, 1),
+                (Rule::BlockWhiteSpaceRemoved, 1),
+            ],
+        );
+    }
+
+    /// What is left between two texts where a block stood that shows none.
+    #[derive(Debug, Clone, Copy)]
+    pub(in crate::domain::normalise) enum Left {
+        /// The end of the line: each text gets a block of its own.
+        Line,
+        /// A space, by `kinds::remove_block`.
+        Space,
+        /// The block itself, as it is stored.
+        Block(&'static str),
+    }
+
+    /// Every way in which a block that shows no text can go, or stay, between
+    /// two texts, and what it leaves there (data-migration.md §7.4). The
+    /// generators of the properties take their emptied blocks from here
+    /// (`arb_emptied_line` in `shapes.rs`).
+    #[rustfmt::skip]
+    pub(in crate::domain::normalise) const EMPTIED: &[(&str, Left)] = &[
+        // A heading, or the paragraph of a caption, of which rule 3 leaves
+        // nothing.
+        ("<h2><p></p></h2>", Left::Line),
+        ("<h2><p></h2>", Left::Line),
+        ("<h5><p></p><p></p></h5>", Left::Line),
+        ("<h2> <p> </p> </h2>", Left::Line),
+        ("<h2><!-- c --><p><!-- c --></p></h2>", Left::Line),
+        ("<h2><p><b></b></p></h2>", Left::Line),
+        ("<h2><strong><p></p></strong></h2>", Left::Line),
+        (r#"<h2 style="font-style: italic"><p></p></h2>"#, Left::Line),
+        ("<h2><ul></ul></h2>", Left::Line),
+        ("<h2><p></p></h2><h3><p></p></h3>", Left::Line),
+        ("<h2><p></p></h2><ul></ul>", Left::Line),
+        ("<ul></ul><h2><p></p></h2>", Left::Line),
+        ("<ul><h2><p></p></h2></ul>", Left::Line),
+        ("<center><h2><p></p></h2></center>", Left::Line),
+        ("<table><caption><p></p></caption></table>", Left::Line),
+        ("<table><caption><h2><p></p></h2></caption></table>", Left::Line),
+        // An element outside content-v1, which rule 2 opens.
+        ("<div></div>", Left::Line),
+        ("<div> </div>", Left::Line),
+        ("<dl><dt></dt></dl>", Left::Line),
+        ("<pre></pre>", Left::Line),
+        // A list without an item, a table without a cell, a `center`.
+        ("<ul></ul>", Left::Space),
+        ("<ol> </ol>", Left::Space),
+        ("<ul><!-- c --></ul>", Left::Space),
+        ("<ul><ul></ul></ul>", Left::Space),
+        ("<ul></ul><ol></ol>", Left::Space),
+        ("<table></table>", Left::Space),
+        ("<table><tr></tr></table>", Left::Space),
+        ("<table><caption> </caption></table>", Left::Space),
+        ("<center></center>", Left::Space),
+        ("<center> <!-- c --></center>", Left::Space),
+        ("<center></center><center></center>", Left::Space),
+        ("<center><ul></ul></center>", Left::Space),
+        // What the editor stores when it is empty.
+        ("<p></p>", Left::Block("<p></p>")),
+        ("<h2></h2>", Left::Block("<h2></h2>")),
+        ("<h2> </h2>", Left::Block("<h2></h2>")),
+        ("<blockquote></blockquote>", Left::Block("<blockquote></blockquote>")),
+        ("<blockquote><h2><p></p></h2></blockquote>", Left::Block("<blockquote></blockquote>")),
+        ("<ul><li></li></ul>", Left::Block("<ul><li></li></ul>")),
+        ("<hr>", Left::Block("<hr>")),
+    ];
+
+    #[test]
+    fn a_block_without_text_leaves_a_line_a_space_or_itself() {
+        for &(block, left) in EMPTIED {
+            let (top, item) = match left {
+                Left::Line => (
+                    "<p>egy</p><p>két</p>".to_owned(),
+                    "<ul><li><p>egy</p><p>két</p></li></ul>".to_owned(),
+                ),
+                Left::Space => (
+                    "<p>egy két</p>".to_owned(),
+                    "<ul><li>egy két</li></ul>".to_owned(),
+                ),
+                Left::Block(stored) => (
+                    format!("<p>egy</p>{stored}<p>két</p>"),
+                    format!("<ul><li><p>egy</p>{stored}<p>két</p></li></ul>"),
+                ),
+            };
+            for (body, expected) in [
+                (format!("egy{block}két"), top),
+                (format!("<ul><li>egy{block}két</li></ul>"), item),
+            ] {
+                let out = normalise(&body, &SANITIZER)
+                    .unwrap_or_else(|error| panic!("{body}: refused: {error}"));
+                assert_eq!(out.html, expected, "{body}");
+                let again = normalise(&out.html, &SANITIZER).expect("the output settles");
+                assert_eq!(again.html, out.html, "{body}");
+                assert!(!again.report.has_hits(), "{body}: {:?}", again.report);
+            }
+        }
+    }
+
+    #[test]
+    fn no_block_without_text_joins_the_words_beside_it() {
+        // Every pair of neighbours at the top level and in an item, and two
+        // of them in every other place.
+        const PAIRS: &[(&str, &str)] = &[
+            ("egy", "két"),
+            ("<strong>egy</strong>", "<strong>két</strong>"),
+            (r#"<a href="/x">egy</a>"#, "két"),
+            ("egy ", " két"),
+            ("<p>egy</p>", "két"),
+            ("egy", "<p>két</p>"),
+            ("", "két"),
+            ("egy", ""),
+        ];
+        const ALL_PAIRS: &[(&str, &str)] = &[("", ""), ("<ul><li>", "</li></ul>")];
+        const TWO_PAIRS: &[(&str, &str)] = &[
+            ("<li>", "</li>"),
+            ("<ul>", "</ul>"),
+            ("<blockquote>", "</blockquote>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("<table><caption>", "</caption><tr><td>q</td></tr></table>"),
+            ("<strong>", "</strong>"),
+            (r#"<a href="/x">"#, "</a>"),
+            ("<center>", "</center>"),
+            ("<div>", "</div>"),
+            ("<h2>", "</h2>"),
+        ];
+        let places = ALL_PAIRS
+            .iter()
+            .flat_map(|place| PAIRS.iter().map(move |pair| (place, pair)))
+            .chain(
+                TWO_PAIRS
+                    .iter()
+                    .flat_map(|place| PAIRS[..2].iter().map(move |pair| (place, pair))),
+            )
+            .collect::<Vec<_>>();
+        let image = r#"<p><img src="/storage/uploads/a.jpg" alt="g"></p>"#;
+        let blocks = EMPTIED.iter().map(|(block, _)| *block).chain([image]);
+        for block in blocks {
+            for ((open, close), (before, after)) in &places {
+                let body = format!("{open}{before}{block}{after}{close}");
+                let out = normalise(&body, &SANITIZER)
+                    .unwrap_or_else(|error| panic!("{body}: refused: {error}"));
+                if let Err(error) = words_stay(&body, &out.html) {
+                    panic!("{error}");
+                }
+            }
+        }
     }
 
     /// The unplanned removals that the whole normaliser lists for `body`, and

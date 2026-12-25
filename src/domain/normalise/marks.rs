@@ -302,7 +302,7 @@ pub(super) fn without_class(classes: &str, class: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::super::blocks::map_blocks;
-    use super::super::shapes::tests::words_stay;
+    use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::{Rule, normalise};
     use super::*;
     use crate::domain::rich_text::{SanitizePolicy, Sanitizer};
@@ -885,25 +885,14 @@ mod tests {
     ];
 
     fn arb_legacy() -> impl Strategy<Value = String> {
-        prop::collection::vec(prop::sample::select(PIECES), 0..40)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(PIECES, &[], 40)
     }
 
     /// The pieces without those whose parse moves text when the output is
     /// parsed again (a table fosters it out) or keeps it in another
     /// namespace, for the property about the text a reader sees.
     fn arb_plain_legacy() -> impl Strategy<Value = String> {
-        let pieces: Vec<&str> = PIECES
-            .iter()
-            .copied()
-            .filter(|piece| {
-                !["table", "<td", "svg"]
-                    .iter()
-                    .any(|tag| piece.contains(tag))
-            })
-            .collect();
-        prop::collection::vec(prop::sample::select(pieces), 0..40)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(PIECES, &["table", "<td", "svg"], 40)
     }
 
     /// Bodies of content-v1 marks and spans only, which N5 must not touch.
