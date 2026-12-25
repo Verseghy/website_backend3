@@ -37,7 +37,13 @@
  * save: `errors.record_changed`, as every refused save does, and below it
  * `canteen.week.changed`, which says that the stored week is shown now.
  * A stored save's answer is the saved week, which takes the place of
- * the loaded one in the query cache, and so in the form.
+ * the loaded one in the query cache and in the form. The slots stay open
+ * during a save, because the editor stays on this page: a row that changed
+ * meanwhile keeps its slots, unsaved, for the next save
+ * (`weekValuesAfterSave`), as „Mentés és szerkesztés” of a resource's form
+ * keeps its inputs (research: DECISIONS R89 (D406)). So only the save fills
+ * the form anew, at once with the answer: ra-core's `Form` would put any new
+ * week over every row, a moment later.
  *
  * The grid is entered from the keyboard (ADR 0018 §4.2, "Keyboard"): Tab
  * moves from slot to slot, row by row, and Enter picks the highlighted dish,
@@ -55,9 +61,13 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { Save } from "lucide-react"
 import { Form, HttpError, useDataProvider, useInput, useNotify } from "ra-core"
-import { useId, useMemo, useRef, useState } from "react"
-import type { FieldValues } from "react-hook-form"
-import { useFormState } from "react-hook-form"
+import { useId, useImperativeHandle, useRef, useState, type Ref } from "react"
+import {
+  useFormContext,
+  useFormState,
+  type FieldValues,
+  type UseFormReturn,
+} from "react-hook-form"
 
 import type { CanteenDayResponse } from "@/bindings/CanteenDayResponse"
 import type { CanteenWeekRequest } from "@/bindings/CanteenWeekRequest"
@@ -89,6 +99,7 @@ import {
   emptiedDates,
   weekFormValues,
   weekSaveRequest,
+  weekValuesAfterSave,
 } from "./canteen-week-handlers"
 import { canteenWeekQueryKey } from "./canteen-week-query"
 import { DayHeading, DayLink, Header, WeekendDays } from "./CanteenWeekGrid"
@@ -212,7 +223,7 @@ function EditorRow({
 function SaveWeekButton({
   buttonRef,
 }: {
-  readonly buttonRef: React.Ref<HTMLButtonElement>
+  readonly buttonRef: Ref<HTMLButtonElement>
 }) {
   const t = useT()
   const { isSubmitting } = useFormState()
@@ -222,6 +233,19 @@ function SaveWeekButton({
       {t("ra.action.save")}
     </Button>
   )
+}
+
+/**
+ * Hands react-hook-form's methods to the save, which stands around the form
+ * and fills it.
+ *
+ * @param props.formRef - takes the methods; `null` once the form is gone.
+ * @returns nothing to show.
+ */
+function FormMethods({ formRef }: { readonly formRef: Ref<UseFormReturn> }) {
+  const form = useFormContext()
+  useImperativeHandle(formRef, () => form, [form])
+  return null
 }
 
 /**
@@ -248,7 +272,8 @@ function sameDates(
  * @param week - the week that the form was filled with.
  * @returns the form's submit handler, the dates that the question lists
  *   (none while it is closed), its answers, whether the last save was
- *   refused for a changed week, and the ref of the save button.
+ *   refused for a changed week, and the refs of the form's methods and of the
+ *   save button.
  */
 function useWeekSave(week: CanteenWeekResponse) {
   const dataProvider = useDataProvider<AdminDataProvider>()
@@ -259,6 +284,7 @@ function useWeekSave(week: CanteenWeekResponse) {
   const [isChanged, setChanged] = useState(false)
   // The dates that the editor confirmed, for the one submit that follows.
   const confirmed = useRef<readonly string[]>(undefined)
+  const form = useRef<UseFormReturn>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
   const { iso_year: isoYear, iso_week: isoWeek } = week
   const queryKey = canteenWeekQueryKey(isoYear, isoWeek)
@@ -285,7 +311,11 @@ function useWeekSave(week: CanteenWeekResponse) {
       if (!Array.isArray((data as Partial<typeof data>).weekdays)) {
         return undefined
       }
-      // The form takes the saved week, versions included, from here.
+      // Before the page hears of the saved week, so that no pick and no save
+      // comes between. The form is gone when the editor has left the week.
+      form.current?.reset(
+        weekValuesAfterSave(data, request, form.current.getValues())
+      )
       queryClient.setQueryData(queryKey, data)
       // The single-day form and the days' list read the days afresh.
       void queryClient.invalidateQueries({
@@ -304,8 +334,15 @@ function useWeekSave(week: CanteenWeekResponse) {
       }
       if (isRecordChanged(error)) {
         setChanged(true)
-        // The stored week replaces the form's values (ADR 0018 §4.4).
+        // The stored week replaces the form's values (ADR 0018 §4.4), what was
+        // picked meanwhile among them, as the notice above the rows says.
         await queryClient.invalidateQueries({ queryKey })
+        const stored = queryClient.getQueryData<CanteenWeekResponse | null>(
+          queryKey
+        )
+        if (stored !== undefined && stored !== null) {
+          form.current?.reset(weekFormValues(stored))
+        }
         return undefined
       }
       notifyRejection(error instanceof Error ? error : new Error(String(error)))
@@ -317,6 +354,7 @@ function useWeekSave(week: CanteenWeekResponse) {
     submit,
     question,
     isChanged,
+    form,
     saveButton,
     /** Closes the question; nothing is saved. */
     cancel: () => {
@@ -407,12 +445,13 @@ export function CanteenWeekEditor({
 }) {
   const t = useT()
   const save = useWeekSave(week)
-  // A new answer of the week, a save's or a new reading's, resets the form
-  // to it (ra-core's `Form` compares the record's JSON).
-  const record = useMemo(() => weekFormValues(week), [week])
+  // The week that the form opens with, always the same: ra-core's `Form` puts
+  // another one over every row. A later week comes from the save.
+  const [opened] = useState(() => weekFormValues(week))
   return (
     <div className="flex flex-col gap-6">
-      <Form record={record} onSubmit={save.submit} noValidate>
+      <Form record={opened} onSubmit={save.submit} noValidate>
+        <FormMethods formRef={save.form} />
         <div className="flex flex-col gap-4">
           <p className="text-sm text-muted-foreground">
             {t("canteen.week.help")}

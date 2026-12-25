@@ -10,7 +10,9 @@
  * provides a {@link RevisionLoaderContext}, `ResourceForm` puts a
  * {@link LoadedRevisionNotice} into the form, which fills it, and the panel
  * calls it. The notice gets the focus then: the form may be a long way above
- * the button.
+ * the button. A form that a save closed (`../SaveOnce.tsx`) loads nothing: the
+ * loaded values would go away with it. Its panel closes the buttons, and a
+ * revision that the server sends only then is dropped.
  *
  * A form may keep fields out of the loading (`keepOnRevert` of
  * `ResourceForm`): the post form keeps `published` and `featured`, which say
@@ -60,6 +62,7 @@ import {
   loadedRevision,
 } from "@/data-provider/loaded-revision"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { useIsFormClosed } from "@/resources/SaveOnce"
 
 import {
   isRefusedField,
@@ -104,8 +107,8 @@ export const RevisionLoaderContext =
  */
 export interface ConfirmedRefusal {
   /**
-   * The record whose revision it is: the edit page stays when the editor
-   * goes to another record, whose revisions have the same numbers.
+   * The record whose revision it is: another record's revisions have the
+   * same numbers.
    */
   readonly record: { readonly resource: string; readonly id: Identifier }
   /** The revision as the server sent it, which the form then loaded. */
@@ -252,6 +255,7 @@ function Notice({
   const resource = useResourceContext()
   const { getFieldState, getValues, setValue } = useFormContext()
   const { defaultValues } = useFormState()
+  const isClosed = useIsFormClosed()
   const number: number | undefined = useWatch({ name: LOADED_REVISION })
   const [loaded, setLoaded] = useState<LoadedRevision>()
   const notice = useRef<HTMLDivElement>(null)
@@ -284,6 +288,9 @@ function Notice({
   }, [defaultValues, loaded, getFieldState, getValues, setValue])
 
   useImperativeHandle(loader, () => ({ revision_no, fields }) => {
+    if (isClosed) {
+      return
+    }
     // Left out here, a kept field is also out of `before` (the undo leaves it
     // alone) and out of the effect above (a newly read record sets it like any
     // input that nobody typed into).

@@ -12,7 +12,7 @@
  * and `e2e/post-forms.spec.ts` against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -432,6 +432,30 @@ describe("a new preview link", () => {
     expect(
       requests.reads.filter((path) => path === "/posts/7/link")
     ).toHaveLength(1)
+  })
+
+  it("is not asked for in a form whose save leads away", async () => {
+    // It would end the old link, and nobody would see the new one.
+    const { requests } = mount("/admin/posts/7", {
+      answer: () => new Promise<never>(() => undefined),
+    })
+    const panel = await openPublishing()
+    const regenerate = await panel.findByRole("button", {
+      name: link.regenerate,
+    })
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.app.form.save_and_back })
+    )
+    await waitFor(() => {
+      expect(requests.writes).toEqual(["PUT /posts/7"])
+    })
+    await userEvent.click(regenerate)
+    act(() => {
+      regenerate.focus()
+    })
+    await userEvent.keyboard("{Enter} ")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(requests.writes).toEqual(["PUT /posts/7"])
   })
 
   it("is refused for a post published meanwhile, which is read again", async () => {

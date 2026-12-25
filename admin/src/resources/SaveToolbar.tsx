@@ -8,7 +8,8 @@
  * - „Mentés és szerkesztés” opens the saved record's edit page, or stays on
  *   it, with the values as the server stored them (trimmed, for example).
  *   On an edit page, an input that the editor changed while the save was under
- *   way keeps the change, unsaved; a create form takes none then (below).
+ *   way keeps the change, unsaved: it is the one button of the row whose form
+ *   does not close (below).
  *   An open history panel shows the new revision. The number of a revision
  *   loaded into the form is a form value too, so the next save is an edit.
  * - „Mentés és új” opens an empty create form: on an edit page it leads to
@@ -33,11 +34,16 @@
  * refused has saved the record: every button then leads to its edit page
  * (`ResourceForms.tsx`).
  *
- * A create form is saved once: from the press of a save button until the next
- * page is there, or until the server refuses the save, the buttons stay closed
- * and the inputs take nothing (`CreateOnce.tsx`). Without that, a press between
- * the answer and the next page would create the record again. An editor who
- * goes back before the next page is there finds a new, empty form.
+ * A form whose save leads to another page or to a new form is saved once: from
+ * the press of the button until that page is there, or until the server refuses
+ * the save, the buttons stay closed and the inputs take nothing
+ * (`SaveOnce.tsx`; research: DECISIONS R89 (D406)). Without that, a press
+ * between the answer and the next page would save the record again, and what
+ * is typed meanwhile would go away with the form. That is every button of a
+ * create form, and „Mentés és vissza”, Enter and „Mentés és új” on an edit
+ * page. Which save it is, each button says itself (`staysOnPage`), because it
+ * chooses where the editor goes on. An editor who goes back before the next
+ * page is there finds a new form.
  *
  * The save buttons sit behind the access gates of ADR 0007 §7: on an edit
  * page behind `edit` on the record, on a create page behind `create`, and
@@ -60,12 +66,13 @@ import { RecordAccessGate, ResourceAccessGate } from "@/auth/access-buttons"
 import { CancelButton, FormToolbar, SaveButton } from "@/components/admin"
 import type { MessageKey } from "@/i18n/keys"
 
-import { useIsFormClosed } from "./CreateOnce"
 import { useRefreshHistory } from "./history/history-queries"
 import { useOpenNewForm } from "./new-form"
+import { useIsFormClosed } from "./SaveOnce"
+import type { SaveCallbacks } from "./save-callbacks"
 
 /**
- * What a save button shows while its form is closed (`CreateOnce.tsx`): the
+ * What a save button shows while its form is closed (`SaveOnce.tsx`): the
  * sign that the kit's button shows during a save, which goes on after it.
  */
 const AT_WORK = <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -82,6 +89,12 @@ interface SaveAndGoOnButtonProps {
     saved: RaRecord,
     sent: Readonly<Record<string, unknown>>
   ) => void
+  /**
+   * Whether `onSaved` leaves the editor in this form, which then keeps what is
+   * typed during the save. By default it leads away, and the form closes at
+   * the press.
+   */
+  readonly staysOnPage?: boolean
   /** Whether it is the form's main button; an outlined one by default. */
   readonly primary?: boolean
 }
@@ -96,6 +109,7 @@ interface SaveAndGoOnButtonProps {
 function SaveAndGoOnButton({
   label,
   onSaved,
+  staysOnPage = false,
   primary = false,
 }: SaveAndGoOnButtonProps) {
   const notify = useNotify()
@@ -104,6 +118,14 @@ function SaveAndGoOnButton({
   const notice: MessageKey = isEdit
     ? "ra.notification.updated"
     : "ra.notification.created"
+  // The kit's button hands all of it to the form's save (`SaveOnce.tsx`).
+  const callbacks: SaveCallbacks = {
+    staysOnPage,
+    onSuccess: (saved: RaRecord, { data }) => {
+      notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
+      onSaved(saved, data)
+    },
+  }
   return (
     <SaveButton
       // Not a submit button: ra-core ignores the mutationOptions of those.
@@ -112,12 +134,7 @@ function SaveAndGoOnButton({
       icon={isClosed ? AT_WORK : primary ? undefined : null}
       disabled={isClosed}
       label={label}
-      mutationOptions={{
-        onSuccess: (saved, { data }) => {
-          notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
-          onSaved(saved, data)
-        },
-      }}
+      mutationOptions={callbacks}
     />
   )
 }
@@ -236,6 +253,7 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
             <SaveAndGoOnButton
               label="ra.action.save"
               onSaved={showSavedHere}
+              staysOnPage
               primary
             />
           </SaveAccessGate>
@@ -264,6 +282,7 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
             <ResourceAccessGate action="edit">
               <SaveAndGoOnButton
                 label="app.form.save_and_edit"
+                staysOnPage={isEdit}
                 onSaved={(saved, sent) => {
                   if (isEdit) {
                     showSavedHere(saved, sent)

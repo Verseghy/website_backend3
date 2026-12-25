@@ -32,6 +32,7 @@
  * changed since it was loaded among them, rejects with its Hungarian
  * message.
  */
+import isEqual from "lodash/isEqual"
 import { HttpError } from "ra-core"
 
 import {
@@ -340,6 +341,40 @@ export function weekSaveRequest(values: unknown): CanteenWeekRequest {
     throw new TypeError("the week's form holds no rows of a week save")
   }
   return { days: rows }
+}
+
+/**
+ * The values of the week's form right after a stored save: the saved week,
+ * but in each row that changed while the save was under way the slots as the
+ * form holds them, which are not saved yet.
+ *
+ * A row counts as a whole, because the server closes the gaps between its
+ * dishes: a stored slot beside one that was changed meanwhile may hold
+ * another dish than the editor sees there.
+ *
+ * @param saved - the save's answer.
+ * @param sent - the save's request.
+ * @param held - the form's values now, as {@link weekSaveRequest} takes them.
+ * @returns the form's values. Every row has its day and version of the saved
+ *   week, also one that keeps its slots, so that the next save is based on
+ *   this one.
+ * @throws {TypeError} for values that hold no rows, as
+ *   {@link weekSaveRequest}.
+ */
+export function weekValuesAfterSave(
+  saved: CanteenWeekResponse,
+  sent: CanteenWeekRequest,
+  held: unknown
+): CanteenWeekRequest {
+  const now = weekSaveRequest(held).days
+  return {
+    days: weekFormValues(saved).days.map((row, index) => {
+      const slots = now[index]?.dish_ids
+      return slots === undefined || isEqual(slots, sent.days[index]?.dish_ids)
+        ? row
+        : { ...row, dish_ids: slots }
+    }),
+  }
 }
 
 /**

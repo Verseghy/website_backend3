@@ -25,6 +25,7 @@ import { useT } from "@/i18n/keys"
 import { PadletEmbedDialog } from "@/rich-text/dialogs/PadletEmbedDialog"
 import { YoutubeEmbedDialog } from "@/rich-text/dialogs/YoutubeEmbedDialog"
 import { canPlaceMedia } from "@/rich-text/extensions/embed-frame"
+import { changeEvenIfClosed } from "@/rich-text/extensions/closed-document"
 import type { NotifyEditor } from "@/rich-text/extensions/editor-notice"
 import type { UploadFiles } from "@/rich-text/extensions/pending-images"
 import { imageSrc } from "@/rich-text/media-src"
@@ -163,12 +164,16 @@ export function MediaButtons({
     }
     void measure(src, editor.view.dom.ownerDocument).then(
       ({ width, height }) =>
+        // Chosen before the form was closed, if it was closed meanwhile: a
+        // refused save must not have cost the image.
         insert(() =>
-          editor
-            .chain()
-            .focus()
-            .insertSiteImage({ src, alt: null, width, height })
-            .run()
+          changeEvenIfClosed(editor, () =>
+            editor
+              .chain()
+              .focus()
+              .insertSiteImage({ src, alt: null, width, height })
+              .run()
+          )
         ),
       () => {
         if (!editor.isDestroyed) {

@@ -1,7 +1,8 @@
 /**
  * A create form saves its record once, and takes nothing that would be lost
- * (`CreateOnce.tsx`): the create page of `ResourceForms.tsx` with its save
- * buttons, in a router whose next page the test holds back.
+ * (`SaveOnce.tsx`): the create page of `ResourceForms.tsx` with its save
+ * buttons, in a router whose next page the test holds back. The edit page has
+ * tests of its own (`SaveOnce.edit.test.tsx`).
  *
  * Between the server's answer and the next page the create form is still on
  * the screen, for as long as React needs to render that page: seconds on a
@@ -9,8 +10,9 @@
  * page are lazy, and a navigation keeps the page that it leaves until the next
  * one has loaded, as it does while the next one is rendered; and the answer
  * itself is held back where the time before it counts. What real keys do in
- * the inputs is tested in browsers, in `CreateOnce.browser.test.tsx`.
+ * the inputs is tested in browsers, in `SaveOnce.browser.test.tsx`.
  */
+import { onlineManager } from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -26,36 +28,43 @@ import {
   Resource,
   SaveContextProvider,
   testDataProvider,
-  useInput,
   useSaveContext,
   type DataProvider,
+  type OnError,
   type RaRecord,
+  type SaveContextValue,
 } from "ra-core"
-import { Suspense, lazy, useEffect, type ReactNode } from "react"
-import { createPortal } from "react-dom"
+import { Suspense, lazy, type ReactNode, type SyntheticEvent } from "react"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { BooleanInput, TextInput } from "@/components/admin"
 import { CalendarClockProvider } from "@/components/day-calendar/CalendarClock"
 import { SavedWithoutImageError } from "@/data-provider/write-handlers"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import {
+  NOW,
+  ProbeInputs,
+  RESOURCE,
+  SAVE_BUTTONS,
+  button,
+  calendarButton,
+  changeEveryInput,
+  dateField,
+  expectUnchanged,
+  featuredSwitch,
+  held,
+  saveAgainEveryWay,
+  settled,
+  titleField,
+  watch,
+} from "@/test/saved-form"
 
-import { CreateOnce, useIsFormClosed } from "./CreateOnce"
-import { DateInput } from "./DateInput"
 import { ResourceCreate, ResourceForm } from "./ResourceForms"
-
-/** A resource whose Hungarian names exist. */
-const RESOURCE = "posts"
-
-/** The fields' Hungarian labels. */
-const { title, date, featured } = hu.resources.posts.fields
+import { ClosableFields, SaveOnce, useIsFormClosed } from "./SaveOnce"
+import type { SaveCallbacks } from "./save-callbacks"
 
 const { save_and_back, save_and_edit, save_and_new } = hu.app.form
-
-/** Every save button of a create form. */
-const SAVE_BUTTONS = [save_and_back, save_and_edit, save_and_new]
 
 /** What the server answers to the first save. */
 const STORED = { data: { id: 7 } }
@@ -63,21 +72,6 @@ const STORED = { data: { id: 7 } }
 /** The texts that stand for the two pages that a save leads to. */
 const LIST = "a lista"
 const EDIT_PAGE = "a szerkesztő oldal"
-
-/**
- * A promise that the test settles.
- *
- * @returns the promise, and what fulfils and rejects it.
- */
-function held<T>() {
-  let letGo: (value: T) => void = () => undefined
-  let refuse: (error: Error) => void = () => undefined
-  const promise = new Promise<T>((resolve, reject) => {
-    letGo = resolve
-    refuse = reject
-  })
-  return { promise, letGo, refuse }
-}
 
 /** The answer to a save. */
 type Answer = Awaited<ReturnType<DataProvider["create"]>>
@@ -90,34 +84,6 @@ const create =
 
 /** Called for each form that the page opens. */
 const formOpened = vi.fn()
-
-/** The name of {@link PopupInput}. */
-const POPUP = "a felugró ablak"
-
-/**
- * An input whose popup, elsewhere in the page, takes a key by itself, as the
- * search of a record picker takes Enter.
- *
- * @returns the popup, whose text is the input's value.
- */
-function PopupInput() {
-  const { field } = useInput({ source: "color", defaultValue: "zárva" })
-  useEffect(() => {
-    formOpened()
-  }, [])
-  return createPortal(
-    <button
-      type="button"
-      aria-label={POPUP}
-      onKeyDown={() => {
-        field.onChange("leütve")
-      }}
-    >
-      {String(field.value)}
-    </button>,
-    document.body
-  )
-}
 
 /**
  * Mounts the create page of {@link RESOURCE}. The pages that a save leads to
@@ -138,15 +104,12 @@ function mount() {
   const page = () => (
     <ResourceCreate>
       <ResourceForm>
-        <TextInput source="title" />
-        <DateInput source="date" />
-        <BooleanInput source="featured" />
-        <PopupInput />
+        <ProbeInputs onOpened={formOpened} />
       </ResourceForm>
     </ResourceCreate>
   )
   const layout = ({ children }: { readonly children?: ReactNode }) => (
-    <CalendarClockProvider now={() => Date.parse("2026-12-21T10:00:00Z")}>
+    <CalendarClockProvider now={() => NOW}>
       <Suspense fallback="no page">{children}</Suspense>
     </CalendarClockProvider>
   )
@@ -177,92 +140,6 @@ function mount() {
   }
 }
 
-const titleField = () => screen.findByRole("textbox", { name: title })
-const dateField = () => screen.getByRole("textbox", { name: date })
-const featuredSwitch = () => screen.getByRole("switch", { name: featured })
-const popup = () => screen.getByRole("button", { name: POPUP })
-const saveButton = (name: string) => screen.getByRole("button", { name })
-
-/**
- * Lets everything that an answer started come to its end: the callbacks of the
- * save, the form's own end of it, and what React renders for both.
- */
-const settled = () =>
-  act(
-    () =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve)
-      })
-  )
-
-/**
- * Watches a save button.
- *
- * @param button - the button.
- * @returns whether it was closed at each change of the page since, for as
- *   long as it was on the screen.
- */
-function watch(button: HTMLElement): readonly boolean[] {
-  const closed: boolean[] = []
-  new MutationObserver(() => {
-    if (button.isConnected) {
-      closed.push(button.matches(":disabled"))
-    }
-  }).observe(document.body, {
-    attributes: true,
-    childList: true,
-    subtree: true,
-  })
-  return closed
-}
-
-/** Tries every way to save the form on the screen once more. */
-async function saveAgainEveryWay(): Promise<void> {
-  const field = await titleField()
-  for (const name of SAVE_BUTTONS) {
-    await userEvent.dblClick(saveButton(name))
-    // As assistive technology presses a button.
-    act(() => {
-      saveButton(name).click()
-    })
-    await settled()
-  }
-  await userEvent.type(field, "{Enter}")
-  // What a browser sends for Enter while the submit button works.
-  fireEvent.submit(field)
-  await settled()
-}
-
-/** Tries to change every input of the form on the screen. */
-async function changeEveryInput(): Promise<void> {
-  const field = await titleField()
-  await userEvent.type(field, " és{Backspace}")
-  await userEvent.click(field)
-  await userEvent.paste("beillesztve")
-  // The letter that an input method composes: no `beforeinput` holds it up.
-  fireEvent.change(field, { target: { value: "ékezet" } })
-  await userEvent.type(dateField(), "1")
-  await userEvent.click(
-    screen.getByRole("button", { name: new RegExp(`^${date}`) })
-  )
-  expect(screen.queryByRole("dialog")).toBeNull()
-  await userEvent.click(featuredSwitch())
-  for (const control of [featuredSwitch(), popup()]) {
-    act(() => {
-      control.focus()
-    })
-    await userEvent.keyboard(" ")
-  }
-}
-
-/** Expects the form as {@link fill} filled it. */
-async function expectUnchanged(): Promise<void> {
-  expect(await titleField()).toHaveValue("Sport")
-  expect(dateField()).toHaveValue("2026. 10. 24.")
-  expect(featuredSwitch()).not.toBeChecked()
-  expect(popup()).toHaveTextContent("zárva")
-}
-
 /** Fills the form's inputs; the cursor is in the title then. */
 async function fill(): Promise<void> {
   await titleField()
@@ -273,6 +150,10 @@ async function fill(): Promise<void> {
 beforeEach(() => {
   create.mockReset()
   formOpened.mockReset()
+})
+
+afterEach(() => {
+  onlineManager.setOnline(true)
 })
 
 describe("a create form after the answer, while the next page is on its way", () => {
@@ -286,11 +167,11 @@ describe("a create form after the answer, while the next page is on its way", ()
       create.mockResolvedValue(STORED)
       const { address, showNextPage } = mount()
       await fill()
-      const closed = watch(saveButton(save_and_edit))
+      const closed = watch(button(save_and_edit))
       if (name === undefined) {
         await userEvent.keyboard("{Enter}")
       } else {
-        await userEvent.click(saveButton(name))
+        await userEvent.click(button(name))
       }
       await waitFor(() => {
         expect(address()).toBe(path)
@@ -331,8 +212,8 @@ describe("a create form after the answer, while the next page is on its way", ()
     expect(field.closest('[aria-busy="true"]')).not.toBeNull()
     // The sign of work turns until the next page is there.
     for (const name of SAVE_BUTTONS) {
-      expect(saveButton(name)).toBeDisabled()
-      expect(saveButton(name).querySelector(".animate-spin")).not.toBeNull()
+      expect(button(name)).toBeDisabled()
+      expect(button(name).querySelector(".animate-spin")).not.toBeNull()
     }
     // Tab moves on, as in any form.
     await userEvent.tab()
@@ -366,7 +247,7 @@ describe("a create form after the answer, while the next page is on its way", ()
     create.mockResolvedValue(STORED)
     const { address } = mount()
     await fill()
-    await userEvent.click(saveButton(save_and_edit))
+    await userEvent.click(button(save_and_edit))
     await waitFor(() => {
       expect(address()).toBe(`/${RESOURCE}/7`)
     })
@@ -410,7 +291,7 @@ describe("a create page that is still there when its save has led on", () => {
       if (name === undefined) {
         await userEvent.keyboard("{Enter}")
       } else {
-        await userEvent.click(saveButton(name))
+        await userEvent.click(button(name))
       }
       await waitFor(() => {
         expect(address()).not.toBe(`/${RESOURCE}/create`)
@@ -431,7 +312,7 @@ describe("a create page that is still there when its save has led on", () => {
       expect(next.closest('[aria-busy="true"]')).toBeNull()
       await userEvent.type(next, "Verseny")
       expect(next).toHaveValue("Verseny")
-      await userEvent.click(saveButton(save_and_edit))
+      await userEvent.click(button(save_and_edit))
       expect(await screen.findByText(EDIT_PAGE)).toBeInTheDocument()
       expect(address()).toBe(`/${RESOURCE}/8`)
       expect(
@@ -447,7 +328,7 @@ describe("a create form before the answer", () => {
     create.mockReturnValue(answer.promise)
     const { address } = mount()
     await fill()
-    await userEvent.dblClick(saveButton(save_and_edit))
+    await userEvent.dblClick(button(save_and_edit))
     await saveAgainEveryWay()
     await changeEveryInput()
     await expectUnchanged()
@@ -465,8 +346,8 @@ describe("a create form before the answer", () => {
     mount()
     await fill()
     act(() => {
-      saveButton(save_and_edit).click()
-      saveButton(save_and_new).click()
+      button(save_and_edit).click()
+      button(save_and_new).click()
     })
     await settled()
     expect(create).toHaveBeenCalledTimes(1)
@@ -495,20 +376,18 @@ describe("a create form after a refused save", () => {
     expect(field).toHaveFocus()
     expect(field.closest('[aria-busy="true"]')).toBeNull()
     for (const name of SAVE_BUTTONS) {
-      expect(saveButton(name)).toBeEnabled()
+      expect(button(name)).toBeEnabled()
     }
 
     await userEvent.keyboard("nap")
     await userEvent.click(featuredSwitch())
-    await userEvent.click(
-      screen.getByRole("button", { name: new RegExp(`^${date}`) })
-    )
+    await userEvent.click(calendarButton())
     await userEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "2026. október 25., vasárnap",
       })
     )
-    await userEvent.click(saveButton(save_and_edit))
+    await userEvent.click(button(save_and_edit))
     await waitFor(() => {
       expect(address()).toBe(`/${RESOURCE}/7`)
     })
@@ -528,15 +407,35 @@ describe("a create form after a refused save", () => {
       .mockResolvedValueOnce(STORED)
     const { address } = mount()
     await fill()
-    await userEvent.click(saveButton(save_and_back))
+    await userEvent.click(button(save_and_back))
     await settled()
     expect(create).toHaveBeenCalledTimes(1)
     await userEvent.type(await titleField(), "nap")
-    await userEvent.click(saveButton(save_and_back))
+    await userEvent.click(button(save_and_back))
     await waitFor(() => {
       expect(address()).toBe(`/${RESOURCE}`)
     })
     expect(create.mock.lastCall?.[1].data).toMatchObject({ title: "Sportnap" })
+  })
+
+  it("works again at once when the browser is offline, and sends nothing later", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    create.mockRejectedValue(new HttpError("ra.notification.http_error", 0))
+    mount()
+    await fill()
+    onlineManager.setOnline(false)
+    await userEvent.click(button(save_and_edit))
+    await settled()
+    expect(button(save_and_edit)).toBeEnabled()
+    const field = await titleField()
+    expect(field.closest('[aria-busy="true"]')).toBeNull()
+    await userEvent.type(field, "nap")
+    expect(field).toHaveValue("Sportnap")
+    act(() => {
+      onlineManager.setOnline(true)
+    })
+    await settled()
+    expect(create).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -549,7 +448,7 @@ describe("„Mentés és új”", () => {
     const { address } = mount()
     await fill()
     const saved = await titleField()
-    await userEvent.click(saveButton(save_and_new))
+    await userEvent.click(button(save_and_new))
     await userEvent.type(saved, "kör")
     expect(saved).toHaveValue("Sport")
     answer.letGo(STORED)
@@ -563,7 +462,7 @@ describe("„Mentés és új”", () => {
     const next = await titleField()
     expect(next).toHaveValue("")
     await userEvent.type(next, "Verseny")
-    await userEvent.click(saveButton(save_and_edit))
+    await userEvent.click(button(save_and_edit))
     await waitFor(() => {
       expect(address()).toBe(`/${RESOURCE}/8`)
     })
@@ -575,6 +474,56 @@ describe("„Mentés és új”", () => {
   })
 })
 
+/**
+ * Mounts a button that saves through the guard, as a page's save button does.
+ *
+ * @param save - the save of the page around the guard.
+ * @param callbacks - what the button gives its save, beside the values.
+ * @param fields - the inputs of the form; none by default.
+ * @returns the button, which is closed while the form is, what became of each
+ *   save, and the two callbacks of the page.
+ */
+function mountGuard(
+  save: SaveContextValue["save"],
+  callbacks?: SaveCallbacks,
+  fields?: ReactNode
+) {
+  const outcomes: string[] = []
+  const onStored = vi.fn()
+  const onRejected = vi.fn<OnError>()
+  /** A button that saves, and notes what became of it. */
+  function Save() {
+    const context = useSaveContext()
+    const isClosed = useIsFormClosed()
+    return (
+      <button
+        type="button"
+        aria-pressed={isClosed}
+        onClick={() => {
+          Promise.resolve(context.save?.({}, callbacks)).then(
+            () => outcomes.push("saved"),
+            () => outcomes.push("failed")
+          )
+        }}
+      />
+    )
+  }
+  render(
+    <SaveContextProvider value={{ save }}>
+      <SaveOnce onStored={onStored} onRejected={onRejected}>
+        <Save />
+        <ClosableFields>{fields}</ClosableFields>
+      </SaveOnce>
+    </SaveContextProvider>
+  )
+  return {
+    saveButton: screen.getByRole("button"),
+    outcomes,
+    onStored,
+    onRejected,
+  }
+}
+
 describe("a save that fails before anything is sent", () => {
   it("leaves the form open", async () => {
     // As a page's `transform` that throws: ra-core's save rejects then.
@@ -582,39 +531,134 @@ describe("a save that fails before anything is sent", () => {
       .fn<() => Promise<undefined>>()
       .mockRejectedValueOnce(new Error("no request"))
       .mockResolvedValueOnce(undefined)
-    const outcomes: string[] = []
-    /** A button that saves, and notes what became of it. */
-    function Save() {
-      const context = useSaveContext()
-      const isClosed = useIsFormClosed()
-      return (
-        <button
-          type="button"
-          disabled={isClosed}
-          onClick={() => {
-            Promise.resolve(context.save?.({})).then(
-              () => outcomes.push("saved"),
-              () => outcomes.push("failed")
-            )
-          }}
-        />
-      )
-    }
-    render(
-      <SaveContextProvider value={{ save }}>
-        <CreateOnce onStored={() => undefined} onRejected={() => undefined}>
-          <Save />
-        </CreateOnce>
-      </SaveContextProvider>
-    )
-    const button = screen.getByRole("button")
-    await userEvent.click(button)
+    const { saveButton, outcomes } = mountGuard(save)
+    await userEvent.click(saveButton)
     await settled()
     expect(outcomes).toEqual(["failed"])
-    expect(button).toBeEnabled()
-    await userEvent.click(button)
+    expect(saveButton).toHaveAttribute("aria-pressed", "false")
+    await userEvent.click(saveButton)
     await settled()
     expect(outcomes).toEqual(["failed", "saved"])
-    expect(button).toBeDisabled()
+    expect(saveButton).toHaveAttribute("aria-pressed", "true")
+    // The third one finds the form closed.
+    await userEvent.click(saveButton)
+    await settled()
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("what a save button says about its save", () => {
+  /** A page's save that stores the record: ra-core calls the button's. */
+  const storing = vi.fn(
+    (_data: unknown, { onSuccess }: SaveCallbacks): Promise<void> => {
+      onSuccess?.({ id: 7 }, {}, undefined, {} as never)
+      return Promise.resolve()
+    }
+  )
+
+  it("leads away unless it says that it stays, and then the page opens the next form", async () => {
+    const onSuccess = vi.fn()
+    const { saveButton, onStored } = mountGuard(
+      storing as unknown as SaveContextValue["save"],
+      { onSuccess }
+    )
+    await userEvent.click(saveButton)
+    await settled()
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+    expect(onStored).toHaveBeenCalledTimes(1)
+    expect(saveButton).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("closes nothing when it stays, however often it is pressed, and keeps the page's refusal", async () => {
+    const onSuccess = vi.fn()
+    const { saveButton, onStored, onRejected } = mountGuard(
+      storing as unknown as SaveContextValue["save"],
+      { onSuccess, staysOnPage: true }
+    )
+    storing.mockClear()
+    await userEvent.click(saveButton)
+    await userEvent.click(saveButton)
+    await settled()
+    expect(onSuccess).toHaveBeenCalledTimes(2)
+    expect(onStored).not.toHaveBeenCalled()
+    expect(saveButton).toHaveAttribute("aria-pressed", "false")
+    expect(storing.mock.lastCall?.[1].onError).toBe(onRejected)
+  })
+})
+
+describe("the fields of a closed form", () => {
+  /**
+   * Sends an event of the clipboard or of a drag to a field that listens to
+   * the browser's own events, as the body editor does.
+   *
+   * @param type - the event's type.
+   * @returns whether the field heard it, whether the browser was kept from
+   *   acting on it, and what the pointer says of a drop.
+   */
+  function send(type: string) {
+    const field = screen.getByRole("textbox")
+    const heard = vi.fn()
+    field.addEventListener(type, heard, { once: true })
+    const dataTransfer = { dropEffect: "copy" }
+    const event = Object.assign(
+      new Event(type, { bubbles: true, cancelable: true }),
+      { dataTransfer }
+    )
+    act(() => {
+      field.dispatchEvent(event)
+    })
+    return {
+      isHeard: heard.mock.calls.length > 0,
+      isPrevented: event.defaultPrevented,
+      dropEffect: dataTransfer.dropEffect,
+    }
+  }
+
+  const OPEN = { isHeard: true, isPrevented: false, dropEffect: "copy" }
+  const REFUSED = { isHeard: false, isPrevented: true, dropEffect: "copy" }
+
+  it("keep what is pasted, typed, dropped or dragged over them from the field and from the browser", async () => {
+    // A browser opens a dropped file in the place of the page when nobody
+    // answers the drag.
+    let refuse: (error: Error) => void = () => undefined
+    const { saveButton } = mountGuard(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject
+        }),
+      undefined,
+      <input />
+    )
+    const types = ["beforeinput", "paste", "drop", "dragenter", "dragover"]
+    expect(types.map(send)).toEqual(types.map(() => OPEN))
+    await userEvent.click(saveButton)
+    expect(types.map(send)).toEqual([
+      REFUSED,
+      REFUSED,
+      REFUSED,
+      { ...REFUSED, dropEffect: "none" },
+      { ...REFUSED, dropEffect: "none" },
+    ])
+    refuse(new Error("no request"))
+    await settled()
+    expect(types.map(send)).toEqual(types.map(() => OPEN))
+  })
+
+  it("let nothing submit that has a form of its own", async () => {
+    const onSubmit = vi.fn((event: SyntheticEvent) => {
+      event.preventDefault()
+    })
+    const { saveButton } = mountGuard(
+      () => new Promise(() => undefined),
+      undefined,
+      <form aria-label="hivatkozás" onSubmit={onSubmit} />
+    )
+    const form = screen.getByRole("form")
+    fireEvent.submit(form)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    await userEvent.click(saveButton)
+    // `false`: the browser is kept from it too.
+    expect(fireEvent.submit(form)).toBe(false)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 })

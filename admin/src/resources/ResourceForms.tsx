@@ -20,12 +20,23 @@
  *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
- * - A create form saves its record once, and takes no input from the press of
- *   a save button until the next page is there or the save is refused
- *   (`CreateOnce.tsx`): React may take seconds to show that page on a busy
- *   computer. ra-core's form works on meanwhile, and would create the record a
- *   second time. An editor who goes back before that page is there finds a
- *   new form.
+ * - A form whose save leads away is saved once, and takes no input from the
+ *   press of the save button until the next page is there or the save is
+ *   refused (`SaveOnce.tsx`; research: DECISIONS R89 (D406)): React may take
+ *   seconds to show that page on a busy computer. ra-core's form works on
+ *   meanwhile, would save the record a second time, and what is typed into it
+ *   goes away with it. An editor who goes back before that page is there finds
+ *   a new form, which on an edit page shows the record as stored. A save that
+ *   stays on the edit page („Mentés és szerkesztés”) closes nothing.
+ * - Another record has an edit page of its own, also when the router keeps
+ *   the page, as for a step in the browser's history from one record's
+ *   address to another's. So the answer to a save of the first record finds
+ *   that the editor has left it. ra-core's one page would lead away from the
+ *   second record's form.
+ * - Both pages send a save also when the browser says that it is offline, so
+ *   that it fails at once and the form opens again. react-query would hold
+ *   the request back until the network returns, with the form closed, and
+ *   send it then, whoever is signed in.
  * - A new record whose images could not be uploaded exists, without them
  *   (`SavedWithoutImageError`). The create page says so, with the names of the
  *   files that a gallery misses, and leads to the edit page, where they can be
@@ -67,6 +78,7 @@ import {
   HttpError,
   useIsMounted,
   useNotify,
+  useParams,
   useRedirect,
   useResourceContext,
   useTranslate,
@@ -88,9 +100,9 @@ import { SavedWithoutImageError } from "@/data-provider/write-handlers"
 import type { MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 
-import { ClosableFields, CreateOnce } from "./CreateOnce"
+import { ClosableFields, SaveOnce } from "./SaveOnce"
 import { SaveToolbar } from "./SaveToolbar"
-import { HistoryPanel } from "./history/HistoryPanel"
+import { HistoryPanel, KeepHistoryOpen } from "./history/HistoryPanel"
 import {
   ConfirmedRefusalProvider,
   LoadedRevisionNotice,
@@ -144,6 +156,53 @@ function useSaved(
   }
 }
 
+/** The forms that a page opens, one after another. */
+interface OpenedForms {
+  /** The number of the form on the screen, for its `key`. */
+  readonly opened: number
+  /**
+   * Mounts a new form in the place of the one on the screen. It is that
+   * form's number and one, however often a save asks for the next form.
+   */
+  readonly openNewForm: () => void
+  /**
+   * Has a new form ready behind the next page, for an editor who goes back
+   * before that page is there (`SaveOnce.tsx`).
+   *
+   * Call it right after what leads to the next page, before anything is
+   * awaited: React shows the transitions that start in one event together. So
+   * the new form comes with whatever the router shows in the end. That is the
+   * next page, which takes this page and the new form away unseen, or this
+   * page again. Until then the saved form stays, closed.
+   */
+  readonly onStored: () => void
+}
+
+/**
+ * Counts the forms that a page opens: a new number mounts the form again.
+ *
+ * @returns see {@link OpenedForms}.
+ */
+function useOpenedForms(): OpenedForms {
+  const [opened, setOpened] = useState(0)
+  const openNewForm = useCallback(() => {
+    setOpened(opened + 1)
+  }, [opened])
+  return {
+    opened,
+    openNewForm,
+    onStored: () => {
+      startTransition(openNewForm)
+    },
+  }
+}
+
+/**
+ * What both pages tell react-query about their saves: send them also when the
+ * browser says that it is offline (see the module documentation).
+ */
+const SAVES = { networkMode: "always" } as const
+
 /** The notice of a new record whose one image could not be uploaded. */
 const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
 
@@ -161,7 +220,7 @@ const NAMED_FILES = 10
  *   `mutationOptions.onSuccess` to the notice and that redirect, and
  *   `mutationOptions.onError` to the notification of the refusal, or, for a
  *   {@link SavedWithoutImageError}, to the way on to the edit page.
- * @returns the page. Its form saves one record (`CreateOnce.tsx`). A new form
+ * @returns the page. Its form saves one record (`SaveOnce.tsx`). A new form
  *   takes its place after „Mentés és új” (`new-form.tsx`), and also when the
  *   page is still there once the save has led on.
  */
@@ -178,26 +237,7 @@ export function ResourceCreate({
   const isMounted = useIsMounted()
   const onSuccess = useSaved("ra.notification.created", to, resource)
   const saveRejected = useSaveRejected()
-  // Each form that the page opens has a number of its own: a new one
-  // mounts the form again. It is this form's number and one, however often a
-  // save asks for the next form.
-  const [opened, setOpened] = useState(0)
-  const openNewForm = useCallback(() => {
-    setOpened(opened + 1)
-  }, [opened])
-  /**
-   * Has a new form ready behind the next page, for an editor who goes back
-   * before that page is there (`CreateOnce.tsx`).
-   *
-   * Call it right after what leads to the next page, before anything is
-   * awaited: React shows the transitions that start in one event together. So
-   * the new form comes with whatever the router shows in the end. That is the
-   * next page, which takes this page and the new form away unseen, or this
-   * page again. Until then the saved form stays, closed.
-   */
-  const onStored = () => {
-    startTransition(openNewForm)
-  }
+  const { opened, openNewForm, onStored } = useOpenedForms()
 
   const onRejected = (error: Error) => {
     if (!(error instanceof SavedWithoutImageError)) {
@@ -232,6 +272,7 @@ export function ResourceCreate({
       redirect={to}
       mutationMode="pessimistic"
       mutationOptions={{
+        ...SAVES,
         ...mutationOptions,
         onSuccess: (...args: Parameters<OnSuccess>) => {
           pageOnSuccess(...args)
@@ -241,13 +282,19 @@ export function ResourceCreate({
       }}
     >
       <NewFormProvider openNewForm={openNewForm}>
-        <CreateOnce key={opened} onStored={onStored} onRejected={pageOnError}>
+        <SaveOnce key={opened} onStored={onStored} onRejected={pageOnError}>
           {children}
-        </CreateOnce>
+        </SaveOnce>
       </NewFormProvider>
     </Create>
   )
 }
+
+/** The props of {@link ResourceEdit}. */
+export type ResourceEditProps = Omit<
+  EditProps,
+  "mutationMode" | "queryOptions" | "error" | "redirectOnError"
+>
 
 /**
  * The edit page of a resource.
@@ -260,25 +307,41 @@ export function ResourceCreate({
  *   of the refusal, and `actions`, beside the title, to „Törlés”, which leads
  *   to the list.
  * @returns the page: the `children` in the stale-save scope, then the history
- *   panel.
+ *   panel. Each record has a page of its own. Its form lets one save that
+ *   leads away through (`SaveOnce.tsx`), and a new form of the stored record
+ *   takes its place when the page is still there once that save has led on.
  */
-export function ResourceEdit({
+export function ResourceEdit(props: ResourceEditProps) {
+  // The record that ra-core's page shows: the `id`, or the address's.
+  const { id } = useParams()
+  return (
+    <KeepHistoryOpen>
+      <RecordEdit key={props.id ?? id} {...props} />
+    </KeepHistoryOpen>
+  )
+}
+
+/**
+ * The edit page of one record.
+ *
+ * @param props - see {@link ResourceEdit}.
+ * @returns the page.
+ */
+function RecordEdit({
   redirect: to = "list",
   mutationOptions,
   children,
   ...props
-}: Omit<
-  EditProps,
-  "mutationMode" | "queryOptions" | "error" | "redirectOnError"
->) {
+}: ResourceEditProps) {
   const resource = useResourceContext(props)
   const redirect = useRedirect()
   const notifyRejection = useNotifyRejection()
   const onSuccess = useSaved("ra.notification.updated", to, resource)
   const onError = useSaveRejected()
+  const { opened, onStored } = useOpenedForms()
   const revisionLoader = useRef<RevisionLoader>(null)
   // What a save does when its button says nothing, as ra-core would choose.
-  const pageOnSuccess = mutationOptions?.onSuccess ?? onSuccess
+  const pageOnSuccess: OnSuccess = mutationOptions?.onSuccess ?? onSuccess
   const pageOnError = mutationOptions?.onError ?? onError
   // Filled by the stale-save scope: a stored save forgets its refusals.
   const onStoredRef = useRef<() => void>(undefined)
@@ -289,11 +352,13 @@ export function ResourceEdit({
       redirect={to}
       mutationMode="pessimistic"
       mutationOptions={{
+        ...SAVES,
         onError,
         ...mutationOptions,
-        onSuccess: (...args: Parameters<typeof pageOnSuccess>) => {
+        onSuccess: (...args: Parameters<OnSuccess>) => {
           onStoredRef.current?.()
           pageOnSuccess(...args)
+          onStored()
         },
       }}
       queryOptions={{
@@ -313,12 +378,18 @@ export function ResourceEdit({
       }}
     >
       <RevisionLoaderContext value={revisionLoader}>
-        <ConfirmedRefusalProvider>
-          <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
-            {children}
-          </StaleSaveScope>
-          <HistoryPanel />
-        </ConfirmedRefusalProvider>
+        {/* Outside the stale-save scope, which keeps the refusal for a newer
+            version to itself and sends „Mentés így is” from there: this way
+            the form opens for the one and closes for the other. The panel
+            is inside, because it loads a revision into the form. */}
+        <SaveOnce key={opened} onStored={onStored} onRejected={pageOnError}>
+          <ConfirmedRefusalProvider>
+            <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
+              {children}
+            </StaleSaveScope>
+            <HistoryPanel />
+          </ConfirmedRefusalProvider>
+        </SaveOnce>
       </RevisionLoaderContext>
     </Edit>
   )
@@ -357,13 +428,13 @@ export interface ResourceFormProps extends Omit<
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
  *   `resetOptions`, and `keepOnRevert` and `inPlace`.
- * @returns the form, whose inputs take nothing while a create page saves it
- *   (`CreateOnce.tsx`), wide enough for the toolbar's four buttons in a row, and
- *   up to 992 px (62 rem) while a `wide` tab of `FormTabs` is open: the body
- *   editor's 960 px surface with a little ground on both sides, which is what
- *   a 1280 px window leaves beside the open sidebar (editor.md §4.5). On an
- *   edit page it starts with the notice of a save refused for a newer version
- *   and the notice of a loaded revision.
+ * @returns the form, whose inputs take nothing once a save that leads away was
+ *   pressed (`SaveOnce.tsx`), wide enough for the toolbar's four buttons in a
+ *   row, and up to 992 px (62 rem) while a `wide` tab of `FormTabs` is open:
+ *   the body editor's 960 px surface with a little ground on both sides, which
+ *   is what a 1280 px window leaves beside the open sidebar (editor.md §4.5).
+ *   On an edit page it starts with the notice of a save refused for a newer
+ *   version and the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
@@ -380,8 +451,11 @@ export function ResourceForm({
       toolbar={<SaveToolbar inPlace={inPlace} />}
     >
       <StaleSaveNotice />
-      <LoadedRevisionNotice keeps={keepOnRevert} />
-      <ClosableFields>{children}</ClosableFields>
+      <ClosableFields>
+        {/* Among the inputs: its button takes the loaded values back. */}
+        <LoadedRevisionNotice keeps={keepOnRevert} />
+        {children}
+      </ClosableFields>
     </SimpleForm>
   )
 }

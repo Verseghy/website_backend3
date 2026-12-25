@@ -57,6 +57,11 @@
  *   only decorates the view, and `siteExtensions` is also the headless
  *   editor of `J`, which has no view to decorate. The hint is shown only
  *   while the editor may be changed.
+ * - **Takes no change while the form is closed** (`closed`): the document goes
+ *   away with the form, so what is typed into it then would be lost
+ *   (`src/rich-text/extensions/closed-document.ts`). The editor stays as it is
+ *   otherwise, with the focus and the cursor, and still loads the body that
+ *   the save stored.
  */
 import type { Editor } from "@tiptap/core"
 import { Placeholder } from "@tiptap/extensions"
@@ -74,6 +79,11 @@ import {
   IGNORE_NOTICES,
   type NotifyEditor,
 } from "@/rich-text/extensions/editor-notice"
+import {
+  changeEvenIfClosed,
+  ClosedDocument,
+  setDocumentClosed,
+} from "@/rich-text/extensions/closed-document"
 import {
   createUploadFiles,
   type UploadFiles,
@@ -131,6 +141,12 @@ export interface SiteEditorOptions {
    * in the same render or an earlier one. Off when left out.
    */
   readonly saving?: boolean
+  /**
+   * Whether the form around the editor is closed, because a save that leads
+   * to another page is under way or stored: the document then takes no change
+   * and no file, but for the bodies that the editor loads. Off when left out.
+   */
+  readonly closed?: boolean
   /**
    * Whether the server refused the stored body, which it then serves as
    * `""` (`ContentResponse.refusal`): the empty document then stands for no
@@ -319,6 +335,10 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     // The permission is asked at each upload: its answer may come after the
     // editor was made, and may change.
     const uploadIfAllowed: UploadFiles = (files) => {
+      // Without its placeholder in the document nobody would see the file go.
+      if (latest.current.closed === true) {
+        return
+      }
       if (latest.current.mayUpload === false) {
         notify("editor.image.no_permission")
         return
@@ -337,6 +357,7 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
           uploadFiles ?? (() => notify("editor.image.after_first_save")),
       }),
       Placeholder.configure({ placeholder }),
+      ClosedDocument,
     ],
     [notify, uploadFiles, placeholder]
   )
@@ -364,6 +385,14 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
   useEffect(() => {
     editorRef.current = editor
   })
+
+  // A layout effect, so that no key comes between.
+  const closed = options.closed === true
+  useLayoutEffect(() => {
+    if (editor !== null) {
+      setDocumentClosed(editor, closed)
+    }
+  }, [editor, closed])
 
   // A click or a submit need not take the focus out of the text: assistive
   // technology presses a button without it. Captured at the document, so that
@@ -463,7 +492,9 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     throttle.cancel()
     loading.current = true
     try {
-      loadDocument(editor, shown)
+      changeEvenIfClosed(editor, () => {
+        loadDocument(editor, shown)
+      })
     } finally {
       loading.current = false
     }
