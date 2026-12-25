@@ -12,7 +12,7 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
@@ -41,27 +41,23 @@ pub const COLUMNS: [&str; 8] = [
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), naming
-/// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyColleague>>> {
+/// Every row with a value that breaks a global rule (data-migration.md §5.3),
+/// naming the row and its first such column ([`decoded`]).
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyColleague>>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let rows = read
-        .colleagues
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyColleague {
-                id: row.id("id")?,
-                name: row.optional_text("name")?,
-                jobs: row.optional_text("jobs")?,
-                subjects: row.optional_text("subjects")?,
-                roles: row.optional_text("roles")?,
-                awards: row.optional_text("awards")?,
-                image: row.optional_text("image")?,
-                category: row.optional_code("category")?,
-            })
+    let rows = decoded(read.colleagues.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyColleague {
+            id: row.id("id")?,
+            name: row.optional_text("name")?,
+            jobs: row.optional_text("jobs")?,
+            subjects: row.optional_text("subjects")?,
+            roles: row.optional_text("roles")?,
+            awards: row.optional_text("awards")?,
+            image: row.optional_text("image")?,
+            category: row.optional_code("category")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    }))?;
     Ok(Decoded {
         read: source_rows(table, &read.colleagues)?,
         rows,

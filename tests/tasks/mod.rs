@@ -25,6 +25,8 @@ mod import_events;
 #[cfg(feature = "import-mysql")]
 mod import_inline_images;
 #[cfg(feature = "import-mysql")]
+mod import_invariants;
+#[cfg(feature = "import-mysql")]
 mod import_labels;
 #[cfg(feature = "import-mysql")]
 mod import_menu_items;
@@ -48,6 +50,8 @@ mod import_posts;
 mod import_published_posts;
 #[cfg(feature = "import-mysql")]
 mod import_row;
+#[cfg(feature = "import-mysql")]
+mod import_shapes;
 #[cfg(feature = "import-mysql")]
 mod import_source_counts;
 #[cfg(feature = "import-mysql")]

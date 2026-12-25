@@ -67,7 +67,7 @@ use std::{
     num::NonZeroU32,
 };
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 
 use super::{
     defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
@@ -388,6 +388,67 @@ impl PostDates {
             .into_iter()
             .filter(|(_, changed)| !changed.is_empty())
             .collect()
+    }
+}
+
+/// The day that each post must show after D1 and D5, worked out for V11
+/// (data-migration.md §10) from the legacy row and the signed entries alone.
+///
+/// V11 is there to find a mistake in the way from the source to the row, so
+/// it takes nothing of that way: neither the detector's decisions nor
+/// [`PostDates`], which the row, its revision and V4 are made with. The two
+/// rules are written down here a second time, as data-migration.md §8.1
+/// states them, and a test holds the two readings together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedDates {
+    /// What the signed D5 entries give, by post: a draft's entry no date, a
+    /// published post's the date that the editors chose.
+    sentinels: BTreeMap<NonZeroU32, Option<NaiveDate>>,
+}
+
+impl SignedDates {
+    /// The dates that the resolution file signs.
+    ///
+    /// - `sentinels`: the file's D5 entries (`post_sentinel_date`). D1's
+    ///   entries hold no date of their own: each signs that the day after the
+    ///   source's date is right.
+    #[must_use]
+    pub fn new(sentinels: &[PostSentinelDate]) -> Self {
+        Self {
+            sentinels: sentinels
+                .iter()
+                .map(|entry| (entry.post_id, entry.set_date))
+                .collect(),
+        }
+    }
+
+    /// The calendar day that the import must store for `post`, or `None` for
+    /// no date:
+    ///
+    /// - a post dated with the sentinel: the date of its entry for a
+    ///   published post, none for a draft. An entry that was signed for the
+    ///   other state does not hold, and a published post without a valid entry
+    ///   keeps the sentinel, which only a dry run writes (and rolls back);
+    /// - a post created before [`EARLY_DATES_BEFORE`] with another date: the
+    ///   day after it;
+    /// - any other post: its own date, or none.
+    ///
+    /// - `post`: the legacy post.
+    #[must_use]
+    pub fn day_of(&self, post: &PostDay) -> Option<NaiveDate> {
+        let legacy = post.date?;
+        if legacy == SENTINEL_DATE {
+            return if post.published {
+                let signed = self.sentinels.get(&post.id).copied().flatten();
+                signed.or(Some(legacy))
+            } else {
+                None
+            };
+        }
+        if post.created_at < EARLY_DATES_BEFORE {
+            return legacy.checked_add_days(Days::new(1)).or(post.date);
+        }
+        Some(legacy)
     }
 }
 
@@ -1212,6 +1273,113 @@ expect_date = 1970-01-01
                 let written = dates.day_of(id(7), Some(SENTINEL_DATE));
                 prop_assert!(written.is_some());
                 prop_assert!(written == Some(SENTINEL_DATE) || written == Some(set_date));
+            }
+        }
+    }
+
+    #[test]
+    fn the_signed_dates_follow_the_two_rules_from_the_legacy_row_alone() {
+        let signed = SignedDates::new(&[
+            PostSentinelDate {
+                post_id: id(65),
+                set_date: None,
+            },
+            PostSentinelDate {
+                post_id: id(68),
+                set_date: Some(day("2020-05-06")),
+            },
+            // Signed for a published post that is a draft now, and for a
+            // draft that is published now: neither holds.
+            PostSentinelDate {
+                post_id: id(67),
+                set_date: Some(day("2020-05-07")),
+            },
+            PostSentinelDate {
+                post_id: id(80),
+                set_date: None,
+            },
+        ]);
+        let early = "2022-01-20T23:59:59Z";
+        for (post, expected) in [
+            // D1, on a published post and on a draft, over a month's end.
+            (
+                post(21, early, Some("2021-09-30"), true),
+                Some("2021-10-01"),
+            ),
+            (
+                post(22, early, Some("2020-02-28"), false),
+                Some("2020-02-29"),
+            ),
+            // At the cut-off, and a post without a date.
+            (
+                post(24, "2022-01-21T00:00:00Z", Some("2022-01-21"), true),
+                Some("2022-01-21"),
+            ),
+            (post(66, early, None, false), None),
+            // D5: signed for the post as it is, and unsigned.
+            (post(65, early, Some("1970-01-01"), false), None),
+            (
+                post(68, early, Some("1970-01-01"), true),
+                Some("2020-05-06"),
+            ),
+            (post(67, early, Some("1970-01-01"), false), None),
+            (
+                post(80, early, Some("1970-01-01"), true),
+                Some("1970-01-01"),
+            ),
+            (
+                post(81, early, Some("1970-01-01"), true),
+                Some("1970-01-01"),
+            ),
+        ] {
+            assert_eq!(signed.day_of(&post), expected.map(day), "{post:?}");
+        }
+    }
+
+    proptest! {
+        /// The second reading of D1 and D5, which V11 compares the stored
+        /// dates with, gives every post the day that the detector's decisions
+        /// give it, whatever the posts and the entries are.
+        #[test]
+        fn the_signed_dates_are_those_that_the_detector_decides(
+            posts in collection::vec(
+                (
+                    -400_i64..400,
+                    proptest::option::of(prop_oneof![
+                        Just(SENTINEL_DATE),
+                        any_set_date(),
+                    ]),
+                    any::<bool>(),
+                    proptest::option::of(proptest::option::of(any_set_date())),
+                ),
+                0..12,
+            ),
+        ) {
+            let mut rows = Vec::new();
+            let mut entries = Vec::new();
+            for (number, (hours, date, published, entry)) in (1_u32..).zip(posts) {
+                rows.push(PostDay {
+                    id: id(number),
+                    created_at: EARLY_DATES_BEFORE + chrono::TimeDelta::hours(hours),
+                    date,
+                    published,
+                });
+                if let Some(set_date) = entry {
+                    entries.push(PostSentinelDate { post_id: id(number), set_date });
+                }
+            }
+            let signed = SignedDates::new(&entries);
+            let resolutions = ResolutionFile {
+                post_sentinel_date: entries,
+                ..ResolutionFile::default()
+            };
+            let detector = DefectDetector::new(Mode::DryRun, &resolutions);
+            let mut part = DefectsPart::default();
+            let early = detector.run(&EarlyDates, &rows, &mut part).expect("a dry run");
+            let sentinels = detector.run(&SentinelDates, &rows, &mut part).expect("a dry run");
+            let decided = PostDates::new(&early, &sentinels);
+            for row in &rows {
+                prop_assert_eq!(signed.day_of(row), decided.day_of(row.id, row.date), "{:?}", row);
             }
         }
     }

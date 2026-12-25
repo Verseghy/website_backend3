@@ -458,8 +458,11 @@ async fn a_zero_datetime_stops_the_run() {
 const STARTS_AND_ENDS: [&str; 2] = ["starts_at", "ends_at"];
 
 /// The id, start and end of a row read back from `events`.
-fn starts_and_ends(row: &events::Model) -> (i64, Vec<DateTime<Utc>>) {
-    (row.id, vec![row.starts_at.to_utc(), row.ends_at.to_utc()])
+fn starts_and_ends(row: &events::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
+    (
+        row.id,
+        vec![Some(row.starts_at.to_utc()), Some(row.ends_at.to_utc())],
+    )
 }
 
 /// A complete row of `events` for event `id`, starting and ending at `at`,

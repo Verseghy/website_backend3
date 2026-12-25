@@ -39,7 +39,8 @@ use sea_orm::ActiveValue::{NotSet, Set};
 
 use super::{
     bodies::{BodyImport, NormalisedBodies, SourceBody},
-    row::{LegacyRow, source_rows},
+    menu_items,
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter, TimesPlan},
 };
@@ -47,7 +48,6 @@ use crate::{
     domain::{
         import_mysql::{
             defects::DefectDetector,
-            menu_items::LEGACY_TABLE as LEGACY_MENU,
             pages::{
                 DIGESTS, HiddenPages, LEGACY_TABLE, LegacyPage, MenuLink, MenuLinks, PageFacts,
                 SharedSlugs, TIME_COLUMNS, Unlinked, check_dropped_columns,
@@ -93,47 +93,50 @@ pub struct SourcePages {
 ///
 /// # Errors
 ///
-/// The first value of either table that breaks a global rule (§5.3), naming
-/// the row and the column, or every page that breaks an assertion
+/// Every row of either table with a value that breaks a global rule (§5.3),
+/// naming the row and its first such column ([`decoded`]), and, once every page
+/// can be read, every page that breaks an assertion
 /// ([`check_dropped_columns`]). No mode can import either, so the run stops
 /// before a table is written. A zero `deleted_at` counts as NULL (§5.3).
-pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>> {
+pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let pages = read
-        .pages
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyPage {
-                id: row.id("id")?,
-                template: row.text("template")?,
-                name: row.text("name")?,
-                title: row.text("title")?,
-                slug: row.text("slug")?,
-                content: row.text("content")?,
-                extras: row.json("extras")?,
-                created_at: row.utc_datetime("created_at")?,
-                updated_at: row.utc_datetime("updated_at")?,
-                deleted_at: row.optional_instant("deleted_at")?,
-            })
+    let pages = decoded(read.pages.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyPage {
+            id: row.id("id")?,
+            template: row.text("template")?,
+            name: row.text("name")?,
+            title: row.text("title")?,
+            slug: row.text("slug")?,
+            content: row.text("content")?,
+            extras: row.json("extras")?,
+            created_at: row.utc_datetime("created_at")?,
+            updated_at: row.utc_datetime("updated_at")?,
+            deleted_at: row.optional_instant("deleted_at")?,
         })
-        .collect::<Result<Vec<_>>>()?;
-    check_dropped_columns(&pages).map_err(Error::msg)?;
-
-    let menu_table = SourceTable::from_name(LEGACY_MENU).map_err(Error::msg)?;
-    let links = read
-        .menu_items
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(menu_table, row, &["id"])?;
-            Ok(MenuLink {
-                kind: row.optional_text("type")?,
-                link: row.optional_text("link")?,
-                page_id: row.optional_reference("page_id")?,
-                trashed: row.optional_instant("deleted_at")?.is_some(),
-            })
+    }))
+    .and_then(|pages| {
+        check_dropped_columns(&pages).map_err(Error::msg)?;
+        Ok(pages)
+    });
+    // No `?` between the tables: a bad page must not hide a bad menu item.
+    let mut unread = Unread::default();
+    let (pages, items) = (
+        unread.keep(pages),
+        unread.keep(menu_items::decode_items(read)),
+    );
+    let (Some(pages), Some(items)) = (pages, items) else {
+        return Err(unread);
+    };
+    let links: Vec<MenuLink> = items
+        .into_iter()
+        .map(|item| MenuLink {
+            kind: item.kind,
+            link: item.link,
+            page_id: item.page_id,
+            trashed: item.deleted_at.is_some(),
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     Ok(Decoded {
         read: source_rows(table, &read.pages)?,
         rows: SourcePages {
@@ -270,9 +273,9 @@ pub async fn import(
 
 /// The id of a row read back from `pages`, and its instants in the order of
 /// `TIME_COLUMNS`, for V11.
-fn stored_times(row: &pages::Model) -> (i64, Vec<DateTime<Utc>>) {
+fn stored_times(row: &pages::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
     (
         row.id,
-        vec![row.created_at.to_utc(), row.updated_at.to_utc()],
+        vec![Some(row.created_at.to_utc()), Some(row.updated_at.to_utc())],
     )
 }

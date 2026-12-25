@@ -285,17 +285,24 @@ column of the rows read back with the cells that the step computed from the
 legacy rows and fails at once
 (`src/domain/import_mysql/digests.rs`; the writer takes no row without
 those cells and refuses a step that leaves a column out), V11 for a step
-that hands over the legacy values of its times (a `TimesPlan`, for `dishes`,
-`canteen_days`, `events`, `pages` and `menu_items`), which reads every stored
-start, end, day and audit instant back
-and fails at once unless it gives back the legacy value to the second
+that hands over the legacy values of its times (a `TimesPlan`, for `users`,
+`posts`, `dishes`, `canteen_days`, `events`, `pages` and `menu_items`), which
+reads every stored start, end, day and audit instant back
+and fails at once unless it gives back the legacy value to the second, or,
+for a post whose date D1 or D5 changes, the signed day
 (`src/domain/import_mysql/times.rs`), and V7, which looks below
 `storage_root` for every file that a row names in a column of `FILE_OWNERS`
 and fails either mode after the last table, naming every missing one. A
 save-time rule that an imported row may break is a named `Exemption`
 (`src/domain/import_mysql/tables.rs`, data-migration.md §4.3): the row is
 imported and listed in the report. A join table gets its rows, its activity
-entry, V1 and V4. The accounts step
+entry, V1 and V4. After the last table, V8 asks the target for the rows that
+break one of six invariants (`src/domain/import_mysql/invariants.rs`), and a
+broken one fails either mode at the end of the run. The foreign keys, unique
+indexes and checks need no query, because PostgreSQL checks each as a row is
+written: `tests/tasks/import_invariants.rs` fails on a constraint of an
+imported table that is `NOT VALID`, `NOT ENFORCED` or deferrable. The accounts
+step
 (`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
 roles and permissions as a whole, which stops both modes, and ends with V10
 and V3 of the sequence of `roles`;
@@ -303,9 +310,14 @@ no message or report shows an account's name, address or hash, or a digest
 of one account. A row that a
 constraint or a kept field rule refuses, a NULL for a `NOT NULL` target
 column included, stops `apply` with its table, id and rule; a dry run leaves
-it out, lists it and fails at its end. A legacy value that cannot be read (§5.3: invalid
-UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range),
-and a post's gallery of a shape that §6.1 does not know, stop both.
+it out, lists it and fails at its end. A legacy value that cannot be read
+(§5.3: invalid UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out
+of range), and a post's gallery of a shape that §6.1 does not know, stop
+both, once the rows of every table are decoded (`row::Unread`), so that one
+run names every such row: the first 50, then a count. A value of a form that
+§6 does not describe and no other rule refuses, so far an index image that is no `index/<32 hex>.<ext>`, stops
+`apply` before its first table and is collected by a dry run
+(`UnknownShape` in `src/domain/import_mysql/shapes.rs`).
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
 (in Hungarian; ids, live-site paths and proposed resolutions only, for
 D1 and D5 the post's current date, for D7 the day's date, and D6's menus
@@ -315,7 +327,14 @@ host and those with images without alternative text (ADR 0114, ADR 0138);
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 `summary.json` also holds the digest of every row by its id, but for the
-accounts, whose tables are sealed (data-migration.md §11.3). The
+accounts, whose tables are sealed (data-migration.md §11.3), the result of
+every check V1 to V12 in one list, where one that did not run never looks
+like one that passed (`src/domain/import_mysql/checks.rs`), and the Shapes
+part (`src/domain/import_mysql/shapes.rs`): how often each data shape of ADR
+0019 §2 occurs in the source, and the legacy ids of the rows that took a
+fallback branch of a transform. A row added to that table of the ADR needs a
+`ShapeClass` with a counter, and a row with the shape in
+`tests/tasks/import_determinism.rs`. The
 `compare_import_reports` task
 (`src/tasks/compare_import_reports.rs`, rules in
 `src/domain/import_mysql/compare.rs`; in every build) compares the reports

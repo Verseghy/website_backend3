@@ -47,6 +47,7 @@ use crate::{
             options::{ImportOptions, Mode},
             report::ReportParts,
             resolutions::BodyRow,
+            shapes::{NormalisedBody, ShapesPart},
         },
         normalise::InlineImage,
         rich_text::{integrity::ContentEntity, policy::POLICY_VERSION},
@@ -124,7 +125,7 @@ impl BodyImport<'_> {
         detector: &DefectDetector<'_>,
         parts: &mut ReportParts,
     ) -> Result<NormalisedBodies<'s>> {
-        let normalised = self.normalise(table, rows).await?;
+        let normalised = self.normalise(table, rows, parts.shapes.as_mut()).await?;
         // In the report before the review, so that a run which N7 stops still
         // shows every body's rule hits and every planned file.
         let mut reported = BodiesPart::new(table, &normalised.bodies);
@@ -141,11 +142,15 @@ impl BodyImport<'_> {
 
     /// Brings the body of every row of `rows` to its fixed point, one after
     /// the other: each runs on a blocking thread under one of the sanitiser's
-    /// permits, and the process that runs the import serves nothing else.
+    /// permits, and the process that runs the import serves nothing else. The
+    /// data shapes of each are counted in `shapes` right after, while its
+    /// source and its result are at hand, so that the count holds no body and
+    /// no tree longer than one body takes.
     async fn normalise<'s>(
         &self,
         table: ContentEntity,
         rows: Vec<SourceBody<'s>>,
+        mut shapes: Option<&mut ShapesPart>,
     ) -> Result<NormalisedBodies<'s>> {
         let mut bodies = Vec::new();
         let mut stored = BTreeMap::new();
@@ -165,6 +170,16 @@ impl BodyImport<'_> {
                                 Subject::from(row)
                             ))
                         })?;
+                    if let Some(shapes) = shapes.as_deref_mut() {
+                        let settled = match &normalised {
+                            Renormalised::Refused(_) => None,
+                            Renormalised::Settled(body) => Some(NormalisedBody {
+                                report: &body.report,
+                                html: body.stored.html(),
+                            }),
+                        };
+                        shapes.count_body(source, settled);
+                    }
                     match normalised {
                         Renormalised::Refused(refusal) => BodyOutcome::Refused(refusal),
                         Renormalised::Settled(body) => {
@@ -185,6 +200,9 @@ impl BodyImport<'_> {
                 source,
                 outcome,
             });
+        }
+        if let Some(shapes) = shapes {
+            shapes.end_bodies(table);
         }
         Ok(NormalisedBodies {
             bodies,

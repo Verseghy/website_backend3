@@ -53,6 +53,7 @@ use super::{
     digests::{DigestColumn, DigestValue, DigestedTable, ExpectedCell, RowDetail, RunValue},
     resolutions::FileDigest,
     tables::{CheckOutcome, RowRefusal, verify_sequence},
+    times::SourceTime,
     values::RowKey,
 };
 use crate::domain::{
@@ -166,6 +167,10 @@ pub fn is_legacy_hash(hash: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"./".contains(&byte))
     })
 }
+
+/// The columns of `users` that V11 compares, in the order of
+/// [`LegacyUser::expected_times`].
+pub const USER_TIME_COLUMNS: [&str; 2] = ["created_at", "updated_at"];
 
 /// How V4 compares `users` ([`LegacyUser::expected_cells`]).
 pub const USER_DIGESTS: DigestedTable = DigestedTable {
@@ -320,6 +325,21 @@ impl LegacyUser {
         ];
         cells.extend(ExpectedCell::unset_audit());
         cells
+    }
+
+    /// The legacy values of the columns [`USER_TIME_COLUMNS`], which V11
+    /// compares with the stored instants (data-migration.md §10): the
+    /// `TIMESTAMP`s of the legacy row in UTC.
+    ///
+    /// - `snapshot_at`: the run's argument, which stands for a NULL
+    ///   (§5.2).
+    #[must_use]
+    pub fn expected_times(
+        &self,
+        snapshot_at: DateTime<Utc>,
+    ) -> [SourceTime; USER_TIME_COLUMNS.len()] {
+        [self.created_at, self.updated_at]
+            .map(|stored| SourceTime::Instant(stored.unwrap_or(snapshot_at)))
     }
 
     /// How many of the account's two instants are NULL.
@@ -1663,6 +1683,23 @@ mod tests {
                     "updated_at",
                     DigestValue::Instant(at("2022-07-01T08:00:00Z")).into()
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn v11_expects_the_legacy_instants_and_the_runs_for_a_null() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().expect("an instant");
+        let snapshot_at = at("2026-10-23T17:01:02Z");
+        let updated = at("2022-07-01T08:00:00Z");
+        let mut account = user(5, "egy@example.test");
+        account.updated_at = Some(updated);
+        assert_eq!(USER_TIME_COLUMNS, ["created_at", "updated_at"]);
+        assert_eq!(
+            account.expected_times(snapshot_at),
+            [
+                SourceTime::Instant(snapshot_at),
+                SourceTime::Instant(updated)
             ]
         );
     }

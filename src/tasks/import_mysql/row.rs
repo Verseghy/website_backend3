@@ -17,7 +17,7 @@
 //! refuse invalid UTF-8 with an error that names the column but not the row.
 //! This file sends nothing to the source.
 
-use std::num::NonZeroU32;
+use std::{collections::HashSet, num::NonZeroU32};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use loco_rs::{Error, Result};
@@ -30,6 +30,13 @@ use crate::domain::import_mysql::{
     tables::SourceRows,
     values::{LegacyCell, RowKey},
 };
+
+/// How many errors one message about the decoding shows, over every table of
+/// the run together: as many as the problems of a dry run
+/// (`defects::SHOWN_PROBLEMS`). The rows that break a rule about a whole table
+/// (`pages::check_dropped_columns`, `Menu::new`) are one error, whose message
+/// cuts its own ids.
+const SHOWN_ERRORS: usize = 50;
 
 /// One row of a legacy table, with its key.
 pub struct LegacyRow<'r> {
@@ -326,6 +333,96 @@ impl<'r> LegacyRow<'r> {
             key: &self.key,
             column,
         }
+    }
+}
+
+/// The decoded `rows` of one legacy table. Every row that cannot be decoded
+/// is named, not only the first, so that one run shows them all.
+///
+/// - `rows`: the result of each row, in the order of the source.
+///
+/// # Errors
+///
+/// The error of every bad row, in the order of the source. A row has one, for
+/// its first column that cannot be read, because its decoding ends there.
+pub fn decoded<T>(rows: impl Iterator<Item = Result<T>>) -> Result<Vec<T>, Unread> {
+    let mut unread = Unread::default();
+    let kept = rows.filter_map(|row| unread.keep(row)).collect();
+    if unread.errors.is_empty() {
+        Ok(kept)
+    } else {
+        Err(unread)
+    }
+}
+
+/// The errors of the legacy rows that could not be decoded, one per row: what
+/// the `decode` of a step returns for its tables, and [`super::run`] for those
+/// of every step together.
+///
+/// A step with several tables keeps the result of each and goes on, because a
+/// `?` after the first table would hide the bad rows of the others until the
+/// next run. The errors stay apart until [`Self::into_error`] makes the one
+/// message of the run, so that its limit and the removal of what two steps
+/// both found are over all of them.
+#[derive(Debug, Default)]
+pub struct Unread {
+    errors: Vec<Error>,
+}
+
+impl Unread {
+    /// The value of `result`, or `None` for one that could not be decoded,
+    /// whose errors are kept.
+    ///
+    /// - `result`: a decoded row, table or step.
+    pub fn keep<T>(&mut self, result: Result<T, impl Into<Self>>) -> Option<T> {
+        result
+            .map_err(|unread| self.errors.extend(unread.into().errors))
+            .ok()
+    }
+
+    /// The one error for everything that was kept: a single one as it is, and
+    /// of several the messages, each of which names its table and row, one
+    /// below the other: the first [`SHOWN_ERRORS`] of them and a count of the
+    /// rest.
+    ///
+    /// An error that two steps found is said once: the pages step and the menu
+    /// step both decode the menu, and the labels step and the run the labels of
+    /// the posts.
+    #[must_use]
+    pub fn into_error(mut self) -> Error {
+        let mut said = HashSet::new();
+        self.errors.retain(|error| said.insert(error.to_string()));
+        if self.errors.len() == 1 {
+            return self.errors.remove(0);
+        }
+        let mut lines: Vec<String> = self
+            .errors
+            .iter()
+            .take(SHOWN_ERRORS)
+            .map(ToString::to_string)
+            .collect();
+        if let more @ 1.. = self.errors.len().saturating_sub(SHOWN_ERRORS) {
+            lines.push(format!("and {more} more"));
+        }
+        Error::Message(lines.join("\n"))
+    }
+}
+
+/// An error that is not about one row, such as a rule about a whole table, is
+/// kept beside those of the rows.
+impl From<Error> for Unread {
+    fn from(error: Error) -> Self {
+        Self {
+            errors: vec![error],
+        }
+    }
+}
+
+/// The one error of [`Unread::into_error`], for a caller that decodes a single
+/// step.
+impl From<Unread> for Error {
+    fn from(unread: Unread) -> Self {
+        unread.into_error()
     }
 }
 

@@ -28,7 +28,7 @@ use backend3::{
         },
         options::{CanteenAuditLocalBefore, ImportOptions, Mode},
         report::ReportParts,
-        resolutions::{PostDateShift, ResolutionFile, SENTINEL_DATE},
+        resolutions::{FileDigest, PostDateShift, ResolutionFile, SENTINEL_DATE},
         signoff,
     },
     tasks::import_mysql::{
@@ -242,6 +242,7 @@ fn a_dry_run_lists_every_defect_problem_in_its_report_and_fails_at_its_end() {
         &options(Mode::DryRun, report_dir.clone()),
         start(),
         start(),
+        FileDigest::of(b"version = 1\n"),
         parts,
         result,
     )
@@ -325,6 +326,7 @@ fn apply_stops_at_the_first_problem_and_its_report_shows_how_far_it_got() {
         &options(Mode::Apply, report_dir.clone()),
         start(),
         start(),
+        FileDigest::of(b"version = 1\n"),
         parts,
         Err(loco_rs::Error::Message(refusal.to_string())),
     )

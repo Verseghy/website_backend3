@@ -51,7 +51,7 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter, TimesPlan},
 };
@@ -104,52 +104,46 @@ pub struct SourceCanteen {
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3),
-/// naming the row and the column; a zero `DATE` or `DATETIME` counts as
-/// NULL in a column that is `NOT NULL`.
-pub fn decode(read: &SourceRead) -> Result<SourceCanteen> {
+/// Every row of the three tables with a value that breaks a global rule
+/// (data-migration.md §5.3), naming the row and its first such column
+/// ([`decoded`]); a zero `DATE` or `DATETIME` counts as NULL in a column that
+/// is `NOT NULL`.
+pub fn decode(read: &SourceRead) -> Result<SourceCanteen, Unread> {
+    // No `?` between the tables: a bad dish must not hide a bad day.
+    let mut unread = Unread::default();
     let dish_table = SourceTable::from_name(LEGACY_DISHES).map_err(Error::msg)?;
-    let dishes = read
-        .dishes
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(dish_table, row, &["id"])?;
-            Ok(LegacyDish {
-                id: row.id("id")?,
-                name: row.text("menu")?,
-                course: row.code("type")?,
-                created_at: row.utc_datetime("created_at")?,
-                updated_at: row.utc_datetime("updated_at")?,
-            })
+    let dishes = unread.keep(decoded(read.dishes.iter().map(|row| {
+        let row = LegacyRow::new(dish_table, row, &["id"])?;
+        Ok(LegacyDish {
+            id: row.id("id")?,
+            name: row.text("menu")?,
+            course: row.code("type")?,
+            created_at: row.utc_datetime("created_at")?,
+            updated_at: row.utc_datetime("updated_at")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    })));
     let day_table = SourceTable::from_name(LEGACY_DAYS).map_err(Error::msg)?;
-    let days = read
-        .canteen_days
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(day_table, row, &["id"])?;
-            Ok(LegacyDay {
-                id: row.id("id")?,
-                date: row.date("date")?,
-                // Read as stored: the run's cut-off decides the zone.
-                created_at: row.wall_datetime("created_at")?,
-                updated_at: row.wall_datetime("updated_at")?,
-            })
+    let days = unread.keep(decoded(read.canteen_days.iter().map(|row| {
+        let row = LegacyRow::new(day_table, row, &["id"])?;
+        Ok(LegacyDay {
+            id: row.id("id")?,
+            date: row.date("date")?,
+            // Read as stored: the run's cut-off decides the zone.
+            created_at: row.wall_datetime("created_at")?,
+            updated_at: row.wall_datetime("updated_at")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    })));
     let link_table = SourceTable::from_name(LEGACY_LINKS).map_err(Error::msg)?;
-    let links = read
-        .canteen_links
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(link_table, row, &LINK_COLUMNS)?;
-            Ok(LegacyDayDish {
-                day_id: row.reference("data_id")?,
-                dish_id: row.reference("menu_id")?,
-            })
+    let links = unread.keep(decoded(read.canteen_links.iter().map(|row| {
+        let row = LegacyRow::new(link_table, row, &LINK_COLUMNS)?;
+        Ok(LegacyDayDish {
+            day_id: row.reference("data_id")?,
+            dish_id: row.reference("menu_id")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    })));
+    let (Some(dishes), Some(days), Some(links)) = (dishes, days, links) else {
+        return Err(unread);
+    };
     Ok(SourceCanteen {
         dishes: Decoded {
             read: source_rows(dish_table, &read.dishes)?,
@@ -393,22 +387,22 @@ async fn import_links(
 
 /// The id of a row read back from `dishes`, and its instants in the order of
 /// `DISH_TIME_COLUMNS`, for V11.
-fn stored_dish_times(row: &dishes::Model) -> (i64, Vec<DateTime<Utc>>) {
+fn stored_dish_times(row: &dishes::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
     (
         row.id,
-        vec![row.created_at.to_utc(), row.updated_at.to_utc()],
+        vec![Some(row.created_at.to_utc()), Some(row.updated_at.to_utc())],
     )
 }
 
 /// The id of a row read back from `canteen_days`, and its instants in the
 /// order of `DAY_TIME_COLUMNS`, for V11.
-fn stored_day_times(row: &canteen_days::Model) -> (i64, Vec<DateTime<Utc>>) {
+fn stored_day_times(row: &canteen_days::Model) -> (i64, Vec<Option<DateTime<Utc>>>) {
     (
         row.id,
         vec![
-            row.date.to_utc(),
-            row.created_at.to_utc(),
-            row.updated_at.to_utc(),
+            Some(row.date.to_utc()),
+            Some(row.created_at.to_utc()),
+            Some(row.updated_at.to_utc()),
         ],
     )
 }

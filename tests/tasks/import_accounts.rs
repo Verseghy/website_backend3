@@ -326,7 +326,9 @@ fn assert_report(run: &Run) {
             "table": "users", "source_table": "users", "source_rows": 3, "rows": 3,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 51,
-            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed" },
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V11": "passed",
+            },
             "files": null,
         })
     );

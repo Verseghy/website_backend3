@@ -287,7 +287,7 @@ fn assert_posts_report(run: &Run, dry_run: &Run, new_token: &str) {
         table["checks"],
         json!({
             "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
-            "V7": "passed",
+            "V7": "passed", "V11": "passed",
         })
     );
     // Three index images and five gallery entries.
@@ -313,7 +313,7 @@ fn assert_posts_report(run: &Run, dry_run: &Run, new_token: &str) {
     assert!(
         run.markdown.contains(
             "| posts | posts\\_data | 4 | 4 | 0 | 0 | 21 | passed | passed | passed | \
-             passed | passed | - |\n"
+             passed | passed | passed |\n"
         ),
         "{}",
         run.markdown
@@ -504,7 +504,7 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
                 table["checks"],
                 json!({
                     "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed",
-                    "V7": "passed",
+                    "V7": "passed", "V11": "passed",
                 }),
                 "the checks describe what the dry run wrote (ADR 0047 §2)"
             );
@@ -546,7 +546,8 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
 
 /// data-migration.md §6.1: a gallery of a shape that no rule describes stops
 /// both modes while the rows are decoded, before the first table is written.
-/// Neither the error nor the report shows the entry.
+/// The error names every such post, and neither it nor the report shows the
+/// entry.
 #[tokio::test]
 async fn a_gallery_of_another_shape_stops_both_modes_before_a_table_is_written() {
     let secret = "Titkos Kép.jpg";
@@ -564,13 +565,22 @@ async fn a_gallery_of_another_shape_stops_both_modes_before_a_table_is_written()
             for mode in ["dry-run", "apply"] {
                 let run = import(&ctx, mode, &[], &[]).await;
                 let message = run.error.clone().expect(mode);
+                let refusal = |id: u32, problem: &str| {
+                    format!(
+                        "refusing to import: the legacy table `posts_data`, id {id}, column \
+                         `images`: {problem} (data-migration.md §6.1). The editors fix it in the \
+                         current admin before the final dump, or, where the admin cannot repair \
+                         the value, the importer needs a rule for it. Never edit the legacy \
+                         database (ADR 0017 §4)"
+                    )
+                };
+                let entry = "entry 2 is no file name of the form <32 lower-case hex \
+                             digits>.<letters and digits>";
+                let shape = "the value is a JSON string, but a gallery is an array or an object \
+                             of file names";
                 assert_eq!(
                     message,
-                    "refusing to import: the legacy table `posts_data`, id 4, column `images`: \
-                     entry 2 is no file name of the form <32 lower-case hex digits>.<letters and \
-                     digits> (data-migration.md §6.1). The editors fix it in the current admin \
-                     before the final dump, or, where the admin cannot repair the value, the \
-                     importer needs a rule for it. Never edit the legacy database (ADR 0017 §4)",
+                    format!("{}\n{}", refusal(4, entry), refusal(6, shape)),
                     "{mode}"
                 );
                 assert_eq!(run.summary["tables"], json!([]), "{mode}");

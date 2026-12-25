@@ -361,8 +361,8 @@ Repository, delivery, deployment and cut-over work. Items in website_k8s and web
 | PLT-24 | `/metrics` exposed; monitoring planned on the hub only | new | [0023] | No scraping or monitoring stack on the edge node; monitoring planned on the hub with the OpenShift Monitoring stack |
 | PLT-25 | The new database and volumes added to the backup procedure | new | [0023] | The backup system is otherwise kept as it is (decision 32a); private runbook |
 | PLT-26 | Staging on the hub (LAN-only) for cut-over rehearsals | new | [0003] | |
-| PLT-27 | Nightly import rehearsals against dumps | new | [0003], [0017] | |
-| PLT-28 | Cut-over runbook: evening admin write freeze, final import, promotion of the Angular REST build | new | [0003] | |
+| PLT-27 | Nightly import rehearsals against dumps | new | [0003], [0017] | Every run of the import checks what it wrote, and its report has the result of each check and the data shapes that it met, so that a rehearsal shows a shape that no fixture covers ([data-migration.md](data-migration.md) §10, §11.3). |
+| PLT-28 | Cut-over runbook: evening admin write freeze, final import, promotion of the Angular REST build | new | [0003] | The final import commits nothing when one of its checks fails ([data-migration.md](data-migration.md) §10). |
 | PLT-29 | backend2 fixes #251 and #258 merged now (decision 2), by the maintainer | retired | [0026] | Not done: the rewrite makes no change in website_backend2. backend3's `/api/v1` carries both fixes (PUB-01, PUB-08). |
 | PLT-30 | Angular REST client build staged ahead, including notices, banners, settings and Diáktoll | new | [0003], [0019] | website_frontend PR |
 | PLT-31 | Read-only parallel run of backend1 and MySQL as a reference view, with MySQL in `super_read_only`; PVs patched to `Retain` before any other cut-over change; decommissioned only when the maintainer decides, never on the project's initiative | new | [0003] | Closes once the parallel run is in place (ADR 0019 §1) |

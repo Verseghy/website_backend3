@@ -19,7 +19,7 @@ use sea_orm::ActiveValue::Set;
 use sqlx::mysql::MySqlRow;
 
 use super::{
-    row::{LegacyRow, source_rows},
+    row::{LegacyRow, Unread, decoded, source_rows},
     session::SourceRead,
     writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
@@ -60,22 +60,21 @@ pub struct SourceLabels {
 ///
 /// # Errors
 ///
-/// The first value that breaks a global rule (data-migration.md §5.3), naming
-/// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<Decoded<SourceLabels>> {
+/// Every row of `posts_labels` with a value that breaks a global rule
+/// (data-migration.md §5.3), naming the row and its first such column
+/// ([`decoded`]). When they can all be read, the errors of [`decode_links`],
+/// which the run also calls by itself (`Legacy::decode`), so that bad links are
+/// named beside bad labels.
+pub fn decode(read: &SourceRead) -> Result<Decoded<SourceLabels>, Unread> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    let labels = read
-        .labels
-        .iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &["id"])?;
-            Ok(LegacyLabel {
-                id: row.id("id")?,
-                name: row.text("name")?,
-                color: row.text("color")?,
-            })
+    let labels = decoded(read.labels.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &["id"])?;
+        Ok(LegacyLabel {
+            id: row.id("id")?,
+            name: row.text("name")?,
+            color: row.text("color")?,
         })
-        .collect::<Result<Vec<_>>>()?;
+    }))?;
     let groups = read
         .label_groups
         .iter()
@@ -99,18 +98,16 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<SourceLabels>> {
 ///
 /// # Errors
 ///
-/// A column that is missing or of another type.
-pub fn decode_links(rows: &[MySqlRow]) -> Result<Vec<LegacyPostLabel>> {
+/// Every row with a column that is missing or of another type ([`decoded`]).
+pub fn decode_links(rows: &[MySqlRow]) -> Result<Vec<LegacyPostLabel>, Unread> {
     let table = SourceTable::from_name(LEGACY_LINK_TABLE).map_err(Error::msg)?;
-    rows.iter()
-        .map(|row| {
-            let row = LegacyRow::new(table, row, &LINK_COLUMNS)?;
-            Ok(LegacyPostLabel {
-                label_id: row.reference("labels_id")?,
-                post_id: row.reference("posts_id")?,
-            })
+    decoded(rows.iter().map(|row| {
+        let row = LegacyRow::new(table, row, &LINK_COLUMNS)?;
+        Ok(LegacyPostLabel {
+            label_id: row.reference("labels_id")?,
+            post_id: row.reference("posts_id")?,
         })
-        .collect()
+    }))
 }
 
 /// Merges the legacy labels with equal names (D8), writes the labels that

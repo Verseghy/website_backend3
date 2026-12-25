@@ -14,7 +14,7 @@ use std::{fs, path::Path};
 
 use backend3::{
     app::App,
-    domain::import_mysql::{digests::DIGEST_FORMAT, report::REPORT_FORMAT},
+    domain::import_mysql::{checks::Check, digests::DIGEST_FORMAT, report::REPORT_FORMAT},
     tasks::compare_import_reports::{TASK_NAME, compare_directories},
 };
 use loco_rs::{app::AppContext, boot::run_task, task::Vars};
@@ -44,11 +44,25 @@ fn report(started_at: &str, report: &str) -> Value {
             "differing_rows": 0,
         })
     };
+    let checks: Vec<Value> = Check::ALL
+        .into_iter()
+        .map(|check| {
+            let reason = check.not_run_here();
+            let outcome = if reason.is_some() {
+                "not_run"
+            } else {
+                "passed"
+            };
+            json!({ "check": check.id(), "outcome": outcome, "detail": reason })
+        })
+        .collect();
     json!({
         "report_format": REPORT_FORMAT, "digest_format": DIGEST_FORMAT, "task": "import_mysql",
         "outcome": "completed", "error": null, "started_at": started_at,
         "finished_at": started_at, "duration_ms": 1200,
         "arguments": { "mode": "apply", "report": report, "snapshot_at": "2026-10-23T17:01:02Z" },
+        "resolutions_sha256": digest('f'),
+        "checks": checks,
         "tables": [
             {
                 "table": "users", "rows": 1, "checks": { "V1": "passed", "V4": "passed" },
@@ -189,8 +203,8 @@ async fn a_difference_in_content_is_named_by_its_place_alone() {
     .await;
 }
 
-/// Every directory that holds no report of a completed run fails with a
-/// message of its own, which names the argument.
+/// Every directory whose `summary.json` is not that of a completed run fails
+/// with a message of its own, which names the argument.
 #[tokio::test]
 async fn a_directory_without_a_whole_report_fails_with_its_reason() {
     with_app(|_router, ctx| async move {
@@ -243,6 +257,18 @@ async fn a_directory_without_a_whole_report_fails_with_its_reason() {
                 edited(|summary| summary["outcome"] = json!("failed")),
                 "its run did not complete",
             ),
+            (
+                "an importer without the list of the checks",
+                edited(|summary| {
+                    summary.as_object_mut().expect("an object").remove("checks");
+                }),
+                "it has no `checks`: an importer older than the list",
+            ),
+            (
+                "a check that did not run",
+                edited(|summary| summary["checks"][7]["outcome"] = json!("not_run")),
+                "the check V8 did not pass in its run",
+            ),
         ];
         for (case, summary, problem) in cases {
             reports.write("b", &summary);
@@ -256,8 +282,16 @@ async fn a_directory_without_a_whole_report_fails_with_its_reason() {
             );
             assert!(!error.contains("titkos"), "{case}: {error}");
         }
+    })
+    .await;
+}
 
-        // A report directory whose run has not ended has no summary.json yet.
+/// So does every path that is no directory with a report: that of a run which
+/// has not ended has no `summary.json` yet.
+#[tokio::test]
+async fn a_path_without_a_report_fails_with_its_reason() {
+    with_app(|_router, ctx| async move {
+        let reports = Reports::equal();
         let unfinished = reports.path("unfinished");
         fs::create_dir(&unfinished).expect("a directory");
         fs::write(Path::new(&unfinished).join("report.md"), "# Import\n").expect("report.md");

@@ -58,7 +58,7 @@ pub(super) const STRIPE: &[u8] =
     \0\0\0\x0dIDATx\xdac8!'\x07A\0\x11D\x03\x0d\x0b\xa9.\x1b\0\0\0\0IEND\xaeB`\x82";
 
 /// A GIF of 1×1 px, as a paste leaves one behind.
-const PIXEL: &[u8] =
+pub(super) const PIXEL: &[u8] =
     b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\
     \x02\x01D\0;";
 

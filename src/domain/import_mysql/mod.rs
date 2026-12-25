@@ -58,9 +58,10 @@
 //!   rows for the report, and the closed list of the values that the run itself
 //!   makes (§10, §11.2);
 //! - [`times`]: V11, the stored times read back against the legacy values:
-//!   an event's start and end, and a canteen day's date and its audit
-//!   values before the cut-off, give back the Budapest wall time to the
-//!   second, and the other compared times their UTC instant (§10);
+//!   an event's start and end, a post's date after D1 and D5, and a canteen
+//!   day's date and its audit values before the cut-off, give back the
+//!   Budapest wall time to the second, and the other compared times their UTC
+//!   instant (§10);
 //! - [`accounts`]: the accounts step: the rules that the legacy accounts,
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
@@ -75,6 +76,8 @@
 //!   days' dishes positioned by course, then id (§6.8), D7, the days with
 //!   fewer than two dishes, imported unchanged and listed (§8.1), and the
 //!   source's side of V11;
+//! - [`checks`]: the result of every check V1 to V12 in one place, for the
+//!   Summary part of the report (§10, §11.3);
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
 //! - [`compare`]: V12, the comparison of the reports of two runs, for the task
 //!   `compare_import_reports`: the rows that differ, by table and id, and the
@@ -84,6 +87,8 @@
 //! - [`inline_images`]: what the report says of the files that the bodies'
 //!   inline images become, and what stops the run when something else is
 //!   under one's path (§7.1 N4, §10 V7);
+//! - [`invariants`]: V8, the invariants of the imported data that explicit
+//!   queries ask the target after the last table (§10);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
 //!   posts after its merges (§6.3);
 //! - [`menu_items`]: the menu step's rules (§6.11): the checks of the whole
@@ -106,6 +111,10 @@
 //!   (data-migration.md §11.3), from the instants the task read from the app
 //!   clock, with the source session's, the defect detectors' and the table
 //!   steps' parts, and the end of a run that collected problems;
+//! - [`shapes`]: the Shapes part of the report: how often each known data
+//!   shape of ADR 0019 §2 occurs in the source, the rows that take a fallback
+//!   branch of a transform, and those of a form that §6 does not describe
+//!   (§11.3);
 //! - [`signoff`]: the editors' sign-off sheet, `signoff.md`, an extract of
 //!   the Defects part with ids, public paths and proposed resolutions only,
 //!   and the two lists of the bodies, with ids, public paths and numbers
@@ -123,6 +132,7 @@ pub mod accounts;
 pub mod authors;
 pub mod bodies;
 pub mod canteen;
+pub mod checks;
 pub mod colleagues;
 pub mod compare;
 pub mod defects;
@@ -131,6 +141,7 @@ pub mod events;
 pub mod files;
 pub mod fingerprint;
 pub mod inline_images;
+pub mod invariants;
 pub mod labels;
 pub mod menu_items;
 pub mod n7_review;
@@ -142,6 +153,7 @@ pub mod posts;
 pub mod published_posts;
 pub mod report;
 pub mod resolutions;
+pub mod shapes;
 pub mod signoff;
 pub mod source;
 pub mod source_guard;
