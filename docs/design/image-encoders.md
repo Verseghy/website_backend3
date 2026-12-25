@@ -357,7 +357,7 @@ libdeflate, after a chunk walk that keeps only what
 | Preset | 2 up to `settings.image_optimisation.png.threshold_pixels` pixels, `large_preset` above it (0, or 1 if the node allows it); the default threshold is 6,000,000, with preset 0 above | ADR 0033 §5: preset 2 below a pixel count and a cheaper preset above it, so a PNG at the pixel budget finishes inside the 120-second `/api/admin` timeout (below). The production values are set from a measurement on the node |
 | Pixel count | the canvas, plus every frame of a kept animation at its own size | the encoder recompresses each image of the file |
 | Chunks | `StripChunks::None` on the walk's rewrite | oxipng may not swap an `iCCP` for `sRGB` or drop one |
-| Pixels | `optimize_alpha` and `scale_16` off; bit-depth reduction off for a 16-bit `tRNS` sample whose bytes differ; greyscale reduction off when `cICP` is kept | no decoded pixel may change, and no colour may be read differently |
+| Pixels | `optimize_alpha` and `scale_16` off; a 16-bit image with a `tRNS` colour goes in at 8 bits when every sample fits them; greyscale reduction off when `cICP` is kept | no decoded pixel may change, and no colour may be read differently |
 | Time limit | none | a deadline would read the clock and make the output depend on the machine; the preset bounds the time instead |
 | Licences | oxipng MIT, libdeflater and libdeflate-sys Apache-2.0, the bundled libdeflate MIT, rgb MIT, bytemuck Zlib OR Apache-2.0 OR MIT | all on the `deny.toml` list; `cargo deny` passes |
 
@@ -549,6 +549,16 @@ The outputs are a little smaller than oxipng's alone because the chunk walk
 has removed the text, time and background chunks that ImageMagick writes.
 The walk checks every CRC and inflates the image data once to find where
 its stream ends, about a tenth of the time on the photo.
+
+The walk inflates the image data of a still 16-bit image with a `tRNS`
+colour a second time, up to the first sample that needs 16 bits, to write
+the 8-bit copy that oxipng reads ("What the optimiser does with a PNG",
+below). At the pixel budget, timed on 2026-12-25 on a slower machine than
+the one of these tables, the first pass took 0.7 s for greyscale and 2.0 s
+for truecolour, and the copy 1.7 s and 4.5 s more. The limits below, which
+are derived from 16-bit RGBA, still hold: with the copy, a truecolour image
+took 29.5 CPU seconds there at preset 0 and the same picture in 16-bit RGBA
+29.4; at 6 megapixels and preset 2 they took 12.7 and 17.4.
 
 The whole optimiser at the budget and the upload limit, measured on
 2026-10-25 with the same release build: at preset 0, which the default
@@ -803,14 +813,29 @@ walk is stricter.
   chunks (recompressing only the profile, whose name it then sets to
   `icc`, and the frames): other settings would let it replace an sRGB-like
   profile by `sRGB`, or drop `iCCP` when `sRGB` is also present, although
-  PNG gives `iCCP` precedence. oxipng 10.2.1 keeps a 16-bit `tRNS` value
-  when it reduces an image to 8 bits, so a transparent colour that matched
-  no pixel would match some; when the kept `tRNS` of a 16-bit image has a
-  sample whose two bytes differ, its bit-depth reduction is turned off.
-  oxipng knows `iCCP` and `sRGB` but not `cICP`, so greyscale reduction is
-  turned off when `cICP` is kept. With `acTL` present, oxipng itself turns
-  off every reduction and interlacing change, since the frames share the
-  format of `IHDR`.
+  PNG gives `iCCP` precedence. oxipng knows `iCCP` and `sRGB` but not
+  `cICP`, so greyscale reduction is turned off when `cICP` is kept. With
+  `acTL` present, oxipng itself turns off every reduction and interlacing
+  change, since the frames share the format of `IHDR`.
+- **A 16-bit image with a transparent colour** is reduced to 8 bits by the
+  walk, not by oxipng. A 16-bit sample fits 8 bits when its two bytes are
+  equal (`0x4444` is `0x44`), and oxipng 10.2.1 makes the reduction when
+  every sample does, but it leaves the 16-bit value in the `tRNS`. Decoders
+  then read its low byte alone, so a colour of no pixel (`0x0144`) would
+  make opaque pixels transparent; and when oxipng goes on to 4, 2 or 1 bits,
+  it takes `0x4444` for a colour that no pixel can have and drops the
+  `tRNS`, so the transparent pixels would become opaque. For a still image
+  with a `tRNS` whose samples all fit, the walk therefore also writes the
+  image at 8 bits, with the `tRNS` at 8 bits, or without one when a sample
+  of it has two different bytes, since it then matches no pixel. oxipng
+  reads that copy, and all its reductions stay open. Only oxipng's input
+  changes: the rewrite that may be stored keeps the 16 bits of the upload.
+  The walk needs no decoder for the copy: PNG filters the two bytes of a
+  sample apart from each other, so it drops one byte of each equal pair and
+  keeps the filter types. Turning oxipng's bit-depth reduction off for these
+  images would be right too, but 16-bit copies of eight drawings and
+  plasma pictures then came out 13 % to 155 % larger at preset 2, five of
+  them by more than a third.
 - **Never changed:** the format, the width, the height, every decoded
   pixel and every kept frame with its timing, offset, disposal and
   blending.

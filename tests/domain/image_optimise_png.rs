@@ -13,9 +13,12 @@
 //! property test also builds valid PNGs of every colour type, bit depth and
 //! interlace method, with palettes, transparency, colour and HDR chunks and
 //! an animation frame, and compares them the same way. It found that oxipng
-//! 10.2.1 turns opaque pixels transparent when it reduces a 16-bit image
-//! whose transparent colour matches no pixel, which the optimiser now
-//! prevents. Where the `png` crate and libpng read a file differently (a
+//! 10.2.1 does not reduce the transparent colour of a 16-bit image with its
+//! samples: opaque pixels turned transparent when the colour matched no
+//! pixel, and transparent ones opaque when the samples also fitted 4, 2 or 1
+//! bits. The optimiser now makes that reduction itself, and a plain test
+//! goes through every such value. One in five generated files is of that
+//! kind. Where the `png` crate and libpng read a file differently (a
 //! `tRNS` longer than the palette's indexable part but not than the
 //! palette, a `tRNS` sample with bits above a low bit depth), the generator
 //! leaves that file out, and the chunk walk's unit tests pin libpng's
@@ -872,6 +875,48 @@ fn raw_rows(
     interlace: bool,
     pixel: &dyn Fn(u32, u32) -> Vec<u16>,
 ) -> Vec<u8> {
+    filtered_rows((width, height), depth, interlace, 0, pixel)
+}
+
+/// `row` filtered with type `filter` (PNG 3rd edition, §9.2), given the row
+/// `above` it, as long as `row` and all zeros for the first row of a pass,
+/// and the bytes `bpp` from a byte to the same one of the pixel to its left.
+fn filtered(filter: u8, row: &[u8], above: &[u8], bpp: usize) -> Vec<u8> {
+    let before = |bytes: &[u8], at: usize| at.checked_sub(bpp).map_or(0, |at| bytes[at]);
+    row.iter()
+        .enumerate()
+        .map(|(at, &byte)| {
+            let (left, up, corner) = (before(row, at), above[at], before(above, at));
+            let predicted = match filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => left.midpoint(up),
+                _ => {
+                    // The Paeth predictor: of the three, the nearest to
+                    // left + up - corner, the first one on a tie.
+                    let near = i16::from(left) + i16::from(up) - i16::from(corner);
+                    [left, up, corner]
+                        .into_iter()
+                        .min_by_key(|&candidate| (near - i16::from(candidate)).abs())
+                        .unwrap()
+                }
+            };
+            byte.wrapping_sub(predicted)
+        })
+        .collect()
+}
+
+/// [`raw_rows`] with the filter type `filter` on every row, or with the types
+/// 0 to 4 in turn when `filter` is above 4.
+fn filtered_rows(
+    (width, height): (u32, u32),
+    depth: u8,
+    interlace: bool,
+    filter: u8,
+    pixel: &dyn Fn(u32, u32) -> Vec<u16>,
+) -> Vec<u8> {
+    let bpp = (pixel(0, 0).len() * usize::from(depth)).div_ceil(8);
     let passes: &[(u32, u32, u32, u32)] = if interlace {
         &[
             (0, 0, 8, 8),
@@ -890,19 +935,23 @@ fn raw_rows(
         if x0 >= width || y0 >= height {
             continue;
         }
-        for y in (y0..height).step_by(usize::try_from(dy).unwrap()) {
-            raw.push(0);
+        let mut above = Vec::new();
+        for (number, y) in (0_u8..5)
+            .cycle()
+            .zip((y0..height).step_by(usize::try_from(dy).unwrap()))
+        {
+            let mut row = Vec::new();
             let (mut byte, mut bits) = (0_u8, 0_u8);
             for x in (x0..width).step_by(usize::try_from(dx).unwrap()) {
                 for sample in pixel(x, y) {
                     match depth {
-                        16 => raw.extend_from_slice(&sample.to_be_bytes()),
-                        8 => raw.push(u8::try_from(sample).unwrap()),
+                        16 => row.extend_from_slice(&sample.to_be_bytes()),
+                        8 => row.push(u8::try_from(sample).unwrap()),
                         _ => {
                             byte |= u8::try_from(sample).unwrap() << (8 - depth - bits);
                             bits += depth;
                             if bits == 8 {
-                                raw.push(byte);
+                                row.push(byte);
                                 (byte, bits) = (0, 0);
                             }
                         }
@@ -910,8 +959,13 @@ fn raw_rows(
                 }
             }
             if bits > 0 {
-                raw.push(byte);
+                row.push(byte);
             }
+            above.resize(row.len(), 0);
+            let filter = if filter > 4 { number } else { filter };
+            raw.push(filter);
+            raw.extend(filtered(filter, &row, &above, bpp));
+            above = row;
         }
     }
     raw
@@ -940,6 +994,106 @@ fn assert_same_pixels(input: &[u8]) -> Vec<u8> {
     assert!(out.len() <= input.len(), "{} > {}", out.len(), input.len());
     assert_eq!(rgba16(&out), rgba16(input));
     out
+}
+
+/// `value`, a number of `bits` bits, scaled to a sample of `depth` bits: its
+/// bit pattern repeated, which is what a reduction back to `bits` bits needs.
+fn scaled(value: u16, bits: u8, depth: u8) -> u16 {
+    let max = |bits: u8| u16::try_from((1_u32 << bits) - 1).unwrap();
+    value * (max(depth) / max(bits))
+}
+
+/// Optimises a 3×1 image of `depth`-bit samples, greyscale or (`colour` 2)
+/// truecolour with equal samples, whose pixels are `values` and whose
+/// transparent colour is `key`, and asserts that exactly the pixels of `key`
+/// come out transparent, that every colour stays, and that a `tRNS` of the
+/// result is within its bit depth, as PNG asks of encoders. Returns the bit
+/// depth of the result.
+///
+/// The expected pixels are computed from `values` and not decoded, so that
+/// the test does not depend on how the decoder reads the input.
+fn assert_key(colour: u8, depth: u8, values: [u16; 3], key: u16) -> u8 {
+    let channels = if colour == 0 { 1 } else { 3 };
+    let raw = raw_rows(3, 1, depth, false, &|x, _| {
+        vec![values[usize::try_from(x).unwrap()]; channels]
+    });
+    let trns = key.to_be_bytes().repeat(channels);
+    let input = build(
+        (3, 1, depth, colour, 0),
+        &[chunk(*b"tRNS", &trns)],
+        &raw,
+        6,
+        1,
+    );
+    let out = optimise(&input).unwrap();
+    let what = format!("colour type {colour}, {depth} bits, {values:04X?}, tRNS {key:04X}");
+    let expected: Vec<u16> = values
+        .iter()
+        .flat_map(|&value| {
+            let grey = scaled(value, depth, 16);
+            [grey, grey, grey, if value == key { 0 } else { u16::MAX }]
+        })
+        .collect();
+    assert_eq!(rgba16(&out), (3, 1, expected), "{what}");
+    assert!(out.len() <= input.len(), "{what}");
+    let ihdr = chunk_data(&out, b"IHDR").unwrap();
+    let (out_depth, out_colour) = (ihdr[8], ihdr[9]);
+    if let (0 | 2, Some(trns)) = (out_colour, chunk_data(&out, b"tRNS")) {
+        for sample in trns.chunks(2) {
+            let sample = u32::from(u16::from_be_bytes([sample[0], sample[1]]));
+            assert!(sample < 1 << out_depth, "{what}: tRNS {trns:02X?}");
+        }
+    }
+    out_depth
+}
+
+#[test]
+fn exactly_the_pixels_of_the_transparent_colour_stay_transparent() {
+    // Every value that a 16-bit sample can have and be reduced: it repeats a
+    // pattern of 8, 4, 2 or 1 bits, 0x4444 for example. The other two pixels
+    // repeat patterns of as many bits, so the whole image can be reduced.
+    for bits in [1, 2, 4, 8] {
+        let last = u16::try_from((1_u32 << bits) - 1).unwrap();
+        for value in 0..=last {
+            let [value, next, before] = [value, (value + 1) & last, value.wrapping_sub(1) & last]
+                .map(|value| scaled(value, bits, 16));
+            for colour in [0, 2] {
+                let values = [value, next, value];
+                // A pixel's colour; one of the third value, which at 1 bit is
+                // a pixel's again; and three whose bytes differ, so that they
+                // match no pixel although one of the bytes does.
+                for key in [value, before, value ^ 0x0100, value ^ 1, value & 0xFF] {
+                    let depth = assert_key(colour, 16, values, key);
+                    // The reduction is made, not just left out.
+                    assert!(depth <= 8, "{values:04X?}, tRNS {key:04X}: {depth} bits");
+                }
+            }
+        }
+    }
+    // Every pair of a pixel and a transparent colour at the depths below 8,
+    // and at 8 bits every pixel with its own colour and two near ones.
+    for depth in [1, 2, 4] {
+        for value in 0..1 << depth {
+            for key in 0..1 << depth {
+                assert_key(0, depth, [value, value ^ 1, value], key);
+            }
+        }
+    }
+    for value in 0..=0xFF {
+        for key in [value, value ^ 1, value ^ 0x11] {
+            assert_key(0, 8, [value, value ^ 1, value], key);
+            assert_key(2, 8, [value, value ^ 1, value], key);
+        }
+    }
+}
+
+#[test]
+fn a_16_bit_image_that_needs_its_bits_keeps_its_transparent_colour() {
+    // One sample of two different bytes: nothing can be reduced to 8 bits,
+    // whether the transparent colour's own bytes are equal or not.
+    for key in [0x4444, 0x4445] {
+        assert_eq!(assert_key(0, 16, [0x4444, 0x4445, 0x1234], key), 16);
+    }
 }
 
 #[test]
@@ -1016,18 +1170,22 @@ struct Spec {
     shape: (u8, u8),
     /// The width, the height and whether the image is interlaced.
     size: (u32, u32, bool),
-    /// How the pixels are drawn: 0 random, 1 a few distinct ones, 2 16-bit
-    /// samples that repeat their high byte, 3 some fully transparent ones.
+    /// How the pixels are drawn: 0 random, 1 a few distinct ones, 2 samples
+    /// that a lower bit depth can hold, 3 some fully transparent ones.
     mode: u8,
+    /// The samples of mode 2: the bits of the pattern that each one repeats
+    /// (8 bits make `0x3434`, 4 `0x4444`, 1 `0xFFFF`), and whether the colour
+    /// samples of a pixel are equal, so that truecolour can become greyscale.
+    pattern: (u8, bool),
     /// The samples of the few distinct pixels of mode 1.
     prototypes: Vec<u16>,
     /// The samples of the random pixels.
     noise: Vec<u16>,
     /// Picks the number of palette entries.
     entries: u16,
-    /// A `tRNS` chunk: which pixel or length it is built from, and whether
-    /// its colour is moved off that pixel's.
-    transparency: Option<(Index, bool)>,
+    /// A `tRNS` chunk: which pixel or length it is built from, and the bits
+    /// that move its colour off that pixel's, none for the pixel's own.
+    transparency: Option<(Index, u16)>,
     /// The length of a truecolour image's suggested palette, in entries.
     suggested: u8,
     /// The palette and alpha bytes.
@@ -1042,6 +1200,8 @@ struct Spec {
     frame: Option<(Index, Index, bool)>,
     /// The zlib level of the image data and how many IDAT chunks hold it.
     stream: (u8, usize),
+    /// The filter type of every row, or above 4 all of them in turn.
+    filter: u8,
 }
 
 impl Spec {
@@ -1077,8 +1237,11 @@ impl Spec {
         let index = usize::try_from(y * self.size.0 + x).unwrap();
         (0..channels)
             .map(|channel| {
+                let alpha = channels.is_multiple_of(2) && channel == channels - 1;
+                let (bits, grey) = self.pattern;
                 let drawn = match self.mode {
                     1 => self.prototypes[(index % 3) * channels + channel],
+                    2 if grey && !alpha => self.noise[index * channels],
                     _ => self.noise[index * channels + channel],
                 };
                 let value = if colour == 3 {
@@ -1086,9 +1249,10 @@ impl Spec {
                 } else {
                     drawn & self.max()
                 };
-                let alpha = channels.is_multiple_of(2) && channel == channels - 1;
                 match self.mode {
-                    2 if depth == 16 => (value & 0xFF) * 257,
+                    2 if colour != 3 && bits < depth => {
+                        scaled(value & ((1 << bits) - 1), bits, depth)
+                    }
                     3 if alpha && value.is_multiple_of(2) => 0,
                     _ => value,
                 }
@@ -1097,9 +1261,10 @@ impl Spec {
     }
 
     /// The `tRNS` chunk, if any. For greyscale and truecolour it is a
-    /// pixel's colour, or one moved off it in the high byte at 16 bits (so
-    /// that it matches no pixel whose samples repeat their high byte) or in
-    /// the lowest bit below. For an indexed image it has 1 to 2 entries more
+    /// pixel's colour, or one moved off it: at 16 bits in one byte of each
+    /// sample (so that it matches no pixel whose samples repeat their high
+    /// byte) or in both, and below in the lowest bit. For an indexed image it
+    /// has 1 to 2 entries more
     /// than the palette; lengths between what the bit depth indexes and the
     /// palette, where libpng and the png crate disagree, are left out.
     fn transparency(&self) -> Option<Vec<u8>> {
@@ -1108,11 +1273,7 @@ impl Spec {
         match colour {
             0 | 2 => {
                 let x = u32::try_from(at.index(usize::try_from(self.size.0).unwrap())).unwrap();
-                let flip = match (moved, depth) {
-                    (false, _) => 0,
-                    (true, 16) => 0x0100,
-                    (true, _) => 1,
-                };
+                let flip = if depth == 16 { moved } else { moved.min(1) };
                 let data: Vec<u8> = self
                     .pixel(x, 0)
                     .iter()
@@ -1181,7 +1342,9 @@ impl Spec {
                 &self.bytes[..3 * usize::from(self.suggested)],
             ));
         }
-        let raw = raw_rows(width, height, depth, interlace, &|x, y| self.pixel(x, y));
+        let raw = filtered_rows((width, height), depth, interlace, self.filter, &|x, y| {
+            self.pixel(x, y)
+        });
         let ihdr = (width, height, depth, colour, u8::from(interlace));
         let mut png = build(ihdr, &before, &raw, self.stream.0, self.stream.1);
         if let Some((size, offset, first)) = self.frame {
@@ -1193,7 +1356,7 @@ impl Spec {
             );
             let x = u32::try_from(offset.index(usize::try_from(width - w + 1).unwrap())).unwrap();
             let y = u32::try_from(offset.index(usize::try_from(height - h + 1).unwrap())).unwrap();
-            let rows = raw_rows(w, h, depth, interlace, &|fx, fy| {
+            let rows = filtered_rows((w, h), depth, interlace, self.filter, &|fx, fy| {
                 self.pixel((fx + 1) % width, fy)
             });
             let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, self.stream.0);
@@ -1227,10 +1390,35 @@ fn fctl(sequence: u32, (width, height): (u32, u32), (x, y): (u32, u32)) -> Vec<u
 /// Valid PNGs of every colour type and bit depth, interlaced or not, with
 /// optional palettes (longer than the bit depth can index, too), `tRNS`
 /// chunks (over-long ones included) and colour chunks, and pixels that are
-/// random, few distinct ones, 16-bit samples that repeat their high byte,
-/// or partly fully transparent; with HDR chunks and an animation frame
-/// whose default image is or is not part of the animation.
+/// random, few distinct ones, samples that a lower bit depth can hold, or
+/// partly fully transparent; with every filter type, HDR chunks and an
+/// animation frame whose default image is or is not part of the animation.
+///
+/// One in five is a still 16-bit image that can be reduced and has a
+/// transparent colour, the only kind whose colour the optimiser must reduce
+/// with the samples. Drawn freely, fewer than one file in 100 is of that kind.
 fn specs() -> impl Strategy<Value = Spec> {
+    let reducible = (free_specs(), any::<bool>(), any::<Index>(), moves()).prop_map(
+        |(spec, colour, at, moved)| Spec {
+            shape: (if colour { 2 } else { 0 }, 16),
+            mode: 2,
+            transparency: Some((at, moved)),
+            frame: None,
+            ..spec
+        },
+    );
+    prop_oneof![4 => free_specs(), 1 => reducible]
+}
+
+/// The bits that move a 16-bit transparent colour off a pixel's: none in
+/// half of the cases, one of the high byte, one of the low byte, or the same
+/// one of both.
+fn moves() -> impl Strategy<Value = u16> {
+    prop_oneof![3 => Just(0_u16), 1 => Just(0x0100), 1 => Just(1), 1 => Just(0x0101)]
+}
+
+/// [`specs`] with every value drawn independently.
+fn free_specs() -> impl Strategy<Value = Spec> {
     let shape = prop_oneof![
         select(vec![1_u8, 2, 4, 8, 16]).prop_map(|depth| (0_u8, depth)),
         select(vec![8_u8, 16]).prop_map(|depth| (2_u8, depth)),
@@ -1239,16 +1427,20 @@ fn specs() -> impl Strategy<Value = Spec> {
         select(vec![8_u8, 16]).prop_map(|depth| (6_u8, depth)),
     ];
     (
-        (shape, (1..=17_u32, 1..=9_u32, any::<bool>()), 0..4_u8),
+        (
+            (shape, (1..=17_u32, 1..=9_u32, any::<bool>())),
+            0..4_u8,
+            (select(vec![1_u8, 2, 4, 8]), any::<bool>()),
+        ),
         (vec(any::<u16>(), 12), vec(any::<u16>(), 17 * 9 * 4)),
         (
             any::<u16>(),
-            prop::option::of((any::<Index>(), any::<bool>())),
+            prop::option::of((any::<Index>(), moves())),
             0..4_u8,
         ),
         vec(any::<u8>(), 3 * 260),
         (any::<bool>(), any::<bool>(), any::<bool>()),
-        (0..=10_u8, 1..=3_usize),
+        ((0..=10_u8, 1..=3_usize), 0..=5_u8),
         (
             any::<bool>(),
             prop::option::of((any::<Index>(), any::<Index>(), any::<bool>())),
@@ -1256,17 +1448,18 @@ fn specs() -> impl Strategy<Value = Spec> {
     )
         .prop_map(
             |(
-                (shape, size, mode),
+                ((shape, size), mode, pattern),
                 (prototypes, noise),
                 (entries, transparency, suggested),
                 bytes,
                 colour_chunks,
-                stream,
+                (stream, filter),
                 (hdr, frame),
             )| Spec {
                 shape,
                 size,
                 mode,
+                pattern,
                 prototypes,
                 noise,
                 entries,
@@ -1277,6 +1470,7 @@ fn specs() -> impl Strategy<Value = Spec> {
                 hdr,
                 frame,
                 stream,
+                filter,
             },
         )
 }

@@ -22,10 +22,12 @@
 //!    [`PngEffort`] gives for the image's pixel count (ADR 0033 §5). It may
 //!    change the colour type, bit depth, palette order, filters and
 //!    compression of a still image, and it removes Adam7 interlacing, but
-//!    every decoded pixel stays the same. It keeps the rewrite's ancillary
-//!    chunks, recompressing only the ICC profile and the frames of an
-//!    animation, and adds none; for an animation it changes nothing but the
-//!    filters and the compression of every frame.
+//!    every decoded pixel stays the same. A 16-bit image with a transparent
+//!    colour whose samples fit 8 bits comes to it at 8 bits already, because
+//!    oxipng does not reduce that colour with the samples. It keeps the
+//!    rewrite's ancillary chunks, recompressing only the ICC profile and the
+//!    frames of an animation, and adds none; for an animation it changes
+//!    nothing but the filters and the compression of every frame.
 //!
 //! The stored bytes are the encoder's output whenever that is no larger
 //! than the upload, which is almost always. Only when the encoder's output
@@ -114,7 +116,7 @@ pub fn optimise_png(
     // chunks, each kept zlib stream to its exact rows and every filter-type
     // byte, of the image and of each frame. An error here is not expected;
     // if one comes, the upload is refused as undecodable rather than stored.
-    let encoded = oxipng::optimize_from_memory(&rewrite.png, &options(&rewrite, effort))
+    let encoded = oxipng::optimize_from_memory(rewrite.for_encoder(), &options(&rewrite, effort))
         .map_err(|_| undecodable(super::DecodeDefect::PngImageData))?;
     Ok(choose(bytes.len(), encoded, rewrite.png))
 }
@@ -138,7 +140,7 @@ fn choose(upload: usize, encoded: Vec<u8>, rewrite: Vec<u8>) -> Vec<u8> {
 /// cannot change them.
 ///
 /// - `rewrite`: the chunk walk's rewrite, which says how many pixels the
-///   encoder works on and whether the bit depth or the colour must stay.
+///   encoder works on and whether the image must stay in colour.
 /// - `effort`: the presets and threshold of ADR 0033 §5.
 fn options(rewrite: &chunks::Rewrite, effort: PngEffort) -> Options {
     let mut options = Options::from_preset(effort.preset_for(rewrite.pixels));
@@ -156,15 +158,12 @@ fn options(rewrite: &chunks::Rewrite, effort: PngEffort) -> Options {
     options.force = true;
     // Never change a pixel: fully transparent pixels keep their colour, and
     // 16-bit samples are reduced only when the low byte repeats the high one.
+    // oxipng 10.2.1 makes that reduction without the tRNS, so it never gets
+    // to make it on an image that has one: such an image comes to it at 8
+    // bits (chunks::Rewrite::eight_bit), where its other reductions keep the
+    // transparent colour right, or has a sample that needs 16 bits.
     options.optimize_alpha = false;
     options.scale_16 = false;
-    // oxipng 10.2.1 keeps a 16-bit tRNS value when it reduces an image to 8
-    // bits, so a transparent colour that matched no pixel would match some
-    // (chunks::Rewrite::wide_transparency). Keeping the bit depth then is
-    // lossless and costs only that reduction.
-    if rewrite.wide_transparency {
-        options.bit_depth_reduction = false;
-    }
     // oxipng keeps an RGB image in colour for iCCP and sRGB, but it does not
     // know cICP, whose code points describe RGB samples: a greyscale image
     // of the same pixels could be shown with other colours by a decoder that
@@ -399,6 +398,36 @@ mod tests {
     }
 
     #[test]
+    fn a_16_bit_image_becomes_4_bits_with_its_transparent_colour() {
+        // Sixteen shades of grey in a row, 0x0000, 0x1111 and so on, so 4
+        // bits hold the image and no palette is smaller; 0x4444 of 16 bits
+        // is the shade 4 of 4 bits.
+        let mut rows = vec![0];
+        rows.extend((0..=255_u8).step_by(17).flat_map(|shade| [shade; 2]));
+        let upload = |trns: &[u8]| {
+            image(
+                &ihdr(16, 1, 16, 0, 0),
+                &[chunk(b"tRNS", trns)],
+                &[stored(&rows)],
+                &[],
+            )
+        };
+        // The signature, the header and what follows it.
+        let start = |after: &[u8]| [&chunks::SIGNATURE[..], &ihdr(16, 1, 4, 0, 0), after].concat();
+        for (trns, after) in [
+            ([0x44, 0x44], chunk(b"tRNS", &[0, 4])),
+            // The low byte of 0x0144 is a pixel's, the colour is not: the
+            // image data comes next.
+            ([0x01, 0x44], Vec::new()),
+        ] {
+            let out = optimise_png(&upload(&trns), unlimited(), PngEffort::DEFAULT).unwrap();
+            let expected = start(&after);
+            assert!(out.starts_with(&expected), "{trns:02X?}: {out:02X?}");
+            assert_eq!(&out[expected.len() + 4..][..4], b"IDAT", "{trns:02X?}");
+        }
+    }
+
+    #[test]
     fn other_formats_and_broken_pngs_are_refused() {
         assert_eq!(
             optimise_png(&header::samples::gif(1, 1), unlimited(), PngEffort::DEFAULT),
@@ -486,8 +515,6 @@ mod tests {
         assert!(!set.fix_errors && set.timeout.is_none());
         assert!(set.bit_depth_reduction);
         assert!(set.grayscale_reduction);
-        rewrite.wide_transparency = true;
-        assert!(!options(&rewrite, PngEffort::DEFAULT).bit_depth_reduction);
         rewrite.coded_colour = true;
         assert!(!options(&rewrite, PngEffort::DEFAULT).grayscale_reduction);
     }
