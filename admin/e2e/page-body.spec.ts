@@ -98,6 +98,7 @@ test.describe("the body of a page", () => {
     await page
       .getByRole("button", { name: "2. szintű címsor", exact: true })
       .click()
+    await expect(body).toBeFocused()
     await page.keyboard.press("End")
     await page.keyboard.press("Enter")
     await page.keyboard.type("Hétköznap 12 és 15 óra között.")

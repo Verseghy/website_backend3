@@ -2,9 +2,14 @@
  * Shared setup of the unit tests.
  *
  * - Registers the jest-dom matchers (`toBeInTheDocument` …).
- * - Gives `findBy...` and `waitFor` five seconds instead of Testing Library's
- *   one, which a slow or loaded machine exceeds while it renders a page. The
- *   waits after a sign-out (`AFTER_SIGN_OUT`) are as long.
+ * - Gives `findBy...` and `waitFor` 15 seconds instead of Testing Library's
+ *   one, which a slow or loaded machine exceeds while it renders a page. It
+ *   must be well over five seconds: for so long React may put off a change of
+ *   page, which it renders as a transition, so a wait of five seconds gives up
+ *   in the moment in which the page comes (`setup.test.tsx`). The limit is a
+ *   guard against a test that hangs: a wait ends as soon as its check passes.
+ *   A test that waits until something is gone that also goes by itself, such
+ *   as a delete's notice after ten seconds, gives that wait a shorter one.
  * - Unmounts rendered trees after each test.
  * - Forgets the notes of the own saves (`forgetOwnSaves`, ADR 0064) before
  *   each test: they are the page's, and each test is a page of its own,
@@ -28,7 +33,7 @@ import { afterEach, beforeEach, vi } from "vitest"
 import { forgetOwnSaves } from "@/data-provider/stale-save"
 import { forgetSavedBodies } from "@/data-provider/saved-bodies"
 
-configure({ asyncUtilTimeout: 5_000 })
+configure({ asyncUtilTimeout: 15_000 })
 
 // jsdom implements neither matchMedia nor ResizeObserver. The kit's theme
 // provider and sidebar call matchMedia, and Base UI popups observe sizes, so

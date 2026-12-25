@@ -35,6 +35,24 @@ import { defineConfig, devices } from "@playwright/test"
  * so a sign-out cannot touch them, and they run beside the admin projects.
  */
 
+/**
+ * The most time that one test may take, and the most that one `expect` waits:
+ * guards against a test that hangs, not times that a test is meant to need. An
+ * `expect` ends as soon as the page shows what it waits for, so a longer limit
+ * makes no passing test slower, and a page that never shows it still fails.
+ * Playwright's own 30 and 5 seconds were reached by pages that did everything
+ * right: on a machine that other jobs keep busy, a page of the admin takes
+ * several seconds to render, and React may put off a change of page for five
+ * seconds by itself while other updates go on.
+ *
+ * What must not wait this long says so itself: a delete's notice goes by
+ * itself after ten seconds, so a test that closes one gives that step a limit
+ * of its own (`closeShownNotice` in `e2e/sonner-notices.ts`).
+ */
+const TEST_LIMIT_MS = 90_000
+/** See {@link TEST_LIMIT_MS}. */
+const EXPECT_LIMIT_MS = 15_000
+
 /** The spec files whose tests end the seed account's sessions. */
 const SIGN_OUT_SPECS = /[/\\]sign-out\.spec\.ts$/
 
@@ -47,6 +65,16 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   // No retries: a flaky routing or CSP check is a defect to fix, not to hide.
   retries: 0,
+  // An admin that no test gets into fails every test, each at its limit. CI
+  // stops after 20, so that the job still uploads the report within its own
+  // time limit.
+  maxFailures: process.env.CI ? 20 : 0,
+  timeout: TEST_LIMIT_MS,
+  // `toPass` has no limit of its own by default.
+  expect: {
+    timeout: EXPECT_LIMIT_MS,
+    toPass: { timeout: EXPECT_LIMIT_MS },
+  },
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: "http://localhost:5150/admin",

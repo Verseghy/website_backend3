@@ -44,7 +44,7 @@ function mountAdmin(entry: string, me?: MeResponse) {
 /**
  * Moves the fake clock on until `text` is shown, and fails the test if that
  * takes more than 20 steps of a tenth of a second. It counts steps, so a busy
- * machine only makes it slower; `findByText` gives up after five real seconds
+ * machine only makes it slower; `findByText` gives up after some real seconds
  * (src/test/setup.ts), which a busy machine has exceeded here. React renders
  * at the end of each `act`, so an answer that goes through several renders
  * takes several steps.

@@ -112,11 +112,6 @@ test.describe("a version whose body the server refuses", () => {
   test("is marked, asked about before its revert, and loaded only when confirmed", async ({
     page,
   }) => {
-    // A create with its image, a write with `psql`, two saves, three questions
-    // and the history's reads: about two thirds of the 30-second default on
-    // its own, and more beside other tests and a busy database, so it gets
-    // three times that.
-    test.slow()
     await signIn(page)
     const id = await createDraft(page)
     // Revision 2: the draft's first revision with the refused body.

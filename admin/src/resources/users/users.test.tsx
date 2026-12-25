@@ -266,23 +266,19 @@ function mountAdmin(entry: string, users = [ANNA, BELA], me = ME) {
  * page into its error, and one by role first works out the role of every
  * element. On a busy machine that takes longer than the 50 ms between two
  * polls, so the transition gets 5 ms per poll, and is done only when React
- * stops deferring it, after 5 seconds, when the wait gives up as well
- * (`src/test/setup.ts`). A poll of this wait takes a few milliseconds, and
- * its limit is longer than React's.
+ * stops deferring it, after 5 seconds. A poll of this wait takes a few
+ * milliseconds, so the route shows as soon as it can.
  *
  * @param text - the text of the element.
  * @param selector - a CSS selector of the elements to look at.
  */
 const appears = (text: string, selector: string) =>
-  waitFor(
-    () => {
-      expect(
-        screen.queryByText(text, { selector }),
-        `„${text}” in ${selector}`
-      ).not.toBeNull()
-    },
-    { timeout: 15_000 }
-  )
+  waitFor(() => {
+    expect(
+      screen.queryByText(text, { selector }),
+      `„${text}” in ${selector}`
+    ).not.toBeNull()
+  })
 
 /**
  * Adds a filter from the filter button's menu, and waits for its input.

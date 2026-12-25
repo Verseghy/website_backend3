@@ -73,8 +73,9 @@ export const LABEL_EDITOR: MeResponse = {
  * How long a test waits for what follows a navigation: the page after a
  * save, or the list after a new page, sort or search term, which are in its
  * address. React renders a navigation as a transition, which other work may
- * hold back until it expires after five seconds, as long as the suite's
- * default wait; a loaded machine comes that far.
+ * hold back until it expires after five seconds; a loaded machine comes that
+ * far. Every wait of the suite is as long by default (`setup.ts`), so a new
+ * test need not name this.
  */
 export const AFTER_NAVIGATION = { timeout: 15_000 }
 

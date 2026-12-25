@@ -92,18 +92,6 @@ function renderProbe(
   return () => location
 }
 
-/**
- * Waits for what follows the sign-out: ra-core's navigation, which it
- * defers with a `setTimeout`, or the notification. On a loaded machine that
- * takes more than a second.
- *
- * @param check - the assertion to retry until it passes.
- * @returns what `waitFor` returns.
- */
-function waitForSignOut(check: () => void) {
-  return waitFor(check, { timeout: 5000 })
-}
-
 /** Clicks the probe's sign-out and lets ra-core's deferred navigation run. */
 async function clickSignOut() {
   await act(async () => {
@@ -127,9 +115,7 @@ describe("useSignOut", () => {
 
     expect(logout).toHaveBeenCalledTimes(1)
     expect(logout).toHaveBeenCalledWith(SIGN_OUT_PARAMS)
-    await waitForSignOut(() =>
-      expect(location()?.pathname).toBe("/admin/login")
-    )
+    await waitFor(() => expect(location()?.pathname).toBe("/admin/login"))
     // No return to the page this user left after the next sign-in.
     expect(location()?.state).toBeNull()
     expect(notifications()).toEqual([])
@@ -143,7 +129,7 @@ describe("useSignOut", () => {
 
     await clickSignOut()
 
-    await waitForSignOut(() =>
+    await waitFor(() =>
       expect(notifications()).toEqual([
         { message: "auth.sign_out.failed", type: "error", args: {} },
       ])
@@ -160,7 +146,7 @@ describe("useSignOut", () => {
     })
     renderProbe(logout)
     await clickSignOut()
-    await waitForSignOut(() =>
+    await waitFor(() =>
       expect(notifications()).toEqual([
         { message: "errors.body_too_large", type: "error", args: { limit: 5 } },
       ])
@@ -174,7 +160,7 @@ describe("useSignOut", () => {
     })
     renderProbe(logout)
     await clickSignOut()
-    await waitForSignOut(() =>
+    await waitFor(() =>
       expect(notifications()).toEqual([
         { message: text, type: "error", args: { _: text } },
       ])
@@ -187,7 +173,7 @@ describe("useSignOut", () => {
     })
     const location = renderProbe(logout)
     await clickSignOut()
-    await waitForSignOut(() =>
+    await waitFor(() =>
       expect(notifications()).toEqual([
         { message: "auth.sign_out.failed", type: "error", args: {} },
       ])
@@ -236,12 +222,8 @@ describe("useConfirmedSignOut", () => {
     await clickSignOut()
 
     expect(logout).toHaveBeenCalledExactlyOnceWith(SIGN_OUT_PARAMS)
-    await waitForSignOut(() =>
-      expect(document.body.dataset.outcome).toBe("resolved")
-    )
-    await waitForSignOut(() =>
-      expect(location()?.pathname).toBe("/admin/login")
-    )
+    await waitFor(() => expect(document.body.dataset.outcome).toBe("resolved"))
+    await waitFor(() => expect(location()?.pathname).toBe("/admin/login"))
     expect(location()?.state).toBeNull()
   })
 
@@ -254,7 +236,7 @@ describe("useConfirmedSignOut", () => {
 
     await clickSignOut()
 
-    await waitForSignOut(() =>
+    await waitFor(() =>
       expect(document.body.dataset.outcome).toBe("SignOutError")
     )
     expect(location()?.pathname).toBe("/admin/about")

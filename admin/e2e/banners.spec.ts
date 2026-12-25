@@ -296,15 +296,11 @@ test("„Fel” and „Le” move a banner one place in the list's own order", a
     `„${second}” mozgatása egy hellyel feljebb`
   )
   await up.click()
-  await expect
-    .poll(() => placeOf(page, second), { timeout: 15_000 })
-    .toBe(start)
+  await expect.poll(() => placeOf(page, second)).toBe(start)
   expect(await placeOf(page, first)).toBe(start + 1)
 
   await rowOf(page, second).getByRole("button", { name: "Le" }).click()
-  await expect
-    .poll(() => placeOf(page, second), { timeout: 15_000 })
-    .toBe(start + 1)
+  await expect.poll(() => placeOf(page, second)).toBe(start + 1)
   expect(await placeOf(page, first)).toBe(start)
 
   // Sorted by another column, the rows are no neighbours: no buttons.
@@ -332,7 +328,7 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
   await notice.getByRole("button", { name: "Visszavonás" }).click()
   await expect(page.getByText(`Visszaállítva: „${banner}”.`)).toBeVisible()
   await expect
-    .poll(() => placeOf(page, banner), { timeout: 15_000 })
+    .poll(() => placeOf(page, banner))
     .toBeGreaterThan(await placeOf(page, other))
 
   // From the list's „Lomtár”.

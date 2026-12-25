@@ -81,8 +81,9 @@ async function enterDish(
 test("enters a whole week by keyboard, saves it and shows it after a reload", async ({
   page,
 }) => {
-  // Twelve dishes, each with two answers of the server to wait for: more than
-  // the default 30 seconds on a slow machine.
+  // Twelve dishes, each with two answers of the server to wait for and the list
+  // drawn anew at every letter: with the browser slowed four times on a busy
+  // machine that took from 72 to over 90 seconds, so it gets three times that.
   test.slow()
   await signIn(page)
   const soup = await createDish(page, "soup", written)
@@ -196,7 +197,6 @@ test("enters a whole week by keyboard, saves it and shows it after a reload", as
 test("goes on from the slot at once after Enter and Escape, while the popup still fades out, and a held Enter picks one dish", async ({
   page,
 }) => {
-  test.slow()
   await signIn(page)
   const soup = await createDish(page, "soup", written)
   const main = await createDish(page, "main_dish", written)

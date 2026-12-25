@@ -21,13 +21,6 @@ import { createI18nProvider } from "@/i18n/provider"
 
 import { AppUserMenu } from "./AppUserMenu"
 
-/**
- * How long a test waits for what follows a click on „Kijelentkezés”: the
- * request, ra-core's navigation, which it defers with a `setTimeout`, or the
- * notification. On a loaded machine that takes more than a second.
- */
-const AFTER_SIGN_OUT = { timeout: 5000 }
-
 const ME: MeResponse = {
   pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
   name: "Próba Szerkesztő",
@@ -213,10 +206,7 @@ describe("AppUserMenu", () => {
 
     await signOutThroughTheMenu()
 
-    await waitFor(
-      () => expect(location()?.pathname).toBe("/admin/login"),
-      AFTER_SIGN_OUT
-    )
+    await waitFor(() => expect(location()?.pathname).toBe("/admin/login"))
     const calls = logoutCalls(fetch)
     expect(calls).toHaveLength(1)
     expect(calls[0][1]).toMatchObject({
@@ -235,10 +225,7 @@ describe("AppUserMenu", () => {
       })
     )
     await signOutThroughTheMenu()
-    await waitFor(
-      () => expect(location()?.pathname).toBe("/admin/login"),
-      AFTER_SIGN_OUT
-    )
+    await waitFor(() => expect(location()?.pathname).toBe("/admin/login"))
   })
 
   it.each([
@@ -258,9 +245,7 @@ describe("AppUserMenu", () => {
 
       expect(
         await screen.findByText(
-          "A kijelentkezés nem sikerült, továbbra is be vagy jelentkezve. Próbáld újra!",
-          {},
-          AFTER_SIGN_OUT
+          "A kijelentkezés nem sikerült, továbbra is be vagy jelentkezve. Próbáld újra!"
         )
       ).toBeInTheDocument()
       expect(location()?.pathname).toBe("/admin/about")

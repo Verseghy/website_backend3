@@ -23,6 +23,10 @@ const TIME = /^\d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}$/
 test("the log leads to a label, its diff, its trash entry and its permanent delete", async ({
   page,
 }) => {
+  // Some nine pages, one after the other: with the browser slowed four times on
+  // a busy machine that took from 53 to 100 seconds, so it gets three times the
+  // default.
+  test.slow()
   await signIn(page)
   const unique = randomUUID().slice(0, 8)
   const names = [1, 2].map((number) =>

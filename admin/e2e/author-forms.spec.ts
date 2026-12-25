@@ -155,7 +155,7 @@ test.describe("the author forms", () => {
     const created = await save(page, goOn, "POST")
     expect(created).toMatchObject({ status: 201, body: { image: null } })
     const { id } = created.body as { id: number }
-    // Not `expect`, whose five seconds the upload may need for itself.
+    // Not `expect`, whose limit the upload may need for itself.
     await page.waitForURL(`/admin/authors/${id}`)
     await expect(shown).toHaveAttribute(
       "src",

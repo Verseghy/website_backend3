@@ -466,6 +466,9 @@ function DishSearch({
   // The last answer stays until the next one is there. Nothing can be chosen
   // from it: Enter right after the typing would take a dish of the old one.
   const isStale = text.trim() !== term || answer.isPlaceholderData
+  // The list is still being filled, before the first answer too, when there
+  // is no last one to show.
+  const isFilling = isStale || answer.isPending
   const groups = answer.isError ? [] : shownGroups(answer.data)
   const offered = groups.flatMap((group) => group.entries)
   const isAnswered = answer.isSuccess && !isStale
@@ -638,7 +641,7 @@ function DishSearch({
         id={listId}
         role="listbox"
         aria-label={t("app.form.picker.offered")}
-        aria-busy={isStale || isCreating}
+        aria-busy={isFilling || isCreating}
         className={cn("max-h-80 overflow-y-auto", isStale && "opacity-50")}
       >
         {groups.map((group) => (

@@ -202,7 +202,7 @@ function Search({
       clearTimeout(pause)
     }
   }, [text])
-  const { data, total, isError, isPlaceholderData } = useGetList(
+  const { data, total, isError, isPending, isPlaceholderData } = useGetList(
     reference,
     {
       pagination: { page: 1, perPage: OFFERED },
@@ -217,6 +217,9 @@ function Search({
   // The last answer stays until the next one is there. Nothing can be chosen
   // from it: Enter right after the typing would take a record of the old one.
   const isStale = text.trim() !== term || isPlaceholderData
+  // The list is still being filled, before the first answer too, when there
+  // is no last one to show.
+  const isFilling = isStale || isPending
   // The first record, until the arrow keys or the mouse move on.
   const highlighted = Math.max(
     offered.findIndex(({ id }) => id === highlightedId),
@@ -294,7 +297,7 @@ function Search({
         role="listbox"
         aria-label={t("app.form.picker.offered")}
         aria-multiselectable={multiple}
-        aria-busy={isStale}
+        aria-busy={isFilling}
         className={cn("max-h-72 overflow-y-auto", isStale && "opacity-50")}
       >
         {offered.map((record, index) => (

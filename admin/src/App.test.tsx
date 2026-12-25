@@ -24,17 +24,6 @@ import { adminRoutes } from "@/router"
 
 const SHA = "fedcba9876543210fedcba9876543210fedcba98"
 
-/**
- * How long a test waits for the page that follows a sign-out or the end of a
- * session. ra-core navigates after `logout` in a `setTimeout`, and React swaps
- * the whole layout for the sign-in page in one render; on a loaded machine
- * that takes more than a second. A wait that runs out is more likely a
- * sign-out that loops than a slow machine:
- * `src/auth/sign-out-flows.test.tsx` counts the navigations of every way
- * out.
- */
-const AFTER_SIGN_OUT = { timeout: 5000 }
-
 const ME: MeResponse = {
   pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
   name: "Próba Szerkesztő",
@@ -503,9 +492,7 @@ describe("AdminApp with a session", () => {
       await screen.findByRole("menuitem", { name: "Kijelentkezés" })
     )
 
-    expect(
-      await screen.findByTestId("sign-in-page", {}, AFTER_SIGN_OUT)
-    ).toBeInTheDocument()
+    expect(await screen.findByTestId("sign-in-page")).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/login")
     expect(api.signedIn).toBe(false)
     expect(
@@ -517,9 +504,8 @@ describe("AdminApp with a session", () => {
 
     // The session is gone on the server, so the dashboard asks again.
     await router.navigate("/admin/")
-    await waitFor(
-      () => expect(router.state.location.pathname).toBe("/admin/login"),
-      AFTER_SIGN_OUT
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/admin/login")
     )
     expect(screen.queryByTestId("dashboard")).not.toBeInTheDocument()
   })
@@ -533,15 +519,13 @@ describe("AdminApp with a session", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Kijelentkezés" })
     )
-    await screen.findByTestId("sign-in-page", {}, AFTER_SIGN_OUT)
+    await screen.findByTestId("sign-in-page")
 
     await user.type(screen.getByLabelText(/E-mail-cím/), ME.email)
     await user.type(screen.getByLabelText(/Jelszó/), "helyes jelszó")
     await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
 
-    expect(
-      await screen.findByTestId("dashboard", {}, AFTER_SIGN_OUT)
-    ).toBeInTheDocument()
+    expect(await screen.findByTestId("dashboard")).toBeInTheDocument()
     // ra-core's default `afterLoginUrl` ("/") under the basename.
     expect(router.state.location.pathname).toBe("/admin/")
   })
@@ -621,13 +605,10 @@ describe("AdminApp when the session ends under a signed-in page (ADR 0006)", () 
       .setup()
       .click(within(dialog).getByRole("button", { name: "Kilépés" }))
 
-    await waitFor(
-      () => expect(router.state.location.pathname).toBe("/admin/login"),
-      AFTER_SIGN_OUT
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/admin/login")
     )
-    expect(
-      await screen.findByTestId("sign-in-page", {}, AFTER_SIGN_OUT)
-    ).toBeInTheDocument()
+    expect(await screen.findByTestId("sign-in-page")).toBeInTheDocument()
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     // One sign-out, which the server answered 401: the session had ended
     // already, so no session is left.
@@ -652,7 +633,7 @@ describe("AdminApp when the session ends under a signed-in page (ADR 0006)", () 
       .setup()
       .click(within(dialog).getByRole("button", { name: "Kilépés" }))
 
-    await screen.findByTestId("sign-in-page", {}, AFTER_SIGN_OUT)
+    await screen.findByTestId("sign-in-page")
     expect(router.state.location.pathname).toBe("/admin/login")
     expect(logoutPosts(api)).toBe(1)
     expect(api.signedIn).toBe(false)
@@ -678,7 +659,7 @@ describe("AdminApp when the session ends under a signed-in page (ADR 0006)", () 
     })
     const dialog = await signInAgain()
 
-    await screen.findByTestId("sign-in-page", {}, AFTER_SIGN_OUT)
+    await screen.findByTestId("sign-in-page")
     expect(router.state.location.pathname).toBe("/admin/login")
     expect(dialog).not.toBeInTheDocument()
     // The dialog's sign-out ended the other account's session on the
@@ -686,9 +667,8 @@ describe("AdminApp when the session ends under a signed-in page (ADR 0006)", () 
     expect(logoutPosts(api)).toBe(1)
     expect(api.signedIn).toBe(false)
     await router.navigate("/admin/")
-    await waitFor(
-      () => expect(router.state.location.pathname).toBe("/admin/login"),
-      AFTER_SIGN_OUT
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/admin/login")
     )
     expect(screen.queryByTestId("dashboard")).not.toBeInTheDocument()
   })

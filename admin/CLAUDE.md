@@ -1058,6 +1058,30 @@ more answers goes in Playwright's `[value, options]` form,
 takes any array whose second item is an object for that form, and would read
 only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
 regular expression, for a record whose id the test learns only when it runs.
+A test waits for the thing that it needs, never for a time. The limits of a
+test (90 seconds) and of one `expect` (15 seconds, `playwright.config.ts`),
+and of the unit tests' waits (15 seconds, `src/test/setup.ts`), are guards
+against a test that hangs: a wait ends as soon as its check passes. They are
+well over five seconds because React may put off a change of page for that
+long while other updates go on (`src/test/setup.test.tsx`). So a slow machine
+is no reason for a longer limit in a test; `test.slow()` is for a test whose
+steps alone may take the server that long. A step that keeps the server busy
+for seconds waits for its answer (`answerTo` of `e2e/sign-out.spec.ts`), and
+a wait until something is gone that also goes by itself, such as a delete's
+notice after ten seconds, names a shorter limit, or it would pass by itself.
+Keys go where the focus is, and the body editor gives the focus back and takes
+over a selection only in the page's next frame. So after a button or a menu of
+the editor, a test expects the focus in the editor before it types
+(`toBeFocused`); after a selection made with the keyboard or a click into a
+text, it waits until the editor holds it before it goes to the toolbar
+(`expectSelected`, `pressEnd` and `clickInto` of `e2e/body-editor.ts`; the
+last two press or click again, because a key or a click may be lost when the
+editor has only just got the focus). After a term typed into a picker, it
+waits until the list is not busy (`aria-busy`) before it presses Enter: the
+pickers mark their list as busy until the answer to that term is there, and
+take no Enter from the one before. After a save that leads to another page, it
+waits for that page, not only for its address (`expectEditPage` of
+`e2e/fixtures.ts`).
 A test finds the notices, sonner's toasts, with `notices` or `noticeWith` of
 `e2e/sonner-notices.ts`, and closes one with its `closeNotice` or
 `closeShownNotice`, which expect the notice on the screen, press its

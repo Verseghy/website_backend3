@@ -217,9 +217,13 @@ describe("„Törlés” in a list", () => {
       (await notice(name)).findByRole("button", { name: UNDO, hidden: true })
     fireEvent.click(await undoOf("Sport"))
     await rowOf("Sport")
-    await waitFor(() => {
-      expect(screen.queryByText("A lomtárba került: „Sport”.")).toBeNull()
-    })
+    // The undo closes its notice, which would go by itself after ten seconds.
+    await waitFor(
+      () => {
+        expect(screen.queryByText("A lomtárba került: „Sport”.")).toBeNull()
+      },
+      { timeout: 5_000 }
+    )
     fireEvent.click(await undoOf("Hírek"))
     await rowOf("Hírek")
     expect(api.steps.slice(2)).toEqual([

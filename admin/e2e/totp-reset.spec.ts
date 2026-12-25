@@ -81,10 +81,6 @@ test.describe("the reset of two-factor sign-in", () => {
     browser,
     baseURL,
   }) => {
-    // Two browser contexts, a reset link, a two-factor set-up, the reset and
-    // a fresh sign-in: about two thirds of the 30-second default on a slow
-    // machine, so a loaded runner gets three times that.
-    test.slow()
     const code = randomUUID().slice(0, 8)
     const name = `Tímea Minta ${code}`
     const email = `timea-${code}@example.org`

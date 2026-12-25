@@ -304,6 +304,29 @@ describe("the dish picker's answer", () => {
     expect(screen.getByRole("radio", { name: courses.dessert })).toBeChecked()
   })
 
+  it("marks the list as busy until the server has answered for the search box's term, before the first answer too", async () => {
+    const answers = new Map<string, () => void>()
+    mount(null, {
+      getDishPicker: ({ term }) =>
+        new Promise((resolve) => {
+          answers.set(term, () => {
+            resolve({ data: ANSWER })
+          })
+        }),
+    })
+    await userEvent.click(opener(picker.choose))
+    const list = await screen.findByRole("listbox", { name: picker.offered })
+    expect(list).toHaveAttribute("aria-busy", "true")
+    await userEvent.type(await searchBox(), "sajt")
+    await waitFor(() => {
+      expect(answers.has("sajt")).toBe(true)
+    })
+    expect(list).toHaveAttribute("aria-busy", "true")
+    answers.get("sajt")?.()
+    await answered()
+    expect(optionNames()).toContain("Rántott sajt 12 napon")
+  })
+
   it("says when the server sent as many dishes as it sends at most, and when it found nothing", async () => {
     const many: DishPickerResponse = {
       groups: [

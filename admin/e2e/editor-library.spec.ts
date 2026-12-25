@@ -22,8 +22,11 @@ import { fileURLToPath } from "node:url"
 import type { Page } from "@playwright/test"
 
 import {
+  clickInto,
   describeImage,
+  expectSelected,
   openBody,
+  pressEnd,
   savedBody,
   storedImage,
 } from "./body-editor.ts"
@@ -111,9 +114,6 @@ async function openDraft(page: Page) {
 test("a PDF is linked from the keyboard, and an image of the library is inserted without an upload", async ({
   page,
 }) => {
-  // Every step waits for a dialog, a folder or a save: close to the 30-second
-  // default on a slow machine.
-  test.slow()
   const { id, body } = await openDraft(page)
   const uploads: string[] = []
   page.on("request", (request) => {
@@ -126,6 +126,7 @@ test("a PDF is linked from the keyboard, and an image of the library is inserted
 
   // The link, from the keyboard alone.
   await page.keyboard.press("Control+Shift+ArrowLeft")
+  await expectSelected(body, "meghívó")
   await page
     .getByRole("button", { name: "Hivatkozás", exact: true })
     .press("Enter")
@@ -159,7 +160,7 @@ test("a PDF is linked from the keyboard, and an image of the library is inserted
   await expect(form).toBeHidden()
 
   // The image, at its natural size and after the text.
-  await body.press("End")
+  await pressEnd(body)
   await page.getByRole("button", { name: "Kép", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Kép beszúrása" })
   await dialog.getByRole("tab", { name: "Médiatár" }).click()
@@ -187,9 +188,6 @@ test("a PDF is linked from the keyboard, and an image of the library is inserted
 test("a renamed file keeps its old address in the body until it is picked again", async ({
   page,
 }) => {
-  // Four page loads, two saves and a rename: close to the 30-second default on
-  // a slow machine.
-  test.slow()
   const { id, body } = await openDraft(page)
   const { form, address, browse, set, library } = linkForm(page)
   /** Links the selection, or the link at the cursor, to a file. */
@@ -226,7 +224,7 @@ test("a renamed file keeps its old address in the body until it is picked again"
 
   await page.goto(`/admin/posts/${id}`)
   await openBody(page)
-  await body.getByText(PDF).click()
+  await clickInto(body, PDF)
   await linkButton.click()
   await expect(address).toHaveValue(pdf)
   await linkTo("Meghívó 2026.pdf")
