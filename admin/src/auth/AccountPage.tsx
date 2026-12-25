@@ -18,6 +18,20 @@
  * over it (`src/resources/stale-save/StaleSaveAlert.tsx`), as every edit form
  * does.
  *
+ * The page stays open after a save, so the inputs go on taking text during it
+ * (research: DECISIONS R89 (D406)). What was typed since the press stays,
+ * unsaved, for the next save, and every other field takes the value as stored
+ * (`src/resources/saved-values.ts`). The current password is the exception: no
+ * stored save leaves one in the form, not even one that was typed during it.
+ * A refused save changes nothing that was typed; a refusal of an input that has
+ * been changed since stands above the form, because it says nothing about the
+ * text that the input holds now.
+ *
+ * ra-core may read the account while a save is under way, when the user returns
+ * to the tab for example. The form takes that answer only after the save's own:
+ * before it, a stored text would replace an old one that was typed back
+ * meanwhile, and a change made elsewhere would pass for typed.
+ *
  * A wrong current password answers `401 invalid_credentials`, which is no
  * ended session, so it is a field error and the in-place sign-in does not
  * open (`session-expiry.ts`).
@@ -50,6 +64,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { showSavedValues } from "@/resources/saved-values"
 import { StaleSaveAlert } from "@/resources/stale-save/StaleSaveAlert"
 import { hasTypedValue } from "@/resources/stale-save/typed-values"
 
@@ -57,6 +72,7 @@ import {
   AccountError,
   ACCOUNT_FAILED_KEY,
   CHECK_FAILED_KEY,
+  type AccountField,
   type AdminIdentity,
   type SavedAccount,
 } from "./auth-provider"
@@ -71,6 +87,15 @@ const EMAIL_LABEL = "auth.account.email" satisfies MessageKey
 const PASSWORD_LABEL = "auth.change_password.current" satisfies MessageKey
 const PASSWORD_HINT = "auth.account.password_hint" satisfies MessageKey
 const SAVED = "auth.account.saved" satisfies MessageKey
+const REFUSED_BEFORE_CHANGE =
+  "auth.account.refused_before_change" satisfies MessageKey
+
+/** The labels of the inputs that a refused save can name. */
+const LABELS: Readonly<Record<AccountField, MessageKey>> = {
+  name: NAME_LABEL,
+  email: EMAIL_LABEL,
+  current_password: PASSWORD_LABEL,
+}
 
 const REQUIRED = required()
 
@@ -91,7 +116,9 @@ export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
   const t = useT()
   const basename = useBasename()
   // Asked again when the page opens: the user menu's answer may be old.
-  const { identity, error, refetch } = useGetIdentity({ staleTime: 0 })
+  const { identity, error, refetch, dataUpdatedAt } = useGetIdentity({
+    staleTime: 0,
+  })
   return (
     <div className="flex flex-col gap-4 py-4" data-testid="account-page">
       <Card className="max-w-lg">
@@ -106,17 +133,12 @@ export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
               name={identity.fullName ?? ""}
               email={typeof identity.email === "string" ? identity.email : ""}
               version={(identity as Partial<AdminIdentity>).version ?? ""}
+              readAt={dataUpdatedAt}
               reload={async () => {
                 const { data } = await refetch()
                 return data as Partial<AdminIdentity> | undefined
               }}
-              save={async (request) => {
-                const saved = await updateAccount(request)
-                // For the user menu. The form knows the answer already, so
-                // a slow or failed read does not hold the save up.
-                void refetch()
-                return saved
-              }}
+              save={updateAccount}
             />
           ) : (
             error !== null && <Failure message={keyMessage(CHECK_FAILED_KEY)} />
@@ -162,17 +184,24 @@ function Failure({ message }: { readonly message: UiMessage }) {
   )
 }
 
-/** Props of {@link AccountForm}. */
-interface AccountFormProps {
+/** The members of the account that the form is about. */
+interface StoredAccount {
   /** The stored name. */
   readonly name: string
   /** The stored e-mail address. */
   readonly email: string
-  /** The account's version that ra-core last read (ADR 0064). */
+  /** The account's version (ADR 0064). */
   readonly version: string
+}
+
+/** Props of {@link AccountForm}: the account as ra-core last read it, and: */
+interface AccountFormProps extends StoredAccount {
+  /** When ra-core read it, in milliseconds by the browser's clock. */
+  readonly readAt: number
   /**
-   * Reads the account again, for „Újabb változat betöltése”; resolves to it,
-   * or to `undefined` when it could not be read.
+   * Reads the account again, for the user menu after a save and for „Újabb
+   * változat betöltése”; resolves to it, or to `undefined` when it could not
+   * be read.
    */
   readonly reload: () => Promise<Partial<AdminIdentity> | undefined>
   /** Sends the save; resolves to the account as stored, with its version. */
@@ -185,17 +214,45 @@ interface AccountFormProps {
  *
  * @param props - see {@link AccountFormProps}.
  */
-function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
+function AccountForm({
+  name,
+  email,
+  version,
+  readAt,
+  reload,
+  save,
+}: AccountFormProps) {
   const t = useT()
   const notify = useNotify()
   const [failure, setFailure] = useState<UiMessage | null>(null)
   // Whether the server asked for a password that the form did not.
   const [passwordAsked, setPasswordAsked] = useState(false)
-  const stored: FieldValues = { name, email, current_password: "" }
-  const form = useForm({
-    // A newer answer about the account fills only what nobody has edited.
-    values: stored,
-    resetOptions: { keepDirtyValues: true },
+  // Whether a save is under way. react-hook-form's `isSubmitting` does not say
+  // it for certain: the end of a second press, which sends nothing, clears it.
+  // The ref is for one that comes before React has rendered the first.
+  const isSent = useRef(false)
+  const [isSending, setIsSending] = useState(false)
+  // What the form takes for stored instead of ra-core's answer: during a save
+  // the account as it was at the press, and after a stored one the save's own
+  // answer, until ra-core has read the account later than that (`until`). An
+  // answer that came during the save may be older than what it stored.
+  const [held, setHeld] = useState<{
+    readonly account: StoredAccount
+    readonly until: number
+  } | null>(null)
+  const stored: StoredAccount =
+    held !== null && (isSending || readAt < held.until)
+      ? held.account
+      : { name, email, version }
+  const form = useForm<FieldValues>({
+    // A newer answer about the account fills only what nobody has edited, and
+    // says nothing about why the last save was refused.
+    values: {
+      name: stored.name,
+      email: stored.email,
+      current_password: "",
+    },
+    resetOptions: { keepDirtyValues: true, keepErrors: true },
   })
   // The default values are the account as the form last learned it, from
   // ra-core or from its own save: ra-core's answer is the older one until it
@@ -213,35 +270,75 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
     control: form.control,
     name: "email",
   })
-  const needsPassword =
-    passwordAsked || (typedEmail ?? "").trim() !== defaultValues?.email
+  const needsPasswordFor = (address: string | null) =>
+    passwordAsked || (address ?? "").trim() !== defaultValues?.email
+  const needsPassword = needsPasswordFor(typedEmail)
 
   // The newest version that the page knows: ra-core's latest answer, or the
   // answer of the page's own save, whichever came last. The form's values are
   // based on it while nobody has typed; once somebody has, they stay based on
   // the version that the form showed then (ADR 0064).
-  const known = useRef(version)
-  const base = useRef(version)
+  const known = useRef(stored.version)
+  const base = useRef(stored.version)
   useEffect(() => {
-    known.current = version
-  }, [version])
+    known.current = stored.version
+  }, [stored.version])
   useEffect(() => {
     if (!typed) {
       base.current = known.current
     }
-  }, [version, typed])
+  }, [stored.version, typed])
   // How many saves the server refused for a newer version since the last
   // stored one or the last load; the notice shows while it is above 0.
   const [refusals, setRefusals] = useState(0)
   const [loading, setLoading] = useState(false)
+  const isSaving = isSubmitting || isSending
 
   /**
-   * Sends the form's values.
+   * Shows why the server refused an input: at the input, or above the form if
+   * the input has been changed since the press, or is no longer there.
+   *
+   * @param field - the refused input.
+   * @param display - the refusal.
+   * @param sent - the form's values at the press.
+   */
+  const showRefusal = (
+    field: AccountField,
+    display: UiMessage,
+    sent: FieldValues
+  ) => {
+    const isPassword = field === "current_password"
+    const isAsked = isPassword && !needsPassword
+    if (isAsked) {
+      setPasswordAsked(true)
+    }
+    // A sentence already, as in `ChangePasswordPage.tsx`.
+    const message =
+      display.kind === "key" ? t(display.key, display.values) : display.text
+    const now = form.getValues()
+    const isShown = !isPassword || isAsked || needsPasswordFor(now.email)
+    if (isShown && now[field] === sent[field]) {
+      form.setError(field, { type: "server", message })
+    } else {
+      setFailure(
+        keyMessage(REFUSED_BEFORE_CHANGE, { field: t(LABELS[field]), message })
+      )
+    }
+  }
+
+  /**
+   * Sends the form's values, unless a save is under way.
    *
    * @param values - the form's values.
    * @param overwrite - whether the user chose to save over a newer version.
    */
   const send = async (values: FieldValues, overwrite: boolean) => {
+    if (isSent.current) {
+      return
+    }
+    isSent.current = true
+    setIsSending(true)
+    setHeld({ account: stored, until: held?.until ?? 0 })
     setFailure(null)
     const request: AccountRequest = {
       name: values.name,
@@ -256,13 +353,18 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
       setRefusals(0)
       known.current = saved.version
       base.current = saved.version
-      // As stored: the server trims both. react-hook-form applies the
-      // `resetOptions` above here too, and would keep what was typed, the
-      // password included.
-      form.reset(
+      // As stored: the server trims both.
+      showSavedValues(
+        form,
         { name: saved.name, email: saved.email, current_password: "" },
-        { keepDirtyValues: false }
+        values
       )
+      // Also one that was typed during the save.
+      form.setValue("current_password", "", { shouldDirty: true })
+      setHeld({ account: saved, until: Date.now() })
+      // For the user menu. The form knows the answer already, so a slow or
+      // failed read does not hold the save up.
+      void reload()
       notify(SAVED, { type: "success" })
     } catch (error) {
       if (!(error instanceof AccountError)) {
@@ -272,19 +374,11 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
       } else if (error.field === null) {
         setFailure(error.display)
       } else {
-        const { field, display } = error
-        if (field === "current_password" && !needsPassword) {
-          setPasswordAsked(true)
-        }
-        form.setError(field, {
-          type: "server",
-          // A sentence already, as in `ChangePasswordPage.tsx`.
-          message:
-            display.kind === "key"
-              ? t(display.key, display.values)
-              : display.text,
-        })
+        showRefusal(error.field, error.display, values)
       }
+    } finally {
+      isSent.current = false
+      setIsSending(false)
     }
   }
 
@@ -316,7 +410,7 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
           email: typeof account.email === "string" ? account.email : "",
           current_password: "",
         },
-        { keepDirtyValues: false }
+        { keepDirtyValues: false, keepErrors: false }
       )
     } finally {
       setLoading(false)
@@ -336,7 +430,7 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
         {refusals > 0 && (
           <StaleSaveAlert
             key={refusals}
-            pending={loading || isSubmitting}
+            pending={loading || isSaving}
             onLoad={() => {
               void load()
             }}
@@ -375,7 +469,7 @@ function AccountForm({ name, email, version, reload, save }: AccountFormProps) {
         <Button
           type="submit"
           className="cursor-pointer self-start"
-          disabled={isSubmitting}
+          disabled={isSaving}
         >
           {t("ra.action.save")}
         </Button>

@@ -49,7 +49,6 @@
  * page behind `edit` on the record, on a create page behind `create`, and
  * the two that lead to another page also behind that page's action.
  */
-import isEqual from "lodash/isEqual"
 import { Loader2 } from "lucide-react"
 import {
   useNotify,
@@ -70,6 +69,7 @@ import { useRefreshHistory } from "./history/history-queries"
 import { useOpenNewForm } from "./new-form"
 import { useIsFormClosed } from "./SaveOnce"
 import type { SaveCallbacks } from "./save-callbacks"
+import { showSavedValues } from "./saved-values"
 
 /**
  * What a save button shows while its form is closed (`SaveOnce.tsx`): the
@@ -149,33 +149,6 @@ function useIsEditForm(): boolean {
 }
 
 /**
- * Shows a saved record in the edit form it was saved from.
- *
- * ra-core resets the form only when the record changed, so a typed trailing
- * space, which the server trims, would stay in the input without this.
- *
- * @returns a function of the record as stored and the values as sent. An
- *   input whose value is no longer the sent one was changed during the save:
- *   it keeps that value and counts as changed, so the `resetOptions` of
- *   `ResourceForm` keep it too when ra-core resets the form after this.
- */
-function useShowSaved(): (
-  saved: RaRecord,
-  sent: Readonly<Record<string, unknown>>
-) => void {
-  const { getValues, reset, setValue } = useFormContext()
-  return (saved, sent) => {
-    const changedSince = Object.entries(getValues()).filter(
-      ([name, value]) => !isEqual(value, sent[name])
-    )
-    reset(saved)
-    for (const [name, value] of changedSince) {
-      setValue(name, value, { shouldDirty: true })
-    }
-  }
-}
-
-/**
  * Renders the save buttons only for an account that may save this form.
  *
  * @param props - `children`: the buttons.
@@ -227,11 +200,16 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
   const isEdit = useIsEditForm()
   const isClosed = useIsFormClosed()
   const redirect = useRedirect()
-  const showSaved = useShowSaved()
+  const form = useFormContext()
   const refreshHistory = useRefreshHistory()
   /**
-   * Shows the stored record in the form and the new revision in an open
-   * history panel.
+   * Shows the stored record in the form, which keeps what was typed during the
+   * save, and the new revision in an open history panel.
+   *
+   * ra-core resets the form only when the record changed, so a typed trailing
+   * space, which the server trims, would stay in the input without this. The
+   * `resetOptions` of `ResourceForm` keep a kept value when ra-core resets the
+   * form after this.
    *
    * @param saved - the record as the server stored it.
    * @param sent - the form's values that were saved.
@@ -240,7 +218,7 @@ export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
     saved: RaRecord,
     sent: Readonly<Record<string, unknown>>
   ) => {
-    showSaved(saved, sent)
+    showSavedValues(form, saved, sent)
     if (resource !== undefined) {
       refreshHistory({ resource, id: saved.id })
     }

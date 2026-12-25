@@ -10,7 +10,8 @@
  * the forced one (§4) included, is here too, because it ends the account's
  * other sessions, and so is the own
  * account's save (§7), because the other tests sign in with the address that
- * it changes, and turning two-factor sign-in on and off (§6), which ends the
+ * it changes, with what is typed while it is under way (research: DECISIONS R89
+ * (D406)), and turning two-factor sign-in on and off (§6), which ends the
  * other sessions too and makes the account's sign-ins ask for a code (§4),
  * which the test computes from the shown key, or one of the recovery codes
  * that turning it on and a new set show once (§6). Every test also passes
@@ -445,6 +446,70 @@ test.describe("changing the own account", () => {
     await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
     await page.getByRole("button", { name: "Bejelentkezés" }).click()
     await expect(page.getByTestId("dashboard")).toBeVisible()
+  })
+
+  test("keeps the name that is typed during a save for the next one, with the cursor where it was", async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.goto("/admin/account")
+    const form = page.getByTestId("account-page")
+    const name = form.locator('input[name="name"]')
+    const password = form.locator('input[name="current_password"]')
+    const save = form.getByRole("button", { name: "Mentés" })
+    await name.fill(`${CHANGED.name} `)
+    // With the address, so that the hook above gives the name back too.
+    await form.locator('input[name="email"]').fill(CHANGED.email)
+    await password.fill(SEED_ACCOUNT.password)
+
+    // The server stores each save at once, and the first answer is held back
+    // until the text is typed.
+    const versions: unknown[] = []
+    let letGo: () => void = () => undefined
+    const released = new Promise<void>((resolve) => {
+      letGo = resolve
+    })
+    await page.route(`**${ACCOUNT}`, async (route) => {
+      const { version } = route.request().postDataJSON() as {
+        version: unknown
+      }
+      versions.push(version)
+      const response = await route.fetch()
+      await released
+      await route.fulfill({ response })
+    })
+    await save.click()
+    await expect.poll(() => versions.length).toBe(1)
+    await name.press("End")
+    await page.keyboard.type("Ana")
+    await page.keyboard.press("ArrowLeft")
+    await expect(save).toBeDisabled()
+
+    letGo()
+    const saved = page.getByText("A fiókod adatait elmentettük.")
+    await expect(saved).toBeVisible()
+    // The user menu shows the stored name, the input the typed one.
+    await expect(page.getByRole("button", { name: "Profil" })).toHaveText("MO")
+    await expect(password).toHaveCount(0)
+    await expect(name).toBeFocused()
+    await page.keyboard.type("n")
+    await expect(name).toHaveValue("Minta Olga Anna")
+
+    // The next save sends it, based on the version that the first one stored.
+    const next = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === ACCOUNT &&
+        response.request().method() === "PUT"
+    )
+    await save.click()
+    const answer = await next
+    expect(answer.status()).toBe(200)
+    expect(await answer.json()).toMatchObject({
+      name: "Minta Olga Anna",
+      email: CHANGED.email,
+    })
+    expect(versions).toHaveLength(2)
+    expect(versions[1]).not.toBe(versions[0])
   })
 })
 

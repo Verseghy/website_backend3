@@ -352,6 +352,15 @@ export type CodeSignInParams = LoginTotpRequest & {
 }
 
 /**
+ * The members of the own account's save that a refusal can name: those that
+ * „Fiókom” has an input for, so not the version that the page adds itself.
+ */
+export type AccountField = Exclude<
+  keyof AccountRequest,
+  "version" | "overwrite"
+>
+
+/**
  * The members of the own account's two-factor requests that a refusal can
  * name: the password, the code, or the recovery code in its place.
  */
@@ -564,7 +573,7 @@ export class ChangePasswordError extends Error {
 /** The rejection of a save of the own account that the server did not confirm. */
 export class AccountError extends Error {
   /** The request member that the message belongs to, or `null`. */
-  readonly field: keyof AccountRequest | null
+  readonly field: AccountField | null
   /** What the account page shows, at the field's input if there is one. */
   readonly display: UiMessage
   /**
@@ -581,7 +590,7 @@ export class AccountError extends Error {
    * @param recordChanged - see {@link recordChanged}; `false` by default.
    */
   constructor(
-    field: keyof AccountRequest | null,
+    field: AccountField | null,
     display: UiMessage,
     recordChanged = false
   ) {

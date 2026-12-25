@@ -126,20 +126,27 @@ function treeOf(page: Page): Locator {
 }
 
 /**
- * The links of a menücsoport's items in the tree, in the menu's order. The
- * list's id follows the menücsoport's record, as in `menu-items.spec.ts`.
+ * The links of a menücsoport's items in the tree, in the menu's order.
+ *
+ * Found from the menücsoport's button, not by the id of the list that the
+ * button names: React numbers that id in the order in which the parts of the
+ * page appear, and `openForm` loads the page, after which the tree may come
+ * before the form or after it. This locator holds across loads.
  *
  * @param page - the test's page, on the tree.
  * @param group - the menücsoport's name.
  * @returns the links' locator.
  */
-async function itemsOf(page: Page, group: string): Promise<Locator> {
-  const toggle = treeOf(page).getByRole("button", {
+function itemsOf(page: Page, group: string): Locator {
+  const toggle = page.getByRole("button", {
     name: `„${group}” alatti elemek megjelenítése vagy elrejtése`,
     exact: true,
   })
-  const id = await toggle.getAttribute("aria-controls")
-  return page.locator(`[id="${String(id)}"]`).getByRole("link")
+  return treeOf(page)
+    .getByRole("listitem")
+    .filter({ has: toggle })
+    .getByRole("list")
+    .getByRole("link")
 }
 
 /**
@@ -218,7 +225,7 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
   await confirmDelete(page)
   await expect(page.getByText(`A lomtárba került: „${first}”.`)).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`${TREE}$`))
-  const items = await itemsOf(page, group)
+  const items = itemsOf(page, group)
   await expect(items).toHaveText([second, third])
   // Back with the notice's „Visszavonás”: last in its menücsoport.
   await button(page, "Visszavonás").click()
@@ -242,7 +249,7 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
   await expect(row).toHaveCount(0)
   await contentLink(page, "Vissza az Információk menühöz").click()
   await expect(page).toHaveURL(new RegExp(`${TREE}$`))
-  await expect(await itemsOf(page, group)).toHaveText([third, first, second])
+  await expect(itemsOf(page, group)).toHaveText([third, first, second])
 
   // For good, from the menu's trash.
   await openForm(page, Number(ids.get(third)), third)
@@ -259,7 +266,7 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
   await expect(page.getByText(`Véglegesen törölve: „${third}”.`)).toBeVisible()
   await expect(thirdRow).toHaveCount(0)
   await contentLink(page, "Vissza az Információk menühöz").click()
-  await expect(await itemsOf(page, group)).toHaveText([first, second])
+  await expect(itemsOf(page, group)).toHaveText([first, second])
 })
 
 test("the global trash lists a deleted item under its type and brings it back", async ({
@@ -345,6 +352,6 @@ test.describe("a refused step", () => {
     await itemRow.getByRole("button", { name: "Visszaállítás" }).click()
     await expect(page.getByText(`Visszaállítva: „${item}”.`)).toBeVisible()
     await contentLink(page, "Vissza az Információk menühöz").click()
-    await expect(await itemsOf(page, group)).toHaveText([item])
+    await expect(itemsOf(page, group)).toHaveText([item])
   })
 })
