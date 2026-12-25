@@ -79,6 +79,7 @@ pub mod post_links;
 pub mod posts;
 pub mod proc_stat;
 pub mod public_banners;
+pub mod public_diaktoll;
 pub mod public_media;
 pub mod public_menu;
 pub mod public_notices;

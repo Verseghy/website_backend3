@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.19.0"
+    "version": "1.20.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -546,6 +546,57 @@ expression: document
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/Colleague"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diaktoll": {
+      "get": {
+        "tags": [
+          "diaktoll"
+        ],
+        "summary": "The issues of the student paper Diáktoll.",
+        "description": "The published issues, the latest `issueDate` first, and two issues of one\ndate by `id`, the higher first. A plain array, not paged: at most the 100\nnewest issues, and `[]` when none is published. The URLs of the PDF and of\nthe cover image are absolute and percent-encoded. The endpoint takes no\nparameters.",
+        "operationId": "listDiaktollIssues",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The published issues, the newest first, at most 100; `[]` for none.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiaktollIssue"
                   }
                 }
               }
@@ -1702,6 +1753,45 @@ expression: document
             "description": "Always two weeks: the ISO week that contains today in the school's\ntime zone (Europe/Budapest), then the week after it. On Saturday and\nSunday the first is still the week that contains today.",
             "maxItems": 2,
             "minItems": 2
+          }
+        }
+      },
+      "DiaktollIssue": {
+        "type": "object",
+        "description": "An issue of the student paper Diáktoll.",
+        "required": [
+          "id",
+          "title",
+          "issueDate",
+          "coverImage",
+          "pdf"
+        ],
+        "properties": {
+          "coverImage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The absolute URL of the issue's cover image, or `null` when there is\nnone."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The issue's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "issueDate": {
+            "$ref": "#/components/schemas/CalendarDate",
+            "description": "The date of the issue."
+          },
+          "pdf": {
+            "type": "string",
+            "description": "The absolute URL of the issue's PDF file, which any origin may load."
+          },
+          "title": {
+            "type": "string",
+            "description": "The issue's title, such as `2021 ősz`, plain text. It is not HTML:\nshow a `<` or a `&` in it as that character."
           }
         }
       },

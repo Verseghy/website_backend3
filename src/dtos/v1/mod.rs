@@ -17,6 +17,8 @@
 //!   parameters of a week (public-api.md §6.6, §7.8, §7.9).
 //! - [`colleagues`]: the `Colleague` of `GET /api/v1/colleagues`
 //!   (public-api.md §6.10, §7.13).
+//! - [`diaktoll`]: the `DiaktollIssue` of `GET /api/v1/diaktoll`
+//!   (public-api.md §6.14).
 //! - [`error`]: the `Error` body of every `4xx` and `5xx` (public-api.md
 //!   §6.15, §8).
 //! - [`events`]: the `Event` of `GET /api/v1/events/{year}/{month}`
@@ -48,6 +50,7 @@ pub mod authors;
 pub mod banners;
 pub mod canteen;
 pub mod colleagues;
+pub mod diaktoll;
 pub mod error;
 pub mod events;
 pub mod labels;

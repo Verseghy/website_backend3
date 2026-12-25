@@ -72,6 +72,7 @@ pub mod banners;
 mod bodies;
 pub mod canteen_days;
 pub mod colleagues;
+pub mod diaktoll_issues;
 pub mod events;
 pub mod menu_items;
 pub mod notices;
@@ -327,6 +328,10 @@ pub const FIXTURES: &[Fixture] = &[
     Fixture {
         name: "Banners",
         load: banners::load,
+    },
+    Fixture {
+        name: "Diáktoll issues",
+        load: diaktoll_issues::load,
     },
 ];
 

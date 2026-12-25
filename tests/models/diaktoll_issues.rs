@@ -2,10 +2,11 @@
 //! 0019 §5, ADR 0020): the live and trash finders keep the two sides apart;
 //! a page of the list comes by date, the latest first, with the id
 //! tie-break, filtered, searched and windowed as the checked query asks,
-//! with the total of the whole list; a stored midnight reads back as its
-//! day; the PDF check reads the file from the media library; and
-//! `App::truncate` empties the table. Rows are written in SQL, as the
-//! importer of a seed would write them; the writes and their safety net have
+//! with the total of the whole list; the public site's read takes the
+//! published live issues in the order of public-api.md §7.17, up to its cap;
+//! a stored midnight reads back as its day; the PDF check reads the file from
+//! the media library; and `App::truncate` empties the table. Rows are written
+//! in SQL, as the importer of a seed would write them; the writes and their safety net have
 //! their own tests (`diaktoll_issues_write.rs`). Every title and file is
 //! invented.
 
@@ -17,6 +18,7 @@ use backend3::{
         diaktoll::{DiaktollInput, LIST, PDF_FIELD},
         input::{FieldError, FieldRule},
         list_query::{self, ListQuery},
+        public_diaktoll::{MAX_ISSUES, StoredIssue},
     },
     models::{
         diaktoll_issues::{Entity, Model, check_pdf_file},
@@ -115,6 +117,70 @@ async fn the_live_and_trash_finders_keep_the_two_sides_apart() {
             .expect("the trash");
         assert_eq!(trash_page.total, 1);
         assert_eq!(trash_page.rows[0].0.id, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_read_takes_the_newest_published_live_issues_up_to_the_cap() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let read = || async {
+            Model::live_public_issues(db)
+                .await
+                .expect("the public issues")
+        };
+        assert_eq!(read().await, []);
+        issue(db, 1, "2021 ősz", "2021-11-15").await;
+        issue(db, 2, "2026 tavasz", "2026-04-17").await;
+        issue(db, 3, "2020 tél", "2020-12-18").await;
+        // The two that follow are later than the others: one in the trash,
+        // one a draft, as every new row is.
+        issue(db, 4, "2026 nyár", "2026-06-12").await;
+        issue(db, 5, "2026 ősz", "2026-09-30").await;
+        db.execute_unprepared(
+            "UPDATE diaktoll_issues SET published = true WHERE id <> 5; \
+             UPDATE diaktoll_issues SET cover_image = 'uploads/a.png' WHERE id = 1",
+        )
+        .await
+        .expect("publish");
+        trash(db, 4).await;
+
+        // Every value of the rows, without the flag and the audit columns.
+        let stored = |id: i64, title: &str, date: &str, cover: Option<&str>| StoredIssue {
+            id,
+            title: title.to_owned(),
+            date: date.parse().expect("an instant"),
+            pdf: format!("uploads/diaktoll/{id}.pdf"),
+            cover_image: cover.map(str::to_owned),
+        };
+        assert_eq!(
+            read().await,
+            [
+                stored(2, "2026 tavasz", "2026-04-16T22:00:00Z", None),
+                stored(1, "2021 ősz", "2021-11-14T23:00:00Z", Some("uploads/a.png")),
+                stored(3, "2020 tél", "2020-12-17T23:00:00Z", None),
+            ]
+        );
+
+        // As many issues of one later date as the cap, two of them hidden:
+        // those that are shown come first, by id, and the two newest of the
+        // others fill the list.
+        let cap = i64::try_from(MAX_ISSUES).expect("a small cap");
+        db.execute_unprepared(&format!(
+            "INSERT INTO diaktoll_issues (id, title, date, pdf, published, deleted_at) \
+             SELECT id, 'Szám', '2026-10-01 00:00:00+02', 'uploads/diaktoll/a.pdf', id <> 1001, \
+             CASE WHEN id = 1002 THEN {TRASHED_AT} END \
+             FROM generate_series(1001, {}) AS id",
+            1000 + cap
+        ))
+        .await
+        .expect("many issues");
+        let ids: Vec<i64> = read().await.iter().map(|issue| issue.id).collect();
+        let mut expected: Vec<i64> = (1003..=1000 + cap).rev().collect();
+        expected.extend([2, 1]);
+        assert_eq!(ids, expected);
+        assert_eq!(ids.len(), 100);
     })
     .await;
 }

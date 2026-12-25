@@ -113,6 +113,7 @@ mod public_banners;
 mod public_caching;
 mod public_canteen;
 mod public_colleagues;
+mod public_diaktoll;
 mod public_events;
 mod public_fixtures;
 mod public_global;
