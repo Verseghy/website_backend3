@@ -41,7 +41,10 @@
 //! one that names the migration ([`first_pending`]), the lock, its table and
 //! the sessions that held it, the bound and its key, what the failure left
 //! behind and what to do (`domain::migration_locks::gave_up_message`). A run
-//! that does not fail that way keeps Loco's own outcome.
+//! that does not fail that way keeps Loco's own outcome. The last read of a
+//! wait can come too late to see who held the lock; the error then names the
+//! sessions that an earlier read of the same wait saw
+//! (`domain::migration_locks::SeenWait::after`).
 //!
 //! The watch is a read of `pg_locks`, `pg_stat_activity` and `pg_class` every
 //! [`POLL`], which takes no lock that a migration could wait for. It
@@ -56,6 +59,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::{DateTime, Utc};
 use loco_rs::{
     Error, Result,
     app::Hooks,
@@ -70,8 +74,8 @@ use sea_orm::{
 use crate::{
     app::{App, bound_migrations},
     domain::migration_locks::{
-        LockWait, MigrationLockTimeout, application_name_of, blocking_pids, gave_up_message,
-        seen_in_time,
+        LockWait, MigrationLockTimeout, SeenWait, application_name_of, blocking_pids,
+        gave_up_message, seen_in_time,
     },
     settings::Settings,
     workers::queue_table::gave_up_waiting,
@@ -83,12 +87,15 @@ use crate::{
 pub const POLL: Duration = Duration::from_millis(50);
 
 /// The lock that a session named `$1` of this database asks for and does not
-/// get, other than the watch's own: its kind and mode, the relation and its
-/// kind when it is a relation or row lock, and the sessions that block it.
+/// get, other than the watch's own: the session, since when it waits, the
+/// lock's kind and mode, the relation and its kind when it is a relation or
+/// row lock, and the sessions that block it, none when the wait ended after
+/// PostgreSQL had listed it (`domain::migration_locks::SeenWait::after`).
 /// The lowest process id first, so that one session's wait is reported
 /// while it lasts.
-const WAITING_LOCK: &str = "SELECT l.locktype, l.mode, l.relation::regclass::text AS relation, \
-     c.relkind::text AS relkind, array_to_string(pg_blocking_pids(l.pid), ',') AS blockers \
+const WAITING_LOCK: &str = "SELECT l.pid, l.waitstart, l.locktype, l.mode, \
+     l.relation::regclass::text AS relation, c.relkind::text AS relkind, \
+     array_to_string(pg_blocking_pids(l.pid), ',') AS blockers \
      FROM pg_locks l \
      JOIN pg_stat_activity a ON a.pid = l.pid \
      LEFT JOIN pg_class c ON c.oid = l.relation \
@@ -99,6 +106,10 @@ const WAITING_LOCK: &str = "SELECT l.locktype, l.mode, l.relation::regclass::tex
 /// One row of [`WAITING_LOCK`].
 #[derive(Debug, FromQueryResult)]
 struct WaitingLockRow {
+    /// `pg_locks.pid`.
+    pid: i32,
+    /// `pg_locks.waitstart`.
+    waitstart: Option<DateTime<Utc>>,
     /// `pg_locks.locktype`.
     locktype: String,
     /// `pg_locks.mode`.
@@ -111,14 +122,18 @@ struct WaitingLockRow {
     blockers: Option<String>,
 }
 
-impl From<WaitingLockRow> for LockWait {
+impl From<WaitingLockRow> for SeenWait {
     fn from(row: WaitingLockRow) -> Self {
         Self {
-            locktype: row.locktype,
-            mode: row.mode,
-            relation: row.relation,
-            relkind: row.relkind,
-            blockers: blocking_pids(row.blockers.as_deref().unwrap_or_default()),
+            pid: row.pid,
+            since: row.waitstart,
+            wait: LockWait {
+                locktype: row.locktype,
+                mode: row.mode,
+                relation: row.relation,
+                relkind: row.relkind,
+                blockers: blocking_pids(row.blockers.as_deref().unwrap_or_default()),
+            },
         }
     }
 }
@@ -214,7 +229,9 @@ async fn connect_watcher(database: &DatabaseConfig) -> Result<DatabaseConnection
 /// The lock that it names is the last one seen within `bound` before the
 /// command failed (`domain::migration_locks::seen_in_time`): the wait that
 /// ended in the failure lasted the whole bound, so the watch saw it then,
-/// and a wait seen earlier was another one. The migration that it names is
+/// and a wait seen earlier was another one. The sessions that it names as the
+/// holders are those that the last read of that wait which saw any saw
+/// (`domain::migration_locks::SeenWait::after`). The migration that it names is
 /// the first that `seaql_migrations` does not record ([`first_pending`]),
 /// because sea-orm-migration applies them in order and records each with
 /// its own commit.
@@ -247,7 +264,7 @@ where
     // Filled by the reads once they have connected, and read after the
     // command, when the reads have ended.
     let watcher: OnceLock<DatabaseConnection> = OnceLock::new();
-    let mut last_seen: Option<(LockWait, Instant)> = None;
+    let mut last_seen: Option<(SeenWait, Instant)> = None;
     let outcome = {
         let reads = async {
             let Some(db) = connect.await else {
@@ -255,8 +272,9 @@ where
             };
             let db = watcher.get_or_init(|| db);
             loop {
-                if let Ok(Some(wait)) = waiting_lock(db, application_name).await {
-                    last_seen = Some((wait, Instant::now()));
+                if let Ok(Some(seen)) = waiting_lock(db, application_name).await {
+                    let earlier = last_seen.as_ref().map(|(earlier, _)| earlier);
+                    last_seen = Some((seen.after(earlier), Instant::now()));
                 }
                 tokio::time::sleep(POLL).await;
             }
@@ -272,8 +290,8 @@ where
     let outcome = match outcome {
         Err(error) if gave_up_waiting(&error) => {
             let wait = last_seen
-                .filter(|(_, seen)| seen_in_time(failed_at.duration_since(*seen), bound))
-                .map(|(wait, _)| wait);
+                .filter(|(_, read_at)| seen_in_time(failed_at.duration_since(*read_at), bound))
+                .map(|(seen, _)| seen.wait);
             let migration = match watcher.get() {
                 Some(db) => first_pending(db).await.ok().flatten(),
                 None => None,
@@ -297,7 +315,8 @@ where
 /// The lock that a session named `application_name` of `db`'s database asks
 /// for and does not get, other than `db`'s own session, or `None` while no
 /// such session waits. When several wait, the one with the lowest process
-/// id.
+/// id. A wait that ends while PostgreSQL answers can come without the
+/// sessions that held it ([`SeenWait::after`]).
 ///
 /// - `db`: a connection to the database; its own session is left out.
 /// - `application_name`: the `application_name` of the sessions watched.
@@ -308,7 +327,7 @@ where
 pub async fn waiting_lock(
     db: &DatabaseConnection,
     application_name: &str,
-) -> Result<Option<LockWait>> {
+) -> Result<Option<SeenWait>> {
     let row = WaitingLockRow::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         WAITING_LOCK,
@@ -316,7 +335,7 @@ pub async fn waiting_lock(
     ))
     .one(db)
     .await?;
-    Ok(row.map(LockWait::from))
+    Ok(row.map(SeenWait::from))
 }
 
 /// The name of the first migration of [`Migrator`] that `seaql_migrations`

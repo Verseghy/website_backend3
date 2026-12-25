@@ -63,8 +63,7 @@ pub const BCRYPT_PREFIXES: [&str; 3] = ["$2y$", "$2a$", "$2b$"];
 /// Argon2 verification runs with the parameters stored in the hash, so equal
 /// parameters mean equal cost. The model tests compare these parameters
 /// with a freshly hashed password, so a change of the defaults (for example
-/// in a Loco bump) fails the tests until this value is regenerated, and they
-/// time its verification against a real one.
+/// in a Loco bump) fails the tests until this value is regenerated.
 ///
 /// It is the hash of a random value that was discarded when the hash was
 /// made: it is no account's password and no credential, and the caller

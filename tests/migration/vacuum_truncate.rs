@@ -10,10 +10,10 @@
 //! - The parameters do what they are for: the pattern of each table, rows
 //!   inserted and rolled back, leaves empty pages that a `VACUUM` truncates
 //!   off a copy of the table without the parameters, heap and TOAST table,
-//!   and leaves on the table itself. Autovacuum resolves the parameter in
-//!   the same function as a `VACUUM` without a `TRUNCATE` option
-//!   (PostgreSQL 18 `src/backend/commands/vacuum.c`, `vacuum_rel`), so a
-//!   plain `VACUUM` stands in for it here, where waiting for autovacuum
+//!   and leaves on the table itself, vacuumed as often. Autovacuum resolves
+//!   the parameter in the same function as a `VACUUM` without a `TRUNCATE`
+//!   option (PostgreSQL 18 `src/backend/commands/vacuum.c`, `vacuum_rel`), so
+//!   such a `VACUUM` stands in for it here, where waiting for autovacuum
 //!   would take minutes.
 //! - The migration's `down` leaves the four tables without parameters, as
 //!   before it, and its `up` sets them again.
@@ -22,8 +22,11 @@
 //! while a vacuum does, is tested through the built `backend3-cli` in
 //! `tests/cli/vacuum_truncate.rs`.
 
+use std::time::Duration;
+
 use migration::{Migrator, MigratorTrait};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
+use tokio::time::sleep;
 
 use crate::support::{
     vacuum_truncate::{
@@ -42,6 +45,33 @@ const ROWS: u32 = 400;
 
 /// The copy of a table without its parameters, for the comparison.
 const COPY: &str = "probe_copy";
+
+/// The `VACUUM` that both tables get, without a `TRUNCATE` option, so that
+/// each table's parameters decide whether it truncates.
+///
+/// `INDEX_CLEANUP ON` is for the repetition ([`VACUUMS`]). A `VACUUM` that
+/// finds dead rows on fewer than two percent of a table's pages leaves the
+/// table's indexes alone, and with them what is left of these rows on their
+/// pages (PostgreSQL 18 `src/backend/access/heap/vacuumlazy.c`,
+/// `BYPASS_THRESHOLD_PAGES`), and a page with such a rest is not truncated.
+/// When one `VACUUM` missed the last page of a TOAST table, which always has
+/// an index, that page is the only one with dead rows for every later one, so
+/// without the option no number of them would empty the table.
+const VACUUM: &str = "VACUUM (INDEX_CLEANUP ON)";
+
+/// How many times both tables are vacuumed at most, until the copy is empty.
+///
+/// One `VACUUM` may truncate nothing. It removes no row from a page that
+/// another process has pinned, and it truncates only the pages after the last
+/// one that still holds a row, so a pin on the last page keeps the whole table
+/// (the same file, `lazy_scan_noprune`). The checkpointer and the background
+/// writer pin each page while they write it, and the pages here have just been
+/// written to. That lasts a moment, so the next [`VACUUM`], a [`PAUSE`] later,
+/// finds the page free.
+const VACUUMS: usize = 20;
+
+/// The wait between two of the [`VACUUMS`].
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// The one value of the first column of `sql`'s one row.
 async fn value<T: sea_orm::TryGetable>(db: &impl ConnectionTrait, sql: &str) -> T {
@@ -125,8 +155,16 @@ async fn a_vacuum_keeps_the_pages_that_rolled_back_rows_emptied() {
                 );
             }
 
-            run(db, &format!("VACUUM {table}")).await;
-            run(db, &format!("VACUUM {COPY}")).await;
+            // As often on the table as on the copy, so that the table keeps
+            // its pages through the same `VACUUM`s that emptied the copy.
+            for _ in 0..VACUUMS {
+                run(db, &format!("{VACUUM} {table}")).await;
+                run(db, &format!("{VACUUM} {COPY}")).await;
+                if sizes(db, COPY).await == (0, 0) {
+                    break;
+                }
+                sleep(PAUSE).await;
+            }
 
             assert_eq!(
                 sizes(db, COPY).await,

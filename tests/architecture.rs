@@ -111,8 +111,8 @@
 //! publishing (ADR 0018 §1.6).
 //!
 //! An eleventh check, in [`password_hashing`], covers all of `src/`: async
-//! code hashes a password only inside `PasswordHashing::run`, off the request
-//! threads and under a permit.
+//! code hashes a password only inside `PasswordHashing::run_with`, off the
+//! request threads, under a permit and with the hasher that it gives.
 //!
 //! A twelfth check, in [`handler_results`], covers `src/controllers/`: no type
 //! there is a `Result` of an answer with Loco's error, and every

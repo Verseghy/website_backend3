@@ -45,11 +45,14 @@
 //!   [`migrator_application_name`] the name of its sessions, and
 //!   [`application_name_of`] the name that a URI gives its sessions.
 //! - [`LockWait`], [`relation_kind`], [`blocking_pids`] and
-//!   [`seen_in_time`] describe a wait that `pg_locks` showed.
+//!   [`seen_in_time`] describe a wait that `pg_locks` showed, and
+//!   [`SeenWait`] tells it apart from another wait, so that a read that came
+//!   too late to see who held the lock keeps what an earlier one saw.
 //! - [`gave_up_message`] is the error of a migration that waited in vain.
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use url::Url;
 
 use super::queue_setup::OPTIONS_PARAMETER;
@@ -263,8 +266,74 @@ pub struct LockWait {
     /// table ([`relation_kind`]).
     pub relkind: Option<String>,
     /// The sessions that held the lock or waited for it first, by process
-    /// id, as `pg_blocking_pids` named them ([`blocking_pids`]).
+    /// id, as `pg_blocking_pids` named them ([`blocking_pids`]). Empty when
+    /// the read did not see them ([`SeenWait::after`]).
     pub blockers: Vec<i32>,
+}
+
+/// One read of `pg_locks`: the wait that it showed, and what tells that wait
+/// apart from every other one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenWait {
+    /// The process id of the session that waited (`pg_locks.pid`). A session
+    /// waits for one lock at a time.
+    pub pid: i32,
+    /// When that session began to wait for the lock (`pg_locks.waitstart`).
+    /// `None` for the moment that PostgreSQL takes to write it down after
+    /// the wait began.
+    pub since: Option<DateTime<Utc>>,
+    /// The lock, and the sessions that held it as far as this read saw them.
+    pub wait: LockWait,
+}
+
+impl SeenWait {
+    /// This read, with the sessions that held the lock from `earlier` when
+    /// this one saw none and both saw the same wait.
+    ///
+    /// A lock that is not granted has a holder, but a read can miss it.
+    /// PostgreSQL lists the waiting locks first and answers
+    /// `pg_blocking_pids` after that, and a wait that ends in between, as the
+    /// wait of a migration that gives up does, is in the list with nobody who
+    /// blocks it. Such a read is the last one of its wait, so without this
+    /// it would replace the one that knew the holder, and the error would not
+    /// name it.
+    ///
+    /// Only the same wait hands them on: the same session, waiting since the
+    /// same instant for the same lock. The sessions that held up another
+    /// wait, of the same table too, say nothing about this one, so then, and
+    /// when either read does not know since when the session waited, the
+    /// holder stays unknown, which [`describe`] says.
+    ///
+    /// - `earlier`: what the reads before this one saw, `None` when they saw
+    ///   no wait.
+    #[must_use]
+    pub fn after(mut self, earlier: Option<&Self>) -> Self {
+        if self.wait.blockers.is_empty()
+            && let Some(earlier) = earlier.filter(|earlier| self.is_same_wait(earlier))
+        {
+            self.wait.blockers.clone_from(&earlier.wait.blockers);
+        }
+        self
+    }
+
+    /// Whether `other` is a read of the same wait: the session, the start of
+    /// the wait, which both must know, and the lock, whoever held it.
+    fn is_same_wait(&self, other: &Self) -> bool {
+        // Every field by name, so that a new one has to be decided here.
+        let LockWait {
+            locktype,
+            mode,
+            relation,
+            relkind: _,
+            blockers: _,
+        } = &self.wait;
+        self.pid == other.pid
+            && self.since.is_some()
+            && self.since == other.since
+            && *locktype == other.wait.locktype
+            && *mode == other.wait.mode
+            && *relation == other.wait.relation
+    }
 }
 
 /// The word for a relation of `pg_class.relkind` `relkind`, for messages:
@@ -319,7 +388,8 @@ pub fn seen_in_time(since_seen: Duration, bound: MigrationLockTimeout) -> bool {
 
 /// What `wait` was a wait for, in words: its mode, what it locks and who
 /// held it, such as "`ShareRowExclusiveLock` on the table users, which the
-/// session with pid 4242 held".
+/// session with pid 4242 held". A holder that was not seen is called that,
+/// so that the message never reads as if there was none.
 ///
 /// - `wait`: the wait that `pg_locks` showed.
 #[must_use]
@@ -334,7 +404,9 @@ pub fn describe(wait: &LockWait) -> String {
         (locktype, _) => format!("a lock of type {locktype}"),
     };
     let held = match wait.blockers.as_slice() {
-        [] => String::new(),
+        [] => ", which another session held (its pid was not seen; pg_locks and \
+               pg_stat_activity show the sessions that hold locks)"
+            .to_owned(),
         [pid] => format!(", which the session with pid {pid} held"),
         pids => format!(
             ", which the sessions with pids {} held",
@@ -415,6 +487,21 @@ mod tests {
             relation: Some("users".to_owned()),
             relkind: Some("r".to_owned()),
             blockers,
+        }
+    }
+
+    /// What [`describe`] says of a holder that no read saw.
+    const NOT_SEEN: &str = ", which another session held (its pid was not seen; pg_locks and \
+                            pg_stat_activity show the sessions that hold locks)";
+
+    /// One read of the wait of session 17 for `users`, which began
+    /// `since_ms` milliseconds after the epoch, with the holders that it saw.
+    fn read_of(since_ms: Option<i64>, blockers: &[i32]) -> SeenWait {
+        SeenWait {
+            pid: 17,
+            since: since_ms
+                .map(|millis| DateTime::from_timestamp_millis(millis).expect("in range")),
+            wait: users_wait(blockers.to_vec()),
         }
     }
 
@@ -630,6 +717,60 @@ mod tests {
     }
 
     #[test]
+    fn a_read_without_the_holder_keeps_the_one_that_an_earlier_read_of_the_wait_saw() {
+        // The last read of a wait that ends while PostgreSQL answers it: the
+        // lock is still listed, and nobody blocks it any more.
+        let first = read_of(Some(1000), &[4242]).after(None);
+        assert_eq!(first, read_of(Some(1000), &[4242]));
+        let last = read_of(Some(1000), &[]).after(Some(&first));
+        assert_eq!(last, read_of(Some(1000), &[4242]));
+        // Also after several such reads.
+        let again = read_of(Some(1000), &[]).after(Some(&last));
+        assert_eq!(again.wait.blockers, [4242]);
+        // A read that saw the holders itself is newer than the earlier one.
+        let newer = read_of(Some(1000), &[7, 8]).after(Some(&first));
+        assert_eq!(newer.wait.blockers, [7, 8]);
+        // No read of the wait saw them.
+        let unknown = read_of(Some(1000), &[]);
+        assert_eq!(unknown.clone().after(None), unknown);
+        assert_eq!(unknown.clone().after(Some(&unknown)), unknown);
+    }
+
+    #[test]
+    fn the_holder_of_another_wait_is_never_named() {
+        let earlier = read_of(Some(1000), &[4242]);
+        let last = |change: fn(&mut SeenWait)| {
+            let mut last = read_of(Some(1000), &[]);
+            change(&mut last);
+            last
+        };
+        for (case, last) in [
+            ("a later wait for the same lock", read_of(Some(1001), &[])),
+            ("another session", last(|seen| seen.pid = 18)),
+            (
+                "another table",
+                last(|seen| seen.wait.relation = Some("posts".to_owned())),
+            ),
+            ("no table", last(|seen| seen.wait.relation = None)),
+            (
+                "another mode",
+                last(|seen| seen.wait.mode = "AccessExclusiveLock".to_owned()),
+            ),
+            (
+                "another kind of lock",
+                last(|seen| seen.wait.locktype = "tuple".to_owned()),
+            ),
+            ("a start that is not known", read_of(None, &[])),
+        ] {
+            assert_eq!(last.clone().after(Some(&earlier)), last, "{case}");
+        }
+        // Two unknown starts are not the same one.
+        let unknown = read_of(None, &[]);
+        let earlier = read_of(None, &[4242]);
+        assert_eq!(unknown.clone().after(Some(&earlier)), unknown);
+    }
+
+    #[test]
     fn a_wait_names_its_lock_its_table_and_who_held_it() {
         assert_eq!(
             describe(&users_wait(vec![4242])),
@@ -641,7 +782,7 @@ mod tests {
         );
         assert_eq!(
             describe(&users_wait(Vec::new())),
-            "ShareRowExclusiveLock on the table users"
+            format!("ShareRowExclusiveLock on the table users{NOT_SEEN}")
         );
         for (locktype, relation, relkind, target) in [
             (
@@ -675,7 +816,7 @@ mod tests {
                 relkind: relkind.map(str::to_owned),
                 blockers: Vec::new(),
             };
-            assert_eq!(describe(&wait), format!("ShareLock on {target}"));
+            assert_eq!(describe(&wait), format!("ShareLock on {target}{NOT_SEEN}"));
         }
     }
 
@@ -795,7 +936,54 @@ mod tests {
             })
     }
 
+    /// A read of the watch, from few enough sessions, starts and locks that
+    /// two of them are often of the same wait.
+    fn seen_wait() -> impl Strategy<Value = SeenWait> {
+        (
+            1_i32..3,
+            proptest::option::of(0_i64..2),
+            prop_oneof![Just("relation"), Just("tuple")],
+            prop_oneof![Just(None), Just(Some("users")), Just(Some("posts"))],
+            proptest::collection::vec(1_i32..6, 0..3),
+        )
+            .prop_map(|(pid, since, locktype, relation, blockers)| SeenWait {
+                pid,
+                since: since.and_then(DateTime::from_timestamp_millis),
+                wait: LockWait {
+                    locktype: locktype.to_owned(),
+                    relation: relation.map(str::to_owned),
+                    ..users_wait(blockers)
+                },
+            })
+    }
+
     proptest! {
+        #[test]
+        fn a_read_is_kept_as_it_is_but_for_a_holder_that_it_did_not_see(
+            earlier in proptest::option::of(seen_wait()),
+            last in seen_wait(),
+        ) {
+            let merged = last.clone().after(earlier.as_ref());
+            // The lock, the session and the start are always the last read's.
+            let without_holders = |seen: &SeenWait| SeenWait {
+                wait: LockWait { blockers: Vec::new(), ..seen.wait.clone() },
+                ..seen.clone()
+            };
+            prop_assert_eq!(without_holders(&merged), without_holders(&last));
+            // The holders are its own or, when it saw none, those of an
+            // earlier read of the same wait.
+            let same_wait = |earlier: &SeenWait| {
+                last.since.is_some() && without_holders(earlier) == without_holders(&last)
+            };
+            let expected = match &earlier {
+                Some(earlier) if last.wait.blockers.is_empty() && same_wait(earlier) => {
+                    &earlier.wait.blockers
+                }
+                _ => &last.wait.blockers,
+            };
+            prop_assert_eq!(&merged.wait.blockers, expected);
+        }
+
         #[test]
         fn the_bound_is_accepted_exactly_in_its_range(millis in millis()) {
             let accepted = MigrationLockTimeout::new(millis).is_ok();

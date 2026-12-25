@@ -197,7 +197,7 @@ async fn hash_under_permit(ctx: &AppContext, password: &TemporaryPassword) -> Re
     let hashing = hashing_permits(ctx)?;
     let text = password.as_str().to_owned();
     let hashed = hashing
-        .run(move || users::hash_password(&text))
+        .run_with(move |hasher| hasher.hash_argon2id(&text))
         .await?
         .map_err(|busy| {
             Error::Message(format!(

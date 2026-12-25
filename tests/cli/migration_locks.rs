@@ -14,9 +14,10 @@
 //! applies it once the holder has ended. The second shows that a session
 //! whose locks conflict with none of the migrations' changes nothing.
 //!
-//! The waits for a lock request race the command and the writer that they
-//! watch, so that one that ends before it is seen fails with its own
-//! message, as in `queue_table.rs`.
+//! The writer has to come in while the migration waits, which on a busy
+//! machine it may not: the first test then stages that again
+//! (`crate::support::staged`), from the same state, which the migration's
+//! rollback leaves.
 
 use std::time::{Duration, Instant};
 
@@ -25,9 +26,13 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Transac
 use tokio::time::timeout;
 
 use super::queue_table::{
-    SET_UP, assert_all_migrations_applied, connect, count, run_in_production, stderr_of, succeeded,
+    SET_UP, assert_all_migrations_applied, connect, count, run_in_production, succeeded,
 };
-use crate::support::{CliRun, LockRequest, time_limit, wait_for_lock_request, with_empty_database};
+use crate::support::{
+    CliRun, LockRequest,
+    staged::{TooLate, stage},
+    time_limit, wait_for_lock_request, with_empty_database,
+};
 
 /// The migration that the tests leave pending. It locks `users` to add its
 /// foreign keys.
@@ -104,13 +109,35 @@ async fn pid(db: &impl ConnectionTrait) -> i32 {
 }
 
 /// Asserts that `run` is a `db migrate` whose migration [`EVENTS`] gave up
-/// on its lock: what its error names and says, and that it set up no queue
-/// table, which happens only after migrations that all went through.
+/// on its lock: its exit code, what its error names and says, and that it set
+/// up no queue table, which happens only after migrations that all went
+/// through.
 ///
 /// - `run`: the command's outcome.
 /// - `holder_pid`: the process id of the session that held `users`.
-fn assert_gave_up(run: &CliRun, holder_pid: i32) {
+///
+/// Returns [`TooLate`] when the command itself was too late to read which
+/// lock its migration waited for, or to read it while the session still held
+/// it up, which its error then says (ADR 0079 §3). A command that always
+/// loses the session says so in every attempt, so the test still fails on it.
+fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.starts_with(GAVE_UP), "{}", run.stderr);
+    assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+    for (unseen, reason) in [
+        (
+            "The lock that it waited for was not seen",
+            "the command read no waiting lock",
+        ),
+        (
+            "which another session held (its pid was not seen; ",
+            "the command read the waiting lock only when nobody held it up any more",
+        ),
+    ] {
+        if run.stderr.contains(unseen) {
+            return Err(TooLate(reason.to_owned()));
+        }
+    }
     for part in [
         "canceling statement due to lock timeout".to_owned(),
         format!(
@@ -125,7 +152,7 @@ fn assert_gave_up(run: &CliRun, holder_pid: i32) {
     ] {
         assert!(run.stderr.contains(&part), "{part}: {}", run.stderr);
     }
-    assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+    Ok(())
 }
 
 /// Asserts that nothing of [`EVENTS`] is left in the database of `db`, and
@@ -158,6 +185,102 @@ async fn assert_rolled_back(db: &DatabaseConnection, applied: i64, shape: &[Stri
     assert_eq!(users_shape(db).await, shape);
 }
 
+/// Runs `db migrate` while the session `holder_pid` holds `users`, and lets
+/// `writer` ask for `users` while the migration waits for it. The writer's
+/// lock conflicts with the migration's request, not with the holder's lock,
+/// so it waits behind the migration, and gets through once the migration has
+/// given up.
+///
+/// Asserts what holds however late the writer comes in: the command waits at
+/// least the bound, gives up, exits and says why, and the writer gets its
+/// lock, for which it would wait as long as the holder without the bound.
+/// Ends the writer's transaction.
+///
+/// - `url`: the test's database, on which [`EVENTS`] is pending.
+/// - `db`: a connection to it, outside the sessions that take part.
+/// - `writer`: the writer's connection.
+/// - `holder_pid`: the process id of the session that holds `users`.
+///
+/// Returns [`TooLate`] when the migration had given up before the writer was
+/// seen waiting behind it, when the writer waited longer than the bound and
+/// an [`ANSWER`], or for [`check_gave_up`]'s reason.
+async fn migrate_with_a_writer_behind(
+    url: &str,
+    db: &DatabaseConnection,
+    writer: &DatabaseConnection,
+    holder_pid: i32,
+) -> Result<(), TooLate> {
+    let started = Instant::now();
+    let migrate_url = url.to_owned();
+    let mut migrate =
+        tokio::task::spawn_blocking(move || run_in_production(&migrate_url, &["db", "migrate"]));
+    tokio::select! {
+        () = wait_for_lock_request(
+            db,
+            LockRequest::Table { table: "users", mode: "ShareRowExclusiveLock" },
+        ) => {}
+        run = &mut migrate => {
+            let took = started.elapsed();
+            assert!(took >= BOUND, "{took:?}");
+            check_gave_up(&run.expect("the command ran"), holder_pid)?;
+            return Err(TooLate("the migration gave up before it was seen waiting".to_owned()));
+        }
+    }
+    let asked = Instant::now();
+
+    let writing = writer.begin().await.expect("begin");
+    let mut write = Box::pin(async {
+        writing
+            .execute_unprepared("LOCK TABLE users IN ROW EXCLUSIVE MODE")
+            .await
+            .expect("the writer's lock");
+        Instant::now()
+    });
+    let too_early = tokio::select! {
+        () = wait_for_lock_request(
+            db,
+            LockRequest::Table { table: "users", mode: "RowExclusiveLock" },
+        ) => None,
+        written = &mut write => Some(written),
+    };
+    let queued = too_early.is_none();
+    let written = match too_early {
+        Some(written) => {
+            drop(write);
+            written
+        }
+        // Without the bound, the writer would wait as long as the holder.
+        None => timeout(time_limit(BOUND + SLACK), write)
+            .await
+            .expect("the writer gets its lock within the bound"),
+    };
+
+    let run = migrate.await.expect("the command ran");
+    let took = started.elapsed();
+    let exited = asked.elapsed();
+    assert!(took >= BOUND, "{took:?}");
+    assert!(exited <= time_limit(BOUND + SLACK), "{exited:?}");
+    writing
+        .rollback()
+        .await
+        .expect("end the writer's transaction");
+    check_gave_up(&run, holder_pid)?;
+
+    if !queued {
+        return Err(TooLate(
+            "the migration gave up before the writer was seen waiting behind it".to_owned(),
+        ));
+    }
+    // The migration's wait began before `asked`, so the writer, which waited
+    // behind it, gets through within the bound after it, give or take the
+    // moment that the hand-over takes.
+    let waited = written.duration_since(asked);
+    if waited > BOUND + time_limit(ANSWER) {
+        return Err(TooLate(format!("the writer waited {waited:?}")));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_migration_held_up_by_a_writer_gives_up_in_time_and_rolls_back() {
     with_empty_database(|url| async move {
@@ -174,75 +297,17 @@ async fn a_migration_held_up_by_a_writer_gives_up_in_time_and_rolls_back() {
             .expect("hold users");
         let holder_pid = pid(&held).await;
 
-        let started = Instant::now();
-        let migrate_url = url.clone();
-        let mut migrate = tokio::task::spawn_blocking(move || {
-            run_in_production(&migrate_url, &["db", "migrate"])
-        });
-        tokio::select! {
-            () = wait_for_lock_request(
-                &db,
-                LockRequest::Table { table: "users", mode: "ShareRowExclusiveLock" },
-            ) => {}
-            run = &mut migrate => panic!(
-                "`db migrate` ended before its migration was seen waiting for users: {}",
-                stderr_of(run)
-            ),
-        }
-        let asked = Instant::now();
-
-        // Then a writer of `users` comes in. Its lock conflicts with the
-        // migration's request, not with the holder's lock, so it waits
-        // behind the migration, and gets through once the migration has
-        // given up.
+        // Connected before the command starts, so that it only has to ask.
         let writer = connect(&url).await;
-        let writing = writer.begin().await.expect("begin");
-        let mut write = Box::pin(async {
-            writing
-                .execute_unprepared("LOCK TABLE users IN ROW EXCLUSIVE MODE")
-                .await
-                .map(|_| Instant::now())
-        });
-        tokio::select! {
-            () = wait_for_lock_request(
-                &db,
-                LockRequest::Table { table: "users", mode: "RowExclusiveLock" },
-            ) => {}
-            written = &mut write => panic!(
-                "the writer got its lock before it was seen waiting behind the migration: \
-                 {written:?}"
-            ),
-            run = &mut migrate => panic!(
-                "`db migrate` ended before the writer was seen waiting behind it: {}",
-                stderr_of(run)
-            ),
-        }
-        // Without the bound, the writer would wait as long as the holder.
-        let written = timeout(time_limit(BOUND + SLACK), write)
-            .await
-            .expect("the writer gets its lock within the bound")
-            .expect("the writer's lock");
-        // The migration's wait began before `asked`, so the writer, which
-        // waited behind it, gets through within the bound after it, give or
-        // take the moment that the hand-over takes.
-        let waited = written.duration_since(asked);
-        assert!(waited <= BOUND + time_limit(ANSWER), "{waited:?}");
+        stage(async || {
+            let outcome = migrate_with_a_writer_behind(&url, &db, &writer, holder_pid).await;
+            assert_rolled_back(&db, applied, &shape).await;
+            outcome
+        })
+        .await;
 
-        let run = migrate.await.expect("the command ran");
-        let took = started.elapsed();
-        let exited = asked.elapsed();
-        assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
-        assert!(took >= BOUND, "{took:?}");
-        assert!(exited <= time_limit(BOUND + SLACK), "{exited:?}");
-        assert_gave_up(&run, holder_pid);
-        assert_rolled_back(&db, applied, &shape).await;
-
-        // Once the holder and the writer have ended, the next `db migrate`
-        // applies it and the rest, and sets up the queue's table.
-        writing
-            .rollback()
-            .await
-            .expect("end the writer's transaction");
+        // Once the holder has ended, the next `db migrate` applies it and the
+        // rest, and sets up the queue's table.
         writer.close().await.expect("close the writer");
         held.rollback().await.expect("end the holder's transaction");
         holder.close().await.expect("close the holder");

@@ -13,10 +13,7 @@
 //! `token_version` that leaves `updated_at` alone (ADR 0006 §2, ADR 0011
 //! §4). Every account, password and secret is invented.
 
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use backend3::{
     app::App,
@@ -29,7 +26,10 @@ use backend3::{
         totp::TotpSecret,
         totp_secret::{self, DecryptError},
     },
-    models::users::{self, ActiveModel, Model, PasswordChangeCheck, SeedOutcome},
+    models::{
+        password_hashing::{Argon2idAndBcrypt, PasswordHasher},
+        users::{self, ActiveModel, Model, PasswordChangeCheck, SeedOutcome},
+    },
     settings::Settings,
 };
 use chrono::DateTime;
@@ -46,7 +46,11 @@ use sea_orm::{
 };
 use serde_json::json;
 
-use crate::support::{authenticate, hashing, hashing_cost::assert_same_hashing_cost, with_app};
+use crate::support::{
+    authenticate, hashing,
+    hashing_cost::{HashCount, counted_hashing, password_check, password_check_and},
+    with_app,
+};
 
 /// The password of the hashing tests.
 const PASSWORD: &str = "any password";
@@ -67,13 +71,6 @@ const ARGON2D_OF_PASSWORD: &str = "$argon2d$v=19$m=19456,t=2,p=1$ZZwW4B4Ccdcy+C+
 /// version and cost, without salt and hash.
 fn phc_head(phc: &str) -> Vec<&str> {
     phc.split('$').take(4).collect()
-}
-
-/// Runs `check` and returns its result with the time it took.
-fn timed(check: impl FnOnce() -> bool) -> (bool, Duration) {
-    let start = Instant::now();
-    let result = check();
-    (result, start.elapsed())
 }
 
 /// A fixed instant for the timestamp columns and the password checks.
@@ -150,65 +147,74 @@ fn a_hash_verifies_its_own_password_only() {
 }
 
 #[test]
-fn every_failure_without_an_argon2id_hash_costs_one_real_verification() {
+fn every_failed_check_computes_one_bcrypt_and_one_argon2id_hash() {
     // Argon2 verifies with the parameters stored in the hash, so equal heads
     // mean equal work. If this fails after a dependency bump, regenerate
     // DUMMY_PASSWORD_HASH with `hash_password`.
     let real = users::hash_password(PASSWORD).expect("hash");
     assert_eq!(phc_head(DUMMY_PASSWORD_HASH), phc_head(&real));
-    // The bcrypt crate reads the other dummy, so it costs bcrypt's work.
+    // Genuine legacy hashes in the shape of every imported one ($2y$, cost
+    // 10), made here from invented passwords.
+    let legacy = |password: &str| {
+        bcrypt::hash_with_result(password, 10)
+            .expect("bcrypt hash")
+            .format_for_version(bcrypt::Version::TwoY)
+    };
+    let (legacy_of_it, legacy_of_another) = (legacy(PASSWORD), legacy("another password"));
+    let count = HashCount::default();
+    for (stored, password) in [
+        (Some(real.as_str()), "wrong password"),
+        (Some(legacy_of_it.as_str()), "wrong password"),
+        (Some(legacy_of_another.as_str()), PASSWORD),
+        (None, PASSWORD),
+        // A bcrypt prefix on an invented value: it costs its bcrypt work if
+        // the bcrypt crate reads it, and the dummy's when the crate refuses
+        // it, as it refuses the second, which is too short.
+        (
+            Some("$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"),
+            PASSWORD,
+        ),
+        (Some("$2y$10$too-short"), PASSWORD),
+        (Some(ARGON2I_OF_PASSWORD), PASSWORD),
+        (Some(ARGON2D_OF_PASSWORD), PASSWORD),
+        // The password itself as plain text.
+        (Some(PASSWORD), PASSWORD),
+        (Some(""), PASSWORD),
+    ] {
+        let check = users::check_stored_password_with(&count, stored, password);
+        assert!(!check.matched(), "{stored:?}");
+        assert_eq!(count.take(), password_check(), "{stored:?}");
+        // The functions without a hasher find the same with the real one.
+        assert!(
+            !users::verify_stored_password(stored, password),
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn the_application_s_hasher_computes_the_dummies() {
+    // What the counts of `support::hashing_cost` rely on: the dummies, whose
+    // results nobody reads, are computed like any other hash. The bcrypt crate
+    // reads the bcrypt one, and either takes any machine far longer than a
+    // millisecond (Argon2id fills 19 MiB twice, bcrypt runs 2^10 rounds),
+    // while a skipped one answers in microseconds. Load only makes the time
+    // longer, so it cannot fail this.
     assert!(matches!(
         bcrypt::verify(PASSWORD, DUMMY_BCRYPT_HASH),
         Ok(false)
     ));
-
-    // What a wrong password costs for a real account: the faster of two
-    // runs, because load on the machine only ever slows a run down.
-    let real_cost = (0..2)
-        .map(|_| {
-            let (matched, cost) =
-                timed(|| users::verify_stored_password(Some(&real), "wrong password"));
-            assert!(!matched);
-            cost
-        })
-        .min()
-        .expect("two runs");
-    // A dummy path that skips the Argon2 work answers in microseconds against
-    // milliseconds, so a tenth of the real cost catches it with a wide margin
-    // for a noisy machine.
-    let floor = real_cost / 10;
-
-    let (_, dummy_cost) = timed(|| {
-        users::verify_dummy_password(PASSWORD);
-        false
-    });
-    assert!(
-        dummy_cost >= floor,
-        "dummy {dummy_cost:?}, real {real_cost:?}"
-    );
-    // A genuine legacy hash of another password, in the shape of every
-    // imported one ($2y$, cost 10), made here from an invented password: a
-    // wrong password costs its own bcrypt work (ADR 0006 §4).
-    let legacy_of_another = bcrypt::hash_with_result("another password", 10)
-        .expect("bcrypt hash")
-        .format_for_version(bcrypt::Version::TwoY);
-    for stored in [
-        None,
-        Some(legacy_of_another.as_str()),
-        // A bcrypt prefix on an invented value: it costs its bcrypt work if
-        // the bcrypt crate reads it, and the dummy's when the crate refuses
-        // it, as it refuses the second, which is too short.
-        Some("$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"),
-        Some("$2y$10$too-short"),
-        Some(ARGON2I_OF_PASSWORD),
-        Some(ARGON2D_OF_PASSWORD),
-        // The password itself as plain text.
-        Some(PASSWORD),
-        Some(""),
+    for (dummy, name) in [
+        (
+            users::verify_dummy_password as fn(&dyn PasswordHasher, &str),
+            "Argon2id",
+        ),
+        (users::verify_dummy_legacy_password, "bcrypt"),
     ] {
-        let (matched, cost) = timed(|| users::verify_stored_password(stored, PASSWORD));
-        assert!(!matched, "{stored:?}");
-        assert!(cost >= floor, "{stored:?}: {cost:?}, real {real_cost:?}");
+        let start = Instant::now();
+        dummy(&Argon2idAndBcrypt, PASSWORD);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(1), "{name}: {took:?}");
     }
 }
 
@@ -558,7 +564,7 @@ async fn truncate_never_empties_the_accounts() {
 }
 
 #[tokio::test]
-async fn no_failed_sign_in_costs_much_more_than_another() {
+async fn no_failed_sign_in_costs_more_than_another() {
     // Research: DECISIONS R39 (D171): every failure verifies one bcrypt and
     // one Argon2id hash, refusals of a right password included.
     with_app(|_router, ctx| async move {
@@ -619,11 +625,15 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];
-        assert_same_hashing_cost(&paths, async |(email, password)| {
-            let outcome = authenticate(&ctx.db, email, password, true, instant()).await;
+        let (hashing, count) = counted_hashing();
+        for (email, password) in paths {
+            let account = Model::find_for_sign_in(&ctx.db, email).await;
+            let account = account.expect("query");
+            let outcome = Model::authenticate(account, &hashing, password, true, instant().into());
+            let outcome = outcome.await.expect("hashed");
             assert_eq!(outcome.accepted(), None, "{email:?}");
-        })
-        .await;
+            assert_eq!(count.take(), password_check(), "{email:?}");
+        }
     })
     .await;
 }
@@ -636,16 +646,6 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
     // bcrypt and one Argon2id hash for the current password and one Argon2id
     // hash of the new one (`Model::check_password_change`). A forced change
     // to another password is one of them.
-    //
-    // Three hashes are too many for a check of their time: on a busy CI
-    // runner the paths of this test differed by more than half of one
-    // Argon2id verification although none of them skipped a hash
-    // (`support::hashing_cost`). So the two parts are proven apart, as for
-    // the recovery codes (`super::users_recovery_codes`), through
-    // `Model::check_password_change_with`, which takes the new password's
-    // hashing: that hashing is counted on every path, and the time is that of
-    // the method with a hashing that hashes nothing, the current password's
-    // check alone, two hashes.
     with_app(|_router, ctx| async move {
         let argon2id = users::hash_password(PASSWORD).expect("hash");
         // The shape of every imported hash ($2y$, cost 10), made here.
@@ -668,75 +668,14 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
             (&imported, PASSWORD, false),
             (&imported, "wrong password", false),
         ];
-        let hashing = hashing();
-        for (user, password, must_differ) in paths {
-            // The method with the real hashing, which also sends every
-            // password that it is given, with the hash that it makes. The
-            // hashing runs on the permit's thread, so it cannot borrow from
-            // the test.
-            let (sender, hashed) = mpsc::channel();
-            let hash_new = move |new: &str| {
-                let hash = users::hash_password(new)?;
-                let sent = sender.send((new.to_owned(), hash.clone()));
-                sent.expect("the test keeps the receiver");
-                Ok(hash)
-            };
-            let checked = user
-                .check_password_change_with(
-                    &hashing,
-                    password.to_owned(),
-                    NEW.to_owned(),
-                    must_differ,
-                    hash_new,
-                )
-                .await;
-            let checked = checked.expect("hashed").expect("a free permit");
-            // The new password once, for a right and a wrong current one; its
-            // hash is the answer only for the right one.
-            let hashed: Vec<(String, String)> = hashed.try_iter().collect();
-            let given: Vec<&str> = hashed.iter().map(|(given, _)| given.as_str()).collect();
-            assert_eq!(given, [NEW], "{:?}, {password}, {must_differ}", user.email);
-            let expected = if password == PASSWORD {
-                let (_, password_hash) = hashed[0].clone();
-                PasswordChangeCheck::Accepted { password_hash }
-            } else {
-                PasswordChangeCheck::WrongCurrent
-            };
-            assert_eq!(checked, expected, "{:?}, {password}", user.email);
-        }
-
-        // The method with a hashing that hashes nothing, which leaves the
-        // current password's check: one bcrypt and one Argon2id hash on every
-        // path.
-        assert_same_hashing_cost(&paths, async |(user, password, must_differ)| {
-            let unhashed = |_: &str| Ok(String::new());
-            let checked = user
-                .check_password_change_with(
-                    &hashing,
-                    password.to_owned(),
-                    NEW.to_owned(),
-                    must_differ,
-                    unhashed,
-                )
-                .await;
-            let checked = checked.expect("nothing to hash").expect("a free permit");
-            let right = matches!(checked, PasswordChangeCheck::Accepted { .. });
-            assert_eq!(right, password == PASSWORD, "{:?}, {password}", user.email);
-        })
-        .await;
-
-        // `check_password_change` gives that method the real hashing: its
-        // answer to a right current password is an Argon2id hash of the new
-        // one. Neither the count nor a time reaches this wrapper itself (a
-        // single hash is below what `assert_hashing_cost_floor` can hold a
-        // path to), so a rewrite of it that stopped calling
-        // `check_password_change_with` would be caught on the right path
-        // only (`support::hashing_cost`).
+        let (hashing, count) = counted_hashing();
         for (user, password, must_differ) in paths {
             let checked = user
                 .check_password_change(&hashing, password.to_owned(), NEW.to_owned(), must_differ)
                 .await;
             match checked.expect("hashed").expect("a free permit") {
+                // The answer to a right current password is a hash of the new
+                // one.
                 PasswordChangeCheck::Accepted { password_hash } if password == PASSWORD => {
                     assert_eq!(phc_head(&password_hash), phc_head(DUMMY_PASSWORD_HASH));
                     assert!(users::verify_stored_password(Some(&password_hash), NEW));
@@ -744,6 +683,12 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
                 PasswordChangeCheck::WrongCurrent if password != PASSWORD => {}
                 other => panic!("{:?}, {password}: {other:?}", user.email),
             }
+            assert_eq!(
+                count.take(),
+                password_check_and(1),
+                "{:?}, {password}, {must_differ}",
+                user.email
+            );
         }
     })
     .await;
@@ -760,46 +705,18 @@ async fn the_same_password_again_costs_the_check_of_the_current_one_only() {
                 ActiveValue::Set(Some(users::hash_password(PASSWORD).expect("hash")));
         })
         .await;
-        let hashing = hashing();
-        // The method gives the new password's hashing nothing, for a right
-        // and a wrong current password (counted, as in
-        // `a_right_current_password_costs_what_a_wrong_one_costs`).
+        let (hashing, count) = counted_hashing();
         for (password, expected) in [
             (PASSWORD, PasswordChangeCheck::Unchanged),
             ("wrong password", PasswordChangeCheck::WrongCurrent),
         ] {
-            let (sender, given) = mpsc::channel();
-            let hash_new = move |new: &str| {
-                let sent = sender.send(new.to_owned());
-                sent.expect("the test keeps the receiver");
-                Ok(String::new())
-            };
             let current = password.to_owned();
-            let checked = user
-                .check_password_change_with(&hashing, current.clone(), current, true, hash_new)
-                .await;
-            assert_eq!(checked.expect("no error"), Ok(expected), "{password}");
-            assert_eq!(given.try_iter().count(), 0, "{password}");
-        }
-        let paths = [
-            (PASSWORD, None),
-            (PASSWORD, Some(PasswordChangeCheck::Unchanged)),
-            ("wrong password", Some(PasswordChangeCheck::WrongCurrent)),
-        ];
-        let paths: Vec<_> = paths.iter().collect();
-        assert_same_hashing_cost(&paths, async |(password, expected)| {
-            let current = (*password).to_owned();
-            let Some(expected) = expected else {
-                let confirmed = user.confirm_password(&hashing, current).await;
-                assert_eq!(confirmed.expect("hashed"), Ok(true));
-                return;
-            };
             let checked = user
                 .check_password_change(&hashing, current.clone(), current, true)
                 .await;
-            assert_eq!(checked.expect("hashed").as_ref(), Ok(expected));
-        })
-        .await;
+            assert_eq!(checked.expect("hashed"), Ok(expected), "{password}");
+            assert_eq!(count.take(), password_check(), "{password}");
+        }
     })
     .await;
 }
