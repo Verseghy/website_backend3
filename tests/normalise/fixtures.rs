@@ -133,6 +133,14 @@ const INSERTED_LINK_TEXT: &[(&str, &[&str])] = &[
             " https://video.example.org/player/42",
         ],
     ),
+    (
+        "n2-link-beside-what-goes",
+        &[
+            " https://terkep.example.org/embed?hely=1",
+            " https://video.example.org/player/42",
+            " https://video.example.org/player/43",
+        ],
+    ),
 ];
 
 /// Inputs that hold `\r\n` on purpose, for N0.
@@ -963,6 +971,19 @@ fn each_embed_fixture_counts_its_rules() {
         (
             "n2-iframe-of-other-host",
             &[(Rule::IframeToLink, 2), (Rule::LockedMarkupAdded, 2)],
+        ),
+        // The spaces beside the links count under no rule.
+        (
+            "n2-link-beside-what-goes",
+            &[
+                (Rule::IframeToLink, 3),
+                (Rule::InlinePixelRemoved, 1),
+                (Rule::ImageParagraphSplit, 1),
+                (Rule::ImageMovedBeforeBlock, 1),
+                (Rule::ImageShaped, 2),
+                (Rule::ParagraphTightened, 1),
+                (Rule::LockedMarkupAdded, 3),
+            ],
         ),
     ];
     assert_hits_of_steps(expected, &[Step::N1, Step::N2]);
