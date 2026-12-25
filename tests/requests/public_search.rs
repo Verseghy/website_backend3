@@ -11,12 +11,10 @@
 //! Beyond those: the terms of ADR 0020's table; a term with combining accents;
 //! the page info within the matches, with a cursor of a post that does not
 //! match; the static path beside `/posts/{id}`; the refused parameters and
-//! their order; that no answer repeats the term and no log line writes it in
-//! its own fields (the exception is Loco's request span, which holds the whole
-//! URI and stands beside the fields of a warning or an error logged inside
-//! the request, `controllers::request_log`); the `500` without a handle and
-//! without a database (§8); and the number of queries, which depends on
-//! neither the matches nor `limit`.
+//! their order; that no answer and no log line repeats the term
+//! (`super::public_search_log` has the spellings, the levels and the `503`);
+//! the `500` without a handle and without a database (§8); and the number of
+//! queries, which depends on neither the matches nor `limit`.
 //!
 //! The predicate itself has tests of its own in `tests/models/search.rs`,
 //! and that a body from the legacy import is found, which ADR 0020 asks for,
@@ -708,7 +706,7 @@ async fn the_static_path_wins_over_the_id_of_a_post() {
 }
 
 #[tokio::test]
-async fn no_answer_repeats_the_term_and_no_log_line_writes_it_in_its_own_fields() {
+async fn no_answer_and_no_log_line_repeats_the_term() {
     with_server(|server, ctx| async move {
         fixtures::load(&ctx.db, &["Search texts"]).await;
         let (log, guard) = Log::capture();
@@ -732,25 +730,24 @@ async fn no_answer_repeats_the_term_and_no_log_line_writes_it_in_its_own_fields(
         }
         drop(guard);
         // A search that fails is logged by its kind and, by tower, by its
-        // status. Neither line's own fields hold anything of the request;
-        // Loco's span beside them does (`controllers::request_log`).
+        // status, both inside Loco's span, which gets the address without the
+        // query (`controllers::logger`).
         ctx.db.close_by_ref().await.expect("close the pool");
         let (log, guard) = Log::capture();
         let path = search_path("titkos", "");
         assert_internal_error(&server, &path, SEARCH_ROUTE, "a closed pool").await;
         drop(guard);
-        let failed: Vec<Value> = log
-            .take()
-            .into_iter()
-            .map(|(_, line)| line)
-            .filter(|line| line["level"] == "ERROR")
-            .map(|line| line["fields"].clone())
+        let lines = log.take();
+        for (text, _) in &lines {
+            assert!(!text.contains("titkos"), "{text}");
+        }
+        let failed: Vec<&Value> = lines
+            .iter()
+            .filter(|(_, line)| line["level"] == "ERROR")
+            .map(|(_, line)| &line["fields"])
             .collect();
         assert_eq!(failed.len(), 2, "{failed:?}");
         assert_eq!(failed[0]["error.kind"], "connection_closed", "{failed:?}");
-        for fields in failed {
-            assert!(!fields.to_string().contains("titkos"), "{fields}");
-        }
     })
     .await;
 }

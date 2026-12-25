@@ -620,7 +620,7 @@ Semantics:
 8. Page info is computed within the matches. `before` is a position (5.2) here too: a cursor that names a post that does not match gives the matches below it.
 9. There is no `featured` parameter: the table above is complete. One that is sent is ignored, like every unknown parameter (2.1).
 
-`q` is checked last, after `limit` and `before` (section 8). Its `400` says which rule was broken, and no answer repeats the term, which is the visitor's text. The term reaches PostgreSQL as a bound value only.
+`q` is checked last, after `limit` and `before` (section 8). Its `400` says which rule was broken, and no answer repeats the term, which is the visitor's text. The term reaches PostgreSQL as a bound value only. No log line of backend3 holds it either: Loco's log span shows the address of a search with `redacted` in the place of its whole query (`src/controllers/logger.rs`).
 
 A search uses the database only when it has its turn: one or two run at once, in the order in which they arrive, so that searches leave connections to every other route ([ADR 0130](adr/0130-a-share-of-the-database-pool-for-the-public-searches.md)). A search that gets no turn within 2 seconds, or then no connection, answers `503 server_busy` with `Retry-After` (section 8). A `400` needs no turn.
 
