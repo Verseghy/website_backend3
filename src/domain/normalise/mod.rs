@@ -577,6 +577,7 @@ fn unclear_blocks(report: &NormaliseReport) -> usize {
 #[cfg(test)]
 mod tests {
     use super::cost::{nested, rules};
+    use super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::*;
     use crate::domain::rich_text::SanitizePolicy;
     use crate::domain::rich_text::integrity::ContentEntity;
@@ -1299,9 +1300,7 @@ mod tests {
     ];
 
     fn arb_legacy() -> impl Strategy<Value = String> {
-        let pieces: Vec<&str> = PIECES.iter().chain(BLOCK_PIECES).copied().collect();
-        prop::collection::vec(prop::sample::select(pieces), 0..40)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(&[PIECES, BLOCK_PIECES].concat(), &[], 40)
     }
 
     /// Whether html5ever's parse of `raw` leaves a link inside another
@@ -1356,7 +1355,8 @@ mod tests {
     /// so the properties below see those bodies too: they settle, keep their
     /// text and references, and any link the sanitiser unwraps is an
     /// unplanned removal for the editors' review. In a sample of 1,260,000
-    /// bodies of these pieces, about 1 in 365 nested a link.
+    /// bodies of these pieces alone, without the emptied blocks that
+    /// [`arb_legacy_soup`] adds, about 1 in 365 nested a link.
     fn arb_plain_legacy() -> impl Strategy<Value = String> {
         let pieces: Vec<&str> = PIECES
             .iter()
@@ -1364,17 +1364,15 @@ mod tests {
             // A bare `<` before a letter would start a tag whose name holds the
             // next piece's `&`, which is no reference.
             .filter(|piece| *piece != "<")
-            .filter(|piece| {
-                ![
-                    "script", "noscript", "xmp", "pre", "table", "<tr", "<td", "caption", "form",
-                    "svg", "iframe", "oembed", "<!--",
-                ]
-                .iter()
-                .any(|tag| piece.contains(tag))
-            })
             .collect();
-        prop::collection::vec(prop::sample::select(pieces), 0..40)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(
+            &pieces,
+            &[
+                "script", "noscript", "xmp", "pre", "table", "<tr", "<td", "caption", "form",
+                "svg", "iframe", "oembed", "<!--",
+            ],
+            40,
+        )
     }
 
     /// Whether every `&` in `html` starts one of the five references N8
@@ -1501,11 +1499,11 @@ mod tests {
             prop_assert!(!out.contains('\r'), "{:?}", out);
         }
 
-        // V5(c): the text a reader sees is unchanged.
+        // V5(c): the text a reader sees is unchanged, and no two words of it
+        // are one.
         #[test]
         fn the_search_text_is_unchanged(raw in arb_plain_legacy()) {
-            let out = normalised(&raw);
-            prop_assert_eq!(search_words(&out), search_words(&raw), "{:?}", out);
+            words_stay(&raw, &normalised(&raw))?;
         }
 
         // N3 and N6 leave nothing for themselves: no `center`, no `src` or

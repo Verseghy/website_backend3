@@ -1456,9 +1456,9 @@ fn insert_after(html: &mut Html, anchor: NodeId, element: Element) -> NodeId {
 
 #[cfg(test)]
 mod tests {
+    use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::{NormaliseError, WideImage, check_fixed_point, normalise};
     use super::*;
-    use crate::domain::rich_text::search_text::html_to_search_text;
     use crate::domain::rich_text::{SanitizePolicy, Sanitizer};
     use proptest::prelude::*;
     use std::sync::LazyLock;
@@ -2899,25 +2899,13 @@ mod tests {
     ];
 
     fn arb_body() -> impl Strategy<Value = String> {
-        prop::collection::vec(prop::sample::select(PIECES), 0..30)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(PIECES, &[], 30)
     }
 
     /// The pieces without tables, whose parse moves text out of them, for
     /// the property about words (as `arb_plain_legacy` in `super`).
     fn arb_plain_body() -> impl Strategy<Value = String> {
-        let pieces: Vec<&str> = PIECES
-            .iter()
-            .copied()
-            .filter(|piece| !piece.contains("table"))
-            .collect();
-        prop::collection::vec(prop::sample::select(pieces), 0..30)
-            .prop_map(|pieces| pieces.concat())
-    }
-
-    /// The words of `html`'s search text, with no space between them.
-    fn words(html: &str) -> String {
-        html_to_search_text(html).split(' ').collect()
+        arb_legacy_soup(PIECES, &["table"], 30)
     }
 
     #[test]
@@ -2996,12 +2984,12 @@ mod tests {
             }
         }
 
-        // The words a reader reads are kept: the rules move images and
-        // remove only white space and what shows nothing.
+        // The words a reader reads are kept, each on its own: the rules move
+        // images and remove only white space and what shows nothing.
         #[test]
         fn the_words_are_kept(raw in arb_plain_body()) {
             if let Ok(out) = normalise(&raw, &SANITIZER) {
-                prop_assert_eq!(words(&out.html), words(&raw), "{:?}", out.html);
+                words_stay(&raw, &out.html)?;
             }
         }
 

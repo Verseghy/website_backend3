@@ -851,10 +851,10 @@ fn trimmed(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::super::image_layout::is_placeable;
+    use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::tests::SANITIZER;
     use super::super::{Normalised, Step, normalise};
     use super::*;
-    use crate::domain::rich_text::search_text::html_to_search_text;
     use proptest::prelude::*;
 
     /// The forced attributes of every stored iframe (editor.md §3.2).
@@ -1465,13 +1465,7 @@ mod tests {
 
     /// `PIECES` in any order, without those that hold `without`.
     fn arb_body(without: &'static [&'static str]) -> impl Strategy<Value = String> {
-        let pieces: Vec<&str> = PIECES
-            .iter()
-            .copied()
-            .filter(|piece| !without.iter().any(|word| piece.contains(word)))
-            .collect();
-        prop::collection::vec(prop::sample::select(pieces), 0..25)
-            .prop_map(|pieces| pieces.concat())
+        arb_legacy_soup(PIECES, without, 25)
     }
 
     #[test]
@@ -1561,7 +1555,6 @@ mod tests {
         fn the_words_and_images_are_kept_but_for_an_inserted_address(
             raw in arb_body(&["table", "href", "svg"]),
         ) {
-            let words = |html: &str| html_to_search_text(html).split(' ').collect::<String>();
             let policy = SanitizePolicy::content_v1();
             let images = |html: &str| {
                 dom::descendants(*dom::parse(html).root_element())
@@ -1570,11 +1563,14 @@ mod tests {
             };
             if let Ok(out) = normalise(&raw, &SANITIZER) {
                 prop_assert_eq!(images(&out.html), images(&raw), "{:?}", out.html);
-                let text = words(&out.html)
-                    .replace("https://player.example.org/1", "")
-                    .replace("https://a.example/1", "")
-                    .replace("https://youtu.be/AbCdEfGhIjK", "");
-                prop_assert_eq!(text, words(&raw), "{:?}", out.html);
+                let without_addresses = [
+                    "https://player.example.org/1",
+                    "https://a.example/1",
+                    "https://youtu.be/AbCdEfGhIjK",
+                ]
+                .into_iter()
+                .fold(out.html, |html, address| html.replace(address, ""));
+                words_stay(&raw, &without_addresses)?;
             }
         }
 

@@ -689,9 +689,9 @@ fn emphasise_heading(html: &mut Html, heading: &ItalicHeading) {
 #[cfg(test)]
 mod tests {
     use super::super::center::align_attribute;
+    use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::{Normalised, normalise};
     use super::*;
-    use crate::domain::rich_text::search_text::html_to_search_text;
     use crate::domain::rich_text::{SanitizePolicy, Sanitizer};
     use proptest::prelude::*;
 
@@ -1534,10 +1534,11 @@ mod tests {
         arb_from(&[SHAPES, OTHER, MOVING])
     }
 
-    /// The same without tables and foreign content, for the properties
-    /// about the text through the writer and the next reader.
+    /// The same without tables and foreign content, for the property about
+    /// the text through the writer and the next reader, and with emptied
+    /// blocks between two texts.
     fn arb_plain_body() -> impl Strategy<Value = String> {
-        arb_from(&[SHAPES, OTHER])
+        arb_legacy_soup(&[SHAPES, OTHER].concat(), &["table"], 32)
     }
 
     /// Bodies without the shapes.
@@ -1745,8 +1746,7 @@ mod tests {
         fn the_search_text_is_unchanged(body in arb_plain_body()) {
             // A refused body is the property above's.
             if let Ok(out) = normalise(&body, &sanitizer()) {
-                let words = |html: &str| html_to_search_text(html).split(' ').map(str::to_owned).collect::<Vec<_>>().concat();
-                prop_assert_eq!(words(&out.html), words(&body), "{:?}", out.html);
+                words_stay(&body, &out.html)?;
             }
         }
 
