@@ -173,6 +173,26 @@ const FIELDS_PART = "fields"
 const RA_CORE_MESSAGE_PREFIX = "@@react-admin@@"
 
 /**
+ * Reads a form error as {@link saveRefusalError} writes it, for a place that
+ * shows it without ra-core's `<ValidationError>`.
+ *
+ * @param error - the error of an input.
+ * @returns the message and its values. The message of an unknown code, and a
+ *   plain error, are texts and no keys: translate them with themselves as the
+ *   default.
+ */
+export function readFormError(error: string): {
+  readonly message: string
+  readonly args: Readonly<Record<string, string | number>>
+} {
+  return error.startsWith(RA_CORE_MESSAGE_PREFIX)
+    ? (JSON.parse(error.slice(RA_CORE_MESSAGE_PREFIX.length)) as ReturnType<
+        typeof readFormError
+      >)
+    : { message: error, args: {} }
+}
+
+/**
  * A list index in a field's path, as the server writes it: no sign and no
  * leading zero.
  */

@@ -13,7 +13,9 @@
  * `required()` marks (SHR-07). The other rules are the server's alone, shown
  * at their inputs in Hungarian (SHR-13, SHR-18), a phone's at its place in
  * the list (`phones.<index>.number`). The list adds a phone at its end, and
- * its arrows move one up or down.
+ * its arrows move one up or down. The form goes on taking input while it is
+ * saved, and the cursor stays in its phone through the answer
+ * (`src/resources/ListRows.tsx`).
  *
  * Before the first save the record is empty, with the version that a record
  * that was never saved has: the first save sends it back like any other
@@ -22,19 +24,25 @@
  */
 import { required } from "ra-core"
 
-import {
-  ArrayInput,
-  RemoveItemButton,
-  SimpleFormIterator,
-  TextInput,
-} from "@/components/admin"
-import { useT } from "@/i18n/keys"
+import { ArrayInput, RemoveItemButton, TextInput } from "@/components/admin"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { ListRows } from "@/resources/ListRows"
 import { ResourceEdit, ResourceForm } from "@/resources/ResourceForms"
+import type { OwnLabels } from "@/resources/refused-values"
 
 import { SITE_SETTINGS_ID } from "./site-settings-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
+
+const NUMBER_LABEL = "resources.site_settings.phone.number" satisfies MessageKey
+const LABEL_LABEL = "resources.site_settings.phone.label" satisfies MessageKey
+
+/** What the inputs of a phone are called. */
+const OWN_LABELS: OwnLabels = {
+  "phones.number": NUMBER_LABEL,
+  "phones.label": LABEL_LABEL,
+}
 
 /**
  * The list of phone numbers: a number and its label in a row for each, in
@@ -51,7 +59,7 @@ function PhonesInput() {
     >
       {/* A list of a few short rows: one clearing of the whole list is one
           click too many next to each row's own removal. */}
-      <SimpleFormIterator
+      <ListRows
         inline
         disableClear
         // The kit's button names itself only in its tooltip, which a screen
@@ -61,17 +69,13 @@ function PhonesInput() {
         {/* aria-required: the marker itself is hidden from screen readers. */}
         <TextInput
           source="number"
-          label="resources.site_settings.phone.number"
+          label={NUMBER_LABEL}
           validate={REQUIRED}
           autoComplete="off"
           aria-required
         />
-        <TextInput
-          source="label"
-          label="resources.site_settings.phone.label"
-          autoComplete="off"
-        />
-      </SimpleFormIterator>
+        <TextInput source="label" label={LABEL_LABEL} autoComplete="off" />
+      </ListRows>
     </ArrayInput>
   )
 }
@@ -96,7 +100,7 @@ export function SiteSettingsPage() {
       disableBreadcrumb
       title={t("resources.site_settings.name", { smart_count: 1 })}
     >
-      <ResourceForm inPlace>
+      <ResourceForm inPlace ownLabels={OWN_LABELS}>
         <TextInput source="address" autoComplete="off" />
         <PhonesInput />
         <TextInput

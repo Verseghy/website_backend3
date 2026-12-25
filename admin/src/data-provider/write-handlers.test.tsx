@@ -21,6 +21,7 @@ import { noteStoredFile, storedFile } from "./stored-files"
 import {
   SavedWithoutImageError,
   createWriteHandlers,
+  readFormError,
   saveRefusalError,
   updateBasis,
 } from "./write-handlers"
@@ -1040,6 +1041,43 @@ describe("a save with a gallery", () => {
       expect(error).not.toHaveProperty("body")
     }
   )
+})
+
+describe("readFormError", () => {
+  /** An envelope on the request's `title`. */
+  const ENVELOPE = {
+    error: "field_too_long",
+    description: "English text",
+    field: "title",
+    params: { max: 5 },
+  }
+
+  it("reads the message that saveRefusalError wrote, with its values", () => {
+    const { body } = saveRefusalError(422, ENVELOPE, { title: "" })
+    expect(readFormError(body.errors.title)).toEqual({
+      message: "errors.field_too_long",
+      args: { max: 5 },
+    })
+  })
+
+  it("reads the text of a code that this build does not know", () => {
+    const { body } = saveRefusalError(
+      422,
+      { ...ENVELOPE, error: "newer" },
+      { title: "" }
+    )
+    expect(readFormError(body.errors.title)).toEqual({
+      message: "English text",
+      args: {},
+    })
+  })
+
+  it("takes any other error as it is", () => {
+    expect(readFormError("errors.image_not_allowed")).toEqual({
+      message: "errors.image_not_allowed",
+      args: {},
+    })
+  })
 })
 
 describe("saveRefusalError", () => {

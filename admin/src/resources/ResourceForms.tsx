@@ -20,6 +20,9 @@
  *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
+ *   So is one of a value that the editor corrected before the refusal came, in
+ *   a form that stays on its page (`refused-values.ts`). ra-core shows it at
+ *   the input, over the corrected value.
  * - A form whose save leads away is saved once, and takes no input from the
  *   press of the save button until the next page is there or the save is
  *   refused (`SaveOnce.tsx`; research: DECISIONS R89 (D406)): React may take
@@ -112,6 +115,7 @@ import {
 } from "./history/LoadedRevision"
 import { NewFormProvider } from "./new-form"
 import { rejectionValues, useNotifyRejection } from "./notify-rejection"
+import { OwnLabelsContext, type OwnLabels } from "./refused-values"
 import { StaleSaveNotice, StaleSaveScope } from "./stale-save/StaleSaveScope"
 import { MoveToTrashButton } from "./trash/TrashButtons"
 import type { TrashableRecord } from "./trash/TrashDataTable"
@@ -402,6 +406,9 @@ function RecordEdit({
  */
 const KEEP_TYPED_VALUES = { keepDirtyValues: true }
 
+/** The labels of a form that names none: every input has its field's. */
+const NO_OWN_LABELS: OwnLabels = {}
+
 /** The props of {@link ResourceForm}. */
 export interface ResourceFormProps extends Omit<
   SimpleFormProps,
@@ -421,13 +428,19 @@ export interface ResourceFormProps extends Omit<
    * „Mentés” alone (`SaveToolbar`'s `inPlace`). Off by default.
    */
   readonly inPlace?: boolean
+  /**
+   * The labels of the inputs that have one of their own and that the server
+   * can refuse, none by default: a refusal that comes after its input was
+   * changed names it (`refused-values.ts`).
+   */
+  readonly ownLabels?: OwnLabels
 }
 
 /**
  * The form of a resource's create and edit pages, with the `SaveToolbar`.
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
- *   `resetOptions`, and `keepOnRevert` and `inPlace`.
+ *   `resetOptions`, and `keepOnRevert`, `inPlace` and `ownLabels`.
  * @returns the form, whose inputs take nothing once a save that leads away was
  *   pressed (`SaveOnce.tsx`), wide enough for the toolbar's four buttons in a
  *   row, and up to 992 px (62 rem) while a `wide` tab of `FormTabs` is open:
@@ -441,21 +454,24 @@ export function ResourceForm({
   children,
   keepOnRevert,
   inPlace = false,
+  ownLabels = NO_OWN_LABELS,
   ...props
 }: ResourceFormProps) {
   return (
-    <SimpleForm
-      className={cn("max-w-xl has-data-wide-tab:max-w-248", className)}
-      {...props}
-      resetOptions={KEEP_TYPED_VALUES}
-      toolbar={<SaveToolbar inPlace={inPlace} />}
-    >
-      <StaleSaveNotice />
-      <ClosableFields>
-        {/* Among the inputs: its button takes the loaded values back. */}
-        <LoadedRevisionNotice keeps={keepOnRevert} />
-        {children}
-      </ClosableFields>
-    </SimpleForm>
+    <OwnLabelsContext value={ownLabels}>
+      <SimpleForm
+        className={cn("max-w-xl has-data-wide-tab:max-w-248", className)}
+        {...props}
+        resetOptions={KEEP_TYPED_VALUES}
+        toolbar={<SaveToolbar inPlace={inPlace} />}
+      >
+        <StaleSaveNotice />
+        <ClosableFields>
+          {/* Among the inputs: its button takes the loaded values back. */}
+          <LoadedRevisionNotice keeps={keepOnRevert} />
+          {children}
+        </ClosableFields>
+      </SimpleForm>
+    </OwnLabelsContext>
   )
 }

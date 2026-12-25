@@ -23,6 +23,11 @@
  * that was typed back to the old one during the save is not dirty, though it
  * is no longer the stored one.
  *
+ * What the server refuses is compared in the same way (`refused-values.ts`).
+ * That the rows of a list input stay the same through both resets of a save,
+ * this one and ra-core's own for the changed record, with the cursor in them,
+ * is `ListRows.tsx`'s work.
+ *
  * The canteen's week editor compares whole rows instead (`weekValuesAfterSave`
  * of `canteen-weeks/canteen-week-handlers.ts`).
  */

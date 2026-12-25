@@ -333,6 +333,11 @@ export const hu = {
       save_and_back: "Mentés és vissza",
       save_and_edit: "Mentés és szerkesztés",
       save_and_new: "Mentés és új",
+      // A refusal of an input that was changed during the save, or that is no
+      // longer there (`src/resources/refused-values.ts`), also on „Fiókom”:
+      // `message` is the server's reason, a whole sentence.
+      refused_before_change:
+        "A mentés nem sikerült. %{field}: %{message} Ha közben már javítottad, mentsd el újra!",
       pick_color: "Szín kiválasztása",
       // A text in a date input that names no day.
       invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
@@ -1410,7 +1415,8 @@ export const hu = {
         title: "Kiürített napok törlése",
         content:
           "Ezeknek a napoknak a sorát kiürítetted. A mentés a lomtárba helyezi őket, ahonnan visszaállíthatók:",
-        // One affected date: its day of the week and its date.
+        // One affected date: its day of the week and its date. The notice of a
+        // refused row that was changed during the save names the day so too.
         day: "%{weekday}, %{date}",
         confirm: "Mentés és törlés",
       },
@@ -1953,10 +1959,6 @@ export const hu = {
       password_hint:
         "Új e-mail-címhez a jelenlegi jelszavadat is meg kell adnod.",
       saved: "A fiókod adatait elmentettük.",
-      // A refusal of an input that was changed during the save, or that is no
-      // longer there: `message` is the server's reason, a whole sentence.
-      refused_before_change:
-        "A mentés nem sikerült. %{field}: %{message} Ha közben már javítottad, mentsd el újra!",
       // No answer, or one without a readable envelope: the server may have
       // saved the account all the same.
       failed:

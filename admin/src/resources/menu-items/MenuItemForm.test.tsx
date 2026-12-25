@@ -23,6 +23,7 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { MenuItemKind } from "@/bindings/MenuItemKind"
 import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
 import type { PageResponse } from "@/bindings/PageResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
@@ -33,6 +34,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { held } from "@/test/saved-form"
 
 /** An invented page link in a menücsoport. */
 const ITEM: MenuItemResponse = {
@@ -150,9 +152,10 @@ const { help, fields, top_level } = hu.resources.menu_items
  *
  * @param entry - the initial path.
  * @param options - `item`: the stored item, {@link ITEM} by default;
- *   `refuse`: the answer to the first save, if it is refused; `tree`: the
- *   items of the tree beside the form, which the parent picker offers, none
- *   by default, so that every name a test looks for is the form's.
+ *   `refuse`: the answer to the first save, if it is refused; `release`:
+ *   what that answer waits for, nothing by default; `tree`: the items of the
+ *   tree beside the form, which the parent picker offers, none by default, so
+ *   that every name a test looks for is the form's.
  * @returns the memory router, the saves received so far, each as its method
  *   and path and its body, parsed, and the queries of the two lists.
  */
@@ -161,10 +164,12 @@ function mount(
   {
     item = ITEM,
     refuse,
+    release,
     tree = [],
   }: {
     item?: MenuItemResponse
     refuse?: () => Response
+    release?: Promise<void>
     tree?: readonly MenuItemResponse[]
   } = {}
 ) {
@@ -177,9 +182,11 @@ function mount(
     if (method !== "GET") {
       const isFirst = saves.length === 0
       saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
-      return isFirst && refuse !== undefined
-        ? refuse()
-        : Response.json(item, { status: method === "POST" ? 201 : 200 })
+      if (isFirst && refuse !== undefined) {
+        await release
+        return refuse()
+      }
+      return Response.json(item, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
@@ -666,6 +673,105 @@ describe("a refused menu item", () => {
       )
     })
     expect(saves).toHaveLength(1)
+  })
+
+  /** An item whose link is no path of the site, but another site's address. */
+  const MISNAMED: MenuItemResponse = {
+    ...GROUP,
+    id: 7,
+    link: "https://example.org/",
+  }
+
+  /**
+   * Saves item 7, clicks kinds while the save is under way, and lets it be
+   * refused then.
+   *
+   * @param item - the stored item.
+   * @param refuse - the refusal.
+   * @param kinds - the kinds that are clicked, one after another.
+   * @returns the saves, as {@link mount} has them.
+   */
+  async function refuseAfterKinds(
+    item: MenuItemResponse,
+    refuse: () => Response,
+    ...kinds: readonly MenuItemKind[]
+  ) {
+    const { promise: release, letGo } = held<void>()
+    const { saves } = mount("/admin/menu_items/7", { item, refuse, release })
+    await nameInput()
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    for (const kind of kinds) {
+      await userEvent.click(kindButton(hu.enums.menu_item_kind[kind]))
+    }
+    letGo()
+    return saves
+  }
+
+  it.each([
+    [
+      "a link, whose input is gone",
+      MISNAMED,
+      "menu.internal_link_invalid",
+      "link",
+      "page_link",
+    ],
+    [
+      "a link that is right for the new kind",
+      MISNAMED,
+      "menu.internal_link_invalid",
+      "link",
+      "external_link",
+    ],
+    [
+      "a page, whose picker is gone",
+      ITEM,
+      "field_unavailable_record",
+      "page_id",
+      "internal_link",
+    ],
+  ] as const)(
+    "tells in a notice of %s, when the kind was changed during the save",
+    async (_what, item, code, field, kind) => {
+      const saves = await refuseAfterKinds(
+        item,
+        refusal(422, code, field),
+        kind
+      )
+      expect(
+        await screen.findByText(
+          `A mentés nem sikerült. ${fields[field]}: ${hu.errors[code]} Ha közben már javítottad, mentsd el újra!`
+        )
+      ).toBeVisible()
+      expect(document.querySelector('[aria-invalid="true"]')).toBeNull()
+      expect(screen.queryByText(hu.ra.message.invalid_form)).toBeNull()
+      if (kind === "external_link") {
+        await click(save_and_edit)
+        await waitFor(() => {
+          expect(saves).toHaveLength(2)
+        })
+        expect(saves[1]?.[1]).toMatchObject({ kind, link: MISNAMED.link })
+      }
+    }
+  )
+
+  it("shows a refused link at its input when the kind is the refused one again", async () => {
+    await refuseAfterKinds(
+      MISNAMED,
+      refusal(422, "menu.internal_link_invalid", "link"),
+      "page_link",
+      "internal_link"
+    )
+    await waitFor(() => {
+      expect(linkInput()).toHaveAccessibleDescription(
+        `${help.internal_link} ${hu.errors["menu.internal_link_invalid"]}`
+      )
+    })
+    expect(linkInput()).toHaveAttribute("aria-invalid", "true")
+    expect(screen.queryByText(/^A mentés nem sikerült\./)).toBeNull()
   })
 
   it("keeps what was typed when the item was saved elsewhere meanwhile, and saves it on purpose (ADR 0064)", async () => {

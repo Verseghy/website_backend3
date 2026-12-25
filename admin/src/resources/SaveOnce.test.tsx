@@ -366,6 +366,8 @@ describe("a create form after a refused save", () => {
     await waitFor(() => {
       expect(create).toHaveBeenCalledTimes(1)
     })
+    // No correction gets in before the refusal, which is about this text.
+    await userEvent.keyboard("elveszett")
     answer.refuse(
       new HttpError("refused", 422, {
         errors: { title: hu.ra.validation.required },
@@ -373,6 +375,7 @@ describe("a create form after a refused save", () => {
     )
     expect(await screen.findByText(hu.ra.validation.required)).toBeVisible()
     await settled()
+    expect(field).toHaveValue("Sport")
     expect(field).toHaveFocus()
     expect(field.closest('[aria-busy="true"]')).toBeNull()
     for (const name of SAVE_BUTTONS) {

@@ -115,7 +115,7 @@ function stored(body: SiteSettingsRequest, saves: number) {
  * @param entry - the initial path.
  * @param options - `record`: the stored record, {@link EMPTY} by default;
  *   `refuse`: the answer to the first save, if it is refused; `release`:
- *   what every answer to a save waits for, nothing by default.
+ *   what every answer to a save waits for, a refusal too, nothing by default.
  * @returns the memory router and the saves received so far, each as its
  *   method and path and its body, parsed.
  */
@@ -141,6 +141,7 @@ function mount(
       const body = JSON.parse(String(init?.body)) as SiteSettingsRequest
       saves.push([`${method} ${path}`, body])
       if (saves.length === 1 && refuse !== undefined) {
+        await release
         return refuse()
       }
       const answer = stored(body, saves.length)
@@ -561,6 +562,140 @@ describe("refused site settings", () => {
     )
     expect(phoneInputs(1).number).toHaveValue("( )")
   })
+
+  /** Every phone's number that shows a refusal, by its place in the list. */
+  const refusedNumbers = () =>
+    screen
+      .queryAllByRole("textbox", { name: new RegExp(`^${phone.number}`) })
+      .map((number) => number.getAttribute("aria-invalid") === "true")
+
+  /**
+   * A button of a phone's row.
+   *
+   * @param name - the button's label.
+   * @param index - the row's place, from 0.
+   */
+  async function clickInRow(name: string, index: number) {
+    const button = screen.getAllByRole("button", { name })[index]
+    if (button === undefined) {
+      throw new Error(`no „${name}” in row ${String(index)}`)
+    }
+    await userEvent.click(button)
+  }
+
+  it.each<[string, () => Promise<void>, readonly boolean[]]>([
+    [
+      "corrected",
+      async () => {
+        await userEvent.type(phoneInputs(1).number, "{Backspace}")
+      },
+      [false, false],
+    ],
+    ["taken out", () => clickInRow(hu.ra.action.remove, 1), [false]],
+    [
+      "corrected and moved",
+      async () => {
+        await userEvent.type(phoneInputs(1).number, "{Backspace}")
+        await clickInRow(hu.ra.action.move_up, 1)
+      },
+      [false, false],
+    ],
+  ])(
+    "tell of a phone's number that was %s during the save in a notice, and can be saved again",
+    async (_what, change, refused) => {
+      const { promise: release, letGo } = held<void>()
+      const { saves } = mount("/admin/site_settings", {
+        record: FILLED,
+        refuse: refusal(422, "site_settings.phone_invalid", "phones.1.number"),
+        release,
+      })
+      await input(fields.address)
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      await userEvent.type(phoneInputs(1).number, "x")
+      await click(hu.ra.action.save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await change()
+      letGo()
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: hu.ra.action.save })
+        ).toBeEnabled()
+      })
+      await settled()
+      expect(refusedNumbers()).toEqual(refused)
+      expect(
+        await screen.findByText(
+          `A mentés nem sikerült. ${phone.number}: ${hu.errors["site_settings.phone_invalid"]} Ha közben már javítottad, mentsd el újra!`
+        )
+      ).toBeVisible()
+      await click(hu.ra.action.save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(2)
+      })
+    }
+  )
+
+  it.each<[string, () => Promise<void>, readonly boolean[]]>([
+    [
+      "taken out",
+      () => clickInRow(hu.ra.action.remove, 0),
+      // The refused number is the first one now.
+      [true],
+    ],
+    [
+      "moved below it",
+      () => clickInRow(hu.ra.action.move_down, 0),
+      [true, false],
+    ],
+    [
+      "relabelled",
+      async () => {
+        await userEvent.type(phoneInputs(0).label, "2")
+      },
+      [false, true],
+    ],
+    [
+      "taken out, and its own label changed,",
+      async () => {
+        await clickInRow(hu.ra.action.remove, 0)
+        await userEvent.type(phoneInputs(0).label, "2")
+      },
+      [true],
+    ],
+    [
+      "moved below it, and both labels changed,",
+      async () => {
+        await clickInRow(hu.ra.action.move_down, 0)
+        await userEvent.type(phoneInputs(0).label, "2")
+        await userEvent.type(phoneInputs(1).label, "3")
+      },
+      [true, false],
+    ],
+  ])(
+    "show a phone's refusal at its row when the row above was %s during the save",
+    async (_what, change, refused) => {
+      const { promise: release, letGo } = held<void>()
+      const { saves } = mount("/admin/site_settings", {
+        record: FILLED,
+        refuse: refusal(422, "site_settings.phone_invalid", "phones.1.number"),
+        release,
+      })
+      await input(fields.address)
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      await click(hu.ra.action.save)
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await change()
+      letGo()
+      await waitFor(() => {
+        expect(refusedNumbers()).toEqual(refused)
+      })
+      expect(screen.queryByText(/^A mentés nem sikerült\./)).toBeNull()
+    }
+  )
 
   it("show a list of too many phones at the list", async () => {
     mount("/admin/site_settings", {

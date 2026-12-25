@@ -1332,6 +1332,28 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
       expect(saves[1]?.[1]).not.toHaveProperty("content")
     })
 
+    it("has the refusal under it, also when somebody typed on during the save", async () => {
+      // The refusal is about a part of the body, which the change need not
+      // have touched (docs/design/editor.md §4.5).
+      const { body, answer } = await openHeld({
+        refuse: refusal(422, "content_too_large", "content", {
+          limit: 2_097_152,
+          actual: 3_145_728,
+          measured: "input",
+        }),
+      })
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      typeLetters(body, "e")
+      press(save_and_edit)
+      await settle()
+      typeLetters(body, "k!")
+      await answer()
+      expect(body).toHaveAccessibleDescription(
+        `${help.content} A tartalom túl nagy (3 MB): legfeljebb 2 MB lehet.`
+      )
+      expect(body).toHaveTextContent("A tárolt szövegek!")
+    })
+
     it("is no change when it comes and goes during a save that sent no body", async () => {
       const { saves, body, answer } = await openHeld()
       press(save_and_edit)
@@ -2306,6 +2328,76 @@ describe("a refused post", () => {
     })
     expect(router.state.location.pathname).toBe("/admin/posts/7")
     expect(saves).toHaveLength(1)
+  })
+
+  it.each([
+    ["label_ids", "Címkék", labelsButton, "sport"],
+    ["author_id", "Szerző", authorButton, "Őz szakkör"],
+  ])(
+    "tells of a refused %s that was changed during the save by the name of its picker, „%s”",
+    async (field, name, button, other) => {
+      let answer = () => {}
+      const { saves } = mount("/admin/posts/7", {
+        hold: new Promise((resolve) => {
+          answer = resolve
+        }),
+        refuse: refusal(422, "field_unavailable_record", field),
+      })
+      await titleInput()
+      const description = button().getAttribute("aria-describedby")
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      await click(save_and_edit)
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await pick(button(), other)
+      answer()
+      expect(
+        await screen.findByText(
+          `A mentés nem sikerült. ${name}: ${hu.errors.field_unavailable_record} Ha közben már javítottad, mentsd el újra!`
+        )
+      ).toBeInTheDocument()
+      expect(button()).not.toHaveAttribute("aria-invalid", "true")
+      expect(button().getAttribute("aria-describedby")).toBe(description)
+    }
+  )
+
+  it("tells in a notice of the missing author of a post that is no longer to be published", async () => {
+    let answer = () => {}
+    const { saves } = mount("/admin/posts/7", {
+      me: PUBLISHER,
+      post: { ...DRAFT, author_id: null, author_name: null },
+      hold: new Promise((resolve) => {
+        answer = resolve
+      }),
+      refuse: refusal(422, "post.author_required", "author_id"),
+    })
+    const { published } = await openPublishing()
+    await waitFor(() => {
+      expect(published).not.toHaveAttribute("aria-disabled", "true")
+    })
+    await userEvent.click(published)
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    await userEvent.click(switches().published)
+    answer()
+    expect(
+      await screen.findByText(
+        `A mentés nem sikerült. Szerző: ${hu.errors["post.author_required"]} Ha közben már javítottad, mentsd el újra!`
+      )
+    ).toBeInTheDocument()
+    // A draft needs no author, so nothing is refused at its picker, and the
+    // picker's tab stays closed.
+    expect(document.querySelector('[aria-invalid="true"]')).toBeNull()
+    expect(switches().published).toBeVisible()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]?.[1]).toMatchObject({ published: false, author_id: null })
   })
 
   it("opens the author's tab when a post to publish has none", async () => {

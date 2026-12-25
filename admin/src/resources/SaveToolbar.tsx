@@ -9,7 +9,8 @@
  *   it, with the values as the server stored them (trimmed, for example).
  *   On an edit page, an input that the editor changed while the save was under
  *   way keeps the change, unsaved: it is the one button of the row whose form
- *   does not close (below).
+ *   does not close (below). A refusal of what such an input held at the press
+ *   comes as a notification then, not at the input (`refused-values.ts`).
  *   An open history panel shows the new revision. The number of a revision
  *   loaded into the form is a form value too, so the next save is an edit.
  * - „Mentés és új” opens an empty create form: on an edit page it leads to
@@ -51,12 +52,15 @@
  */
 import { Loader2 } from "lucide-react"
 import {
+  SaveContextProvider,
   useNotify,
   useRecordContext,
   useRedirect,
   useResourceContext,
   useResourceDefinition,
+  useSaveContext,
   type RaRecord,
+  type SaveContextValue,
 } from "ra-core"
 import type { ReactNode } from "react"
 import { useFormContext } from "react-hook-form"
@@ -67,6 +71,7 @@ import type { MessageKey } from "@/i18n/keys"
 
 import { useRefreshHistory } from "./history/history-queries"
 import { useOpenNewForm } from "./new-form"
+import { useRefusalsAtInputs } from "./refused-values"
 import { useIsFormClosed } from "./SaveOnce"
 import type { SaveCallbacks } from "./save-callbacks"
 import { showSavedValues } from "./saved-values"
@@ -126,7 +131,7 @@ function SaveAndGoOnButton({
       onSaved(saved, data)
     },
   }
-  return (
+  const button = (
     <SaveButton
       // Not a submit button: ra-core ignores the mutationOptions of those.
       type="button"
@@ -137,6 +142,27 @@ function SaveAndGoOnButton({
       mutationOptions={callbacks}
     />
   )
+  // A form that leads away takes no input until its save is refused.
+  return staysOnPage ? <OpenFormSave>{button}</OpenFormSave> : button
+}
+
+/**
+ * The save of a form that goes on taking input: the button in it puts only
+ * those refusals at the inputs that are about what they hold.
+ *
+ * @param props - `children`: the save button, which puts the errors at the
+ *   inputs that its save returns.
+ * @returns the button inside the replaced save context.
+ */
+function OpenFormSave({ children }: { readonly children: ReactNode }) {
+  const saveContext = useSaveContext()
+  const refusalsAtInputs = useRefusalsAtInputs()
+  const value: SaveContextValue = {
+    ...saveContext,
+    save: async (data, callbacks) =>
+      refusalsAtInputs(await saveContext.save?.(data, callbacks), data),
+  }
+  return <SaveContextProvider value={value}>{children}</SaveContextProvider>
 }
 
 /**
