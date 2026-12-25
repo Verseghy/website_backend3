@@ -57,6 +57,7 @@ use backend3::controllers::v1::{
     events::ROUTE as EVENTS_ROUTE,
     labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
     menu::ROUTE as MENU_ROUTE,
+    notices::ROUTE as NOTICES_ROUTE,
     openapi::DOCUMENT_ROUTE,
     pages::ROUTE as PAGE_ROUTE,
     posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
@@ -427,6 +428,16 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         path: &[],
         query: &[],
         fixtures: &["Hungarian order", "Categories", "Awards", "Colleague photo"],
+        rows: Rows::Twinned,
+    },
+    // The home page's notices (public-api.md §7.14): at `SUITE_NOW`, the four
+    // of `Notices` whose end is still to come or that have none, each with
+    // its twin. No parameters.
+    RouteSamples {
+        route: NOTICES_ROUTE,
+        path: &[],
+        query: &[],
+        fixtures: &["Notices"],
         rows: Rows::Twinned,
     },
 ];

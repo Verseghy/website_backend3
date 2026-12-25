@@ -80,6 +80,7 @@ pub mod posts;
 pub mod proc_stat;
 pub mod public_media;
 pub mod public_menu;
+pub mod public_notices;
 pub mod public_pages;
 pub mod public_posts;
 pub mod public_urls;

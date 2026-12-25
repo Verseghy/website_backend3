@@ -1,5 +1,6 @@
 //! The `notices` model (parity NEW-01; ADR 0010, ADR 0011 §3, ADR 0020 §3
-//! and §4): the live finders leave trashed notices out; a page of the list
+//! and §4): the live finders leave trashed notices out; the public read takes
+//! a live notice until just before the end of its visibility; a page of the list
 //! comes newest first, sorted by the message and the link in the Hungarian
 //! alphabet and by the stored instant of the end of the visibility, with the
 //! id tie-break, and filtered and searched as the checked query asks; and
@@ -11,10 +12,10 @@
 
 use backend3::{
     app::App,
-    domain::{list_query, notices::LIST},
+    domain::{list_query, notices::LIST, public_notices::StoredNotice},
     models::notices::{Entity, Model},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::{app::Hooks, model::ModelError};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait};
 
@@ -137,6 +138,70 @@ async fn the_live_finders_leave_trashed_notices_out_and_the_trashed_ones_the_liv
         assert_eq!(page(db, "q=barack").await, (vec![], 0));
         assert_eq!(trashed_page(db, "trashed=true").await, (vec![2], 1));
         assert_eq!(trashed_page(db, "trashed=true&q=alma").await, (vec![], 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_public_read_takes_a_live_notice_until_just_before_its_end() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let end = utc("2026-12-24T11:00:00Z");
+        notice(
+            db,
+            1,
+            "Alma próba",
+            Some("/pages/alma"),
+            Some("2026-12-24 12:00:00+01"),
+        )
+        .await;
+        notice(db, 2, "Barack próba", None, None).await;
+        // In the trash: one that would be shown before the end, one always.
+        notice(db, 3, "Cékla próba", None, Some("2026-12-24 12:00:00+01")).await;
+        notice(db, 4, "Dió próba", None, None).await;
+        trash(db, 3).await;
+        trash(db, 4).await;
+
+        let shown = |now: DateTime<Utc>| async move {
+            let mut rows = Model::live_public_notices(db, now)
+                .await
+                .expect("the visible notices");
+            // The read promises no order.
+            rows.sort_by_key(|row| row.id);
+            rows
+        };
+        // Every value of the rows, without the audit columns.
+        let first = StoredNotice {
+            id: 1,
+            message: "Alma próba".to_owned(),
+            link: Some("/pages/alma".to_owned()),
+            priority: "low".to_owned(),
+            visible_until: Some(end),
+        };
+        let second = StoredNotice {
+            id: 2,
+            message: "Barack próba".to_owned(),
+            link: None,
+            priority: "low".to_owned(),
+            visible_until: None,
+        };
+        // The system clock has nanoseconds and the column microseconds, so
+        // the smallest step on each side of the end is a nanosecond.
+        for (now, before_the_end) in [
+            (end - TimeDelta::days(400), true),
+            (end - TimeDelta::microseconds(1), true),
+            (end - TimeDelta::nanoseconds(1), true),
+            (end, false),
+            (end + TimeDelta::nanoseconds(1), false),
+            (end + TimeDelta::days(400), false),
+        ] {
+            let expected = if before_the_end {
+                vec![first.clone(), second.clone()]
+            } else {
+                vec![second.clone()]
+            };
+            assert_eq!(shown(now).await, expected, "{now:?}");
+        }
     })
     .await;
 }

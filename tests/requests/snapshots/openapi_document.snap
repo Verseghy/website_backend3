@@ -11,7 +11,7 @@ expression: document
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "1.17.0"
+    "version": "1.18.0"
   },
   "paths": {
     "/api/v1/archive": {
@@ -813,6 +813,57 @@ expression: document
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/MenuItem"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "500": {
+            "description": "A database failure or a bug; the body has no internal details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notices": {
+      "get": {
+        "tags": [
+          "notices"
+        ],
+        "summary": "The notices of the home page.",
+        "description": "The notices to show now, in the order to show them: by `priority`, `high`\nbefore `medium` before `low`, and within one priority the newest first. A\nnotice is listed until its `visibleUntil`, and from that moment on it is\nnot; the answer changes then, and its `ETag` with it, although nobody\nedited anything. A plain array, not paged; `[]` when there is nothing to\nshow. The endpoint takes no parameters.",
+        "operationId": "listNotices",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/If-None-Match"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notices to show now, the most urgent first; `[]` for none.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Notice"
                   }
                 }
               }
@@ -1730,6 +1781,60 @@ expression: document
           "page_link",
           "internal_link",
           "external_link"
+        ]
+      },
+      "Notice": {
+        "type": "object",
+        "description": "One notice of the home page.",
+        "required": [
+          "id",
+          "message",
+          "link",
+          "priority",
+          "visibleUntil"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The notice's id.",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the notice leads: a path of the site that starts with one `/`,\nor an absolute `http://` or `https://` address. `null` for a notice\nwithout a link."
+          },
+          "message": {
+            "type": "string",
+            "description": "The message to show, plain text, which can have line breaks. It is not\nHTML: show a `<` or a `&` in it as that character."
+          },
+          "priority": {
+            "$ref": "#/components/schemas/NoticePriority",
+            "description": "How prominently to show the notice."
+          },
+          "visibleUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the site stops showing the notice, an instant in UTC, written\n`YYYY-MM-DDTHH:MM:SSZ` (RFC 3339), with a fraction of a second before\nthe `Z` only if the stored end has one. From that moment on the notice\nis not listed. `null` for a notice without an end.",
+            "example": "2026-10-22T04:00:00Z",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+          }
+        }
+      },
+      "NoticePriority": {
+        "type": "string",
+        "description": "How prominently the site shows a notice, from `low` to `high`, the most\nurgent.",
+        "enum": [
+          "low",
+          "medium",
+          "high"
         ]
       },
       "Page": {

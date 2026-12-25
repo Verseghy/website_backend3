@@ -9,10 +9,11 @@
 //! author, the post also for a gallery that is no array of strings, and the
 //! public author for its picture (`v1::posts`, `v1::authors`; public-api.md
 //! §2.3, §6.2, DEC-5d, DEC-5f), the public list of colleagues for a photo
-//! that names no file (`v1::colleagues`, §7.13), and the public menu for an
-//! item that no save would have stored so (`v1::menu`, §7.11). The admin's
-//! post, colleague and author answers do so for an image value that names no
-//! file (`admin::posts`, whose gallery may hold several, `admin::colleagues`,
+//! that names no file (`v1::colleagues`, §7.13), and the public menu and the
+//! public notices for an item or a notice that no save would have stored so
+//! (`v1::menu`, §7.11; `v1::notices`, §7.14). The admin's post, colleague and
+//! author answers do so for an image value that names no file (`admin::posts`,
+//! whose gallery may hold several, `admin::colleagues`,
 //! `admin::authors`). Such a row stays as it is until someone fixes it, so a
 //! warning on every answer would repeat one line for as long: `/api/v1` needs
 //! no session, so any client could fill the log with copies of it, and every
@@ -54,7 +55,8 @@ use crate::domain::rich_text::serve::{OnceLog, Sighting};
 /// kinds and one of its author's two) and one on its author's row (the
 /// author's picture), which the author's own public answer shares; the
 /// public list of colleagues logs at most one on a colleague's row (the
-/// photo), and the public menu at most one on a menu item; the admin takes
+/// photo), and the public menu and the public notices at most one on a menu
+/// item and on a notice, of which the legacy site has none; the admin takes
 /// one key on each post's, author's and colleague's row ([`ADMIN_IMAGE`]),
 /// whatever the number of a post's bad images. The legacy site holds 576
 /// posts, 49 authors, 70 colleagues and 23 menu items (data-migration.md

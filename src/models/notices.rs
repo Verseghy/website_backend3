@@ -8,11 +8,16 @@
 //! one place that leaves such rows out, and every other finder here starts
 //! from it, so no read of live notices can forget the filter. The word
 //! `live` in their names is what lets the public API call them
-//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill), as the
-//! public `GET /notices` of public-api.md §7.14 will. The admin list reads
-//! live rows too, unless its trash filter asks for the trash
+//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill). The admin
+//! list reads live rows too, unless its trash filter asks for the trash
 //! ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::find_trashed`] is
 //! the opposite select, for the restore and the purge.
+//!
+//! **Visible on the home page** is a live notice until the end that it has.
+//! [`Model::live_public_notices`], the read of the public `GET /notices`, is
+//! the one place that states that rule (public-api.md §3, §7.14); the order of
+//! the answer, and what it does with a wrong row, are
+//! `crate::domain::public_notices`'s.
 //!
 //! The end of a notice's visibility is stored as an instant (ADR 0010), and
 //! this module reads and writes it only as one: the admin sends it as a
@@ -56,10 +61,12 @@
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): a notice goes out only through
-//! `crate::dtos::admin::notices::NoticeResponse`.
+//! `crate::dtos::admin::notices::NoticeResponse` and, publicly, through
+//! `crate::dtos::v1::notices::Notice`.
 
+use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, Select};
+use sea_orm::{Condition, DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, Select};
 
 pub use super::_entities::notices::{ActiveModel, Column, Entity, Model};
 use super::{
@@ -72,6 +79,7 @@ use crate::domain::{
     activity::Actor,
     list_query::ListQuery,
     notices::{NoticeInput, NoticeRevision},
+    public_notices::StoredNotice,
     revision::Reason,
 };
 
@@ -111,6 +119,23 @@ impl Versioned for Entity {
 
     fn updated_at_column() -> Column {
         Column::UpdatedAt
+    }
+}
+
+impl From<Model> for StoredNotice {
+    /// The row as the rules of the public notices read it, without its audit
+    /// columns. The conversion is here, because `crate::domain` knows nothing
+    /// of the database (ADR 0008).
+    ///
+    /// - `row`: the stored notice.
+    fn from(row: Model) -> Self {
+        Self {
+            id: row.id,
+            message: row.message,
+            link: row.link,
+            priority: row.priority,
+            visible_until: row.visible_until.map(|instant| instant.to_utc()),
+        }
     }
 }
 
@@ -173,6 +198,46 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The notices that the public site shows at `now`, in no particular
+    /// order: `crate::domain::public_notices::public_notices` orders them
+    /// (public-api.md §3, §7.14).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `now`: the instant of the request, from the app clock (ADR 0010
+    ///   point 7).
+    ///
+    /// A live notice is shown while it has no end of the visibility or one
+    /// later than `now`: at the instant of its end it is gone. PostgreSQL
+    /// keeps microseconds, so the comparison takes `now` down to the last
+    /// whole one. That moves no notice: an end is a whole microsecond too, so
+    /// it is later than `now` exactly when it is later than that.
+    ///
+    /// One query, however many notices there are. No index serves it: a
+    /// school's notices, the expired ones included, fit in a few pages, which
+    /// PostgreSQL reads faster than an index.
+    ///
+    /// # Errors
+    ///
+    /// A database error, also for a visible notice whose end chrono cannot
+    /// hold (PostgreSQL's `infinity`, or a year beyond chrono's range).
+    pub async fn live_public_notices<C>(
+        db: &C,
+        now: DateTime<Utc>,
+    ) -> ModelResult<Vec<StoredNotice>>
+    where
+        C: ConnectionTrait,
+    {
+        let rows = Self::find_live()
+            .filter(
+                Condition::any()
+                    .add(Column::VisibleUntil.is_null())
+                    .add(Column::VisibleUntil.gt(now.fixed_offset())),
+            )
+            .all(db)
+            .await?;
+        Ok(rows.into_iter().map(StoredNotice::from).collect())
     }
 
     /// The select of every notice in the trash.
