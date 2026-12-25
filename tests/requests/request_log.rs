@@ -217,6 +217,10 @@ async fn the_request_log_sits_between_loco_s_logger_and_the_values_it_reads() {
             1,
             "moved, not added: {names:?}"
         );
+        // ADR 0023 §2: the configured source, which no code replaces.
+        let remote_ip = &stack[logger + 3].detail;
+        let detail: Value = serde_json::from_str(remote_ip).expect("the settings");
+        assert_eq!(detail["source"], "RightmostXForwardedFor", "{detail}");
     })
     .await;
 }

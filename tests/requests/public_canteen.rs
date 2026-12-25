@@ -21,11 +21,12 @@
 //! second before it and at it, in winter, in summer and on the Sundays on
 //! which the clocks change; the weekend, which still belongs to this week;
 //! and the days, which are those that the week endpoint lists, a day and a
-//! dish in the trash left out. Beyond them: a week without days keeps its
-//! place with `[]`; a client that revalidates last week's answer in the new
-//! week gets the new one, never a `304`, although no row changed (§9); the
-//! clock is read once for both weeks; the path is no week's path (§2.1); and
-//! a clock past the last week that the API has is a `500` without details.
+//! dish in the trash left out. Beyond them: the day before and the day after
+//! the weeks are in neither answer; a week without days keeps its place with
+//! `[]`; a client that revalidates last week's answer in the new week gets the
+//! new one, never a `304`, although no row changed (§9); the clock is read
+//! once for both weeks; the path is no week's path (§2.1); and a clock past
+//! the last week that the API has is a `500` without details.
 //!
 //! Every `200` is checked against the schema that the served OpenAPI
 //! document declares and for the headers of §16.2. The rules every public
@@ -861,6 +862,37 @@ async fn the_current_weeks_list_the_days_that_the_week_endpoint_lists() {
             }
             // As in `no_soft_deleted_twin_is_listed_in_any_week_of_the_fixtures`.
             assert_eq!(listed_days, 17);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_days_beside_the_weeks_are_in_neither_answer() {
+    // Wednesday of 2026-W42. Each week has its Monday and its Sunday, and the
+    // days beside them, one day outside, are the Sunday before the first and
+    // the Monday after the second (ADR 0023 §4; parity PLT-38).
+    with_server_at(
+        utc("2026-10-14T09:00:00Z"),
+        |server, ctx, _clock| async move {
+            let sql = "INSERT INTO canteen_days (id, date) \
+                       SELECT 900 + n, (DATE '2026-10-11' + n)::timestamp \
+                       AT TIME ZONE 'Europe/Budapest' \
+                       FROM unnest(ARRAY[0, 1, 7, 8, 14, 15]) AS n";
+            ctx.db.execute_unprepared(sql).await.expect("insert days");
+            let dates = |days: &Value| -> Vec<String> {
+                let days = days.as_array().expect("a list").iter();
+                days.map(|day| day["date"].as_str().expect("a date").to_owned())
+                    .collect()
+            };
+            let this_week = ["2026-10-12", "2026-10-18"];
+            let next_week = ["2026-10-19", "2026-10-25"];
+            assert_eq!(dates(&week(&server, "2026", "42").await), this_week);
+            assert_eq!(dates(&week(&server, "2026", "43").await), next_week);
+            let weeks = current(&server).await;
+            assert_eq!(numbers(&weeks), [(2026, 42), (2026, 43)]);
+            assert_eq!(dates(&weeks[0].2), this_week);
+            assert_eq!(dates(&weeks[1].2), next_week);
         },
     )
     .await;

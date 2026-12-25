@@ -160,10 +160,6 @@ impl RecordRoutes {
         self.assert_both_not_found(server, 9_007_199_254_740_991, "the largest id")
             .await;
         for (query, expected) in [
-            ("limit=0", invalid_limit),
-            ("limit=101", invalid_limit),
-            ("limit=%2B5", invalid_limit),
-            ("limit=", invalid_limit),
             ("before=x&limit=0", invalid_limit),
             (
                 "before=2026-10-05",

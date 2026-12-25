@@ -372,7 +372,7 @@ Repository, delivery, deployment and cut-over work. Items in website_k8s and web
 | PLT-35 | Backstage `catalog-info.yaml` for website-backend3 | new | none | House convention (research: SYNTHESIS §1.16.3) |
 | PLT-36 | Human review of the whole codebase after all slices have merged | new | [0012] | Outside the per-PR loop |
 | PLT-37 | Every backup and rehearsal dump of production MySQL is taken with `mysqldump --lock-all-tables`; production MySQL tables stay untouched until the cut-over; backend2 migration 12 is never applied | new | [0003], [0017] | Backup script and rehearsal tooling (private runbook); checked by [cutover.md](cutover.md) P7 |
-| PLT-38 | Admin hardening in code: `remote_ip` trusting only the router hop, `secure_headers` with the admin CSP, a capped page size on every public list endpoint | new | [0023] | Checked by [cutover.md](cutover.md) P12 |
+| PLT-38 | Admin hardening in code: `remote_ip` trusting only the router hop, `secure_headers` with the admin CSP, a capped page size on every public list endpoint | new | [0023] | What bounds each public list is in `tests/support/public_sizes.rs`, which `tests/requests/public_sizes.rs` checks. [cutover.md](cutover.md) P12 names the tests of every part, and is the check on the live deployment. |
 | PLT-39 | Parity board and `scripts/sync-parity-issues.sh` with its tests | new | [0019], [0012] | Merges after the design PR and before the bootstrap PR opens. Its issue is created closed (ADR 0019 §1). |
 
 ## 22. Counts

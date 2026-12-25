@@ -697,7 +697,14 @@ public DTOs and operations that steps 2 and 5 follow.
    show it (a `limit`). An optional parameter that changes the answer, such
    as the preview `token`, stays out of the base request (`in_base: false`)
    and names the path of the row it is accepted on (`path: Some(...)`, the
-   draft). The suite reports samples that cannot show a rule, then checks
+   draft). `size` says what bounds the route's list (public-api.md section
+   10, `tests/support/public_sizes.rs`). `tests/requests/public_sizes.rs`
+   sends every `ListSize::Paged` route its values of `limit`, with more than
+   100 rows there: when the base request lists other rows than the posts of
+   the busy author or label, add its rows to `fill_the_paged_lists`, or the
+   test fails. A bound of the code names the test that shows it, and a new
+   reason for a list that is returned whole needs ADR 0023 section 4
+   amended. The suite reports samples that cannot show a rule, then checks
    the trailing slash, `POST`, unknown and repeated parameters, `+`
    decoding, CORS, the error envelope, the schema, the twins and the `304`
    of every route, and sends random strings to every parameter.

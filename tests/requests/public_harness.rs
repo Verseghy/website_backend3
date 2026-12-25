@@ -32,8 +32,10 @@ use axum_test::TestServer;
 use backend3::{
     controllers::v1::{
         caching::{NotModifiedCors, cacheable_json, preview_json},
+        menu::ROUTE as MENU_ROUTE,
         openapi::{DOCUMENT_ROUTE, document_json},
         public_layers,
+        site_settings::ROUTE as SETTINGS_ROUTE,
     },
     domain::{
         etag::weak_etag,
@@ -59,9 +61,10 @@ use crate::support::{
     public_rules::{Answer, answer_problems, random_input_failures, route_violations},
     public_samples::{
         QuerySample, ROUTE_SAMPLES, RouteSamples, Rows, Spaced, Spaces, Target, UNKNOWN_PARAMETERS,
-        documented_query_parameters, encode_segment, fill_path, path_parameters, query_string,
-        registry_gaps, unknown_parameters,
+        documented_query_parameters, encode_segment, fill_path, fixtures_of, path_parameters,
+        query_string, registry_gaps, unknown_parameters,
     },
+    public_sizes::{DataBound, ListSize, size_gaps},
     test_server, with_app, with_server,
 };
 
@@ -115,6 +118,7 @@ const PROBE_SAMPLES: RouteSamples = RouteSamples {
     query: &[LIMIT, Q],
     fixtures: &[PROBE_FIXTURE],
     rows: Rows::Twinned,
+    size: ListSize::Paged,
 };
 /// The samples of the probe item route.
 const ITEM_SAMPLES: RouteSamples = RouteSamples {
@@ -123,6 +127,7 @@ const ITEM_SAMPLES: RouteSamples = RouteSamples {
     query: &[LIMIT, Q, TOKEN],
     fixtures: &[PROBE_FIXTURE],
     rows: Rows::Twinned,
+    size: ListSize::Paged,
 };
 
 /// What loading [`PROBE_FIXTURE`] would have written: the twin of row 7,
@@ -939,6 +944,40 @@ fn the_registry_check_finds_every_gap_in_the_fixtures_and_rows() {
     }
 }
 
+#[test]
+fn the_registry_check_finds_a_size_that_the_document_contradicts() {
+    // The probe has a `limit`, so nothing but `Paged` fits it.
+    for size in [ListSize::NoList, ListSize::Whole(DataBound::MenuTree)] {
+        let entry = RouteSamples {
+            size,
+            ..ITEM_SAMPLES
+        };
+        assert_gap(
+            &gaps(&[PROBE_SAMPLES, entry]),
+            PROBE_ITEM,
+            "a route with the parameter `limit` is paged",
+        );
+    }
+    // Neither of these has one. The menu's `200` is an array.
+    let document = probe_document();
+    let gaps = |size, route| size_gaps(size, &document, route);
+    for route in [MENU_ROUTE, SETTINGS_ROUTE] {
+        let paged = gaps(ListSize::Paged, route);
+        assert_eq!(paged.len(), 1, "{paged:?}");
+        assert!(paged[0].contains("needs the documented parameter `limit`"));
+    }
+    let no_list = gaps(ListSize::NoList, MENU_ROUTE);
+    assert_eq!(no_list.len(), 1, "{no_list:?}");
+    assert!(no_list[0].contains("the `200` is an array"));
+    for (size, route) in [
+        (ListSize::Whole(DataBound::MenuTree), MENU_ROUTE),
+        (ListSize::NoList, SETTINGS_ROUTE),
+        (ListSize::NoList, DOCUMENT_ROUTE),
+    ] {
+        assert_eq!(gaps(size, route), Vec::<String>::new(), "{route}");
+    }
+}
+
 /// The entry of the document route, as `ROUTE_SAMPLES` has it.
 const DOCUMENT_SAMPLES: RouteSamples = RouteSamples {
     route: DOCUMENT_ROUTE,
@@ -946,6 +985,7 @@ const DOCUMENT_SAMPLES: RouteSamples = RouteSamples {
     query: &[],
     fixtures: &[],
     rows: Rows::NoIds("the OpenAPI document reads no rows"),
+    size: ListSize::NoList,
 };
 
 #[test]
@@ -1081,8 +1121,10 @@ fn a_parameter_is_set_where_it_is_or_added_at_the_end() {
         (added.uri().as_str(), at),
         ("/api/v1/probe/7?limit=5&q=%C3%BCnnep&token=x", 2)
     );
-    // Only the first pair of a repeated name is set.
+    // Only the first pair of a repeated name is set, and all of them go.
     let repeated = base.with_pair_at(2, ("q", "b"));
+    assert_eq!(repeated.without_param("q").uri(), "/api/v1/probe/7?limit=5");
+    assert_eq!(repeated.without_param("token"), repeated);
     assert_eq!(
         repeated.with_param("q", "a").0.uri(),
         "/api/v1/probe/7?limit=5&q=a&q=b"
@@ -1113,6 +1155,18 @@ fn a_reference_request_starts_from_the_base_on_the_parameters_own_path() {
     assert_eq!(
         broken.reference(0),
         Err("the path of `token`: no sample value for the path parameter {id}".to_owned())
+    );
+}
+
+#[test]
+fn the_fixtures_of_several_entries_are_named_once_in_their_order() {
+    let other = RouteSamples {
+        fixtures: &["Known fixture", PROBE_FIXTURE],
+        ..ITEM_SAMPLES
+    };
+    assert_eq!(
+        fixtures_of(&[PROBE_SAMPLES, other]),
+        [PROBE_FIXTURE, "Known fixture"]
     );
 }
 

@@ -10,13 +10,14 @@
 //!   within one priority the newest first, by id. It is the order of
 //!   [`NoticePriority`]'s variants and never that of the stored codes, which
 //!   as words would put `low` between the other two.
-//! - **A link must be one that a save would have stored**
-//!   ([`super::notices::is_link`], the save's own check, so the two cannot
-//!   drift). The table has no CHECK on the form of `link`, so a row written by
-//!   hand could hold a `javascript:` address, which the site would put into an
-//!   `href`. Such a notice is left out and reported, as the public menu leaves
-//!   out an item with such a link (`super::public_menu`). An empty link is
-//!   none, as it is for a save (SHR-09), so it goes out as `null` (§2.1).
+//! - **A link must have one of the two forms that a save accepts**
+//!   ([`super::notices::is_link`], the save's own check of the form, so the
+//!   two cannot drift). The table has no CHECK on the form of `link`, so a row
+//!   written by hand could hold a `javascript:` address, which the site would
+//!   put into an `href`. Such a notice is left out and reported, as the public
+//!   menu leaves out an item with such a link (`super::public_menu`). An empty
+//!   link is none, as it is for a save (SHR-09), so it goes out as `null`
+//!   (§2.1).
 //! - **An end that has no text of the wire's form** ([`has_wire_form`]), one
 //!   after the year 9999, which no save takes either, is left out and reported
 //!   the same way. That needs an end that chrono can hold. PostgreSQL's
@@ -25,7 +26,10 @@
 //!   answer is a `500` (§7.14).
 //! - **Everything else goes out as it is stored**: the message is plain text
 //!   (§6.11), so nothing here escapes or strips a `<` or a `&`; the site shows
-//!   it as text.
+//!   it as text. The lengths that a save limits
+//!   (`super::notices::MESSAGE_MAX_CHARS`, `super::notices::LINK_MAX_CHARS`)
+//!   are not checked again: a longer text of a row written by hand is no
+//!   danger to the site.
 //!
 //! What is left out because the stored row is wrong, not because an editor
 //! chose it, is in [`PublicNotices::left_out`], for the caller to log. A row
@@ -76,7 +80,7 @@ pub struct PublicNotice {
 /// Why a visible notice is not listed although no editor hid it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LeftOutReason {
-    /// The stored link is none that a save accepts.
+    /// The stored link has neither of the two forms that a save accepts.
     UnusableLink,
     /// The stored end of the visibility has no text of the wire's form.
     UnusableEnd,
@@ -190,6 +194,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::domain::notices::{LINK_MAX_CHARS, MESSAGE_MAX_CHARS, check_link};
 
     /// The instant `text`, RFC 3339.
     fn utc(text: &str) -> DateTime<Utc> {
@@ -301,6 +306,23 @@ mod tests {
             );
         }
         assert_eq!(LeftOutReason::UnusableLink.as_str(), "unusable_link");
+    }
+
+    #[test]
+    fn a_message_or_a_link_longer_than_a_save_takes_goes_out_as_stored() {
+        let row = StoredNotice {
+            message: "é".repeat(MESSAGE_MAX_CHARS + 1),
+            link: Some(format!("/{}", "a".repeat(LINK_MAX_CHARS))),
+            ..stored(3, "high")
+        };
+        assert!(
+            check_link(row.link.as_deref()).is_err(),
+            "a save refuses the length"
+        );
+        let answer = public(vec![row.clone()]);
+        assert_eq!(answer.left_out, []);
+        assert_eq!(answer.notices[0].message, row.message);
+        assert_eq!(answer.notices[0].link, row.link);
     }
 
     #[test]

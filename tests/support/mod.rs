@@ -4,7 +4,8 @@
 //! their own: [`fixtures`], the named fixtures of public-api.md §17.1 with
 //! the soft-deleted twin of every public row (ADR 0011); [`openapi_schema`],
 //! the validation of a body against the served OpenAPI document (ADR 0005
-//! §4); [`public_samples`], the per-route samples of the global suite; and
+//! §4); [`public_samples`], the per-route samples of the global suite;
+//! [`public_sizes`], what bounds the list of each route (ADR 0023 §4); and
 //! [`public_rules`], the global rules of §16.3 that the suite checks.
 //!
 //! - [`safety_net`]: the checks every admin-editable entity runs on its own
@@ -60,6 +61,7 @@ pub mod owned_file_probes;
 pub mod probe_notes;
 pub mod public_rules;
 pub mod public_samples;
+pub mod public_sizes;
 pub mod queued;
 pub mod safety_net;
 pub mod session_refresh;

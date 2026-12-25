@@ -4,7 +4,8 @@
 //!
 //! - `every_public_route_has_registered_samples` fails for a route without
 //!   samples, for samples without a route, and for samples that leave out a
-//!   path parameter or a documented query parameter, so a route that a
+//!   path parameter or a documented query parameter, or whose size does not
+//!   fit the document (`tests/support/public_sizes.rs`), so a route that a
 //!   later slice adds cannot skip the rest.
 //! - `every_public_route_follows_the_global_rules` loads every fixture the
 //!   samples name, at the fixed instant `SUITE_NOW`, and sends each route
@@ -23,15 +24,16 @@
 //!
 //! `OPTIONS` and the other methods are checked for every route by
 //! `tests/requests/public_router.rs`, and the caching rules in depth by
-//! `tests/requests/public_caching.rs`. The rule checks themselves are
-//! tested against faulty probe routes in `tests/requests/public_harness.rs`.
+//! `tests/requests/public_caching.rs`, and the size of every list by
+//! `tests/requests/public_sizes.rs`. The rule checks themselves are tested
+//! against faulty probe routes in `tests/requests/public_harness.rs`.
 
 use crate::support::{
     fixtures::{self, fixture_names},
     openapi_schema::{served_document, unrequired_properties},
     public_routes,
     public_rules::{random_input_failures, route_violations},
-    public_samples::{ROUTE_SAMPLES, registry_gaps, suite_now},
+    public_samples::{ROUTE_SAMPLES, fixtures_of, registry_gaps, suite_now},
     with_server, with_server_at,
 };
 
@@ -39,19 +41,6 @@ use crate::support::{
 /// goes through the whole middleware stack and may query the database, so
 /// the count stays well below proptest's default of 256 per route.
 const RANDOM_CASES: u32 = 96;
-
-/// Every fixture any route's samples name, each once, in registry order.
-fn sample_fixtures() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = Vec::new();
-    for samples in ROUTE_SAMPLES {
-        for fixture in samples.fixtures {
-            if !names.contains(fixture) {
-                names.push(fixture);
-            }
-        }
-    }
-    names
-}
 
 #[tokio::test]
 async fn every_public_route_has_registered_samples() {
@@ -75,7 +64,7 @@ async fn every_public_route_has_registered_samples() {
 #[tokio::test]
 async fn every_public_route_follows_the_global_rules() {
     with_server_at(suite_now(), |server, ctx, _clock| async move {
-        let loaded = fixtures::load(&ctx.db, &sample_fixtures()).await;
+        let loaded = fixtures::load(&ctx.db, &fixtures_of(ROUTE_SAMPLES)).await;
         let document = served_document(&server).await;
         let mut violations = Vec::new();
         for samples in ROUTE_SAMPLES {
@@ -96,7 +85,7 @@ async fn every_public_route_follows_the_global_rules() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_value_of_any_parameter_makes_a_public_route_fail() {
     with_server_at(suite_now(), |server, ctx, _clock| async move {
-        fixtures::load(&ctx.db, &sample_fixtures()).await;
+        fixtures::load(&ctx.db, &fixtures_of(ROUTE_SAMPLES)).await;
         let document = served_document(&server).await;
         let failures: Vec<String> = ROUTE_SAMPLES
             .iter()

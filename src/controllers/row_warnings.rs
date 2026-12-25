@@ -10,12 +10,14 @@
 //! public author for its picture (`v1::posts`, `v1::authors`; public-api.md
 //! §2.3, §6.2, DEC-5d, DEC-5f), the public list of colleagues for a photo
 //! that names no file (`v1::colleagues`, §7.13), and the public menu, the
-//! public notices, the public banners and the public Diáktoll issues for an
-//! item, a notice, a banner or an issue's PDF or cover that no save would have
-//! stored so (`v1::menu`, §7.11; `v1::notices`, §7.14; `v1::banners`, §7.15;
-//! `v1::diaktoll`, §7.17). The admin's post, colleague and author answers do
-//! so for an image value that names no file (`admin::posts`, whose gallery may
-//! hold several, `admin::colleagues`,
+//! public notices, the public banners and the public Diáktoll issues for a
+//! stored value that does not have the form that a save asks of it, such as a
+//! `javascript:` address as a link or a cover that is no image by its name,
+//! but never for a text that is only longer than a save takes (`v1::menu`,
+//! §7.11; `v1::notices`, §7.14; `v1::banners`, §7.15; `v1::diaktoll`,
+//! §7.17). The admin's post, colleague and author answers do so for an
+//! image value that names no file (`admin::posts`, whose gallery may hold
+//! several, `admin::colleagues`,
 //! `admin::authors`). Such a row stays as it is until someone fixes it, so a
 //! warning on every answer would repeat one line for as long: `/api/v1` needs
 //! no session, so any client could fill the log with copies of it, and every

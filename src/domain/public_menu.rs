@@ -19,12 +19,15 @@
 //!   item that someone wrote there by hand is left out and reported.
 //! - **Siblings** are in the order of their position, then of their id, as
 //!   the admin's tree shows them (`super::tree::sibling_order`).
-//! - **A link must be one that a save would have stored**
-//!   ([`is_internal_link`], [`is_external_link`]: the same functions, so the
-//!   two cannot drift). The table has no CHECK on the form of `link`, so a
-//!   row written by hand could hold a `javascript:` address, which the site
-//!   would put into an `href`. Such an item is left out like one without a
-//!   page, and reported.
+//! - **A link must have the form that a save asks of the item's kind**
+//!   ([`is_internal_link`], [`is_external_link`]: the save's own checks of the
+//!   form, so the two cannot drift). The table has no CHECK on the form of
+//!   `link`, so a row written by hand could hold a `javascript:` address,
+//!   which the site would put into an `href`. Such an item is left out like
+//!   one without a page, and reported. The lengths that a save limits
+//!   (`super::menu::NAME_MAX_CHARS`, `super::menu::LINK_MAX_CHARS`) are not
+//!   checked again: a longer text of a row written by hand is no danger to the
+//!   site.
 //!
 //! What is left out because the stored row is wrong, not because of what an
 //! editor chose, is in [`PublicMenu::left_out`], for the caller to log. A row
@@ -90,7 +93,8 @@ pub struct Branch {
 /// Why a live menu item is not shown although no editor hid it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LeftOutReason {
-    /// The stored link is none that a save accepts for the item's kind.
+    /// The stored link does not have the form that a save asks of the item's
+    /// kind.
     UnusableLink,
     /// The item is under an item of the menu's last level.
     TooDeep,
@@ -197,8 +201,8 @@ pub fn public_menu(items: Vec<StoredItem>) -> Result<PublicMenu, BrokenItem> {
 }
 
 /// The item as the public menu shows it, or `None` for one that it leaves
-/// out: a `page_link` without a visible page, or an item whose link no save
-/// accepts, which is added to `left_out`.
+/// out: a `page_link` without a visible page, or an item whose link does not
+/// have the form of its kind, which is added to `left_out`.
 ///
 /// - `item`: the stored item, of a level that the menu shows.
 /// - `left_out`: the items left out so far because of their rows.
@@ -246,7 +250,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::tree::{Sibling, sibling_order};
+    use crate::domain::{
+        menu::{LINK_MAX_CHARS, MenuItemInput},
+        tree::{Sibling, sibling_order},
+    };
 
     /// A live `page_link` to a visible page, whose slug is `page-<id>`.
     fn page_link(id: i64, parent_id: Option<i64>, position: i32) -> StoredItem {
@@ -436,6 +443,20 @@ mod tests {
             assert_eq!(menu.left_out, left_out, "{kind:?} {address:?}");
         }
         assert_eq!(LeftOutReason::UnusableLink.as_str(), "unusable_link");
+    }
+
+    #[test]
+    fn a_link_longer_than_a_save_takes_goes_out_as_stored() {
+        // Only the form is checked again, never the length.
+        let address = format!("/{}", "a".repeat(LINK_MAX_CHARS));
+        let kind = MenuItemKind::InternalLink;
+        assert!(MenuItemInput::check("Menüpont", kind, None, Some(&address)).is_err());
+        let menu = menu(vec![link(1, None, kind, &address)]);
+        assert_eq!(
+            menu.branches[0].root.target,
+            PublicTarget::Internal(address)
+        );
+        assert_eq!(menu.left_out, []);
     }
 
     #[test]

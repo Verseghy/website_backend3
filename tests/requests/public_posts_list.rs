@@ -7,15 +7,16 @@
 //! `Backdated post`, which backend2's deployed keyset `date <= d AND
 //! id < i` skips); `hasPreviousPage` is `false` exactly on the last page;
 //! with `featured=true` the flag reflects the featured posts only; the empty
-//! database gives the empty envelope; and `featured=yes`, `limit=0`,
-//! `limit=101` and `limit=+5` give `400`. Beyond those: the `id DESC`
-//! tie-break of `Same-day posts` and a cursor inside their day; the default
-//! limit of 20 and the range 1 to 100; a cursor's three refusals with
-//! backend2's texts and the check order of §8; a stale cursor and one on a
-//! day without a Budapest midnight; the fields of each item (§6.1), its
-//! author without the introduction and its live labels, the highest id
-//! first; an author in the trash answered as `null` with one warning; and
-//! the number of queries, which does not depend on `limit` (§7.1, point 4).
+//! database gives the empty envelope; and `featured=yes` gives `400`. Beyond
+//! those: the `id DESC` tie-break of `Same-day posts` and a cursor inside
+//! their day; a cursor's three refusals with backend2's texts and the check
+//! order of §8; a stale cursor and one on a day without a Budapest midnight;
+//! the fields of each item (§6.1), its author without the introduction and
+//! its live labels, the highest id first; an author in the trash answered as
+//! `null` with one warning; and the number of queries, which does not depend
+//! on `limit` (§7.1, point 4). The page size without a `limit`, its range and
+//! its refusals are the same for every paged list, so
+//! `tests/requests/public_sizes.rs` has them.
 //!
 //! Every `200` is checked against the schema that the served OpenAPI
 //! document declares, for the headers of §16.2 and for twins. The rules
@@ -44,10 +45,9 @@ use crate::support::{
         posts::{
             BACKDATED, BACKDATED_AUTHOR, BACKDATED_DATE, BACKDATED_NEWER, BACKDATED_NEWER_DATE,
             DATE, EMPTY_BODY, EMPTY_DESCRIPTION, FEATURED_DATES, FEATURED_IDS, GALLERY,
-            GALLERY_AUTHOR, GALLERY_DATE, GALLERY_INDEX_IMAGE, INDEX_IMAGE, KEPT_LABEL,
-            NO_DESCRIPTION, NO_LABELS, NULL_BODY, POST_COLOR, SAME_DAY_AUTHOR, SAME_DAY_DATE,
-            SAME_DAY_IDS, SIX_LABEL_IDS, SIX_LABELS, TRASHED_LABEL_POST, author_name, label_color,
-            label_name, title,
+            GALLERY_AUTHOR, GALLERY_DATE, GALLERY_INDEX_IMAGE, KEPT_LABEL, NO_DESCRIPTION,
+            NO_LABELS, NULL_BODY, POST_COLOR, SAME_DAY_DATE, SAME_DAY_IDS, SIX_LABEL_IDS,
+            SIX_LABELS, TRASHED_LABEL_POST, author_name, label_color, label_name, title,
         },
         twin_ids_in,
     },
@@ -420,56 +420,12 @@ async fn an_empty_list_gives_the_empty_envelope() {
 }
 
 #[tokio::test]
-async fn the_limit_defaults_to_20_and_takes_1_to_100() {
-    with_server(|server, ctx| async move {
-        fixtures::load(&ctx.db, &["Same-day posts"]).await;
-        // 22 more published posts of the same author, one a day, older than
-        // the fixture's: 25 in all.
-        write(
-            &ctx,
-            &format!(
-                "INSERT INTO posts (id, title, color, index_image, author_id, date, published, \
-                 preview_token) \
-                 SELECT 900 + n, 'Tömeges ' || n, '{POST_COLOR}', '{INDEX_IMAGE}', \
-                 {SAME_DAY_AUTHOR}, \
-                 (DATE '2025-05-01' - n)::timestamp AT TIME ZONE 'Europe/Budapest', true, \
-                 'BulkPost' || n \
-                 FROM generate_series(1, 22) AS n"
-            ),
-        )
-        .await;
-        let default = page_of(&server, "").await;
-        assert_eq!(ids_of(&default).len(), 20);
-        assert_eq!(default["pageInfo"]["hasPreviousPage"], true);
-        let one = page_of(&server, "limit=1").await;
-        assert_eq!(ids_of(&one), [SAME_DAY_IDS[2]]);
-        assert_eq!(one["pageInfo"]["hasPreviousPage"], true);
-        let all = page_of(&server, "limit=100").await;
-        assert_eq!(ids_of(&all).len(), 25);
-        assert_eq!(all["pageInfo"]["hasPreviousPage"], false);
-        // Leading zeros are digits (§2.5).
-        assert_eq!(ids_of(&page_of(&server, "limit=003").await).len(), 3);
-        // The first value counts (§2.1).
-        assert_eq!(ids_of(&page_of(&server, "limit=4&limit=0").await).len(), 4);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_refused_parameter_is_its_400_and_the_first_in_the_order_of_section_8_is_reported() {
     with_server(|server, ctx| async move {
         fixtures::load(&ctx.db, &["Same-day posts"]).await;
         let limit = "limit must be an integer between 1 and 100";
         let featured = "featured must be true or false";
         for (query, code, description) in [
-            // §7.1's cases, and the other spellings that are no integer.
-            ("limit=0", "invalid_limit", limit),
-            ("limit=101", "invalid_limit", limit),
-            ("limit=%2B5", "invalid_limit", limit),
-            ("limit=", "invalid_limit", limit),
-            ("limit=-1", "invalid_limit", limit),
-            ("limit=2.0", "invalid_limit", limit),
-            ("limit=%205", "invalid_limit", limit),
             ("featured=yes", "invalid_query", featured),
             ("featured=True", "invalid_query", featured),
             ("featured=1", "invalid_query", featured),

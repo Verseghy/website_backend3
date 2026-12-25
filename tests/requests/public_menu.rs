@@ -12,10 +12,10 @@
 //! (§17.1, `Unlinked page`); two siblings at one position go by their id; a
 //! page's new slug or state is in the next answer, with a new `ETag` (ADR
 //! 0016); an empty menu is `[]`. And rows that the admin refuses but a hand
-//! could write: a third level and a link that no save accepts are left out
-//! and logged once, without their text, and a row that the table's CHECKs
-//! refuse is a `500` whose log line names it. Such rows are written with SQL,
-//! the last after its CHECK is dropped from the test's own database.
+//! could write: a third level and a link in a form that no save accepts are
+//! left out and logged once, without their text, and a row that the table's
+//! CHECKs refuse is a `500` whose log line names it. Such rows are written
+//! with SQL, the last after its CHECK is dropped from the test's own database.
 //!
 //! Every `200` is checked against the schema that the served OpenAPI document
 //! declares and for the headers of §16.2. The rules that every public route

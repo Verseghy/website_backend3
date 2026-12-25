@@ -17,7 +17,9 @@
 //! `500` without a handle and without a database (§8); and the number of
 //! queries, which does not depend on `limit`. The label routes have the same
 //! rules (§7.5), so the checks that name no author are shared with
-//! `tests/requests/public_labels.rs` (`public_record_routes`).
+//! `tests/requests/public_labels.rs` (`public_record_routes`). The page size
+//! and its refusals are the same for every paged list
+//! (`tests/requests/public_sizes.rs`).
 //!
 //! Every `200` is checked against the schema that the served OpenAPI
 //! document declares, for the headers of §16.2 and for twins. The rules
@@ -54,9 +56,9 @@ use crate::support::{
         posts::{
             BACKDATED, BACKDATED_AUTHOR, BACKDATED_NEWER, BUSY_AUTHOR, BUSY_DATES, BUSY_DRAFT,
             BUSY_DRAFT_DATE, BUSY_IDS, BUSY_LABEL, GALLERY, GALLERY_AUTHOR,
-            GALLERY_AUTHOR_DESCRIPTION, IDLE_AUTHOR, INDEX_IMAGE, LEGACY_DRAFT_AUTHOR, POST_COLOR,
-            SAME_DAY_AUTHOR, SAME_DAY_DATE, SAME_DAY_IDS, TRASHED_AUTHOR, TRASHED_AUTHOR_POST,
-            TRASHED_POSTS_AUTHOR, author_name,
+            GALLERY_AUTHOR_DESCRIPTION, IDLE_AUTHOR, LEGACY_DRAFT_AUTHOR, SAME_DAY_AUTHOR,
+            SAME_DAY_DATE, SAME_DAY_IDS, TRASHED_AUTHOR, TRASHED_AUTHOR_POST, TRASHED_POSTS_AUTHOR,
+            author_name,
         },
         twin_id,
     },
@@ -391,39 +393,6 @@ async fn the_items_are_the_items_of_the_post_list_by_that_author() {
         // Among them posts with a label.
         let busy = AUTHORS.page_of(&server, BUSY_AUTHOR, "limit=1").await;
         assert_eq!(busy["items"][0]["labels"][0]["id"], BUSY_LABEL);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn the_limit_defaults_to_20_and_takes_1_to_100() {
-    with_server(|server, ctx| async move {
-        fixtures::load(&ctx.db, &["Same-day posts"]).await;
-        // 101 more published posts of the author, one a day, older than the
-        // fixture's three.
-        write(
-            &ctx,
-            &format!(
-                "INSERT INTO posts (id, title, color, index_image, author_id, date, published, \
-                 preview_token) \
-                 SELECT 900 + n, 'Tömeges ' || n, '{POST_COLOR}', '{INDEX_IMAGE}', \
-                 {SAME_DAY_AUTHOR}, \
-                 (DATE '2025-05-01' - n)::timestamp AT TIME ZONE 'Europe/Budapest', true, \
-                 'BulkPost' || n \
-                 FROM generate_series(1, 101) AS n"
-            ),
-        )
-        .await;
-        for (query, length) in [
-            ("", 20),
-            ("limit=1", 1),
-            ("limit=100", 100),
-            ("limit=007", 7),
-        ] {
-            let page = AUTHORS.page_of(&server, SAME_DAY_AUTHOR, query).await;
-            assert_eq!(ids_of(&page).len(), length, "{query}");
-            assert_eq!(page["pageInfo"]["hasPreviousPage"], true, "{query}");
-        }
     })
     .await;
 }

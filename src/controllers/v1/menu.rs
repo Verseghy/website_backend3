@@ -13,12 +13,13 @@
 //!   `page_link` whose page is hidden or in the trash, is left out with
 //!   everything under it; siblings go by their position, then by their id.
 //! - **A wrong row.** A live item that hangs below the second level, and one
-//!   whose link no save would have stored, such as a `javascript:` address,
-//!   can only come from outside the admin. Each is left out, so that one row
-//!   does not take the menu away, and logged once per row and process
-//!   (`crate::controllers::row_warnings`), without the stored text. A row
-//!   that the table's CHECKs refuse (`domain::public_menu::BrokenItem`) is a
-//!   `500` instead, whose log line names the row.
+//!   whose link does not have the form that a save asks of its kind, such as a
+//!   `javascript:` address, can only come from outside the admin. Each is left
+//!   out, so that one row does not take the menu away, and logged once per row
+//!   and process (`crate::controllers::row_warnings`), without the stored
+//!   text. A row that the table's CHECKs refuse
+//!   (`domain::public_menu::BrokenItem`) is a `500` instead, whose log line
+//!   names the row.
 //! - **No parameters.** Unknown query parameters are ignored (§2.1).
 //! - **Caching** is that of every public `200` (§9): `no-cache` and the weak
 //!   `ETag` of the body (`super::caching::cacheable_json`), so an edit of the

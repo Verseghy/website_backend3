@@ -131,6 +131,7 @@ mod public_search;
 mod public_search_log;
 mod public_search_share;
 mod public_settings;
+mod public_sizes;
 mod request_id;
 pub(crate) mod request_log;
 mod retired_routes;

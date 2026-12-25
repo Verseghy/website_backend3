@@ -426,6 +426,30 @@ mod tests {
     }
 
     #[test]
+    fn the_other_security_headers_match_adr_0023() {
+        // The rest of ADR 0023 §6's table. The request tests compare the
+        // answers with the constant, so the values are written out here.
+        let (csp, others) = ADMIN_SECURITY_HEADERS.split_first().expect("headers");
+        assert_eq!(
+            *csp,
+            ("content-security-policy", ADMIN_CONTENT_SECURITY_POLICY)
+        );
+        assert_eq!(
+            others,
+            [
+                ("x-frame-options", "DENY"),
+                ("referrer-policy", "strict-origin-when-cross-origin"),
+                (
+                    "permissions-policy",
+                    "camera=(), microphone=(), geolocation=(), payment=()"
+                ),
+                ("cross-origin-opener-policy", "same-origin"),
+                ("x-robots-tag", "noindex, nofollow"),
+            ]
+        );
+    }
+
+    #[test]
     fn missing_directory_is_reported_with_path_and_key() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-such-dist");
         let error = check_dist_dir(&path).expect_err("missing");

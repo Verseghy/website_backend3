@@ -48,6 +48,7 @@ use backend3::{
     domain::{etag::weak_etag, v1_params::Limit},
 };
 use loco_rs::app::AppContext;
+use sea_orm::Statement;
 use serde_json::{Value, json};
 
 use super::admin_posts_write::write;
@@ -616,6 +617,23 @@ where
     F: FnOnce(TestServer, Arc<Mutex<Vec<String>>>) -> Fut,
     Fut: Future<Output = ()>,
 {
+    with_recorded_server(ctx, |statement| statement.sql.clone(), test).await;
+}
+
+/// [`with_counted_server`] with another record of each statement than its
+/// SQL, whose values are placeholders.
+///
+/// - `ctx`, `test`: as there.
+/// - `recorded`: what is recorded of a statement; its `to_string()` has the
+///   values in their places.
+pub(super) async fn with_recorded_server<F, Fut>(
+    ctx: &AppContext,
+    recorded: fn(&Statement) -> String,
+    test: F,
+) where
+    F: FnOnce(TestServer, Arc<Mutex<Vec<String>>>) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let uri = ctx.config.database.uri.clone();
     with_second_pool(&uri, 1, |mut pool| async move {
         let statements: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -624,7 +642,7 @@ where
             record
                 .lock()
                 .expect("not poisoned")
-                .push(info.statement.sql.clone());
+                .push(recorded(info.statement));
         });
         let mut counted = ctx.clone();
         counted.db = pool;
@@ -647,10 +665,24 @@ pub(super) async fn statements_of(
     path: &str,
     status: StatusCode,
 ) -> Vec<String> {
+    let (response, sent) = answer_and_statements(server, statements, path).await;
+    assert_eq!(response.status_code(), status, "{path}");
+    sent
+}
+
+/// The answer to one `GET` of `path` and what was recorded of each statement
+/// that it sent; the call empties the record first.
+///
+/// - `server`, `statements`, `path`: as for [`statements_of`].
+pub(super) async fn answer_and_statements(
+    server: &TestServer,
+    statements: &Mutex<Vec<String>>,
+    path: &str,
+) -> (TestResponse, Vec<String>) {
     statements.lock().expect("not poisoned").clear();
     let response = public_get(server, path).await;
-    assert_eq!(response.status_code(), status, "{path}");
-    std::mem::take(&mut *statements.lock().expect("not poisoned"))
+    let sent = std::mem::take(&mut *statements.lock().expect("not poisoned"));
+    (response, sent)
 }
 
 #[tokio::test]

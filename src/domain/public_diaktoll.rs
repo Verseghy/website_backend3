@@ -17,7 +17,7 @@
 //!   cannot drift. The CHECKs of the table hold only the folder, so SQL by
 //!   hand could store `uploads/diaktoll/`, a folder, or a file that is no PDF
 //!   by its name. Such a **PDF** leaves the issue out, as the public menu
-//!   leaves out an item whose link no save accepts (`super::public_menu`):
+//!   leaves out an item whose link has the wrong form (`super::public_menu`):
 //!   `pdf` is never `null`, and an issue without its PDF is nothing to show.
 //!   Such a **cover** is no cover: `null`, the answer of every optional media
 //!   field (§2.3, DEC-5d), and the issue stays.

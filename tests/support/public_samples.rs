@@ -8,7 +8,8 @@
 //! adds the entry of its route in the PR that adds the route, and
 //! `every_public_route_has_registered_samples` fails until it does: for a
 //! route without an entry, for an entry without a route, and for an entry
-//! that leaves out a path or query parameter ([`registry_gaps`]).
+//! that leaves out a path or query parameter or whose size the OpenAPI
+//! document contradicts ([`registry_gaps`]).
 //!
 //! What an entry gives, and why the suite needs each part:
 //!
@@ -41,6 +42,10 @@
 //!   that the twin check of every `200` has something to miss; an empty list
 //!   would pass it with nothing tested. Only a route whose answer has no row
 //!   ids says so, with the reason.
+//! - **Size** ([`ListSize`], `super::public_sizes`): what bounds the route's
+//!   list (§10, ADR 0023 §4), or that it serves none.
+//!   `tests/requests/public_sizes.rs` sends every paged route its limits on
+//!   the base request, without another word in the entry.
 //!
 //! The helpers below turn an entry into request targets. Path values are
 //! percent-encoded as RFC 3986 path segments and query values by the
@@ -49,26 +54,31 @@
 
 use std::collections::BTreeSet;
 
-use backend3::controllers::v1::{
-    archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
-    authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
-    banners::ROUTE as BANNERS_ROUTE,
-    canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
-    colleagues::ROUTE as COLLEAGUES_ROUTE,
-    diaktoll::ROUTE as DIAKTOLL_ROUTE,
-    events::ROUTE as EVENTS_ROUTE,
-    labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
-    menu::ROUTE as MENU_ROUTE,
-    notices::ROUTE as NOTICES_ROUTE,
-    openapi::DOCUMENT_ROUTE,
-    pages::ROUTE as PAGE_ROUTE,
-    posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
-    site_settings::ROUTE as SETTINGS_ROUTE,
+use backend3::{
+    controllers::v1::{
+        archive::{INDEX_ROUTE as ARCHIVE_ROUTE, MONTH_ROUTE as ARCHIVE_MONTH_ROUTE},
+        authors::{POSTS_ROUTE as AUTHOR_POSTS_ROUTE, ROUTE as AUTHOR_ROUTE},
+        banners::ROUTE as BANNERS_ROUTE,
+        canteen::{CURRENT_ROUTE as CANTEEN_CURRENT_ROUTE, ROUTE as CANTEEN_WEEK_ROUTE},
+        colleagues::ROUTE as COLLEAGUES_ROUTE,
+        diaktoll::ROUTE as DIAKTOLL_ROUTE,
+        events::ROUTE as EVENTS_ROUTE,
+        labels::{POSTS_ROUTE as LABEL_POSTS_ROUTE, ROUTE as LABEL_ROUTE},
+        menu::ROUTE as MENU_ROUTE,
+        notices::ROUTE as NOTICES_ROUTE,
+        openapi::DOCUMENT_ROUTE,
+        pages::ROUTE as PAGE_ROUTE,
+        posts::{LIST_ROUTE as POSTS_ROUTE, ROUTE as POST_ROUTE, SEARCH_ROUTE},
+        site_settings::ROUTE as SETTINGS_ROUTE,
+    },
+    domain::public_diaktoll::MAX_ISSUES,
 };
 use chrono::{DateTime, Utc};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use url::form_urlencoded;
+
+use super::public_sizes::{DataBound, ListSize, RequestTest, size_gaps};
 
 /// The value of a query parameter that shows how `+` is decoded, or why the
 /// parameter has none.
@@ -145,6 +155,8 @@ pub struct RouteSamples {
     pub fixtures: &'static [&'static str],
     /// Whether the base answer lists twinned rows.
     pub rows: Rows,
+    /// What bounds the route's list, or that it serves none.
+    pub size: ListSize,
 }
 
 /// Why the `limit` of a paged post list cannot show how `+` is decoded.
@@ -200,6 +212,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &[],
         rows: Rows::NoIds("the OpenAPI document reads no rows"),
+        size: ListSize::NoList,
     },
     // The site settings (public-api.md §7.16): no parameters; the filled
     // record of its fixture.
@@ -212,6 +225,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             "the site settings are one record without an id or a trash (public-api.md §3, \
              §6.13), so no twin exists; tests/requests/public_settings.rs asserts its fields",
         ),
+        size: ListSize::NoList,
     },
     // The newest posts (public-api.md §7.1): `limit=2` in the base request,
     // whose page starts with the newest post that any entry's fixtures write,
@@ -253,6 +267,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         ],
         fixtures: &["Backdated post", "Same-day posts", "Featured posts"],
         rows: Rows::Twinned,
+        size: ListSize::Paged,
     },
     // The search (public-api.md §7.2): `ünnep`, which the two twinned posts
     // `fixtures::posts::SEARCH_TITLE_POST` and `SEARCH_SPLIT_POST` contain;
@@ -290,6 +305,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         ],
         fixtures: &["Search texts"],
         rows: Rows::Twinned,
+        size: ListSize::Paged,
     },
     // One published post (public-api.md §7.3): the post of `Label counts`
     // with six labels (`fixtures::posts::SIX_LABELS`), each also linked to its
@@ -310,6 +326,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         }],
         fixtures: &["Label counts", "Draft with new token"],
         rows: Rows::Twinned,
+        size: ListSize::NoList,
     },
     // One author (public-api.md §7.4): `fixtures::posts::BUSY_AUTHOR`, who
     // has a trashed twin. Not the author of `Gallery`, whose post is newer
@@ -321,6 +338,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
+        size: ListSize::NoList,
     },
     // An author's posts (public-api.md §7.4): the five of
     // `fixtures::posts::BUSY_AUTHOR`, each with its twin.
@@ -330,6 +348,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: BUSY_PAGING,
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
+        size: ListSize::Paged,
     },
     // One label (public-api.md §7.5): `fixtures::posts::BUSY_LABEL`, which has
     // a trashed twin. No query parameters.
@@ -339,6 +358,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
+        size: ListSize::NoList,
     },
     // A label's posts (public-api.md §7.5): the posts of the author's samples,
     // which all have `fixtures::posts::BUSY_LABEL`, as their twins do.
@@ -348,6 +368,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: BUSY_PAGING,
         fixtures: &["Busy author and label"],
         rows: Rows::Twinned,
+        size: ListSize::Paged,
     },
     // The archive's months (public-api.md §7.6): no parameters. A row is a
     // month with a number, not a post, so no id shows whether a twin was
@@ -361,6 +382,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
             "a month of the archive has no id, only the number of its posts; \
              tests/requests/public_archive.rs asserts that the twins are not counted",
         ),
+        size: ListSize::Whole(DataBound::ArchiveIndex),
     },
     // One month's posts (public-api.md §7.7): January 2026, on whose first
     // and last days `Month edges` has a twinned post each. No query
@@ -371,6 +393,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Month edges"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::ArchiveMonth),
     },
     // One ISO week of menus (public-api.md §7.8): ISO week 1 of 2026, whose
     // days of two calendar years the `New-year week` writes, each day and
@@ -381,6 +404,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["New-year week"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::CanteenWeek),
     },
     // This ISO week and the next (public-api.md §7.9): at `SUITE_NOW`, a
     // Wednesday of 2026-W42, the first is the week of the `Weekend row`, whose
@@ -391,6 +415,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Weekend row"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::CurrentCanteenWeeks),
     },
     // One information page (public-api.md §7.12): the page of `Visible page`
     // (`fixtures::pages::VISIBLE_SLUG`), whose trashed twin has the same slug.
@@ -401,6 +426,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Visible page"],
         rows: Rows::Twinned,
+        size: ListSize::NoList,
     },
     // The events on a month's calendar grid (public-api.md §7.10): September
     // 2026, which lists an event that starts in August, before the grid, and
@@ -412,6 +438,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Last grid Sunday", "Across the grid start"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::EventMonth),
     },
     // The menu (public-api.md §7.11): the two roots of `Menu tree` with the
     // items under them, each with its twin, which link the pages of the two
@@ -422,6 +449,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Visible page", "Hard-coded slug", "Menu tree"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::MenuTree),
     },
     // The staff (public-api.md §7.13): colleagues with and without each
     // optional member, each with its twin. No parameters.
@@ -431,6 +459,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Hungarian order", "Categories", "Awards", "Colleague photo"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::ColleagueList),
     },
     // The home page's notices (public-api.md §7.14): at `SUITE_NOW`, the four
     // of `Notices` whose end is still to come or that have none, each with
@@ -441,6 +470,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Notices"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::UnexpiredNotices),
     },
     // The partner banners (public-api.md §7.15): the three of `Banners` that
     // are shown, each with its twin. No parameters.
@@ -450,6 +480,7 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Banners"],
         rows: Rows::Twinned,
+        size: ListSize::Whole(DataBound::PartnerBanners),
     },
     // The issues of the student paper (public-api.md §7.17): the three
     // published ones of `Diáktoll issues`, with and without a cover, each
@@ -460,6 +491,13 @@ pub const ROUTE_SAMPLES: &[RouteSamples] = &[
         query: &[],
         fixtures: &["Diáktoll issues"],
         rows: Rows::Twinned,
+        size: ListSize::Newest {
+            most: MAX_ISSUES,
+            shown_by: RequestTest {
+                file: "public_diaktoll.rs",
+                name: "only_the_100_newest_issues_are_listed_by_one_query_that_caps_them",
+            },
+        },
     },
 ];
 
@@ -674,6 +712,16 @@ impl Target {
         }
     }
 
+    /// The same target without the pairs called `name`.
+    ///
+    /// - `name`: the decoded parameter name, compared exactly.
+    #[must_use]
+    pub fn without_param(&self, name: &str) -> Self {
+        let mut target = self.clone();
+        target.pairs.retain(|(key, _)| key != name);
+        target
+    }
+
     /// The position of the first pair called `name`, if there is one.
     ///
     /// - `name`: the decoded parameter name, compared exactly.
@@ -750,6 +798,23 @@ impl RouteSamples {
         }
         .with_param(sample.name, sample.accepted))
     }
+}
+
+/// Every fixture that the samples of `entries` name, each once, in the order
+/// of the entries.
+///
+/// - `entries`: the routes whose base requests must reach their rows.
+#[must_use]
+pub fn fixtures_of<'a>(entries: impl IntoIterator<Item = &'a RouteSamples>) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for entry in entries {
+        for fixture in entry.fixtures {
+            if !names.contains(fixture) {
+                names.push(fixture);
+            }
+        }
+    }
+    names
 }
 
 /// The names of the query parameters that the operation `GET template`
@@ -916,6 +981,7 @@ fn entry_gaps(entry: &RouteSamples, document: &Value, fixtures: &[&str]) -> Vec<
         ),
         Rows::Twinned | Rows::NoIds(_) => {}
     }
+    gaps.extend(size_gaps(entry.size, document, entry.route));
     gaps
 }
 
