@@ -16,6 +16,9 @@
 //!   has been in the media trash for more than 30 days (ADR 0015 §5).
 //! - [`read_only_queue`]: not a worker, but the queue of a server that starts
 //!   on a read-only database (ADR 0003).
+//! - [`read_count_flush`]: not a worker either, but the loop of a running
+//!   server that adds the public read counts to the database every minute and
+//!   at its end (ADR 0019 §6, public-api.md §15).
 //! - [`queue_table`]: not a worker either, but the set-up of the queue's
 //!   table that `backend3-cli` runs after `db migrate` (ADR 0075), with a
 //!   bound on its wait for a lock (ADR 0076).
@@ -29,4 +32,5 @@ pub mod generate_sitemap;
 pub mod migration_locks;
 pub mod purge_media_trash;
 pub mod queue_table;
+pub mod read_count_flush;
 pub mod read_only_queue;

@@ -1835,8 +1835,8 @@ fn is_live_finder(name: &str) -> bool {
 /// rules 2 and 4 make a model function take its connection or transaction
 /// as an argument, so a function whose signature names none of these reads
 /// no rows: `serve_content` (ADR 0013), which takes the cache and the
-/// metrics family, or the read counter (public-api.md §15), which takes its
-/// in-memory counts. `AppContext` is listed too, although rule 2 keeps it
+/// metrics family, or `ReadCounts::count_read` (public-api.md §15), which adds
+/// to counts in memory. `AppContext` is listed too, although rule 2 keeps it
 /// out of models, because it carries the pool.
 const CONNECTION_TYPES: &[&str] = &[
     "ConnectionTrait",
@@ -2600,7 +2600,7 @@ fn reads_through_another_table_knows_sea_orms_joins_relations_loaders_and_raw_re
 
 /// A model file for the scanner tests: functions that take a connection
 /// in each way a signature can name one, a live-row finder, and functions
-/// that take none, as `serve_content` and the read counter will.
+/// that take none, as `serve_content` and `ReadCounts::count_read` do.
 const SAMPLE_MODELS: &str = r"
     impl Model {
         pub async fn find_by_pid<C: ConnectionTrait>(db: &C, pid: &str) -> ModelResult<Self> {}

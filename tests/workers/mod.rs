@@ -5,3 +5,4 @@ pub mod generate_sitemap;
 pub mod migration_locks;
 pub mod purge_media_trash;
 pub mod queue_table;
+pub mod read_count_flush;

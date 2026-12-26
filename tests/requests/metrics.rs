@@ -28,9 +28,13 @@ use std::{
 use axum::http::{Method, StatusCode};
 use backend3::{
     app::{bind_metrics_listener, serve_until},
-    controllers::metrics::{Metrics, OPENMETRICS_CONTENT_TYPE, runtime::QUEUE_QUERY_TIMEOUT},
+    controllers::{
+        metrics::{Metrics, OPENMETRICS_CONTENT_TYPE, runtime::QUEUE_QUERY_TIMEOUT},
+        v1::read_count::read_counts,
+    },
     domain::runtime_metrics::pool_usage,
     settings::MetricsSettings,
+    workers::read_count_flush::{FLUSH_INTERVAL, FLUSH_LIMITS, FlushFailures, ReadCountFlush},
 };
 use futures_util::future::poll_immediate;
 use loco_rs::app::AppContext;
@@ -48,7 +52,7 @@ use crate::support::{
 };
 
 /// The application's metrics, from the shared store.
-fn shared_metrics(ctx: &AppContext) -> Metrics {
+pub(crate) fn shared_metrics(ctx: &AppContext) -> Metrics {
     ctx.shared_store
         .get::<Metrics>()
         .expect("App::after_context stores the metrics")
@@ -223,6 +227,9 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # HELP backend3_log_lines_dropped Log lines that were not written, because too many \
              were waiting or the write failed.\n\
              # TYPE backend3_log_lines_dropped counter\n\
+             # HELP backend3_read_count_flush_failures Flushes of the public read counts that \
+             did not write everything; the counts wait in memory and the next flush adds them.\n\
+             # TYPE backend3_read_count_flush_failures counter\n\
              # HELP backend3_rich_text_normalized Admin writes whose rich-text body the \
              sanitiser changed (the drift canary), once for each removal rule that changed it, \
              or as unrecorded for a change that no rule recorded.\n\
@@ -256,6 +263,7 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              backend3_login_failures_total{}\n\
              backend3_login_locks_total{target}\n\
              backend3_login_throttled_total{}\n\
+             backend3_read_count_flush_failures_total{}\n\
              backend3_rich_text_normalized_total{rule}\n\
              backend3_rich_text_read_resanitized_total{entity}\n\
              backend3_rich_text_sanitize_failed_total{reason}\n\
@@ -606,7 +614,7 @@ async fn every_app_context_has_its_own_registry() {
 
 /// One HTTP/1.1 GET over a fresh connection that the server closes after
 /// the response, so a graceful shutdown never waits for it.
-async fn http_get(address: SocketAddr, path: &str) -> (u16, String) {
+pub(crate) async fn http_get(address: SocketAddr, path: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(address).await.expect("connect");
     stream
         .write_all(
@@ -649,6 +657,14 @@ async fn serve_until_serves_both_ports_and_still_runs_on_shutdown() {
             router,
             metrics_listener,
             shared_metrics(&ctx),
+            // Its own tests are in tests/workers/read_count_flush.rs.
+            ReadCountFlush::new(
+                ctx.db.clone(),
+                read_counts(&ctx).expect("App::after_context stores the counts"),
+                FlushFailures::default(),
+                FLUSH_INTERVAL,
+                FLUSH_LIMITS,
+            ),
             async move {
                 let _ = stopped.await;
             },
@@ -698,7 +714,7 @@ async fn serve_until_serves_both_ports_and_still_runs_on_shutdown() {
 }
 
 /// Metrics settings on the IPv4 loopback address.
-fn loopback(port: u16) -> MetricsSettings {
+pub(crate) fn loopback(port: u16) -> MetricsSettings {
     MetricsSettings {
         binding: Ipv4Addr::LOCALHOST.into(),
         port,

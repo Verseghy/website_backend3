@@ -20,6 +20,7 @@ pub mod pages;
 pub mod password_reset_tokens;
 pub mod post_labels;
 pub mod posts;
+pub mod public_read_counts;
 pub mod revisions;
 pub mod roles;
 pub mod site_settings;

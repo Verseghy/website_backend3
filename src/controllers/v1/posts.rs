@@ -107,9 +107,10 @@
 //!   draft. No error, warning or metric here repeats it, and
 //!   `crate::controllers::logger` keeps it out of the span that Loco puts
 //!   around every line of the request.
-//! - **Not counted** (§15): no read is counted yet. The slice that adds the
-//!   counter leaves a preview out of it, which [`Shown`] tells apart from the
-//!   answer of a published post.
+//! - **Counted** (§15): a `GET` that answers `200` or `304` is a read of the
+//!   post. The handler only notes the post that it found, and that a token
+//!   opened it, on the [`AnsweredRecord`] of `super::read_count`, whose layer
+//!   sees the final answer; a preview is never counted.
 //! - **The body** goes through the read path of stored rich text,
 //!   `ContentServing::serve_content` (editor.md §8.2, ADR 0013 §6, ADR 0108),
 //!   never the raw column: a body whose integrity tag verifies under the
@@ -191,6 +192,7 @@ use loco_rs::prelude::*;
 use super::{
     caching,
     media::{PublicMedia, public_media},
+    read_count::AnsweredRecord,
     search_connections,
 };
 use crate::{
@@ -1223,6 +1225,7 @@ pub(crate) async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
     RawQuery(raw): RawQuery,
+    answered: AnsweredRecord,
 ) -> HandlerResult {
     let (id, token) = match post_request(id, raw.as_deref()) {
         Ok(request) => request,
@@ -1247,6 +1250,8 @@ pub(crate) async fn show(
     let Some(post) = found(read)? else {
         return Ok(PublicError::new(ErrorCode::NotFound).into_response());
     };
+    // For the read counter (§15), which waits for the final answer.
+    answered.note(post.id, matches!(shown, Shown::Preview { .. }));
     let author = live_author(&ctx.db, &warnings, shown, &post).await?;
     let labels = labels::Model::find_live_of_posts(&ctx.db, &[post.id])
         .await?

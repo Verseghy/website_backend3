@@ -40,9 +40,10 @@
 //!   legacy pages are under the 64 KiB of their old column, about half a
 //!   millisecond a pass at the measured rate, and a longer one takes the
 //!   same path as a post of its length.
-//!
-//! Reads are not counted here yet: the read counter comes with its own slice
-//! (§15).
+//! - **Counted** (§15): a `GET` that answers `200` or `304` is a read of the
+//!   page, under its id, because an editor can change its slug. The handler
+//!   only notes the page that it found on the [`AnsweredRecord`] of
+//!   `super::read_count`, whose layer sees the final answer.
 //!
 //! The operation's published names (docs/design/openapi-spike.md §3, rule
 //! 2): the tag `pages`, the first segment of the path after `/api/v1`, and
@@ -51,7 +52,7 @@
 use axum::extract::rejection::PathRejection;
 use loco_rs::prelude::*;
 
-use super::caching;
+use super::{caching, read_count::AnsweredRecord};
 use crate::{
     controllers::{admin::content_serving, error::HandlerResult},
     domain::v1_params::{self, Rejection},
@@ -157,6 +158,7 @@ fn page(row: pages::VisiblePageRow, content: Option<String>) -> Page {
 pub(crate) async fn show(
     State(ctx): State<AppContext>,
     slug: std::result::Result<Path<String>, PathRejection>,
+    answered: AnsweredRecord,
 ) -> HandlerResult {
     // A path value that axum cannot decode into UTF-8 is no stored slug
     // either (`domain::v1_params`).
@@ -176,6 +178,9 @@ pub(crate) async fn show(
         }
         Err(error) => return Err(error.into()),
     };
+    // For the read counter (§15), which waits for the final answer. A page
+    // has no preview.
+    answered.note(row.id, false);
     // The row is read: no connection is held while the body waits for the
     // sanitiser (ADR 0108 §2).
     let content = match serving

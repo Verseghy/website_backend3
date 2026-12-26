@@ -398,8 +398,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    (`find_live_by_email`, `list_live_page`). A model function that takes no
    connection reads no rows (ADR 0008 rules 2 and 4), so the public API may
    call it under any name: `serve_content` (ADR 0013), which takes the cache
-   and the metrics family, and the read counter (public-api.md section 15),
-   which takes its in-memory counts. The architecture test
+   and the metrics family, and `ReadCounts::count_read` (public-api.md section
+   15), which adds to counts in memory. The architecture test
    (`tests/architecture.rs`) fails when a module under `src/controllers/v1/`
    or `src/dtos/v1/` names an entity, a column, a query trait, an entity
    finder or raw SQL; calls through `crate::models` a function without that
@@ -586,8 +586,13 @@ public DTOs and operations that steps 2 and 5 follow.
    limits in its one query, by a constant of `src/domain/`. The handler reads
    rows only through
    such live-row finders, whose names have the word `live`; it calls
-   `serve_content` for a body and the read counter for a counted read
-   directly, because they take no database connection (recipe 2 step 4).
+   `serve_content` for a body directly, because it takes no database
+   connection (recipe 2 step 4). Only the routes of one post and of one page
+   count reads (public-api.md section 15): their handlers take the
+   `AnsweredRecord` extractor and note the id of the row that they found, and
+   nothing more, because the layer `controllers::v1::read_count::count_reads`
+   decides by the final status. A new route counts nothing unless the
+   maintainer asks for it (`AGENTS.md`, "The public read counts").
 5. **Handler** in `src/controllers/v1/<name>.rs` with `#[utoipa::path(...)]`
    that gives the full `/api/v1/...` path (the module's `ROUTE` constant), a
    `tag` and a unique `operation_id` (openapi-spike.md section 3, rules 2 and

@@ -43,6 +43,7 @@ mod m20261218_070000_diaktoll_issues;
 mod m20261218_080000_notices;
 mod m20261218_200000_posts_content_policy_mac;
 mod m20261221_090000_no_vacuum_truncate;
+mod m20261225_160000_public_read_counts;
 // Generated `mod` lines go above the first line naming `pub struct Migrator`,
 // which is this one, so the doc comment below stays attached to the struct
 // (the `missing_docs` lint requires that).
@@ -82,6 +83,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261218_080000_notices::Migration),
             Box::new(m20261218_200000_posts_content_policy_mac::Migration),
             Box::new(m20261221_090000_no_vacuum_truncate::Migration),
+            Box::new(m20261225_160000_public_read_counts::Migration),
             // inject-above (do not remove this comment)
         ]
     }

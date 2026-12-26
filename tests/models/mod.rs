@@ -64,6 +64,7 @@ mod posts;
 mod posts_preview_token;
 mod posts_trash;
 mod posts_write;
+mod public_read_counts;
 mod reset_links;
 mod revisions;
 mod roles;

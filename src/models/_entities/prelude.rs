@@ -18,6 +18,7 @@ pub use super::pages::Entity as Pages;
 pub use super::password_reset_tokens::Entity as PasswordResetTokens;
 pub use super::post_labels::Entity as PostLabels;
 pub use super::posts::Entity as Posts;
+pub use super::public_read_counts::Entity as PublicReadCounts;
 pub use super::revisions::Entity as Revisions;
 pub use super::roles::Entity as Roles;
 pub use super::site_settings::Entity as SiteSettings;

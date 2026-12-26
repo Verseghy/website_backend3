@@ -105,7 +105,9 @@ mod auth_totp_recovery;
 mod authz_matrix;
 mod error_log;
 mod media_upload;
-mod metrics;
+// Its raw HTTP client also drives the running server of
+// `workers::read_count_flush`.
+pub(crate) mod metrics;
 mod not_found;
 mod openapi;
 mod public_archive;
@@ -126,6 +128,7 @@ mod public_pages;
 mod public_post_preview;
 mod public_posts;
 mod public_posts_list;
+mod public_read_counts;
 mod public_record_routes;
 mod public_router;
 mod public_search;

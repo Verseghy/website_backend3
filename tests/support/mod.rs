@@ -63,6 +63,7 @@ pub mod public_rules;
 pub mod public_samples;
 pub mod public_sizes;
 pub mod queued;
+pub mod read_counts;
 pub mod safety_net;
 pub mod session_refresh;
 pub mod sitemap_xml;
