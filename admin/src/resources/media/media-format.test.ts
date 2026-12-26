@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest"
 
-import { folderSearch, formatSize } from "./media-format"
+import { folderSearch, formatCount, formatSize } from "./media-format"
 
 describe("formatSize", () => {
   it.each([
@@ -15,6 +15,18 @@ describe("formatSize", () => {
     [5000 * 1024 ** 4, "5000 TB"],
   ])("writes %d bytes as %s", (bytes, text) => {
     expect(formatSize(bytes)).toBe(text)
+  })
+})
+
+describe("formatCount", () => {
+  it.each([
+    [0, "0"],
+    [9999, "9999"],
+    [10_000, "10\u00a0000"],
+    [12_345, "12\u00a0345"],
+    [1_234_567, "1\u00a0234\u00a0567"],
+  ])("writes %d as %s", (count, text) => {
+    expect(formatCount(count)).toBe(text)
   })
 })
 

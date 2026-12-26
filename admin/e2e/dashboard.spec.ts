@@ -3,19 +3,28 @@
  * NEW-12, NAV-02; ADR 0019 §6): the seed account, an administrator, sees the
  * waiting drafts and the post statistics, and its links lead to a draft's edit
  * page and to the list of the drafts; a real writer sees the statistics and is
- * not told of the drafts; and an account without a role gets the greeting.
+ * not told of the drafts; a scan of the uploaded files shows what they take, but
+ * not to a secretary; and an account without a role gets the greeting.
  *
  * It needs the seed account and the seeded posts: `LOCO_ENV=e2e cargo loco db
  * seed`. The other spec files write posts in the same database at the same
  * time, and the server keeps the figures for a few minutes, so the tests
  * compare the page with the answer that it got, and rely only on the seeded
  * drafts, which are older than any draft that a test writes. The figures
- * themselves are tested on the server (`tests/models/dashboard.rs`).
+ * themselves are tested on the server (`tests/models/dashboard.rs`,
+ * `tests/workers/scan_media_storage.rs`).
+ *
+ * The test of the uploaded files measures a folder of its own in the media root
+ * of `config/e2e.yaml`, and runs the scan with the server's own command
+ * (`./backend3-cli.ts`).
  */
 import { randomUUID } from "node:crypto"
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
 
 import type { Browser, Page } from "@playwright/test"
 
+import { runTask } from "./backend3-cli.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_POSTS } from "./seed-posts.ts"
 
@@ -27,6 +36,15 @@ const USERS_PATH = "/api/admin/users"
 
 /** The invented password that a new account chooses. */
 const OWN_PASSWORD = "saját jelszó 2027"
+
+/** The media root of `config/e2e.yaml`, whose folders the scan measures. */
+const MEDIA_ROOT = fileURLToPath(
+  new URL("../../target/media/e2e/public/", import.meta.url)
+)
+
+/** How long the server keeps a section's figures (`CACHE_TTL` of
+ * `src/domain/dashboard.rs`), so how long a new scan may stay unseen. */
+const CACHE_MS = 3 * 60_000
 
 /** The titles of the seeded drafts, in the order the seed writes them. */
 const SEED_DRAFTS = SEED_POSTS.filter(([, , , , published]) => !published).map(
@@ -45,6 +63,17 @@ interface Answer {
     readonly months: readonly { readonly posts: number }[]
     readonly authors: { readonly rows: readonly NamedCount[] }
     readonly labels: { readonly rows: readonly NamedCount[] }
+  }
+  /** What the uploaded files take, for an account that may see it. */
+  readonly media_storage?: {
+    readonly measurement: {
+      readonly total_files: number
+      readonly places: readonly {
+        readonly name: string
+        readonly bytes: number
+        readonly files: number
+      }[]
+    } | null
   }
 }
 
@@ -221,6 +250,64 @@ test.describe("the dashboard", () => {
     ).toHaveAttribute("aria-pressed", "true")
   })
 
+  test("shows what the uploaded files take after a scan, and only to an account that manages them", async ({
+    page,
+    browser,
+  }) => {
+    // A figure of before the scan may stay in the server's cache.
+    test.setTimeout(CACHE_MS + 2 * 60_000)
+    const folder = `iranyitopult-${randomUUID().slice(0, 8)}`
+    const path = `${MEDIA_ROOT}${folder}`
+    await mkdir(`${path}/belső`, { recursive: true })
+    try {
+      await writeFile(`${path}/egy.bin`, Buffer.alloc(1024 * 1024))
+      await writeFile(`${path}/belső/kettő.bin`, Buffer.alloc(512 * 1024))
+      await runTask("enqueue_media_storage_scan")
+    } finally {
+      await rm(path, { recursive: true })
+    }
+
+    await signIn(page)
+    const measured = async () => {
+      const answer = await page.request.get(DASHBOARD_PATH)
+      const { media_storage: storage } = (await answer.json()) as Answer
+      return storage?.measurement?.places.find(({ name }) => name === folder)
+    }
+    await expect
+      .poll(measured, { timeout: CACHE_MS + 30_000, intervals: [1000, 5000] })
+      .toEqual({ kind: "folder", name: folder, bytes: 1_572_864, files: 2 })
+
+    const answer = await openDashboard(page)
+    const card = page.getByTestId("media-storage")
+    await expect(
+      card.getByRole("heading", { name: "A feltöltött fájlok mérete" })
+    ).toBeVisible()
+    await expect(card).toContainText(
+      `${String(answer.media_storage?.measurement?.total_files)} fájl`
+    )
+    await expect(card).toContainText(
+      /Mérés: \d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}/
+    )
+    await expect(
+      card.getByRole("row", { name: `${folder} 1,5 MB 2 fájl` })
+    ).toBeVisible()
+
+    // On a phone nothing is wider than the screen.
+    await page.setViewportSize({ width: 320, height: 640 })
+    await expect(card.getByRole("table")).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      )
+    ).toBe(true)
+
+    const secretary = await signInAs(browser, page, ["secretary"])
+    expect(await openDashboard(secretary)).toEqual({})
+    await expect(secretary.getByTestId("dashboard")).toBeVisible()
+    await expect(secretary.getByTestId("media-storage")).toHaveCount(0)
+    await secretary.context().close()
+  })
+
   test("shows a writer the statistics and no word of the drafts", async ({
     page,
     browser,
@@ -228,8 +315,10 @@ test.describe("the dashboard", () => {
     await signIn(page)
     const writer = await signInAs(browser, page, ["writer"])
     const answer = await openDashboard(writer)
-    expect(Object.keys(answer)).toEqual(["post_statistics"])
+    // A writer manages the media too.
+    expect(Object.keys(answer)).toEqual(["post_statistics", "media_storage"])
     await expectStatistics(writer, answer.post_statistics)
+    await expect(writer.getByTestId("media-storage")).toBeVisible()
     await expect(writer.getByTestId("waiting-drafts")).toHaveCount(0)
     await writer.context().close()
   })

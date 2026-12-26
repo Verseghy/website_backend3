@@ -6,7 +6,8 @@
 //! account may see and no word of the others, so `{}` to an account that may
 //! see none, never a `403`. A section that the account may not see is not read
 //! either. The published posts by month, author and label go to `edit posts`,
-//! and the waiting drafts to `edit posts` with `publish posts`.
+//! the waiting drafts to `edit posts` with `publish posts`, and what the
+//! uploads volume holds to `manage media`.
 //!
 //! The months follow the app clock in Budapest. Behind the in-memory cache of
 //! the other configurations the answers are those of the `Null` cache, and a
@@ -42,11 +43,12 @@ use crate::support::{
 /// The route.
 const DASHBOARD: &str = "/api/admin/dashboard";
 
-/// The names of the two sections, as the answer has them.
-const SECTIONS: [&str; 2] = ["waiting_drafts", "post_statistics"];
+/// The names of the sections, as the answer has them.
+const SECTIONS: [&str; 3] = ["waiting_drafts", "post_statistics", "media_storage"];
 
 /// The published post 1 of December 2026 with a label and an author, and the
-/// draft 2 without either.
+/// draft 2 without either; and what the last good scan of the uploads volume
+/// stored, after which one failed.
 const ROWS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
      INSERT INTO authors (id, name) VALUES (7, 'Próba szakkör'); \
      INSERT INTO posts (id, title, date, color, published, author_id, index_image, \
@@ -54,7 +56,11 @@ const ROWS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#
      (1, 'Megjelent', '2026-11-30 23:00+00', '#123456', true, 7, 'index/a.jpg', 'token1', \
       '2026-11-02 08:00+00'), \
      (2, 'Vázlat', NULL, '#123456', false, NULL, NULL, 'token2', '2026-11-03 08:00+00'); \
-     INSERT INTO post_labels (post_id, label_id) VALUES (1, 1)";
+     INSERT INTO post_labels (post_id, label_id) VALUES (1, 1); \
+     INSERT INTO media_storage_scans (id, measured_at, failed_at) VALUES \
+     (1, '2026-12-20 02:30+00', '2026-12-21 02:30+00'); \
+     INSERT INTO media_storage_folders (kind, name, bytes, files) VALUES \
+     ('trash', '', 9, 1), ('root', '', 5, 1), ('folder', 'uploads', 700, 3)";
 
 /// The instant at which the tests start: 22 December 2026 in Budapest.
 fn december() -> DateTime<Utc> {
@@ -95,14 +101,15 @@ fn sections(body: &Value, case: &str) -> Vec<&'static str> {
 async fn viewers(ctx: &AppContext) -> Vec<(User, &'static [&'static str])> {
     let edit = Permission::EditPosts;
     let publish = Permission::PublishPosts;
+    let media = Permission::ManageMedia;
     let others: Vec<_> = Permission::ALL
         .into_iter()
-        .filter(|permission| *permission != edit)
+        .filter(|permission| ![edit, media].contains(permission))
         .collect();
     vec![
         (
             account_with(ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await,
-            &["post_statistics"][..],
+            &["post_statistics", "media_storage"][..],
         ),
         (
             account_with(ctx, "titkar@example.test", &[Role::Secretary], &[], |_| {}).await,
@@ -123,9 +130,14 @@ async fn viewers(ctx: &AppContext) -> Vec<(User, &'static [&'static str])> {
         ),
         (
             granted(ctx, "mindketto@example.test", &[edit, publish]).await,
-            &SECTIONS,
+            &["waiting_drafts", "post_statistics"],
         ),
-        // `publish posts` without `edit posts`, with every other permission.
+        (
+            granted(ctx, "media@example.test", &[media]).await,
+            &["media_storage"],
+        ),
+        // `publish posts` without `edit posts`, with every other permission
+        // but that of the media.
         (granted(ctx, "minden-mas@example.test", &others).await, &[]),
     ]
 }
@@ -192,6 +204,20 @@ async fn the_figures_have_the_documented_form_and_follow_the_app_clock() {
                     "authors": ranking(7, "Próba szakkör"),
                     "labels": ranking(1, "Hírek"),
                 },
+                "media_storage": {
+                    "measurement": {
+                        "measured_at": "2026-12-20T02:30:00Z",
+                        "total_bytes": 714,
+                        "total_files": 5,
+                        "places": [
+                            { "kind": "folder", "name": "uploads", "bytes": 700, "files": 3 },
+                            { "kind": "root", "name": "", "bytes": 5, "files": 1 },
+                            { "kind": "trash", "name": "", "bytes": 9, "files": 1 },
+                        ],
+                        "other_folders": 0,
+                    },
+                    "failed_at": "2026-12-21T02:30:00Z",
+                },
             })
         );
 
@@ -244,10 +270,27 @@ async fn behind_a_warm_cache_every_account_still_gets_its_own_sections() {
 }
 
 #[tokio::test]
+async fn before_the_first_scan_the_media_storage_has_no_figures() {
+    with_server_at(december(), |server, ctx, _clock| async move {
+        let editor = granted(&ctx, "media@example.test", &[Permission::ManageMedia]).await;
+        assert_eq!(
+            body(&read(&server, &ctx, Some(&editor)).await, "no scan"),
+            json!({ "media_storage": { "measurement": null, "failed_at": null } })
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_section_that_the_account_may_not_see_is_not_read() {
     with_server_at(december(), |server, ctx, _clock| async move {
         let viewers = viewers(&ctx).await;
-        write(&ctx, "ALTER TABLE posts RENAME TO posts_away").await;
+        write(
+            &ctx,
+            "ALTER TABLE posts RENAME TO posts_away; \
+             ALTER TABLE media_storage_scans RENAME TO scans_away",
+        )
+        .await;
         for (user, sections) in &viewers {
             let case = format!("{:?}", user.email);
             let response = read(&server, &ctx, Some(user)).await;

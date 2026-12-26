@@ -263,6 +263,7 @@ Large uploads need two limits raised on purpose: Loco's request body limit (2,00
 | Work | How it runs | Decided in |
 |---|---|---|
 | Sitemap (`/storage/sitemap.xml`, from published posts and visible pages) | A Postgres-queue job that the backend3 worker runs after every change of a published post or a visible page (publish, unpublish, trash, restore, slug, visibility, or an edit, which moves its `lastmod`), and writes atomically to the uploads volume; a daily CronJob runs the `enqueue_sitemap` task, which only enqueues the same job as a backstop; the job writes nothing before the import | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md), [ADR 0136](adr/0136-no-sitemap-before-the-import-of-the-posts-and-pages.md) |
+| Media storage (the size and the number of the uploaded files per folder, for the dashboard) | A Postgres-queue job, `ScanMediaStorage`, that the backend3 worker runs, because it has the uploads volume; a daily CronJob is to run the `enqueue_media_storage_scan` task, which only enqueues the job. website_k8s has no such CronJob yet. | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | Legacy import and body normalisation | A backend3 task. A CronJob on hub staging runs it every night against the newest `--lock-all-tables` dump; the maintainer runs it once in the flip. It is idempotent and has a dry-run diff. | [ADR 0017](adr/0017-legacy-data-import-normalisation-and-defect-resolution.md), [data-migration.md](data-migration.md) |
 | Durable background jobs | Loco's Postgres queue | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) |
 
@@ -374,9 +375,16 @@ erDiagram
     string resource PK
     int resource_id PK
   }
+  media_storage_scans {
+    int id PK
+  }
+  media_storage_folders {
+    string kind PK
+    string name PK
+  }
 ```
 
-The diagram shows keys only. ADR 0011 fixes the safety-net tables and ADR 0019 the read-count table. Each of the four release-1 content tables takes its name from the migration of its slice PR: `site_settings`, `banners`, `diaktoll_issues` and `notices` are built under the names shown.
+The diagram shows keys only. ADR 0011 fixes the safety-net tables, and ADR 0019 the read-count table and the two tables of the media storage. Each of the four release-1 content tables takes its name from the migration of its slice PR: `site_settings`, `banners`, `diaktoll_issues` and `notices` are built under the names shown.
 
 | Entity | Holds | Notes | Decided in |
 |---|---|---|---|
@@ -393,6 +401,7 @@ The diagram shows keys only. ADR 0011 fixes the safety-net tables and ADR 0019 t
 | Audit columns, `deleted_at`, `revisions`, `activity_log` | The safety net | One generic soft-delete convention, one revisions table of JSON snapshots and one append-only activity log for every admin-editable entity. | [ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) |
 | `notices`, `banners`, `site_settings`, `diaktoll_issues` | Release-1 additions | Each with an admin screen and a public read endpoint; `banners` holds the partner banners. | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | `public_read_counts` | Dashboard read counts | Daily public API reads per post and page (day, resource, resource_id, reads); no cookies, no IP or user agent. No foreign key: a permanently deleted record keeps its counts. Nothing deletes a row today. Added to every 60 seconds and at shutdown ([public-api.md](public-api.md) §15). | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
+| `media_storage_scans`, `media_storage_folders` | Dashboard media storage | What the daily scan of the uploads volume measured: the size and the number of the files in each folder at the top of the served tree, beside them and in the media trash, and when the last good and the last failed scan began. | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | Loco's queue table | Durable jobs | Created by Loco's Postgres queue, at every start and by `backend3-cli db migrate` after the migrations, whose set-up waits at most 2 s for its locks (ADR 0076). | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0075](adr/0075-loco-s-job-queue-table-set-up-after-the-migrations.md), [ADR 0076](adr/0076-a-bounded-lock-wait-for-the-job-queue-s-set-up-after-the-mig.md) |
 
 Not carried over: the Laravel bookkeeping table, password reset rows, remember-me tokens, the newsletter table, the page template and "extras" machinery, and the old `deleted_at` columns that were never written (the generic soft-delete convention replaces them). Media files stay on the uploads volume under their existing paths ([ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md)).

@@ -10,6 +10,7 @@ mod diaktoll_issues;
 mod dishes;
 mod events;
 mod labels;
+mod media_storage;
 mod menu_items;
 mod notices;
 mod pages;

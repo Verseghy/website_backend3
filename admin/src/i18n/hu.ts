@@ -1883,7 +1883,7 @@ export const hu = {
     welcome: "Üdv a Verseghy-adminban!",
     // For every account, also for one that sees no figure below it.
     intro: "A menüben azt találod, amihez jogosultságod van.",
-    // Under the figures, which the server keeps for a few minutes.
+    // Under the figures of the posts, which the server keeps for a few minutes.
     age: "Az adatok néhány percesek is lehetnek.",
     // The drafts that wait for somebody who may publish them.
     drafts: {
@@ -1911,6 +1911,37 @@ export const hu = {
       // How many more have a post beside the ones that the table names.
       other_authors: "És még %{smart_count} szerző",
       other_labels: "És még %{smart_count} címke",
+    },
+    // What the uploaded files take, measured once a day. `size` is a size of
+    // the media library, as „1,7 GB”, and `files` a written number of files,
+    // as „12 345”.
+    media: {
+      title: "A feltöltött fájlok mérete",
+      total: "Összesen %{size}, %{files} fájl",
+      measured: "Mérés: %{date}",
+      not_measured:
+        "Még nincs adat. A szerver naponta egyszer méri meg a fájlokat.",
+      failed:
+        "A legutóbbi mérés (%{date}) nem sikerült, ezért az adatok régebbiek.",
+      // No earlier measurement has succeeded either.
+      failed_without_figures:
+        "Még nincs adat, mert a legutóbbi mérés (%{date}) nem sikerült. A szerver naponta egyszer méri meg a fájlokat.",
+      by_folder: "Mappánként",
+      folder: "Mappa",
+      size: "Méret",
+      files: "Fájlok száma",
+      file_count: "%{files} fájl",
+      // The folders that the admin itself writes, by their names on the
+      // volume; any other shows its own name.
+      folders: {
+        uploads: "Médiatár",
+        posts_images: "Bejegyzések képei",
+        colleagues_images: "Munkatársak képei",
+        authors_images: "Szerzők képei",
+      },
+      // The files that lie in no folder, such as the sitemap.
+      root: "Mappán kívüli fájlok",
+      other_folders: "És még %{smart_count} mappa",
     },
   },
   // The sign-in screens and the sign-out of ADR 0006 (ADR 0021 §2's `auth.*`

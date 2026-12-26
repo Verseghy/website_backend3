@@ -10,6 +10,9 @@
 //! **The waiting drafts** are the live posts that are not published, counted,
 //! with the ten that were created first.
 //!
+//! **The media storage** is what the last scans of the uploads volume have
+//! stored; `tests/workers/scan_media_storage.rs` tests the scans.
+//!
 //! **The cache** (ADR 0016 §2): the answers are the same with the `Null` cache
 //! and with the in-memory one, which then answers without the database; every
 //! insert has its expiry; a cache whose reads fail is a miss with a warning;
@@ -18,9 +21,12 @@
 //! Every name is invented.
 
 use backend3::{
-    domain::dashboard::{
-        CACHE_TTL, NamedCount, PostStatistics, Ranking, StatisticsWindow, WAITING_DRAFTS_KEY,
-        WaitingDraft, WaitingDrafts,
+    domain::{
+        dashboard::{
+            CACHE_TTL, MEDIA_STORAGE_KEY, NamedCount, PostStatistics, Ranking, StatisticsWindow,
+            WAITING_DRAFTS_KEY, WaitingDraft, WaitingDrafts,
+        },
+        media_storage::MediaStorage,
     },
     models::{dashboard, posts::Model},
 };
@@ -271,8 +277,48 @@ async fn the_live_drafts_wait_the_oldest_first() {
     .await;
 }
 
-/// Both sections through `cache`.
-async fn read(db: &DatabaseConnection, cache: &Cache) -> (PostStatistics, WaitingDrafts) {
+/// What two scans of the uploads volume have stored: the figures of the first,
+/// of 24 December 2026, and that the second, a day later, failed.
+const SCANS: &str = "INSERT INTO media_storage_scans (id, measured_at, failed_at) VALUES \
+     (1, '2026-12-24 02:30+00', '2026-12-25 02:30+00'); \
+     INSERT INTO media_storage_folders (kind, name, bytes, files) VALUES \
+     ('trash', '', 9, 1), ('folder', 'uploads', 700, 3), ('folder', 'pages', 30, 2)";
+
+/// The total of the media storage's figures.
+fn stored_bytes(storage: &MediaStorage) -> Option<i64> {
+    storage
+        .measurement
+        .as_ref()
+        .map(|measurement| measurement.total_bytes)
+}
+
+#[tokio::test]
+async fn the_media_storage_is_what_the_last_scans_stored() {
+    with_app(|_router, ctx| async move {
+        let read = || dashboard::media_storage(&ctx.db, &ctx.cache);
+        let storage = read().await.expect("the media storage");
+        assert_eq!(storage, MediaStorage::default(), "no scan yet");
+        write(&ctx.db, SCANS).await;
+        let storage = read().await.expect("the media storage");
+        assert_eq!(storage.failed_at, Some(at("2026-12-25T02:30:00Z")));
+        let measurement = storage.measurement.expect("figures");
+        assert_eq!(measurement.measured_at, at("2026-12-24T02:30:00Z"));
+        let names: Vec<_> = measurement
+            .places
+            .iter()
+            .map(|place| (place.name.as_str(), place.bytes, place.files))
+            .collect();
+        assert_eq!(names, [("uploads", 700, 3), ("pages", 30, 2), ("", 9, 1)]);
+        assert_eq!((measurement.total_bytes, measurement.total_files), (739, 6));
+    })
+    .await;
+}
+
+/// Every section through `cache`.
+async fn read(
+    db: &DatabaseConnection,
+    cache: &Cache,
+) -> (PostStatistics, WaitingDrafts, MediaStorage) {
     (
         dashboard::post_statistics(db, cache, &window())
             .await
@@ -280,6 +326,9 @@ async fn read(db: &DatabaseConnection, cache: &Cache) -> (PostStatistics, Waitin
         dashboard::waiting_drafts(db, cache)
             .await
             .expect("the drafts"),
+        dashboard::media_storage(db, cache)
+            .await
+            .expect("the media storage"),
     )
 }
 
@@ -287,18 +336,27 @@ async fn read(db: &DatabaseConnection, cache: &Cache) -> (PostStatistics, Waitin
 async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_database() {
     with_app(|_router, ctx| async move {
         write(&ctx.db, ROWS).await;
+        write(&ctx.db, SCANS).await;
         let without = read(&ctx.db, &null_cache()).await;
         assert_eq!((without.0.months[0].posts, without.1.total), (2, 1));
+        assert_eq!(stored_bytes(&without.2), Some(739));
         let cache = memory_cache();
         // The first read fills the cache; the second comes from it.
         assert_eq!(read(&ctx.db, &cache).await, without);
         assert_eq!(read(&ctx.db, &cache).await, without);
 
-        // Once a post is published, the database answers something else, and
-        // the cache goes on answering what it keeps until its expiry.
+        // Once a post is published and the volume is measured again, the
+        // database answers something else, and the cache goes on answering what
+        // it keeps until its expiry.
         write(&ctx.db, "UPDATE posts SET published = true WHERE id = 8").await;
+        write(
+            &ctx.db,
+            "DELETE FROM media_storage_folders WHERE kind = 'trash'",
+        )
+        .await;
         let after = read(&ctx.db, &null_cache()).await;
         assert_eq!((after.0.months[0].posts, after.1.total), (3, 0));
+        assert_eq!(stored_bytes(&after.2), Some(730));
         assert_eq!(read(&ctx.db, &cache).await, without);
     })
     .await;
@@ -347,6 +405,7 @@ async fn every_insert_has_its_expiry_and_a_cache_that_fails_is_a_miss() {
         let inserts = [
             (window().cache_key(), Some(CACHE_TTL)),
             (WAITING_DRAFTS_KEY.to_owned(), Some(CACHE_TTL)),
+            (MEDIA_STORAGE_KEY.to_owned(), Some(CACHE_TTL)),
         ];
         let driver = Recording::default();
         let cache = Cache::new(Box::new(driver.clone()));
@@ -363,7 +422,7 @@ async fn every_insert_has_its_expiry_and_a_cache_that_fails_is_a_miss() {
             .iter()
             .filter(|(text, _)| text.contains("could not read a dashboard section"))
             .collect();
-        assert_eq!(misses.len(), 2, "one warning for each section: {lines:?}");
+        assert_eq!(misses.len(), 3, "one warning for each section: {lines:?}");
         for (text, line) in misses {
             assert_eq!(line["level"], "WARN", "{text}");
         }
@@ -385,8 +444,14 @@ async fn a_failed_read_is_an_error_and_is_not_cached() {
         assert!(dashboard::waiting_drafts(&ctx.db, &cache).await.is_err());
         write(&ctx.db, "ALTER TABLE posts_away RENAME TO posts").await;
         write(&ctx.db, ROWS).await;
-        let (statistics, drafts) = read(&ctx.db, &cache).await;
+        let scans = |from, to| format!("ALTER TABLE {from} RENAME TO {to}");
+        write(&ctx.db, &scans("media_storage_scans", "scans_away")).await;
+        assert!(dashboard::media_storage(&ctx.db, &cache).await.is_err());
+        write(&ctx.db, &scans("scans_away", "media_storage_scans")).await;
+        write(&ctx.db, SCANS).await;
+        let (statistics, drafts, storage) = read(&ctx.db, &cache).await;
         assert_eq!((statistics.months[0].posts, drafts.total), (2, 1));
+        assert_eq!(stored_bytes(&storage), Some(739));
     })
     .await;
 }

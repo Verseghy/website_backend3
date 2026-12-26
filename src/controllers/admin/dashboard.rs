@@ -58,8 +58,14 @@ pub async fn show(State(ctx): State<AppContext>, session: AdminSession) -> Handl
     } else {
         None
     };
+    let media_storage = if shown(Section::MediaStorage) {
+        Some(dashboard::media_storage(&ctx.db, &ctx.cache).await?.into())
+    } else {
+        None
+    };
     Ok(format::json(DashboardResponse {
         waiting_drafts,
         post_statistics,
+        media_storage,
     })?)
 }

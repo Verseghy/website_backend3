@@ -14,6 +14,8 @@ pub mod events;
 pub mod labels;
 pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;
+pub mod media_storage_folders;
+pub mod media_storage_scans;
 pub mod menu_items;
 pub mod notices;
 pub mod pages;

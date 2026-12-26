@@ -1213,15 +1213,15 @@ apart (ADR 0016 §4).
 3. **Idempotent**: two runs give the same result as one, because the
    `CronJob` retries a failed run. A task that needs the uploads volume only
    enqueues a job for the worker (ADR 0015 §3), as
-   `enqueue_media_trash_purge` and `enqueue_sitemap` do. The one task that
-   reads the volume itself, `orphan_sweep`, runs by hand in a backend3 pod,
-   which mounts it, never as a `CronJob`, and it too only lists the files
-   and leaves their removal to the `DeleteOwnedFiles` job (research:
-   DECISIONS R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
-   runs by hand too, in staging's backend3 pod and never on production
-   (ADR 0113), and `seed_release1`, which stores the partner banners'
-   pictures, runs by hand in a backend3 pod right after the import (ADR
-   0142).
+   `enqueue_media_trash_purge`, `enqueue_sitemap` and
+   `enqueue_media_storage_scan` do. The one task that reads the volume
+   itself, `orphan_sweep`, runs by hand in a backend3 pod, which mounts it,
+   never as a `CronJob`, and it too only lists the files and leaves their
+   removal to the `DeleteOwnedFiles` job (research: DECISIONS R31 (D141)).
+   `staging_seed`, which stores the pictures of its posts there, runs by hand
+   too, in staging's backend3 pod and never on production (ADR 0113), and
+   `seed_release1`, which stores the partner banners' pictures, runs by hand
+   in a backend3 pod right after the import (ADR 0142).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
@@ -1538,7 +1538,9 @@ this recipe follows.
    does not fail (ADR 0016, "What must be true").
 5. **Outcome**: a job that works on a row records its outcome there
    (ADR 0016 §3), and a reconciliation task re-enqueues the rows still
-   marked as not done. A job whose work is files (`DeleteOwnedFiles`,
+   marked as not done. A job that measures something (`ScanMediaStorage`)
+   writes its result, and on a failure only that it failed, so that the last
+   good result stays. A job whose work is files (`DeleteOwnedFiles`,
    `PurgeMediaTrash`, `GenerateSitemap`) has no row to mark: its outcome is the
    state of the files, a failure leaves only orphans that nothing refers to
    (ADR 0011 §6) or, for `GenerateSitemap`, the last whole sitemap, which may

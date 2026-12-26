@@ -256,6 +256,27 @@ constraint login_throttle_addresses.login_throttle_addresses_failed_at_has_no_nu
 constraint login_throttle_addresses.login_throttle_addresses_pkey: PRIMARY KEY (address)
 index login_throttle_addresses.login_throttle_addresses_pkey: CREATE UNIQUE INDEX login_throttle_addresses_pkey ON public.login_throttle_addresses USING btree (address)
 
+table media_storage_folders
+column media_storage_folders.kind: text NOT NULL
+column media_storage_folders.name: text NOT NULL
+column media_storage_folders.bytes: bigint NOT NULL
+column media_storage_folders.files: bigint NOT NULL
+constraint media_storage_folders.media_storage_folders_bytes_not_negative: CHECK ((bytes >= 0))
+constraint media_storage_folders.media_storage_folders_files_not_negative: CHECK ((files >= 0))
+constraint media_storage_folders.media_storage_folders_kind_known: CHECK ((kind = ANY (ARRAY['folder'::text, 'root'::text, 'trash'::text])))
+constraint media_storage_folders.media_storage_folders_only_a_folder_has_a_name: CHECK (((kind = 'folder'::text) = (name <> ''::text)))
+constraint media_storage_folders.media_storage_folders_pkey: PRIMARY KEY (kind, name)
+index media_storage_folders.media_storage_folders_pkey: CREATE UNIQUE INDEX media_storage_folders_pkey ON public.media_storage_folders USING btree (kind, name)
+
+table media_storage_scans
+column media_storage_scans.id: bigint NOT NULL
+column media_storage_scans.measured_at: timestamp with time zone
+column media_storage_scans.failed_at: timestamp with time zone
+constraint media_storage_scans.media_storage_scans_has_an_outcome: CHECK (((measured_at IS NOT NULL) OR (failed_at IS NOT NULL)))
+constraint media_storage_scans.media_storage_scans_pkey: PRIMARY KEY (id)
+constraint media_storage_scans.media_storage_scans_single_row: CHECK ((id = 1))
+index media_storage_scans.media_storage_scans_pkey: CREATE UNIQUE INDEX media_storage_scans_pkey ON public.media_storage_scans USING btree (id)
+
 table menu_items
 column menu_items.created_at: timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
 column menu_items.updated_at: timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
