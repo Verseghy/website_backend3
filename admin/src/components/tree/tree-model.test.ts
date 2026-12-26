@@ -4,7 +4,8 @@
  * order, depths and whether they are the records' own, the way to a node and
  * the depth cap, with properties over arbitrary rows, including rows whose
  * parent is missing and cycles, which the server's rules forbid but the
- * model must survive; and the part of an HTML id that a node's key gives,
+ * model must survive; the parent that the rows give a record, the one that a
+ * move has just given it included; and the part of an HTML id that a node's key gives,
  * which must be safe in an ARIA id list and never shared by two keys.
  */
 import fc from "fast-check"
@@ -15,12 +16,14 @@ import {
   buildTree,
   canHaveChildren,
   compareSiblings,
+  parentInTree,
   treeIdPart,
   treeKey,
   type BuiltTree,
   type TreeNode,
   type TreeRecord,
 } from "./tree-model"
+import { moveInTree } from "./tree-moves"
 
 /** A test row: a tree record with a name. */
 interface Row extends TreeRecord {
@@ -409,6 +412,49 @@ describe("compareSiblings", () => {
           })
         }
       )
+    )
+  })
+})
+
+describe("parentInTree", () => {
+  it("gives the parent's row, null on the top level, and undefined when the rows do not tell", () => {
+    const rows = [row(1, null, 0), row(2, 1, 0), row(3, 9, 0)]
+    expect(parentInTree(rows, 2)).toBe(rows[0])
+    expect(parentInTree(rows, "2")).toBe(rows[0])
+    expect(parentInTree(rows, 1)).toBeNull()
+    // Its parent is not among the rows, nor is the record itself.
+    expect(parentInTree(rows, 3)).toBeUndefined()
+    expect(parentInTree(rows, 4)).toBeUndefined()
+    expect(parentInTree([], 1)).toBeUndefined()
+  })
+
+  it("gives the parent that a move has just given the record", () => {
+    const rows = [row(1, null, 0), row(2, 1, 0), row(3, null, 1)]
+    const under = moveInTree(rows, 2, 3, 0, undefined)
+    expect(under && parentInTree(under, 2)).toMatchObject({ id: 3 })
+    const top = moveInTree(rows, 2, null, 0, undefined)
+    expect(top && parentInTree(top, 2)).toBeNull()
+  })
+
+  it("gives the row above the record's node in a tree without gaps and cycles", () => {
+    // Each row's parent is an earlier one, or none.
+    const rowsOf = fc
+      .array(fc.option(fc.nat()), { minLength: 1, maxLength: 12 })
+      .map((parents) =>
+        parents.map((parent, id) =>
+          row(id, parent === null || id === 0 ? null : parent % id, id)
+        )
+      )
+    fc.assert(
+      fc.property(rowsOf, (rows) => {
+        const { parents } = buildTree(rows)
+        for (const { id } of rows) {
+          const parent = parentInTree(rows, id)
+          expect(parent == null ? parent : treeKey(parent.id)).toBe(
+            parents.get(treeKey(id))
+          )
+        }
+      })
     )
   })
 })

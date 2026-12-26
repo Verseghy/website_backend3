@@ -17,7 +17,10 @@
  *   „Felső szint” first and every item that the menu's two levels would not
  *   let take an item disabled. An edit never moves an item, so the edit
  *   page shows its menücsoport without an input; the tree's „Fel”, „Le”,
- *   „Beljebb” and „Kijjebb” move it.
+ *   „Beljebb” and „Kijjebb”, or a drag in it, move it. The page names the
+ *   menücsoport that the tree beside it shows the item under
+ *   (`useTreeParent`), so a move changes that row and nothing else of the
+ *   form.
  *
  * `required()` gives the name and the link the marker (SHR-07); the page
  * picker shows it too, and its help text says it. Every other rule is the
@@ -35,6 +38,7 @@ import {
   type CreateProps,
   type EditProps,
 } from "@/components/admin"
+import { useTreeParent } from "@/components/tree/tree-queries"
 import { TreeParentInput } from "@/components/tree/TreeParentInput"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
@@ -119,18 +123,29 @@ function TargetInput() {
  *   before the item is read.
  */
 function FixedParent() {
-  const t = useT()
   const item = useRecordContext<MenuItemResponse>()
-  if (item === undefined) {
-    return null
-  }
+  return item === undefined ? null : <ParentOf item={item} />
+}
+
+/**
+ * The row of {@link FixedParent}, once the item is read.
+ *
+ * @param props.item - the item. Its `parent_name` is where the item was when
+ *   it was read, so it counts only while the tree does not tell, such as
+ *   before the tree's first answer.
+ * @returns the row.
+ */
+function ParentOf({ item }: { readonly item: MenuItemResponse }) {
+  const t = useT()
+  const parent = useTreeParent<MenuItemResponse>(MENU_ITEMS_RESOURCE, item.id)
+  const name = parent === undefined ? item.parent_name : parent?.name
   return (
     <dl className="flex flex-col gap-1">
       <dt className="text-sm font-medium">
         {t("resources.menu_items.fields.parent_id")}
       </dt>
       <dd className="wrap-anywhere">
-        {item.parent_name ?? t("resources.menu_items.top_level")}
+        {name ?? t("resources.menu_items.top_level")}
       </dd>
       <dd className="text-sm text-muted-foreground">
         {t("resources.menu_items.help.parent_fixed")}

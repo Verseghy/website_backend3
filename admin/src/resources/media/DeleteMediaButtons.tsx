@@ -54,6 +54,7 @@ import {
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { MediaDeleteOutcome } from "@/data-provider/media-methods"
 import { useT } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { showBulkDeleteOutcome } from "@/resources/trash/DeleteSelectedButton"
 import { readListsAgain } from "@/resources/trash/trash-cache"
@@ -139,7 +140,7 @@ function useMediaDelete(paths: readonly string[], onDone: () => void) {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    gcTime: 0,
+    gcTime: MUTATION_GC_TIME,
     mutationFn: () => dataProvider.deleteMedia(MEDIA_RESOURCE, { paths }),
     onSuccess: ({ data }) => {
       // ra-core answers a call that ended in a sign-out with `{ data: {} }`.

@@ -166,7 +166,10 @@ ADR 0005 (bindings) before changing anything here.
   a cycle rules its move out: the move shows at once, the server's tree
   replaces it, a refused one is put back with its message, and the focus
   stays on the node's buttons, also when the node is mounted anew under
-  another parent.
+  another parent. An open edit form names its record's parent as the tree has
+  it (`useTreeParent` of `tree-queries.ts`), never from the open record, which
+  a move does not read again: a new reading would reset the form and the
+  stale-save check with it.
   Behind the same gate every node has a handle to drag it by
   (`TreeDragParts.tsx`, `use-tree-drag.ts`), and a drop is the same move,
   through the same `useTreeMove`: `tree-drop.ts` turns the pointer's height
@@ -287,11 +290,20 @@ ADR 0005 (bindings) before changing anything here.
   The button of a dialog sends nothing once the dialog is closed, because it
   fades out with it: its handler returns early then, or its form is taken out
   of the closed dialog. react-query's `reset()` of a mutation that is under
-  way, as a dialog that forgets its answer calls it, drops that `onSettled`,
-  and the button would stay closed for good (`users/CredentialButtons.tsx`).
+  way drops that `onSettled`, and the button would stay closed for good, so a
+  dialog that forgets its answer keeps it in a state of its own
+  (`users/CredentialButtons.tsx`).
   A request that states where a record goes needs none of this
   (`ListOrderButtons.tsx`, `src/components/tree/MoveButtons.tsx`). A new
   button of this kind gets its row in `src/resources/second-press.test.tsx`.
+  The mutation's `gcTime` is `MUTATION_GC_TIME`
+  (`src/resources/mutation-gc-time.ts`), never 0, with which react-query looks
+  after a request without an answer again and again without a pause once its
+  screen is gone; the row for that is in `unanswered-mutations.test.tsx`. An
+  answer that is a secret goes straight to what shows it, not into the
+  mutation's result, and nowhere once that is gone: a plain `setQueryData`
+  makes the query of a closed form anew and keeps it for minutes
+  (`posts/PostLink.tsx`).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the

@@ -38,6 +38,7 @@ import type { PageResponse } from "@/bindings/PageResponse"
 import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { usePressOnce } from "@/resources/use-press-once"
 
@@ -67,7 +68,7 @@ function CloneButton({ page }: { readonly page: PageResponse }) {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    gcTime: 0,
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async (id: Identifier) => {
       const { data } = await dataProvider.clone(PAGES_RESOURCE, { id })
       return data

@@ -7,7 +7,8 @@
  * post, a new post, the question before a new preview link, the new link,
  * which forgets the copy of the old one, the refusal of a post published
  * meanwhile, a link that cannot be read, and that neither link stays in the
- * query or the mutation cache once the form is left.
+ * query or the mutation cache once the form is left, also when the new one
+ * comes only then.
  * What the routes do is the server's (`tests/requests/admin_posts_links.rs`,
  * and `e2e/post-forms.spec.ts` against backend3).
  */
@@ -30,6 +31,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { refusal } from "@/test/labels-admin"
+import { held } from "@/test/saved-form"
 
 /** An invented draft with an author. */
 const DRAFT: PostResponse = {
@@ -222,6 +224,21 @@ async function openPublishing() {
   })
   await userEvent.click(tab)
   return within(screen.getByRole("tabpanel"))
+}
+
+/**
+ * Asks for a new preview link and says yes to the question.
+ *
+ * @param panel - the queries of {@link openPublishing}.
+ */
+async function askForNewLink(
+  panel: Awaited<ReturnType<typeof openPublishing>>
+): Promise<void> {
+  await userEvent.click(
+    await panel.findByRole("button", { name: link.regenerate })
+  )
+  const dialog = within(await screen.findByRole("dialog"))
+  await userEvent.click(dialog.getByRole("button", { name: link.regenerate }))
 }
 
 /** How often the post's activity was read. */
@@ -487,22 +504,71 @@ describe("a new preview link", () => {
   it("is not kept after the form is left, nor is a new one", async () => {
     const { queryClient, router } = mount("/admin/posts/7")
     const panel = await openPublishing()
-    await userEvent.click(
-      await panel.findByRole("button", { name: link.regenerate })
-    )
-    const dialog = within(await screen.findByRole("dialog"))
-    await userEvent.click(dialog.getByRole("button", { name: link.regenerate }))
+    await askForNewLink(panel)
     await waitFor(() => {
       expect(panel.getByRole("textbox", { name: link.preview })).toHaveValue(
         NEW_PREVIEW.url
       )
     })
-    // While the form shows it, the caches hold it.
+    // While the form shows it, the link's query holds it, and nothing else.
     expect(cachedData(queryClient)).toContain("token=Uj2")
+    expect(
+      JSON.stringify(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .map(({ state }) => state.data)
+      )
+    ).not.toContain("token=")
     await router.navigate("/admin/posts")
     await waitFor(() => {
-      // Neither the link's query nor the mutation that answered the new one.
+      // The link's query has gone with the form.
       expect(cachedData(queryClient)).not.toContain("token=")
+    })
+  })
+
+  it("is kept nowhere when it comes after the form was left", async () => {
+    const answer = held<Response>()
+    const { queryClient, requests, router } = mount("/admin/posts/7", {
+      answer: () => answer.promise,
+    })
+    await askForNewLink(await openPublishing())
+    await waitFor(() => {
+      expect(requests.writes).toEqual(["POST /posts/7/preview-token"])
+    })
+    await router.navigate("/admin/posts")
+    await waitFor(() => {
+      expect(cachedData(queryClient)).not.toContain("token=")
+    })
+
+    answer.letGo(Response.json(NEW_PREVIEW))
+    // Said on the list, too: the old link has ended.
+    expect(await screen.findByText(link.regenerated)).toBeVisible()
+    expect(cachedData(queryClient)).not.toContain("token=")
+  })
+
+  it("is shown when it comes after the form was left and opened again", async () => {
+    const answer = held<Response>()
+    const { requests, router } = mount("/admin/posts/7", {
+      answer: () => answer.promise,
+    })
+    await askForNewLink(await openPublishing())
+    await waitFor(() => {
+      expect(requests.writes).toEqual(["POST /posts/7/preview-token"])
+    })
+    await router.navigate("/admin/posts")
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).toBeNull()
+    })
+    await router.navigate("/admin/posts/7")
+    const panel = await openPublishing()
+    // Read again before the answer: the link that the answer ends.
+    const field = await panel.findByRole("textbox", { name: link.preview })
+    expect(field).toHaveValue(PREVIEW.url)
+
+    answer.letGo(Response.json(NEW_PREVIEW))
+    await waitFor(() => {
+      expect(field).toHaveValue(NEW_PREVIEW.url)
     })
   })
 })

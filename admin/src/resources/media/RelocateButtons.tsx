@@ -53,6 +53,7 @@ import {
 import { Input } from "@/components/ui/input"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { RequiredLabel } from "@/resources/RequiredLabel"
 
 import { folderQuery } from "./folder-query"
@@ -119,7 +120,7 @@ function useRelocation<Target>(
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    gcTime: 0,
+    gcTime: MUTATION_GC_TIME,
     mutationFn: (target: Target) => send(dataProvider, target),
     onSuccess: () => {
       onDone()
