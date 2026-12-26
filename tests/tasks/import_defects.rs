@@ -386,6 +386,14 @@ fn the_empty_list_leaves_every_instance_uncovered() {
     );
 }
 
+/// The empty report directory that the task makes before its `run`, which
+/// writes the diffs of the bodies into it.
+fn report_directory(scratch: &ScratchDir) -> PathBuf {
+    let directory = scratch.path().join("report");
+    fs::create_dir(&directory).expect("the report directory");
+    directory
+}
+
 /// The task's own `run` concludes the defect check last. A dry run whose
 /// detectors collected a problem goes through every step (the source session
 /// included), then fails naming the problem, with its Defects part complete,
@@ -396,7 +404,7 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
         let source = task_pool(&url);
         let scratch = ScratchDir::new("import-defects-task-dry-run");
         let loaded = loaded_from(&scratch, "version = 1\n");
-        let options = options(Mode::DryRun, scratch.path().join("report"));
+        let options = options(Mode::DryRun, report_directory(&scratch));
         let mut parts = ReportParts::default();
         // Post 12 alone, which the empty list does not cover.
         DefectDetector::new(Mode::DryRun, &loaded.file)
@@ -449,7 +457,7 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
             &scratch,
             "version = 1\n[[post_date_shift]]\npost_id = 12\nexpect_date = 2019-05-02\n",
         );
-        let options = options(Mode::Apply, scratch.path().join("report"));
+        let options = options(Mode::Apply, report_directory(&scratch));
         let mut parts = ReportParts::default();
 
         let content = content_sanitising(&ctx).expect("App::after_context stores it");

@@ -506,6 +506,14 @@ async fn unplanned_removals_and_refused_bodies_are_listed_by_a_dry_run_and_stop_
                 (&table["source_rows"], &table["rows"]),
                 (&json!(3), &json!(2))
             );
+            // V5 says which of the two it judged only in part and which it did
+            // not see, and has no failure of its own.
+            let checked = &run.summary["body_checks"][0];
+            assert_eq!(
+                (&checked["not_judged"], &checked["not_stored"]),
+                (&json!([11]), &json!([12]))
+            );
+            assert_eq!(checked["failures"], json!([]));
             // Which body and which rule, never its text.
             for text in [
                 &message,

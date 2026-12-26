@@ -599,6 +599,19 @@ pub fn images_wider_than(html: &str, max_px: u32) -> usize {
 }
 
 #[cfg(test)]
+pub(in crate::domain) mod testing {
+    //! The generators of legacy bodies and the sanitiser, for the tests of the
+    //! modules that judge what the normaliser writes, such as the body checks
+    //! of the import.
+
+    pub(in crate::domain) use super::{
+        embeds::tests::arb_embeds,
+        shapes::tests::arb_soup,
+        tests::{SANITIZER, arb_legacy},
+    };
+}
+
+#[cfg(test)]
 mod tests {
     use super::cost::{nested, rules};
     use super::shapes::tests::{arb_legacy_soup, words_stay};
@@ -611,7 +624,7 @@ mod tests {
 
     /// The content-v1 sanitiser, built once for the tests of this module:
     /// the proptests normalise thousands of bodies.
-    pub(super) static SANITIZER: LazyLock<Sanitizer> = LazyLock::new(|| {
+    pub(in crate::domain) static SANITIZER: LazyLock<Sanitizer> = LazyLock::new(|| {
         Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1 is a valid policy")
     });
 
@@ -1323,7 +1336,7 @@ mod tests {
         "<h2 style=\"font-style:italic\">", "<h6>",
     ];
 
-    fn arb_legacy() -> impl Strategy<Value = String> {
+    pub(in crate::domain) fn arb_legacy() -> impl Strategy<Value = String> {
         arb_legacy_soup(&[PIECES, BLOCK_PIECES].concat(), &[], 40)
     }
 

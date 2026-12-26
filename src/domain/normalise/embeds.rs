@@ -866,7 +866,7 @@ fn trimmed(text: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::image_layout::is_placeable;
     use super::super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::super::tests::SANITIZER;
@@ -1696,6 +1696,12 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    /// The embeds of both generators above, for the tests of the modules that
+    /// judge what the normaliser writes (`super::super::testing`).
+    pub(in crate::domain) fn arb_embeds() -> impl Strategy<Value = String> {
+        prop_oneof![arb_body(&[]), arb_line(&[BESIDE, WHITE_SPACE].concat())]
     }
 
     /// How many of the words of `out` are an address that N1 or N2 inserted.

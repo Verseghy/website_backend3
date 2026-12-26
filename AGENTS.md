@@ -296,7 +296,15 @@ and fails either mode after the last table, naming every missing one. A
 save-time rule that an imported row may break is a named `Exemption`
 (`src/domain/import_mysql/tables.rs`, data-migration.md §4.3): the row is
 imported and listed in the report. A join table gets its rows, its activity
-entry, V1 and V4. After the last table, V8 asks the target for the rows that
+entry, V1 and V4. Once the posts and once the pages
+are written, V5 and V6 read every body of the table back and compare it with
+the legacy one (`src/domain/import_mysql/body_checks.rs`): its bytes, its
+DOM, its text with the exceptions that §10 names, its character references and
+no-break spaces, and none of the legacy markup of
+`src/domain/import_mysql/legacy_markup.rs` left. They have a reader of their
+own and never call a rule of the normaliser, and a failure, which stops
+`apply` right there, names the row and the kind of difference, never a word
+of the body. After the last table, V8 asks the target for the rows that
 break one of six invariants (`src/domain/import_mysql/invariants.rs`), and a
 broken one fails either mode at the end of the run. The foreign keys, unique
 indexes and checks need no query, because PostgreSQL checks each as a row is
@@ -325,7 +333,11 @@ side by side, the dish names that the live site shows; then, by id, live-site
 path and number only, the posts and the pages whose body still names the dead
 host and those with images without alternative text (ADR 0114, ADR 0138);
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
-directory.
+directory, and beside them `posts.diff` and `pages.diff`, a unified diff of
+every body that the normaliser changed
+(`src/domain/import_mysql/body_diffs.rs`). These two hold the text of drafts:
+nobody copies them out of the pod, and no line of them may reach the report,
+stdout or a log line.
 `summary.json` also holds the digest of every row by its id, but for the
 accounts, whose tables are sealed (data-migration.md §11.3), the result of
 every check V1 to V12 in one list, where one that did not run never looks
@@ -379,7 +391,7 @@ npm run lint           # ESLint
 npm run format:check   # Prettier; `npm run format` rewrites what it names
 npm run typecheck      # tsc -b --noEmit, which also checks the generated bindings
 npm test               # Vitest unit tests (vitest run)
-npm run test:browser   # the paste and editing surface tests in Chromium, Firefox and WebKit (Vitest browser mode; Playwright's browsers first)
+npm run test:browser   # the paste and editing surface tests and the round trip of the import's outputs in Chromium, Firefox and WebKit (Vitest browser mode; Playwright's browsers first)
 npm run licenses       # licence check of the production dependencies
 npm run clean-room     # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run e2e            # Playwright against http://localhost:5150: the admin in Chromium, /storage and the body preview in three engines
@@ -1309,7 +1321,7 @@ bash scripts/tests/run-all.sh             # the shell-script tests
 bash scripts/sync-loco-skill.sh --check   # the vendored Loco skill is unchanged
 rm -rf target/licenses && bash scripts/crate-notices.sh --out target/licenses  # the crates' licence notices (ADR 0042)
 (cd admin && npm run lint && npm run format:check && npm run typecheck && npm test && npm run licenses && npm run clean-room)
-(cd admin && npx playwright install --with-deps chromium firefox webkit && npm run test:browser)  # the paste and editing surface tests in three engines (editor.md §13.5)
+(cd admin && npx playwright install --with-deps chromium firefox webkit && npm run test:browser)  # the paste and editing surface tests and the round trip of the import's outputs in three engines (editor.md §13.4, §13.5)
 ```
 
 Some Rust tests fail when something takes too long: the cost tests of the

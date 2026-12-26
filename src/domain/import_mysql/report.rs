@@ -89,13 +89,25 @@
 //! The ninth is V8's: how many rows break each invariant, and the first of
 //! their ids ([`super::invariants`]), in the Tables section.
 //!
+//! The tenth is V5's and V6's, one per table with bodies: how many stored
+//! bodies were checked and which were not, every failure by the row's id and
+//! the kind of difference, the rows whose no-break spaces became fewer, and
+//! the count of each form of legacy markup that is left
+//! ([`super::body_checks`]). It is in the Tables section too, but for the
+//! digests of the bodies, which nobody reads and which are in `summary.json`
+//! only. It holds no text of a body, and neither does anything here say more
+//! of the diffs than their files' names, counts and digests
+//! ([`super::body_diffs`]): the diffs are files of their own.
+//!
 //! **The result of every check, V1 to V12, is in the Summary section** and in
 //! the list `checks` of `summary.json`, one line per check, summed up from the
 //! parts above ([`super::checks`]).
 //!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in any part (ADR 0047), and any run whose rows name
-//! a missing file (V7, data-migration.md §10) or break an invariant (V8).
+//! a missing file (V7, data-migration.md §10) or break an invariant (V8). A
+//! body that fails V5 or V6 stops `apply` right after its table and is
+//! collected by a dry run.
 //!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
@@ -108,11 +120,15 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Serialize, Serializer, ser::SerializeMap as _};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     accounts::AccountsPart,
     bodies::{BodiesPart, BodyFindings, tables_left},
+    body_checks::{
+        self, BodyChecksPart, BodyDifference, BodyDigests, BodyProblem, SpaceCounts, TextDifference,
+    },
+    body_diffs::BodyDiffsPart,
     checks::{self, CheckResult},
     defects::{
         DefectId, DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef,
@@ -190,11 +206,21 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 last table is V8: the invariants of the imported data that \
                                 queries ask the target after every table, how many rows break \
                                 each, and the first of their ids; one such row fails both modes \
-                                at their end.";
+                                at their end. After it come V5 and V6 over every stored body, \
+                                read back: the failures, with the row's id and the kind of \
+                                difference and no text, and the rows whose no-break spaces became \
+                                fewer with a hit of N1, N3 or N4. A body with a removal of N7 \
+                                that no entry accepts is judged on V5 (a) and (d) and on V6 only. \
+                                apply stops at the first table with a failure; a dry run fails at \
+                                its end. summary.json also has three SHA-256 digests per body.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
 /// save-time rule.
 const RULE_HITS: &str = "Rule hits";
+
+/// The section of [`STEP_SECTIONS`] that names the files with the diffs of the
+/// changed bodies.
+const DIFFS: &str = "Diffs";
 
 /// The section of [`STEP_SECTIONS`] that lists the files of the bodies'
 /// inline images.
@@ -221,8 +247,13 @@ pub const STEP_SECTIONS: [(&str, &str); 6] = [
          validation limit.",
     ),
     (
-        "Diffs",
-        "For each changed body, a unified diff of the pretty-printed source and target.",
+        DIFFS,
+        "The files beside this report that hold, for each changed body, a unified diff of the \
+         pretty-printed source and target. They hold the text of drafts, so they are private like \
+         this report, nobody copies them out of the pod, and no line of them is in another file, \
+         on stdout or in a log line. A line of a diff keeps the 1000 characters at each of its \
+         ends, and the diff of one body ends at 1 MiB; the rows whose diff was shortened so are \
+         named.",
     ),
     (
         FILES,
@@ -331,21 +362,26 @@ pub struct ReportParts {
     pub shapes: Option<ShapesPart>,
     /// V8 ([`super::invariants`]), or `None` when the run stopped before it.
     pub invariants: Option<InvariantsPart>,
+    /// V5 and V6 ([`super::body_checks`]), one part per table whose stored
+    /// bodies were all looked at, in the order the steps ran.
+    pub body_checks: Vec<BodyChecksPart>,
 }
 
 impl ReportParts {
     /// Ends the run's checks, after its last step: marks the defect check
     /// complete and fails when the run collected a problem. Only a dry run
-    /// collects defect problems, refused rows and unknown shapes, at which
-    /// `apply` stops (ADR 0047); V7's missing files and V8's broken invariants
-    /// are collected, and fail the run here, in both modes.
+    /// collects defect problems, refused rows, unknown shapes and the problems
+    /// of the stored bodies, at which `apply` stops (ADR 0047); V7's missing
+    /// files and V8's broken invariants are collected, and fail the run here,
+    /// in both modes.
     ///
     /// # Errors
     ///
     /// [`RunProblems`], which counts the problems and names them: the defect
     /// problems, the rows that a rule of the target refuses (but for those
     /// that a defect among the first leaves out), the missing files, the rows
-    /// with an unknown shape and the broken invariants.
+    /// with an unknown shape, the broken invariants and the failures of V5 and
+    /// V6.
     pub fn conclude(&mut self) -> Result<(), Box<RunProblems>> {
         let defects = self.defects.conclude().err();
         // A row that an open defect leaves out is no second problem: the
@@ -369,6 +405,11 @@ impl ReportParts {
                 .iter()
                 .flat_map(InvariantsPart::broken)
                 .cloned()
+                .collect(),
+            bodies: self
+                .body_checks
+                .iter()
+                .flat_map(BodyChecksPart::problems)
                 .collect(),
         };
         if problems == RunProblems::default() {
@@ -409,13 +450,16 @@ pub struct RunProblems {
     pub unknown: Vec<UnknownShape>,
     /// The invariants of V8 that do not hold.
     pub broken: Vec<InvariantResult>,
+    /// The failures of V5 and V6.
+    pub bodies: Vec<BodyProblem>,
 }
 
 impl fmt::Display for RunProblems {
     /// The defect problems as [`DefectProblems`] writes them, then the
-    /// refused rows, the missing files, the unknown shapes and the broken
-    /// invariants, one line each. Together they name the first 50 problems
-    /// (`SHOWN_PROBLEMS`), in that order; the rest are counted.
+    /// refused rows, the missing files, the unknown shapes, the broken
+    /// invariants and the problems of the stored bodies, one line each.
+    /// Together they name the first 50 problems (`SHOWN_PROBLEMS`), in that
+    /// order; the rest are counted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut shown = SHOWN_PROBLEMS;
         let mut is_first = true;
@@ -487,6 +531,11 @@ impl fmt::Display for RunProblems {
             )?;
             write_lines(f, &self.broken, &mut shown)?;
         }
+        if !self.bodies.is_empty() {
+            start(f)?;
+            f.write_str(&body_checks::heading(&self.bodies))?;
+            write_lines(f, &self.bodies, &mut shown)?;
+        }
         Ok(())
     }
 }
@@ -531,6 +580,7 @@ struct SummaryJson<'a> {
     defects: DefectsJson,
     tables: Vec<TableJson>,
     invariants: Option<Vec<InvariantJson>>,
+    body_checks: Vec<BodyChecksJson>,
     accounts: Option<AccountsJson>,
     menu: Option<MenuJson>,
     bodies: Vec<BodiesJson>,
@@ -580,6 +630,158 @@ impl InvariantJson {
             table: result.invariant.table(),
             found: result.found,
             first: result.first.clone(),
+        }
+    }
+}
+
+/// V5 and V6 over the bodies of one table, in `summary.json`'s `body_checks`
+/// list.
+#[derive(Serialize)]
+struct BodyChecksJson {
+    table: &'static str,
+    /// `passed` or `failed`.
+    v5: &'static str,
+    v6: &'static str,
+    /// How many stored bodies were checked, the empty ones included.
+    checked: usize,
+    empty: usize,
+    /// The rows without a body in the source and in the target (D4).
+    without_body: usize,
+    /// The ids of the rows with an open removal of N7.
+    not_judged: Vec<i64>,
+    /// The ids of the rows with a body that a dry run left out.
+    not_stored: Vec<i64>,
+    failures: Vec<BodyFailureJson>,
+    /// The rows whose no-break spaces became fewer.
+    no_break_spaces: Vec<SpacesJson>,
+    /// V6, by the name of the form.
+    legacy_markup: BTreeMap<&'static str, LegacyJson>,
+    /// The digests of every checked body by its row's id, `null` for a short
+    /// draft.
+    digests: BodyDigestsJson,
+}
+
+/// One failure of V5.
+#[derive(Serialize)]
+struct BodyFailureJson {
+    id: i64,
+    /// What differs, with the letter of the V5 row (`c_text`).
+    difference: &'static str,
+    /// The numbers of the difference, `null` for (a) and (b).
+    detail: Option<Value>,
+}
+
+/// The no-break spaces of one row, before and after.
+#[derive(Serialize)]
+struct SpacesJson {
+    id: i64,
+    source: usize,
+    target: usize,
+}
+
+/// One form of legacy markup in the stored bodies of a table.
+#[derive(Serialize)]
+struct LegacyJson {
+    found: usize,
+    rows: usize,
+    /// The first of their ids.
+    first: Vec<i64>,
+}
+
+/// The digests of the bodies of a table, in the order of the ids, as
+/// [`RowDigestsJson`].
+struct BodyDigestsJson(Vec<(i64, Option<BodyDigests>)>);
+
+/// The three digests of one body.
+#[derive(Serialize)]
+struct DigestsJson {
+    source: String,
+    dom: String,
+    target: String,
+}
+
+impl Serialize for BodyDigestsJson {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (id, digests) in &self.0 {
+            let digests = digests.map(|digests| DigestsJson {
+                source: digests.source.to_string(),
+                dom: digests.dom.to_string(),
+                target: digests.target.to_string(),
+            });
+            map.serialize_entry(&id.to_string(), &digests)?;
+        }
+        map.end()
+    }
+}
+
+/// The numbers of a difference in `summary.json`.
+fn difference_detail(difference: BodyDifference) -> Option<Value> {
+    match difference {
+        BodyDifference::StoredBytes | BodyDifference::Dom => None,
+        BodyDifference::Text(TextDifference::Words {
+            word,
+            source,
+            target,
+        }) => Some(json!({
+            "word": word,
+            "source_words": source,
+            "target_words": target,
+        })),
+        BodyDifference::Text(TextDifference::Links { expected, found }) => Some(json!({
+            "links": expected,
+            "links_in_place": found,
+        })),
+        BodyDifference::References(count) => Some(json!({ "found": count })),
+        BodyDifference::NoBreakSpaces(SpaceCounts { source, target }) => {
+            Some(json!({ "source": source, "target": target }))
+        }
+    }
+}
+
+impl BodyChecksJson {
+    fn new(part: &BodyChecksPart) -> Self {
+        Self {
+            table: part.table.as_str(),
+            v5: part.v5().as_str(),
+            v6: part.v6().as_str(),
+            checked: part.checked,
+            empty: part.empty,
+            without_body: part.without_body,
+            not_judged: part.not_judged.clone(),
+            not_stored: part.not_stored.clone(),
+            failures: part
+                .failures
+                .iter()
+                .map(|failure| BodyFailureJson {
+                    id: failure.id,
+                    difference: failure.difference.name(),
+                    detail: difference_detail(failure.difference),
+                })
+                .collect(),
+            no_break_spaces: part
+                .no_break_spaces
+                .iter()
+                .map(|&(id, SpaceCounts { source, target })| SpacesJson { id, source, target })
+                .collect(),
+            legacy_markup: part
+                .legacy
+                .iter()
+                .map(|form| {
+                    let found = LegacyJson {
+                        found: form.found,
+                        rows: form.rows,
+                        first: form.first.clone(),
+                    };
+                    (form.markup.name(), found)
+                })
+                .collect(),
+            digests: BodyDigestsJson(
+                part.digests
+                    .iter()
+                    .map(|(&id, &digests)| (id, digests))
+                    .collect(),
+            ),
         }
     }
 }
@@ -719,8 +921,34 @@ struct BodiesJson {
     refused: usize,
     /// N7's review, or `null` when the run stopped in it.
     n7: Option<N7Json>,
+    /// The file with the diffs of the changed bodies.
+    diffs: BodyDiffsJson,
     /// Every body with something to report, by id.
     rows: Vec<BodyJson>,
+}
+
+/// The file with the diffs of one table's bodies.
+#[derive(Serialize)]
+struct BodyDiffsJson {
+    file: &'static str,
+    /// How many diffs it holds.
+    bodies: usize,
+    /// The ids of the rows whose diff was shortened.
+    shortened: Vec<i64>,
+    bytes: usize,
+    sha256: String,
+}
+
+impl BodyDiffsJson {
+    fn new(part: &BodyDiffsPart) -> Self {
+        Self {
+            file: part.file,
+            bodies: part.bodies,
+            shortened: part.shortened.clone(),
+            bytes: part.bytes,
+            sha256: part.sha256.to_string(),
+        }
+    }
 }
 
 /// N7's review of one table's bodies.
@@ -791,6 +1019,7 @@ impl BodiesJson {
             changed: part.changed,
             refused: part.refused,
             n7: part.n7.as_ref().map(N7Json::new),
+            diffs: BodyDiffsJson::new(&part.diffs),
             rows: part.findings.iter().map(BodyJson::new).collect(),
         }
     }
@@ -1509,6 +1738,15 @@ impl RunSummary {
     /// `invariants` is V8, `null` when the run stopped before it: per
     /// `invariant` its `table`, the number of rows that break it, `found`, and
     /// the `first` of their ids.
+    /// `body_checks` is V5 and V6, one object per table whose stored bodies
+    /// were looked at: `table`, the outcomes `v5` and `v6`, the counts
+    /// `checked`, `empty` and `without_body`, the ids `not_judged` (a removal
+    /// of N7 that no entry accepts) and `not_stored` (left out by a dry run),
+    /// `failures` (`id`, `difference` and the numbers of its `detail`),
+    /// `no_break_spaces` (`id`, `source` and `target`, for the rows where they
+    /// became fewer), `legacy_markup` (per form `found`, `rows` and the `first`
+    /// of their ids) and `digests` (per row the SHA-256 digests `source`,
+    /// `dom` and `target`, `null` for a short draft).
     /// `accounts` is the accounts step's part, `null` when the run stopped
     /// before it: the counts `source_users`, `users`, `users_without_role`,
     /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
@@ -1525,8 +1763,11 @@ impl RunSummary {
     /// run normalised: `table`, the counts `without_body`, `unchanged`,
     /// `changed` and `refused`, `n7` (`planned`, by rule, `accepted` and
     /// `unused_entries`, as ids, and `refusals`, as messages; `null` when the
-    /// run stopped in N7's review) and `rows`, one per body with something
-    /// to report: its `id`, `rules` and `unplanned` (counts by name),
+    /// run stopped in N7's review), `diffs` (the `file` with the diffs of the
+    /// changed bodies, how many `bodies` it holds, the ids of the `shortened`
+    /// ones, its size in `bytes` and its `sha256`) and `rows`, one per body
+    /// with something to report: its `id`, `rules` and `unplanned` (counts by
+    /// name),
     /// `dead_host` (`place`, `count` and `excerpt`), `images_without_alt`
     /// (`position`, `src` and `alt`), `wide_images` (`position`, `src` and
     /// `width_px`) and `refusal` (`reason` and `detail`, or `null`).
@@ -1577,6 +1818,12 @@ impl RunSummary {
                 .invariants
                 .as_ref()
                 .map(|part| part.results().iter().map(InvariantJson::new).collect()),
+            body_checks: self
+                .parts
+                .body_checks
+                .iter()
+                .map(BodyChecksJson::new)
+                .collect(),
             accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
             menu: self.parts.menu.as_ref().map(MenuJson::new),
             bodies: self.parts.bodies.iter().map(BodiesJson::new).collect(),
@@ -1644,6 +1891,7 @@ impl RunSummary {
                 RULE_HITS if !self.parts.tables.is_empty() || !self.parts.bodies.is_empty() => {
                     [self.exempted_rows(), self.bodies()].concat()
                 }
+                DIFFS => self.diffs(),
                 FILES => self.inline_images(),
                 ACCOUNTS => self.accounts(),
                 MENU => self.menu(),
@@ -1695,6 +1943,84 @@ impl RunSummary {
                 &result.found.to_string(),
                 &first_ids(&result.first),
             ]));
+        }
+        text
+    }
+
+    /// V5 and V6 in the Tables section: a row per table with bodies, the
+    /// failures, and the rows whose no-break spaces became fewer; nothing when
+    /// neither check ran, which the Summary says.
+    fn body_checks(&self) -> String {
+        let parts = &self.parts.body_checks;
+        if parts.is_empty() {
+            return String::new();
+        }
+        let mut text = "\n| Table | Bodies checked | Of them empty | NULL bodies | Judged in part \
+                        | Not stored | V5 | V6 |\n|---|---|---|---|---|---|---|---|\n"
+            .to_owned();
+        let ids = |ids: &[i64]| first_ids(ids);
+        for part in parts {
+            text.push_str(&cells_row(&[
+                part.table.as_str(),
+                &part.checked.to_string(),
+                &part.empty.to_string(),
+                &part.without_body.to_string(),
+                &ids(&part.not_judged),
+                &ids(&part.not_stored),
+                part.v5().as_str(),
+                part.v6().as_str(),
+            ]));
+        }
+        for problem in parts.iter().flat_map(BodyChecksPart::problems) {
+            // Writing into a `String` cannot fail.
+            let _ = write!(text, "\n- {}", escape_cell(&problem.to_string()));
+        }
+        if parts.iter().any(|part| part.problems().next().is_some()) {
+            text.push('\n');
+        }
+        if parts.iter().any(|part| !part.no_break_spaces.is_empty()) {
+            text.push_str(
+                "\n| Table | Row | No-break spaces in the source | In the target |\n\
+                 |---|---|---|---|\n",
+            );
+        }
+        for part in parts {
+            for (id, SpaceCounts { source, target }) in &part.no_break_spaces {
+                text.push_str(&cells_row(&[
+                    part.table.as_str(),
+                    &format!("id {id}"),
+                    &source.to_string(),
+                    &target.to_string(),
+                ]));
+            }
+        }
+        text
+    }
+
+    /// The text of the Diffs section: each file with its counts and its
+    /// digest, never a line of it, and the tables that the run did not get to.
+    fn diffs(&self) -> String {
+        let mut text = String::new();
+        if !self.parts.bodies.is_empty() {
+            text.push_str(
+                "| File | Bodies | Bytes | SHA-256 | Shortened |\n|---|---|---|---|---|\n",
+            );
+        }
+        for BodiesPart { diffs, .. } in &self.parts.bodies {
+            text.push_str(&cells_row(&[
+                diffs.file,
+                &diffs.bodies.to_string(),
+                &diffs.bytes.to_string(),
+                &diffs.sha256.to_string(),
+                &first_ids(&diffs.shortened),
+            ]));
+        }
+        for table in tables_left(self.parts.bodies.iter().map(|part| part.table)) {
+            let _ = writeln!(
+                text,
+                "\nThe run stopped before it had normalised the bodies of {table}, so their diffs \
+                 are missing or not whole."
+            );
         }
         text
     }
@@ -2015,6 +2341,7 @@ impl RunSummary {
         }
         section.push_str(&self.differing_columns());
         section.push_str(&self.invariants());
+        section.push_str(&self.body_checks());
         section
     }
 
@@ -2416,6 +2743,8 @@ mod tests {
             AccountCounts, LegacyAccounts, RolesSequence, USER_PERMISSIONS, USERS, per_role,
             testing, verify_accounts,
         },
+        body_checks::{BodyHits, Expected, check_body},
+        body_diffs::testing::no_diffs,
         defects::{
             DefectDetector, IndexImage, Instance, NoEntry, PageSlug, Proposal, PublicPath, Subject,
             Value, Word,
@@ -2536,6 +2865,7 @@ mod tests {
             "\"defects\"",
             "\"tables\"",
             "\"invariants\"",
+            "\"body_checks\"",
             "\"accounts\"",
             "\"menu\"",
             "\"bodies\"",
@@ -2561,11 +2891,6 @@ mod tests {
         for (entry, check) in listed.iter().zip(1..) {
             assert_eq!(entry["check"], format!("V{check}"));
             let expected = match check {
-                5 | 6 => serde_json::json!({
-                    "check": format!("V{check}"),
-                    "outcome": "not_run",
-                    "detail": "this build does not have the check yet",
-                }),
                 12 => serde_json::json!({
                     "check": "V12",
                     "outcome": "not_run",
@@ -2581,7 +2906,7 @@ mod tests {
         for row in [
             "| Check | What it checks | Result | Where or why |\n|---|---|---|---|\n\
              | V1 | Row counts | passed | - |\n",
-            "| V5 | Body checks | not\\_run | this build does not have the check yet |\n",
+            "| V5 | Body checks | passed | - |\n",
             "| V12 | Determinism | not\\_run | checked by compare\\_import\\_reports, over the \
              reports of two runs |\n",
         ] {
@@ -2641,6 +2966,157 @@ mod tests {
         assert!(
             text.ends_with("\n- labels: duplicate_live_label_name: 2 rows: id 3, 7"),
             "{text}"
+        );
+    }
+
+    /// The checks of the posts' bodies: 11 passed, a short draft 12, 13 lost a
+    /// word and keeps a `center`, 14 lost a no-break space that N1 may take, and
+    /// 15 has a removal that nobody accepted; 16 was left out.
+    fn failed_bodies() -> BodyChecksPart {
+        let mut part = BodyChecksPart::new(ContentEntity::Posts);
+        part.without_body = 1;
+        for (id, source, stored) in [
+            (11, "<p>zebu</p>", "<p>zebu</p>"),
+            (12, "<p>zebu</p>", "<p>zebu</p>"),
+            (13, "<p>zebu okapi</p>", "<center>zebu</center>"),
+            (14, "<p>zebu&nbsp; okapi</p>", "<p>zebu okapi</p>"),
+            (15, "<p>zebu okapi</p>", "<p>zebu</p>"),
+        ] {
+            let judged = id != 15;
+            let expected = Expected {
+                written: FileDigest::of(stored.as_bytes()),
+                hits: BodyHits {
+                    changed: id > 12,
+                    may_lose_spaces: id == 14,
+                    ..BodyHits::default()
+                },
+                judged,
+                public: id != 12,
+            };
+            part.add(id, false, judged, check_body(source, stored, &expected));
+        }
+        part.not_stored.push(16);
+        part
+    }
+
+    #[test]
+    fn the_body_checks_show_ids_numbers_and_digests_and_no_word_of_a_body() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.tables = vec![labels_report()];
+        assert_eq!(parsed(&run)["body_checks"], serde_json::json!([]));
+        run.parts.body_checks = vec![failed_bodies()];
+        let json = parsed(&run);
+        let part = &json["body_checks"][0];
+        let digest = |text: &str| FileDigest::of(text.as_bytes()).to_string();
+        assert_eq!(
+            [
+                &part["table"],
+                &part["v5"],
+                &part["v6"],
+                &part["checked"],
+                &part["empty"],
+                &part["without_body"],
+                &part["not_judged"],
+                &part["not_stored"],
+                &part["failures"],
+                &part["no_break_spaces"],
+                &part["legacy_markup"]["center"],
+                &part["legacy_markup"]["script"],
+                &part["digests"]["11"],
+                &part["digests"]["12"],
+                &part["digests"]["14"],
+            ],
+            [
+                &serde_json::json!("posts"),
+                &serde_json::json!("failed"),
+                &serde_json::json!("failed"),
+                &serde_json::json!(5),
+                &serde_json::json!(0),
+                &serde_json::json!(1),
+                &serde_json::json!([15]),
+                &serde_json::json!([16]),
+                &serde_json::json!([{
+                    "id": 13,
+                    "difference": "c_text",
+                    "detail": { "word": 2, "source_words": 2, "target_words": 1 },
+                }]),
+                &serde_json::json!([{ "id": 14, "source": 1, "target": 0 }]),
+                &serde_json::json!({ "found": 1, "rows": 1, "first": [13] }),
+                &serde_json::json!({ "found": 0, "rows": 0, "first": [] }),
+                &serde_json::json!({
+                    "source": digest("<p>zebu</p>"),
+                    "dom": digest("<p>zebu</p>"),
+                    "target": digest("<p>zebu</p>"),
+                }),
+                &serde_json::Value::Null,
+                &serde_json::json!({
+                    "source": digest("<p>zebu&nbsp; okapi</p>"),
+                    "dom": digest("<p>zebu&nbsp; okapi</p>"),
+                    "target": digest("<p>zebu okapi</p>"),
+                }),
+            ]
+        );
+        assert_eq!(
+            part["legacy_markup"].as_object().expect("an object").len(),
+            12
+        );
+
+        let markdown = run.to_markdown();
+        for shown in [
+            "| posts | 5 | 0 | 1 | 15 | 16 | failed | failed |\n",
+            "\n- V5: posts 13: (c) the text differs from the source's at word 2 (the source has 2 \
+             words, the target 1)\n",
+            "\n- V6: posts: center: 1 in 1 body: id 13\n",
+            "\n| posts | id 14 | 1 | 0 |\n",
+        ] {
+            assert!(markdown.contains(shown), "{shown} in {markdown}");
+        }
+
+        // A dry run ends with them, and names no word of a body anywhere.
+        run.parts.tables.clear();
+        let problems = run.parts.conclude().expect_err("two problems").to_string();
+        assert!(
+            problems.starts_with("V5 and V6 failed: 2 problems of the stored bodies"),
+            "{problems}"
+        );
+        assert_eq!(problems.lines().count(), 3, "{problems}");
+        run.outcome = Outcome::Failed { message: problems };
+        for text in [run.to_json(), run.to_markdown(), run.to_signoff()] {
+            assert!(!text.contains("zebu"), "{text}");
+            assert!(!text.contains("okapi"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_diffs_part_names_the_files_and_shows_no_line_of_them() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.bodies = vec![bodies_part()];
+        run.parts.bodies[0].diffs = BodyDiffsPart {
+            file: "posts.diff",
+            bodies: 2,
+            shortened: vec![12],
+            bytes: 4096,
+            sha256: LIST,
+        };
+        assert_eq!(
+            parsed(&run)["bodies"][0]["diffs"],
+            serde_json::json!({
+                "file": "posts.diff",
+                "bodies": 2,
+                "shortened": [12],
+                "bytes": 4096,
+                "sha256": LIST.to_string(),
+            })
+        );
+        let markdown = run.to_markdown();
+        let row = format!(
+            "| File | Bodies | Bytes | SHA-256 | Shortened |\n|---|---|---|---|---|\n\
+             | posts.diff | 2 | 4096 | {LIST} | 12 |\n"
+        );
+        assert!(markdown.contains(&row), "{markdown}");
+        assert!(
+            markdown.contains("\nThe run stopped before it had normalised the bodies of pages, so"),
+            "{markdown}"
         );
     }
 
@@ -2937,12 +3413,21 @@ mod tests {
             assert!(at > last, "{title} out of order");
             last = at;
         }
-        // The Files, Accounts, Menu and Shapes sections say themselves that
-        // the run did not reach them.
+        // The Diffs, Files, Accounts, Menu and Shapes sections say themselves
+        // that the run did not reach them.
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 4
+            STEP_SECTIONS.len() - 5
         );
+        for table in ["posts", "pages"] {
+            assert!(
+                markdown.contains(&format!(
+                    "\nThe run stopped before it had normalised the bodies of {table}, so their \
+                     diffs are missing or not whole.\n"
+                )),
+                "{markdown}"
+            );
+        }
         assert!(
             markdown.contains("\nThe run stopped before it had decoded the legacy rows;"),
             "{markdown}"
@@ -3045,10 +3530,7 @@ mod tests {
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
         }
-        assert_eq!(
-            markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 5
-        );
+        assert_eq!(markdown.matches(NO_STEP_YET).count(), 0, "{markdown}");
     }
 
     #[test]
@@ -3353,7 +3835,11 @@ mod tests {
             .zip(rows)
             .map(|(id, (source, outcome))| legacy_body(id, source, outcome))
             .collect();
-        let mut part = BodiesPart::new(ContentEntity::Posts, &bodies);
+        let mut part = BodiesPart::new(
+            ContentEntity::Posts,
+            &bodies,
+            no_diffs(ContentEntity::Posts),
+        );
         part.n7 = review(
             &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
             ContentEntity::Posts,
@@ -3390,7 +3876,11 @@ mod tests {
         };
         let bodies = [legacy_body(5, Some(source), outcome)];
         let mut run = summary(Outcome::Completed);
-        let mut part = BodiesPart::new(ContentEntity::Posts, &bodies);
+        let mut part = BodiesPart::new(
+            ContentEntity::Posts,
+            &bodies,
+            no_diffs(ContentEntity::Posts),
+        );
         part.n7 = review(
             &DefectDetector::new(Mode::DryRun, &ResolutionFile::default()),
             ContentEntity::Posts,
@@ -4717,10 +5207,13 @@ mod tests {
                     Just(shapes::testing::part(&[])),
                     Just(shapes::testing::part(&[12, 14])),
                 ]),
-                proptest::option::of(Just(invariants::testing::part(Some((
-                    Invariant::LiveLabelNames,
-                    &[3, 7],
-                ))))),
+                (
+                    proptest::option::of(Just(invariants::testing::part(Some((
+                        Invariant::LiveLabelNames,
+                        &[3, 7],
+                    ))))),
+                    prop_oneof![Just(Vec::new()), Just(vec![failed_bodies()])],
+                ),
             ),
         )
             .prop_map(
@@ -4740,7 +5233,7 @@ mod tests {
                         bodies,
                         inline_images,
                         shapes,
-                        invariants,
+                        (invariants, body_checks),
                     ),
                 )| {
                     RunSummary {
@@ -4768,6 +5261,7 @@ mod tests {
                             inline_images: inline_images.into_iter().collect(),
                             shapes,
                             invariants,
+                            body_checks,
                         },
                     }
                 },
@@ -4908,9 +5402,7 @@ mod tests {
             prop_assert_eq!(headings, expected);
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
-                STEP_SECTIONS.len()
-                    - 4
-                    - usize::from(!run.parts.tables.is_empty() || !run.parts.bodies.is_empty())
+                usize::from(run.parts.tables.is_empty() && run.parts.bodies.is_empty())
             );
 
             // The error, verbatim, in the only fenced block.

@@ -527,7 +527,7 @@ fn assert_files_part(run: &Run, mode: &str) {
         "{mode}: {}",
         run.markdown
     );
-    // V5 (e): the rows with N4 hits.
+    // The rows with N4 hits, whose no-break spaces may differ (V5 (e)).
     let rows = &run.summary["bodies"][0]["rows"];
     assert_eq!(rows[0]["id"], 91, "{mode}: {rows}");
     assert_eq!(rows[0]["rules"]["inline_image_extracted"], 2, "{mode}");
@@ -555,7 +555,13 @@ async fn an_import_turns_the_inline_images_into_files() {
             assert_eq!(tree(&paths.storage_root()), before);
             assert_eq!(
                 paths.report_files(),
-                ["report.md", "signoff.md", "summary.json"]
+                [
+                    "pages.diff",
+                    "posts.diff",
+                    "report.md",
+                    "signoff.md",
+                    "summary.json"
+                ]
             );
             assert_files_part(&dry_run, "dry-run");
             assert_nothing_written(&ctx, "the dry run").await;

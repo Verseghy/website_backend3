@@ -41,7 +41,8 @@
 //! bodies there are, changed or not, and, for each body with something to
 //! report, the rules that changed it, N7's unplanned removals, the occurrences
 //! of the dead host that N6 leaves, the images without alternative text and
-//! the images wider than content-v1's bound (editor.md §16 item 5). The report
+//! the images wider than content-v1's bound (editor.md §16 item 5), and the file
+//! with the diffs of the changed ones ([`super::body_diffs`]). The report
 //! is private, so it may quote the few characters around a dead host and an
 //! image's `src`. The sign-off sheet leaves staging, so the rows of its two
 //! lists ([`BodiesPart::sign_off_lists`]) hold ids, public paths and numbers
@@ -50,6 +51,8 @@
 use std::{collections::BTreeSet, fmt, num::NonZeroU32};
 
 use super::{
+    body_checks::Expected,
+    body_diffs::BodyDiffsPart,
     defects::{
         DefectDetector, DefectId, DefectRefusal, DefectRule, DefectsPart, Instance, NoEntry,
         Proposal, PublicPath, Subject, Value, Word,
@@ -116,6 +119,25 @@ impl LegacyBody<'_> {
             BodyOutcome::Refused(refusal) => Some(TargetRule::Body(refusal.clone())),
             BodyOutcome::NoBody | BodyOutcome::Normalised { .. } => None,
         }
+    }
+
+    /// What V5 expects of the stored body, or `None` for a row without one
+    /// and for a body that the normaliser refused.
+    ///
+    /// - `written`: the SHA-256 of what the content write service made of it.
+    /// - `accepted`: the rows whose unplanned removals an entry accepts
+    ///   ([`N7Summary::accepted`]).
+    #[must_use]
+    pub fn expected_check(&self, written: FileDigest, accepted: &[BodyRow]) -> Option<Expected> {
+        let BodyOutcome::Normalised { report, .. } = &self.outcome else {
+            return None;
+        };
+        Some(Expected {
+            written,
+            hits: report.into(),
+            judged: !report.has_unplanned_removals() || accepted.contains(&self.row),
+            public: self.path.is_some(),
+        })
     }
 
     /// The exemption of a body with images that have no usable alternative
@@ -445,6 +467,8 @@ pub struct BodiesPart {
     pub refused: usize,
     /// N7's review, or `None` when the run stopped before its end.
     pub n7: Option<N7Summary>,
+    /// The file with the diffs of the changed bodies.
+    pub diffs: BodyDiffsPart,
     /// Every body with a rule hit, an unplanned removal, an occurrence of
     /// the dead host, an image without alternative text or a wide one, and
     /// every refused body, by id. The other bodies are only counted.
@@ -457,8 +481,9 @@ impl BodiesPart {
     /// - `table`: the target table.
     /// - `bodies`: every row of its legacy table, in id order, each with
     ///   what became of its body.
+    /// - `diffs`: the file with the diffs of those that changed.
     #[must_use]
-    pub fn new(table: ContentEntity, bodies: &[LegacyBody<'_>]) -> Self {
+    pub fn new(table: ContentEntity, bodies: &[LegacyBody<'_>], diffs: BodyDiffsPart) -> Self {
         let mut part = Self {
             table,
             without_body: 0,
@@ -466,6 +491,7 @@ impl BodiesPart {
             changed: 0,
             refused: 0,
             n7: None,
+            diffs,
             findings: Vec::new(),
         };
         for body in bodies {
@@ -568,6 +594,7 @@ mod tests {
     use crate::domain::{
         content_normalize::renormalise,
         import_mysql::{
+            body_diffs::testing::no_diffs,
             defects::{DefectOutcome, DefectRecord, PageSlug},
             options::Mode,
             resolutions::{ResolutionFile, parse},
@@ -711,6 +738,37 @@ mod tests {
             assert_eq!(record(&part, DefectId::D4, 2).found, Some(Value::Null));
             assert_eq!(part.conclude(), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_stored_body_is_judged_whole_unless_its_removal_is_open() {
+        let written = FileDigest::of(CLEAN.as_bytes());
+        let expected = |body: LegacyBody<'static>, accepted: &[BodyRow]| {
+            body.expected_check(written, accepted)
+                .map(|expected| (expected.written, expected.judged, expected.public))
+        };
+        // Nothing is stored for the first two.
+        assert_eq!(expected(body(1, None), &[]), None);
+        assert_eq!(expected(refused(2, CLEAN), &[]), None);
+        assert_eq!(
+            expected(body(3, Some(CLEAN)), &[]),
+            Some((written, true, true))
+        );
+        assert_eq!(
+            expected(draft(body(3, Some(""))), &[]),
+            Some((written, true, false))
+        );
+        for (accepted, judged) in [(vec![], false), (vec![BodyRow::Post(id(4))], true)] {
+            assert_eq!(
+                expected(body(4, Some(UNPLANNED)), &accepted),
+                Some((written, judged, true))
+            );
+        }
+        // An entry for the page 4 says nothing about the post 4.
+        assert_eq!(
+            expected(body(4, Some(UNPLANNED)), &[BodyRow::Page(id(4))]),
+            Some((written, false, true))
+        );
     }
 
     #[test]
@@ -993,7 +1051,7 @@ mod tests {
             draft(body(5, Some(LISTED))),
             refused(6, "<p>mély</p>"),
         ];
-        let part = BodiesPart::new(POSTS, &bodies);
+        let part = BodiesPart::new(POSTS, &bodies, no_diffs(POSTS));
         assert_eq!(
             (
                 part.without_body,
@@ -1053,7 +1111,7 @@ mod tests {
                 row: BodyRow::new(table, id(90)),
                 ..body(90, Some(CLEAN))
             };
-            let part = BodiesPart::new(table, &[row, clean]);
+            let part = BodiesPart::new(table, &[row, clean], no_diffs(table));
             assert_eq!(part.sign_off_lists(), listed(number, path));
         }
     }
@@ -1064,7 +1122,7 @@ mod tests {
         // without alternative text is the first of those that are kept and
         // the second of the legacy body: the sheet's text says so.
         const DROPPED: &str = r#"<p><img src="https://example.com/a.jpg" alt="Kép"></p><p><img src="/storage/uploads/b.jpg"></p>"#;
-        let lists = |table, row| BodiesPart::new(table, &[row]).sign_off_lists();
+        let lists = |table, row| BodiesPart::new(table, &[row], no_diffs(table)).sign_off_lists();
         let sheet = bodies_block(&BodyLists {
             posts: lists(POSTS, body(5, Some(DROPPED))),
             pages: Some(lists(PAGES, page(body(6, Some(DROPPED))))),
@@ -1128,7 +1186,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let part = BodiesPart::new(table, &bodies);
+            let part = BodiesPart::new(table, &bodies, no_diffs(table));
             prop_assert_eq!(
                 part.without_body + part.unchanged + part.changed + part.refused,
                 bodies.len()

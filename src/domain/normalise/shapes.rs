@@ -279,8 +279,13 @@ pub(super) mod tests {
     /// `raw`: the same characters in the same order, and no two words as one.
     /// It shows no word as two either, but in two confirmed cases: an image or
     /// an embed splits the line that it stands in, and N3 gives a paragraph to
-    /// the part of a line in front of a mark that holds a block
-    /// (data-migration.md §7.4).
+    /// the part of a line in front of an embed or of a mark that holds a block
+    /// (data-migration.md §7.4). And in one that nobody confirmed: an image or
+    /// an embed in a mark of loose text, outside every paragraph, moves in front
+    /// of the mark, into the word that runs into it (`alma<strong>fa<img>`).
+    /// This check leaves out every body with one of the three elements; V5 (c)
+    /// tells the cases apart, and refuses the last
+    /// (`import_mysql::body_checks`, data-migration.md §10).
     ///
     /// The search text is what tells: it reads the white space and the blocks of
     /// a body as a browser does.
@@ -362,7 +367,7 @@ pub(super) mod tests {
     /// with a few elements outside content-v1. The words differ in length only
     /// by chance, so that a swap shows in the text. An [`arb_emptied_line`]
     /// comes as often as any other leaf.
-    fn arb_soup() -> impl Strategy<Value = String> {
+    pub(in crate::domain) fn arb_soup() -> impl Strategy<Value = String> {
         /// The start and end tags of what may hold more soup.
     #[rustfmt::skip]
     const AROUND: &[(&str, &str)] = &[
