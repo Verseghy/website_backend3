@@ -113,6 +113,23 @@ const frameOf = (page: Page, number: number, site: Site = "frontend2") =>
   )
 
 /**
+ * Waits for a document in a version's frame. A question that is under way when
+ * the frame gets its next document ends with an error, as Firefox showed, and
+ * `expect.poll` would fail the test with it. Here it is asked again.
+ *
+ * @param frame - the frame, which may be between two documents.
+ * @param isThere - whether the document in it is the one, asked in the frame.
+ */
+async function waitForDocument(
+  frame: Frame,
+  isThere: () => boolean
+): Promise<void> {
+  await expect(async () => {
+    expect(await frame.evaluate(isThere)).toBe(true)
+  }).toPass()
+}
+
+/**
  * The document of a version's frame. The admin cannot reach it, but Playwright
  * can.
  *
@@ -128,11 +145,10 @@ async function documentOf(
 ): Promise<Frame> {
   const element = await frameOf(page, number, site).elementHandle()
   const frame = (await element!.contentFrame())!
-  await expect
-    .poll(() =>
-      frame.evaluate(() => document.getElementById("end")?.textContent)
-    )
-    .toBe("Vége")
+  await waitForDocument(
+    frame,
+    () => document.getElementById("end")?.textContent === "Vége"
+  )
   return frame
 }
 
@@ -306,9 +322,7 @@ isolation.describe("a hostile version", () => {
           const end = frame.srcdoc.lastIndexOf('<p id="end">')
           frame.srcdoc = frame.srcdoc.slice(0, end) + html
         }, hostile)
-        await expect
-          .poll(() => frame.evaluate(() => document.forms.length))
-          .toBeGreaterThan(0)
+        await waitForDocument(frame, () => document.forms.length > 0)
         frame = await documentOf(page, 1, site)
       }
       // Its scripts and the rest are all there.
