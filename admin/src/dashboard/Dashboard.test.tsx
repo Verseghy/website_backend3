@@ -19,8 +19,11 @@ import { CoreAdminContext, TestMemoryRouter } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { CanteenCoverageResponse } from "@/bindings/CanteenCoverageResponse"
 import type { DashboardResponse } from "@/bindings/DashboardResponse"
+import type { EditsPerUserResponse } from "@/bindings/EditsPerUserResponse"
 import type { MediaMeasurementResponse } from "@/bindings/MediaMeasurementResponse"
+import type { MostReadResponse } from "@/bindings/MostReadResponse"
 import type { PostStatisticsResponse } from "@/bindings/PostStatisticsResponse"
 import type { WaitingDraftsResponse } from "@/bindings/WaitingDraftsResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
@@ -63,6 +66,50 @@ const STATISTICS: PostStatisticsResponse = {
     others: 1,
   },
   labels: { rows: [{ id: 1, name: "Hírek", posts: 5 }], others: 2 },
+}
+
+/** The fortnight around a new year, with missing days in the last ISO week of
+ * 2026 and in the first of 2027. */
+const COVERAGE: CanteenCoverageResponse = {
+  first: "2026-12-26",
+  last: "2027-01-08",
+  weeks: [
+    {
+      week: { iso_year: 2026, iso_week: 53 },
+      days: ["2026-12-31", "2027-01-01"],
+    },
+    { week: { iso_year: 2027, iso_week: 1 }, days: ["2027-01-04"] },
+  ],
+}
+
+/** Records that were read, one of them only before the last 7 days. */
+const READS: MostReadResponse = {
+  last_7_days: [{ id: 4, title: "Nyílt nap", reads: 3 }],
+  last_30_days: [
+    { id: 9, title: "Szalagavató", reads: 12_345 },
+    { id: 4, title: "Nyílt nap", reads: 2469 },
+  ],
+}
+
+/** Two people with edits, the second one's account out of use, and two more. */
+const EDITS: EditsPerUserResponse = {
+  rows: [
+    {
+      id: 3,
+      name: "Minta Mária",
+      active: true,
+      last_90_days: 20,
+      last_30_days: 0,
+    },
+    {
+      id: 8,
+      name: "Próba Péter",
+      active: false,
+      last_90_days: 5,
+      last_30_days: 5,
+    },
+  ],
+  others: 2,
 }
 
 /** What a scan of the uploads volume measured, a folder that the admin does
@@ -283,6 +330,220 @@ describe("the dashboard", () => {
     expect(card.queryByRole("table")).not.toBeInTheDocument()
   })
 
+  it("lists the weekdays without a menu by week, each week linked to its page", async () => {
+    mountDashboard({ canteen_coverage: COVERAGE })
+    const card = within(await screen.findByTestId("canteen-coverage"))
+    expect(
+      card.getByRole("heading", { name: "Hétköznapok étlap nélkül" })
+    ).toBeInTheDocument()
+    expect(
+      card.getByText(
+        "3 hétköznapon nincs étlap (2026. 12. 26. – 2027. 01. 08.)."
+      )
+    ).toBeInTheDocument()
+    expect(
+      card.getByText(
+        "A tanítási szünet napjai is itt vannak, mert az admin nem tudja, mikor van szünet."
+      )
+    ).toBeInTheDocument()
+    // The new year's Friday is of the last ISO week of the old one.
+    const links = card.getAllByRole("link")
+    expect(
+      links.map((link) => [link.textContent, link.getAttribute("href")])
+    ).toEqual([
+      ["2026. 53. hét", "/admin/canteen_weeks/2026/53"],
+      ["2027. 1. hét", "/admin/canteen_weeks/2027/1"],
+    ])
+    const days = links.map((link) =>
+      within(link.closest("li") ?? link)
+        .getAllByRole("listitem")
+        .map((day) => day.textContent)
+    )
+    expect(days).toEqual([
+      ["Csütörtök, dec. 31.", "Péntek, jan. 1."],
+      ["Hétfő, jan. 4."],
+    ])
+  })
+
+  it("says so when every weekday has its menu", async () => {
+    mountDashboard({ canteen_coverage: { ...COVERAGE, weeks: [] } })
+    const card = within(await screen.findByTestId("canteen-coverage"))
+    expect(
+      card.getByText(
+        "Minden hétköznapra van étlap (2026. 12. 26. – 2027. 01. 08.)."
+      )
+    ).toBeInTheDocument()
+    expect(card.queryByRole("list")).not.toBeInTheDocument()
+    expect(card.queryByRole("link")).not.toBeInTheDocument()
+    expect(card.queryByText(/szünet/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [
+      "most-read-posts",
+      { most_read_posts: READS },
+      "Legolvasottabb bejegyzések",
+      "Bejegyzés",
+      "/admin/posts",
+    ],
+    [
+      "most-read-pages",
+      { most_read_pages: READS },
+      "Legolvasottabb oldalak",
+      "Oldal",
+      "/admin/pages",
+    ],
+  ])(
+    "shows the %s of 7 and of 30 days as API reads, each linked to its edit page",
+    async (testId, answer, title, header, path) => {
+      mountDashboard(answer)
+      const card = within(await screen.findByTestId(testId))
+      expect(card.getByRole("heading", { name: title })).toBeInTheDocument()
+      expect(
+        card.getByText(
+          "API-olvasások: egy megnyitás többször is számíthat, és a keresőrobotok is olvasnak, ezért a számok csak egymáshoz mérve mondanak valamit, a látogatók számát nem mutatják."
+        )
+      ).toBeInTheDocument()
+      expect(tableRows("Utolsó 7 nap")).toEqual([
+        `${header}: API-olvasások`,
+        "Nyílt nap: 3",
+      ])
+      expect(tableRows("Utolsó 30 nap")).toEqual([
+        `${header}: API-olvasások`,
+        "Szalagavató: 12\u00a0345",
+        "Nyílt nap: 2469",
+      ])
+      expect(bars("Utolsó 30 nap")).toEqual(["100%", "20%"])
+      expect(
+        card
+          .getAllByRole("link")
+          .map((link) => [link.textContent, link.getAttribute("href")])
+      ).toEqual([
+        ["Nyílt nap", `${path}/4`],
+        ["Szalagavató", `${path}/9`],
+        ["Nyílt nap", `${path}/4`],
+      ])
+      // One of the two cards, never the other one's records.
+      expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1)
+    }
+  )
+
+  it("says so for the days without a read", async () => {
+    mountDashboard({
+      most_read_posts: { ...READS, last_7_days: [] },
+      most_read_pages: { last_7_days: [], last_30_days: [] },
+    })
+    const posts = within(await screen.findByTestId("most-read-posts"))
+    expect(
+      posts.getByText("Az utolsó 7 napban nem volt API-olvasás.")
+    ).toBeInTheDocument()
+    expect(posts.getAllByRole("table")).toHaveLength(1)
+    const pages = within(screen.getByTestId("most-read-pages"))
+    expect(
+      pages.getByText("Az utolsó 30 napban nem volt API-olvasás.")
+    ).toBeInTheDocument()
+    expect(pages.queryByRole("table")).not.toBeInTheDocument()
+    expect(pages.queryByText(/keresőrobotok/)).not.toBeInTheDocument()
+  })
+
+  it("shows the edits per user, each name linked to that person's activity log", async () => {
+    mountDashboard({ edits_per_user: EDITS })
+    const card = within(await screen.findByTestId("edits-per-user"))
+    expect(
+      card.getByRole("heading", { name: "Szerkesztések" })
+    ).toBeInTheDocument()
+    expect(
+      card.getByText(
+        "Egy mentés vagy más művelet egy szerkesztés, a vele együtt feltöltött képek nem számítanak külön. A bejelentkezés, a felhasználók kezelése és a médiatár használata nem számít bele."
+      )
+    ).toBeInTheDocument()
+    expect(tableRows("Felhasználónként")).toEqual([
+      "Felhasználó: Utolsó 90 nap: Utolsó 30 nap",
+      "Minta Mária: 20: 0",
+      "Próba Péter (inaktív): 5: 5",
+    ])
+    // The two columns are both numbers of edits, so everybody sees what each
+    // is; the bars are those of the 90 days, which the order goes by.
+    expect(
+      card.getByRole("columnheader", { name: "Utolsó 90 nap" }).closest("thead")
+    ).not.toHaveClass("sr-only")
+    expect(bars("Felhasználónként")).toEqual(["100%", "25%"])
+    expect(card.getByText("És még 2 felhasználó")).toBeInTheDocument()
+    const addresses = card
+      .getAllByRole("link")
+      .map((link) => new URL(link.getAttribute("href") ?? "", "https://a.test"))
+    expect(addresses.map(({ pathname }) => pathname)).toEqual([
+      "/admin/activity",
+      "/admin/activity",
+    ])
+    // The filter's choices are texts.
+    expect(
+      addresses.map(({ searchParams }) => searchParams.get("filter"))
+    ).toEqual(['{"actor":"3"}', '{"actor":"8"}'])
+  })
+
+  it("says so when nobody edited, and names no others when there are none", async () => {
+    mountDashboard(
+      { edits_per_user: { rows: [], others: 0 } },
+      { edits_per_user: { ...EDITS, others: 0 } }
+    )
+    const card = within(await screen.findByTestId("edits-per-user"))
+    expect(
+      card.getByText("Az utolsó 90 napban nem volt szerkesztés.")
+    ).toBeInTheDocument()
+    expect(card.queryByRole("table")).not.toBeInTheDocument()
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"))
+    })
+    await card.findByRole("table")
+    expect(card.queryByText(/És még/)).not.toBeInTheDocument()
+  })
+
+  it("shows a title and a name with HTML as they were typed", async () => {
+    const typed = '<img src="x" onerror="alert(1)"> &amp; <b>nap</b>'
+    mountDashboard({
+      most_read_posts: {
+        last_7_days: [],
+        last_30_days: [{ id: 4, title: typed, reads: 3 }],
+      },
+      edits_per_user: { rows: [{ ...EDITS.rows[0], name: typed }], others: 0 },
+    })
+    const posts = await screen.findByTestId("most-read-posts")
+    const edits = screen.getByTestId("edits-per-user")
+    for (const card of [posts, edits]) {
+      expect(
+        within(card).getByRole("link", { name: typed })
+      ).toBeInTheDocument()
+      expect(card.querySelector("img, b")).toBeNull()
+    }
+  })
+
+  it("has the sections in the order of the page", async () => {
+    mountDashboard({
+      media_storage: { measurement: MEASUREMENT, failed_at: null },
+      edits_per_user: EDITS,
+      most_read_pages: READS,
+      most_read_posts: READS,
+      post_statistics: STATISTICS,
+      canteen_coverage: COVERAGE,
+      waiting_drafts: DRAFTS,
+    })
+    await screen.findByTestId("waiting-drafts")
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent)
+    ).toEqual([
+      "Közzétételre váró piszkozatok",
+      "Hétköznapok étlap nélkül",
+      "Közzétett bejegyzések",
+      "Legolvasottabb bejegyzések",
+      "Legolvasottabb oldalak",
+      "Szerkesztések",
+      "A feltöltött fájlok mérete",
+    ])
+  })
+
   it("shows what the uploaded files take, in total and by folder", async () => {
     mountDashboard({
       media_storage: { measurement: MEASUREMENT, failed_at: null },
@@ -305,7 +566,7 @@ describe("the dashboard", () => {
     expect(bars("Mappánként").slice(0, 3)).toEqual(["100%", "40%", "0%"])
     expect(card.getByText("És még 2 mappa")).toBeInTheDocument()
     expect(card.queryByText(/nem sikerült/)).not.toBeInTheDocument()
-    // The card has its own time; the line is about the posts' figures.
+    // The card has its own time; the line is about the other figures.
     expect(
       screen.queryByText("Az adatok néhány percesek is lehetnek.")
     ).not.toBeInTheDocument()
@@ -313,12 +574,16 @@ describe("the dashboard", () => {
 
   it.each([
     ["waiting-drafts", { waiting_drafts: DRAFTS }],
+    ["canteen-coverage", { canteen_coverage: COVERAGE }],
     ["post-statistics", { post_statistics: STATISTICS }],
+    ["most-read-posts", { most_read_posts: READS }],
+    ["most-read-pages", { most_read_pages: READS }],
+    ["edits-per-user", { edits_per_user: EDITS }],
   ])(
-    "has the line on the posts' figures between %s and the uploaded files",
-    async (testId, posts) => {
+    "has the line on the age of the figures between %s and the uploaded files",
+    async (testId, counted) => {
       mountDashboard({
-        ...posts,
+        ...counted,
         media_storage: { measurement: MEASUREMENT, failed_at: null },
       })
       const storage = await screen.findByTestId("media-storage")

@@ -9,15 +9,21 @@
  * opens it. The server leaves out the sections that the account may not see,
  * so the reader accepts an answer without any of them.
  */
+import type { CanteenCoverageResponse } from "@/bindings/CanteenCoverageResponse"
 import type { DashboardResponse } from "@/bindings/DashboardResponse"
+import type { EditsPerUserResponse } from "@/bindings/EditsPerUserResponse"
 import type { MediaMeasurementResponse } from "@/bindings/MediaMeasurementResponse"
 import type { MediaPlaceKind } from "@/bindings/MediaPlaceKind"
 import type { MediaPlaceResponse } from "@/bindings/MediaPlaceResponse"
 import type { MediaStorageResponse } from "@/bindings/MediaStorageResponse"
 import type { MonthCountResponse } from "@/bindings/MonthCountResponse"
+import type { MostReadResponse } from "@/bindings/MostReadResponse"
 import type { NamedCountResponse } from "@/bindings/NamedCountResponse"
 import type { PostStatisticsResponse } from "@/bindings/PostStatisticsResponse"
 import type { RankingResponse } from "@/bindings/RankingResponse"
+import type { RecordReadsResponse } from "@/bindings/RecordReadsResponse"
+import type { UncoveredWeekResponse } from "@/bindings/UncoveredWeekResponse"
+import type { UserEditsResponse } from "@/bindings/UserEditsResponse"
 import type { WaitingDraftResponse } from "@/bindings/WaitingDraftResponse"
 import type { WaitingDraftsResponse } from "@/bindings/WaitingDraftsResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -91,6 +97,54 @@ function parseDrafts(value: unknown): WaitingDraftsResponse | undefined {
 }
 
 /**
+ * Whether `value` is a calendar day as the API writes it.
+ *
+ * @param value - a member of an answer.
+ * @returns `true` for a day of the calendar, `YYYY-MM-DD`.
+ */
+function isDay(value: unknown): value is string {
+  return typeof value === "string" && parseDay(value) === value
+}
+
+/**
+ * Reads one week of the canteen coverage.
+ *
+ * @param value - a member of its `weeks`.
+ * @returns the week with exactly the binding's fields, or `undefined`, also for
+ *   one without a missing day.
+ */
+function parseUncoveredWeek(value: unknown): UncoveredWeekResponse | undefined {
+  if (!isRecord(value) || !isRecord(value.week)) {
+    return undefined
+  }
+  const { iso_year, iso_week } = value.week
+  const days = readAll(value.days, (day) => (isDay(day) ? day : undefined))
+  return isCount(iso_year) &&
+    isCount(iso_week) &&
+    days !== undefined &&
+    days.length > 0
+    ? { week: { iso_year, iso_week }, days }
+    : undefined
+}
+
+/**
+ * Reads the canteen coverage.
+ *
+ * @param value - the answer's `canteen_coverage`.
+ * @returns the section, or `undefined` for a value that is not its binding.
+ */
+function parseCoverage(value: unknown): CanteenCoverageResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { first, last } = value
+  const weeks = readAll(value.weeks, parseUncoveredWeek)
+  return isDay(first) && isDay(last) && weeks !== undefined
+    ? { first, last, weeks }
+    : undefined
+}
+
+/**
  * Reads one month of the post statistics.
  *
  * @param value - a member of its `months`.
@@ -101,11 +155,7 @@ function parseMonth(value: unknown): MonthCountResponse | undefined {
     return undefined
   }
   const { month, posts } = value
-  return typeof month === "string" &&
-    parseDay(month) === month &&
-    isCount(posts)
-    ? { month, posts }
-    : undefined
+  return isDay(month) && isCount(posts) ? { month, posts } : undefined
 }
 
 /**
@@ -154,6 +204,73 @@ function parseStatistics(value: unknown): PostStatisticsResponse | undefined {
   return months === undefined || authors === undefined || labels === undefined
     ? undefined
     : { months, authors, labels }
+}
+
+/**
+ * Reads one post or page of the most-read ones.
+ *
+ * @param value - a member of one of the lists.
+ * @returns the row with exactly the binding's fields, or `undefined`.
+ */
+function parseRecordReads(value: unknown): RecordReadsResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { id, title, reads } = value
+  return isRecordId(id) && typeof title === "string" && isCount(reads)
+    ? { id, title, reads }
+    : undefined
+}
+
+/**
+ * Reads the most-read posts, or the most-read pages.
+ *
+ * @param value - the answer's `most_read_posts` or `most_read_pages`.
+ * @returns the section, or `undefined` for a value that is not its binding.
+ */
+function parseMostRead(value: unknown): MostReadResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const last_7_days = readAll(value.last_7_days, parseRecordReads)
+  const last_30_days = readAll(value.last_30_days, parseRecordReads)
+  return last_7_days === undefined || last_30_days === undefined
+    ? undefined
+    : { last_7_days, last_30_days }
+}
+
+/**
+ * Reads one person of the edits per user.
+ *
+ * @param value - a member of its `rows`.
+ * @returns the person with exactly the binding's fields, or `undefined`.
+ */
+function parseUserEdits(value: unknown): UserEditsResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { id, name, active, last_90_days, last_30_days } = value
+  return isRecordId(id) &&
+    typeof name === "string" &&
+    typeof active === "boolean" &&
+    isCount(last_90_days) &&
+    isCount(last_30_days)
+    ? { id, name, active, last_90_days, last_30_days }
+    : undefined
+}
+
+/**
+ * Reads the edits per user.
+ *
+ * @param value - the answer's `edits_per_user`.
+ * @returns the section, or `undefined` for a value that is not its binding.
+ */
+function parseEdits(value: unknown): EditsPerUserResponse | undefined {
+  if (!isRecord(value) || !isCount(value.others)) {
+    return undefined
+  }
+  const rows = readAll(value.rows, parseUserEdits)
+  return rows === undefined ? undefined : { rows, others: value.others }
 }
 
 /** Every kind of place, so that an answer's own is one of them. */
@@ -255,12 +372,40 @@ export function parseDashboard(value: unknown): DashboardResponse | undefined {
     }
     dashboard.waiting_drafts = drafts
   }
+  if (value.canteen_coverage !== undefined) {
+    const coverage = parseCoverage(value.canteen_coverage)
+    if (coverage === undefined) {
+      return undefined
+    }
+    dashboard.canteen_coverage = coverage
+  }
   if (value.post_statistics !== undefined) {
     const statistics = parseStatistics(value.post_statistics)
     if (statistics === undefined) {
       return undefined
     }
     dashboard.post_statistics = statistics
+  }
+  if (value.most_read_posts !== undefined) {
+    const posts = parseMostRead(value.most_read_posts)
+    if (posts === undefined) {
+      return undefined
+    }
+    dashboard.most_read_posts = posts
+  }
+  if (value.most_read_pages !== undefined) {
+    const pages = parseMostRead(value.most_read_pages)
+    if (pages === undefined) {
+      return undefined
+    }
+    dashboard.most_read_pages = pages
+  }
+  if (value.edits_per_user !== undefined) {
+    const edits = parseEdits(value.edits_per_user)
+    if (edits === undefined) {
+      return undefined
+    }
+    dashboard.edits_per_user = edits
   }
   if (value.media_storage !== undefined) {
     const storage = parseStorage(value.media_storage)

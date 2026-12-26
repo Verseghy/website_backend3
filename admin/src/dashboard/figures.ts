@@ -15,6 +15,8 @@ export interface BarRow {
   readonly text?: string
   /** What the table's third column says of the row, if it has one. */
   readonly detail?: string
+  /** The address that the row's name opens, such as the record's edit page. */
+  readonly to?: string
 }
 
 /**

@@ -1953,8 +1953,11 @@ export const hu = {
     welcome: "Üdv a Verseghy-adminban!",
     // For every account, also for one that sees no figure below it.
     intro: "A menüben azt találod, amihez jogosultságod van.",
-    // Under the figures of the posts, which the server keeps for a few minutes.
+    // Under the figures that the server keeps for a few minutes.
     age: "Az adatok néhány percesek is lehetnek.",
+    // What a table or a column counts: today and the days before it,
+    // `smart_count` in all.
+    last_days: "Utolsó %{smart_count} nap",
     // The drafts that wait for somebody who may publish them.
     drafts: {
       title: "Közzétételre váró piszkozatok",
@@ -1964,6 +1967,46 @@ export const hu = {
       // `created` is the text above.
       author_and_created: "%{author} · %{created}",
       all: "Az összes piszkozat",
+    },
+    // The weekdays without a canteen day among the next fourteen days. `from`
+    // and `through` are the first and the last of these days. The words are
+    // the week view's („Nincs étlap”) and say nothing about right or wrong,
+    // because backend3 does not know the school holidays.
+    canteen: {
+      title: "Hétköznapok étlap nélkül",
+      missing: "%{smart_count} hétköznapon nincs étlap (%{from} – %{through}).",
+      none: "Minden hétköznapra van étlap (%{from} – %{through}).",
+      holidays:
+        "A tanítási szünet napjai is itt vannak, mert az admin nem tudja, mikor van szünet.",
+      // The link to the week view: the ISO year and the week's number.
+      week: "%{year}. %{week}. hét",
+      // A missing day: `enums.weekday` and the week view's short day.
+      day: "%{weekday}, %{date}",
+    },
+    // The posts and the pages that the public API is asked for most. Always
+    // „API-olvasások”, never visitors (ADR 0019 §6); `meaning` says why.
+    // `smart_count` of `none` is the number of days, as in `last_days`.
+    reads: {
+      posts: "Legolvasottabb bejegyzések",
+      pages: "Legolvasottabb oldalak",
+      meaning:
+        "API-olvasások: egy megnyitás többször is számíthat, és a keresőrobotok is olvasnak, ezért a számok csak egymáshoz mérve mondanak valamit, a látogatók számát nem mutatják.",
+      post: "Bejegyzés",
+      page: "Oldal",
+      count: "API-olvasások",
+      none: "Az utolsó %{smart_count} napban nem volt API-olvasás.",
+    },
+    // How often each person changed the site's content, for administrators
+    // only. `meaning` says what counts (`src/domain/dashboard.rs`, "What an
+    // edit is"); `smart_count` of `none` is the number of days.
+    edits: {
+      title: "Szerkesztések",
+      meaning:
+        "Egy mentés vagy más művelet egy szerkesztés, a vele együtt feltöltött képek nem számítanak külön. A bejelentkezés, a felhasználók kezelése és a médiatár használata nem számít bele.",
+      by_user: "Felhasználónként",
+      user: "Felhasználó",
+      none: "Az utolsó %{smart_count} napban nem volt szerkesztés.",
+      other_users: "És még %{smart_count} felhasználó",
     },
     // The published posts, counted. `smart_count` of `window` and `none` is
     // the number of months, the current one included.

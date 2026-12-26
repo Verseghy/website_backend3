@@ -1,22 +1,24 @@
 /**
  * The dashboard, „Irányítópult”, in a real browser against backend3 (parity
- * NEW-12, NAV-02; ADR 0019 §6): the seed account, an administrator, sees the
- * waiting drafts and the post statistics, and its links lead to a draft's edit
- * page and to the list of the drafts; a real writer sees the statistics and is
- * not told of the drafts; a scan of the uploaded files shows what they take, but
- * not to a secretary; and an account without a role gets the greeting.
+ * NEW-12, NAV-02; ADR 0019 §6): the seed account, an administrator, sees every
+ * section, and one link of each kind leads where it says: to a draft, to the list
+ * of the drafts, to a week of the canteen, to a post, to a page and to a person's
+ * activity log; a real writer sees the statistics, the most-read posts and the
+ * uploaded files, and a real secretary the canteen alone, and neither is told of
+ * another section; and an account without a role gets the greeting.
  *
  * It needs the seed account and the seeded posts: `LOCO_ENV=e2e cargo loco db
  * seed`. The other spec files write posts in the same database at the same
  * time, and the server keeps the figures for a few minutes, so the tests
  * compare the page with the answer that it got, and rely only on the seeded
  * drafts, which are older than any draft that a test writes. The figures
- * themselves are tested on the server (`tests/models/dashboard.rs`,
+ * themselves are tested on the server (`tests/models/dashboard*.rs`,
  * `tests/workers/scan_media_storage.rs`).
  *
- * The test of the uploaded files measures a folder of its own in the media root
- * of `config/e2e.yaml`, and runs the scan with the server's own command
- * (`./backend3-cli.ts`).
+ * One test makes the figures that no seed makes, an edit, two public reads and a
+ * scan, and waits once until the server shows them all. The scan measures a
+ * folder of the test's own in the media root of `config/e2e.yaml`, and runs with
+ * the server's own command (`./backend3-cli.ts`).
  */
 import { randomUUID } from "node:crypto"
 import { mkdir, rm, writeFile } from "node:fs/promises"
@@ -26,7 +28,10 @@ import type { Browser, Page } from "@playwright/test"
 
 import { runTask } from "./backend3-cli.ts"
 import { expect, signIn, test } from "./fixtures.ts"
+import { SEED_ACCOUNT } from "./seed-account.ts"
+import { SEED_PAGES } from "./seed-pages.ts"
 import { SEED_POSTS } from "./seed-posts.ts"
+import { writtenLabelName } from "./written-labels.ts"
 
 /** The dashboard's endpoint. */
 const DASHBOARD_PATH = "/api/admin/dashboard"
@@ -46,13 +51,43 @@ const MEDIA_ROOT = fileURLToPath(
  * `src/domain/dashboard.rs`), so how long a new scan may stay unseen. */
 const CACHE_MS = 3 * 60_000
 
+/** How often the server writes the public reads that it counted
+ * (`FLUSH_INTERVAL` of `src/workers/read_count_flush.rs`). */
+const FLUSH_MS = 60_000
+
 /** The titles of the seeded drafts, in the order the seed writes them. */
 const SEED_DRAFTS = SEED_POSTS.filter(([, , , , published]) => !published).map(
   ([title]) => title
 )
 
+/** A seeded post that the website shows, which a test reads there. */
+const [READ_POST] = SEED_POSTS.find(([, , , , published]) => published) ?? []
+
+/** A seeded page that the website shows, which a test reads there. */
+const [READ_PAGE, READ_PAGE_SLUG] =
+  SEED_PAGES.find(([, , , published]) => published) ?? []
+
 /** What the tests read of the answer (`DashboardResponse`). */
 interface Answer {
+  /** The weekdays without a menu, for an account that may see them. */
+  readonly canteen_coverage?: {
+    readonly weeks: readonly {
+      readonly week: { readonly iso_year: number; readonly iso_week: number }
+      readonly days: readonly string[]
+    }[]
+  }
+  /** The most-read posts, for an account that may see them. */
+  readonly most_read_posts?: MostRead
+  /** The most-read pages, for an account that may see them. */
+  readonly most_read_pages?: MostRead
+  /** The edits of each person, for an administrator. */
+  readonly edits_per_user?: {
+    readonly rows: readonly {
+      readonly id: number
+      readonly name: string
+      readonly active: boolean
+    }[]
+  }
   /** The waiting drafts, for an account that may see them. */
   readonly waiting_drafts?: {
     readonly total: number
@@ -75,6 +110,14 @@ interface Answer {
       }[]
     } | null
   }
+}
+
+/** The most-read records of both periods. */
+interface MostRead {
+  /** Those of the last 7 days. */
+  readonly last_7_days: readonly { readonly title: string }[]
+  /** Those of the last 30 days. */
+  readonly last_30_days: readonly { readonly title: string }[]
 }
 
 /** An author or a label with its posts. */
@@ -145,6 +188,50 @@ async function expectStatistics(
         card.getByRole("table", { name }).locator("tbody tr")
       ).toHaveText(rows.map((row) => `${row.name}${String(row.posts)}`))
     }
+  }
+}
+
+/**
+ * Edits as the page's account: creates a label through the API and deletes it
+ * for good, so that nothing but the three entries of the activity log stays.
+ *
+ * @param page - a signed-in page of an administrator.
+ */
+async function edit(page: Page) {
+  // A write with the session cookie needs the admin's origin (ADR 0044).
+  const headers = { Origin: new URL(page.url()).origin }
+  const labels = "/api/admin/labels"
+  const created = await page.request.post(labels, {
+    headers,
+    data: { name: writtenLabelName(randomUUID()), color: "#1E88E5" },
+  })
+  expect(created.status()).toBe(201)
+  const { id } = (await created.json()) as { id: number }
+  const deleted = await page.request.delete(`${labels}/${id}`, { headers })
+  expect(deleted.status()).toBe(200)
+  const purged = await page.request.post(`${labels}/${id}/purge`, { headers })
+  expect(purged.status()).toBe(204)
+}
+
+/**
+ * Reads the seeded post and the seeded page once each, as the website does.
+ *
+ * @param page - any page of the server; the public API asks for no session.
+ */
+async function readOnTheWebsite(page: Page) {
+  const found = await page.request.get("/api/v1/posts/search", {
+    params: { q: READ_POST ?? "" },
+  })
+  const { items } = (await found.json()) as {
+    items: { id: number; title: string }[]
+  }
+  const post = items.find(({ title }) => title === READ_POST)
+  for (const path of [
+    `/posts/${String(post?.id)}`,
+    `/pages/${String(READ_PAGE_SLUG)}`,
+  ]) {
+    const read = await page.request.get(`/api/v1${path}`)
+    expect(read.status(), path).toBe(200)
   }
 }
 
@@ -250,12 +337,13 @@ test.describe("the dashboard", () => {
     ).toHaveAttribute("aria-pressed", "true")
   })
 
-  test("shows what the uploaded files take after a scan, and only to an account that manages them", async ({
+  test("shows an administrator the canteen, the reads, the edits and the uploaded files, and each link leads on", async ({
     page,
-    browser,
   }) => {
-    // A figure of before the scan may stay in the server's cache.
-    test.setTimeout(CACHE_MS + 2 * 60_000)
+    // The reads wait for the next flush, and a figure of before them, of before
+    // the edit or of before the scan may stay in the server's cache.
+    const shownWithin = FLUSH_MS + CACHE_MS + 30_000
+    test.setTimeout(shownWithin + 2 * 60_000)
     const folder = `iranyitopult-${randomUUID().slice(0, 8)}`
     const path = `${MEDIA_ROOT}${folder}`
     await mkdir(`${path}/belső`, { recursive: true })
@@ -268,16 +356,45 @@ test.describe("the dashboard", () => {
     }
 
     await signIn(page)
-    const measured = async () => {
-      const answer = await page.request.get(DASHBOARD_PATH)
-      const { media_storage: storage } = (await answer.json()) as Answer
-      return storage?.measurement?.places.find(({ name }) => name === folder)
+    await edit(page)
+    await readOnTheWebsite(page)
+    const figures = async () => {
+      const response = await page.request.get(DASHBOARD_PATH)
+      const answer = (await response.json()) as Answer
+      return {
+        folder: answer.media_storage?.measurement?.places.find(
+          ({ name }) => name === folder
+        ),
+        editor: answer.edits_per_user?.rows.find(
+          ({ name }) => name === SEED_ACCOUNT.name
+        )?.active,
+        post: answer.most_read_posts?.last_7_days.some(
+          ({ title }) => title === READ_POST
+        ),
+        page: answer.most_read_pages?.last_7_days.some(
+          ({ title }) => title === READ_PAGE
+        ),
+      }
     }
     await expect
-      .poll(measured, { timeout: CACHE_MS + 30_000, intervals: [1000, 5000] })
-      .toEqual({ kind: "folder", name: folder, bytes: 1_572_864, files: 2 })
+      .poll(figures, { timeout: shownWithin, intervals: [1000, 5000] })
+      .toEqual({
+        folder: { kind: "folder", name: folder, bytes: 1_572_864, files: 2 },
+        editor: true,
+        post: true,
+        page: true,
+      })
 
     const answer = await openDashboard(page)
+    expect(Object.keys(answer)).toEqual([
+      "waiting_drafts",
+      "canteen_coverage",
+      "post_statistics",
+      "most_read_posts",
+      "most_read_pages",
+      "edits_per_user",
+      "media_storage",
+    ])
     const card = page.getByTestId("media-storage")
     await expect(
       card.getByRole("heading", { name: "A feltöltött fájlok mérete" })
@@ -292,6 +409,38 @@ test.describe("the dashboard", () => {
       card.getByRole("row", { name: `${folder} 1,5 MB 2 fájl` })
     ).toBeVisible()
 
+    // The seed has no more than a few menus in any fortnight.
+    const canteen = page.getByTestId("canteen-coverage")
+    const { week } = answer.canteen_coverage?.weeks[0] ?? {}
+    const weekName = `${String(week?.iso_year)}. ${String(week?.iso_week)}. hét`
+    const weekLink = canteen.getByRole("link", { name: weekName, exact: true })
+    await expect(weekLink).toBeVisible()
+
+    const people = page
+      .getByTestId("edits-per-user")
+      .getByRole("table", { name: "Felhasználónként" })
+    await expect(people.locator("tbody th")).toHaveText(
+      answer.edits_per_user?.rows.map(({ name, active }) =>
+        active ? name : `${name} (inaktív)`
+      ) ?? []
+    )
+    for (const [testId, records] of [
+      ["most-read-posts", answer.most_read_posts],
+      ["most-read-pages", answer.most_read_pages],
+    ] as const) {
+      for (const [name, rows] of [
+        ["Utolsó 7 nap", records?.last_7_days],
+        ["Utolsó 30 nap", records?.last_30_days],
+      ] as const) {
+        await expect(
+          page
+            .getByTestId(testId)
+            .getByRole("table", { name })
+            .locator("tbody th")
+        ).toHaveText(rows?.map(({ title }) => title) ?? [])
+      }
+    }
+
     // On a phone nothing is wider than the screen.
     await page.setViewportSize({ width: 320, height: 640 })
     await expect(card.getByRole("table")).toBeVisible()
@@ -301,14 +450,71 @@ test.describe("the dashboard", () => {
       )
     ).toBe(true)
 
+    // The week opens in the week view.
+    await weekLink.click()
+    await expect(page).toHaveURL(
+      `/admin/canteen_weeks/${String(week?.iso_year)}/${String(week?.iso_week)}`
+    )
+    await expect(
+      page.getByRole("heading", { name: `${weekName} (` })
+    ).toBeVisible()
+
+    // A title opens the record's form.
+    for (const [testId, title, resource] of [
+      ["most-read-posts", READ_POST, "posts"],
+      ["most-read-pages", READ_PAGE, "pages"],
+    ] as const) {
+      await openDashboard(page)
+      await page
+        .getByTestId(testId)
+        .getByRole("table", { name: "Utolsó 7 nap" })
+        .getByRole("link", { name: title, exact: true })
+        .click()
+      await expect(page).toHaveURL(new RegExp(`/admin/${resource}/\\d+$`))
+      await expect(page.getByRole("textbox", { name: /^Cím/ })).toHaveValue(
+        String(title)
+      )
+    }
+
+    // A name opens the activity log, which then shows that person's entries.
+    await openDashboard(page)
+    await people
+      .getByRole("link", { name: SEED_ACCOUNT.name, exact: true })
+      .click()
+    await expect(page).toHaveURL(/\/admin\/activity\?/)
+    await expect(page.getByRole("combobox", { name: "Ki" })).toContainText(
+      SEED_ACCOUNT.name
+    )
+    const actors = page
+      .getByRole("table")
+      .locator("tbody tr")
+      .locator("td:nth-of-type(2)")
+    await expect(actors.first()).toHaveText(SEED_ACCOUNT.name)
+    expect(new Set(await actors.allTextContents())).toEqual(
+      new Set([SEED_ACCOUNT.name])
+    )
+  })
+
+  test("shows a secretary the weekdays without a menu alone", async ({
+    page,
+    browser,
+  }) => {
+    await signIn(page)
     const secretary = await signInAs(browser, page, ["secretary"])
-    expect(await openDashboard(secretary)).toEqual({})
-    await expect(secretary.getByTestId("dashboard")).toBeVisible()
+    const answer = await openDashboard(secretary)
+    expect(Object.keys(answer)).toEqual(["canteen_coverage"])
+    await expect(
+      secretary.getByRole("heading", { name: "Hétköznapok étlap nélkül" })
+    ).toBeVisible()
+    // The greeting and that card.
+    await expect(
+      secretary.getByTestId("dashboard").getByRole("heading")
+    ).toHaveCount(2)
     await expect(secretary.getByTestId("media-storage")).toHaveCount(0)
     await secretary.context().close()
   })
 
-  test("shows a writer the statistics and no word of the drafts", async ({
+  test("shows a writer the statistics and no word of the drafts or the edits", async ({
     page,
     browser,
   }) => {
@@ -316,10 +522,22 @@ test.describe("the dashboard", () => {
     const writer = await signInAs(browser, page, ["writer"])
     const answer = await openDashboard(writer)
     // A writer manages the media too.
-    expect(Object.keys(answer)).toEqual(["post_statistics", "media_storage"])
+    expect(Object.keys(answer)).toEqual([
+      "post_statistics",
+      "most_read_posts",
+      "media_storage",
+    ])
     await expectStatistics(writer, answer.post_statistics)
     await expect(writer.getByTestId("media-storage")).toBeVisible()
-    await expect(writer.getByTestId("waiting-drafts")).toHaveCount(0)
+    await expect(writer.getByTestId("most-read-posts")).toBeVisible()
+    for (const testId of [
+      "waiting-drafts",
+      "canteen-coverage",
+      "most-read-pages",
+      "edits-per-user",
+    ]) {
+      await expect(writer.getByTestId(testId)).toHaveCount(0)
+    }
     await writer.context().close()
   })
 

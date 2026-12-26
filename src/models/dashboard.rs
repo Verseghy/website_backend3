@@ -1,7 +1,8 @@
 //! The dashboard's figures through the process's cache (ADR 0019 §6, ADR 0016
 //! §2; parity NEW-12): a model module without an entity, because the sections
 //! read different tables. The SQL of each section stands with the model of its
-//! table (`super::posts`, `super::media_storage`); what is cached, under which
+//! table (`super::posts`, `super::canteen_days`, `super::public_read_counts`,
+//! `super::activity_log`, `super::media_storage`); what is cached, under which
 //! key and for how long is `crate::domain::dashboard`.
 //!
 //! Why a cache: ADR 0019 §6 asks for it. The figures are aggregates over whole
@@ -19,7 +20,10 @@
 //! - A cached value belongs to a section, never to an account. The caller asks
 //!   which sections the account may see (`Section::is_shown_to`) before it
 //!   reads one, on every request, so a cached figure reaches nobody who could
-//!   not read it from the database.
+//!   not read it from the database. That holds most of all for the edits per
+//!   user, which only the `admin` role sees: their value lies under a key of
+//!   its own, no other section's value holds a part of it, and no log line
+//!   here says what a value holds, only its key.
 //!
 //! A later section adds its read here, as one more function over [`cached`].
 
@@ -29,13 +33,17 @@ use loco_rs::{cache::Cache, model::ModelResult};
 use sea_orm::DatabaseConnection;
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{media_storage as storage, posts};
+use super::{
+    activity_log, canteen_days, media_storage as storage, pages, posts, public_read_counts,
+};
 use crate::domain::{
     dashboard::{
-        CACHE_TTL, MEDIA_STORAGE_KEY, PostStatistics, StatisticsWindow, WAITING_DRAFTS_KEY,
-        WaitingDrafts,
+        CACHE_TTL, CanteenCoverage, EditsPerUser, MEDIA_STORAGE_KEY, MostRead, PostStatistics,
+        StatisticsWindow, WAITING_DRAFTS_KEY, WaitingDrafts,
+        days::{CoverageDays, EditPeriods, ReadPeriods},
     },
     media_storage::MediaStorage,
+    read_count::Resource,
 };
 
 /// The value of `key`: the cached one, or what `read` answers, which is then
@@ -115,6 +123,112 @@ pub async fn post_statistics(
 /// A database error.
 pub async fn waiting_drafts(db: &DatabaseConnection, cache: &Cache) -> ModelResult<WaitingDrafts> {
     cached(cache, WAITING_DRAFTS_KEY, posts::Model::waiting_drafts(db)).await
+}
+
+/// The next weekdays that have no canteen day
+/// ([`canteen_days::Model::live_dates_between`]).
+///
+/// - `db`: the pool.
+/// - `cache`: the application's cache, `ctx.cache`.
+/// - `days`: the days to look at, from the app clock's "now".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn canteen_coverage(
+    db: &DatabaseConnection,
+    cache: &Cache,
+    days: CoverageDays,
+) -> ModelResult<CanteenCoverage> {
+    cached(cache, &days.cache_key(), async {
+        let covered =
+            canteen_days::Model::live_dates_between(db, days.first(), days.last()).await?;
+        Ok(days.without(&covered))
+    })
+    .await
+}
+
+/// The visible posts that the public API is asked for most
+/// ([`public_read_counts::most_read`]).
+///
+/// - `db`: the pool.
+/// - `cache`: the application's cache, `ctx.cache`.
+/// - `periods`: the days to count, from the app clock's "now".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn most_read_posts(
+    db: &DatabaseConnection,
+    cache: &Cache,
+    periods: ReadPeriods,
+) -> ModelResult<MostRead> {
+    cached(
+        cache,
+        &periods.cache_key(Resource::Post),
+        public_read_counts::most_read(
+            db,
+            Resource::Post,
+            posts::Model::find_live_visible(),
+            posts::Column::Id,
+            posts::Column::Title,
+            periods,
+        ),
+    )
+    .await
+}
+
+/// The visible pages that the public API is asked for most
+/// ([`public_read_counts::most_read`]).
+///
+/// - `db`: the pool.
+/// - `cache`: the application's cache, `ctx.cache`.
+/// - `periods`: the days to count, from the app clock's "now".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn most_read_pages(
+    db: &DatabaseConnection,
+    cache: &Cache,
+    periods: ReadPeriods,
+) -> ModelResult<MostRead> {
+    cached(
+        cache,
+        &periods.cache_key(Resource::Page),
+        public_read_counts::most_read(
+            db,
+            Resource::Page,
+            pages::Model::find_live_visible(),
+            pages::Column::Id,
+            pages::Column::Title,
+            periods,
+        ),
+    )
+    .await
+}
+
+/// How often each person changed the site's content
+/// ([`activity_log::edits_per_user`]): for the `admin` role alone.
+///
+/// - `db`: the pool.
+/// - `cache`: the application's cache, `ctx.cache`.
+/// - `periods`: the days to count, from the app clock's "now".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn edits_per_user(
+    db: &DatabaseConnection,
+    cache: &Cache,
+    periods: EditPeriods,
+) -> ModelResult<EditsPerUser> {
+    cached(
+        cache,
+        &periods.cache_key(),
+        activity_log::edits_per_user(db, periods),
+    )
+    .await
 }
 
 /// What the last scans of the uploads volume have left ([`storage::read_media_storage`]).

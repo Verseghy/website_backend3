@@ -230,6 +230,9 @@ const LIVE_DISH_COURSES_SQL: &str = "ARRAY(SELECT dishes.course FROM canteen_day
 const DAYS_BETWEEN_SQL: &str =
     "((canteen_days.date AT TIME ZONE 'Europe/Budapest')::date) BETWEEN $1 AND $2";
 
+/// A day's Budapest calendar day, by which [`DAYS_BETWEEN_SQL`] compares.
+const DAY_SQL: &str = "(canteen_days.date AT TIME ZONE 'Europe/Budapest')::date";
+
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {
     /// Saves the row unchanged.
@@ -638,6 +641,39 @@ impl Model {
             .filter(Expr::cust_with_values(DAYS_BETWEEN_SQL, [first, last]))
             .order_by_asc(Column::Date)
             .into_model::<CanteenDayRow>()
+            .all(db)
+            .await?)
+    }
+
+    /// The Budapest calendar days from `first` to `last`, both included, that
+    /// have a live canteen day, in order: what the dashboard's canteen
+    /// coverage compares the weekdays with (ADR 0019 §6).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `first`: the first calendar day.
+    /// - `last`: the last calendar day.
+    ///
+    /// The dishes are not asked for: a day covers its date whatever its dishes
+    /// are (`crate::domain::dashboard::CanteenCoverage`). A day in the trash is
+    /// left out, as from every read of live days.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_dates_between<C>(
+        db: &C,
+        first: NaiveDate,
+        last: NaiveDate,
+    ) -> ModelResult<Vec<NaiveDate>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live()
+            .select_only()
+            .expr_as(Expr::cust(DAY_SQL), "day")
+            .filter(Expr::cust_with_values(DAYS_BETWEEN_SQL, [first, last]))
+            .order_by_asc(Column::Date)
+            .into_tuple()
             .all(db)
             .await?)
     }

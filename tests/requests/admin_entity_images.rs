@@ -57,17 +57,17 @@ use crate::support::{
 
 /// A column of the file-owner registry, with the routes that write it.
 #[derive(Debug, Clone, Copy)]
-struct Owner {
+pub(super) struct Owner {
     /// The registry's line.
     file: FileOwner,
     /// The entity's list route, below which its records are.
-    list: &'static str,
+    pub(super) list: &'static str,
     /// The upload route below the record's path.
-    upload: &'static str,
+    pub(super) upload: &'static str,
 }
 
 /// Every column of the registry, in its order.
-const OWNERS: [Owner; 4] = [
+pub(super) const OWNERS: [Owner; 4] = [
     Owner {
         file: authors::IMAGE_OWNER,
         list: "/api/admin/authors",
@@ -109,7 +109,11 @@ fn name_of(owner: Owner) -> &'static str {
 /// Creates a record of `owner`'s entity through its route and returns its
 /// id: an author or a colleague without an image, or a post with the small
 /// GIF that a create brings.
-async fn create((server, ctx): (&TestServer, &AppContext), user: &User, owner: Owner) -> i64 {
+pub(super) async fn create(
+    (server, ctx): (&TestServer, &AppContext),
+    user: &User,
+    owner: Owner,
+) -> i64 {
     let name = name_of(owner);
     match owner.file.entity {
         "authors" => admin_authors_write::create(server, ctx, user, name, None).await,
