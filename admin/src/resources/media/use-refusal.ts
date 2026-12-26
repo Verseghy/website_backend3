@@ -12,7 +12,15 @@
  * - a refusal of one that was changed meanwhile is told in words of its own,
  *   with the input's name, until the next press;
  * - so is, in the server's words alone, a refusal that is about neither: a busy
- *   server, or a file that a banner uses. No other name or folder would help.
+ *   server, or a file that a banner uses. No other name or folder would help;
+ * - a refusal that comes once the dialog is closed is told in a notice.
+ *
+ * The dialogs can be closed while their request is under way, as „Törlés” of
+ * the same library can (`DeleteMediaButtons.tsx`): the request goes on, and its
+ * end is told, so nothing is lost with the dialog, and a request without an
+ * answer holds nobody in it. Only a dialog that alone could show its answer
+ * stays open until then: a new password or link (`users/CredentialButtons.tsx`,
+ * `posts/PostLink.tsx`), and an upload, which it can stop (`UploadDialog.tsx`).
  *
  * A refusal says which one it is about with its `field`, except for a move's
  * `404` ({@link isAbout}).
@@ -21,10 +29,12 @@
  * react-hook-form, which `src/auth/refused-input.ts` asks for. This hook keeps
  * the refusal with the value that was sent instead.
  */
+import { useIsMounted } from "ra-core"
 import { useLayoutEffect, useRef, useState } from "react"
 
 import type { UiMessage } from "@/api/error-envelope"
 import { useT } from "@/i18n/keys"
+import { useNotifyRejection } from "@/resources/notify-rejection"
 import {
   placeNow,
   requestRefusedBeforeChange,
@@ -49,13 +59,16 @@ export interface DialogRefusal {
   /** Forgets the refusal; call it at each press. */
   readonly forget: () => void
   /**
-   * Takes the refusal of a request.
+   * Takes the refusal of a request: shows it in the dialog, or in a notice
+   * once the dialog is closed. So call it from what outlives the dialog, such
+   * as the options of react-query's `useMutation`: the callbacks of a `mutate`
+   * are dropped with the dialog.
    *
    * @param error - what the data provider rejected with.
    * @param sent - the value that the request sent.
    * @param label - what the message calls the input if it was changed since.
    */
-  readonly take: (error: unknown, sent: string, label: string) => void
+  readonly take: (error: Error, sent: string, label: string) => void
 }
 
 /**
@@ -80,7 +93,8 @@ function isAbout(field: "name" | "folder", error: unknown): boolean {
 }
 
 /**
- * Keeps the refusal of a dialog's last request.
+ * Keeps the refusal of a dialog's last request. For the form in the dialog,
+ * which is taken out of it when it closes.
  *
  * @param field - the request's member that the dialog asks for, as the server's
  *   refusal names it.
@@ -92,6 +106,8 @@ export function useRefusal(
   value: string
 ): DialogRefusal {
   const t = useT()
+  const notifyRejection = useNotifyRejection()
+  const isOpen = useIsMounted()
   const [refused, setRefused] = useState<Refused>()
   // For the answer, which finds the callbacks of the press and so the value
   // that was sent.
@@ -112,6 +128,10 @@ export function useRefusal(
       setRefused(undefined)
     },
     take: (error, sent, label) => {
+      if (!isOpen.current) {
+        notifyRejection(error)
+        return
+      }
       const message = refusalMessage(error)
       if (!isAbout(field, error)) {
         setRefused({ message })

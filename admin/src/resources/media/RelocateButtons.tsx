@@ -18,7 +18,8 @@
  *   keeps what was typed or browsed. A refused name or folder looks refused
  *   only while the dialog holds it (`use-refusal.ts`). The rename dialog names
  *   a file's extension beside its input before the request, as the server
- *   refuses another one.
+ *   refuses another one. A dialog that was closed before the answer still
+ *   tells it in a notice.
  * - The move dialog browses the folders in its own state, as the picker
  *   does (`./MediaLibraryPicker.tsx`), from the entry's own folder, where its
  *   button waits: the entry is there already. A moved folder is shown, but
@@ -83,11 +84,11 @@ const RENAMED = "media.rename.done" satisfies MessageKey
 const MOVED = "media.move.done" satisfies MessageKey
 
 /**
- * Reads the folders again after a rename, a move or a delete, and the media
- * trash, whose list is a read of the same resource.
+ * Reads the folders again after a rename, a move, a delete or a new folder, and
+ * the media trash, whose list is a read of the same resource.
  *
  * @param queryClient - ra-core's query client.
- * @param oldPaths - the entries' paths before it.
+ * @param oldPaths - the paths that entries had before it and may have left.
  */
 export function readFoldersAgain(
   queryClient: QueryClient,
@@ -100,6 +101,14 @@ export function readFoldersAgain(
     predicate: ({ queryKey: key }) =>
       !oldPaths.some((oldPath) => listsGoneFolder(key, oldPath)),
   })
+}
+
+/** What a press sends. */
+interface Sent {
+  /** The new name or folder. */
+  readonly target: string
+  /** What a refusal calls it if it was changed since. */
+  readonly label: string
 }
 
 /** What {@link useRelocation} needs to know. */
@@ -118,7 +127,7 @@ interface Relocation {
   readonly request: (
     dataProvider: AdminDataProvider,
     target: string
-  ) => Promise<unknown>
+  ) => Promise<{ readonly data: Partial<MediaEntryResponse> }>
   /** Closes the dialog. */
   readonly onDone: () => void
 }
@@ -150,11 +159,20 @@ function useRelocation({
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
     gcTime: MUTATION_GC_TIME,
-    mutationFn: (sent: string) => request(dataProvider, sent),
-    onSuccess: () => {
+    mutationFn: ({ target: sent }: Sent) => request(dataProvider, sent),
+    onSuccess: ({ data }) => {
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      if (data.id === undefined) {
+        return
+      }
       onDone()
       notify(done, { type: "success" })
       readFoldersAgain(queryClient, [entry.id])
+    },
+    // Not in the call of `mutate`, whose callbacks react-query drops with the
+    // dialog.
+    onError: (error, sent) => {
+      take(error, sent.target, sent.label)
     },
   })
   return {
@@ -164,14 +182,14 @@ function useRelocation({
     send: () => {
       press((end) => {
         forget()
-        mutate(target, {
-          onError: (error) => {
-            take(error, target, label)
-          },
-          onSettled: (_answer, error) => {
-            end(error)
-          },
-        })
+        mutate(
+          { target, label },
+          {
+            onSettled: (_answer, error) => {
+              end(error)
+            },
+          }
+        )
       })
     },
   }

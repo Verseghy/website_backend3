@@ -23,6 +23,7 @@ import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { HistoryPageParams } from "@/data-provider/history-methods"
 import type { ListPage } from "@/data-provider/list-handlers"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 
 import {
@@ -248,6 +249,7 @@ export function useLoadRevision(record: HistoryRecord): LoadRevisionState {
   const [asking, setAsking] = useState<RefusedRevision>()
   const { mutate, isPending } = useMutation({
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async (revisionNo: number) => {
       const { data } = await dataProvider.getRevisionFields(record.resource, {
         id: record.id,

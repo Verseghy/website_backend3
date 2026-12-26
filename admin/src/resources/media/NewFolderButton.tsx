@@ -5,15 +5,24 @@
  * The server owns the name rules, so the dialog checks nothing itself, and the
  * typed name stays after a refusal. One of the name (`media.name_taken`,
  * `media.invalid_name`, …) is shown at the input while that holds the refused
- * name, and any other above the form (`use-refusal.ts`). ra-core's `useCreate`
- * sends the request at once (it is pessimistic by default) and re-reads every
- * folder on screen after it.
+ * name, and any other above the form (`use-refusal.ts`). Every folder on screen
+ * is read again after the answer, a refusal too: another person may have made
+ * the folder.
+ *
+ * Closed before the answer, the dialog still tells it in a notice, the folder
+ * that was made as well as a refusal.
+ *
+ * Why not ra-core's `useCreate`: it takes the empty answer to a request that
+ * ended in a sign-out for a fault of the data provider, and rejects with an
+ * English message for developers, which that notice would show.
  */
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { FolderPlus } from "lucide-react"
-import { useCreate, useNotify } from "ra-core"
+import { useDataProvider, useIsMounted, useNotify } from "ra-core"
 import { useId, useState, type FormEvent } from "react"
 
 import { ResourceAccessGate } from "@/auth/access-buttons"
+import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaFolderRequest } from "@/bindings/MediaFolderRequest"
 import { Button } from "@/components/ui/button"
 import {
@@ -25,12 +34,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { RequiredLabel } from "@/resources/RequiredLabel"
 import { usePressOnce } from "@/resources/use-press-once"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
 import { Refusal } from "./Refusal"
+import { readFoldersAgain } from "./RelocateButtons"
 import { useRefusal } from "./use-refusal"
 
 /** What the dialog says once the folder exists. */
@@ -45,38 +57,60 @@ export interface NewFolderButtonProps {
 /**
  * The dialog's form, mounted anew at each opening.
  *
- * @param props - the parent folder, and what to do once the folder exists.
+ * @param props - the parent folder, and what closes the dialog once the folder
+ *   exists.
  * @returns the form.
  */
 function NewFolderForm({
   parent,
-  onCreated,
-}: NewFolderButtonProps & { readonly onCreated: () => void }) {
+  onDone,
+}: NewFolderButtonProps & { readonly onDone: () => void }) {
   const t = useT()
+  const dataProvider = useDataProvider<AdminDataProvider>()
+  const queryClient = useQueryClient()
+  const notify = useNotify()
+  const isOpen = useIsMounted()
   const id = useId()
   const [name, setName] = useState("")
-  const [create] = useCreate()
   const { isClosed, press } = usePressOnce()
   const { atInput, above, forget, take } = useRefusal("name", name)
   const errorId = `${id}-error`
 
+  const { mutate } = useMutation({
+    // Never held back until the network returns: it would be sent then,
+    // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
+    networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
+    mutationFn: (data: MediaFolderRequest) =>
+      dataProvider.create<MediaEntryResponse>(MEDIA_RESOURCE, { data }),
+    // Both here, not in the call of `mutate`, whose callbacks react-query drops
+    // with the dialog.
+    onSuccess: ({ data }: { data: Partial<MediaEntryResponse> }) => {
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      if (data.id === undefined) {
+        return
+      }
+      // Closed meanwhile, it may be open again for another folder.
+      if (isOpen.current) {
+        onDone()
+      }
+      notify(CREATED, { type: "success" })
+      readFoldersAgain(queryClient, [])
+    },
+    onError: (error, sent) => {
+      take(error, sent.name, t("media.new_folder.name"))
+      readFoldersAgain(queryClient, [])
+    },
+  })
+
   function submit(event: FormEvent) {
     event.preventDefault()
-    const data: MediaFolderRequest = { parent, name }
     press((end) => {
       forget()
-      void create(
-        MEDIA_RESOURCE,
-        { data },
+      mutate(
+        { parent, name },
         {
-          onSuccess: () => {
-            onCreated()
-            end(null)
-          },
-          // Not `onSettled`: one that is passed here takes the place of
-          // ra-core's own, which reads the folders again.
-          onError: (error) => {
-            take(error, name, t("media.new_folder.name"))
+          onSettled: (_answer, error) => {
             end(error)
           },
         }
@@ -119,7 +153,6 @@ function NewFolderForm({
  */
 export function NewFolderButton({ parent }: NewFolderButtonProps) {
   const t = useT()
-  const notify = useNotify()
   const [open, setOpen] = useState(false)
   return (
     <ResourceAccessGate action="create">
@@ -138,9 +171,8 @@ export function NewFolderButton({ parent }: NewFolderButtonProps) {
           {open ? (
             <NewFolderForm
               parent={parent}
-              onCreated={() => {
+              onDone={() => {
                 setOpen(false)
-                notify(CREATED, { type: "success" })
               }}
             />
           ) : null}

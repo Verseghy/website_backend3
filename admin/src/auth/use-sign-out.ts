@@ -1,5 +1,6 @@
 /**
- * The user's own sign-out, „Kijelentkezés” in the user menu (ADR 0006 §2).
+ * The user's own sign-out, „Kijelentkezés” in the user menu and on the forced
+ * password change (ADR 0006 §2).
  *
  * Why a hook of its own instead of ra-core's `useLogout()` alone: ra-core
  * calls the same `authProvider.logout` by itself after it found no session,
@@ -14,6 +15,10 @@
  * shows the sign-in page. The next sign-in starts at the dashboard, not at
  * the page this user left: on a shared computer it may be someone else's.
  *
+ * A double click signs out once. A second request found the session ended,
+ * which led to the sign-in page a second time, and one that failed for another
+ * reason put its refusal over the sign-in page, after a sign-out that worked.
+ *
  * The in-place sign-in dialog signs out the same confirmed way through
  * {@link useConfirmedSignOut}, which leaves the failure to the dialog. Its
  * „Kilépés” starts the next sign-in at the dashboard too: the maintainer's
@@ -24,6 +29,7 @@ import { useCallback } from "react"
 import { useLogout, useNotify } from "ra-core"
 
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import {
   SIGN_OUT_FAILED_KEY,
@@ -68,32 +74,49 @@ export function useConfirmedSignOut(): () => Promise<void> {
   }, [logout])
 }
 
+/** What {@link useSignOut} returns. */
+export interface SignOut {
+  /** Whether „Kijelentkezés” takes no press. */
+  readonly isClosed: boolean
+  /**
+   * Signs the user out on the server and then shows the sign-in page, or, when
+   * the server did not confirm it, keeps the user signed in and notifies why.
+   * Does nothing while a sign-out is under way, or once one was confirmed.
+   */
+  readonly signOut: () => void
+}
+
 /**
- * Returns the user menu's sign-out action.
+ * Prepares a „Kijelentkezés”.
  *
- * @returns a function that signs the user out on the server and then shows
- *   the sign-in page, or, when the server did not confirm it, keeps the user
- *   signed in and notifies why. It never rejects.
+ * @returns what signs out, and whether it takes a press.
  */
-export function useSignOut(): () => Promise<void> {
-  const signOut = useConfirmedSignOut()
+export function useSignOut(): SignOut {
+  const confirmedSignOut = useConfirmedSignOut()
   const notify = useNotify()
-  return useCallback(async () => {
-    try {
-      await signOut()
-    } catch (error) {
-      const message = signOutErrorMessage(error)
-      if (message.kind === "key") {
-        notify(message.key, { type: "error", messageArgs: message.values })
-      } else {
-        // The server's own text for a code this build does not know
-        // (ADR 0021 §4). The notification translates its message, so the
-        // text is also the fallback that polyglot returns for it.
-        notify(message.text, {
-          type: "error",
-          messageArgs: { _: message.text },
+  const { isClosed, press } = usePressOnce()
+  return {
+    isClosed,
+    signOut: () => {
+      press((end) => {
+        // A confirmed sign-out never ends the press: the button goes with the
+        // signed-in pages.
+        confirmedSignOut().catch((error: unknown) => {
+          const message = signOutErrorMessage(error)
+          if (message.kind === "key") {
+            notify(message.key, { type: "error", messageArgs: message.values })
+          } else {
+            // The server's own text for a code this build does not know
+            // (ADR 0021 §4). The notification translates its message, so the
+            // text is also the fallback that polyglot returns for it.
+            notify(message.text, {
+              type: "error",
+              messageArgs: { _: message.text },
+            })
+          }
+          end(error)
         })
-      }
-    }
-  }, [signOut, notify])
+      })
+    },
+  }
 }

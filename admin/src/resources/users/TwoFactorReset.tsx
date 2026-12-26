@@ -39,6 +39,7 @@ import { Badge } from "@/components/ui/badge"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { AskFirstButton } from "@/resources/trash/TrashButtons"
 import type { TrashStepState } from "@/resources/trash/use-trash-step"
@@ -123,6 +124,7 @@ function useResetStep({ id, name }: UserResponse): TrashStepState {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     // The name comes as the mutation's variable, never from this render:
     // react-query hands the options of a later render to a mutation that is
     // under way.

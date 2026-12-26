@@ -54,7 +54,8 @@ export default defineConfig({
       "dist/**",
       "src/**/*.browser.test.tsx",
     ],
-    setupFiles: ["./src/test/setup.ts"],
+    // In this order: see src/test/finish-react-tasks.ts.
+    setupFiles: ["./src/test/finish-react-tasks.ts", "./src/test/setup.ts"],
     restoreMocks: true,
     unstubGlobals: true,
   },

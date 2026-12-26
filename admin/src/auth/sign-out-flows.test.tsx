@@ -46,6 +46,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { held } from "@/test/saved-form"
 
 import { createAuthProvider } from "./auth-provider"
 import { createSessionExpiry } from "./session-expiry"
@@ -117,6 +118,20 @@ function unauthorized(): Response {
   })
 }
 
+/**
+ * The admin API's answer while it is too busy to do anything.
+ *
+ * @returns a new `503 server_busy`.
+ */
+function serverBusy(): Response {
+  return json(503, {
+    error: "server_busy",
+    description: "d",
+    field: null,
+    params: {},
+  })
+}
+
 /** A request whose answer the test sends by hand. */
 interface HeldRequest {
   /** Settles when the request has reached the server. */
@@ -149,6 +164,13 @@ class FakeApi {
   /** The account that the next sign-in yields. */
   loginAs: MeResponse = ME
   /**
+   * What answers every sign-out after the first, in the place of the `401` of
+   * the session that the first one ended.
+   */
+  laterSignOut?: () => Promise<Response>
+  /** How many sign-outs were answered. */
+  private signOuts = 0
+  /**
    * What happened, in order: every request as `METHOD path` when it was
    * sent, and `signed out` when a sign-out was answered.
    */
@@ -166,7 +188,8 @@ class FakeApi {
     const held = this.held.get(request)
     this.held.delete(request)
     held?.arrive()
-    const response = (await held?.answered) ?? this.respond(request, init)
+    const response =
+      (await held?.answered) ?? (await this.respond(request, init))
     if (request === LOGOUT_REQUEST) {
       this.log.push("signed out")
     }
@@ -222,7 +245,10 @@ class FakeApi {
    * @param init - the request's options.
    * @returns the response.
    */
-  private respond(request: string, init?: RequestInit): Response {
+  private respond(
+    request: string,
+    init?: RequestInit
+  ): Response | Promise<Response> {
     if (request === "POST /api/admin/auth/login") {
       const { password } = JSON.parse(String(init?.body)) as {
         password: string
@@ -240,6 +266,12 @@ class FakeApi {
       return json(200, {
         step: this.account.scope === "admin" ? "done" : "change_password",
       })
+    }
+    if (request === LOGOUT_REQUEST) {
+      this.signOuts += 1
+      if (this.signOuts > 1 && this.laterSignOut !== undefined) {
+        return this.laterSignOut()
+      }
     }
     if (!this.signedIn) {
       return unauthorized()
@@ -749,6 +781,54 @@ describe("leaving the forced password change is one exit", () => {
     expect(screen.queryByText(hu.ra.message.invalid_form)).toBeNull()
   })
 
+  /** Presses „Kijelentkezés” twice before React hears of the first press. */
+  function doubleClickSignOut(): void {
+    const button = screen.getByRole("button", { name: "Kijelentkezés" })
+    act(() => {
+      button.click()
+      button.click()
+    })
+  }
+
+  it("with a double click on „Kijelentkezés”", async () => {
+    const admin = await mountForced()
+    const watch = watchExit(admin)
+    doubleClickSignOut()
+    await expectOneExit(admin, watch)
+  })
+
+  it("with a double click whose second request would fail after the first one signed out", async () => {
+    const admin = await mountForced()
+    const later = held<Response>()
+    admin.api.laterSignOut = () => later.promise
+    const watch = watchExit(admin)
+    doubleClickSignOut()
+    await screen.findByTestId("sign-in-page")
+    later.letGo(serverBusy())
+    // No refusal of a sign-out that worked, over the sign-in page.
+    await expectOneExit(admin, watch)
+  })
+
+  it("only after a „Kijelentkezés” that the server confirms: a refused one can be pressed again", async () => {
+    const admin = await mountForced()
+    const signOut = admin.api.hold(LOGOUT_REQUEST)
+    const button = screen.getByRole("button", { name: "Kijelentkezés" })
+    await userEvent.click(button)
+    await signOut.arrived
+    expect(button).toBeDisabled()
+    await signOut.answer(serverBusy())
+    expect(await screen.findByText(hu.errors.server_busy)).toBeVisible()
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    expect(screen.queryByTestId("sign-in-page")).toBeNull()
+
+    await userEvent.click(button)
+    await screen.findByTestId("sign-in-page")
+    expect(admin.api.count(LOGOUT_REQUEST)).toBe(2)
+    expect(admin.api.signedIn).toBe(false)
+  })
+
   it("when the password change meets the ended session", async () => {
     const admin = await mountForced()
     const { current, new: next, repeat, submit } = hu.auth.change_password
@@ -850,6 +930,19 @@ describe("the sign-in after „Kilépés”", () => {
 })
 
 describe("the user menu's sign-out is one exit", () => {
+  it("with a double click, before the menu has closed", async () => {
+    const admin = mountAdmin("/admin/")
+    await screen.findByTestId("dashboard")
+    await userEvent.click(screen.getByRole("button", { name: "Profil" }))
+    const item = await screen.findByRole("menuitem", { name: "Kijelentkezés" })
+    const watch = watchExit(admin)
+    act(() => {
+      item.click()
+      item.click()
+    })
+    await expectOneExit(admin, watch)
+  })
+
   it("from the dashboard", async () => {
     const admin = mountAdmin("/admin/")
     await screen.findByTestId("dashboard")

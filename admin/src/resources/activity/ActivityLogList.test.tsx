@@ -40,6 +40,9 @@ const UPDATED: LogEntryResponse = {
   client_address: null,
 }
 
+/** The name of the field that filters by a record's id. */
+const ENTITY_ID = hu.resources.activity.fields.entity_id
+
 /** What an entry without changed fields and a revision has instead. */
 const PLAIN = { changed_fields: [], revision_no: null }
 
@@ -573,9 +576,7 @@ describe("the filters of the log", () => {
       ENTRIES,
       filterSearch({ entity_type: "labels", entity_id: 3 })
     )
-    const id = await screen.findByRole("textbox", {
-      name: hu.resources.activity.fields.entity_id,
-    })
+    const id = await screen.findByRole("textbox", { name: ENTITY_ID })
     expect(id).toHaveValue("3")
     expect(api.listQueries("activity")[0]).toContain(
       "entity_type=labels&entity_id=3"
@@ -592,5 +593,67 @@ describe("the filters of the log", () => {
     await waitFor(() => {
       expect(api.listQueries("activity").at(-1)).toContain("entity_id=12")
     })
+  })
+
+  it.each(["5368709120112233", String(Number.MAX_SAFE_INTEGER)])(
+    "take the id of an item of the media trash, typed and pasted: %s",
+    async (long) => {
+      const { api } = mount(ADMIN, ENTRIES, filterSearch({ entity_id: 3 }))
+      const id = await screen.findByRole("textbox", { name: ENTITY_ID })
+      for (const enter of [
+        () => userEvent.type(id, long),
+        () => userEvent.paste(long),
+      ]) {
+        await userEvent.clear(id)
+        await waitFor(() => {
+          expect(api.listQueries("activity").at(-1)).not.toContain("entity_id")
+        })
+        await enter()
+        expect(id).toHaveValue(long)
+        expect(id).toBeValid()
+        await waitFor(() => {
+          expect(api.listQueries("activity").at(-1)).toMatch(
+            new RegExp(`entity_id=${long}$`)
+          )
+        })
+      }
+    }
+  )
+
+  it("keep a number that is no id in view, say why, and never send it", async () => {
+    const { api } = mount(ADMIN, ENTRIES, filterSearch({ entity_id: 3 }))
+    const id = await screen.findByRole("textbox", { name: ENTITY_ID })
+    await userEvent.clear(id)
+    await userEvent.paste("9007199254740992")
+    const reason = "Legfeljebb 9007199254740991 lehet"
+    // Whole, not cut to the id of another record.
+    expect(id).toHaveValue("9007199254740992")
+    expect(id).toBeInvalid()
+    expect(id).toHaveAccessibleDescription(reason)
+    // The list of the emptied field; the number stays beside it.
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).not.toContain("entity_id")
+    })
+    await rows()
+    expect(id).toHaveValue("9007199254740992")
+    expect(screen.getByText(reason)).toBeVisible()
+
+    await userEvent.type(id, "{Backspace}")
+    expect(id).toHaveValue("900719925474099")
+    expect(id).toBeValid()
+    expect(screen.queryByText(reason)).toBeNull()
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).toMatch(
+        /entity_id=900719925474099$/
+      )
+    })
+    expect(api.listQueries("activity").join()).not.toContain("9007199254740992")
+  })
+
+  it("mark a number of the address that is no id", async () => {
+    mount(ADMIN, ENTRIES, filterSearch({ entity_id: "9007199254740992" }))
+    const id = await screen.findByRole("textbox", { name: ENTITY_ID })
+    expect(id).toHaveValue("9007199254740992")
+    expect(id).toBeInvalid()
   })
 })

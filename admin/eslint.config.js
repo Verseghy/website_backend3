@@ -8,6 +8,7 @@ import reactRefresh from "eslint-plugin-react-refresh"
 import tseslint from "typescript-eslint"
 import { defineConfig, globalIgnores } from "eslint/config"
 
+import mutationGcTime from "./eslint-rules/mutation-gc-time.mjs"
 import noUiLiterals from "./eslint-rules/no-ui-literals.mjs"
 import noUndoableWrites from "./eslint-rules/no-undoable-writes.mjs"
 import noUngatedButtons from "./eslint-rules/no-ungated-buttons.mjs"
@@ -16,6 +17,7 @@ import noUngatedButtons from "./eslint-rules/no-ungated-buttons.mjs"
 // plugin name bound to two different objects for the same file.
 const local = {
   rules: {
+    "mutation-gc-time": mutationGcTime,
     "no-ui-literals": noUiLiterals,
     "no-undoable-writes": noUndoableWrites,
     "no-ungated-buttons": noUngatedButtons,
@@ -188,6 +190,17 @@ export default defineConfig([
     plugins: { local },
     rules: {
       "local/no-undoable-writes": "error",
+    },
+  },
+  {
+    // admin/CLAUDE.md, "A button that sends a request": react-query looks
+    // after a request without an answer again and again without a pause when
+    // its gcTime is 0, and keeps the answer for five minutes without one.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/**/*.test.{ts,tsx}"],
+    plugins: { local },
+    rules: {
+      "local/mutation-gc-time": "error",
     },
   },
   {

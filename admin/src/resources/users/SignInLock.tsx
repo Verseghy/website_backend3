@@ -52,6 +52,7 @@ import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { usePressOnce } from "@/resources/use-press-once"
 
@@ -180,6 +181,7 @@ function UnlockButton({ user }: { readonly user: UserResponse }) {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async () => {
       const { data } = await dataProvider.unlock(USERS_RESOURCE, { id })
       return answered(data)

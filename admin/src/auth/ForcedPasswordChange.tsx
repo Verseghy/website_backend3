@@ -98,7 +98,7 @@ function ForcedPasswordChange({
   changePassword,
 }: ForcedPasswordChangeProps) {
   const t = useT()
-  const signOut = useSignOut()
+  const { isClosed, signOut } = useSignOut()
   const logout = useLogout()
   return (
     <div className="flex min-h-svh flex-col">
@@ -118,9 +118,8 @@ function ForcedPasswordChange({
             type="button"
             variant="outline"
             className="cursor-pointer self-start"
-            onClick={() => {
-              void signOut()
-            }}
+            disabled={isClosed}
+            onClick={signOut}
           >
             {t("ra.auth.logout")}
           </Button>

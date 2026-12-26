@@ -64,7 +64,7 @@ export type AppUserMenuProps = {
 export function AppUserMenu({ children }: AppUserMenuProps) {
   const t = useT()
   const { identity } = useGetIdentity()
-  const signOut = useSignOut()
+  const { isClosed, signOut } = useSignOut()
   const [open, setOpen] = useState(false)
   // One value for the menu's lifetime (`setOpen` is stable), so the items
   // that read the context do not re-render each time the menu does.
@@ -107,9 +107,8 @@ export function AppUserMenu({ children }: AppUserMenuProps) {
           {Children.count(children) > 0 && <DropdownMenuSeparator />}
           <DropdownMenuItem
             className="cursor-pointer"
-            onClick={() => {
-              void signOut()
-            }}
+            disabled={isClosed}
+            onClick={signOut}
           >
             <LogOut />
             {t("ra.auth.logout")}

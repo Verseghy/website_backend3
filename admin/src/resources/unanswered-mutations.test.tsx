@@ -2,12 +2,14 @@
  * What react-query does with a request that nobody on the page follows any
  * more and that has no answer yet (`mutation-gc-time.ts`): it looks now and
  * then whether it may forget it, and does so soon after the answer. With a
- * `gcTime` of 0 it looked again and again without a pause.
+ * `gcTime` of 0 it looked again and again without a pause, and without one it
+ * kept the answer for five minutes.
  *
- * Every button of the admin that sends such a request with a `gcTime` of its
- * own is pressed here, and its screen left, while the test holds the answer
- * back. The clock is a fake one, which counts the timers: no test waits for
- * time.
+ * Every button of the admin that sends such a request through a `useMutation`
+ * of its own is pressed here, and its screen left, while the test holds the
+ * answer back. The clock is a fake one, which counts the timers: no test waits
+ * for time. That a new one has the time too is the lint rule's
+ * (`eslint-rules/mutation-gc-time.mjs`).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -37,16 +39,25 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { held } from "@/test/saved-form"
 
+import { DishPickerControl } from "./dishes/DishPicker"
+import { useLoadRevision } from "./history/history-queries"
 import { ListOrderButtons } from "./ListOrderButtons"
 import { DeleteMediaButton } from "./media/DeleteMediaButtons"
+import { NewFolderButton } from "./media/NewFolderButton"
 import { RelocateButtons } from "./media/RelocateButtons"
 import { MUTATION_GC_TIME } from "./mutation-gc-time"
 import { ClonePageButton } from "./pages/ClonePageButton"
 import { PostLink } from "./posts/PostLink"
+import { GlobalTrashButtons } from "./trash/GlobalTrashButtons"
+import type { TrashRow } from "./trash/global-trash-handlers"
+import { MoveToTrashButton } from "./trash/TrashButtons"
+import { AccountStateButton } from "./users/AccountStateButtons"
 import {
   ResetLinkButton,
   TemporaryPasswordButton,
 } from "./users/CredentialButtons"
+import { SignInLockField } from "./users/SignInLock"
+import { TwoFactorResetButton } from "./users/TwoFactorReset"
 
 /** Invented records. */
 const USER: UserResponse = {
@@ -97,13 +108,23 @@ const PICTURE: MediaEntryResponse = {
   src: "/storage/uploads/kep.png",
   public_url: null,
 }
+const LABEL = { id: 2, name: "Sport" }
+/** {@link LABEL} as a row of the global trash. */
+const TRASHED: TrashRow = {
+  id: "labels/2",
+  resource: "labels",
+  recordId: 2,
+  label: "Sport",
+  deleted: { at: "2026-12-01T08:00:00Z", by: { kind: "system" } },
+}
 /** Two records of a hand-ordered list, or of a tree's top level. */
 const ROWS = [
   { id: 1, parent_id: null, position: 0, name: "Első" },
   { id: 2, parent_id: null, position: 1, name: "Második" },
 ]
 
-const { reset_link, temporary_password } = hu.resources.users
+const { reset_link, temporary_password, two_factor, sign_in_lock } =
+  hu.resources.users
 const { regenerate } = hu.resources.posts.link
 const { move_up, move_down } = hu.tree
 
@@ -131,6 +152,26 @@ const TREE = (
     />
   </Routes>
 )
+
+/**
+ * „Visszaállítás erre a változatra” of {@link LABEL}, without the rest of its
+ * history panel.
+ *
+ * @returns the button.
+ */
+function LoadRevisionButton() {
+  const { load } = useLoadRevision({ resource: "labels", id: LABEL.id })
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        load(3)
+      }}
+    >
+      {hu.history.revert.action}
+    </button>
+  )
+}
 
 /** One button that sends a request. */
 interface Action {
@@ -217,6 +258,17 @@ const ACTIONS: readonly Action[] = [
     press: () => press(hu.resources.banners.order.up),
   },
   {
+    what: "a new folder",
+    write: "create",
+    of: ["media", PICTURE],
+    screen: <NewFolderButton parent="uploads" />,
+    press: async () => {
+      await press(hu.media.new_folder.open)
+      await userEvent.type(await screen.findByRole("textbox"), "uj")
+      await confirm(hu.media.new_folder.submit)
+    },
+  },
+  {
     what: "the delete of a file",
     write: "deleteMedia",
     of: ["media", PICTURE],
@@ -288,6 +340,94 @@ const ACTIONS: readonly Action[] = [
       await press(temporary_password.title)
       await confirm(temporary_password.issue)
     },
+  },
+  {
+    what: "the deactivation of an account",
+    write: "deactivate",
+    of: ["users", USER],
+    screen: <AccountStateButton />,
+    press: async () => {
+      await press(hu.trash.deactivate.action)
+      await confirm(hu.trash.deactivate.action)
+    },
+  },
+  {
+    what: "the reset of an account's two-factor sign-in",
+    write: "resetTwoFactor",
+    of: ["users", { ...USER, totp_enabled: true }],
+    screen: <TwoFactorResetButton />,
+    press: async () => {
+      await press(two_factor.reset)
+      await confirm(two_factor.reset)
+    },
+  },
+  {
+    what: "the end of an account's sign-in lock",
+    write: "unlock",
+    of: ["users", USER],
+    screen: <SignInLockField />,
+    reads: {
+      getSignInLock: () =>
+        Promise.resolve({ data: { locked_until: "2026-12-24T10:00:00Z" } }),
+    },
+    press: () => press(sign_in_lock.unlock),
+  },
+  {
+    what: "the delete of a record",
+    write: "delete",
+    of: ["labels", LABEL],
+    screen: <MoveToTrashButton />,
+    press: async () => {
+      await press(hu.ra.action.delete)
+      await confirm(hu.ra.action.delete)
+    },
+  },
+  {
+    what: "a restore in the global trash",
+    write: "restoreMany",
+    of: ["trash", TRASHED],
+    screen: <GlobalTrashButtons rows={[TRASHED]} />,
+    press: () => press(hu.trash.restore.action),
+  },
+  {
+    what: "a new dish of the picker",
+    write: "createDishInPicker",
+    of: ["canteen_days", { id: 5 }],
+    screen: (
+      <Form>
+        <DishPickerControl
+          id="slot-0"
+          name="dish_ids.0"
+          source="dish_ids.0"
+          label="resources.canteen_days.slots.first"
+          value={null}
+          defaultCourse="soup"
+          onChange={() => undefined}
+        />
+      </Form>
+    ),
+    reads: {
+      getDishPicker: () => Promise.resolve({ data: { groups: [] } }),
+    },
+    press: async () => {
+      const slot = await screen.findByRole("button", {
+        name: new RegExp(hu.app.form.picker.choose),
+      })
+      await userEvent.click(slot)
+      await userEvent.type(await screen.findByRole("combobox"), "Lecsó")
+      await userEvent.click(
+        await screen.findByRole("option", {
+          name: hu.resources.dishes.picker.create.replace("%{name}", "Lecsó"),
+        })
+      )
+    },
+  },
+  {
+    what: "the load of an earlier version",
+    write: "getRevisionFields",
+    of: ["labels", LABEL],
+    screen: <LoadRevisionButton />,
+    press: () => press(hu.history.revert.action),
   },
 ]
 
