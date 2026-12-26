@@ -10,7 +10,8 @@
  *   guard against a test that hangs: a wait ends as soon as its check passes.
  *   A test that waits until something is gone that also goes by itself, such
  *   as a delete's notice after ten seconds, gives that wait a shorter one.
- * - Unmounts rendered trees after each test.
+ * - Unmounts rendered trees after each test. Under jsdom,
+ *   `finish-react-tasks.ts` then lets React finish what it had put off.
  * - Forgets the notes of the own saves (`forgetOwnSaves`, ADR 0064) before
  *   each test: they are the page's, and each test is a page of its own,
  *   whose fake API counts its versions from the start again. A note of an

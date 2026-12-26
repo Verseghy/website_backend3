@@ -10,6 +10,10 @@
  * answers, however long that takes. (A query's `gcTime` of 0 is another
  * matter: a query that nothing shows is forgotten with its request.)
  *
+ * Why not without a `gcTime`: react-query then keeps the answer for five
+ * minutes. The lint rule `local/mutation-gc-time` fails a `useMutation` with
+ * any other time, or none.
+ *
  * And so an answer stays in the mutation cache for this long after its button
  * is gone. A request whose answer is a secret hands it to what shows it and
  * keeps it out of its result (`users/CredentialButtons.tsx`,

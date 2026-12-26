@@ -289,22 +289,29 @@ ADR 0005 (bindings) before changing anything here.
   read again. A second press then made a second copy of a page, or showed the
   refusal of a step that was done. End the press in the call-time `onSettled`
   of `mutate`, after what navigates, and pass the promise of the read that
-  shows the outcome, if there is one (`readListsAgain`). ra-core's `useCreate`
-  puts such an `onSettled` in the place of its own, which reads the lists
-  again: pass `onSuccess` and `onError` there (`media/NewFolderButton.tsx`).
+  shows the outcome, if there is one (`readListsAgain`). ra-core answers a call
+  that ended in a sign-out with `{ data: {} }`, as if it had been done: look at
+  the answer before you tell anything. So such a button does not create with
+  ra-core's `useCreate`, which rejects that answer with an English message for
+  developers (`media/NewFolderButton.tsx`).
   The button of a dialog sends nothing once the dialog is closed, because it
   fades out with it: its handler returns early then, or its form is taken out
   of the closed dialog. react-query's `reset()` of a mutation that is under
   way drops that `onSettled`, and the button would stay closed for good, so a
   dialog that forgets its answer keeps it in a state of its own
   (`users/CredentialButtons.tsx`).
+  A dialog may be closed while its request is under way, and its end is still
+  told, in a notice: from the options of `useMutation`, since react-query drops
+  the callbacks of a `mutate` with the dialog (`media/use-refusal.ts`). One
+  whose answer would be lost with it, such as a new password, stays open.
   A request that states where a record goes needs none of this
   (`ListOrderButtons.tsx`, `src/components/tree/MoveButtons.tsx`). A new
   button of this kind gets its row in `src/resources/second-press.test.tsx`.
   The mutation's `gcTime` is `MUTATION_GC_TIME`
   (`src/resources/mutation-gc-time.ts`), never 0, with which react-query looks
   after a request without an answer again and again without a pause once its
-  screen is gone; the row for that is in `unanswered-mutations.test.tsx`. An
+  screen is gone; the row for that is in `unanswered-mutations.test.tsx`, and
+  the `local/mutation-gc-time` lint rule fails a `useMutation` without it. An
   answer that is a secret goes straight to what shows it, not into the
   mutation's result, and nowhere once that is gone: a plain `setQueryData`
   makes the query of a closed form anew and keeps it for minutes

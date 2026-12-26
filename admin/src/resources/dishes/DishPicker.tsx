@@ -116,6 +116,7 @@ import type { DishInPickerParams } from "@/data-provider/dish-picker-methods"
 import { formatDay } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { usePressOnce } from "@/resources/use-press-once"
 
 import {
@@ -443,6 +444,7 @@ function DishSearch({
   // course that the create asked for, whatever the slot shows when it comes
   // (the chosen dish's record can arrive meanwhile and move the slot's course).
   const { mutate: create } = useMutation({
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async (params: DishInPickerParams) => {
       const { data } = await dataProvider.createDishInPicker(
         DISHES_RESOURCE,

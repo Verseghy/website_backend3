@@ -34,6 +34,7 @@ import type { UserResponse } from "@/bindings/UserResponse"
 import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { dropUnusedCopy, readListsAgain } from "@/resources/trash/trash-cache"
 import { AskFirstButton } from "@/resources/trash/TrashButtons"
@@ -119,6 +120,7 @@ function useStateStep({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     // The step and the name come as the mutation's variables, never from this
     // render: react-query hands the options of a later render to a mutation
     // that is under way, and a list read meanwhile may already show the

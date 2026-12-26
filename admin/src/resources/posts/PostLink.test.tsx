@@ -31,7 +31,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { refusal } from "@/test/labels-admin"
-import { held } from "@/test/saved-form"
+import { held, settled } from "@/test/saved-form"
 
 /** An invented draft with an author. */
 const DRAFT: PostResponse = {
@@ -123,7 +123,7 @@ interface Stub {
   /** The signed-in account; {@link WRITER} by default. */
   readonly me?: MeResponse
   /** The answer of the link route; {@link PREVIEW} by default. */
-  readonly read?: () => Response
+  readonly read?: () => Response | Promise<Response>
   /** The answer to a new token; {@link NEW_PREVIEW} by default. */
   readonly answer?: () => Response | Promise<Response>
 }
@@ -569,6 +569,56 @@ describe("a new preview link", () => {
     answer.letGo(Response.json(NEW_PREVIEW))
     await waitFor(() => {
       expect(field).toHaveValue(NEW_PREVIEW.url)
+    })
+  })
+
+  it("is shown when it comes while the form that was opened again still reads the link, whose old one comes last", async () => {
+    // ra-core logs the read that the new link cuts off, as no browser does
+    // (`src/data-provider/abort-signal.test.tsx`).
+    const logged = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+    const answer = held<Response>()
+    const reading = held<Response>()
+    let isOpenedAgain = false
+    const { queryClient, requests, router } = mount("/admin/posts/7", {
+      answer: () => answer.promise,
+      read: () => (isOpenedAgain ? reading.promise : Response.json(PREVIEW)),
+    })
+    const linkReads = () =>
+      requests.reads.filter((path) => path === "/posts/7/link")
+    await askForNewLink(await openPublishing())
+    await waitFor(() => {
+      expect(requests.writes).toEqual(["POST /posts/7/preview-token"])
+    })
+    await router.navigate("/admin/posts")
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).toBeNull()
+    })
+    isOpenedAgain = true
+    await router.navigate("/admin/posts/7")
+    const panel = await openPublishing()
+    await waitFor(() => {
+      expect(linkReads()).toHaveLength(2)
+    })
+
+    answer.letGo(Response.json(NEW_PREVIEW))
+    expect(await screen.findByText(link.regenerated)).toBeVisible()
+    // The server read it before it made the new one.
+    reading.letGo(Response.json(PREVIEW))
+    const field = await panel.findByRole("textbox", { name: link.preview })
+    await settled()
+    expect(field).toHaveValue(NEW_PREVIEW.url)
+    expect(linkReads()).toHaveLength(2)
+
+    expect(logged.mock.calls.flat().map(String)).toEqual([
+      "AbortError: This operation was aborted",
+    ])
+
+    // And it goes with the form, as any other.
+    await router.navigate("/admin/posts")
+    await waitFor(() => {
+      expect(cachedData(queryClient)).not.toContain("token=")
     })
   })
 })

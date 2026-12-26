@@ -23,7 +23,12 @@
  *   whoever holds it reads the draft.
  * - A new post has no address until its first save.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query"
 import { Copy, RefreshCw } from "lucide-react"
 import {
   HttpError,
@@ -112,6 +117,31 @@ function usePostLink(post: PostResponse) {
     // Without a network it fails at once, as any other request.
     networkMode: "always",
   })
+}
+
+/**
+ * Puts a draft's new link in the place of the old one in the form that shows
+ * the post now: the one that asked for it, or one that was opened since.
+ *
+ * Without such a form it goes nowhere: `setQueryData` would make the query
+ * anew, and keep the link for react-query's five minutes.
+ *
+ * @param queryClient - ra-core's query client.
+ * @param post - the draft, as the form that asked for the link had it.
+ * @param link - the new link.
+ */
+async function showNewLink(
+  queryClient: QueryClient,
+  post: PostResponse,
+  link: PostLinkResponse
+): Promise<void> {
+  const filters = { queryKey: linkKey(post), exact: true }
+  // A form that was opened just now may still be reading the link, and the
+  // server may have read the old one: that answer must not come after this one.
+  await queryClient.cancelQueries(filters)
+  if (queryClient.getQueryCache().find(filters)?.isActive()) {
+    queryClient.setQueryData(filters.queryKey, link)
+  }
 }
 
 /**
@@ -221,10 +251,7 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
     networkMode: "always",
     gcTime: MUTATION_GC_TIME,
     // The new link goes to the query, which the form's end forgets, and never
-    // into the mutation cache: the result says only whether there is one. An
-    // answer that comes after the form's end goes nowhere: `setQueryData`
-    // would make the query anew, and keep the link for react-query's five
-    // minutes.
+    // into the mutation cache: the result says only whether there is one.
     mutationFn: async () => {
       const { data } = await dataProvider.regeneratePreviewToken(
         POSTS_RESOURCE,
@@ -232,10 +259,7 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
       )
       const link = answered(data)
       if (link !== null) {
-        queryClient.setQueryData<PostLinkResponse | null>(
-          linkKey(post),
-          (shown) => (shown === undefined ? undefined : link)
-        )
+        await showNewLink(queryClient, post, link)
       }
       return link !== null
     },

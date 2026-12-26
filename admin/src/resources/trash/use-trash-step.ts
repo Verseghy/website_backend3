@@ -31,6 +31,7 @@ import { useDataProvider, type RaRecord } from "ra-core"
 import { useEffect, useRef } from "react"
 
 import type { AdminDataProvider } from "@/data-provider/data-provider"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { usePressOnce } from "@/resources/use-press-once"
 
 import { useNotifyRefusedStep } from "./refusal-notice"
@@ -101,6 +102,7 @@ export function useTrashStep({
 
   const { mutate } = useMutation({
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async () => {
       const { data }: { data: Partial<RaRecord> } =
         step === "delete"

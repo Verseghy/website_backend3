@@ -40,6 +40,7 @@ import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { useT } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { recordLabel } from "@/resources/record-label"
 import { usePressOnce } from "@/resources/use-press-once"
@@ -243,6 +244,7 @@ export function useBulkTrashStep({
 
   const { mutate } = useMutation({
     networkMode: "always",
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async (taken: readonly BulkTrashRow[]) => {
       const records = taken.map(({ resource, recordId }) => ({
         resource,

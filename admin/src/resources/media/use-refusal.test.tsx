@@ -1,8 +1,8 @@
 /**
  * What the dialogs of the media library show of a refused request
  * (`use-refusal.ts`): „Új mappa”, „Átnevezés” and „Áthelyezés”. Each test holds
- * the server's answer back, and changes the name or the folder before or after
- * it lets the answer go.
+ * the server's answer back, and changes the name or the folder, or closes the
+ * dialog, before it lets the answer go.
  *
  * How the dialogs work otherwise is in `MediaLibrary.test.tsx` and
  * `RelocateButtons.test.tsx`, and a second press in `../second-press.test.tsx`.
@@ -17,11 +17,13 @@ import {
   type DataProvider,
 } from "ra-core"
 import type { ReactNode } from "react"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { refusalError } from "@/api/error-envelope"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
+import { Notification } from "@/components/admin/notification"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { held, settled } from "@/test/saved-form"
@@ -104,6 +106,8 @@ async function openDialog(opener: ReactNode, method: string, name: string) {
       }
     >
       <ResourceContextProvider value="media">{opener}</ResourceContextProvider>
+      {/* On a slow computer, too, a notice is still there when it is read. */}
+      <Notification duration={600_000} />
     </CoreAdminContext>
   )
   await userEvent.click(await screen.findByRole("button", { name }))
@@ -112,8 +116,23 @@ async function openDialog(opener: ReactNode, method: string, name: string) {
 
 type OpenedDialog = Awaited<ReturnType<typeof openDialog>>
 
+/**
+ * Presses a button of a dialog once it can be pressed.
+ *
+ * @param dialog - the dialog.
+ * @param name - the button's name.
+ */
+async function press(dialog: OpenedDialog, name: string): Promise<void> {
+  const button = dialog.getByRole("button", { name })
+  await waitFor(() => {
+    expect(button).toBeEnabled()
+  })
+  await userEvent.click(button)
+}
+
 beforeEach(() => {
   write.mockReset()
+  toast.dismiss()
   // ra-core logs each refusal.
   vi.spyOn(console, "error").mockImplementation(() => undefined)
 })
@@ -337,4 +356,148 @@ describe("a refused folder: „Áthelyezés”", () => {
     await goUp()
     expect(dialog.getByRole("alert").textContent).toBe(BUSY)
   })
+})
+
+/** The ways to close a dialog. */
+const CLOSINGS: readonly (readonly [string, () => Promise<unknown>])[] = [
+  ["Escape", () => userEvent.keyboard("{Escape}")],
+  [
+    "„Bezárás”",
+    () =>
+      userEvent.click(screen.getByRole("button", { name: hu.ra.action.close })),
+  ],
+  [
+    "a click beside it",
+    () =>
+      userEvent.click(
+        document.querySelector<HTMLElement>("[data-slot=dialog-overlay]")!
+      ),
+  ],
+]
+
+/** The notices on the screen, each with its kind. */
+const notices = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-sonner-toast]")].map(
+    ({ dataset, textContent }) => [dataset.type, textContent]
+  )
+
+describe.each([
+  {
+    title: "„Új mappa”",
+    field: "name",
+    opener: hu.media.new_folder.open,
+    done: hu.media.new_folder.created,
+    send: async () => {
+      await NAMES[0].open()
+      await userEvent.type(screen.getByRole("textbox"), "foglalt{Enter}")
+    },
+  },
+  {
+    title: "„Átnevezés”",
+    field: "name",
+    opener: "Átnevezés: régi",
+    done: hu.media.rename.done,
+    send: async () => {
+      const dialog = await NAMES[1].open()
+      await userEvent.type(dialog.getByRole("textbox"), "foglalt")
+      await press(dialog, hu.media.rename.submit)
+    },
+  },
+  {
+    title: "„Áthelyezés”",
+    field: "folder",
+    opener: "Áthelyezés: régi",
+    done: hu.media.move.done,
+    send: async () => {
+      const dialog = await openDialog(
+        <RelocateButtons entry={MOVED} />,
+        "moveMedia",
+        "Áthelyezés: régi"
+      )
+      await userEvent.click(await dialog.findByRole("button", { name: "docs" }))
+      await press(dialog, hu.media.move.submit)
+    },
+  },
+])("closed before the answer: $title", ({ field, opener, done, send }) => {
+  /**
+   * Sends the request, and closes the dialog while it is under way.
+   *
+   * @param close - what closes it; Escape by default.
+   * @returns what answers.
+   */
+  async function sendAndClose(close = CLOSINGS[0][1]) {
+    const answer = held<unknown>()
+    write.mockReturnValueOnce(answer.promise)
+    await send()
+    await waitFor(() => {
+      expect(write).toHaveBeenCalledOnce()
+    })
+    await close()
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(notices()).toEqual([])
+    return answer
+  }
+
+  it.each(CLOSINGS)("tells a refusal in a notice: %s", async (_how, close) => {
+    const answer = await sendAndClose(close)
+    answer.refuse(taken(field))
+    await waitFor(() => {
+      expect(notices()).toEqual([["error", TAKEN]])
+    })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("tells in a notice that it was done", async () => {
+    const answer = await sendAndClose()
+    answer.letGo({ data: folder("uploads/foglalt") })
+    await waitFor(() => {
+      expect(notices()).toEqual([["success", done]])
+    })
+  })
+
+  it("tells nothing when the session had ended", async () => {
+    const answer = await sendAndClose()
+    // What ra-core makes of a refusal that signed the user out.
+    answer.letGo({ data: {} })
+    await settled()
+    // Also none that is on its way to the screen.
+    expect(toast.getToasts()).toEqual([])
+  })
+
+  it("leaves the dialog that was opened again to the next request", async () => {
+    const answer = await sendAndClose()
+    await userEvent.click(screen.getByRole("button", { name: opener }))
+    const dialog = within(await screen.findByRole("dialog"))
+    answer.refuse(taken(field))
+    await waitFor(() => {
+      expect(notices()).toEqual([["error", TAKEN]])
+    })
+    expect(dialog.queryByRole("alert")).toBeNull()
+  })
+})
+
+it("a folder that was made late does not close „Új mappa”, open again for the next one", async () => {
+  const answer = held<unknown>()
+  write.mockReturnValueOnce(answer.promise)
+  await NAMES[0].open()
+  await userEvent.type(screen.getByRole("textbox"), "első{Enter}")
+  await waitFor(() => {
+    expect(write).toHaveBeenCalledOnce()
+  })
+  await userEvent.keyboard("{Escape}")
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+  await userEvent.click(
+    screen.getByRole("button", { name: hu.media.new_folder.open })
+  )
+  await userEvent.type(await screen.findByRole("textbox"), "második")
+  answer.letGo({ data: folder("uploads/első") })
+  await waitFor(() => {
+    expect(notices()).toEqual([["success", hu.media.new_folder.created]])
+  })
+  await settled()
+  expect(screen.getByRole("textbox")).toHaveValue("második")
 })

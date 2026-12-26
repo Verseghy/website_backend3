@@ -21,6 +21,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { settled } from "@/test/saved-form"
 
 /** The address of the invented file. */
 const FILE_URL =
@@ -61,11 +62,12 @@ function refusal(error: string, params: object = {}) {
 }
 
 /**
- * Mounts the admin at `entry` for an account with `actions` on the library.
+ * Mounts the admin at `entry` for an account with `actions` on the library,
+ * with the sign-in page a step back in the history.
  *
- * @returns the router, the server's folders by path, and the paths that were
+ * @returns the router, the server's folders by path, the paths that were
  *   listed, the files that were sent and those whose request was aborted so
- *   far.
+ *   far, and what ends the session on the server.
  */
 function mountAdmin(
   entry: string,
@@ -92,8 +94,12 @@ function mountAdmin(
   const listed: string[] = []
   const uploaded: { path: string; name: string; conflict: string | null }[] = []
   const aborted: string[] = []
+  let hasSession = true
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
+    if (!hasSession) {
+      return json(401, refusal("unauthorized"))
+    }
     if (url.pathname === "/api/admin/auth/me") {
       return json(200, me)
     }
@@ -117,6 +123,9 @@ function mountAdmin(
       return json(201, created)
     }
     const path = url.searchParams.get("path") ?? ""
+    if (url.pathname === "/api/admin/media/references") {
+      return json(200, { data: [], total: 0 })
+    }
     if (url.pathname === "/api/admin/media/files") {
       const { name } = (init?.body as FormData).get("file") as File
       const conflict = url.searchParams.get("conflict")
@@ -165,10 +174,19 @@ function mountAdmin(
         sessionExpiry={sessionExpiry}
       />
     ),
-    { initialEntries: [entry] }
+    { initialEntries: ["/admin/login", entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, folders, listed, uploaded, aborted }
+  return {
+    router,
+    folders,
+    listed,
+    uploaded,
+    aborted,
+    endSession: () => {
+      hasSession = false
+    },
+  }
 }
 
 /** Chooses invented files called `names` in the „Feltöltés” dialog. */
@@ -191,6 +209,10 @@ function drop(data: { types: string[]; files: File[] }) {
     return event.defaultPrevented
   })
 }
+
+/** The texts of the open notices, also of one that is not on the screen yet. */
+const told = () =>
+  toast.getToasts().map((notice) => "title" in notice && notice.title)
 
 /** The folder tree. */
 const tree = () => screen.findByRole("navigation", { name: "Mappák" })
@@ -337,7 +359,7 @@ describe("the „Médiatár” screen", () => {
   it("creates a folder in the current one, and keeps the name after a refusal", async () => {
     // ra-core logs the refused request.
     const logged = vi.spyOn(console, "error").mockImplementation(() => {})
-    mountAdmin("/admin/media?path=uploads/posts")
+    const { listed } = mountAdmin("/admin/media?path=uploads/posts")
     await userEvent.click(
       await screen.findByRole("button", { name: "Új mappa" })
     )
@@ -347,7 +369,9 @@ describe("the „Médiatár” screen", () => {
     // SHR-07: the marker for the eye, the state for a screen reader.
     expect(input).toBeRequired()
     expect(within(dialog).getByText("*")).toBeVisible()
-    await userEvent.type(input, "2026{Enter}")
+    await userEvent.type(input, "2026")
+    const read = [...listed]
+    await userEvent.keyboard("{Enter}")
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Ebben a mappában már van „2026” nevű elem."
     )
@@ -356,6 +380,10 @@ describe("the „Médiatár” screen", () => {
     expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
       "HttpError: errors.media.name_taken",
     ])
+    // Another person may have made that folder since this one was read.
+    await waitFor(() => {
+      expect(listed.slice(read.length)).toContain("uploads/posts")
+    })
 
     await userEvent.type(input, " ősz{Enter}")
     expect(
@@ -479,6 +507,73 @@ describe("the „Médiatár” screen", () => {
       { path: "uploads/docs", name: "a.pdf", conflict: null },
     ])
   })
+
+  it.each([
+    {
+      dialog: "„Új mappa”",
+      opener: hu.media.new_folder.open,
+      fill: () => userEvent.type(screen.getByRole("textbox"), "2026"),
+      submit: hu.media.new_folder.submit,
+    },
+    {
+      dialog: "„Átnevezés”",
+      opener: "Átnevezés: posts",
+      fill: () => userEvent.type(screen.getByRole("textbox"), "2026"),
+      submit: hu.media.rename.submit,
+    },
+    {
+      dialog: "„Áthelyezés”",
+      opener: "Áthelyezés: posts",
+      fill: async () =>
+        userEvent.click(
+          await within(screen.getByRole("dialog")).findByRole("button", {
+            name: "docs",
+          })
+        ),
+      submit: hu.media.move.submit,
+    },
+  ])(
+    "tells nothing on the sign-in page of $dialog, whose request found the session ended",
+    async ({ opener, fill, submit }) => {
+      // ra-core logs the refused request.
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+      const { router, endSession } = mountAdmin("/admin/media", [
+        "list",
+        "create",
+        "edit",
+      ])
+      await userEvent.click(await screen.findByRole("button", { name: opener }))
+      await screen.findByRole("dialog")
+      await fill()
+      const button = screen.getByRole("button", { name: submit })
+      await waitFor(() => {
+        expect(button).toBeEnabled()
+      })
+      endSession()
+      await userEvent.click(button)
+      await screen.findByRole("dialog", { name: hu.auth.session_expired.title })
+      expect(logged).not.toHaveBeenCalled()
+
+      // Back, in place of the password: the request gets its `401`, ra-core
+      // signs out on that, and the dialog's code gets an empty answer.
+      const signInPages: string[] = []
+      router.subscribe(({ location: { key, pathname } }) => {
+        if (pathname === "/admin/login" && !signInPages.includes(key)) {
+          signInPages.push(key)
+        }
+      })
+      await act(() => router.navigate(-1))
+      await waitFor(() => {
+        expect(signInPages).toHaveLength(2)
+      })
+      await settled()
+      expect(screen.getByTestId("sign-in-page")).toBeVisible()
+      expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
+        "HttpError: errors.unauthorized",
+      ])
+      expect(told()).toEqual([])
+    }
+  )
 
   it("offers no new folder and no upload without the create action", async () => {
     mountAdmin("/admin/media", ["list"])

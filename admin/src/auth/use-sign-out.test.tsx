@@ -31,11 +31,11 @@ import {
  * its raw message and arguments, so a test reads what `notify` received.
  */
 function Probe() {
-  const signOut = useSignOut()
+  const { signOut } = useSignOut()
   const { notifications } = useNotificationContext()
   return (
     <>
-      <button type="button" onClick={() => void signOut()}>
+      <button type="button" onClick={signOut}>
         sign-out
       </button>
       <ul>
