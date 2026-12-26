@@ -966,7 +966,14 @@ async fn the_seed_runs_after_the_import_and_leaves_its_report_as_it_is() {
         assert_eq!(fs::read(&summary).expect("the import's report"), before);
         assert_eq!(
             paths.report_files(),
-            [REPORT_FILE, "report.md", "signoff.md", "summary.json"]
+            [
+                "pages.diff",
+                "posts.diff",
+                REPORT_FILE,
+                "report.md",
+                "signoff.md",
+                "summary.json"
+            ]
         );
         drop(place);
     })
