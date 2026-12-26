@@ -743,7 +743,19 @@ ADR 0005 (bindings) before changing anything here.
   whose session ended (`sessionAccount`; the address is shown, not typed),
   signs it in again with `resumeSession` (bounded by `RESUME_TIMEOUT_MS`),
   and every waiting request is sent again, unchanged, while the form keeps
-  what was typed. „Kilépés” is a sign-out that the server confirms
+  what was typed. What is open on the page behind the dialog, a popup, a
+  menu, a select or another dialog, stays open as well, with what was typed
+  into it; only a press on a notice, which lies above the dialog, closes a
+  popup, a menu or a select, as it does without the dialog. Base UI does not
+  do that alone: it closes a popup when the focus goes from the popup's
+  button, or by a press from inside it, to an element elsewhere, and on a
+  press outside it, one beside the dialog included. So the sign-in first
+  drops the page's focus and takes it in the same task in which it opens, not
+  in the next animation frame (`focusPassword`); its popup lies invisibly
+  over the page (`COVERS_THE_PAGE`); and it hides from Base UI a press that
+  meets no element, such as one in the empty strip that a long page keeps in
+  the place of its scrollbar (`hidePressesOnNoElement`). Keep all three when
+  you change the dialog. „Kilépés” is a sign-out that the server confirms
   (`useConfirmedSignOut` of `src/auth/use-sign-out.ts`, `POST
   /auth/logout`, whose `401` for the ended session counts as done); so is
   a `restart`, a sign-in after which `/auth/me` names another account or a
@@ -1284,12 +1296,14 @@ a form whose save leads away, and
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a
 list in a form whose save stays), or the browser's own drags, which jsdom does
 not have (`src/components/tree/TreeDrag.browser.test.tsx`, the drag and drop
-of the tree and the layout of its rows). Its tests import `@/index.css`
-themselves. A test that looks at the page in the middle of a drag moves the
-mouse with the command `mouse` of `vitest.browser.config.ts`, twice on the
-same spot: during a drag, Playwright's Chromium sends `dragover` only for a
-move within one element, while a real mouse repeats it even at rest. An E2E
-test does the same with `page.mouse` (`pointAt` in
+of the tree and the layout of its rows), or presses the mouse where the layout
+decides what is under it (`src/auth/SessionExpiryDialog.browser.test.tsx`, a
+press beside the in-place sign-in with a popup open behind it). Its tests
+import `@/index.css` themselves. A test that looks at the page in the middle of
+a drag moves the mouse with the command `mouse` of `vitest.browser.config.ts`,
+twice on the same spot: during a drag, Playwright's Chromium sends `dragover`
+only for a move within one element, while a real mouse repeats it even at rest.
+An E2E test does the same with `page.mouse` (`pointAt` in
 `e2e/menu-items.spec.ts`).
 `vitest` and `@vitest/browser-playwright` move together: vitest names the
 plugin's exact version as its peer (one Dependabot group).
