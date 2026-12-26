@@ -13,6 +13,8 @@
 //!   so a page of them could be megabytes. [`snapshot_fields`] reads one
 //!   revision's, when the panel compares it, and hands its rich text over
 //!   apart ([`StoredRichText`]), for the caller to send its display copy.
+//!   [`original_body`] reads the legacy body of an `import_original` revision
+//!   as it is stored, for the raw download alone.
 //! - **The actor is joined**, so a page is one query. `revisions.created_by`
 //!   and `activity_log.actor_id` refer to an account that is never deleted
 //!   (ADR 0011 §6), so the name is there whatever the account's state.
@@ -56,8 +58,8 @@ use super::{
 use crate::domain::{
     activity::{Action, Actor, media_paths},
     history::{
-        OrderedField, ParentChange, RecordState, ShownActor, changed_fields, ordered_fields,
-        parent_change, reference_ids, revision_actor, wall_time_value,
+        self as rules, OrderedField, ParentChange, RecordState, ShownActor, changed_fields,
+        ordered_fields, parent_change, reference_ids, revision_actor, wall_time_value,
     },
     list_query::{Collation, Direction, ListQuery, OrderTerm},
     menu::{MenuItemRevision, MovedParents, moved_parents},
@@ -126,9 +128,10 @@ pub struct SnapshotField {
 
 /// A rich-text field that a record had at one of its revisions, with its
 /// stored HTML. It has no `Serialize` and no wire form on purpose: the
-/// stored bytes never leave the server, and the history sends the display
+/// panel never gets the stored bytes, and the history sends the display
 /// copy that `super::content_serve::ContentServing::display_copy` makes of
-/// them (ADR 0011 §4; editor.md §12.3).
+/// them (ADR 0011 §4; editor.md §12.3). Only [`original_body`] hands stored
+/// bytes over to be sent, as a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRichText {
     /// The field's name, one of the snapshot type's `RICH_TEXT_FIELDS`.
@@ -511,6 +514,44 @@ pub async fn snapshot_fields<S: RevisionSnapshot>(
         }));
     }
     Ok(RevisionFields { reason, fields })
+}
+
+/// The legacy body that an `import_original` revision of a record holds, as it
+/// is stored: what the history offers as a download (editor.md §12.3,
+/// "Raw bytes"). No sanitiser has seen it, so it may leave the server only
+/// as a file, never as HTML ([`crate::domain::history::original_body`]).
+///
+/// - `db`: the connection or transaction to read with.
+/// - `entity_id`: the record's id.
+/// - `revision_no`: the revision's number.
+///
+/// # Errors
+///
+/// - [`ModelError::EntityNotFound`] when the record has no such revision,
+///   when the revision has another reason, since every other body went
+///   through the sanitiser and is shown in the panel, and when it holds no
+///   body;
+/// - [`ModelError::Any`] when the stored snapshot cannot be upcast or its
+///   body is neither text nor `null`
+///   ([`crate::domain::history::RichTextValueError`]);
+/// - [`ModelError::DbErr`] when the query fails.
+pub async fn original_body<S: RevisionSnapshot>(
+    db: &impl ConnectionTrait,
+    entity_id: i64,
+    revision_no: i32,
+) -> ModelResult<String> {
+    let revision = of_record(S::ENTITY_TYPE, entity_id)
+        .filter(revisions::Column::RevisionNo.eq(revision_no))
+        // In the query, so that no other revision's snapshot is even read.
+        .filter(revisions::Column::Reason.eq(Reason::ImportOriginal.as_str()))
+        .one(db)
+        .await?
+        .ok_or(ModelError::EntityNotFound)?;
+    let snapshot = comparable_snapshot::<S>(revision.schema_version, revision.snapshot)
+        .map_err(ModelError::wrap)?;
+    rules::original_body::<S>(snapshot)
+        .map_err(ModelError::wrap)?
+        .ok_or(ModelError::EntityNotFound)
 }
 
 /// Those of `ids` that name no row of `table`, ascending and each once.

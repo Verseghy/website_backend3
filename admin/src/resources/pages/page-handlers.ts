@@ -285,7 +285,7 @@ export function createPageHandlers(): ResourceHandlers {
       sentBody: (data) => pageEditRequest(data).content,
     }),
     ...createTrashHandlers(resource),
-    ...createHistoryHandlers(PAGES_PATH),
+    ...createHistoryHandlers(PAGES_PATH, { hasRichText: true }),
     async clone({ id }, context) {
       const target = `${recordPath(PAGES_PATH, id)}/clone`
       // The route reads no body and states no version, because a copy is a

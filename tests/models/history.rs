@@ -12,7 +12,10 @@ use backend3::{
         revision::{Reason, Reference, RevisionSnapshot},
     },
     models::{
-        history::{RevisionField, RevisionFields, SnapshotField, StoredRichText, snapshot_fields},
+        history::{
+            RevisionField, RevisionFields, SnapshotField, StoredRichText, original_body,
+            snapshot_fields,
+        },
         trash::{self, is_outside_trash},
     },
 };
@@ -230,6 +233,46 @@ async fn rich_text_comes_apart_with_the_reason_that_decides_its_copy() {
         );
         // A body that is neither text nor null is a defect of the revision.
         let error = read(3).await.expect_err("not text");
+        assert!(error.to_string().contains("content"), "{error}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_an_original_with_a_body_is_handed_over_as_it_is_stored() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared(
+            "INSERT INTO revisions (entity_type, entity_id, revision_no, reason, schema_version, \
+             snapshot) VALUES \
+             ('probe_articles', 4, 1, 'import_original', 1, \
+              '{\"title\": \"A\", \"content\": \"<center><script>x</script></CENTER>\"}'), \
+             ('probe_articles', 4, 2, 'import', 1, '{\"title\": \"A\", \"content\": \"x\"}'), \
+             ('probe_articles', 4, 3, 'import_original', 1, \
+              '{\"title\": \"A\", \"content\": null}'), \
+             ('probe_articles', 4, 4, 'import_original', 1, \
+              '{\"title\": \"A\", \"content\": 5}'), \
+             ('probe_others', 4, 5, 'import_original', 1, \
+              '{\"title\": \"A\", \"content\": \"x\"}')",
+        )
+        .await
+        .expect("insert the revisions");
+        let read = async |id, number| original_body::<ProbeArticleRevision>(db, id, number).await;
+        assert_eq!(
+            read(4, 1).await.expect("the original"),
+            "<center><script>x</script></CENTER>"
+        );
+        // Another reason, no body, another record type's, and nothing at all.
+        for (id, number) in [(4, 2), (4, 3), (4, 5), (4, 6), (5, 1)] {
+            assert!(
+                matches!(read(id, number).await, Err(ModelError::EntityNotFound)),
+                "revision {number} of {id}"
+            );
+        }
+        // A body that is neither text nor null is a defect of the revision,
+        // which must not look like a revision without a body.
+        let error = read(4, 4).await.expect_err("not text");
+        assert!(matches!(error, ModelError::Any(_)), "{error:?}");
         assert!(error.to_string().contains("content"), "{error}");
     })
     .await;

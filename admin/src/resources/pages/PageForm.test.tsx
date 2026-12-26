@@ -985,6 +985,23 @@ describe("the body on the „Tartalom” tab (PAGE-02, EDIT-01)", () => {
     })
   })
 
+  it("shows a version's body in a frame, not as text of the comparison's table (editor.md §12.3)", async () => {
+    mount("/admin/pages/7")
+    await click(hu.history.title)
+    const { content } = hu.resources.pages.fields
+    const versions = within(
+      await screen.findByRole("region", { name: content })
+    )
+    const frame = versions.getByTitle<HTMLIFrameElement>(
+      hu.history.body.frame
+        .replace("%{field}", content)
+        .replace("%{number}", "2")
+        .replace("%{site}", hu.editor.preview.frontend2)
+    )
+    expect(frame.srcdoc).toContain(STORED_BODY)
+    expect(screen.queryByRole("rowheader", { name: content })).toBeNull()
+  })
+
   it("asks before a version whose body came empty empties the stored body, and then saves the empty body", async () => {
     // A version from before the page's revisions held its body reads as
     // the empty body, as one whose copy the sanitiser refused does.

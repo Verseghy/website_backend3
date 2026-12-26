@@ -182,8 +182,8 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
     images: ["/storage/posts_images/2a3b.jpg"],
     featured: true,
     published: false,
-    // The body as the server's sanitised display copy (editor.md §12.4):
-    // markup that the panel must show as text, never parse.
+    // The body as the server's sanitised display copy (editor.md §12.4),
+    // which the panel shows in a frame, never in the admin's page.
     content: BODY_COPY,
   }).map(([name, value]) => ({ name, value, purged_ids: [] })),
 }
@@ -927,12 +927,20 @@ describe("editing a draft", () => {
       await screen.findAllByRole("cell", { name: "2026. 01. 05." })
     ).toHaveLength(2)
     expect(screen.getAllByRole("cell", { name: "2026-01-05" })).toHaveLength(2)
-    // The body's display copy, as a text node: no element of it is made.
-    expect(screen.getAllByRole("cell", { name: BODY_COPY })).toHaveLength(2)
-    const compared = screen.getByRole("table", {
-      name: hu.history.compare.title,
-    })
-    expect(compared.querySelector("strong")).toBeNull()
+    // The body's display copy stands in a frame, once for the two equal
+    // versions: no element of it is in the page.
+    const { content } = hu.resources.posts.fields
+    const versions = within(screen.getByRole("region", { name: content }))
+    expect(versions.getByText(hu.history.body.same)).toBeVisible()
+    const frame = versions.getByTitle<HTMLIFrameElement>(
+      hu.history.body.frame
+        .replace("%{field}", content)
+        .replace("%{number}", "2")
+        .replace("%{site}", hu.editor.preview.frontend2)
+    )
+    expect(frame.srcdoc).toContain(BODY_COPY)
+    expect(screen.queryByText("hír", { selector: "strong" })).toBeNull()
+    expect(screen.queryByRole("rowheader", { name: content })).toBeNull()
     await click(LOAD_FIRST)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("2026-01-05")
@@ -972,6 +980,52 @@ describe("editing a draft", () => {
         ],
       ])
     })
+  })
+
+  it("offers the body as the old admin had stored it as a file, and says that nobody checked it", async () => {
+    mount("/admin/posts/7", {
+      revisions: revisionList(3).map((revision) => ({
+        ...revision,
+        ...(revision.revision_no === 3
+          ? {}
+          : {
+              reason: revision.revision_no === 1 ? "import_original" : "import",
+              actor: { kind: "import" },
+            }),
+      })),
+    })
+    await click(hu.history.title)
+    // editor.md §12.3: of that version only, by a plain link.
+    const link = await screen.findByRole("link", {
+      name: hu.history.original.download_for.replace("%{number}", "1"),
+    })
+    expect(link).toHaveAttribute("href", "/api/admin/posts/7/revisions/1/raw")
+    // An error answer must not take the page's place.
+    expect(link).toHaveAttribute("download", "")
+    expect(link).toHaveTextContent(/nem ellenőrzött/)
+    expect(document.querySelectorAll("a[href*='/raw']")).toHaveLength(1)
+  })
+
+  it("does not say that an imported post's original equals what the import made of it", async () => {
+    // The panel's first pair for a post that nobody has saved since: the
+    // display copies are equal, the stored bodies are not.
+    mount("/admin/posts/7", {
+      revisions: revisionList(2).map((revision) => ({
+        ...revision,
+        reason: revision.revision_no === 1 ? "import_original" : "import",
+        actor: { kind: "import" },
+      })),
+    })
+    await click(hu.history.title)
+    const versions = within(
+      await screen.findByRole("region", {
+        name: hu.resources.posts.fields.content,
+      })
+    )
+    expect(versions.getByText(hu.history.body.same)).toBeVisible()
+    expect(
+      versions.getByText(hu.history.body.converted.replace("%{number}", "1"))
+    ).toBeVisible()
   })
 
   it("has „Törlés”, which asks first and leads back to the list", async () => {
@@ -1907,18 +1961,12 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     await click(hu.history.title)
     // The comparison says so, in words, where it would say „üres”.
     const reason = hu.editor.refused.content_too_deep
-    const compared = await screen.findByRole("table", {
-      name: hu.history.compare.title,
-    })
-    const bodyRow = within(compared).getByRole("row", {
-      name: new RegExp(`^${hu.resources.posts.fields.content} `),
+    const versions = await screen.findByRole("region", {
+      name: hu.resources.posts.fields.content,
     })
     const marked = hu.history.compare.refused.replace("%{reason}", reason)
-    expect(
-      within(bodyRow)
-        .getAllByRole("cell")
-        .map((cell) => cell.textContent)
-    ).toEqual([marked, marked])
+    expect(within(versions).getAllByText(marked)).toHaveLength(2)
+    expect(versions.querySelector("iframe")).toBeNull()
 
     const { title, body, confirm } = hu.history.revert.refused
     const loadSecond = "Visszaállítás erre a változatra: 2. változat"

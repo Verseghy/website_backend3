@@ -45,6 +45,16 @@ export interface RevisionFieldsParams {
   readonly signal?: AbortSignal
 }
 
+/** One row of the list of revisions. */
+export interface ListedRevision extends RevisionResponse {
+  /**
+   * The same-origin address where the browser downloads the rich-text body as
+   * the old admin had stored it, which nobody checked (editor.md §12.3). Only
+   * on an `import_original` revision of a resource with such a body.
+   */
+  readonly originalHref?: string
+}
+
 /**
  * The history methods. Each takes the ra-core resource and its parameters,
  * and rejects as every read of the provider does.
@@ -54,7 +64,7 @@ export interface HistoryMethods {
   getRevisions: (
     resource: string,
     params: HistoryPageParams
-  ) => Promise<ListPage<RevisionResponse>>
+  ) => Promise<ListPage<ListedRevision>>
   /** The fields that the record had at one revision. */
   getRevisionFields: (
     resource: string,

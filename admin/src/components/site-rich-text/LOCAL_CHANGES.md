@@ -44,7 +44,9 @@ offer, each checked against the policy), and the editing surface of editor.md
 two buttons of its view), `editing-surface.css` (what the editor adds to
 `src/rich-text/vfg-content.css`, the site's look) and `use-surface-room.ts`
 (the sidebar's room, §4.5). `BodyPreview.tsx` is the „Előnézet” tab of §12,
-with its two sites and two widths, over `src/rich-text/preview/`.
+with its two sites and two widths, over `src/rich-text/preview/`; the history
+panel shares their names (`preview-sites.ts`) and buttons
+(`PreviewChoices.tsx`).
 
 ## Not forked
 

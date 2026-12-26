@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from "vitest"
 import { createSessionExpiry } from "@/auth/session-expiry"
 
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
-import { createHistoryHandlers } from "./history-handlers"
+import {
+  createHistoryHandlers,
+  type HistoryHandlersOptions,
+} from "./history-handlers"
 
 const REVISION = {
   revision_no: 2,
@@ -38,9 +41,14 @@ const MOVE = {
  *
  * @param body - the answer's body.
  * @param status - its status.
+ * @param options - the options of the history's handlers.
  * @returns the provider and the `fetch` stub.
  */
-function provider(body: unknown, status = 200) {
+function provider(
+  body: unknown,
+  status = 200,
+  options?: HistoryHandlersOptions
+) {
   const fetch = vi.fn<typeof globalThis.fetch>(() =>
     Promise.resolve(new Response(JSON.stringify(body), { status }))
   )
@@ -48,7 +56,7 @@ function provider(body: unknown, status = 200) {
     fetch,
     provider: createDataProvider({
       apiBaseUrl: "/api/admin",
-      resources: { labels: createHistoryHandlers("/labels") },
+      resources: { labels: createHistoryHandlers("/labels", options) },
       fetch,
       sessionExpiry: createSessionExpiry(),
     }),
@@ -75,6 +83,26 @@ describe("createHistoryHandlers", () => {
       "/api/admin/labels/7/activity?page=1",
       expect.objectContaining({ method: "GET", signal })
     )
+  })
+
+  it("gives the address of an original body, only where the resource has one", async () => {
+    const original = { ...REVISION, revision_no: 1, reason: "import_original" }
+    const list = async (options?: HistoryHandlersOptions) => {
+      const { provider: data } = provider(
+        { data: [REVISION, original], total: 2 },
+        200,
+        options
+      )
+      return (await data.getRevisions("labels", { id: "7", page: 1 })).data
+    }
+    await expect(list({ hasRichText: true })).resolves.toEqual([
+      REVISION,
+      {
+        ...original,
+        originalHref: "/api/admin/labels/7/revisions/1/raw",
+      },
+    ])
+    await expect(list()).resolves.toEqual([REVISION, original])
   })
 
   it("asks for the fields of one revision", async () => {

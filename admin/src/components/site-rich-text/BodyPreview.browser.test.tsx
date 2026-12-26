@@ -25,7 +25,8 @@ import {
 } from "@/rich-text/preview/preview-document"
 import { MAX_HEIGHT, PreviewFrame } from "@/rich-text/preview/PreviewFrame"
 
-import { BodyPreview, type PreviewSite } from "./BodyPreview"
+import { BodyPreview } from "./BodyPreview"
+import type { PreviewSite } from "./preview-sites"
 
 /** What a test's preview shows. */
 interface PreviewProps {

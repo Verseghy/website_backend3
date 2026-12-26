@@ -3,8 +3,11 @@
 //! §8): what their lists accept, the number in a revision's path, who to show
 //! as a revision's author, a snapshot's fields in the order an editor knows
 //! them, a stored instant as the Budapest wall time that the editor typed
-//! ([`wall_time_value`]), where the record of an entry is now, and the named
-//! parents of a menu item's move to another parent ([`parent_change`]).
+//! ([`wall_time_value`]), the legacy body that the raw download of an
+//! `import_original` revision holds and the name of its file
+//! ([`original_body`], [`raw_file_name`]), where the record of an entry is
+//! now, and the named parents of a menu item's move to another parent
+//! ([`parent_change`]).
 //!
 //! The revisions themselves are `super::revision`'s and the activity entries
 //! `super::activity`'s; this module only prepares them for the screens. The
@@ -232,7 +235,8 @@ pub fn changed_fields(details: Option<&Value>) -> Vec<String> {
 /// the panel may show only the server's sanitised display copy of them
 /// (ADR 0011 §4; `docs/design/editor.md` §12.3), which the caller makes in
 /// their place (`models::content_serve::ContentServing::display_copy`), so
-/// the stored bytes are never sent.
+/// the panel never gets the stored bytes. Only the raw download of an
+/// `import_original` revision has them, as a file ([`original_body`]).
 ///
 /// # Errors
 ///
@@ -288,6 +292,71 @@ pub enum OrderedField {
 pub struct RichTextValueError {
     /// The field, as the snapshot type names it.
     pub field: &'static str,
+}
+
+/// The one rich-text field of a snapshot type, whose stored text the raw
+/// download of an `import_original` revision holds (editor.md §12.3).
+///
+/// - `rich_text_fields`: the type's [`RevisionSnapshot::RICH_TEXT_FIELDS`].
+///
+/// The download is one body, byte for byte as it is stored. Two bodies in one
+/// file would need something between them that nobody stored, and a reader
+/// could not tell it from the bodies. So a type with several rich-text
+/// fields has no raw route until the route's path names the field, and one
+/// without any has nothing to download.
+///
+/// # Panics
+///
+/// For any other number of fields than one. [`original_body`] calls it in a
+/// constant, so a raw route of such a type does not compile.
+#[must_use]
+pub const fn raw_field(rich_text_fields: &'static [&'static str]) -> &'static str {
+    match rich_text_fields {
+        [field] => field,
+        _ => panic!("the raw download holds one body, so its type needs one rich-text field"),
+    }
+}
+
+/// The body of an `import_original` revision as it is stored, for the raw
+/// download (editor.md §12.3): the legacy text, which no sanitiser has seen.
+/// It may leave the server only as a file, never as HTML.
+///
+/// - `snapshot`: the revision's snapshot, in the shape of `S`
+///   (`super::revision::comparable_snapshot`). That its revision is an
+///   `import_original` one is the caller's to check.
+///
+/// `None` for a snapshot without a body: `null`, or no such field.
+///
+/// # Errors
+///
+/// [`RichTextValueError`] for a body that is neither text nor `null`, as
+/// [`ordered_fields`] reports it.
+pub fn original_body<S: RevisionSnapshot>(
+    mut snapshot: SnapshotObject,
+) -> Result<Option<String>, RichTextValueError> {
+    let field = const { raw_field(S::RICH_TEXT_FIELDS) };
+    match snapshot.remove(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(stored)) => Ok(Some(stored)),
+        Some(_) => Err(RichTextValueError { field }),
+    }
+}
+
+/// The name of the file that the raw download of an `import_original`
+/// revision is saved as, such as `posts-12-revision-1.txt`.
+///
+/// - `entity_type`: the record's table, [`RevisionSnapshot::ENTITY_TYPE`],
+///   which `super::revision::check_snapshot_type` holds to lower-case ASCII
+///   letters, digits and underscores.
+/// - `entity_id`: the record's id.
+/// - `revision_no`: the revision's number.
+///
+/// So the name is plain ASCII, without a character that a header, a file
+/// system or a shell reads as anything else, and it ends in `.txt`, so that
+/// no program opens the legacy HTML as a page.
+#[must_use]
+pub fn raw_file_name(entity_type: &str, entity_id: i64, revision_no: i32) -> String {
+    format!("{entity_type}-{entity_id}-revision-{revision_no}.txt")
 }
 
 /// Why a snapshot field that [`RevisionSnapshot::WALL_TIME_FIELDS`] names
@@ -406,6 +475,57 @@ mod tests {
             Value::Object(object) => object,
             other => panic!("not an object: {other}"),
         }
+    }
+
+    #[test]
+    fn the_raw_download_holds_the_one_rich_text_field_as_it_is_stored() {
+        assert_eq!(raw_field(Article::RICH_TEXT_FIELDS), "content");
+        // What a sanitiser would change, and what looks like a mistake and
+        // is legal text: the download changes none of it.
+        for stored in [
+            "",
+            "<center>Ünnepség</center><script>alert(1)</script>",
+            "\u{feff}egy\r\nkettő\rhárom\n\u{fffd}\u{1}\u{2028} &nbsp;&#0;\u{1f600}",
+        ] {
+            let snapshot = object(json!({"title": "Hír", "content": stored, "color": "#123456"}));
+            assert_eq!(
+                original_body::<Article>(snapshot),
+                Ok(Some(stored.to_owned())),
+                "{stored:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_snapshot_without_a_body_has_nothing_to_download() {
+        for snapshot in [
+            json!({"title": "Hír", "content": null}),
+            json!({"title": "Hír"}),
+        ] {
+            assert_eq!(original_body::<Article>(object(snapshot)), Ok(None));
+        }
+        assert_eq!(
+            original_body::<Article>(object(json!({"content": 5}))),
+            Err(RichTextValueError { field: "content" })
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the raw download holds one body")]
+    fn a_type_with_two_rich_text_fields_has_no_raw_download() {
+        let _ = raw_field(&["content", "body"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the raw download holds one body")]
+    fn a_type_without_rich_text_has_no_raw_download() {
+        let _ = raw_field(Note::RICH_TEXT_FIELDS);
+    }
+
+    #[test]
+    fn the_raw_download_s_file_is_named_after_the_revision() {
+        assert_eq!(raw_file_name("posts", 12, 1), "posts-12-revision-1.txt");
+        assert_eq!(raw_file_name("pages", 3, 20), "pages-3-revision-20.txt");
     }
 
     #[test]
@@ -733,6 +853,30 @@ mod tests {
         #[test]
         fn every_revision_number_is_read_back(number in 1..=i32::MAX) {
             prop_assert_eq!(revision_no(&number.to_string()), Some(number));
+        }
+
+        #[test]
+        fn the_raw_download_changes_no_character(
+            stored in proptest::collection::vec(any::<char>(), 0..200)
+        ) {
+            let stored: String = stored.into_iter().collect();
+            let snapshot = object(json!({"title": "Hír", "content": &stored}));
+            prop_assert_eq!(original_body::<Article>(snapshot), Ok(Some(stored)));
+        }
+
+        #[test]
+        fn a_raw_file_name_is_plain_ascii_that_a_header_can_quote(
+            entity_type in "[a-z][a-z0-9_]{0,30}",
+            entity_id in 1..=i64::MAX,
+            number in 1..=i32::MAX,
+        ) {
+            let name = raw_file_name(&entity_type, entity_id, number);
+            prop_assert!(
+                name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte)),
+                "{}", name
+            );
+            // The name says which revision it is, and nothing else has it.
+            prop_assert_eq!(name, format!("{entity_type}-{entity_id}-revision-{number}.txt"));
         }
 
         #[test]

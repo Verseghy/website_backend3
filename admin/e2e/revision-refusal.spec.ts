@@ -132,20 +132,24 @@ test.describe("a version whose body the server refuses", () => {
     await page.keyboard.type(CURRENT)
     expect((await save(page, id)).content).toBe(`<p>${CURRENT}</p>`)
 
-    // The comparison of revisions 2 and 3 marks the body of revision 2 with
-    // its reason, where an empty body would read „üres”.
+    // The comparison of revisions 2 and 3 says the reason in the place of the
+    // body of revision 2, and shows the body of revision 3 in its frame.
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
     await expectNewestInHistory(page, 3)
-    const compared = page.getByRole("table", {
-      name: "Összehasonlítás",
-      exact: true,
-    })
+    const versions = page.getByRole("region", { name: /^Tartalom/ })
     await expect(
-      compared.getByRole("row", { name: /^Tartalom / }).getByRole("cell")
-    ).toHaveText([
-      `a változat tárolt tartalma nem jeleníthető meg (${TOO_DEEP_REASON})`,
-      `<p>${CURRENT}</p>`,
-    ])
+      versions.getByText(
+        `a változat tárolt tartalma nem jeleníthető meg (${TOO_DEEP_REASON})`,
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(versions.locator("iframe")).toHaveCount(1)
+    await expect(
+      versions
+        .getByTitle("Tartalom, 3. változat: Új honlap", { exact: true })
+        .contentFrame()
+        .getByText(CURRENT)
+    ).toBeVisible()
 
     // The revert asks first, and „Mégse” loads nothing.
     const revert = page.getByRole("button", {

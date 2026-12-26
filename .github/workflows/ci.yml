@@ -403,7 +403,7 @@ jobs:
         # Chromium, Firefox and WebKit too, and the editing surface's tests
         # only there (editor.md §13.4, §13.5): Vitest's browser mode drives
         # Playwright's browsers, the same three that the E2E job installs for
-        # its three specs in three engines.
+        # its four specs in three engines.
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: The paste, editing surface and round-trip tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
@@ -549,13 +549,15 @@ jobs:
         # development, test and e2e; production refuses `db seed`.
         run: target/debug/backend3-cli db seed
       - name: Install the Playwright browsers
-        # Chromium for the admin suite, and all three engines for three
-        # specs: admin/e2e/storage.spec.ts, files under /storage, which this
-        # server serves with the fallback router (config/e2e.yaml; editor.md
-        # §13 P9), admin/e2e/body-preview-engines.spec.ts, hostile bodies in
-        # the body editor's preview (editor.md §12.2), and
-        # admin/e2e/sink-chain.spec.ts, the sanitiser's output in the public
-        # site's page (editor.md §13.6 P6). `chromium` installs
+        # Chromium for the admin suite, and all three engines for four specs:
+        # admin/e2e/storage.spec.ts, files under /storage, which this server
+        # serves with the fallback router (config/e2e.yaml; editor.md §13
+        # P9), admin/e2e/body-preview-engines.spec.ts, hostile bodies in
+        # the body editor's preview (editor.md §12.2),
+        # admin/e2e/revision-view-engines.spec.ts, versions of a body in the
+        # history panel (editor.md §12.3), and admin/e2e/sink-chain.spec.ts,
+        # the sanitiser's output in the public site's page (editor.md §13.6
+        # P6). `chromium` installs
         # both the headless shell and the full build those specs run in. The
         # Admin test job installs the same three for the paste and the
         # editing surface tests (editor.md §13.5).

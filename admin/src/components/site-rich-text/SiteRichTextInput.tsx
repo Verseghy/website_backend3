@@ -109,7 +109,8 @@ import type { PublicPage } from "@/rich-text/preview/preview-document"
 import { storedDocument } from "@/rich-text/serialize/to-stored-html"
 import { focusAltBadge } from "@/rich-text/views/alt-badge"
 
-import { BodyPreview, type PreviewSite } from "./BodyPreview"
+import { BodyPreview } from "./BodyPreview"
+import type { PreviewSite } from "./preview-sites"
 import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
 import {
   checkedUpload,

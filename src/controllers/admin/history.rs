@@ -1,13 +1,16 @@
 //! A record's history, „Előzmények”, of the admin API (parity NEW-06, NEW-07;
 //! ADR 0011 §4, §5, §8): what the history panel of every edit page reads. The
-//! three handlers are generic over the entity, so a resource adds its history
-//! with three lines of the route table (recipe 14 of the project skill):
+//! handlers are generic over the entity, so a resource adds its history with
+//! three lines of the route table, or four when it has a rich-text body
+//! (recipe 14 of the project skill):
 //!
 //! - [`revisions`], `GET /api/admin/<resource>/{id}/revisions`: the record's
 //!   revisions, newest first, a page at a time;
 //! - [`revision`], `GET /api/admin/<resource>/{id}/revisions/{no}`: the
 //!   fields that the record had at one of them, upcast to their current
 //!   shape, with the display copy of its rich text;
+//! - [`raw`], `GET /api/admin/<resource>/{id}/revisions/{no}/raw`, for posts
+//!   and pages: the legacy body of an `import_original` revision, as a file;
 //! - [`activity`], `GET /api/admin/<resource>/{id}/activity`: the record's
 //!   activity entries, newest first, a page at a time.
 //!
@@ -29,7 +32,7 @@
 //! (ADR 0007 §4, „Előzmények”), so never a picker's permission (research:
 //! DECISIONS R35 (D153)).
 //!
-//! **Rich text.** Stored HTML may not leave the server, least of all that of
+//! **Rich text.** Stored HTML may not reach a page, least of all that of
 //! an `import_original` revision, which no sanitiser has seen: the panel
 //! shows only the server's sanitised display copy (ADR 0011 §4;
 //! `docs/design/editor.md` §12.3, §12.4). So [`revision`] sends, for each
@@ -43,9 +46,21 @@
 //! the version and asks before a revert loads it ("Mark it and warn before
 //! a revert", research: DECISIONS R70 (D327)).
 //!
+//! **The raw download.** What the old site stored is worth having when the
+//! display copy lost something, so [`raw`] sends the bytes of an
+//! `import_original` revision, and of no other, as a text file that a browser
+//! saves and never shows (editor.md §12.3, "Raw bytes"). Its headers say so
+//! three times: `text/plain`, `attachment` and `nosniff`.
+//!
 //! The handlers have no `#[debug_handler]`, which takes no generic function.
 
-use axum::extract::{RawQuery, rejection::PathRejection};
+use axum::{
+    extract::{RawQuery, rejection::PathRejection},
+    http::{
+        HeaderValue,
+        header::{CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
+};
 use loco_rs::prelude::*;
 use serde_json::Value;
 
@@ -145,6 +160,18 @@ pub async fn revisions<E: HistoryOwner>(
     })?)
 }
 
+/// What a revision's path names: the record's id and the revision's number.
+type RevisionPath = std::result::Result<Path<(String, String)>, PathRejection>;
+
+/// The id and the number of a revision's path; `None` when either can name
+/// nothing.
+///
+/// - `path`: both as text, or why axum could not read them.
+fn named_revision(path: RevisionPath) -> Option<(i64, i32)> {
+    let Path((id, no)) = path.ok()?;
+    Some((v1_params::id(&id).ok()?, rules::revision_no(&no)?))
+}
+
 /// `GET /api/admin/<resource>/{id}/revisions/{no}`: the fields that a live
 /// record had at one of its revisions, with the display copy of its rich
 /// text in place of the stored HTML.
@@ -171,12 +198,9 @@ pub async fn revisions<E: HistoryOwner>(
 /// sanitiser's run panicked.
 pub async fn revision<E: HistoryOwner>(
     State(ctx): State<AppContext>,
-    path: std::result::Result<Path<(String, String)>, PathRejection>,
+    path: RevisionPath,
 ) -> HandlerResult {
-    let named = path
-        .ok()
-        .and_then(|Path((id, no))| Some((v1_params::id(&id).ok()?, rules::revision_no(&no)?)));
-    let Some((id, revision_no)) = named else {
+    let Some((id, revision_no)) = named_revision(path) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     if !E::shows_history(&ctx.db, id).await? {
@@ -229,6 +253,62 @@ pub async fn revision<E: HistoryOwner>(
         revision_no,
         fields,
     })?)
+}
+
+/// `GET /api/admin/<resource>/{id}/revisions/{no}/raw`: the body that the old
+/// site stored for a live record, byte for byte, as a text file to save
+/// (editor.md §12.3, "Raw bytes").
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `path`: the path's id and revision number, as text, or why axum could
+///   not read them.
+///
+/// The body is the snapshot's one rich-text field
+/// ([`rules::original_body`]): a type with several has no such route. The
+/// answer is `text/plain; charset=utf-8` with `Content-Disposition:
+/// attachment` and `nosniff`, so that no browser shows it as a page, and the
+/// route table's `no-store` keeps it out of every cache. `nosniff` is set
+/// here although Loco's `secure_headers` sends it on every answer: the
+/// download must not depend on that middleware's configuration.
+///
+/// Answers `404 not_found` for an id or a number that can name nothing, for a
+/// record that does not show its history (missing or in the trash), for a
+/// revision that the record does not have, and for every revision but an
+/// `import_original` one with a body: the others went through the sanitiser,
+/// and the panel shows them.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, or the stored snapshot
+/// cannot be upcast or holds a body that is not text.
+pub async fn raw<E: HistoryOwner>(
+    State(ctx): State<AppContext>,
+    path: RevisionPath,
+) -> HandlerResult {
+    let Some((id, revision_no)) = named_revision(path) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    if !E::shows_history(&ctx.db, id).await? {
+        return Ok(error_response(ErrorCode::NotFound));
+    }
+    let body = match history::original_body::<E::Snapshot>(&ctx.db, id, revision_no).await {
+        Ok(body) => body,
+        Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => return Err(error.into()),
+    };
+    let name = rules::raw_file_name(E::Snapshot::ENTITY_TYPE, id, revision_no);
+    let disposition =
+        HeaderValue::try_from(format!("attachment; filename=\"{name}\"")).map_err(Error::wrap)?;
+    let headers = [
+        (
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        ),
+        (CONTENT_DISPOSITION, disposition),
+        (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+    ];
+    Ok((headers, body).into_response())
 }
 
 /// `GET /api/admin/<resource>/{id}/activity`: one page of the activity

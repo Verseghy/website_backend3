@@ -350,7 +350,10 @@ ADR 0005 (bindings) before changing anything here.
   (`StaleSaveAlert`). Under the form `ResourceEdit`
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
-  project skill has the steps. Its „Visszaállítás erre a változatra” only
+  project skill has the steps. It shows a rich-text body below the table of
+  the other fields (`RichTextComparison.tsx`, editor.md §12.3): the two
+  versions in frames of their own, or compared as text (**The preview of a
+  body**, below). Its „Visszaállítás erre a változatra” only
   fills the form, and asks first when the server refused the revision's
   rich-text body, which the panel marks (`refusal`; research: DECISIONS R70
   (D327)): `ResourceEdit` keeps the editor's answer
@@ -1079,6 +1082,15 @@ ADR 0005 (bindings) before changing anything here.
   changes (editor.md §12.1, "When the copy must be updated"). It has no
   cleaning step, so only the frame and the policies stand between a pasted
   script and the admin.
+- **An earlier body in the history (editor.md §12.3).** `RevisionFrame.tsx`
+  has an empty `sandbox`: never add a token to it, not even
+  `allow-same-origin` to measure its height, which is fixed for that reason.
+  Its document, `revisionDocument`, has no `@font-face` rule, because such a
+  frame gets no font without a CORS header, and no address of an embed. What
+  is compared goes to the page as React text nodes only, and the comparison
+  (`src/rich-text/compare/`) keeps its limits: a body may be megabytes long.
+  The old admin's original of an imported body is only a download, a link
+  with the `download` attribute; never read it into the page.
 - **Fonts and images are files.** `build.assetsInlineLimit` is 0, because the
   CSP refuses the `data:` addresses that Vite writes for small ones;
   `src/recorder/production-bundle.test.ts` checks the build.
@@ -1225,7 +1237,8 @@ that file in its own `sign-out` project, after every other admin test has passed
 one test at a time. Its forced password change sets the account's
 `must_change_password` with `psql`, which must be on the PATH; so does a
 state that no admin route makes, such as the refused version of
-`e2e/revision-refusal.spec.ts` or the imported body, with an image that lacks
+`e2e/revision-refusal.spec.ts`, the old admin's body of
+`e2e/revision-view.spec.ts` or the imported body, with an image that lacks
 its alternative text, of `e2e/image-alt-and-canary.spec.ts`. All go through
 `e2e/database.ts`, which
 writes the `DATABASE_URL` of the run's environment, which must be the
@@ -1233,17 +1246,22 @@ server's, or, while that is not set, `config/e2e.yaml`'s default,
 `backend3_e2e` on `localhost:5432`, and refuses one that is not local. A run
 on a database of its own sets the same `DATABASE_URL` for the server and for
 `npm run e2e`.
-Three specs run in all three engines, in the `engine-*` projects of
+Four specs run in all three engines, in the `engine-*` projects of
 `playwright.config.ts`, so they need
 `npx playwright install --with-deps chromium firefox webkit`:
-`e2e/storage.spec.ts` opens files under `/storage`,
+`e2e/storage.spec.ts` opens files under `/storage`;
 `e2e/body-preview-engines.spec.ts` shows hostile bodies in the body editor's
 preview, as each of its two sites, and compares its geometry with the
-editor's and that of the sites with each other (editor.md §12.2, §13.7), and
+editor's and that of the sites with each other (editor.md §12.2, §13.7);
+`e2e/revision-view-engines.spec.ts` shows versions of a body, hostile ones
+among them, in the history panel (editor.md §12.3); and
 `e2e/sink-chain.spec.ts` sends the sanitiser's output through the public
-site's own code into a page (editor.md §13.6, P6). The last one needs neither
-backend3 nor the admin. Its generated bodies come from the Rust property
-tests: `bash ../scripts/ci/sanitiser-outputs.sh --out DIR` writes them, and
+site's own code into a page (editor.md §13.6, P6). The hostile body of the
+second and the third is in `e2e/hostile-body.ts`, and the second has the
+control that shows that each part of it acts without the protection. The last
+one needs neither backend3 nor the admin. Its generated bodies come from the
+Rust property tests: `bash ../scripts/ci/sanitiser-outputs.sh --out DIR`
+writes them, and
 `RICH_TEXT_OUTPUTS_DIR=DIR npx playwright test e2e/sink-chain.spec.ts` runs
 over them (an absolute `DIR` for both). Without the variable those two tests
 are skipped on your machine and fail in CI. What runs in its page
@@ -1318,8 +1336,10 @@ same files also run under jsdom with `npm test`. A `*.browser.test.tsx` file
 runs only in the browsers: it measures the layout and the cascade of the
 admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
-the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
-preview's frame and what the live site does differently in it), or needs an
+the body editor's surface, `BodyPreview.browser.test.tsx` beside it, the
+preview's frame and what the live site does differently in it, and
+`src/resources/history/RichTextComparison.browser.test.tsx`, the room and the
+frames of two versions of a body), or needs an
 engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
 a form whose save leads away, and

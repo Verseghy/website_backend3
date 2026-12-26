@@ -319,7 +319,7 @@ These are capabilities that other decisions add. They do not map onto a single l
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | NEW-05 | Trash: soft delete, restore and permanent delete for every admin-editable entity | new | [0011] | One generic convention and one trash UI pattern. A clean-room build, never copying Enterprise source. |
-| NEW-06 | Revisions: a JSON snapshot on every save, with view and restore | new | [0011] | One generic revisions table |
+| NEW-06 | Revisions: a JSON snapshot on every save, with view and restore | new | [0011] | One generic revisions table. Two versions of a rich-text body are shown as a public site shows them, from sanitised copies, and compared by words; the old admin's original of an imported body is a download, marked as not checked ([editor.md](editor.md) §12.3). |
 | NEW-07 | Activity log: append-only record of who did what and when, with an admin screen | new | [0011], [0050] | The screen also shows the client address stored with sign-ins, locks and other account entries. A record's own history does not (research: DECISIONS R46 (D200)). |
 | NEW-08 | Audit columns `created_by` and `updated_by` (and `deleted_by` where the entity has a trash) on every admin-editable entity table that ADR 0011 §1 lists | new | [0011] | |
 | NEW-09 | TOTP two-factor login with recovery codes | new | [0006] | Available to every account, mandatory for none |

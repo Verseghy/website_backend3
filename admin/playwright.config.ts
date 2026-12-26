@@ -21,12 +21,14 @@ import { defineConfig, devices } from "@playwright/test"
  * only after every test of the `chromium` project has passed, and each of them
  * runs its tests one after another (`mode: "serial"`).
  *
- * Three files run in all three engines instead (`ENGINE_SPECS`), in the three
+ * Four files run in all three engines instead (`ENGINE_SPECS`), in the three
  * `engine-*` projects: `e2e/storage.spec.ts`, the files under `/storage`
  * (editor.md §13 P9); `e2e/body-preview-engines.spec.ts`, the isolation and
- * the geometry of the body editor's preview (editor.md §12.2, §13.7); and
- * `e2e/sink-chain.spec.ts`, what the sanitiser writes in the public site's
- * page (editor.md §13.6 P6), which needs no backend3.
+ * the geometry of the body editor's preview (editor.md §12.2, §13.7);
+ * `e2e/revision-view-engines.spec.ts`, the frames of the history panel, in
+ * which nothing is allowed (editor.md §12.3); and `e2e/sink-chain.spec.ts`,
+ * what the sanitiser writes in the public site's page (editor.md §13.6 P6),
+ * which needs no backend3.
  * Each project has its PDF viewer on for the first of them, as in the
  * browsers people use: Playwright's default Chromium is
  * the headless shell, which has no PDF viewer, so the full Chromium build runs
@@ -59,7 +61,8 @@ const EXPECT_LIMIT_MS = 15_000
 const SIGN_OUT_SPECS = /[/\\]sign-out\.spec\.ts$/
 
 /** The specs that run in all three engines, and only in these projects. */
-const ENGINE_SPECS = /[/\\](body-preview-engines|sink-chain|storage)\.spec\.ts$/
+const ENGINE_SPECS =
+  /[/\\](body-preview-engines|revision-view-engines|sink-chain|storage)\.spec\.ts$/
 
 export default defineConfig({
   testDir: "./e2e",
