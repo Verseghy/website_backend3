@@ -389,9 +389,13 @@ ADR 0005 (bindings) before changing anything here.
   start, stands in `JUDGED_WITH` there: a change of either counts as a
   correction. The notice takes the input's name from
   `resources.<resource>.fields`; a form whose input has a label of its own names
-  it in `ResourceForm`'s `ownLabels`. The two-factor forms and the password
-  pages, which have no „Mentés” button, have a notice that speaks of sending
-  (`src/auth/refused-input.ts`). The button of a save says which it is, with
+  it in `ResourceForm`'s `ownLabels`. A form without a „Mentés” button has a
+  notice that speaks of sending (`requestRefusedBeforeChange`): the two-factor
+  forms and the password pages (`src/auth/refused-input.ts`), the code of a
+  sign-in, which is emptied after a refusal only if it is still the refused one
+  (`codeErrorMessage` of `src/auth/SignInPage.tsx`), and the media library's
+  dialogs for a name or a folder (`src/resources/media/use-refusal.ts`). The
+  button of a save says which it is, with
   `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
   save that says nothing leads away, as Enter in an input does. The week editor
   „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save

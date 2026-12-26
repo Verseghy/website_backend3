@@ -2,11 +2,12 @@
  * „Új mappa”: the button and dialog that create a folder in the current one
  * (ADR 0015 §5, "Create folder").
  *
- * The server owns the name rules, so the dialog checks nothing itself: a
- * refusal (`media.name_taken`, `media.invalid_name`, …) is shown at the input
- * and the typed name stays. ra-core's `useCreate` sends the request at once
- * (it is pessimistic by default) and re-reads every folder on screen after
- * it.
+ * The server owns the name rules, so the dialog checks nothing itself, and the
+ * typed name stays after a refusal. One of the name (`media.name_taken`,
+ * `media.invalid_name`, …) is shown at the input while that holds the refused
+ * name, and any other above the form (`use-refusal.ts`). ra-core's `useCreate`
+ * sends the request at once (it is pessimistic by default) and re-reads every
+ * folder on screen after it.
  */
 import { FolderPlus } from "lucide-react"
 import { useCreate, useNotify } from "ra-core"
@@ -29,7 +30,8 @@ import { RequiredLabel } from "@/resources/RequiredLabel"
 import { usePressOnce } from "@/resources/use-press-once"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
-import { refusalMessage } from "./refusal-message"
+import { Refusal } from "./Refusal"
+import { useRefusal } from "./use-refusal"
 
 /** What the dialog says once the folder exists. */
 const CREATED = "media.new_folder.created" satisfies MessageKey
@@ -53,14 +55,16 @@ function NewFolderForm({
   const t = useT()
   const id = useId()
   const [name, setName] = useState("")
-  const [create, { error }] = useCreate()
+  const [create] = useCreate()
   const { isClosed, press } = usePressOnce()
-  const refusal = error ? refusalMessage(error) : undefined
+  const { atInput, above, forget, take } = useRefusal("name", name)
+  const errorId = `${id}-error`
 
   function submit(event: FormEvent) {
     event.preventDefault()
     const data: MediaFolderRequest = { parent, name }
     press((end) => {
+      forget()
       void create(
         MEDIA_RESOURCE,
         { data },
@@ -71,8 +75,9 @@ function NewFolderForm({
           },
           // Not `onSettled`: one that is passed here takes the place of
           // ra-core's own, which reads the folders again.
-          onError: (refused) => {
-            end(refused)
+          onError: (error) => {
+            take(error, name, t("media.new_folder.name"))
+            end(error)
           },
         }
       )
@@ -81,6 +86,7 @@ function NewFolderForm({
 
   return (
     <form className="grid gap-4" onSubmit={submit}>
+      <Refusal message={above} />
       <div className="grid gap-2">
         <RequiredLabel htmlFor={id}>{t("media.new_folder.name")}</RequiredLabel>
         <Input
@@ -89,21 +95,11 @@ function NewFolderForm({
           autoFocus
           autoComplete="off"
           aria-required
-          aria-invalid={refusal !== undefined}
-          aria-describedby={refusal === undefined ? undefined : `${id}-error`}
+          aria-invalid={atInput !== undefined}
+          aria-describedby={atInput === undefined ? undefined : errorId}
           onChange={(event) => setName(event.target.value)}
         />
-        {refusal === undefined ? null : (
-          <p
-            id={`${id}-error`}
-            role="alert"
-            className="text-sm break-words text-destructive"
-          >
-            {refusal.kind === "key"
-              ? t(refusal.key, refusal.values)
-              : refusal.text}
-          </p>
-        )}
+        <Refusal id={errorId} message={atInput} />
       </div>
       <DialogFooter>
         <Button type="submit" disabled={isClosed}>

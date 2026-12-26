@@ -51,6 +51,7 @@ import { holdBackQueryNews } from "@/test/query-news"
 
 import { DeleteMediaButton } from "./media/DeleteMediaButtons"
 import { NewFolderButton } from "./media/NewFolderButton"
+import { RelocateButtons } from "./media/RelocateButtons"
 import { PostLink } from "./posts/PostLink"
 import { showBulkDeleteOutcome } from "./trash/DeleteSelectedButton"
 import { GlobalTrashButtons } from "./trash/GlobalTrashButtons"
@@ -107,6 +108,15 @@ const PICTURE: MediaEntryResponse = {
   src: "/storage/uploads/kep.png",
   public_url: null,
 }
+/** The folder that {@link PICTURE} is moved to. */
+const FOLDER: MediaEntryResponse = {
+  ...PICTURE,
+  id: "uploads/regi",
+  name: "regi",
+  kind: "folder",
+  size: null,
+  src: null,
+}
 /** {@link LABEL} as a row of the global trash. */
 const TRASHED: TrashRow = {
   id: "labels/2",
@@ -120,7 +130,7 @@ const { deactivate, activate } = hu.trash
 const { two_factor, reset_link, temporary_password, sign_in_lock } =
   hu.resources.users
 const { regenerate } = hu.resources.posts.link
-const { new_folder } = hu.media
+const { new_folder, rename, move } = hu.media
 
 /** A method of the data provider that writes, as the tests watch it. */
 type Write = ReturnType<typeof vi.fn<() => Promise<unknown>>>
@@ -301,16 +311,20 @@ const button = (name: string | RegExp) => screen.findByRole("button", { name })
  *
  * @param opener - the button's name.
  * @param confirm - the name of the dialog's button that sends the request.
+ * @param change - what the dialog waits for before it sends anything, if it
+ *   does.
  * @returns that button, once it can be pressed.
  */
 async function openDialog(
   opener: string | RegExp,
-  confirm: string
+  confirm: string,
+  change?: () => Promise<void>
 ): Promise<HTMLElement> {
   await userEvent.click(await button(opener))
   const found = within(await screen.findByRole("dialog")).getByRole("button", {
     name: confirm,
   })
+  await change?.()
   await waitFor(() => {
     expect(found).toBeEnabled()
   })
@@ -427,6 +441,15 @@ const mountPostLink = (writes: Readonly<Record<string, Write>>) => {
     DRAFT,
     { getPostLink: () => Promise.resolve({ data: LINK }), ...writes }
   )
+}
+
+/** Mounts „Átnevezés” and „Áthelyezés” of {@link PICTURE}. */
+const mountRelocateButtons = (writes: Readonly<Record<string, Write>>) => {
+  mount(<RelocateButtons entry={PICTURE} />, "media", LABEL, {
+    getMediaReferences: () => Promise.resolve({ data: [] }),
+    getList: () => Promise.resolve(listOf(FOLDER)),
+    ...writes,
+  })
 }
 
 const ACTIONS: readonly Action[] = [
@@ -546,6 +569,28 @@ const ACTIONS: readonly Action[] = [
       await userEvent.type(screen.getByRole("textbox"), "uj")
       return submit
     },
+  },
+  {
+    what: "„Átnevezés” of a file",
+    write: ["renameMedia", () => doneOnce(PICTURE)],
+    mount: mountRelocateButtons,
+    sends: () =>
+      openDialog(
+        rename.open_for.replace("%{name}", PICTURE.name),
+        rename.submit,
+        () => userEvent.type(screen.getByRole("textbox"), "{Home}uj-")
+      ),
+  },
+  {
+    what: "„Áthelyezés” of a file",
+    write: ["moveMedia", () => doneOnce(PICTURE)],
+    mount: mountRelocateButtons,
+    sends: () =>
+      openDialog(
+        move.open_for.replace("%{name}", PICTURE.name),
+        move.submit,
+        async () => userEvent.click(await button(FOLDER.name))
+      ),
   },
   {
     what: "„Törlés” of a file",

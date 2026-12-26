@@ -20,8 +20,9 @@
  *   session, so the waiting requests must not be sent under it; the dialog
  *   leaves as „Kilépés” does (below), which ends that session on the server;
  * - a failed sign-in keeps the dialog open with the sign-in screen's own
- *   message (`signInErrorMessage`), and the user may try again. It empties
- *   the code, which the app replaces every 30 seconds anyway;
+ *   message (`codeErrorMessage`), and the user may try again. It empties
+ *   the code, which the app replaces every 30 seconds anyway, unless the next
+ *   one was typed during the sign-in;
  * - `TotpStepRequired`: two-factor was turned on after the page read the
  *   account, so the dialog had not asked for the code. The code input
  *   appears, with the focus in it, and the next attempt sends both.
@@ -89,7 +90,7 @@ import {
   type SessionAccount,
 } from "./auth-provider"
 import type { SessionExpiry } from "./session-expiry"
-import { signInErrorMessage } from "./SignInPage"
+import { codeErrorMessage } from "./SignInPage"
 import { signOutErrorMessage } from "./use-sign-out"
 
 /**
@@ -276,8 +277,12 @@ function SignInAgain({
       if (error instanceof TotpStepRequired) {
         setCodeAsked(true)
       } else {
-        setFailure(signInErrorMessage(error))
-        setCode("")
+        // What the input holds now; `code` is what was sent.
+        const isChanged = askCode && codeRef.current?.value !== code
+        setFailure(codeErrorMessage(error, isChanged, t))
+        if (!isChanged) {
+          setCode("")
+        }
       }
       setPending(false)
       return

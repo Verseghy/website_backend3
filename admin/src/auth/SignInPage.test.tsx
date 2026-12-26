@@ -17,6 +17,7 @@ import { noteOwnSave, ownVersion } from "@/data-provider/stale-save"
 import { noteSavedBody, savedBodyAt } from "@/data-provider/saved-bodies"
 import { createI18nProvider } from "@/i18n/provider"
 import { ADMIN_BASENAME } from "@/router"
+import { held, settled } from "@/test/saved-form"
 
 import { createAuthProvider, SignInError } from "./auth-provider"
 import { createSessionExpiry } from "./session-expiry"
@@ -104,7 +105,7 @@ async function signIn(email: string, password: string) {
  * @param codeAnswers - the answers of `/auth/totp`, in order.
  * @returns the stub.
  */
-function twoFactorFetch(...codeAnswers: Response[]) {
+function twoFactorFetch(...codeAnswers: (Response | Promise<Response>)[]) {
   return vi.fn<typeof globalThis.fetch>(async (input) => {
     if (String(input).endsWith("/auth/login")) {
       return json(200, { step: "totp" })
@@ -600,6 +601,131 @@ describe("SignInPage, a recovery code at the code step", () => {
     expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
       code: "123456",
     })
+  })
+})
+
+describe("SignInPage, a code that is typed while the last one is checked", () => {
+  const CODE = /Hatjegyű kód/
+  const RECOVERY_CODE = /Helyreállító kód/
+  const USED =
+    "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!"
+
+  const signInButton = () =>
+    screen.getByRole("button", { name: "Bejelentkezés" })
+
+  /**
+   * Sends a first code, types `next` in its place while the server holds the
+   * answer back, and then lets the answer go.
+   *
+   * @param label - the code's input: the app's or a recovery code's.
+   * @param first - the code that is sent.
+   * @param next - what is typed in its place.
+   * @param refused - the answer to the first one.
+   * @returns the input, and the stub, which accepts the code after it.
+   */
+  async function typeDuringTheCheck(
+    label: RegExp,
+    first: string,
+    next: string,
+    refused: Response
+  ) {
+    const answer = held<Response>()
+    const fetch = twoFactorFetch(answer.promise, json(200, { step: "done" }))
+    renderSignInPage(fetch)
+    await signIn("proba@example.test", "titkos jelszó")
+    await screen.findByLabelText(CODE)
+    if (label === RECOVERY_CODE) {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Helyreállító kódot használok" })
+      )
+    }
+    const input = screen.getByLabelText(label)
+    await userEvent.type(input, `${first}{Enter}`)
+    await waitFor(() => expect(signInButton()).toBeDisabled())
+    await userEvent.clear(input)
+    await userEvent.type(input, next)
+    // Under way until here.
+    expect(signInButton()).toBeDisabled()
+    answer.letGo(refused)
+    await waitFor(() => expect(signInButton()).toBeEnabled())
+    await settled()
+    return { input, fetch }
+  }
+
+  it.each([
+    [
+      "the app's next code",
+      CODE,
+      ["111111", "222222"],
+      () => refusal(401, "invalid_credentials", "code"),
+      `Hatjegyű kód: ${USED}`,
+      { code: "222222" },
+    ],
+    [
+      "a corrected recovery code",
+      RECOVERY_CODE,
+      ["abcde-fghjz", "abcde-fghjk"],
+      () => refusal(401, "invalid_credentials", "recovery_code"),
+      "Helyreállító kód: A helyreállító kód hibás, vagy már felhasználtad.",
+      { recovery_code: "abcde-fghjk" },
+    ],
+  ])(
+    "keeps %s, says which one was refused, and sends it with the next press",
+    async (_what, label, [first, next], refused, reason, body) => {
+      const { input, fetch } = await typeDuringTheCheck(
+        label,
+        first,
+        next,
+        refused()
+      )
+      expect(input).toHaveValue(next)
+      expect(input).toHaveFocus()
+      expect(screen.getByRole("alert").textContent).toBe(
+        `A művelet nem sikerült. ${reason} Ha közben már javítottad, küldd el újra!`
+      )
+
+      await userEvent.keyboard("{Enter}")
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+      expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual(body)
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    }
+  )
+
+  it("keeps the part of the next code that is there", async () => {
+    const { input } = await typeDuringTheCheck(
+      CODE,
+      "111111",
+      "22",
+      refusal(401, "invalid_credentials", "code")
+    )
+    expect(input).toHaveValue("22")
+    await userEvent.type(input, "2222")
+    expect(input).toHaveValue("222222")
+  })
+
+  it("does not blame the code for a refusal that is about none", async () => {
+    const { input } = await typeDuringTheCheck(
+      CODE,
+      "111111",
+      "222222",
+      refusal(429, "too_many_attempts")
+    )
+    expect(input).toHaveValue("222222")
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Túl sok sikertelen próbálkozás. Próbáld újra később!"
+    )
+  })
+
+  it("empties the refused code when it was typed again meanwhile", async () => {
+    const { input } = await typeDuringTheCheck(
+      CODE,
+      "111111",
+      "111111",
+      refusal(401, "invalid_credentials", "code")
+    )
+    expect(input).toHaveValue("")
+    expect(input).toHaveFocus()
+    expect(screen.getByRole("alert").textContent).toBe(USED)
   })
 })
 

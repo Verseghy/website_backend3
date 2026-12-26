@@ -69,7 +69,7 @@ describe("showRefusedInput", () => {
           [
             {
               kind: "key",
-              key: "auth.refused_before_change",
+              key: "app.form.request_refused_before_change",
               values: { field: "auth.change_password.new", message },
             },
           ],
