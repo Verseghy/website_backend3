@@ -34,6 +34,7 @@ mod admin_entity_images;
 mod admin_events;
 mod admin_events_trash;
 mod admin_events_write;
+mod admin_form_rules;
 mod admin_history;
 mod admin_labels;
 mod admin_labels_trash;

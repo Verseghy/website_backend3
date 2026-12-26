@@ -31,6 +31,10 @@
 //!   a route table as each role, as no role, as each single grant and as
 //!   each all-but-one set, against what the route's requirement says
 //!   (ADR 0007 §5).
+//! - [`form_rules`]: the harness of the shared form and validation rules
+//!   (parity SHR-07, SHR-09, SHR-10, SHR-13), which sends every field of a
+//!   registry of admin writes its limits, empty values and unknown members,
+//!   and compares the registry with the route table and the schema.
 //! - [`caches`]: the `Null` and the in-memory cache, and one that records its
 //!   inserts or fails, for the tests of what is kept in Loco's cache (ADR 0016
 //!   §2).
@@ -53,6 +57,7 @@ pub mod authz_matrix;
 pub mod caches;
 pub mod concurrent;
 pub mod fixtures;
+pub mod form_rules;
 pub mod hashing_cost;
 pub mod history;
 pub mod office_files;

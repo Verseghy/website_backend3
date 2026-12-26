@@ -155,6 +155,11 @@ ADR 0005 (bindings) before changing anything here.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
+  `src/resources/list-cells.test.tsx` opens every registered list with long
+  texts: a new resource gets its record in `src/test/sample-records.ts`, a
+  table that is no resource's list page, such as the menu's trash, its page in
+  `OTHER_LISTS`, and a cell that must show a text whole its reason in
+  `SHOWN_WHOLE`. A list in whose rows the test finds no long text fails.
   A hierarchy is shown as a tree instead (ADR 0018 §3.4): the generic,
   clean-room screen `TreeWithDetails` of `src/components/tree/`, which reads
   the rows with `getTree`, nests them in its `Tree`, shows the create and
@@ -489,9 +494,15 @@ ADR 0005 (bindings) before changing anything here.
   „Mégse” does not undo. Every field the server
   requires has `required()`, which shows the marker (SHR-07), and
   `aria-required`; outside ra-core's forms, in a dialog, its label is a
-  `RequiredLabel` (`src/resources/RequiredLabel.tsx`). The button of an
-  `ImageInput` or a `RecordPicker` takes no `aria-required`, so its help text
-  says that it is required. The other rules are the server's, whose refusal
+  `RequiredLabel` (`src/resources/RequiredLabel.tsx`). The kit's
+  `RadioButtonGroupInput` shows no label, and so no marker, unless it gets its
+  `label`, and names its group for screen readers only with an `aria-label`.
+  Which fields those are is in `tests/fixtures/form_fields.json`, which the
+  server's test proves: `src/resources/form-fields.test.tsx` and
+  `e2e/form-conventions.spec.ts` compare every form with it, in both
+  directions, and a create or edit page without a line there fails. The button
+  of an `ImageInput` or a `RecordPicker` takes no `aria-required`, so its help
+  text says that it is required. The other rules are the server's, whose refusal
   appears at its input in Hungarian through `createWriteHandlers` of
   `src/data-provider/write-handlers.ts`, or as a notification when the form has
   no input for it. Recipe 12 of the project skill (the write contract) has the

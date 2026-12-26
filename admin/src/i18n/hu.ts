@@ -52,18 +52,18 @@
  * `enums.role` and `enums.permission` are held to their bindings the same
  * way.
  */
-import type { ActivityAction } from "../bindings/ActivityAction"
-import type { ColleagueCategory } from "../bindings/ColleagueCategory"
-import type { DishCourse } from "../bindings/DishCourse"
-import type { ErrorCode } from "../bindings/ErrorCode"
-import type { MediaKind } from "../bindings/MediaKind"
-import type { MenuItemKind } from "../bindings/MenuItemKind"
-import type { NoticePriority } from "../bindings/NoticePriority"
-import type { Permission } from "../bindings/Permission"
-import type { RemovalRuleName } from "../bindings/RemovalRuleName"
-import type { RevisionReason } from "../bindings/RevisionReason"
-import type { Role } from "../bindings/Role"
-import type { Weekday } from "../bindings/Weekday"
+import type { ActivityAction } from "../bindings/ActivityAction.ts"
+import type { ColleagueCategory } from "../bindings/ColleagueCategory.ts"
+import type { DishCourse } from "../bindings/DishCourse.ts"
+import type { ErrorCode } from "../bindings/ErrorCode.ts"
+import type { MediaKind } from "../bindings/MediaKind.ts"
+import type { MenuItemKind } from "../bindings/MenuItemKind.ts"
+import type { NoticePriority } from "../bindings/NoticePriority.ts"
+import type { Permission } from "../bindings/Permission.ts"
+import type { RemovalRuleName } from "../bindings/RemovalRuleName.ts"
+import type { RevisionReason } from "../bindings/RevisionReason.ts"
+import type { Role } from "../bindings/Role.ts"
+import type { Weekday } from "../bindings/Weekday.ts"
 
 export const hu = {
   ra: {

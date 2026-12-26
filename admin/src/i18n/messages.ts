@@ -6,7 +6,7 @@
  * path from the root of a tree to a string leaf, as ra-core and polyglot use
  * it (`ra.action.save`).
  */
-import type { MessageTree } from "./hu"
+import type { MessageTree } from "./hu.ts"
 
 /**
  * Lists every leaf key of a message tree.

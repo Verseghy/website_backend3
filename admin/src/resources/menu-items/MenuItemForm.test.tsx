@@ -312,6 +312,9 @@ describe("creating a menu item", () => {
     expect(await nameInput()).toBeRequired()
     expect(await nameInput()).toHaveAccessibleDescription(help.name)
     expect(kindButton(hu.enums.menu_item_kind.page_link)).toBeChecked()
+    // The kit writes no label over radio buttons on its own.
+    expect(screen.getByRole("radiogroup", { name: fields.kind })).toBeRequired()
+    expect(screen.getByText(fields.kind)).toHaveTextContent(/\*$/)
     // The page picker's marker is hidden from screen readers, so its help
     // text says that it is required.
     expect(

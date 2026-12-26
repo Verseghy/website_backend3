@@ -33,7 +33,7 @@
 import { required } from "ra-core"
 
 import { RadioButtonGroupInput, TextInput } from "@/components/admin"
-import type { MessageKey } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 import { ImageInput } from "@/resources/ImageInput"
 import {
   ResourceCreate,
@@ -62,6 +62,7 @@ const CATEGORY_CHOICES = COLLEAGUE_CATEGORIES.map((category) => ({
  * @returns the form of the surrounding create or edit page.
  */
 function ColleagueForm() {
+  const t = useT()
   return (
     <ResourceForm>
       {/* aria-required: the marker itself is hidden from screen readers. */}
@@ -81,6 +82,11 @@ function ColleagueForm() {
         source="category"
         choices={CATEGORY_CHOICES}
         validate={REQUIRED}
+        // The kit shows no label, and so no marker, unless one is given.
+        label="resources.colleagues.fields.category"
+        // The visible label names no labelable element, so the group gets
+        // the same name for screen readers.
+        aria-label={t("resources.colleagues.fields.category")}
         aria-required
       />
       <TextInput
