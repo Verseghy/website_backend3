@@ -6,7 +6,9 @@
 //! admin's tests share (`authz_cases`, `menu_move_cases`, the moves of a tree,
 //! `embed_cases`, the embeds that the import and the editor write alike, and
 //! `structure_cases`, the tables, blocks, marks and white space of both),
-//! live here instead.
+//! live here instead. So does `smoke_schema`, which holds the smoke suite's
+//! schema check to the one of the request tests, over the document that the
+//! controllers build.
 
 mod authz_cases;
 mod embed_cases;
@@ -25,4 +27,5 @@ mod library_types;
 mod list_contract;
 mod menu_move_cases;
 mod sitemap;
+mod smoke_schema;
 mod structure_cases;

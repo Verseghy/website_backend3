@@ -63,4 +63,5 @@ mod purge_login_throttle;
 mod rebuild_search_text;
 pub mod rich_text_manifest;
 mod seed_release1;
+pub(crate) mod smoke_public_api;
 mod staging_seed;

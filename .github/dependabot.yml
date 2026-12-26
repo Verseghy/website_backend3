@@ -198,6 +198,17 @@ updates:
       # behind that feature (Cargo.toml).
       - dependency-name: sqlx
         update-types: ["version-update:semver-major"]
+      # The smoke suite's client (src/tasks/smoke_public_api/tls.rs) speaks TLS
+      # with the rustls, ring and webpki-roots that sqlx 0.9 builds (Cargo.toml).
+      # Another line of one of them would be a second TLS or cryptographic
+      # library in the binary; it comes with the bump that moves sqlx. Patch
+      # releases, which carry the security fixes, still arrive.
+      - dependency-name: rustls
+        update-types: ["version-update:semver-major"]
+      - dependency-name: ring
+        update-types: ["version-update:semver-major"]
+      - dependency-name: webpki-roots
+        update-types: ["version-update:semver-major"]
       # chrono-tz is pinned exactly (ADR 0010 point 5); a new line is a
       # deliberate PR.
       # Patch releases still arrive as PRs, and one with new tz data fails the

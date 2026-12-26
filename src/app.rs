@@ -199,6 +199,7 @@ use crate::{
         v1::{
             caching::NotModifiedCors,
             media::PublicMedia,
+            openapi,
             read_count::{count_reads, read_counts},
         },
     },
@@ -230,6 +231,7 @@ use crate::{
     settings::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
+    tasks::smoke_public_api::OwnContract,
     workers::{
         delete_owned_files::OwnedFiles,
         generate_sitemap::Sitemap,
@@ -786,6 +788,9 @@ impl Hooks for App {
         // The base of the public API's absolute media URLs (public-api.md
         // §2.3).
         ctx.shared_store.insert(PublicMedia::new(&settings));
+        // The OpenAPI document that `smoke_public_api` holds a server to. The
+        // document is the controllers', which a task does not name (ADR 0008).
+        ctx.shared_store.insert(OwnContract(openapi::document_json));
         // The once-log of the warnings that public answers (public-api.md
         // §6.2, DEC-5d, DEC-5f) and the admin's post, colleague and author
         // answers (research: DECISIONS R77 (D358)) log about stored values
@@ -1098,6 +1103,7 @@ impl Hooks for App {
         tasks.register(tasks::enqueue_sitemap::EnqueueSitemap);
         tasks.register(tasks::staging_seed::StagingSeed);
         tasks.register(tasks::seed_release1::SeedRelease1);
+        tasks.register(tasks::smoke_public_api::SmokePublicApi);
         // tasks-inject (do not remove)
     }
 

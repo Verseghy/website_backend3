@@ -6,7 +6,8 @@
 //! database work inside [`crate::models::task_lock::with_task_lock`], which
 //! skips the run while another run holds the task's lock. The skipped run
 //! exits with 0 (ADR 0016 §4; recipe 6 of the backend3 skill), but for
-//! `compare_import_reports`, which fails then (ADR 0123).
+//! `compare_import_reports` (ADR 0123) and `smoke_public_api` (ADR 0143,
+//! Proposed), which fail then.
 //! `tests/architecture.rs` fails for a task whose `impl Task` does not call
 //! the helper under the name the task registers.
 //!
@@ -64,6 +65,13 @@
 //! go-live step, and fills an empty database with invented content. It never
 //! runs on production: four guards each refuse by themselves (ADR 0113 §2).
 //! A second run is refused, because the first one's content is there.
+//!
+//! `smoke_public_api` runs in the nightly rehearsal on staging and once in
+//! the cut-over window on production (cutover.md §5.2, §7 G8). It asks the
+//! server that its argument names, over HTTP and with `GET` alone, and writes
+//! nothing but its report, so it can run at any time. It exits with 0 only
+//! when every check passed, so a run that another one kept from checking fails
+//! too (ADR 0143, Proposed).
 
 pub mod compare_import_reports;
 pub mod content_normalize;
@@ -78,4 +86,5 @@ pub mod purge_login_throttle;
 pub mod rebuild_search_text;
 pub mod rich_text_manifest;
 pub mod seed_release1;
+pub mod smoke_public_api;
 pub mod staging_seed;

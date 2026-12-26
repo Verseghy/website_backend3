@@ -715,12 +715,24 @@ public DTOs and operations that steps 2 and 5 follow.
    the trailing slash, `POST`, unknown and repeated parameters, `+`
    decoding, CORS, the error envelope, the schema, the twins and the `304`
    of every route, and sends random strings to every parameter.
-9. **Contract**: review the `.snap.new` the tests write beside
+9. **Smoke check**: a new route also gets its check in the smoke suite that
+   the nightly rehearsal and gate G8 run against a real server (cutover.md
+   §5.2). Add it to `Route` in `src/domain/smoke/route.rs`, with the check it
+   belongs to, and the request with valid parameters found from other
+   answers to that check in `src/tasks/smoke_public_api/suite/`; a rule that
+   production data can break gets a pure function in `src/domain/smoke/` and
+   a test in `tests/tasks/smoke_public_api/` that breaks it between the
+   server and the suite, because a unit test of the function does not notice
+   when the suite stops calling it. A
+   new member with the address of a file goes into `FILE_MEMBERS`
+   (`content.rs`). `every_public_route_has_a_smoke_test_and_every_file_member_is_known`
+   fails until both know it. Its output never holds a value of an answer.
+10. **Contract**: review the `.snap.new` the tests write beside
    `tests/requests/snapshots/openapi_document.snap` and accept it (`cargo
    insta review`), bump `info.version`'s minor by hand for an addition, and
    keep the route-coverage test of `tests/requests/openapi.rs` green (ADR
    0005 section 4). A snapshot change is an API change: say so in the PR.
-10. **PR**: `feat(api): ...` (or with `db`/`admin` scopes if the slice adds
+11. **PR**: `feat(api): ...` (or with `db`/`admin` scopes if the slice adds
    them), `Closes #N` for the PUB or NEW parity IDs it finishes.
 
 ---
@@ -1178,13 +1190,14 @@ apart (ADR 0016 §4).
    pairs hides by keeping only the last: pass `vars.args()` and the task's
    keys to `task_arguments::repeated_key`, as `create_account`,
    `import_mysql`, `compare_import_reports`, `content_normalize`,
-   `staging_seed` and `seed_release1` do.
+   `staging_seed`, `seed_release1` and `smoke_public_api` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
-   run that finds the lock held exits 0. The one exception is
-   `compare_import_reports`, which fails then, because its exit code 0 says
-   that two reports are equal (ADR 0123); another one needs an ADR of its
+   run that finds the lock held exits 0. The two exceptions are
+   `compare_import_reports` and `smoke_public_api`, which fail then, because
+   their exit code 0 says that two reports are equal (ADR 0123) and that
+   every check passed (ADR 0143, Proposed); another one needs an ADR of its
    own. Lock under the registered name, and never take an advisory lock by
    hand. Write the call in the body of the `impl Task for <Type>` that
    `cargo loco generate task` writes, with
@@ -1215,7 +1228,7 @@ apart (ADR 0016 §4).
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
    `loco_rs::boot::run_task::<App>`, and assert `Ok` (an error for the
-   exception of step 2) and that none of the work happened, as
+   exceptions of step 2) and that none of the work happened, as
    `tests/models/task_lock.rs` does for its probe task.
 5. **CronJob**: a recurring task needs its `CronJob` in website_k8s, with the
    settings of the ADR 0016 §4 table; that PR is left for human review.
