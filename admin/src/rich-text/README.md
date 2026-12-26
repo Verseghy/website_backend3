@@ -124,12 +124,15 @@ canonical shapes, `J(J(x)) == J(x)` over the server's regression fixtures
 (`tests/fixtures/regressions/`, which `vitest.config.ts` lets Vite read),
 fast-check documents with every kind of whitespace and U+0000, and the guard that the
 output never holds `rgb(` or `border-width:` and that prosemirror-model's
-`style` branch is unchanged. `src/test/stored-html.ts` has the `J` harness.
+`style` branch is unchanged. `headless-editor.ts` is `J` itself, which
+`src/test/stored-html.ts` gives the tests and `scripts/editor-corpus/` runs
+over the bodies of a database (editor.md §13.4, "As built").
 `normaliser-round-trip.test.ts` is the importer's editor round trip
 (data-migration.md §12): `J(z) == z` for every output of the import
 normaliser's fixtures (`tests/fixtures/normalise/`, which
 `vitest.config.ts` lets Vite read too), the body with images without alt
-text among them. `structure-cases.test.ts` makes the stored form of the
+text among them; it runs in Chromium, Firefox and WebKit too
+(`vitest.browser.config.ts`). `structure-cases.test.ts` makes the stored form of the
 legacy bodies in `tests/fixtures/structure_cases.json` (tables, paragraphs,
 lists, marks and white space) with the paste filter's table step and a load;
 the importer's `tests/domain/structure_cases.rs` must write the same bytes,

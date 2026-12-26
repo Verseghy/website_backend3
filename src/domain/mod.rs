@@ -93,6 +93,7 @@ pub mod recovery_codes;
 pub mod release1_seed;
 pub mod revision;
 pub mod rich_text;
+pub mod rich_text_export;
 pub mod route_coverage;
 pub mod runtime_metrics;
 pub mod schema_snapshot;

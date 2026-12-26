@@ -253,7 +253,8 @@ jobs:
           save-if: "false"
       - name: Start PostgreSQL (compose.yaml)
         # The served-document request test boots the app, which needs a
-        # database, and so does the rich-text manifest task's lock.
+        # database, and so do the rich-text manifest task's lock and the
+        # export of the editor's corpus.
         run: docker compose up --detach --wait --wait-timeout 120 postgres
       - name: Regenerate the bindings and the OpenAPI snapshot
         # ADR 0005 section 4. ts-rs names its export tests `export_bindings_<type>`
@@ -289,6 +290,21 @@ jobs:
         # regenerated policy.json.
         working-directory: admin
         run: npm run test:e1
+      - name: Export the importer's fixtures as the editor's corpus
+        # docs/design/editor.md §13.4: the test stores the committed outputs
+        # of the import normaliser in a database of its own and runs the task
+        # `export_rich_text_bodies` over them, into target/editor-corpus. The
+        # filter names one test, whose binary the first test step built. Only
+        # committed fixtures come here, never a body of the site.
+        run: cargo test --locked --workspace --all-targets -- the_editor_corpus_of_the_importer_s_fixtures_is_exported
+      - name: The editor returns every exported body unchanged
+        # The program that the private run over the site's bodies uses, built
+        # into its one file and run over the file that the task just wrote.
+        # Here because this job alone has PostgreSQL, Rust and Node.js. It
+        # fails without the export, so a test that was renamed and matched
+        # nothing above is noticed.
+        working-directory: admin
+        run: npm run editor-corpus -- ../target/editor-corpus/fixtures
       - name: Fail on contract drift
         run: bash scripts/ci/check-contract-drift.sh
       - name: The rich-text tag list holds no forbidden tag
@@ -358,7 +374,7 @@ jobs:
       - run: npm ci
       # `tsc -b --noEmit` (the typecheck script) also type-checks the committed
       # ts-rs bindings (ADR 0005). `-b` is needed because admin/tsconfig.json
-      # only references the app, node and e2e projects.
+      # only references the projects (app, browser, editor-corpus, node, e2e).
       - run: npm run typecheck
 
   admin-test:

@@ -12,7 +12,9 @@ target/
 admin/node_modules/
 admin/dist/
 
-# Local test output that has no place in an image.
+# Local test output that has no place in an image, and the built check of the
+# body editor (`npm run editor-corpus`), which only tests and an operator run.
+admin/dist-ssr/
 admin/playwright-report/
 admin/test-results/
 e2e-logs/

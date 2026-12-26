@@ -1,9 +1,9 @@
 /**
  * Test support for the stored-HTML serialiser (`src/rich-text/serialize/`).
  *
- * - {@link storedHtmlHarness} is editor.md's `J` (§6, §13.4): a headless
- *   TipTap editor with the site schema under jsdom, which loads a body with
- *   `loadDocument` and saves it with `toStoredHtml`.
+ * - {@link storedHtmlHarness} is editor.md's `J` (§6, §13.4) in the test's
+ *   document: `src/rich-text/headless-editor.ts`, which the check over the
+ *   site's own bodies uses too (`scripts/editor-corpus/`).
  * - {@link regressionFixtures} reads the server's sanitiser regression
  *   fixtures (`tests/fixtures/regressions/`, editor.md §13.6): every input
  *   and the sanitiser's output for it, so the admin's L2 tests run over the
@@ -15,53 +15,21 @@
  * - {@link reparse} parses HTML the way the server's sanitiser does (a
  *   fragment in a `div`) and copies it into the stored tree.
  */
-import { Editor } from "@tiptap/core"
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-
-import { loadDocument } from "@/rich-text/load-document"
-import { CONTENT_V1_POLICY } from "@/rich-text/policy"
+import type { HeadlessEditor } from "@/rich-text/headless-editor"
+import { headlessEditor } from "@/rich-text/headless-editor"
 import type { StoredNode } from "@/rich-text/serialize/stored-tree"
 import { treeFromDom } from "@/rich-text/serialize/stored-tree"
-import { toStoredHtml } from "@/rich-text/serialize/to-stored-html"
-import { siteExtensions } from "@/rich-text/site-extensions"
 
 /** A headless editor that loads and saves bodies. */
-export interface StoredHtmlHarness {
-  /** The editor, for tests that edit the loaded document (a paste). */
-  readonly editor: Editor
-  /** Loads a body into the editor and returns its document. */
-  load(html: string): ProseMirrorNode
-  /** The stored HTML of a document. */
-  save(doc: ProseMirrorNode): string
-  /** `J(html)`: load, then save. */
-  J(html: string): string
-  /** Destroys the editor. */
-  destroy(): void
-}
+export type StoredHtmlHarness = HeadlessEditor
 
 /**
- * A headless editor with the site schema, for `J`.
+ * A headless editor with the site schema, for `J`, in the test's document.
  *
  * @returns the harness; call `destroy` when the test is done.
  */
 export function storedHtmlHarness(): StoredHtmlHarness {
-  const editor = new Editor({
-    element: document.createElement("div"),
-    extensions: siteExtensions({ policy: CONTENT_V1_POLICY }),
-  })
-  const save = (doc: ProseMirrorNode) =>
-    toStoredHtml(doc, { policy: CONTENT_V1_POLICY, document })
-  const load = (html: string) => {
-    loadDocument(editor, html)
-    return editor.state.doc
-  }
-  return {
-    editor,
-    load,
-    save,
-    J: (html) => save(load(html)),
-    destroy: () => editor.destroy(),
-  }
+  return headlessEditor(document)
 }
 
 /** One sanitiser regression fixture. */

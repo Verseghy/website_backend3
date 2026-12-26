@@ -35,7 +35,8 @@
 //!   bounded batches, a new tag alone, or a new body with its revision and
 //!   entry by the system, and the run's entry for each table that counts its
 //!   new tags, an `update` by the system about that table (editor.md §8.3;
-//!   research: DECISIONS R71 (D339)); a model module without an entity.
+//!   research: DECISIONS R71 (D339)), and the reads of
+//!   `export_rich_text_bodies`; a model module without an entity.
 //! - [`content_serve`]: the read path of a stored rich-text body,
 //!   `serve_content`: the stored bytes when their integrity tag verifies,
 //!   otherwise the sanitiser's copy, cached, counted and logged once, and the
@@ -104,11 +105,11 @@
 //! - [`post_labels`]: the labels on each post (parity POS-H11).
 //! - [`posts`]: the news posts (ADR 0018 §1), with the live-row finders every
 //!   read of them goes through (ADR 0011 §3).
+//! - [`private_dir`]: the directory that an operator names for a task's private
+//!   output, created for the owner only, and the private files in it; a model
+//!   module without an entity.
 //! - [`public_read_counts`]: the public reads per day, post and page, counted
 //!   in memory and added to their table (ADR 0019 §6, public-api.md §15).
-//! - [`report_dir`]: the new or empty directory that a task writes its run
-//!   report into, for the owner only, which `content_normalize` and
-//!   `smoke_public_api` share; a model module without an entity.
 //! - [`revisions`]: the append-only revisions of every admin-editable
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
@@ -195,8 +196,8 @@ pub mod password_hashing;
 pub mod password_reset_tokens;
 pub mod post_labels;
 pub mod posts;
+pub mod private_dir;
 pub mod public_read_counts;
-pub mod report_dir;
 pub mod revisions;
 pub mod roles;
 pub mod search;

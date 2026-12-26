@@ -58,6 +58,11 @@
 //! the new tags, and the new bodies with their revisions, each only while
 //! its row is still the one it read, so a second run writes nothing.
 //!
+//! `export_rich_text_bodies` runs by hand or in a rehearsal, before the check
+//! that the admin's editor returns every stored body unchanged (editor.md
+//! §13.4). It reads the database only and writes one private file into a
+//! directory that is new or empty, so a second run needs another directory.
+//!
 //! `seed_release1` runs once, right after the cut-over import, and in each
 //! rehearsal after its import (ADR 0142). It writes the partner banners, the site
 //! settings and one Diáktoll issue from the reviewed files of
@@ -84,6 +89,7 @@ pub mod enqueue_media_storage_scan;
 pub mod enqueue_media_trash_purge;
 pub mod enqueue_sitemap;
 pub mod events_tz_report;
+pub mod export_rich_text_bodies;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;
 pub mod orphan_sweep;

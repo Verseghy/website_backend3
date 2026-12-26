@@ -256,7 +256,8 @@ updates:
       # must pass that job. Until the job exists, an ammonia update may merge
       # without it when its change was read in full and a comparison of the old
       # and the new version shows no difference at all; one byte of difference
-      # means that the maintainer decides (ADR 0137, editor.md section 7.4).
+      # means that the maintainer decides (ADR 0137; editor.md section 7.4 says
+      # what "exists" is taken to mean).
       # ammonia, html5ever, scraper and cssparser are dependencies
       # (src/domain/rich_text/, cssparser for the style grammar in its css/
       # module; ammonia exactly "=4.2.7", whose behaviour the pinned-ammonia
@@ -384,9 +385,9 @@ updates:
       # prosemirror-model and prosemirror-tables under them, because the
       # serialiser relies on a prosemirror-model internal and the paste filter
       # on prosemirror-view's paste order. Each minor or patch update must pass
-      # the private corpus job before it merges. The @tiptap/* packages are
-      # direct dependencies at one exact version (the tiptap group below);
-      # the three prosemirror-* packages are pinned through `overrides` in
+      # the private corpus job (section 13.4) before it merges. The @tiptap/*
+      # packages are direct dependencies at one exact version (the tiptap group
+      # below); the three prosemirror-* packages are pinned through `overrides` in
       # admin/package.json only, so Dependabot's version updates (direct
       # dependencies only) never propose them and their rule stays idle. A
       # TipTap update whose @tiptap/pm needs newer ones moves those overrides

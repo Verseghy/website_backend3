@@ -9,7 +9,9 @@
 //!   trash, by id, at most [`ReadBatches::TASK`] rows and bytes at a time,
 //!   as `rebuild_search_text` reads the posts (`super::content`), so a few
 //!   large bodies never fill the pod's memory. A trashed row counts, because
-//!   a restore brings it back as it is stored.
+//!   a restore brings it back as it is stored. `export_rich_text_bodies`
+//!   reads the same way, the rows without a body too
+//!   ([`read_batch_of_every_row`]).
 //! - **The writes** ([`retag`], [`rewrite`]): each is a compare-and-set on
 //!   the row's `updated_at` and its bytes as [`read_batch`] read them. An
 //!   admin save of the row that commits before it, or holds the row's lock
@@ -35,8 +37,9 @@ use std::num::NonZeroU64;
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ActiveValue, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter,
-    QueryOrder, QuerySelect, TransactionTrait, prelude::DateTimeWithTimeZone, sea_query::Expr,
+    ActiveValue, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    FromQueryResult, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    prelude::DateTimeWithTimeZone, sea_query::Expr,
 };
 use serde_json::{Map, Value};
 
@@ -85,8 +88,8 @@ impl ReadBatches {
 pub struct StoredRow {
     /// The row's id.
     pub id: i64,
-    /// Its body, never `None` in what [`read_batch`] returns: a NULL body is
-    /// not read.
+    /// Its body, never `None` in what [`read_batch`] returns, which reads no
+    /// NULL body.
     pub content: Option<String>,
     /// Its `content_policy`.
     pub content_policy: Option<String>,
@@ -131,10 +134,53 @@ impl StoredRow {
 ///
 /// [`ModelError::DbErr`] when a query fails.
 pub async fn read_batch(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     entity: ContentEntity,
     after: i64,
     batches: ReadBatches,
+) -> ModelResult<Vec<StoredRow>> {
+    read_entity(db, entity, after, batches, Rows::WithBody).await
+}
+
+/// The rows of `entity` with an id above `after`, by id, those without a
+/// body included, whose `content` is then `None`; otherwise as
+/// [`read_batch`]. `export_rich_text_bodies` reads with it, because its file
+/// has a line for every row (editor.md §13.4).
+///
+/// - `db`: the export's transaction, whose snapshot every batch reads.
+/// - `entity`, `after`, `batches`: as for [`read_batch`].
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when a query fails.
+pub async fn read_batch_of_every_row(
+    db: &impl ConnectionTrait,
+    entity: ContentEntity,
+    after: i64,
+    batches: ReadBatches,
+) -> ModelResult<Vec<StoredRow>> {
+    read_entity(db, entity, after, batches, Rows::Every).await
+}
+
+/// Which rows a batch reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    /// Those with a body.
+    WithBody,
+    /// Those without one too.
+    Every,
+}
+
+/// [`read_batch`] of `rows`, with the columns of the table of `entity`.
+///
+/// - `db`, `entity`, `after`, `batches`: as for [`read_batch`].
+/// - `rows`: which rows to read.
+async fn read_entity(
+    db: &impl ConnectionTrait,
+    entity: ContentEntity,
+    after: i64,
+    batches: ReadBatches,
+    rows: Rows,
 ) -> ModelResult<Vec<StoredRow>> {
     match entity {
         ContentEntity::Posts => {
@@ -142,6 +188,7 @@ pub async fn read_batch(
                 db,
                 after,
                 batches,
+                rows,
                 [
                     posts::Column::Id,
                     posts::Column::Content,
@@ -157,6 +204,7 @@ pub async fn read_batch(
                 db,
                 after,
                 batches,
+                rows,
                 [
                     pages::Column::Id,
                     pages::Column::Content,
@@ -170,27 +218,33 @@ pub async fn read_batch(
     }
 }
 
-/// [`read_batch`] over the table of `E`.
+/// [`read_entity`] over the table of `E`.
 ///
-/// - `db`, `after`, `batches`: as for [`read_batch`].
+/// - `db`, `after`, `batches`, `rows`: as for [`read_entity`].
 /// - `columns`: the table's `id`, `content`, `content_policy`,
 ///   `content_mac` and `updated_at`, in that order, which [`StoredRow`]
 ///   reads by their names.
 async fn read_rows<E>(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     after: i64,
     batches: ReadBatches,
+    rows: Rows,
     columns: [E::Column; 5],
 ) -> ModelResult<Vec<StoredRow>>
 where
     E: EntityTrait,
 {
     let [id, content, ..] = columns;
+    // `None` adds no condition.
+    let with_body = (rows == Rows::WithBody).then(|| content.is_not_null());
     let sizes: Vec<(i64, i64)> = E::find()
         .select_only()
         .column(id)
-        .column_as(Expr::cust("octet_length(content)::bigint"), "bytes")
-        .filter(content.is_not_null())
+        .column_as(
+            Expr::cust("coalesce(octet_length(content), 0)::bigint"),
+            "bytes",
+        )
+        .filter(Condition::all().add_option(with_body.clone()))
         .filter(id.gt(after))
         .order_by_asc(id)
         .limit(batches.rows.get())
@@ -211,7 +265,7 @@ where
     Ok(E::find()
         .select_only()
         .columns(columns)
-        .filter(content.is_not_null())
+        .filter(Condition::all().add_option(with_body))
         .filter(id.gt(after))
         .filter(id.lte(last))
         .order_by_asc(id)
