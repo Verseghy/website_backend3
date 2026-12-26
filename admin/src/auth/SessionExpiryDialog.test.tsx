@@ -1,15 +1,28 @@
 /**
  * The in-place sign-in dialog over a real retry queue, with the auth
  * provider's two calls as stubs: when it opens, what it shows in Hungarian,
- * and how each way out ends the waiting requests (ADR 0006, "Follow-up
- * work"; ADR 0021); and the code of an account with two-factor on (ADR 0006
- * §4).
+ * how each way out ends the waiting requests, and that what is open on the
+ * page behind it stays open (ADR 0006, "Follow-up work"; ADR 0021); and the
+ * code of an account with two-factor on (ADR 0006 §4).
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 
 import { keyMessage } from "@/api/error-envelope"
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { renderHungarian } from "@/test/render"
 import { held } from "@/test/saved-form"
 
@@ -41,6 +54,7 @@ const TWO_FACTOR_ACCOUNT: SessionAccount = { ...ACCOUNT, totpEnabled: true }
  * @param signOut - the confirmed sign-out's stand-in; it resolves, as for a
  *   sign-out that the server confirmed, unless the test says otherwise.
  * @param account - the account whose session ended.
+ * @param page - the page beside which the layout mounts the dialog.
  * @returns the queue, the sign-out stand-in and Testing Library's render
  *   result.
  */
@@ -49,16 +63,20 @@ function mountDialog(
     async () => "resumed" as const
   ),
   signOut: () => Promise<void> = vi.fn(async () => undefined),
-  account: SessionAccount = ACCOUNT
+  account: SessionAccount = ACCOUNT,
+  page: ReactNode = null
 ) {
   const expiry = createSessionExpiry()
   const view = renderHungarian(
-    <SessionExpiryDialog
-      expiry={expiry}
-      account={() => account}
-      resume={resume}
-      signOut={signOut}
-    />
+    <>
+      <SessionExpiryDialog
+        expiry={expiry}
+        account={() => account}
+        resume={resume}
+        signOut={signOut}
+      />
+      {page}
+    </>
   )
   return { expiry, signOut, view }
 }
@@ -190,6 +208,68 @@ describe("SessionExpiryDialog", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     )
     expect(expiry.round()).toBe(1)
+  })
+
+  it("leaves a popup of the page open, with what was typed into it", async () => {
+    const { expiry } = mountDialog(
+      undefined,
+      undefined,
+      undefined,
+      <Popover>
+        <PopoverTrigger>Szerző</PopoverTrigger>
+        <PopoverContent>
+          <Input aria-label="Keresés" />
+        </PopoverContent>
+      </Popover>
+    )
+    const user = userEvent.setup()
+    const trigger = screen.getByRole("button", { name: "Szerző" })
+    await user.click(trigger)
+    await user.type(await screen.findByLabelText("Keresés"), "Próba")
+    const wait = expire(expiry)
+
+    // Each of these presses is outside the popup.
+    await user.type(await screen.findByLabelText("Jelszó"), "helyes jelszó")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    await expect(wait).resolves.toBe("resumed")
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    await waitFor(() => expect(screen.getByLabelText("Keresés")).toHaveFocus())
+    expect(screen.getByLabelText("Keresés")).toHaveValue("Próba")
+  })
+
+  it("leaves a dialog of the page open on Escape after a click beside it", async () => {
+    const { expiry } = mountDialog(
+      undefined,
+      undefined,
+      undefined,
+      <Dialog>
+        <DialogTrigger>Kép</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Kép</DialogTitle>
+          <Input aria-label="Leírás" />
+        </DialogContent>
+      </Dialog>
+    )
+    // As above: the page behind a modal dialog is inert to the pointer.
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const trigger = screen.getByRole("button", { name: "Kép" })
+    await user.click(trigger)
+    const text = await screen.findByLabelText("Leírás")
+    await user.type(text, "Próba")
+    void expire(expiry)
+    await screen.findByLabelText("Jelszó")
+
+    // The sign-in's own backdrop, over the page's dialog. The click takes the
+    // focus out of the sign-in, so the Escape is pressed inside neither dialog.
+    const backdrop = [
+      ...document.querySelectorAll('[data-slot="dialog-overlay"]'),
+    ].at(-1)
+    await user.click(backdrop as Element)
+    await user.keyboard("{Escape}")
+    expect(expiry.isWaiting()).toBe(true)
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    expect(text).toBeInTheDocument()
+    expect(text).toHaveValue("Próba")
   })
 
   it("asks for the code too when the account signs in with two-factor", async () => {
