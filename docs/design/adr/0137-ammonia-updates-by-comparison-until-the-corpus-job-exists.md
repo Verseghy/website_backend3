@@ -1,6 +1,6 @@
 # 0137. Ammonia updates by comparison until the corpus job exists
 
-- Status: Accepted (2026-12-24)
+- Status: Amended by [0144](0144-when-the-rule-for-ammonia-updates-ends.md) (2026-12-26)
 - Decision questions: none: records the maintainer's answer of 2026-12-24 to item D396 of the third decision register (research: DECISIONS R88 (D396)), on whether the update to ammonia 4.2.7, and later updates like it, may merge without the corpus job: "Yes, and as a rule until the full check exists". It amends one sentence of [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md)'s Consequences.
 
 ## Context
