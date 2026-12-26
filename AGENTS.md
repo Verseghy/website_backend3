@@ -76,7 +76,7 @@ edited: `scripts/sync-loco-skill.sh` re-syncs it, and CI fails when it drifts
 | `docs/runbook.md` | recurring work in the admin, such as the start of the school year |
 | `about.toml`, `about.hbs` | cargo-about's configuration and template for the licence notices of the crates in the binary, which `scripts/crate-notices.sh` writes into the image's `/app/licenses/` and checks on every PR (ADR 0042) |
 | `scripts/` | repository scripts; their tests are `scripts/tests/test-*.sh`. `scripts/ci/sanitiser-outputs.sh` writes what the sanitiser makes of generated HTML to a directory, for the test of the live sink chain (`admin/e2e/sink-chain.spec.ts`, editor.md §13.6 P6) |
-| `.github/workflows/` | the PR checks (`ci.yml`, `cargo-deny.yml`, `pr.yml`; ADR 0022 §3), and two workflows that only a schedule or a person starts: `rich-text-nightly.yml`, 20,000 generated bodies of each kind through the sanitiser and the live sink chain (editor.md §13.6), and `site-drift.yml`, the weekly comparison of the live site with the preview's copy of it (editor.md §13.7) |
+| `.github/workflows/` | the PR checks (`ci.yml`, `cargo-deny.yml`, `pr.yml`; ADR 0022 §3), and two workflows that only a schedule or a person starts: `rich-text-nightly.yml`, 20,000 generated bodies of each kind through the sanitiser and the live sink chain (editor.md §13.6), and `site-drift.yml`, the weekly comparison of the live site with the preview's copy of it, on the page of the one article whose number it gives (editor.md §13.7) |
 
 ## Commands
 
@@ -397,7 +397,7 @@ npm run editor-corpus -- <directory>  # the editor over the bodies that the task
 npm run licenses       # licence check of the production dependencies
 npm run clean-room     # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run e2e            # Playwright against http://localhost:5150: the admin in Chromium, /storage, the body preview and the sanitiser's output in the public site's page in three engines
-npm run site-drift -- --site ORIGIN  # compares a public site with the preview's copy of it (editor.md §13.7); scheduled weekly, no part of the gate
+npm run site-drift -- --site ORIGIN --article NUMBER  # compares one article's page of a public site with the preview's copy of it (editor.md §13.7); scheduled weekly, no part of the gate
 ```
 
 `npm run e2e` expects backend3 to be running already with `LOCO_ENV=e2e`,
