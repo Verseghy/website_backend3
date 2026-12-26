@@ -1,6 +1,6 @@
 /**
  * The live site's way of showing a stored body, the preview's second choice
- * „Élő oldal (Angular)” (editor.md §12.1): its step over the body
+ * „Jelenlegi honlap” (editor.md §12.1): its step over the body
  * (`./process-custom-tags.ts`), its stylesheet (`./site.css`) and the
  * elements that its pages put around a body.
  *

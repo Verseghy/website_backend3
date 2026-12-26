@@ -774,7 +774,7 @@ export const hu = {
         parent_id:
           "A „Felső szint” választásával a menüpont maga lesz menücsoport. Csak felső szintű menüpont lehet menücsoport, ezért a többi nem választható. Az új menüpont a választott szint végére kerül.",
         parent_fixed:
-          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik. Áthelyezni a fán, a „Fel”, „Le”, „Beljebb” és „Kijjebb” gombokkal lehet.",
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik. Áthelyezni a fán lehet, húzással vagy a „Fel”, „Le”, „Beljebb” és „Kijjebb” gombokkal.",
       },
       // In the menücsoport column, for an item without one.
       top_level: "Felső szint",
@@ -2273,8 +2273,8 @@ export const hu = {
       // The site that is being made, website_frontend2. Not „Új oldal”: an
       // „oldal” is a page here (`resources.pages.name`).
       frontend2: "Új honlap",
-      // The site that readers see today, by the name of ADR 0013 §9.
-      angular: "Élő oldal (Angular)",
+      // The site that readers see today (ADR 0140).
+      angular: "Jelenlegi honlap",
       widths: "Az előnézet szélessége",
       desktop: "Asztali (%{width} px)",
       phone: "Telefon (%{width} px)",
