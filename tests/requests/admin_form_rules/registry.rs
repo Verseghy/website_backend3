@@ -1534,6 +1534,18 @@ fn other_tables() -> Vec<(&'static str, &'static str)> {
             "login_throttle_addresses",
             "counters of the sign-in (ADR 0023)",
         ),
+        (
+            "media_storage_scans",
+            "the daily measurement of the uploads volume (ADR 0019 §6)",
+        ),
+        (
+            "media_storage_folders",
+            "the sums of that measurement, per folder (ADR 0019 §6)",
+        ),
+        (
+            "public_read_counts",
+            "counters of the public site's readers (ADR 0019 §6)",
+        ),
         ("seaql_migrations", "the migrator's own list"),
     ]
 }
