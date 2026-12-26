@@ -107,7 +107,8 @@ async function showPreview(html: string) {
  *
  * @param props - see {@link PreviewProps}.
  * @returns the site's `article`, which holds the body, once its fonts are
- *   there.
+ *   there and the frame is as high as its page: until then Chromium shows a
+ *   scrollbar, which moves the middle of the window.
  */
 async function showLive(props: PreviewProps) {
   render(<Preview {...props} />)
@@ -117,6 +118,10 @@ async function showLive(props: PreviewProps) {
   expect(frame().title).toBe(frameName("angular"))
   const article = await inFrame("article")
   await frame().contentDocument!.fonts.ready
+  await waitFor(() => {
+    const { contentDocument: shown, contentWindow: view } = frame()
+    expect(shown!.documentElement.clientWidth).toBe(view!.innerWidth)
+  })
   return article
 }
 
