@@ -44,8 +44,8 @@ Everything else in both ADRs holds.
 - What must be true in code and tests:
   - the inner one of two nested links, and of a `sub` in a `sup`, is kept, and the change is counted (`src/domain/normalise/text_blocks.rs`, and `src/domain/normalise/mod.rs` for deep nesting);
   - the sanitiser alone still keeps the outer one (`src/domain/rich_text/structure.rs`, and its fixtures in `tests/fixtures/regressions/`);
-  - no rule joins two words or splits one, which the property tests over all rules check by the search text (`src/domain/normalise/shapes.rs`), and the space stands only where nothing else parts the words (`src/domain/normalise/kinds.rs`, `center.rs` and `image_layout.rs`);
-  - V5(c) will compare the words of every imported body in the same way, once its slice builds it ([data-migration.md](../data-migration.md) §10).
+  - no rule joins two words, and none splits one but where an image, an embed or a `center` parts the line, which the property tests over all rules check by the search text (`src/domain/normalise/shapes.rs`; [data-migration.md](../data-migration.md) §10 lists these places, and the one shape, an image or an embed in a mark of loose text, in which N5b parts a word where the image did not stand and V5(c) stops `apply`), and the space stands only where nothing else parts the words (`src/domain/normalise/kinds.rs`, `center.rs` and `image_layout.rs`);
+  - V5(c) compares the words of every imported body in the same way, with a reader of its own ([data-migration.md](../data-migration.md) §10).
 
 ## Alternatives considered
 

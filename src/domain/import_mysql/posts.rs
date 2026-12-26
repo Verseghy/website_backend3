@@ -75,8 +75,8 @@
 //! step computed ([`LegacyPost::expected_cells`]): the verbatim columns with
 //! the legacy row, and the others with their transforms, the body's four
 //! columns with what the content write service made of the legacy body
-//! ([`ImportedBody`]). That the service's output is right is V5's, which
-//! comes with its own slice; V4 says that the row holds it. V11
+//! ([`ImportedBody`]). That the service's output is right is V5's
+//! ([`super::body_checks`]); V4 says that the row holds it. V11
 //! ([`super::times`]) compares the date and the two audit instants with the
 //! legacy row and the signed dates ([`LegacyPost::expected_times`]), past the
 //! transforms.

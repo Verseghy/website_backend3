@@ -5,7 +5,8 @@ import { defineBrowserCommand, playwright } from "@vitest/browser-playwright"
 import { defineConfig } from "vitest/config"
 
 /**
- * The paste tests and the editing surface's tests in real browsers
+ * The paste tests, the editing surface's tests and the round trip of the import
+ * normaliser's outputs in real browsers
  * (`npm run test:browser`, run by the `Admin test` CI job after `npm test`;
  * editor.md §13.5).
  *
@@ -19,6 +20,11 @@ import { defineConfig } from "vitest/config"
  * same files run under jsdom with the other unit tests
  * (`vitest.config.ts`). Kept apart from `vitest.config.ts`, which runs every
  * unit test under jsdom, so `npm test` needs no browser.
+ *
+ * The round trip of the import normaliser's outputs
+ * (`src/rich-text/normaliser-round-trip.test.ts`; data-migration.md §10, V13)
+ * runs here too: loading and saving a body depends on each engine's own HTML
+ * parser and CSSOM, and the editors use no jsdom.
  *
  * Every engine builds the `<style>` sheets of a `DOMParser` document, and
  * jsdom does not; the filter reads a constructed sheet there instead, so
@@ -78,6 +84,7 @@ export default defineConfig({
     include: [
       "src/rich-text/paste/*.test.ts",
       "src/rich-text/extensions/office-paste.test.ts",
+      "src/rich-text/normaliser-round-trip.test.ts",
       "src/**/*.browser.test.tsx",
     ],
     setupFiles: ["./src/test/setup.ts"],

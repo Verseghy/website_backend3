@@ -11,14 +11,20 @@
 //! the task reports success.
 //!
 //! All three files are created readable and writable by the task's own
-//! user only (mode `0600`; the umask can only take bits away): the report
-//! holds draft content and account counts and stays private (§11.3), so
-//! other users of the machine or the pod may not read it. The sign-off
-//! sheet holds no content, but it is the maintainer's to hand to the
-//! editors, so it gets the same mode. The directory itself is the
-//! operator's, who made it empty for this run.
+//! user only (mode `0600`; the umask can only take bits away), and so are the
+//! files with the diffs of the bodies, which [`super::body_diffs`] writes
+//! while the run goes on: the report holds draft content and account counts
+//! and stays private (§11.3), so other users of the machine or the pod may
+//! not read it. The sign-off sheet holds no content, but it is the
+//! maintainer's to hand to the editors, so it gets the same mode. The
+//! directory itself is the operator's, who made it empty for this run.
 
-use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
@@ -119,21 +125,37 @@ pub fn write(directory: &Path, summary: &RunSummary) -> Result<()> {
 /// Creates `path` with [`REPORT_FILE_MODE`], which must not exist, writes
 /// `contents` and syncs it.
 fn write_new(path: &Path, contents: &str) -> Result<()> {
-    let refuse = |error: std::io::Error| {
-        Error::Message(format!(
-            "cannot write the run report file {}: {error}",
-            path.display()
-        ))
-    };
+    let mut file = create_new(path)?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| refuse(path, &error))
+}
+
+/// Creates the report file `path` with [`REPORT_FILE_MODE`] and opens it for
+/// writing.
+///
+/// - `path`: a file directly in the run's `report` directory.
+///
+/// # Errors
+///
+/// An [`Error::Message`] naming the file and the operating system's reason
+/// when it exists already or cannot be created.
+pub fn create_new(path: &Path) -> Result<File> {
     // `create_new` fails if the path exists, also as a dangling symbolic
     // link, so nothing that is there already is truncated or followed. The
     // mode applies only to the file this call creates.
-    let mut file = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(REPORT_FILE_MODE)
         .open(path)
-        .map_err(refuse)?;
-    file.write_all(contents.as_bytes()).map_err(refuse)?;
-    file.sync_all().map_err(refuse)
+        .map_err(|error| refuse(path, &error))
+}
+
+/// The error of the report file `path` that cannot be written.
+pub(super) fn refuse(path: &Path, error: &std::io::Error) -> Error {
+    Error::Message(format!(
+        "cannot write the run report file {}: {error}",
+        path.display()
+    ))
 }

@@ -287,9 +287,10 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     `tests/fixtures/images/`) in `tests/domain/`, because `src/domain/` may
     not read files; model tests in `tests/models/`; request tests in
     `tests/requests/`; admin unit tests next to the components (`npm test`),
-    and for paste code, the body editor's look and the tree's drag and drop
-    also in Chromium, Firefox and WebKit (`npm run test:browser`,
-    `admin/vitest.browser.config.ts`, editor.md §13.5);
+    and for paste code, the body editor's look, the tree's drag and drop and
+    the round trip of the import's outputs also in Chromium, Firefox and
+    WebKit (`npm run test:browser`, `admin/vitest.browser.config.ts`,
+    editor.md §13.4, §13.5);
     one Playwright test of the main flow
     (`npm run e2e`), which signs the seed account in first with `signIn(page)`
     of `admin/e2e/fixtures.ts` and lists any HTTP error answer it expects in
@@ -788,7 +789,15 @@ is its specification; each slice adds the step for its own tables.
    together (`BodyImport::normalise_and_review`), hands back what to store
    (`StoredBodies::take`, `expected_body` for V4) and, after the step has
    judged its rows, writes the files (`store_inline_images`), as the posts'
-   and the pages' steps use it. Its pure half is
+   and the pages' steps use it. The step then calls `BodiesToCheck::check`
+   right after its writer, which reads every stored body back for V5 and V6
+   (`domain::import_mysql::body_checks`, `legacy_markup`). These judge the
+   normaliser, so they never call one of its rules, and a new difference that
+   a rule makes in a text is an exception of its own in `body_checks`, with a
+   proof, a body that it excuses and one that differs in one more word. The
+   diff of each changed body goes into `posts.diff` or `pages.diff`
+   (`BodyDiffs`), the only output that may hold a word of a body. Its pure
+   half is
    `domain::import_mysql::bodies`: a `LegacyBody` is a row's source with what
    became of it, `review` runs D4 (posts only) and N7 through the detector
    and through `n7_review::N7Review`, which
@@ -994,7 +1003,8 @@ is its specification; each slice adds the step for its own tables.
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
 5. **Verification and report**: the writer runs V1 to V4 and V7, and V11 with
-   a `TimesPlan`, and reports the table, and V8 runs once after the last step;
+   a `TimesPlan`, and reports the table, a step with bodies runs V5 and V6
+   (step 2), and V8 runs once after the last step;
    add the other checks of section 10
    that touch it (an invariant that a query can ask for is a variant of
    `domain::import_mysql::invariants::Invariant` and of the V8 row), the data
@@ -1065,7 +1075,8 @@ is its specification; each slice adds the step for its own tables.
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty
    dir>` against the local databases (the default `resolutions` path is the
    image's copy, `/app/data/import/resolutions.toml`), then check
-   `report.md`, `signoff.md` and `summary.json` in the report directory. The task refuses
+   `report.md`, `signoff.md`, `summary.json` and the two `.diff` files in the
+   report directory. The task refuses
    an unset source (empty or `disabled`), an unknown argument, a
    `snapshot_at` that is not UTC or lies after the start of the run, a
    report directory that is not empty or lies inside `storage_root`, and a

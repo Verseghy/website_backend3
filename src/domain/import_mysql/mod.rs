@@ -70,6 +70,14 @@
 //! - [`bodies`]: the bodies of the posts and the pages (§7): D4 and N7 as
 //!   rules of the detector, the refusal and the exemption of a body, and what
 //!   the report and the sign-off sheet say about each;
+//! - [`body_checks`]: V5, every stored body read back and compared with the
+//!   legacy one by its bytes, its tree, its text, its character references and
+//!   its no-break spaces, with the only differences that §10 allows, V6's
+//!   counts over it, and what a failure says, never with a word of a body;
+//! - [`legacy_markup`]: V6, the forms of legacy markup that no stored body may
+//!   still hold, counted in the parsed body (§10);
+//! - [`body_diffs`]: the files with the diffs of the changed bodies, the one
+//!   part of a report that shows whole bodies, and the bound on each (§11.3);
 //! - [`canteen`]: the canteen steps' rows: the dishes, with their course
 //!   code (§6.6), the days, with the date as its Budapest midnight and the
 //!   audit values read by `canteen_audit_local_before` (§5.2, §6.7), the
@@ -131,6 +139,8 @@
 pub mod accounts;
 pub mod authors;
 pub mod bodies;
+pub mod body_checks;
+pub mod body_diffs;
 pub mod canteen;
 pub mod checks;
 pub mod colleagues;
@@ -143,6 +153,7 @@ pub mod fingerprint;
 pub mod inline_images;
 pub mod invariants;
 pub mod labels;
+pub mod legacy_markup;
 pub mod menu_items;
 pub mod n7_review;
 pub mod not_migrated;

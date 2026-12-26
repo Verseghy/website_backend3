@@ -12,6 +12,11 @@ import { normaliserOutputs, storedHtmlHarness } from "@/test/stored-html"
  * and structure rules run in each pass, every body that the normaliser
  * accepts is in the form that the editor stores. `structure-cases.test.ts`
  * also makes that form from the legacy bodies with the editor's own code.
+ *
+ * The file runs under jsdom and, because each engine has a parser of its own,
+ * in Chromium, Firefox and WebKit too (`vitest.browser.config.ts`;
+ * data-migration.md §10, V13).
+ *
  * An image wider than content-v1's 2000 px bound is covered too: N7 drops
  * its width for review, and what is left is the editor's own form.
  */

@@ -1,6 +1,6 @@
 //! The bodies of the posts and the pages (docs/design/data-migration.md §7),
 //! which both steps ([`super::posts`], [`super::pages`]) take through the
-//! same four stages before a row of their table is written:
+//! same four stages before a row of their table is written, and one after:
 //!
 //! 1. **Normalise** every body that is not NULL with the content write
 //!    service ([`ContentSanitising::renormalise_legacy`]), as in
@@ -8,7 +8,9 @@
 //!    thread, then the body with its policy and its integrity tag (and, for
 //!    a post, its search text). So an imported body is stored as an admin
 //!    save stores one: it is served verbatim at once, and `content_normalize`
-//!    finds nothing to do after an import (V13).
+//!    finds nothing to do after an import (V13). The diff of each changed body
+//!    goes into the table's file in the report directory as soon as the body
+//!    is done ([`BodyDiffs`]).
 //! 2. **Report** what became of each, before the review, so that a run which
 //!    N7 stops still shows every body's rule hits and every planned file.
 //! 3. **Review** them together ([`review`]: N7, and D4 for the posts), so
@@ -23,6 +25,8 @@
 //!    leaves no file behind, and a committed body never names a file that is
 //!    not there. A dry run writes them into a temporary folder instead (§4.3,
 //!    §11.1).
+//! 5. **Check what was stored** ([`BodiesToCheck::check`]: V5 and V6), once the
+//!    table is written: every body is read back and compared with its source.
 //!
 //! The report shows the files of both tables as one part, whose V7 passes
 //! once both tables' files are checked
@@ -37,7 +41,7 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 use loco_rs::{Error, Result};
 
-use super::inline_images;
+use super::{body_checks::BodiesToCheck, body_diffs::BodyDiffs, inline_images};
 use crate::{
     domain::{
         import_mysql::{
@@ -46,7 +50,7 @@ use crate::{
             inline_images::InlineImagesPart,
             options::{ImportOptions, Mode},
             report::ReportParts,
-            resolutions::BodyRow,
+            resolutions::{BodyRow, FileDigest},
             shapes::{NormalisedBody, ShapesPart},
         },
         normalise::InlineImage,
@@ -85,6 +89,8 @@ pub struct NormalisedBodies<'a> {
     pub bodies: Vec<LegacyBody<'a>>,
     /// What to store for them.
     pub stored: StoredBodies,
+    /// What V5 and V6 look at once the table is written.
+    pub to_check: BodiesToCheck<'a>,
 }
 
 /// What to store for the bodies of one legacy table.
@@ -113,11 +119,14 @@ impl BodyImport<'_> {
     /// - `parts`: the run's report, which gains the table's bodies' part, its
     ///   inline images' part and its N7 (and D4) records.
     ///
+    /// The report directory gains the file with the diffs of the table's
+    /// changed bodies.
+    ///
     /// # Errors
     ///
-    /// No permit of the sanitiser was free in time, or its run panicked. A
-    /// body that the normaliser refuses is an outcome, not an error. In
-    /// `apply`, the first N7 problem.
+    /// No permit of the sanitiser was free in time, or its run panicked, or
+    /// the file of the diffs cannot be written. A body that the normaliser
+    /// refuses is an outcome, not an error. In `apply`, the first N7 problem.
     pub async fn normalise_and_review<'s>(
         &self,
         table: ContentEntity,
@@ -125,19 +134,27 @@ impl BodyImport<'_> {
         detector: &DefectDetector<'_>,
         parts: &mut ReportParts,
     ) -> Result<NormalisedBodies<'s>> {
-        let normalised = self.normalise(table, rows, parts.shapes.as_mut()).await?;
+        let mut diffs = BodyDiffs::create(&self.options.report, table)?;
+        let (bodies, stored) = self
+            .normalise(table, rows, &mut diffs, parts.shapes.as_mut())
+            .await?;
         // In the report before the review, so that a run which N7 stops still
         // shows every body's rule hits and every planned file.
-        let mut reported = BodiesPart::new(table, &normalised.bodies);
-        parts.inline_images.push(InlineImagesPart::new(
-            table,
-            &normalised.stored.inline_images,
-        ));
-        let reviewed = review(detector, table, &normalised.bodies, &mut parts.defects);
+        let mut reported = BodiesPart::new(table, &bodies, diffs.finish()?);
+        parts
+            .inline_images
+            .push(InlineImagesPart::new(table, &stored.inline_images));
+        let reviewed = review(detector, table, &bodies, &mut parts.defects);
         reported.n7 = reviewed.as_ref().ok().cloned();
         parts.bodies.push(reported);
-        reviewed.map_err(Error::msg)?;
-        Ok(normalised)
+        let summary = reviewed.map_err(Error::msg)?;
+        let to_check =
+            BodiesToCheck::new(table, &bodies, |row| stored.written(row), &summary.accepted);
+        Ok(NormalisedBodies {
+            bodies,
+            stored,
+            to_check,
+        })
     }
 
     /// Brings the body of every row of `rows` to its fixed point, one after
@@ -145,13 +162,15 @@ impl BodyImport<'_> {
     /// permits, and the process that runs the import serves nothing else. The
     /// data shapes of each are counted in `shapes` right after, while its
     /// source and its result are at hand, so that the count holds no body and
-    /// no tree longer than one body takes.
+    /// no tree longer than one body takes; and its diff goes into `diffs`,
+    /// which holds none of them either.
     async fn normalise<'s>(
         &self,
         table: ContentEntity,
         rows: Vec<SourceBody<'s>>,
+        diffs: &mut BodyDiffs,
         mut shapes: Option<&mut ShapesPart>,
-    ) -> Result<NormalisedBodies<'s>> {
+    ) -> Result<(Vec<LegacyBody<'s>>, StoredBodies)> {
         let mut bodies = Vec::new();
         let mut stored = BTreeMap::new();
         let mut inline_images = Vec::new();
@@ -183,6 +202,9 @@ impl BodyImport<'_> {
                     match normalised {
                         Renormalised::Refused(refusal) => BodyOutcome::Refused(refusal),
                         Renormalised::Settled(body) => {
+                            if let Some(diff) = &body.diff {
+                                diffs.add(id.get().into(), diff)?;
+                            }
                             let changed = body.stored.html() != source;
                             stored.insert(id, body.stored);
                             inline_images.extend(body.inline_images);
@@ -204,18 +226,26 @@ impl BodyImport<'_> {
         if let Some(shapes) = shapes {
             shapes.end_bodies(table);
         }
-        Ok(NormalisedBodies {
+        Ok((
             bodies,
-            stored: StoredBodies {
+            StoredBodies {
                 table,
                 stored,
                 inline_images,
             },
-        })
+        ))
     }
 }
 
 impl StoredBodies {
+    /// The SHA-256 of what to store as the body of `row`, for V5; `None` for a
+    /// row without a body, for one whose body the normaliser refused and for
+    /// one whose body is taken already.
+    fn written(&self, row: BodyRow) -> Option<FileDigest> {
+        let content = self.stored.get(&row.id())?;
+        Some(FileDigest::of(content.html().as_bytes()))
+    }
+
     /// Takes what to store as the body of row `id`; `None` for a row without
     /// a body and for one whose body the normaliser refused.
     ///
