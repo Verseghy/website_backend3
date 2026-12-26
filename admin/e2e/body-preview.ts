@@ -18,7 +18,7 @@ export type Site = "frontend2" | "angular"
 /** The name of each site's button, which the frame's own name ends in. */
 export const SITE_NAMES: Readonly<Record<Site, string>> = {
   frontend2: "Új honlap",
-  angular: "Élő oldal (Angular)",
+  angular: "Jelenlegi honlap",
 }
 
 /** Finds, in the frame's document, the element that holds the body. */

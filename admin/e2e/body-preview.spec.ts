@@ -178,7 +178,7 @@ test("the post form shows a body as the live site does, chosen by the keyboard a
   await page.getByRole("button", { name: "Új honlap", exact: true }).focus()
   await page.keyboard.press("Tab")
   const live = page.getByRole("button", {
-    name: "Élő oldal (Angular)",
+    name: "Jelenlegi honlap",
     exact: true,
   })
   await expect(live).toBeFocused()
@@ -196,7 +196,7 @@ test("the post form shows a body as the live site does, chosen by the keyboard a
   await expect.poll(() => shown(page, "angular")).toEqual(phone)
   await expect(page.locator("html")).toHaveClass(/dark/)
   await expect(
-    page.getByTitle("A tartalom előnézete: Élő oldal (Angular)")
+    page.getByTitle("A tartalom előnézete: Jelenlegi honlap")
   ).toHaveCSS("background-color", "rgb(255, 255, 255)")
 
   // On a phone itself all four buttons are there, and the page is no wider
@@ -205,7 +205,7 @@ test("the post form shows a body as the live site does, chosen by the keyboard a
   await live.scrollIntoViewIfNeeded()
   for (const name of [
     "Új honlap",
-    "Élő oldal (Angular)",
+    "Jelenlegi honlap",
     "Asztali (1280 px)",
     "Telefon (500 px)",
   ]) {
