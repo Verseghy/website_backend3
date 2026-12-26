@@ -6,6 +6,8 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { POLICY_VERSION } from "@/rich-text/policy"
+
 import type { Verdict } from "./body-checker"
 import { EditorStartError } from "./body-checker"
 import { BODIES_FILE } from "./export-file"
@@ -30,7 +32,7 @@ beforeEach(() => {
 afterEach(() => rmSync(directory, { recursive: true }))
 
 /** Writes an export of posts with these bodies and one page without a body. */
-function exportOf(bodies: readonly string[], policy = "content-v3"): void {
+function exportOf(bodies: readonly string[], policy = POLICY_VERSION): void {
   const lines = bodies.map((body, index) =>
     JSON.stringify({ resource: "posts", id: index + 1, policy, body })
   )
@@ -68,7 +70,7 @@ describe("run", () => {
     const { code, close } = await runWith(async () => PASSES)
     expect(code).toBe(PASSED)
     expect(JSON.parse(out)).toEqual({
-      policy: "content-v3",
+      policy: POLICY_VERSION,
       rows: { posts: 2, pages: 1 },
       checked: 2,
       empty: 1,

@@ -1172,6 +1172,7 @@ pub(super) mod tests {
                 "https://verseghy-gimnazium.net/storage/uploads/a.svg",
                 "",
             ),
+            ("", "https:/storage/uploads/a.svg", ""),
             // No place for a paragraph.
             ("h2", "https://a.example/1", ""),
             ("strong", "https://a.example/1", ""),
@@ -1613,6 +1614,7 @@ pub(super) mod tests {
             r#"<p><iframe src="//player.example.org/1"></iframe></p>"#,
             r#"<p><iframe src="javascript:alert(1)"></iframe></p>"#,
             r#"<p><iframe src="https://verseghy-gimnazium.net/storage/uploads/a.svg"></iframe></p>"#,
+            r#"<p><iframe src="https:/storage/uploads/a.svg"></iframe></p>"#,
             // A provider's address that the editor does not read.
             r#"<p><iframe src="https://youtube.com/embed/AbCdEfGhIjK"></iframe></p>"#,
             r#"<p><iframe src="//www.youtube.com/embed/AbCdEfGhIjK"></iframe></p>"#,

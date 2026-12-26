@@ -303,6 +303,21 @@ static POLICY: LazyLock<Policy> = LazyLock::new(|| {
 static SAME_ORIGIN: LazyLock<Url> =
     LazyLock::new(|| Url::parse("https://oracle.invalid/").expect("a valid base"));
 
+/// The pages of the site on which a link may stand: the front page and one
+/// below it, each opened over `https` and over `http`. A browser resolves
+/// `storage/x` against the page's path, and `https:/storage/x` against the
+/// page when the page's scheme is `https` too, so what a link leads to is
+/// asked on every one of them.
+static PAGES: LazyLock<[Url; 4]> = LazyLock::new(|| {
+    [
+        "https://oracle.invalid/",
+        "https://oracle.invalid/posts/1",
+        "http://oracle.invalid/",
+        "http://oracle.invalid/posts/1",
+    ]
+    .map(|page| Url::parse(page).expect("a valid page"))
+});
+
 // ---------------------------------------------------------------------------
 // The checks
 
@@ -883,21 +898,13 @@ fn check_embed_src(embed: &Embed, value: &str) -> Result<(), String> {
 
 /// `a[href]` (editor.md §3.6): an allowed scheme, or a relative URL on the
 /// page's own origin, and never a link to a forbidden file under `/storage/`
-/// on an own host.
+/// on an own host, on whichever of [`PAGES`] the link stands.
 fn check_link_href(urls: &Urls, value: &str) -> Result<(), String> {
-    let target = match Url::parse(value) {
-        Ok(url) => {
-            expect(
-                urls.schemes.iter().any(|s| s == url.scheme()),
-                "a scheme that is not allowed",
-            )?;
-            let own = matches!(url.scheme(), "http" | "https")
-                && url
-                    .domain()
-                    .map(|domain| domain.strip_suffix('.').unwrap_or(domain))
-                    .is_some_and(|domain| urls.own_hosts.iter().any(|h| h == domain));
-            own.then_some(url)
-        }
+    match Url::parse(value) {
+        Ok(url) => expect(
+            urls.schemes.iter().any(|s| s == url.scheme()),
+            "a scheme that is not allowed",
+        )?,
         Err(ParseError::RelativeUrlWithoutBase) => {
             let url = SAME_ORIGIN
                 .join(value)
@@ -918,11 +925,23 @@ fn check_link_href(urls: &Urls, value: &str) -> Result<(), String> {
             let scheme_relative =
                 cleaned.chars().count() == 2 && cleaned.chars().all(|c| matches!(c, '/' | '\\'));
             expect(!scheme_relative, "a scheme-relative URL")?;
-            Some(url)
         }
         Err(error) => return Err(format!("does not parse: {error}")),
-    };
-    if let Some(url) = target {
+    }
+    for page in &*PAGES {
+        let url = page
+            .join(value)
+            .map_err(|error| format!("does not resolve on {page}: {error}"))?;
+        let host = url.domain().unwrap_or_default();
+        let own = url.origin() == page.origin()
+            || matches!(url.scheme(), "http" | "https")
+                && urls
+                    .own_hosts
+                    .iter()
+                    .any(|own| own == host.strip_suffix('.').unwrap_or(host));
+        if !own {
+            continue;
+        }
         let decoded = percent_decode_str(url.path())
             .decode_utf8_lossy()
             .to_lowercase();
@@ -1046,7 +1065,7 @@ fn every_regression_output_passes_the_oracle() {
 #[test]
 fn the_oracle_reads_the_whole_policy() {
     let policy = &*POLICY;
-    assert_eq!(policy.version, "content-v3");
+    assert_eq!(policy.version, "content-v4");
     assert_eq!(policy.tags.len(), policy.elements.len());
     assert!(
         policy
@@ -1205,6 +1224,11 @@ fn broken_markup() -> Vec<(String, &'static str)> {
         (format!("<a href=\"https://exa mple/\" {rel}>a</a>"), "does not parse"),
         (format!("<a href=\"/%73torage/x.SVG\" {rel}>a</a>"), "under /storage/"),
         (format!("<a href=\"https://verseghy-gimnazium.net/storage/a/../b.html\" {rel}>a</a>"), "under /storage/"),
+        (format!("<a href=\"https:/storage/x.svg\" {rel}>a</a>"), "under /storage/"),
+        (format!("<a href=\"http:/storage/x.svg\" {rel}>a</a>"), "under /storage/"),
+        (format!("<a href=\"https:storage/x.svg\" {rel}>a</a>"), "under /storage/"),
+        (format!("<a href=\"Ht&#9;tps:\\storage/x.svg\" {rel}>a</a>"), "under /storage/"),
+        (format!("<a href=\"https:verseghy-gimnazium.net/storage/x.svg\" {rel}>a</a>"), "under /storage/"),
         (format!("<p><img src=\"/storage/other/a.jpg\" alt=\"a\" {img_style}></p>"), "outside the image prefix"),
         (format!("<p><img src=\"/storage/uploads/a.svg\" alt=\"a\" {img_style}></p>"), "not an image extension"),
         (format!("<p><img src=\"https://x.example/storage/uploads/a.jpg\" alt=\"a\" {img_style}></p>"), "not a root-relative path"),
@@ -1382,6 +1406,13 @@ fn canonical_shapes_pass_the_oracle() {
         "/storage/a.svg%2f%2e",
         "/storage/a.svg/..",
         "https://verseghy-gimnazium.net/storage/x.html/",
+        // Without two slashes after the scheme, the same directory and pages.
+        "https:/storage/x.svg/",
+        "https:/hirek/12",
+        "http:hirek/12",
+        // With them, a host of that name.
+        "https://storage/x.svg",
+        "https:\\\\storage/x.svg",
     ] {
         let html = format!("<p><a href=\"{href}\" {REL}>a</a></p>");
         let output = sanitizer().sanitize(&html).expect("a small input");

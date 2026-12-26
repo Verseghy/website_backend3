@@ -1536,7 +1536,7 @@ mod tests {
         let body = ImportedBody {
             html: "<p>Törzs</p>",
             text: "Törzs",
-            policy: "content-v3",
+            policy: "content-v4",
             tag: "a tag".to_owned(),
         };
         let value = |text: &str| ExpectedCell::Value(DigestValue::text(text));
@@ -1551,7 +1551,7 @@ mod tests {
                 null(),
                 value("<p>Törzs</p>"),
                 value("Törzs"),
-                value("content-v3"),
+                value("content-v4"),
                 ExpectedCell::Run(RunValue::ContentMac, DigestValue::text("a tag")),
                 value(&format!("index/{}", name('e', "JPG"))),
                 ExpectedCell::Value(DigestValue::Integer(4)),

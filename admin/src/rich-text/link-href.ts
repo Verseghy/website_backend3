@@ -14,6 +14,10 @@
  * - a relative URL must stay on the page's own origin, so the
  *   scheme-relative forms `//host`, `/\host` and their tab- or
  *   newline-obfuscated spellings are refused by their shape;
+ * - the value is resolved as a browser resolves it, against the page that
+ *   holds it, once for a page opened with `https` and once with `http`: an
+ *   `http` or `https` URL without the two slashes after its scheme is an
+ *   address on a page of the same scheme, and names a host on any other;
  * - a link that resolves to a document under `/storage/` on one of
  *   backend3's own hosts (`.svg`, `.html`, `.xml`, ...) is refused, compared
  *   the way a static server maps the path to a file: percent-decoded, dot
@@ -32,29 +36,29 @@ import type { UrlPolicy } from "./policy"
  */
 export const SAME_ORIGIN_BASE = "https://same-origin.invalid/"
 
-/** The origin of {@link SAME_ORIGIN_BASE}. */
-const SAME_ORIGIN = new URL(SAME_ORIGIN_BASE).origin
+/** {@link SAME_ORIGIN_BASE} as a page that was opened with `http`. */
+const HTTP_BASE = SAME_ORIGIN_BASE.replace("https:", "http:")
 
-/** The parsed form of a candidate `href`. */
-type Parsed =
-  | { readonly kind: "absolute"; readonly url: URL }
-  | { readonly kind: "relative"; readonly url: URL }
-  | { readonly kind: "invalid" }
+/** What a browser makes of an `href` on one page. */
+interface Reading {
+  readonly url: URL
+  /** Whether it stays on the page's own origin. */
+  readonly onPage: boolean
+}
 
 /**
- * Parses an `href` the way the server tells its cases apart: absolute (it has
- * a scheme), relative (it has none and resolves against a base), or invalid.
+ * Resolves an `href` as a browser does on the page `base`.
+ *
+ * @param href - the attribute value.
+ * @param base - the page's address.
+ * @returns the address, or `null` when it cannot be parsed there.
  */
-function parse(href: string): Parsed {
+function read(href: string, base: string): Reading | null {
   try {
-    return { kind: "absolute", url: new URL(href) }
+    const url = new URL(href, base)
+    return { url, onPage: url.origin === new URL(base).origin }
   } catch {
-    // Not an absolute URL: either relative or unparsable.
-  }
-  try {
-    return { kind: "relative", url: new URL(href, SAME_ORIGIN_BASE) }
-  } catch {
-    return { kind: "invalid" }
+    return null
   }
 }
 
@@ -161,6 +165,21 @@ export function isOwnHost(url: URL, urls: UrlPolicy): boolean {
 }
 
 /**
+ * Whether a static server that is asked for `path` serves a file under
+ * `/storage/` that no link may lead to.
+ *
+ * @param path - a path as the URL parser serialises it.
+ * @param urls - the policy's URL rules: the prefix and the extensions.
+ */
+function isForbiddenStorageFile(path: string, urls: UrlPolicy): boolean {
+  const served = servedPath(decodeLossy(path).toLowerCase())
+  return (
+    served.startsWith(urls.storage_path_prefix) &&
+    endsWithExtension(served, urls.link.forbidden_storage_extensions)
+  )
+}
+
+/**
  * Whether the server keeps `href` on a link (editor.md §3.6, `a[href]`).
  *
  * @param href - the attribute value, after HTML character references are
@@ -170,37 +189,25 @@ export function isOwnHost(url: URL, urls: UrlPolicy): boolean {
  *   would drop the `href` (and the editor keeps the text without a link).
  */
 export function isAllowedHref(href: string, urls: UrlPolicy): boolean {
-  const parsed = parse(href)
-  let target: URL | null = null
-  switch (parsed.kind) {
-    case "invalid":
-      return false
-    case "absolute": {
-      const scheme = parsed.url.protocol.slice(0, -1)
-      if (!urls.schemes.includes(scheme)) {
-        return false
-      }
-      if (
-        (scheme === "http" || scheme === "https") &&
-        isOwnHost(parsed.url, urls)
-      ) {
-        target = parsed.url
-      }
-      break
-    }
-    case "relative":
-      if (leadingSlashes(href) > 1 || parsed.url.origin !== SAME_ORIGIN) {
-        return false
-      }
-      target = parsed.url
-      break
+  const overHttps = read(href, SAME_ORIGIN_BASE)
+  const overHttp = read(href, HTTP_BASE)
+  // The server parses a value that has a scheme without any page, which is
+  // how a page of another scheme reads it, and drops one that does not parse
+  // so (`https:#top`).
+  if (overHttps === null || overHttp === null) {
+    return false
   }
-  if (target === null) {
-    return true
-  }
-  const served = servedPath(decodeLossy(target.pathname).toLowerCase())
-  return !(
-    served.startsWith(urls.storage_path_prefix) &&
-    endsWithExtension(served, urls.link.forbidden_storage_extensions)
+  // Only a value without a scheme takes the page's.
+  const relative = overHttps.url.protocol !== overHttp.url.protocol
+  const admitted = relative
+    ? leadingSlashes(href) <= 1 && overHttps.onPage
+    : urls.schemes.includes(overHttps.url.protocol.slice(0, -1))
+  return (
+    admitted &&
+    ![overHttps, overHttp].some(
+      ({ url, onPage }) =>
+        (onPage || (/^https?:$/.test(url.protocol) && isOwnHost(url, urls))) &&
+        isForbiddenStorageFile(url.pathname, urls)
+    )
   )
 }

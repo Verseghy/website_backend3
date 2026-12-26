@@ -34,11 +34,11 @@
 //!
 //! **What is not found.** An address that mixes spellings (one character
 //! encoded, the next of the same kind raw), a path-relative link
-//! (`storage/uploads/…`, which resolves against the page and so does not
-//! reach the file anyway), and a path in a body's text outside a link or an
-//! image. The warning is for the editor; the activity log keeps the old and
-//! new path of every rename and move (ADR 0011 §5), from which a link can be
-//! mended later.
+//! (`storage/uploads/…`, with or without a scheme in front, which resolves
+//! against the page and so does not reach the file from most pages), and a
+//! path in a body's text outside a link or an image. The warning is for the
+//! editor; the activity log keeps the old and new path of every rename and
+//! move (ADR 0011 §5), from which a link can be mended later.
 //!
 //! **Where a name ends.** A file's address ends with its link: the closing
 //! `"` of the attribute (the serialiser always quotes with `"`), a `?` or a
@@ -609,6 +609,11 @@ mod tests {
         ));
         assert!(matches(
             r#"<a href="/storage/uploads/a.doc?v=1">x</a>"#,
+            &file
+        ));
+        // The same path with the page's scheme in front of it.
+        assert!(matches(
+            r#"<a href="https:/storage/uploads/a.doc">x</a>"#,
             &file
         ));
         assert!(!matches(

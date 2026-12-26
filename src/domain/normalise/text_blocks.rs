@@ -943,6 +943,29 @@ mod tests {
     }
 
     #[test]
+    fn a_link_written_anew_keeps_only_an_address_that_the_link_rule_keeps() {
+        // The mark order writes both elements anew. An address that
+        // `link_href` refuses (editor.md §3.6) stays behind for N7, on an
+        // empty link after the text; the text gets a link without one.
+        for refused in ["/storage/x.svg", "https:/storage/x.svg"] {
+            let (output, report) =
+                shaped(&format!(r#"<strong><a href="{refused}">a</a></strong>"#));
+            assert_eq!(
+                output,
+                format!(r#"<a><strong>a</strong></a><a href="{refused}"></a>"#)
+            );
+            assert_eq!(report.count(Rule::MarkReordered), 1, "{refused}");
+        }
+        for kept in ["/hirek/12", "https:/hirek/12", "https://storage/x.svg"] {
+            assert_shaped(
+                &format!(r#"<strong><a href="{kept}">a</a></strong>"#),
+                &format!(r#"<a href="{kept}"><strong>a</strong></a>"#),
+                &[(Rule::MarkReordered, 1)],
+            );
+        }
+    }
+
+    #[test]
     fn a_split_that_outgrows_the_budget_refuses_the_body() {
         let pieces = "<strong>a</strong>b".repeat(20);
         let line = format!("<u>{pieces}</u>");

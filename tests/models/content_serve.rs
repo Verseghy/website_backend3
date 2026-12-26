@@ -11,7 +11,7 @@
 //! fallback body comes out without the `img`. A NULL body stays NULL. During
 //! a key rotation, a body tagged by the previous key is served verbatim
 //! without a turn, until the key leaves the ring (editor.md §8.3). A body
-//! that the previous policy tagged (content-v2, which kept a refused iframe
+//! that an older policy tagged (content-v2, which kept a refused iframe
 //! as an empty one) is sanitised again on read and comes out without it
 //! (editor.md §3; research: DECISIONS R69 (D326)).
 //!
@@ -90,15 +90,15 @@ const DIRTY: &str = "<p>Hír<script>alert(1)</script></p><p><img src=\"x\"></p>\
 /// (D326)).
 const CLEAN: &str = "<p>Hír</p><p></p><p></p>";
 
-/// The policy before content-v3, which kept an iframe whose address it
-/// refused as an empty one (research: DECISIONS R69 (D326)).
-const PREVIOUS_POLICY: &str = "content-v2";
+/// A policy before the current one: content-v2, which kept an iframe whose
+/// address it refused as an empty one (research: DECISIONS R69 (D326)).
+const OLDER_POLICY: &str = "content-v2";
 
 /// What the content write service stored for [`DIRTY`] under
-/// [`PREVIOUS_POLICY`]: the embed as an empty iframe without the foreign
+/// [`OLDER_POLICY`]: the embed as an empty iframe without the foreign
 /// address, which loads nothing, with the attributes that every embed
 /// carries.
-const STORED_UNDER_PREVIOUS: &str = concat!(
+const STORED_UNDER_OLDER: &str = concat!(
     "<p>Hír</p><p></p><p><iframe allow=\"accelerometer; autoplay; clipboard-write; ",
     "encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen=\"\" ",
     "referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></p>"
@@ -355,44 +355,44 @@ async fn a_body_that_does_not_verify_is_sanitised_again_and_counted() {
 }
 
 #[tokio::test]
-async fn a_body_stored_under_the_previous_policy_is_served_without_its_empty_iframe() {
-    // editor.md §3, §8.3: after the bump to content-v3 (research: DECISIONS
-    // R69 (D326)), a body that the write service stored under content-v2
-    // takes the read fallback until `content_normalize` rewrites it.
-    assert_ne!(PREVIOUS_POLICY, POLICY_VERSION);
+async fn a_body_stored_under_an_older_policy_is_served_without_its_empty_iframe() {
+    // editor.md §3, §8.3: after a bump of the policy, a body that the write
+    // service stored under an older one takes the read fallback until
+    // `content_normalize` rewrites it.
+    assert_ne!(OLDER_POLICY, POLICY_VERSION);
     let reader = Reader::new(2, Duration::from_secs(5));
     let cache = null_cache();
     // The helper writes the tag that the crate writes: under the current
     // policy it is the ring's own.
     assert_eq!(
-        tag_under(POLICY_VERSION, 1, STORED_UNDER_PREVIOUS),
-        ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_PREVIOUS)
+        tag_under(POLICY_VERSION, 1, STORED_UNDER_OLDER),
+        ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_OLDER)
     );
-    // The row as the previous release wrote it: its tag verifies, under the
-    // policy that it names, which is not the current one.
-    let tag = tag_under(PREVIOUS_POLICY, 1, STORED_UNDER_PREVIOUS);
+    // The row as a release of that policy wrote it: its tag verifies, under
+    // the policy that it names, which is not the current one.
+    let tag = tag_under(OLDER_POLICY, 1, STORED_UNDER_OLDER);
     let row = StoredBody {
-        policy: Some(PREVIOUS_POLICY),
-        ..post(Some(STORED_UNDER_PREVIOUS), Some(&tag))
+        policy: Some(OLDER_POLICY),
+        ..post(Some(STORED_UNDER_OLDER), Some(&tag))
     };
     assert_eq!(
         verify(&row, &ring(1)),
         Verdict::Unverified(Unverified::OlderPolicy)
     );
     // So it is sanitised again on read and counted, and the empty iframe
-    // that content-v2 kept is gone: the copy is what content-v3 makes of the
-    // body that was submitted.
+    // that content-v2 kept is gone: the copy is what the current policy makes
+    // of the body that was submitted.
     assert_eq!(reader.serve(&cache, &row).await.as_deref(), Some(CLEAN));
     assert_eq!(reader.resanitized("posts"), 1);
     // The same bytes tagged under the current policy go out verbatim: the
     // policy alone sent the row to the fallback.
-    let current = ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_PREVIOUS);
+    let current = ring(1).tag(ContentEntity::Posts, 7, STORED_UNDER_OLDER);
     assert_eq!(
         reader
-            .serve(&cache, &post(Some(STORED_UNDER_PREVIOUS), Some(&current)))
+            .serve(&cache, &post(Some(STORED_UNDER_OLDER), Some(&current)))
             .await
             .as_deref(),
-        Some(STORED_UNDER_PREVIOUS)
+        Some(STORED_UNDER_OLDER)
     );
     assert_eq!(reader.resanitized("posts"), 1);
 }

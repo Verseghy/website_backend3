@@ -177,6 +177,15 @@ test.describe("the checks", () => {
       "https://backend.verseghy-gimnazium.net/storage/x.svg",
       // The page's own host.
       "https://site.invalid/storage/x.svg",
+      // From the front page.
+      "storage/x.svg",
+      // Without two slashes after the scheme, on a page of that scheme.
+      "https:/storage/x.svg",
+      "https:storage/x.svg",
+      "http:/storage/x.svg",
+      "http:storage/x.svg",
+      "HTTPS:\\storage/x.svg",
+      "ht\ttps:/storage/x.svg",
     ].map((href) => ({
       what: `a link to ${JSON.stringify(href)}`,
       stored: `<p><a href="${href}" target="_blank" rel="noopener noreferrer">x</a></p>`,

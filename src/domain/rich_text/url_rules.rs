@@ -7,6 +7,18 @@
 //! resolved against [`SAME_ORIGIN_BASE`], a reserved host that stands for
 //! "the page's own origin".
 //!
+//! An `http` or `https` address without the two slashes after its scheme
+//! (`https:/x`, `https:x`) has two readings. On a page of the same scheme a
+//! browser resolves it against the page, as if the scheme were not there; on
+//! any other page its first name is a host (the URL standard, "special
+//! relative or authority state"). [`Url::parse`] knows no page and gives the
+//! second reading. [`link_href`], which keeps the text as it was written,
+//! judges both. [`image_src`] and [`embed_src`] need only the second: they
+//! admit an address with a scheme only on a host of their lists, and what
+//! they write means the same on every page, [`image_src`] a root-relative
+//! path and [`embed_src`] a full `https` address. [`scheme_admitted`] and
+//! [`is_relative`] ask only for the scheme, which is the same in both.
+//!
 //! ammonia's order matters for safety (editor.md §3.6, §7.4): it checks the
 //! scheme of a URL attribute first ([`scheme_admitted`]), then runs the
 //! attribute filter, and finally applies [`same_origin_relative`] to filter
@@ -32,6 +44,16 @@ pub const SAME_ORIGIN_BASE: &str = "https://same-origin.invalid/";
 
 static BASE: LazyLock<Url> =
     LazyLock::new(|| Url::parse(SAME_ORIGIN_BASE).expect("the same-origin base is a valid URL"));
+
+/// The page that a link stands on, as a browser may have opened it: with
+/// `https`, which is [`SAME_ORIGIN_BASE`], or with `http`.
+static PAGES: LazyLock<[Url; 2]> = LazyLock::new(|| {
+    let http = SAME_ORIGIN_BASE.replacen("https:", "http:", 1);
+    [
+        BASE.clone(),
+        Url::parse(&http).expect("the same-origin base is a valid URL over http"),
+    ]
+});
 
 /// Whether `value` is a relative URL: one that has no scheme, as ammonia
 /// decides it.
@@ -207,39 +229,48 @@ pub fn embed_src(policy: &SanitizePolicy, value: &str) -> Option<String> {
 /// an own host (a relative link counts as one) whose last segment ends in one
 /// of [`FORBIDDEN_STORAGE_LINK_EXTENSIONS`].
 ///
+/// The value is resolved as a browser resolves it, against the page that
+/// holds it, once for a page opened with `https` and once with `http`. An
+/// address without the two slashes after its scheme is one on the page or
+/// one on another host, depending on the page's scheme (the module
+/// documentation), and is refused when either is such a link. One that leads
+/// to no such file on either page is kept as it was written, `https:/hirek/12`
+/// too: from a page opened with `https`, it leads to `/hirek/12`.
+///
 /// A relative link is resolved as from a page at the root, the position from
-/// which the most relative forms reach `/storage/`. The rule is about the
-/// file the link reaches, so the path is compared the way a static server
-/// maps it to a file: percent-decoded, with its dot segments resolved and
-/// repeated slashes merged after decoding (nginx normalises the decoded
-/// URI), and lower-cased. `/%73torage/x.svg`, `/x/..%2Fstorage/x.svg` and
-/// `/STORAGE/x.SVG` are refused with `/storage/x.svg`. The maintainer
-/// confirmed this reading of editor.md §3.6's "resolves to" as built (item
-/// D87, research: DECISIONS R15).
+/// which the most relative forms reach `/storage/`; `https:storage/x` counts
+/// as `storage/x` does. The rule is about the file the link reaches, so the
+/// path is compared the way a static server maps it to a file:
+/// percent-decoded, with its dot segments resolved and repeated slashes merged
+/// after decoding (nginx normalises the decoded URI), and lower-cased.
+/// `/%73torage/x.svg`, `/x/..%2Fstorage/x.svg` and `/STORAGE/x.SVG` are
+/// refused with `/storage/x.svg`. The maintainer confirmed this reading of
+/// editor.md §3.6's "resolves to" as built (item D87, research: DECISIONS
+/// R15).
 ///
 /// - `policy`: supplies the own hosts.
 /// - `value`: the attribute value.
 #[must_use]
 pub fn link_href<'a>(policy: &SanitizePolicy, value: &'a str) -> Option<Cow<'a, str>> {
-    let target = match Url::parse(value) {
-        Ok(url) => {
-            (matches!(url.scheme(), "http" | "https") && is_own_host(policy, &url)).then_some(url)
-        }
-        Err(ParseError::RelativeUrlWithoutBase) => BASE
-            .join(value)
-            .ok()
-            .filter(|url| url.origin() == BASE.origin()),
-        Err(_) => None,
-    };
-    let forbidden = target.is_some_and(|url| {
-        let decoded = percent_decode_str(url.path())
-            .decode_utf8_lossy()
-            .to_lowercase();
-        let served = served_path(&decoded);
-        served.starts_with(STORAGE_PATH_PREFIX)
-            && ends_with_extension(&served, FORBIDDEN_STORAGE_LINK_EXTENSIONS)
+    let forbidden = PAGES.iter().any(|page| {
+        page.join(value).is_ok_and(|url| {
+            let own = url.origin() == page.origin()
+                || matches!(url.scheme(), "http" | "https") && is_own_host(policy, &url);
+            own && is_forbidden_storage_file(url.path())
+        })
     });
     (!forbidden).then_some(Cow::Borrowed(value))
+}
+
+/// Whether a static server that is asked for `path` serves a file under
+/// `/storage/` that no link may lead to ([`link_href`]).
+///
+/// - `path`: a path as [`Url::path`] serialises it.
+fn is_forbidden_storage_file(path: &str) -> bool {
+    let decoded = percent_decode_str(path).decode_utf8_lossy().to_lowercase();
+    let served = served_path(&decoded);
+    served.starts_with(STORAGE_PATH_PREFIX)
+        && ends_with_extension(&served, FORBIDDEN_STORAGE_LINK_EXTENSIONS)
 }
 
 /// The file path a static server serves for the decoded, `/`-led `path`:
@@ -718,6 +749,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn link_href_resolves_an_address_without_two_slashes_against_the_page() {
+        // editor.md §3.6: such an address names no host on a page of its own
+        // scheme, so the rule for links into /storage/ sees the page's path.
+        for value in [
+            "https:/storage/x.svg",
+            "http:/storage/x.svg",
+            // Path-relative, resolved as `storage/x.svg` is.
+            "https:storage/x.svg",
+            "http:storage/x.svg",
+            "https:../storage/x.xml",
+            // What the parser cleans up first.
+            "HTTPS:/storage/x.svg",
+            "https:\\storage\\x.svg",
+            " https:/storage/x.svg\n",
+            "ht\ttps:/storage/x.svg",
+            "https:\r\n/storage/x.svg",
+            "https:/\tstorage/x.svg",
+            // The path is read as every other one.
+            "https:/%73torage/x.SVG",
+            "https:/x/..%2Fstorage/x.html",
+            "https:/storage/x.svg?download=1#top",
+            // On a page of the other scheme the first name is a host.
+            "https:/verseghy-gimnazium.net/storage/x.svg",
+            "http:verseghy-gimnazium.net/storage/x.svg",
+        ] {
+            assert_eq!(link_href(&policy(), value), None, "{value:?}");
+        }
+        for value in [
+            "https:/hirek/12",
+            "https:hirek/12",
+            "http:/hirek/12",
+            "https:/storage/uploads/doc.pdf",
+            "https:/storage/x.svg/",
+            "https:/example.org/storage/x.svg",
+            // Two slashes, however they are written, name a host.
+            "https://storage/x.svg",
+            "http://storage/x.svg",
+            "https:\\\\storage/x.svg",
+            "https:/\\storage/x.svg",
+            "https:/\t/storage/x.svg",
+            "https:///storage/x.svg",
+        ] {
+            assert_eq!(
+                link_href(&policy(), value),
+                Some(Cow::Borrowed(value)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_rules_need_no_page_for_an_address_without_two_slashes() {
+        // `image_src` and `embed_src` admit such an address only on a host of
+        // their lists, and write a root-relative path and a full `https`
+        // address, whose meaning the page's scheme does not change.
+        assert_eq!(
+            image_src(&policy(), "https:/storage/uploads/a.jpg"),
+            None,
+            "`storage` is no own host"
+        );
+        for value in [
+            "https:verseghy-gimnazium.net/storage/uploads/a.jpg",
+            "http:/verseghy-gimnazium.net/storage/uploads/a.jpg",
+        ] {
+            assert_eq!(
+                image_src(&policy(), value).as_deref(),
+                Some("/storage/uploads/a.jpg"),
+                "{value}"
+            );
+        }
+        assert_eq!(embed_src(&policy(), "https:/embed/AbCdEfGhIjK"), None);
+        assert_eq!(
+            embed_src(&policy(), "https:/www.youtube.com/embed/AbCdEfGhIjK").as_deref(),
+            Some("https://www.youtube.com/embed/AbCdEfGhIjK")
+        );
+        // It has a scheme, one of the list, which the page does not change;
+        // so it is not relative, and the check of relative URLs is not asked.
+        for value in ["https:/x", "https:x", "http:\\x"] {
+            assert!(scheme_admitted(value), "{value}");
+            assert!(!is_relative(value), "{value}");
+            assert_eq!(same_origin_relative(value), None, "{value}");
+        }
+        // Without a name to read as a host it is no address on its own.
+        for value in ["https:", "https:/", "https:#top", "http:?q=1", "https:/a b"] {
+            assert!(!scheme_admitted(value), "{value}");
+        }
+    }
+
     proptest! {
         #[test]
         fn the_rules_never_panic(value in any::<String>()) {
@@ -814,6 +934,26 @@ mod tests {
             for value in [format!("//{host}/{path}"), format!("/\\{host}/{path}"), format!("\\\\{host}"), format!("//same-origin.invalid/{path}")] {
                 prop_assert_eq!(same_origin_relative(&value), None);
             }
+        }
+
+        // However the scheme, the clean-up and the slashes are written: with
+        // fewer than two slashes the address is one on the page, with more
+        // its first name is a host.
+        #[test]
+        fn link_href_counts_the_slashes_after_the_scheme(
+            scheme in "[ \t]?[hH]\t?[tT][tT]\n?[pP][sS]?\r?:",
+            slashes in proptest::collection::vec("[/\\\\]\t?", 0..4),
+            name in "[a-z0-9]{1,10}",
+            extension in proptest::sample::select(FORBIDDEN_STORAGE_LINK_EXTENSIONS),
+        ) {
+            let on_the_page = slashes.len() < 2;
+            let start = format!("{scheme}{}", slashes.concat());
+            let document = format!("{start}storage/{name}.{extension}");
+            prop_assert_eq!(link_href(&policy(), &document).is_none(), on_the_page, "{:?}", document);
+            let page = format!("{start}hirek/{name}.{extension}");
+            prop_assert_eq!(link_href(&policy(), &page), Some(Cow::Borrowed(page.as_str())));
+            let own = format!("{start}verseghy-gimnazium.net/storage/{name}.{extension}");
+            prop_assert_eq!(link_href(&policy(), &own), None, "{:?}", own);
         }
 
         #[test]

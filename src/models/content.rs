@@ -1270,7 +1270,7 @@ mod tests {
         );
         assert_eq!(
             columns.content_policy,
-            ActiveValue::Set(Some("content-v3".to_owned()))
+            ActiveValue::Set(Some("content-v4".to_owned()))
         );
         // The tag of this body in post 41, under the ring's current key; it
         // verifies there and in no other post.

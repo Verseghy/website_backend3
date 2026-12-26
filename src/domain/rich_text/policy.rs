@@ -49,9 +49,16 @@ use url::{Host, Url};
 /// 2026-12-20, item D326, research: DECISIONS R69; editor.md §7.5). A body
 /// stored under `content-v2` is read through `serve_content`'s fallback,
 /// which serves the sanitiser's copy without such an `iframe`, until
-/// `content_normalize` rewrites it and tags it under `content-v3` (editor.md
-/// §3, §8.3).
-pub const POLICY_VERSION: &str = "content-v3";
+/// `content_normalize` rewrites it and tags it under the current version
+/// (editor.md §3, §8.3).
+///
+/// `content-v4` is the third bump: an `http` or `https` address without the
+/// two slashes after the scheme is resolved against the page's own address,
+/// as a browser does it, before the rule for links into `/storage/` is
+/// applied ([`super::url_rules::link_href`], editor.md §3.6). A body stored
+/// under `content-v3` takes the same fallback until `content_normalize` has
+/// run.
+pub const POLICY_VERSION: &str = "content-v4";
 
 /// How the value of one allowed attribute is checked (editor.md §3.2, §7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
