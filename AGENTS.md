@@ -74,6 +74,7 @@ edited: `scripts/sync-loco-skill.sh` re-syncs it, and CI fails when it drifts
 | `admin/` | the admin UI: an npm project (ADR 0004, ADR 0021) |
 | `docs/design/` | the design: overview, ADRs, specs |
 | `docs/runbook.md` | recurring work in the admin, such as the start of the school year |
+| `Containerfile`, `Containerfile.editor-check` | the two images that `.tekton/push.yaml` builds for each commit of master: backend3's, and after it the small one of the editor's check (`npm run editor-corpus`, below), with Node.js and one program file (ADR 0145) |
 | `about.toml`, `about.hbs` | cargo-about's configuration and template for the licence notices of the crates in the binary, which `scripts/crate-notices.sh` writes into the image's `/app/licenses/` and checks on every PR (ADR 0042) |
 | `scripts/` | repository scripts; their tests are `scripts/tests/test-*.sh`. `scripts/ci/sanitiser-outputs.sh` writes what the sanitiser makes of generated HTML to a directory, for the test of the live sink chain (`admin/e2e/sink-chain.spec.ts`, editor.md §13.6 P6) |
 | `.github/workflows/` | the PR checks (`ci.yml`, `cargo-deny.yml`, `pr.yml`; ADR 0022 §3), and two workflows that only a schedule or a person starts: `rich-text-nightly.yml`, 20,000 generated bodies of each kind through the sanitiser and the live sink chain (editor.md §13.6), and `site-drift.yml`, the weekly comparison of the live site with the preview's copy of it, on the page of the one article whose number it gives (editor.md §13.7) |
@@ -394,7 +395,7 @@ npm run typecheck      # tsc -b --noEmit, which also checks the generated bindin
 npm test               # Vitest unit tests (vitest run)
 npm run test:browser   # the paste and editing surface tests and the round trip of the import's outputs in Chromium, Firefox and WebKit (Vitest browser mode; Playwright's browsers first)
 npm run editor-corpus -- <directory>  # the editor over the bodies that the task export_rich_text_bodies wrote there (editor.md §13.4)
-npm run licenses       # licence check of the production dependencies
+npm run licenses       # licence check of the production dependencies and of the packages in the editor check's program (ADR 0145)
 npm run clean-room     # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run e2e            # Playwright against http://localhost:5150: the admin in Chromium, /storage, the body preview and the sanitiser's output in the public site's page in three engines
 npm run site-drift -- --site ORIGIN --article NUMBER  # compares one article's page of a public site with the preview's copy of it (editor.md §13.7); scheduled weekly, no part of the gate

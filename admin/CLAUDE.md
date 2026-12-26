@@ -982,12 +982,15 @@ ADR 0005 (bindings) before changing anything here.
   upstream release (research: DECISIONS R22, D113). Copying a package's code
   into `src/` to patch it is vendoring too. The kit code that ADR 0012 §4
   copies and owns is not covered: it changes as the vendored-code rule above
-  says. A new production dependency must pass `npm run licenses`; a licence
-  that is not in `license-policy.json` is added only in a PR that states why
-  it may be combined with AGPL-3.0-only (ADR 0022 §4). `allow` holds only
-  licences of ADR 0022 §4's allow-list (deny.toml's `allow`); any other
-  licence, including 0BSD and BlueOak-1.0.0, is an `exceptions` entry that
-  names the package, one entry per package (ADR 0027).
+  says. A new production dependency must pass `npm run licenses`, and so must
+  a package that comes into the program of the editor's check, which ships in
+  an image too (jsdom and what it needs, though they are development
+  dependencies; ADR 0145); a licence that is not in `license-policy.json` is
+  added only in a PR that states why it may be combined with AGPL-3.0-only
+  (ADR 0022 §4). `allow` holds only licences of ADR 0022 §4's allow-list
+  (deny.toml's `allow`); any other licence, including 0BSD and
+  BlueOak-1.0.0, is an `exceptions` entry that names the package, one entry
+  per package (ADR 0027).
   The `license-checker-rseidelsohn` block of `overrides` pins tar 8.1.8,
   glob 14.0.9 and minimatch 11.0.12 beneath that development-only checker
   (`npm run licenses`): its `@npmcli/arborist` chain asks for tar 7, glob 13
@@ -1022,9 +1025,10 @@ ADR 0005 (bindings) before changing anything here.
   `scripts/licence-notices.build.test.mjs` builds the admin and fails when a
   bundled package is missing from the file or has no licence text, when a
   bundled path of `../THIRD_PARTY.md` lacks its licence file, or when a
-  bundled package or `src/` brings a `NOTICE` file, which the file would
-  leave out; when it fails for a new dependency or newly copied code, fix the
-  cause it names rather than the test.
+  `NOTICE` file or a further licence file of a package is left out: the plugin
+  adds those of the packages in the JavaScript chunks (ADR 0145), not those of
+  a stylesheet's package or a `NOTICE` in `src/`. When it fails for a new
+  dependency or newly copied code, fix the cause it names rather than the test.
 - **Editor pins (editor.md §4.1).** Every `@tiptap/*` package is a direct
   dependency at one exact version, and prosemirror-view, prosemirror-model
   and prosemirror-tables are pinned exactly in `overrides`. Add or move them
@@ -1118,7 +1122,7 @@ npm run format:check  # Prettier; `npm run format` rewrites the files it names
 npm run typecheck   # tsc -b --noEmit over the app, the scripts and the E2E suite
 npm test            # Vitest: unit tests, i18n completeness checks, licence-policy tests
 npm run test:browser  # the paste and editing surface tests and the import's round trip in Chromium, Firefox and WebKit (below)
-npm run licenses    # the production-dependency licence check
+npm run licenses    # the licence check of the production dependencies and of the editor check's program
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
 npm run editor-corpus -- <directory>  # the editor over exported bodies (below); CI runs it over the importer's fixtures only
@@ -1307,6 +1311,18 @@ there must keep:
 - **jsdom reads two files beside its own code**, which the build puts into the
   bundle. A jsdom update that moves them fails the build with a message that
   names the place in `vite.editor-corpus.config.ts`.
+
+`../Containerfile.editor-check` ships the built file in a small image, with
+`dist-ssr/licenses.txt`, the licence notices that the same build writes
+(ADR 0145). When `program.build.test.ts` names a package without a licence text,
+its npm package has no licence file: add the text of the project's repository
+for exactly that version to `scripts/editor-corpus/licences/` and to
+`MISSING_LICENCE_TEXTS` of the build. No test finds a part of a package that is
+under another licence without the package saying so, as the data of tldts is
+(MPL-2.0): look for one when a package comes into the program, and give it a
+notice in `PART_NOTICES` of the build. `image.test.ts` reads the container file
+and fails when anything else would get into the image. CI builds no image, so a
+change of that file is built with podman first; its header has the commands.
 
 CI runs it in the `Contract` job over the importer's fixtures, exported by the
 task, and never over a body of the site. `AGENTS.md` ("Before you call it done")

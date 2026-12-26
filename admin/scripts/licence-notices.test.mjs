@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   COPIED_CODE_HEADING,
   COPIED_CODE_INTRO,
+  FURTHER_NOTICES_HEADING,
+  FURTHER_NOTICES_INTRO,
   LICENCE_NOTICES_BANNER,
   LICENCE_NOTICES_FILE,
   LICENCE_NOTICES_PATH,
@@ -20,13 +22,17 @@ import {
   VITE_EMPTY,
   VITE_INTRO,
   addCopiedCode,
+  addFurtherNotices,
   addNotices,
+  addSuppliedTexts,
   ancestorDirs,
   assetText,
   cssImportSpecifiers,
   findPackageDir,
   isCopiedLicenceFileName,
+  isInnerLicenceFileName,
   isLicenceFileName,
+  isNoticeFileName,
   licenceNotices,
   listsPackage,
   noticeHeading,
@@ -35,7 +41,9 @@ import {
   packageOfSpecifier,
   parseNotices,
   readCopiedLicences,
+  readFurtherNotices,
   readNoticeEntry,
+  readPartNotices,
 } from "./licence-notices.mjs"
 
 /** Vite's file for one package, as `licenseEntryToMarkdown` writes it. */
@@ -405,6 +413,34 @@ describe("the licence file names", () => {
     }
   })
 
+  it.each([
+    ["LICENSE", true, false],
+    ["License.md", true, false],
+    ["COPYING-MIT", true, false],
+    ["NOTICE", false, true],
+    ["notice.txt", false, true],
+    ["NOTICES.md", false, true],
+    ["COPYRIGHT", false, true],
+    ["CopyrightNotice.txt", false, true],
+    ["THIRD_PARTY_LICENSES.md", false, true],
+    ["THIRD-PARTY-LICENSE", false, true],
+    ["ThirdPartyNotices.txt", false, true],
+    ["3rdpartylicenses.txt", false, true],
+    // Modules, and what comes with them.
+    ["license.js", false, false],
+    ["notice.d.ts", false, false],
+    ["notices.mjs.map", false, false],
+    ["licenses.json", false, false],
+    ["license_header", false, false],
+    ["copyright.mjs.map", false, false],
+    ["third-party.js", false, false],
+    ["noticeboard.txt", false, false],
+    ["copyrighted.txt", false, false],
+  ])("inside a package: %s", (name, isLicence, isNotice) => {
+    expect(isInnerLicenceFileName(name)).toBe(isLicence)
+    expect(isNoticeFileName(name)).toBe(isNotice)
+  })
+
   it("of copied code are always licence file names of a package too", () => {
     fc.assert(
       fc.property(fc.string(), (name) => {
@@ -485,6 +521,67 @@ describe("addCopiedCode", () => {
   })
 })
 
+describe("addFurtherNotices", () => {
+  const inner = { path: "node_modules/a/lib/LICENSE", text: "MIT inner" }
+  const notice = { path: "node_modules/a/NOTICE", text: "Notice of a" }
+
+  it("appends a section between the packages and the copied code", () => {
+    const withFurther = addFurtherNotices(VITE_FILE, [inner, notice, inner])
+    expect(withFurther).toBe(
+      `${VITE_FILE}\n${FURTHER_NOTICES_HEADING}\n\n${FURTHER_NOTICES_INTRO}\n` +
+        "\n## node_modules/a/NOTICE\n\nNotice of a\n" +
+        "\n## node_modules/a/lib/LICENSE\n\nMIT inner\n"
+    )
+    const kit = { path: "src/kit/LICENSE", text: "MIT kit" }
+    const parsed = parseNotices(addCopiedCode(withFurther, [kit]))
+    expect(parsed.packages.map(({ name }) => name)).toEqual(["react"])
+    expect(parsed.further).toEqual([notice, inner])
+    expect(parsed.copied).toEqual([kit])
+  })
+
+  it("leaves the file alone without such a file", () => {
+    expect(addFurtherNotices(VITE_FILE, [])).toBe(VITE_FILE)
+  })
+
+  it("wraps its intro like the licence texts", () => {
+    for (const line of FURTHER_NOTICES_INTRO.split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(80)
+    }
+  })
+})
+
+describe("addSuppliedTexts", () => {
+  const file = addNotices(VITE_FILE, [
+    { name: "bare", version: "6.0.0", identifier: "ISC" },
+  ])
+
+  it("puts the text below the heading of exactly that package", () => {
+    // `$&` is a pattern of String.replace, and a licence text is not.
+    const result = addSuppliedTexts(file, { "bare@6.0.0": "\nISC $& text\n" })
+    expect(result).toContain("\n## bare - 6.0.0 (ISC)\n\nISC $& text\n")
+    expect(parseNotices(result).packages.map(({ body }) => body)).toEqual([
+      "MIT License",
+      "ISC $& text",
+    ])
+  })
+
+  it("leaves the file alone without a text", () => {
+    expect(addSuppliedTexts(file, {})).toBe(file)
+  })
+
+  it("refuses a text for a version that is not bundled", () => {
+    expect(() => addSuppliedTexts(file, { "bare@6.0.1": "ISC" })).toThrow(
+      /licence text for bare@6\.0\.1, but does not bundle that version/
+    )
+  })
+
+  it("refuses a text for a package that brings its own", () => {
+    expect(() => addSuppliedTexts(file, { "react@19.3.1": "MIT" })).toThrow(
+      /licence text for react@19\.3\.1, but the package brings its own/
+    )
+  })
+})
+
 /** A licence text line that `parseNotices` could not take for a heading. */
 const textLine = fc.oneof(
   fc.string({ maxLength: 20 }).filter((line) => !line.startsWith("#")),
@@ -545,6 +642,7 @@ describe("parseNotices", () => {
         },
         { name: "b", version: "2.0.0", body: "" },
       ],
+      further: [],
       copied: [
         { path: "src/i18n/LICENSE.x", text: "MIT License\n\n## Terms\n\nT" },
       ],
@@ -570,6 +668,7 @@ describe("parseNotices", () => {
   it("finds nothing in a file without headings", () => {
     expect(parseNotices(`# Licenses\n\n${VITE_EMPTY}\n`)).toEqual({
       packages: [],
+      further: [],
       copied: [],
     })
   })
@@ -634,6 +733,7 @@ describe("parseNotices", () => {
       fc.property(fc.string(), (text) => {
         const parsed = parseNotices(text)
         expect(Array.isArray(parsed.packages)).toBe(true)
+        expect(Array.isArray(parsed.further)).toBe(true)
         expect(Array.isArray(parsed.copied)).toBe(true)
       })
     )
@@ -804,6 +904,106 @@ describe("readCopiedLicences", () => {
   })
 })
 
+describe("readFurtherNotices", () => {
+  it("reads NOTICE files and the licences beside bundled modules", () => {
+    const root = tempDir()
+    const own = { name: "@scope/pkg", version: "1.2.3", text: "own text" }
+    const dir = installPackage(root, own.name, {
+      LICENSE: "own text\n",
+      NOTICE: "\nNotice of pkg\n",
+    })
+    const inner = join(dir, "lib", "fetch")
+    mkdirSync(inner, { recursive: true })
+    writeFileSync(join(inner, "LICENSE"), "MIT of somebody else")
+    writeFileSync(join(inner, "license.js"), "module.exports = 1")
+    const unused = join(dir, "lib", "unused")
+    mkdirSync(unused)
+    writeFileSync(join(unused, "LICENSE"), "of code that is not bundled")
+    expect(
+      readFurtherNotices(
+        root,
+        [
+          join(inner, "index.js"),
+          join(inner, "body.js"),
+          join(dir, "index.js"),
+          join(root, "src", "main.ts"),
+        ],
+        addNotices(VITE_FILE, [own])
+      )
+    ).toEqual([
+      { path: "node_modules/@scope/pkg/NOTICE", text: "Notice of pkg" },
+      {
+        path: "node_modules/@scope/pkg/lib/fetch/LICENSE",
+        text: "MIT of somebody else",
+      },
+    ])
+  })
+
+  it("reads every file at a package's top but the one of its entry", () => {
+    const root = tempDir()
+    const dir = installPackage(root, "two", {
+      "LICENSE-APACHE": "Apache text",
+      "LICENSE-MIT": "\nMIT text\n",
+      "THIRD_PARTY_LICENSES.md": "MIT of somebody else",
+      "license.js": "module.exports = 1",
+      "README.md": "no licence",
+    })
+    /** @param {string} text - the text that Vite took for the entry. */
+    const paths = (text) =>
+      readFurtherNotices(
+        root,
+        [join(dir, "index.js")],
+        // The same text in another package's entry does not count.
+        addNotices(VITE_FILE, [
+          { name: "two", version: "1.2.3", text },
+          { name: "other", version: "1.2.3", text: "MIT of somebody else" },
+        ])
+      ).map(({ path }) => path)
+    const thirdParty = "node_modules/two/THIRD_PARTY_LICENSES.md"
+    // Which of the two Vite takes depends on the file system's order.
+    expect(paths("Apache text")).toEqual([
+      "node_modules/two/LICENSE-MIT",
+      thirdParty,
+    ])
+    expect(paths("MIT text")).toEqual([
+      "node_modules/two/LICENSE-APACHE",
+      thirdParty,
+    ])
+  })
+
+  it("finds nothing in a package with one licence file", () => {
+    const root = tempDir()
+    const dir = installPackage(root, "plain", { LICENSE: "MIT" })
+    const notices = addNotices(VITE_FILE, [readNoticeEntry(dir)])
+    expect(readFurtherNotices(root, [join(dir, "index.js")], notices)).toEqual(
+      []
+    )
+  })
+})
+
+describe("readPartNotices", () => {
+  it("gives each text the path of the file that it is about", () => {
+    const root = tempDir()
+    const text = join(root, "list.txt")
+    writeFileSync(text, "\nMPL-2.0 notice\n")
+    const part = "node_modules/pkg/data/list.js"
+    expect(
+      readPartNotices(root, new Set([join(root, part)]), { [part]: text })
+    ).toEqual([{ path: part, text: "MPL-2.0 notice" }])
+    expect(readPartNotices(root, new Set(), {})).toEqual([])
+  })
+
+  it("refuses a notice for a file that is not bundled", () => {
+    expect(() =>
+      readPartNotices("/a", new Set(["/a/node_modules/pkg/index.js"]), {
+        "node_modules/pkg/data/list.js": "/a/list.txt",
+      })
+    ).toThrow(
+      /notice for node_modules\/pkg\/data\/list\.js, but does not bundle that file/
+    )
+  })
+})
+
 /**
  * A fake bundle output: only the fields the plugin reads.
  *
@@ -815,10 +1015,12 @@ describe("readCopiedLicences", () => {
  *
  * @param {string} root - the Vite root.
  * @param {Record<string, FakeOutput>} bundle - output file name to output.
+ * @param {{ texts?: Record<string, string>, parts?: Record<string, string> }} [supplied] -
+ *   the plugin's `texts` and `parts`.
  * @returns {Record<string, FakeOutput>} the bundle after the hook.
  */
-function runPlugin(root, bundle) {
-  const plugin = licenceNotices({ fileName: LICENCE_NOTICES_FILE })
+function runPlugin(root, bundle, supplied) {
+  const plugin = licenceNotices({ fileName: LICENCE_NOTICES_FILE, ...supplied })
   expect(plugin.apply).toBe("build")
   // @ts-expect-error: only `root` is read.
   plugin.configResolved({ root })
@@ -920,8 +1122,42 @@ describe("the licenceNotices plugin", () => {
           body: "CSS licence",
         },
       ],
+      further: [],
       copied: [{ path: "src/components/admin/LICENSE", text: "Kit MIT" }],
     })
+  })
+
+  it("adds the supplied texts and the further files of bundled packages", () => {
+    const root = tempDir()
+    const dir = installPackage(root, "react", { NOTICE: "Notice" })
+    const text = join(root, "bare.txt")
+    writeFileSync(text, "ISC text\n")
+    const partText = join(root, "part.txt")
+    writeFileSync(partText, "MPL-2.0 notice\n")
+    const bundle = runPlugin(
+      root,
+      {
+        [LICENCE_NOTICES_FILE]: {
+          type: "asset",
+          source: `${VITE_FILE}\n## bare - 6.0.0 (ISC)\n`,
+          originalFileNames: [],
+        },
+        "index.js": { type: "chunk", moduleIds: [join(dir, "index.js")] },
+      },
+      {
+        texts: { "bare@6.0.0": text },
+        parts: { "node_modules/react/index.js": partText },
+      }
+    )
+    const parsed = parseNotices(String(bundle[LICENCE_NOTICES_FILE].source))
+    expect(parsed.packages.map(({ name, body }) => [name, body])).toEqual([
+      ["react", "MIT License"],
+      ["bare", "ISC text"],
+    ])
+    expect(parsed.further).toEqual([
+      { path: "node_modules/react/NOTICE", text: "Notice" },
+      { path: "node_modules/react/index.js", text: "MPL-2.0 notice" },
+    ])
   })
 
   it("leaves Vite's file alone when nothing is missing", () => {

@@ -5,7 +5,8 @@
 # after a merge (ADR 0022 section 1), so a toolchain mismatch between CI and
 # the Containerfile would first show up as a failed build on master. The
 # "Toolchain" CI job (a required context, ADR 0022 section 3) runs this script
-# on every pull request instead.
+# on every pull request instead. The same goes for the second, small image,
+# which Containerfile.editor-check builds (ADR 0145).
 #
 # Rules:
 #   1. rust-toolchain.toml names an exact stable release (MAJOR.MINOR.PATCH,
@@ -15,12 +16,14 @@
 #   2. Every `ARG RUST_VERSION=<v>` default in the Containerfile equals that
 #      channel, and there is at least one (ADR 0022 section 2).
 #   3. admin/.node-version holds a bare Node.js major (for example 24), and
-#      every `ARG NODE_VERSION=<n>` default in the Containerfile equals it
-#      (ADR 0004 section 2).
-#   4. Every base image is UBI 9 from registry.access.redhat.com, pinned by
-#      digest, and the admin stage's ubi9/nodejs-<major> image matches
-#      admin/.node-version (ADR 0022 section 2: the hub's build nodes cannot run
-#      a UBI 10 / RHEL 10 userland). `FROM <earlier stage>` is allowed.
+#      every `ARG NODE_VERSION=<n>` default in both container files equals it,
+#      at least one in each (ADR 0004 section 2, ADR 0145).
+#   4. Every base image of both container files is UBI 9 from
+#      registry.access.redhat.com, pinned by digest, and each file has a
+#      ubi9/nodejs-<major> image, or its smaller ubi9/nodejs-<major>-minimal,
+#      that matches admin/.node-version (ADR 0022 section 2: the hub's build
+#      nodes cannot run a UBI 10 / RHEL 10 userland). `FROM <earlier stage>` is
+#      allowed.
 #   5. The Containerfile pins cargo-about, which writes the crates' licence
 #      notices in the rust stage (ADR 0042): `ARG CARGO_ABOUT_VERSION=<v>`, an
 #      exact release, and `ARG CARGO_ABOUT_SHA256=<sha256>`. Every
@@ -34,11 +37,12 @@
 # covers before the post-merge PAC build. ADR 0022 section 3's table named
 # rules 1-3 for this job, without rule 1's legacy-file check; ADR 0029
 # section 3 brings the job's row up to date with all four rules and
-# check-workspace-deps.sh; ADR 0042 adds rule 5 to that row.
+# check-workspace-deps.sh; ADR 0042 adds rule 5 to that row, and ADR 0145 the
+# second container file to rules 3 and 4.
 #
 # A toolchain bump changes rust-toolchain.toml and the Containerfile ARG in the
 # same PR; a Node.js bump changes admin/.node-version, the ARG and the image
-# digest together.
+# digest of both container files together.
 #
 # Usage: check-toolchain.sh [--root DIR]   (default: the current directory)
 #
@@ -64,6 +68,7 @@ die_usage() {
 problems=()
 RUST_CHANNEL=""
 NODE_MAJOR=""
+CONTAINERFILE=""
 declare -A GLOBAL_ARGS=()
 ABOUT_VERSIONS=()
 ABOUT_SUMS=()
@@ -156,25 +161,29 @@ unquote() {
   printf '%s' "$value"
 }
 
-# check_base_image IMAGE EXPANDED: apply rule 4 to one non-stage FROM image.
+# check_base_image IMAGE EXPANDED: apply rule 4 to one non-stage FROM image of
+# $CONTAINERFILE.
 check_base_image() {
   local image=$1 expanded=$2
   if ! [[ $expanded =~ $UBI9_IMAGE_RE ]]; then
-    problem "Containerfile: base image '$image' must be a UBI 9 image from registry.access.redhat.com/ubi9/ pinned by digest (@sha256:...). Get the digest with: skopeo inspect --no-tags docker://registry.access.redhat.com/ubi9/<name>:latest | jq -r .Digest"
+    problem "$CONTAINERFILE: base image '$image' must be a UBI 9 image from registry.access.redhat.com/ubi9/ pinned by digest (@sha256:...). Get the digest with: skopeo inspect --no-tags docker://registry.access.redhat.com/ubi9/<name>:latest | jq -r .Digest"
   fi
-  if [[ $expanded =~ /ubi9/nodejs-([0-9]+)@ ]]; then
+  if [[ $expanded =~ /ubi9/nodejs-([0-9]+)(-minimal)?@ ]]; then
     NODE_STAGE_FOUND=1
     if [[ -n $NODE_MAJOR && ${BASH_REMATCH[1]} != "$NODE_MAJOR" ]]; then
-      problem "Containerfile: the admin stage uses ubi9/nodejs-${BASH_REMATCH[1]}, but admin/.node-version says $NODE_MAJOR. Change both together, with the new image digest."
+      problem "$CONTAINERFILE: the admin stage uses ubi9/nodejs-${BASH_REMATCH[1]}${BASH_REMATCH[2]}, but admin/.node-version says $NODE_MAJOR. Change both together, with the new image digest."
     fi
   fi
 }
 
-# check_containerfile ROOT: apply rules 2-4 to ROOT/Containerfile.
+# check_containerfile ROOT NAME: apply rules 3 and 4 to ROOT/NAME, and rule 2
+# to the Containerfile, the only one of the two that compiles Rust.
 check_containerfile() {
-  local file="$1/Containerfile"
+  local file="$1/$2"
+  CONTAINERFILE=$2
+  GLOBAL_ARGS=()
   if [[ ! -f $file ]]; then
-    problem "Containerfile is missing at the repository root."
+    problem "$CONTAINERFILE is missing at the repository root."
     return
   fi
 
@@ -206,7 +215,7 @@ check_containerfile() {
         alias=""
         if [[ ${words[i + 1]-} =~ ^[Aa][Ss]$ ]]; then alias=${words[i + 2]-}; fi
         if [[ -z $image ]]; then
-          problem "Containerfile: a FROM line names no image."
+          problem "$CONTAINERFILE: a FROM line names no image."
         else
           expanded=$(substitute "$image")
           is_stage=0
@@ -220,24 +229,24 @@ check_containerfile() {
     esac
   done < <(containerfile_instructions "$file")
 
-  if ((${#rust_defaults[@]} == 0)); then
-    problem "Containerfile has no 'ARG RUST_VERSION=<version>' default. Add one equal to the rust-toolchain.toml channel${RUST_CHANNEL:+ ($RUST_CHANNEL)}."
+  if [[ $CONTAINERFILE == Containerfile ]] && ((${#rust_defaults[@]} == 0)); then
+    problem "$CONTAINERFILE has no 'ARG RUST_VERSION=<version>' default. Add one equal to the rust-toolchain.toml channel${RUST_CHANNEL:+ ($RUST_CHANNEL)}."
   fi
   for value in "${rust_defaults[@]}"; do
     if [[ -n $RUST_CHANNEL && $value != "$RUST_CHANNEL" ]]; then
-      problem "Containerfile ARG RUST_VERSION is '$value', but rust-toolchain.toml says '$RUST_CHANNEL'. Change both in the same PR."
+      problem "$CONTAINERFILE ARG RUST_VERSION is '$value', but rust-toolchain.toml says '$RUST_CHANNEL'. Change both in the same PR."
     fi
   done
   if ((${#node_defaults[@]} == 0)); then
-    problem "Containerfile has no 'ARG NODE_VERSION=<major>' default. Add one equal to admin/.node-version${NODE_MAJOR:+ ($NODE_MAJOR)}."
+    problem "$CONTAINERFILE has no 'ARG NODE_VERSION=<major>' default. Add one equal to admin/.node-version${NODE_MAJOR:+ ($NODE_MAJOR)}."
   fi
   for value in "${node_defaults[@]}"; do
     if [[ -n $NODE_MAJOR && $value != "$NODE_MAJOR" ]]; then
-      problem "Containerfile ARG NODE_VERSION is '$value', but admin/.node-version says '$NODE_MAJOR'. Change both in the same PR."
+      problem "$CONTAINERFILE ARG NODE_VERSION is '$value', but admin/.node-version says '$NODE_MAJOR'. Change both in the same PR."
     fi
   done
   if ((!NODE_STAGE_FOUND)); then
-    problem "Containerfile has no admin stage based on registry.access.redhat.com/ubi9/nodejs-<major>@sha256:... (ADR 0004 section 2)."
+    problem "$CONTAINERFILE has no admin stage based on registry.access.redhat.com/ubi9/nodejs-<major>@sha256:..., or its -minimal image (ADR 0004 section 2)."
   fi
 }
 
@@ -322,15 +331,16 @@ main() {
 
   read_rust_channel "$root"
   read_node_major "$root"
-  check_containerfile "$root"
+  check_containerfile "$root" Containerfile
+  check_containerfile "$root" Containerfile.editor-check
   check_cargo_about "$root"
 
   if ((${#problems[@]} == 0)); then
-    echo "Toolchain OK: Rust $RUST_CHANNEL and Node.js $NODE_MAJOR agree across rust-toolchain.toml, admin/.node-version and the Containerfile, and the workflows install the Containerfile's cargo-about $ABOUT_VERSION."
+    echo "Toolchain OK: Rust $RUST_CHANNEL and Node.js $NODE_MAJOR agree across rust-toolchain.toml, admin/.node-version, the Containerfile and Containerfile.editor-check, and the workflows install the Containerfile's cargo-about $ABOUT_VERSION."
     return 0
   fi
   {
-    echo "Toolchain check failed (ADR 0004 section 2, ADR 0022 sections 2 and 3, ADR 0042):"
+    echo "Toolchain check failed (ADR 0004 section 2, ADR 0022 sections 2 and 3, ADR 0042, ADR 0145):"
     local p
     for p in "${problems[@]}"; do
       echo "  - $p"

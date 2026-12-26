@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/ci/check-toolchain.sh (ADR 0004 section 2, ADR 0022
-# sections 2 and 3, ADR 0042).
+# sections 2 and 3, ADR 0042, ADR 0145).
 #
-# Builds fixture repositories (rust-toolchain.toml, Containerfile,
+# Builds fixture repositories (rust-toolchain.toml, both container files,
 # admin/.node-version, a workflow that installs cargo-about) in a temporary
 # directory: a consistent one, and one per broken rule; the last rule-5 case
 # runs the script on the repository itself. Run from the repository root:
@@ -105,9 +105,24 @@ FROM registry.access.redhat.com/ubi9/ubi-micro@$D3 AS runtime
 COPY --from=rust /src/target/release/backend3-cli /app/backend3-cli
 "
 
+# A consistent Containerfile.editor-check in the shape of the real one, which
+# has no Rust.
+GOOD_EDITOR_CHECK="ARG NODE_VERSION=24
+ARG SOURCE_COMMIT=\"\"
+
+FROM registry.access.redhat.com/ubi9/nodejs-\${NODE_VERSION}-minimal@$D1 AS node
+
+FROM node AS build
+ARG NODE_VERSION
+RUN npm ci
+
+FROM node AS runtime
+COPY --from=build /opt/app-root/src/admin/dist-ssr/editor-corpus.mjs /app/editor-corpus.mjs
+"
+
 # repo NAME CHANNEL NODE_VERSION_FILE CONTAINERFILE [WORKFLOW]: create a
-# fixture repository and print its path. An empty CHANNEL or
-# NODE_VERSION_FILE omits that file. WORKFLOW (default GOOD_WORKFLOW) becomes
+# fixture repository, with GOOD_EDITOR_CHECK as its second container file, and
+# print its path. An empty CHANNEL or NODE_VERSION_FILE omits that file. WORKFLOW (default GOOD_WORKFLOW) becomes
 # .github/workflows/cargo-deny.yml; `none` writes no workflow.
 repo() {
   local dir="$WORK/$1"
@@ -119,10 +134,20 @@ repo() {
     printf '%s\n' "$3" >"$dir/admin/.node-version"
   fi
   printf '%s' "$4" >"$dir/Containerfile"
+  printf '%s' "$GOOD_EDITOR_CHECK" >"$dir/Containerfile.editor-check"
   if [[ ${5-} != none ]]; then
     mkdir -p "$dir/.github/workflows"
     printf '%s' "${5-$GOOD_WORKFLOW}" >"$dir/.github/workflows/cargo-deny.yml"
   fi
+  printf '%s' "$dir"
+}
+
+# editor_check_repo NAME CONTAINERFILE: a consistent fixture repository but for
+# its Containerfile.editor-check; print its path.
+editor_check_repo() {
+  local dir
+  dir=$(repo "$1" 1.99.1 24 "$GOOD_CONTAINERFILE")
+  printf '%s' "$2" >"$dir/Containerfile.editor-check"
   printf '%s' "$dir"
 }
 
@@ -202,6 +227,27 @@ run_case "FROM a stage declared later is not a stage reference" 1 --contains "ba
   bash "$SCRIPT" --root "$(repo stage-later 1.99.1 24 "FROM later AS first
 $GOOD_CONTAINERFILE
 FROM registry.access.redhat.com/ubi9/ubi@$D2 AS later")"
+
+run_case "a nodejs-<major>-minimal image counts as the admin stage" 0 -- \
+  bash "$SCRIPT" --root "$(repo node-minimal 1.99.1 24 "${GOOD_CONTAINERFILE//nodejs-\$\{NODE_VERSION\}/nodejs-24-minimal}")"
+
+# Rules 3 and 4 for Containerfile.editor-check, whose file every message names.
+run_case "a missing Containerfile.editor-check fails" 1 --contains "Containerfile.editor-check is missing at the repository root" -- \
+  bash -c 'rm "$1/Containerfile.editor-check" && bash "$2" --root "$1"' _ "$(repo ec-none 1.99.1 24 "$GOOD_CONTAINERFILE")" "$SCRIPT"
+run_case "another NODE_VERSION in Containerfile.editor-check fails" 1 \
+  --contains "Containerfile.editor-check ARG NODE_VERSION is '22', but admin/.node-version says '24'" -- \
+  bash "$SCRIPT" --root "$(editor_check_repo ec-node "${GOOD_EDITOR_CHECK//ARG NODE_VERSION=24/ARG NODE_VERSION=22}")"
+run_case "Containerfile.editor-check without a NODE_VERSION default fails, whatever the other file has" 1 \
+  --contains "Containerfile.editor-check has no 'ARG NODE_VERSION=<major>' default" -- \
+  bash "$SCRIPT" --root "$(editor_check_repo ec-no-arg "${GOOD_EDITOR_CHECK//ARG NODE_VERSION=24/}")"
+run_case "a nodejs-22-minimal image in Containerfile.editor-check fails" 1 \
+  --contains "Containerfile.editor-check: the admin stage uses ubi9/nodejs-22-minimal, but admin/.node-version says 24" -- \
+  bash "$SCRIPT" --root "$(editor_check_repo ec-image "${GOOD_EDITOR_CHECK//nodejs-\$\{NODE_VERSION\}/nodejs-22}")"
+run_case "a tag instead of a digest in Containerfile.editor-check fails" 1 --contains "Containerfile.editor-check: base image" -- \
+  bash "$SCRIPT" --root "$(editor_check_repo ec-tag "${GOOD_EDITOR_CHECK//-minimal@$D1/-minimal:latest}")"
+run_case "a base image from elsewhere in Containerfile.editor-check fails" 1 --contains "must be a UBI 9 image" -- \
+  bash "$SCRIPT" --root "$(editor_check_repo ec-elsewhere "$GOOD_EDITOR_CHECK
+FROM docker.io/library/node@$D2 AS other")"
 
 # Rule 5: the cargo-about pin and the workflows that install it.
 run_case "the consistent fixture names cargo-about" 0 --contains "install the Containerfile's cargo-about 0.9.3" -- \

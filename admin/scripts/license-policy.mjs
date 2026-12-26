@@ -1,7 +1,8 @@
 // @ts-check
 /**
- * Evaluates the admin's production npm dependencies against
- * `license-policy.json` (ADR 0022 §4, `Admin licenses`).
+ * Evaluates the npm packages that ship in an image, the admin's production
+ * dependencies and those of the editor's check, against `license-policy.json`
+ * (ADR 0022 §4, `Admin licenses`; ADR 0145).
  *
  * Why this module exists instead of `license-checker-rseidelsohn --onlyAllow`:
  * that flag compares by substring (license-checker-rseidelsohn 5.0.1,

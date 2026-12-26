@@ -32,6 +32,16 @@ other copied code that every build bundles; the admin's build test checks
 every row
 ([ADR 0038](docs/design/adr/0038-licence-notices-of-the-bundled-admin-packages.md)).
 
+The npm packages in the program of the editor's check are listed the same way
+in `/app/licenses.txt` of its own small image, which `Containerfile.editor-check`
+builds: the build of the program (`admin/vite.editor-corpus.config.ts`) writes
+the file with the same option and plugin. `admin/scripts/editor-corpus/licences/`
+keeps two texts for it that no package ships: the licence of saxes, from the
+project's repository at that version, and a notice for the Public Suffix List
+(MPL-2.0), from which tldts makes its data. The licences of Node.js and of the
+base image are in the image's `/usr/share/licenses/`
+([ADR 0145](docs/design/adr/0145-a-small-image-for-the-editor-s-check.md)).
+
 The crates compiled into the backend3 binary are listed with their licence
 texts in a directory that travels with the binary: every image carries
 `/app/licenses/`, which the Containerfile's rust stage writes after the

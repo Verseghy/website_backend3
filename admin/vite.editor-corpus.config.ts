@@ -3,11 +3,20 @@ import { dirname, resolve } from "node:path"
 import type { Plugin } from "vite"
 import { defineConfig } from "vite"
 
+import {
+  LICENCE_NOTICES_FILE,
+  licenceNotices,
+} from "./scripts/licence-notices.mjs"
+
 /**
  * Builds the private round trip of the body editor
  * (`scripts/editor-corpus/main.ts`) into one file for Node.js,
  * `dist-ssr/editor-corpus.mjs`, with every package inside, so that it runs
  * where there is no `node_modules` (`npm run editor-corpus`, editor.md §13.4).
+ * `Containerfile.editor-check` at the repository root ships that file in an
+ * image of its own, so the build also writes the licence notices of what it
+ * bundles, `dist-ssr/licenses.txt` (ADR 0145), the way `vite.config.ts` does
+ * for the admin (ADR 0038). `npm run licenses` reads its packages from there.
  *
  * Kept apart from `vite.config.ts`, which builds the admin itself for the
  * browser and needs the source commit.
@@ -79,11 +88,45 @@ function inlineJsdomFiles(): Plugin {
   }
 }
 
+/**
+ * The licence texts of bundled packages whose npm package holds none, copied
+ * from the project's own repository at the tag of that version. The build
+ * fails when the version changes, so that somebody reads the new one's terms.
+ */
+const MISSING_LICENCE_TEXTS = {
+  // https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE
+  "saxes@6.0.0": resolve(
+    import.meta.dirname,
+    "scripts/editor-corpus/licences/saxes-6.0.0.txt"
+  ),
+}
+
+/**
+ * Notices for bundled files that are under another licence than their package,
+ * which the package does not say: the file, by its path below `admin/`, and the
+ * text. Nothing finds such a file by itself. The build fails when a package no
+ * longer has it at that place.
+ */
+const PART_NOTICES = {
+  // Data made from the Public Suffix List, which is under MPL-2.0.
+  "node_modules/tldts/dist/es6/src/data/trie.js": resolve(
+    import.meta.dirname,
+    "scripts/editor-corpus/licences/public-suffix-list.txt"
+  ),
+}
+
 export default defineConfig({
   // Only the program: nothing of public/ belongs beside it.
   publicDir: false,
   logLevel: "warn",
-  plugins: [inlineJsdomFiles()],
+  plugins: [
+    inlineJsdomFiles(),
+    licenceNotices({
+      fileName: LICENCE_NOTICES_FILE,
+      texts: MISSING_LICENCE_TEXTS,
+      parts: PART_NOTICES,
+    }),
+  ],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
@@ -93,6 +136,7 @@ export default defineConfig({
   build: {
     ssr: resolve(import.meta.dirname, "scripts/editor-corpus/main.ts"),
     outDir: "dist-ssr",
+    license: { fileName: LICENCE_NOTICES_FILE },
     target: "node24",
     // The report names an exception by its class, which minifying renames.
     minify: false,

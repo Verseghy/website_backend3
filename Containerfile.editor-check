@@ -1,0 +1,120 @@
+# Containerfile for the small image that checks the body editor over the
+# stored bodies (ADR 0145, docs/design/editor.md section 13.4): Node.js, the
+# one file of the program in admin/scripts/editor-corpus/, and the licence
+# texts. The backend3 image has no Node.js, so the check needs one of its own.
+#
+# Only Pipelines-as-Code builds this file, after the backend3 image of the same
+# commit (.tekton/push.yaml). GitHub Actions builds no image (ADR 0022 section
+# 1), so whoever changes this file, admin/.node-version or the base image builds
+# it with `podman build` first, and the PR body says so:
+#
+#   podman build -f Containerfile.editor-check --build-arg SOURCE_COMMIT="$(git rev-parse HEAD)" -t editor-check:local .
+#   podman run --rm --read-only --read-only-tmpfs=false --network none --cap-drop all \
+#     --uidmap +1000680000:0:1 --user 1000680000:0 \
+#     -v <directory>:/export:ro,z editor-check:local /export
+#
+# <directory> is what `backend3-cli task export_rich_text_bodies` wrote. The
+# argument is the only thing that the image needs: a CronJob keeps the
+# entrypoint and sets `args`. The UID is one as OpenShift picks them. Rootless
+# podman has none that high, so --uidmap maps it to the user that starts the
+# command, who can read the export (mode 0600).
+#
+# Rules, and where each one comes from:
+#   - One base image for both stages, so the Node.js that builds and tries the
+#     program is the one that runs it. It is UBI 9 only, pinned by the digest of
+#     its manifest list, and its major is admin/.node-version
+#     (scripts/ci/check-toolchain.sh; the Containerfile says how to bump it).
+#   - The base brings npm. No UBI 9 image with Node.js comes without it, and one
+#     composed here would be a new layer of some 60 MB in every build, where the
+#     pinned base is pulled once and stays (ADR 0145, "Alternatives considered").
+#   - Runs under OpenShift's restricted-v2 (ADR 0023 section 8): any UID with
+#     group 0, a read-only root file system, no capability, no network and no
+#     writable directory. The program writes to stdout and stderr only.
+#   - The image is public, as every other one of the package is. No body and no
+#     export ever gets into it.
+#
+# admin/scripts/editor-corpus/image.test.ts checks this file on every PR.
+
+ARG NODE_VERSION=24
+ARG SOURCE_COMMIT=""
+
+FROM registry.access.redhat.com/ubi9/nodejs-${NODE_VERSION}-minimal@sha256:3eec700861f339af1ba0b5c9101c2e16a46b16a9dc6891d692a48c53d6da65b1 AS node
+
+########################################################################
+# Stage build: npm ci and the program's own build in admin/ -> admin/dist-ssr
+########################################################################
+FROM node AS build
+
+ARG NODE_VERSION
+ARG SOURCE_COMMIT
+
+# As in the Containerfile's admin stage: the image runs as UID 1001, which owns
+# /opt/app-root/src, and RUN makes the directory, because WORKDIR would make it
+# root's. A digest with another Node.js major and a malformed commit fail here.
+WORKDIR /opt/app-root/src
+RUN node_major="$(node -p 'process.versions.node.split(".")[0]')" \
+ && if [ "$node_major" != "$NODE_VERSION" ]; then \
+      echo "error: the base image has Node.js $node_major, but NODE_VERSION is $NODE_VERSION" >&2; exit 1; \
+    fi \
+ && case "$SOURCE_COMMIT" in \
+      "") ;; \
+      *[!0-9a-f]*) echo "error: SOURCE_COMMIT must be a full 40-character commit SHA or empty" >&2; exit 1 ;; \
+      *) if [ "${#SOURCE_COMMIT}" -ne 40 ]; then echo "error: SOURCE_COMMIT must be a full 40-character commit SHA or empty" >&2; exit 1; fi ;; \
+    esac \
+ && mkdir admin
+
+WORKDIR /opt/app-root/src/admin
+COPY --chown=1001:0 admin/package.json admin/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY --chown=1001:0 admin/ ./
+# The build writes the program and the licence notices of what it bundled. The
+# program then checks an export of one body, so that one that does not start
+# fails here, before the push, and not in a nightly job.
+RUN node_modules/.bin/vite build --config vite.editor-corpus.config.ts \
+ && mkdir /tmp/export \
+ && printf '%s\n' \
+      '{"resource":"posts","id":1,"policy":null,"body":"<p>a</p>"}' \
+      '{"end":{"posts":1,"pages":0}}' >/tmp/export/bodies.jsonl \
+ && node dist-ssr/editor-corpus.mjs /tmp/export \
+ && chmod -R a+rX dist-ssr
+
+########################################################################
+# Stage runtime: the base image with the program and the licence texts
+########################################################################
+FROM node AS runtime
+
+ARG SOURCE_COMMIT
+
+# --chown makes /app and the files root's, so the user that runs them cannot
+# change them. WORKDIR comes after them, because it would make /app that user's.
+COPY --from=build --chown=0:0 /opt/app-root/src/admin/dist-ssr/editor-corpus.mjs /app/editor-corpus.mjs
+# The notices of the npm packages in that file (ADR 0145 section 4), and the
+# licence of backend3's own code. Those of Node.js and of the base image's
+# packages come with the base, in /usr/share/licenses/.
+COPY --from=build --chown=0:0 /opt/app-root/src/admin/dist-ssr/licenses.txt /app/licenses.txt
+COPY --chown=0:0 LICENSE /app/LICENSE
+WORKDIR /app
+
+# The labels of the Containerfile, for this image.
+LABEL name="website_backend3-editor-check" \
+      summary="backend3: checks that the admin's body editor keeps every stored body" \
+      description="Node.js program that runs the body editor over an export of the stored bodies" \
+      io.k8s.display-name="backend3 editor check" \
+      io.k8s.description="Node.js program that runs the body editor over an export of the stored bodies" \
+      vendor="Verseghy" \
+      maintainer="Verseghy" \
+      url="https://github.com/Verseghy/website_backend3" \
+      vcs-type="git" \
+      vcs-ref="${SOURCE_COMMIT}" \
+      org.opencontainers.image.source="https://github.com/Verseghy/website_backend3" \
+      org.opencontainers.image.revision="${SOURCE_COMMIT}" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.title="backend3 editor check"
+
+# A numeric non-root user; OpenShift replaces it with the namespace's
+# arbitrary UID (group 0) under restricted-v2.
+USER 1001
+ENTRYPOINT ["/usr/bin/node", "/app/editor-corpus.mjs"]
+# The base's CMD is a shell, which would become the program's argument.
+CMD []

@@ -1,6 +1,6 @@
 # 0038. Licence notices of the bundled admin packages
 
-- Status: Accepted (2026-11-01)
+- Status: Amended by [0145](0145-a-small-image-for-the-editor-s-check.md) (2026-12-26)
 - Decision questions: none: records the maintainer's answer of 2026-10-25 to the decision-register item D88 (research: DECISIONS R15), which settles the point that [ADR 0027](0027-per-package-licence-exceptions-and-the-loco-advisory-ignores.md) left open, and the answers of 2026-11-01 to the third decision register's items D114, which confirms the five parts of the build that go beyond D88's chosen option, and D115, which settles how the crates linked into the backend3 binary get their notices (research: DECISIONS R23). It amends one bullet of [ADR 0012](0012-delivery-review-commits-and-licensing.md) §4.
 
 ## Context

@@ -317,7 +317,7 @@ describe("the committed license-policy.json (ADR 0027)", () => {
     const result = evaluateLicenses(
       tree({
         // The packages ADR 0027 names, and those added later under its §3
-        // rule, at the production versions installed today.
+        // rule, at the versions installed today.
         "tslib@2.8.1": "0BSD",
         "isexe@3.1.5": "BlueOak-1.0.0",
         "minimatch@11.0.12": "BlueOak-1.0.0",
@@ -325,12 +325,19 @@ describe("the committed license-policy.json (ADR 0027)", () => {
         "@fontsource-variable/inter@5.3.2": "OFL-1.1",
         "@fontsource/roboto@5.3.1": "OFL-1.1",
         "caniuse-lite@1.0.30001819": "CC-BY-4.0",
+        // The packages of the editor check's program (ADR 0145 §4).
+        "lru-cache@11.5.3": "BlueOak-1.0.0",
+        "mdn-data@2.27.1": "CC0-1.0",
+        "@csstools/color-helpers@6.1.2": "MIT-0",
+        "@csstools/css-syntax-patches-for-csstree@1.1.15": "MIT-0",
         // glob 14 is BlueOak-1.0.0 and already in the installed tree as a
         // development dependency; it must not reach production unreviewed.
         "glob@14.0.9": "BlueOak-1.0.0",
         "some-helper@1.0.0": "0BSD",
         "some-font@1.0.0": "OFL-1.1",
         "some-data@1.0.0": "CC-BY-4.0",
+        "some-dedication@1.0.0": "CC0-1.0",
+        "some-patch@1.0.0": "MIT-0",
       }),
       committed
     )
@@ -339,6 +346,8 @@ describe("the committed license-policy.json (ADR 0027)", () => {
       "some-helper@1.0.0",
       "some-font@1.0.0",
       "some-data@1.0.0",
+      "some-dedication@1.0.0",
+      "some-patch@1.0.0",
     ])
     // ADR 0027's case: a dependency update brings another BlueOak-1.0.0
     // package into production. The advice is the one-line exception PR.
@@ -536,17 +545,19 @@ describe("runLicenseCheck", () => {
 
   /**
    * @param {Record<string, string | undefined>} licenses - the fake tree.
-   * @param {object} [policy] - the policy.
+   * @param {Record<string, string | undefined>} [editorCheck] - the fake
+   *   packages of the editor's check.
    */
-  const run = async (licenses, policy = POLICY) => {
+  const run = async (licenses, editorCheck = { "a@1.0.0": "MIT" }) => {
     /** @type {string[]} */
     const out = []
     /** @type {string[]} */
     const err = []
     const code = await runLicenseCheck({
       start: "/project",
-      policyPath: writePolicy(policy),
+      policyPath: writePolicy(POLICY),
       readTree: async () => tree(licenses),
+      readEditorCheck: async () => tree(editorCheck),
       log: (line) => out.push(line),
       logError: (line) => err.push(line),
     })
@@ -562,7 +573,7 @@ describe("runLicenseCheck", () => {
     })
     expect(code).toBe(0)
     expect(out).toContain(
-      "Admin licenses: all 4 production packages pass admin/license-policy.json."
+      "Admin licenses: all 4 packages pass admin/license-policy.json."
     )
   })
 
@@ -572,9 +583,7 @@ describe("runLicenseCheck", () => {
       "b@1.0.0": undefined,
     })
     expect(code).toBe(1)
-    expect(err[0]).toBe(
-      "Admin licenses: 2 of 2 production packages fail the policy:"
-    )
+    expect(err[0]).toBe("Admin licenses: 2 of 2 packages fail the policy:")
     expect(err).toHaveLength(3)
   })
 
@@ -583,9 +592,25 @@ describe("runLicenseCheck", () => {
     expect(code).toBe(0)
     expect(
       out.some((line) =>
-        line.includes('"MPL-2.0" is allowed but no production package uses it')
+        line.includes('"MPL-2.0" is allowed but no package uses it')
       )
     ).toBe(true)
+  })
+
+  it("judges the packages of the editor's check too, each package once", async () => {
+    const { code, err } = await run(
+      { "a@1.0.0": "MIT" },
+      { "a@1.0.0": "MIT", "dev-only@2.0.0": "GPL-2.0-only" }
+    )
+    expect(code).toBe(1)
+    expect(err[0]).toBe("Admin licenses: 1 of 2 packages fail the policy:")
+    expect(err[1]).toContain("dev-only@2.0.0 (GPL-2.0-only)")
+  })
+
+  it("fails when the editor's check names no package", async () => {
+    const { code, err } = await run({ "a@1.0.0": "MIT" }, {})
+    expect(code).toBe(1)
+    expect(err[0]).toMatch(/editor's check .* name no package/)
   })
 
   it("fails when the tree is empty, which means npm ci did not run", async () => {
