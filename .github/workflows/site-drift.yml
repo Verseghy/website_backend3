@@ -4,18 +4,29 @@
 # The body editor's preview "Jelenlegi honlap" shows a body as the public site
 # does, from a committed copy of the site's stylesheet and step
 # (admin/src/rich-text/preview/angular/). The site is deployed on its own, so
-# no pull request here can notice that it has changed. This run opens the
-# site's newest article once a week, as one visitor without scripts, puts the
+# no pull request here can notice that it has changed. This run opens one
+# article of the site once a week, as one visitor without scripts, puts the
 # editor's golden bodies into the page that stands in its own browser, and
 # compares their geometry with the copy's (admin/e2e/site-drift.ts). It only
 # reads, and its output names fixtures, elements and numbers, never anything
-# of the site.
+# that stands on the site.
 #
-# A red run says one of three things, and the log says which:
+# The number of the article stands in the command below. Any article that the
+# site shows will do, because its body is replaced and what stands beside it is
+# taken out; choose a plain one whose title names no person. The run cannot
+# find one itself: the front page that the site's server sends has no link to
+# an article, because the visitor's browser fills the lists there. The import
+# into backend3 keeps the numbers (section 5.1 of data-migration.md).
+#
+# A red run says one of four things, and the log says which:
 #   - the site has changed: section 12.1 of editor.md says what to do;
 #   - the site did not answer: that is no drift, and nothing was measured.
 #     The run is red all the same, because a check that has not measured for
 #     weeks must not look like one that passes;
+#   - the article cannot be measured, because the site answered without it:
+#     that is no drift either. Look in a browser first whether it is still
+#     there. When it is gone, choose another one, and change its number below;
+#     when it is there, section 12.1 of editor.md says what to do;
 #   - the check itself is broken.
 #
 # It is noticed as the weekly run of cargo-deny.yml is: GitHub sends the
@@ -71,4 +82,4 @@ jobs:
         run: bash ../scripts/ci/install-browsers.sh chromium
       - name: Compare the public site with the committed copy
         working-directory: admin
-        run: npm run --silent site-drift -- --site https://verseghy-gimnazium.net
+        run: npm run --silent site-drift -- --site https://verseghy-gimnazium.net --article 643

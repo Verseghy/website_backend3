@@ -4,13 +4,18 @@
  * (`src/rich-text/preview/angular/`) does? The site is deployed on its own, so
  * nothing in this repository changes when it does.
  *
- * It opens the site's newest article in a browser, puts the editor's golden
+ * It opens one article of the site in a browser, puts the editor's golden
  * bodies (`tests/fixtures/e1/`) into that page's own `article`, in the browser
  * alone, and compares the place and the size of every element with those in
  * the copy, as `body-preview-engines.spec.ts` compares the surfaces.
  *
- * What it asks of the site is less than a visitor does: the front page's HTML,
- * where the address of the newest article stands, and one view of that
+ * Which article it is does not matter, because its body is replaced and what
+ * stands beside it is taken out. So whoever calls the check names one, by its
+ * number. The check cannot find one itself: the site's server writes no link
+ * to an article into the front page or the archive, whose lists it leaves to
+ * the visitor's browser, and no script runs here.
+ *
+ * What it asks of the site is less than a visitor does: one view of that
  * article, without scripts, images or anything of another host. All of it is
  * `GET`, a redirect to another host is not followed, and once the article is
  * loaded nothing more is asked for. The page is the one that the site's server
@@ -18,8 +23,8 @@
  * styles of its components.
  *
  * Nothing that comes from the site may get into a report, because the reports
- * are public: no address of an article, no title and no text. So
- * {@link checkSite} returns the names of fixtures and elements, and numbers.
+ * are public: no title and no text. So {@link checkSite} returns the names of
+ * fixtures and elements, and numbers.
  *
  * `site-drift-cli.ts` is the command, and `site-drift.spec.ts` shows both
  * answers on a local site that is made from the copy. The check knows the
@@ -57,8 +62,27 @@ const TOLERANCE = 1
 const COPY = "https://copy.invalid"
 const FILES = "https://files.invalid"
 
-/** The element of the site's page that holds a body. */
-const ARTICLE = "verseghy-page-renderer article"
+/**
+ * The element of the site's page that holds a body. An `article` inside it is
+ * a part of that body, which the check replaces.
+ */
+const ARTICLE =
+  "verseghy-page-renderer article:not(verseghy-page-renderer article *)"
+
+/**
+ * The title that the site puts over the body of an article. Its template
+ * writes both or neither (`posts.component.html`), so a page with the title
+ * alone is that of an article whose body has gone elsewhere. The header and
+ * the "not found" page have an `h1` too, outside this element.
+ */
+const TITLE = "verseghy-posts h1"
+
+/**
+ * What the site shows, with the status 200, for an address that it does not
+ * have: for the number of an article that is gone, and also when it could not
+ * read an article that it has.
+ */
+const NOT_FOUND = "verseghy-page-not-found"
 
 /** One element that is not where the copy has it, or not of its size. */
 export interface Difference {
@@ -96,6 +120,15 @@ export type Outcome =
       readonly kind: "unanswered"
       readonly reason: string
     }
+  | {
+      /**
+       * The site answered, but without the article that the check was told to
+       * open. That says nothing of the site either, and another article helps
+       * where another try does not.
+       */
+      readonly kind: "no-article"
+      readonly reason: string
+    }
 
 /** Ends a check with what it is about; `checkSite` returns the outcome. */
 class Ended extends Error {
@@ -108,25 +141,53 @@ class Ended extends Error {
 }
 
 const unanswered = (reason: string) => new Ended({ kind: "unanswered", reason })
+const noArticle = (reason: string) => new Ended({ kind: "no-article", reason })
+
+/** What the check looks at. */
+export interface Target {
+  /** The origin of the site. */
+  readonly site: string
+  /**
+   * The number of one of its articles, whose page is `/posts/<number>`: any
+   * one that visitors see.
+   */
+  readonly article: number
+}
 
 /**
  * Reads the command's arguments (`site-drift-cli.ts`).
  *
  * @param args - what stands after the command.
- * @returns the origin that `--site` gives, `null` when it is anything but one
- *   or something else was given.
+ * @returns what `--site` and `--article` name, or a sentence that says which
+ *   of them is missing or wrong, and what it must be.
  */
-export function originOf(args: string[]): string | null {
+export function targetOf(args: string[]): Target | string {
+  let given
   try {
-    const { values } = parseArgs({
+    given = parseArgs({
       args,
-      options: { site: { type: "string" } },
-    })
-    const { protocol, origin, href } = new URL(values.site ?? "")
-    return /^https?:$/.test(protocol) && href === `${origin}/` ? origin : null
+      options: { site: { type: "string" }, article: { type: "string" } },
+    }).values
   } catch {
-    return null
+    return "The command takes --site and --article, each with a value, and nothing else."
   }
+  const { site = "", article } = given
+  const url = URL.canParse(site) ? new URL(site) : null
+  if (
+    url === null ||
+    !/^https?:$/.test(url.protocol) ||
+    url.href !== `${url.origin}/`
+  ) {
+    return "--site must be the address of a site without a path, such as https://HOST."
+  }
+  if (article === undefined) {
+    return "--article is missing. It is the number of any article that the site shows, as its address /posts/NUMBER has it."
+  }
+  // As many digits as a number holds exactly.
+  if (!/^[1-9][0-9]{0,14}$/.test(article)) {
+    return "--article must be the number of an article, in digits only, as its address /posts/NUMBER has it."
+  }
+  return { site: url.origin, article: Number(article) }
 }
 
 /** The committed copy of the site, as pages need it. */
@@ -384,9 +445,9 @@ const NETWORK_ERRORS =
  * @param site - the origin that it was given.
  * @param step - what it was doing, in this module's own words.
  * @param error - what was thrown.
- * @returns the kind of the error alone, because its text may name the article
- *   that the check was looking at, and the log is public. Of a site on this
- *   machine, which is how somebody looks for the cause, all of it.
+ * @returns the kind of the error alone, because its text may hold something
+ *   that stands on the site, and the log is public. Of a site on this machine,
+ *   which is how somebody looks for the cause, all of it.
  */
 export function brokenCheck(
   site: string,
@@ -405,13 +466,14 @@ const networkError = (error: unknown): string =>
   NETWORK_ERRORS.exec(String(error))?.[1] ?? "no answer in time"
 
 /**
- * Asks the site for one thing.
+ * Asks the site for the page of the article, or for a file of that page.
  *
  * @param context - the browser that asks, so that the request looks like its
  *   other ones.
  * @param site - the site's origin.
  * @param url - the address, on that origin.
- * @param what - what it is, for the report, which must not name the address.
+ * @param type - what the browser takes it for: `document`, `stylesheet` or
+ *   `font`. The report names this and never the address.
  * @param timeout - how long the site may take, in milliseconds.
  * @returns the answer. It ends the check when there is none, when it is an
  *   error, and when it leads to another origin.
@@ -420,9 +482,10 @@ async function ask(
   context: BrowserContext,
   site: string,
   url: string,
-  what: string,
+  type: string,
   timeout: number
 ): Promise<APIResponse> {
+  const what = `the article's ${type}`
   let next = url
   for (let redirects = 0; redirects <= MOST_REDIRECTS; redirects += 1) {
     let answer
@@ -434,9 +497,13 @@ async function ask(
     if (answer.ok()) {
       return answer
     }
+    const status = answer.status()
+    if (type === "document" && (status === 404 || status === 410)) {
+      throw noArticle(`its page has the status ${String(status)}`)
+    }
     const { location } = answer.headers()
-    if (answer.status() < 300 || answer.status() > 399 || !location) {
-      throw unanswered(`${what}: status ${String(answer.status())}`)
+    if (status < 300 || status > 399 || !location) {
+      throw unanswered(`${what}: status ${String(status)}`)
     }
     const target = new URL(location, next)
     if (target.origin !== site) {
@@ -451,41 +518,18 @@ async function ask(
 const COPIED_SITE = "<verseghy-root"
 
 /**
- * Finds the newest article: the front page links to several, and a new one has
- * a higher number.
- *
- * @param html - the front page.
- * @returns its path. It ends the check when there is none.
- */
-export function newestArticle(html: string): string {
-  if (!html.includes(COPIED_SITE)) {
-    throw new Ended({
-      kind: "replaced",
-      what: "the front page is not made by the site that was copied",
-    })
-  }
-  const numbers = [
-    ...html.matchAll(/\shref="(?:https?:\/\/[^/"]+)?\/posts\/([0-9]{1,15})"/g),
-  ].map(([, number]) => Number(number))
-  if (numbers.length === 0) {
-    throw unanswered("the front page has no link to an article")
-  }
-  return `/posts/${String(Math.max(...numbers))}`
-}
-
-/**
- * Opens the site's newest article.
+ * Opens the page of the article.
  *
  * @param context - a browser in which no script runs, whose requests this
  *   function answers from now on.
- * @param site - the site's origin.
+ * @param target - the site and the number of the article.
  * @param faces - the fonts, from {@link FILES}.
  * @param timeout - see {@link ask}.
  * @returns the page, which reaches the site no more.
  */
 async function openArticle(
   context: BrowserContext,
-  site: string,
+  { site, article }: Target,
   faces: string,
   timeout: number
 ): Promise<Page> {
@@ -505,13 +549,7 @@ async function openArticle(
       // without; the site is asked once.
       const answer =
         answers.get(url.href) ??
-        ask(
-          context,
-          site,
-          url.href,
-          `the article's ${request.resourceType()}`,
-          timeout
-        )
+        ask(context, site, url.href, request.resourceType(), timeout)
       answers.set(url.href, answer)
       try {
         await route.fulfill({ response: await answer })
@@ -536,11 +574,11 @@ async function openArticle(
     )
   })
 
-  const front = await ask(context, site, `${site}/`, "the front page", timeout)
-  const path = newestArticle(await front.text())
   const page = await context.newPage()
   try {
-    await page.goto(site + path, { timeout: 2 * timeout })
+    await page.goto(`${site}/posts/${String(article)}`, {
+      timeout: 2 * timeout,
+    })
   } catch (error) {
     failure ??= unanswered(`the article: ${networkError(error)}`)
   }
@@ -549,14 +587,21 @@ async function openArticle(
     throw failure
   }
   const state = await page.evaluate(
-    ({ selector, sign }) => ({
-      article: document.querySelectorAll(selector).length,
+    ({ selector, title, sign, notFound }) => ({
+      bodies: document.querySelectorAll(selector).length,
+      titled: document.querySelector(title) !== null,
+      notFound: document.querySelector(notFound) !== null,
       copied: document.documentElement.outerHTML.includes(sign),
       roboto: [...document.fonts].some(({ family }) =>
         /^"?Roboto"?$/.test(family)
       ),
     }),
-    { selector: ARTICLE, sign: COPIED_SITE }
+    {
+      selector: ARTICLE,
+      title: TITLE,
+      sign: COPIED_SITE,
+      notFound: NOT_FOUND,
+    }
   )
   if (!state.copied) {
     throw new Ended({
@@ -564,10 +609,18 @@ async function openArticle(
       what: "the article's page is not made by the site that was copied",
     })
   }
-  if (state.article !== 1) {
-    throw unanswered(
-      `the article's page has ${String(state.article)} bodies, not one`
-    )
+  if (state.notFound) {
+    throw noArticle("the site shows its page for what it does not have")
+  }
+  if (state.bodies === 0 && !state.titled) {
+    throw noArticle("its page holds neither its title nor its body")
+  }
+  if (state.bodies !== 1) {
+    // Another article has the same page, so this is not about the article.
+    throw new Ended({
+      kind: "replaced",
+      what: "the article is on its page, but its body is not where the copied site has it",
+    })
   }
   if (!state.roboto) {
     throw new Ended({
@@ -587,8 +640,8 @@ async function openArticle(
 
 /**
  * Takes everything beside the article out of a page, all but the styles: a
- * long title, the pictures and the labels of the newest article may widen a
- * page on a phone, and none of them is in the copy.
+ * long title, the pictures and the labels of an article may widen a page on a
+ * phone, and none of them is in the copy.
  *
  * @param page - the page.
  */
@@ -610,7 +663,7 @@ const keepOnlyTheArticle = (page: Page) =>
  * Compares the public site with the committed copy of it.
  *
  * @param browser - the browser that does both.
- * @param site - the origin of the site.
+ * @param target - the site, and the article whose page is measured.
  * @param replica - the copy ({@link loadReplica}).
  * @param options - `timeout`, how long the site may take for one answer, in
  *   milliseconds; `bodies`, the names of the golden bodies to compare, all of
@@ -619,7 +672,7 @@ const keepOnlyTheArticle = (page: Page) =>
  */
 export async function checkSite(
   browser: Browser,
-  site: string,
+  target: Target,
   replica: Replica,
   {
     timeout = 60_000,
@@ -641,7 +694,7 @@ export async function checkSite(
     )
   )
   try {
-    const live = await openArticle(context, site, replica.faces, timeout)
+    const live = await openArticle(context, target, replica.faces, timeout)
 
     const found: Difference[] = []
     let elements = 0

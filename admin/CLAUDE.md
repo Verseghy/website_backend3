@@ -1312,13 +1312,18 @@ CI runs it in the `Contract` job over the importer's fixtures, exported by the
 task, and never over a body of the site. `AGENTS.md` ("Before you call it done")
 has the two commands.
 
-`npm run site-drift -- --site ORIGIN` compares a public site with the
-preview's copy of the live one (`src/rich-text/preview/angular/`, editor.md
-§12.1, §13.7). It is no part of the gate: `.github/workflows/site-drift.yml`
-runs it weekly against the public site, and `e2e/site-drift.spec.ts` against
-a local one made from the copy. Never run it against the public site to try a
-change of the check. Its log is public, so nothing that comes from the site
-may get into it.
+`npm run site-drift -- --site ORIGIN --article NUMBER` compares a public site
+with the preview's copy of the live one (`src/rich-text/preview/angular/`,
+editor.md §12.1, §13.7), on the page of that article. Any article that the site
+shows will do; it is given because the site's server writes no link to one
+into the front page. It is no part of the gate:
+`.github/workflows/site-drift.yml` runs it weekly against the public site, and
+`e2e/site-drift.spec.ts` against a local one made from the copy. That local
+site answers as the public one was seen to, its front page and a missing
+article included: keep it so, or the tests prove nothing about the real one.
+Never run the check against the public site to try a change of it. Its log is
+public, so nothing that stands on the site may get into it. When the article
+is gone one day, the run says so, and its number is changed in the workflow.
 
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and
