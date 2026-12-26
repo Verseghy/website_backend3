@@ -26,6 +26,16 @@ const ALL: DashboardResponse = {
     total: 12,
     oldest: [DRAFT, { ...DRAFT, id: 5, author_name: "Olló szakkör" }],
   },
+  canteen_coverage: {
+    first: "2026-12-26",
+    last: "2027-01-08",
+    weeks: [
+      {
+        week: { iso_year: 2026, iso_week: 53 },
+        days: ["2026-12-31", "2027-01-01"],
+      },
+    ],
+  },
   post_statistics: {
     months: [
       { month: "2026-12-01", posts: 3 },
@@ -33,6 +43,29 @@ const ALL: DashboardResponse = {
     ],
     authors: { rows: [{ id: 7, name: "Olló szakkör", posts: 3 }], others: 2 },
     labels: { rows: [], others: 0 },
+  },
+  most_read_posts: {
+    last_7_days: [{ id: 4, title: "Nyílt nap", reads: 3 }],
+    last_30_days: [
+      { id: 4, title: "Nyílt nap", reads: 40 },
+      { id: 9, title: "Szalagavató", reads: 12 },
+    ],
+  },
+  most_read_pages: {
+    last_7_days: [],
+    last_30_days: [{ id: 2, title: "Rólunk", reads: 8 }],
+  },
+  edits_per_user: {
+    rows: [
+      {
+        id: 3,
+        name: "Minta Mária",
+        active: true,
+        last_90_days: 12,
+        last_30_days: 0,
+      },
+    ],
+    others: 2,
   },
   media_storage: {
     measurement: {
@@ -60,6 +93,29 @@ function statistics(changed: Record<string, unknown>) {
   return { post_statistics: { ...ALL.post_statistics, ...changed } }
 }
 
+/** A usable canteen coverage with some members replaced. */
+function coverage(changed: Record<string, unknown>) {
+  return { canteen_coverage: { ...ALL.canteen_coverage, ...changed } }
+}
+
+/** A usable canteen coverage of one week with some members replaced. */
+function week(changed: Record<string, unknown>) {
+  const first = ALL.canteen_coverage?.weeks[0]
+  return coverage({ weeks: [{ ...first, ...changed }] })
+}
+
+/** A usable section of the edits with some members of its row replaced. */
+function person(changed: Record<string, unknown>) {
+  const row = { ...ALL.edits_per_user?.rows[0], ...changed }
+  return { edits_per_user: { rows: [row], others: 0 } }
+}
+
+/** The most-read posts with one record, some members of it replaced. */
+function read(changed: Record<string, unknown>) {
+  const record = { id: 4, title: "Nyílt nap", reads: 3, ...changed }
+  return { most_read_posts: { last_7_days: [], last_30_days: [record] } }
+}
+
 /** A usable measurement of the media storage with some members replaced. */
 function measured(changed: Record<string, unknown>) {
   const measurement = { ...ALL.media_storage?.measurement, ...changed }
@@ -74,14 +130,11 @@ function place(changed: Record<string, unknown>) {
 
 describe("parseDashboard", () => {
   it("reads the sections that are there, and only those", () => {
-    const { waiting_drafts, post_statistics, media_storage } = ALL
-    for (const answer of [
-      {},
-      { waiting_drafts },
-      { post_statistics },
-      { media_storage },
-      ALL,
-    ] as DashboardResponse[]) {
+    const each = Object.entries(ALL).map(([name, section]) => ({
+      [name]: section,
+    }))
+    expect(each).toHaveLength(7)
+    for (const answer of [{}, ...each, ALL] as DashboardResponse[]) {
       expect(parseDashboard(answer)).toEqual(answer)
       expect(Object.keys(parseDashboard(answer) ?? {})).toEqual(
         Object.keys(answer)
@@ -158,6 +211,46 @@ describe("parseDashboard", () => {
       "a label that is no object",
       statistics({ labels: { rows: [null], others: 0 } }),
     ],
+    ["a coverage that is null", { canteen_coverage: null }],
+    ["a first day that is a time", coverage({ first: "2026-12-26T00:00:00Z" })],
+    ["a last day of no month", coverage({ last: "2027-13-08" })],
+    ["no list of weeks", coverage({ weeks: undefined })],
+    ["a week that is no object", coverage({ weeks: ["2026-W53"] })],
+    ["a week without its number", week({ week: { iso_year: 2026 } })],
+    ["a week without its year", week({ week: { iso_week: 53 } })],
+    ["a week that is a text", week({ week: "2026-W53" })],
+    ["a week without a missing day", week({ days: [] })],
+    ["a missing day that is no day", week({ days: ["péntek"] })],
+    ["most-read posts that are null", { most_read_posts: null }],
+    [
+      "most-read pages without a list",
+      { most_read_pages: { last_7_days: [] } },
+    ],
+    [
+      "most-read posts without the last 7 days",
+      { most_read_posts: { last_30_days: [] } },
+    ],
+    [
+      "a most-read post that is no object",
+      { most_read_posts: { last_7_days: [4], last_30_days: [] } },
+    ],
+    ["a most-read post without an id", read({ id: null })],
+    ["a most-read post without a title", read({ title: undefined })],
+    ["reads as text", read({ reads: "3" })],
+    // The server sends 2^53 − 1 at most.
+    ["reads that a browser cannot hold", read({ reads: 2 ** 53 })],
+    ["edits that are a list", { edits_per_user: [] }],
+    ["edits without their number of others", { edits_per_user: { rows: [] } }],
+    ["edits without rows", { edits_per_user: { others: 0 } }],
+    [
+      "a person that is no object",
+      { edits_per_user: { rows: [3], others: 0 } },
+    ],
+    ["a person without an id", person({ id: "3" })],
+    ["a person without a name", person({ name: null })],
+    ["a person whose account is neither", person({ active: null })],
+    ["a person without the 90 days", person({ last_90_days: undefined })],
+    ["a person with half an edit", person({ last_30_days: 0.5 })],
     ["a media storage that is null", { media_storage: null }],
     ["a media storage without a member", { media_storage: {} }],
     [

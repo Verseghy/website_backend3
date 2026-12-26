@@ -66,7 +66,9 @@ pub const MAX_DEPTH: usize = 64;
 /// After how many steps the scan makes a pause ([`pause_after`]).
 pub const STEPS_PER_PAUSE: u32 = 256;
 
-/// The longest pause ([`pause_after`]).
+/// The longest pause ([`pause_after`]). A scan that was given up, by its bound or
+/// because the process stops, notices it after the pause it is in, so a pause
+/// as long as slow work would keep a stopping process waiting for as long.
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// How many folders the dashboard names: the largest ones. How many more there
@@ -107,9 +109,11 @@ pub fn shown_name(name: &[u8]) -> String {
 }
 
 /// How long the scan pauses after `work`: as long as the work took, and at
-/// most a second. So it uses the disk for half of the time at most, and the
-/// requests that read the same volume get the other half, on a fast disk and
-/// on a slow one.
+/// most a second ([`LONGEST_PAUSE`]). So while [`STEPS_PER_PAUSE`] steps take a
+/// second or less, the scan uses the disk for half of the time, and the
+/// requests that read the same volume get the other half. On a disk so slow
+/// that they take longer, the pause stays a second and the scan's share grows:
+/// ten seconds of work are followed by one of rest.
 ///
 /// - `work`: how long the last [`STEPS_PER_PAUSE`] steps took.
 #[must_use]

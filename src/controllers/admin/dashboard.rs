@@ -11,8 +11,10 @@
 //! filtered by the viewer's permissions."
 //!
 //! The figures come from `crate::models::dashboard`, through the process's
-//! cache. The months end with the current one in Budapest by the app clock
-//! (ADR 0010 point 7). It writes nothing.
+//! cache. The months and the days that they count end, or begin, with today in
+//! Budapest by the app clock (ADR 0010 point 7), which is read once for the
+//! whole answer, so that no two sections are about different days. It writes
+//! nothing.
 
 use loco_rs::prelude::*;
 
@@ -22,7 +24,10 @@ use crate::{
     controllers::error::HandlerResult,
     domain::{
         authz::Requirement,
-        dashboard::{Section, StatisticsWindow},
+        dashboard::{
+            Section, StatisticsWindow,
+            days::{CoverageDays, EditPeriods, ReadPeriods},
+        },
     },
     dtos::admin::dashboard::DashboardResponse,
     models::dashboard,
@@ -46,15 +51,44 @@ pub const READ: Requirement = Requirement::AnyActiveUser;
 #[debug_handler]
 pub async fn show(State(ctx): State<AppContext>, session: AdminSession) -> HandlerResult {
     let shown = |section: Section| section.is_shown_to(&session.grants);
+    let now = clock(&ctx)?.now();
     let waiting_drafts = if shown(Section::WaitingDrafts) {
         Some(dashboard::waiting_drafts(&ctx.db, &ctx.cache).await?.into())
     } else {
         None
     };
+    let canteen_coverage = if shown(Section::CanteenCoverage) {
+        let days = CoverageDays::at(now).map_err(Error::wrap)?;
+        let coverage = dashboard::canteen_coverage(&ctx.db, &ctx.cache, days).await?;
+        Some(coverage.try_into().map_err(Error::wrap)?)
+    } else {
+        None
+    };
     let post_statistics = if shown(Section::PostStatistics) {
-        let window = StatisticsWindow::at(clock(&ctx)?.now()).map_err(Error::wrap)?;
+        let window = StatisticsWindow::at(now).map_err(Error::wrap)?;
         let statistics = dashboard::post_statistics(&ctx.db, &ctx.cache, &window).await?;
         Some(statistics.try_into().map_err(Error::wrap)?)
+    } else {
+        None
+    };
+    let most_read_posts = if shown(Section::MostReadPosts) {
+        let periods = ReadPeriods::at(now).map_err(Error::wrap)?;
+        let posts = dashboard::most_read_posts(&ctx.db, &ctx.cache, periods).await?;
+        Some(posts.into())
+    } else {
+        None
+    };
+    let most_read_pages = if shown(Section::MostReadPages) {
+        let periods = ReadPeriods::at(now).map_err(Error::wrap)?;
+        let pages = dashboard::most_read_pages(&ctx.db, &ctx.cache, periods).await?;
+        Some(pages.into())
+    } else {
+        None
+    };
+    let edits_per_user = if shown(Section::EditsPerUser) {
+        let periods = EditPeriods::at(now).map_err(Error::wrap)?;
+        let edits = dashboard::edits_per_user(&ctx.db, &ctx.cache, periods).await?;
+        Some(edits.into())
     } else {
         None
     };
@@ -65,7 +99,11 @@ pub async fn show(State(ctx): State<AppContext>, session: AdminSession) -> Handl
     };
     Ok(format::json(DashboardResponse {
         waiting_drafts,
+        canteen_coverage,
         post_statistics,
+        most_read_posts,
+        most_read_pages,
+        edits_per_user,
         media_storage,
     })?)
 }

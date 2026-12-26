@@ -1,14 +1,15 @@
 //! The dashboard's rules, „Irányítópult” (ADR 0019 §6; parity NEW-12,
-//! NAV-02): which sections it has and who sees each, which months its post
-//! statistics count, and how long its figures are cached.
+//! NAV-02): which sections it has and who sees each, what each of them counts,
+//! and how long its figures are cached. The periods of days are in [`days`].
 //!
 //! The dashboard is one answer with one optional part per section
 //! ([`Section`]). A section goes only to an account that meets what it asks
 //! ([`Section::requires`]), so an account that meets none gets an answer
-//! without parts, never a refusal: every signed-in account starts there. A
-//! later section (ADR 0019 §6's table has six) is one more variant here, one
-//! more read in `crate::models::dashboard` and one more optional member of the
-//! answer.
+//! without parts, never a refusal: every signed-in account starts there. The
+//! sections are ADR 0019 §6's whole table, whose last row, the most-read posts
+//! and pages, is two of them, because the two ask for different permissions. A
+//! later one is one more variant here, one more read in
+//! `crate::models::dashboard` and one more optional member of the answer.
 //!
 //! **Which posts the statistics count.** The posts that the public website
 //! shows (`super::public_posts::VISIBLE`): published and not in the trash. A
@@ -23,17 +24,48 @@
 //! period; the maintainer confirmed this one, "The last 12 months, as built"
 //! (2026-12-22, research: DECISIONS R82 (D369)).
 //!
+//! **What an edit is.** [`counts_as_edit`] decides it for every action of the
+//! activity log (ADR 0011 §5): what a person did to a record of the site's
+//! content. Work on the accounts is no edit whatever the action
+//! ([`ACCOUNTS`]), and an entry of the system or of the importer is no
+//! person's. **What one request did is one edit**, whatever number of entries
+//! it wrote: saving a week of the canteen writes up to five, moving forty posts
+//! to the trash forty, and a save that also publishes the post two, and each is
+//! one thing that a person did. The entries of a request carry its id, which
+//! backend3 makes itself; an entry without one counts by itself.
+//!
+//! **The images of a record are the one exception.** The admin uploads a post's
+//! index image and gallery, and the image of an author or a colleague, with one
+//! request for each file, beside the request with the texts. By requests, one
+//! save with thirty new pictures would be thirty-one edits. So an entry that
+//! changed nothing but one of those columns
+//! ([`FILE_OWNERS`](super::owned_files::FILE_OWNERS)) counts with what else the
+//! same person did to the same record on the same Budapest day; when there was
+//! nothing else, the images of that day are one edit, all together. The log
+//! cannot tell the uploads of one save from a later save of images alone, so the
+//! second save of a record on one day is not counted when it changes only
+//! images.
+//!
+//! **Which records are read most.** Those that the public website shows now
+//! (`super::public_posts::VISIBLE`, `super::public_pages::VISIBLE`). A counted
+//! id may have lost its record since, or the record may be in the trash, a draft
+//! or a hidden page: it is left out, and the next one takes its place, so that
+//! the list never names what a reader could not open and never shows a hole
+//! (public-api.md §15).
+//!
 //! **The cache** (ADR 0016 §2, ADR 0019 §6). A section's figures are the same
 //! for every account that may see them, so the process keeps one copy of each
-//! for [`CACHE_TTL`], under a key that names what it holds. The rankings and
-//! the list of drafts are cut to [`RANKING_ROWS`] and [`WAITING_DRAFT_ROWS`]
-//! rows, and the media storage's folders to
-//! [`FOLDER_ROWS`](super::media_storage::FOLDER_ROWS), which keeps each value
-//! far below the 64 KiB that ADR 0016 §2 allows.
+//! for [`CACHE_TTL`], under a key that names what it holds. Every
+//! list is cut, to [`RANKING_ROWS`], [`WAITING_DRAFT_ROWS`],
+//! [`EDITOR_ROWS`], [`MOST_READ_ROWS`] or
+//! [`FOLDER_ROWS`](super::media_storage::FOLDER_ROWS) rows, which keeps each
+//! value far below the 64 KiB that ADR 0016 §2 allows.
 //!
 //! **The media storage** is measured by a daily job and not by the request
 //! that shows it, so what it says is `super::media_storage`'s; here stands only
 //! who sees it.
+
+pub mod days;
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -41,6 +73,7 @@ use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    activity::Action,
     authz::{AccountGrants, Permission, Requirement},
     budapest::{self, BudapestTimeError},
 };
@@ -59,6 +92,30 @@ pub const RANKING_ROWS: u64 = 10;
 /// list's „Piszkozat” filter shows all of them.
 pub const WAITING_DRAFT_ROWS: u64 = 10;
 
+/// How many people the edits per user name: those with the most edits. How
+/// many more there are is a number beside them ([`EditsPerUser::others`]).
+pub const EDITOR_ROWS: u64 = 10;
+
+/// How many posts, and how many pages, the dashboard names for each period of
+/// the most-read ones.
+pub const MOST_READ_ROWS: u64 = 10;
+
+/// The largest number of reads that the dashboard shows: 2^53 − 1, the largest
+/// whole number that a reader of JSON in a browser keeps exactly. The reads of
+/// a record are added up in SQL as `numeric`, which has no bound, and a larger
+/// sum is shown as this one, so that no stored number can fail the page. With a
+/// million reads a day it would take 24 million years to get there.
+pub const LARGEST_READS: i64 = (1 << 53) - 1;
+
+/// The type under which the activity log keeps the entries about an account
+/// (ADR 0011 §4: the table's name).
+///
+/// None of them is an edit, also not one whose action would be
+/// ([`counts_as_edit`]): creating an account or changing one's own name is work
+/// on who may sign in, not on what the website shows. The media library's
+/// entries need no such rule, because their actions are its own.
+pub const ACCOUNTS: &str = "users";
+
 /// How long the process keeps a section's figures: ADR 0019 §6's "a few
 /// minutes". The dashboard may therefore show a draft that was published up to
 /// this long ago; it says so on the page.
@@ -73,19 +130,34 @@ pub const MEDIA_STORAGE_KEY: &str = "dashboard:media_storage";
 /// One section of the dashboard, a row of ADR 0019 §6's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
-    /// Published posts per month, per author and per label.
-    PostStatistics,
     /// The drafts that wait for a publisher.
     WaitingDrafts,
+    /// The next weekdays that have no canteen day yet.
+    CanteenCoverage,
+    /// Published posts per month, per author and per label.
+    PostStatistics,
+    /// The posts that the public API is asked for most.
+    MostReadPosts,
+    /// The information pages that the public API is asked for most.
+    MostReadPages,
+    /// How often each person changed the site's content.
+    EditsPerUser,
     /// What each folder of the uploads volume holds.
     MediaStorage,
 }
 
 impl Section {
-    /// Every section, in the order of the page.
-    pub const ALL: [Self; 3] = [
+    /// Every section, in the order of the page: first the two that ask for
+    /// something to be done, then what was published and what is read of it,
+    /// then who did the work, and last the storage, which is about the server
+    /// and changes once a day.
+    pub const ALL: [Self; 7] = [
         Self::WaitingDrafts,
+        Self::CanteenCoverage,
         Self::PostStatistics,
+        Self::MostReadPosts,
+        Self::MostReadPages,
+        Self::EditsPerUser,
         Self::MediaStorage,
     ];
 
@@ -104,14 +176,24 @@ impl Section {
     /// own list asks for, although it also counts the images of the posts and
     /// of the other records, which that library does not show: it names a
     /// folder and says how much it holds, and nothing of a record.
+    ///
+    /// The edits per user are the one section about people, so they ask for the
+    /// `admin` role itself, as ADR 0019 §6 decides: `view logs`, which the
+    /// activity log's own list asks for, may be granted to anybody, and no
+    /// grant opens this section.
     #[must_use]
     pub const fn requires(self) -> &'static [Requirement] {
         match self {
-            Self::PostStatistics => &[Requirement::Permission(Permission::EditPosts)],
+            Self::PostStatistics | Self::MostReadPosts => {
+                &[Requirement::Permission(Permission::EditPosts)]
+            }
             Self::WaitingDrafts => &[
                 Requirement::Permission(Permission::EditPosts),
                 Requirement::Permission(Permission::PublishPosts),
             ],
+            Self::CanteenCoverage => &[Requirement::Permission(Permission::EditCanteens)],
+            Self::MostReadPages => &[Requirement::Permission(Permission::EditPages)],
+            Self::EditsPerUser => &[Requirement::AdminRole],
             Self::MediaStorage => &[Requirement::Permission(Permission::ManageMedia)],
         }
     }
@@ -126,6 +208,85 @@ impl Section {
             .iter()
             .all(|requirement| requirement.is_met_by(grants))
     }
+}
+
+/// Whether an entry of the activity log with this action is an edit: a person
+/// changed a record of the site's content (ADR 0011 §5). The caller leaves out
+/// the entries about an account ([`ACCOUNTS`]).
+///
+/// - `action`: what the entry records.
+///
+/// The `match` names every action, so that a new one does not compile until
+/// somebody has decided about it.
+///
+/// **An edit** is what changes a record: it was created, saved, saved from an
+/// earlier version, put in the trash, taken out of it, deleted for good,
+/// published or taken back, or put in another place of its list.
+///
+/// **No edit** is:
+///
+/// - a new preview link of a draft: it changes who can read the draft, and not
+///   a word of it;
+/// - the import, which no person did;
+/// - everything about an account and its safety, such as signing in, signing
+///   out, a failed sign-in, a lock, a new password: none of it is work on the
+///   website, and a count of it would say when somebody was there;
+/// - the work in the media library. An upload is one request for each file, so
+///   the thirty pictures of one post would outweigh thirty posts that somebody
+///   corrected; and a picture reaches the site through the save of the post
+///   that shows it, which counts. What the files take has a section of its
+///   own. The images that belong to a record itself are entries of that record
+///   and not of the library: the module documentation says how they count.
+#[must_use]
+pub const fn counts_as_edit(action: Action) -> bool {
+    match action {
+        Action::Create
+        | Action::Update
+        | Action::Revert
+        | Action::Delete
+        | Action::Restore
+        | Action::Purge
+        | Action::Publish
+        | Action::Unpublish
+        | Action::Reorder => true,
+        Action::PreviewLinkRegenerated
+        | Action::Import
+        | Action::Login
+        | Action::LoginFailed
+        | Action::Logout
+        | Action::PasswordChanged
+        | Action::ResetLinkIssued
+        | Action::TemporaryPasswordIssued
+        | Action::TotpEnabled
+        | Action::TotpDisabled
+        | Action::TotpReset
+        | Action::RecoveryCodeUsed
+        | Action::RecoveryCodesRegenerated
+        | Action::AccountLocked
+        | Action::AccountUnlocked
+        | Action::UserActivated
+        | Action::UserDeactivated
+        | Action::RolesChanged
+        | Action::GrantsChanged
+        | Action::MediaFolderCreate
+        | Action::MediaUpload
+        | Action::MediaRename
+        | Action::MediaMove
+        | Action::MediaDelete
+        | Action::MediaRestore
+        | Action::MediaPurge => false,
+    }
+}
+
+/// The stored names of the actions that are edits ([`counts_as_edit`]), in the
+/// order of [`Action::ALL`]: what the query of the edits per user asks for.
+#[must_use]
+pub fn edit_action_names() -> Vec<&'static str> {
+    Action::ALL
+        .iter()
+        .filter(|action| counts_as_edit(**action))
+        .map(|action| action.as_str())
+        .collect()
 }
 
 /// How many posts one calendar month has.
@@ -191,6 +352,90 @@ pub struct WaitingDrafts {
     pub total: i64,
     /// At most [`WAITING_DRAFT_ROWS`] of them, the oldest first.
     pub oldest: Vec<WaitingDraft>,
+}
+
+/// How often one person changed the site's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserEdits {
+    /// The account's id.
+    pub id: i64,
+    /// Its name, as the activity log shows it: also of an account that is
+    /// deactivated or in the trash, and „Törölt felhasználó #<id>” of one that
+    /// was anonymised (ADR 0006 §7).
+    pub name: String,
+    /// Whether the account is still in use: active and not in the trash.
+    pub active: bool,
+    /// Its edits in the last [`EDIT_DAYS_LONG`](days::EDIT_DAYS_LONG) days,
+    /// at least one.
+    pub long: i64,
+    /// Those of them in the last [`EDIT_DAYS_SHORT`](days::EDIT_DAYS_SHORT)
+    /// days.
+    pub short: i64,
+}
+
+/// The people who changed the site's content.
+///
+/// The longer period decides who is named and in which order. In August and
+/// September the last 30 days hold almost nobody, while the last 90 still say
+/// who keeps the site; and a person who worked in the last 30 days worked in
+/// the last 90 too, so nobody is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EditsPerUser {
+    /// At most [`EDITOR_ROWS`] of them, the one with the most edits in the
+    /// longer period first.
+    pub rows: Vec<UserEdits>,
+    /// How many more have at least one edit in the longer period.
+    pub others: i64,
+}
+
+/// The weekdays of the next days that have no canteen day
+/// ([`CoverageDays::without`](days::CoverageDays::without)).
+///
+/// A canteen day covers its date whatever its dishes are. Every save asks for
+/// two or three, so only a day of the old site can hold fewer, and such a day
+/// is there all the same (research: DECISIONS R73 (D343), R78 (D359)). A day in
+/// the trash is not there (ADR 0011 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanteenCoverage {
+    /// The first day looked at, today.
+    pub first: NaiveDate,
+    /// The last day looked at.
+    pub last: NaiveDate,
+    /// The weeks with a missing weekday, the nearest first; empty when every
+    /// weekday has a canteen day.
+    pub weeks: Vec<UncoveredWeek>,
+}
+
+/// The weekdays of one ISO week that have no canteen day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UncoveredWeek {
+    /// The ISO week-numbering year.
+    pub iso_year: i32,
+    /// The week's number in it, 1 to 53.
+    pub iso_week: u32,
+    /// The days, in order; never empty.
+    pub days: Vec<NaiveDate>,
+}
+
+/// How often the public API was asked for one post, or one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordReads {
+    /// The record's id.
+    pub id: i64,
+    /// Its title.
+    pub title: String,
+    /// Its reads, at least one and at most [`LARGEST_READS`].
+    pub reads: i64,
+}
+
+/// The posts, or the pages, that the public API is asked for most.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MostRead {
+    /// At most [`MOST_READ_ROWS`] of the last
+    /// [`READ_DAYS_SHORT`](days::READ_DAYS_SHORT) days, the most read first.
+    pub short: Vec<RecordReads>,
+    /// The same of the last [`READ_DAYS_LONG`](days::READ_DAYS_LONG) days.
+    pub long: Vec<RecordReads>,
 }
 
 /// The months that the post statistics count, and the instants that bound
@@ -292,11 +537,12 @@ mod tests {
 
     use super::*;
     use crate::domain::{
+        activity::{ActionGroup, PEOPLE_ENTITY_TYPES},
         authors,
         authz::{AccessAction, RESOURCE_ACCESS, Role, allows},
         labels,
         media_storage::{FOLDER_ROWS, MediaStorage, PlaceFigures, PlaceKind},
-        posts,
+        pages, posts, users,
     };
 
     /// An instant of UTC, `YYYY-MM-DD HH:MM`.
@@ -338,15 +584,27 @@ mod tests {
     #[test]
     fn each_role_sees_the_sections_of_its_permissions() {
         // ADR 0007 §2: a writer edits posts and manages the media, a
-        // supervisor and an admin publish posts too, a secretary does nothing
-        // of the kind.
+        // supervisor publishes posts too, a secretary has the canteen, and an
+        // admin has everything, the pages and the people's edits included.
         for (role, expected) in [
             (
                 Role::Writer,
-                &[Section::PostStatistics, Section::MediaStorage][..],
+                &[
+                    Section::PostStatistics,
+                    Section::MostReadPosts,
+                    Section::MediaStorage,
+                ][..],
             ),
-            (Role::Secretary, &[]),
-            (Role::Supervisor, &Section::ALL),
+            (Role::Secretary, &[Section::CanteenCoverage]),
+            (
+                Role::Supervisor,
+                &[
+                    Section::WaitingDrafts,
+                    Section::PostStatistics,
+                    Section::MostReadPosts,
+                    Section::MediaStorage,
+                ],
+            ),
             (Role::Admin, &Section::ALL),
         ] {
             assert_eq!(seen(&with_role(role)), expected, "{role:?}");
@@ -358,20 +616,57 @@ mod tests {
     fn the_waiting_drafts_need_both_permissions_of_the_posts() {
         let edit = Permission::EditPosts;
         let publish = Permission::PublishPosts;
-        assert_eq!(seen(&with_grants(&[edit])), [Section::PostStatistics]);
+        assert_eq!(
+            seen(&with_grants(&[edit])),
+            [Section::PostStatistics, Section::MostReadPosts]
+        );
         assert_eq!(seen(&with_grants(&[publish])), []);
         assert_eq!(
             seen(&with_grants(&[edit, publish])),
-            [Section::WaitingDrafts, Section::PostStatistics]
+            [
+                Section::WaitingDrafts,
+                Section::PostStatistics,
+                Section::MostReadPosts,
+            ]
         );
     }
 
     #[test]
-    fn the_media_storage_needs_the_permission_of_the_media_alone() {
+    fn a_section_of_one_permission_needs_that_one_alone() {
         for permission in Permission::ALL {
+            for (section, needed) in [
+                (Section::CanteenCoverage, Permission::EditCanteens),
+                (Section::PostStatistics, Permission::EditPosts),
+                (Section::MostReadPosts, Permission::EditPosts),
+                (Section::MostReadPages, Permission::EditPages),
+                (Section::MediaStorage, Permission::ManageMedia),
+            ] {
+                assert_eq!(
+                    seen(&with_grants(&[permission])).contains(&section),
+                    permission == needed,
+                    "{section:?} {permission:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_admin_role_shows_the_edits_of_the_people() {
+        // ADR 0019 §6: per-person data. No grant opens it, not even all of
+        // them together, and no other role does with all of them.
+        for role in Role::ALL {
+            let mut grants = with_grants(&Permission::ALL);
+            assert!(!Section::EditsPerUser.is_shown_to(&grants));
+            grants.roles = [role].into();
             assert_eq!(
-                seen(&with_grants(&[permission])).contains(&Section::MediaStorage),
-                permission == Permission::ManageMedia,
+                Section::EditsPerUser.is_shown_to(&grants),
+                role == Role::Admin,
+                "{role:?}"
+            );
+        }
+        for permission in Permission::ALL {
+            assert!(
+                !Section::EditsPerUser.is_shown_to(&with_grants(&[permission])),
                 "{permission:?}"
             );
         }
@@ -390,6 +685,9 @@ mod tests {
             for (section, resource, action) in [
                 (Section::PostStatistics, "posts", AccessAction::List),
                 (Section::WaitingDrafts, "posts", AccessAction::Publish),
+                (Section::CanteenCoverage, "canteen_days", AccessAction::List),
+                (Section::MostReadPosts, "posts", AccessAction::List),
+                (Section::MostReadPages, "pages", AccessAction::List),
                 (Section::MediaStorage, "media", AccessAction::List),
             ] {
                 assert_eq!(
@@ -399,6 +697,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_edits_of_the_people_are_a_part_of_what_the_activity_log_shows() {
+        // ADR 0007 §4: whoever sees the figure may also list its data.
+        for grants in Role::ALL.map(with_role) {
+            if Section::EditsPerUser.is_shown_to(&grants) {
+                assert!(allows(
+                    RESOURCE_ACCESS,
+                    "activity",
+                    AccessAction::List,
+                    &grants
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_is_a_change_of_the_sites_content() {
+        // Each action of ADR 0011 §5 with what this module decided about it.
+        let expected = |name: &str| match name {
+            "create" | "update" | "revert" | "delete" | "restore" | "purge" | "publish"
+            | "unpublish" | "reorder" => true,
+            "preview_link_regenerated"
+            | "import"
+            | "login"
+            | "login_failed"
+            | "logout"
+            | "password_changed"
+            | "reset_link_issued"
+            | "temporary_password_issued"
+            | "totp_enabled"
+            | "totp_disabled"
+            | "totp_reset"
+            | "recovery_code_used"
+            | "recovery_codes_regenerated"
+            | "account_locked"
+            | "account_unlocked"
+            | "user_activated"
+            | "user_deactivated"
+            | "roles_changed"
+            | "grants_changed"
+            | "media_folder_create"
+            | "media_upload"
+            | "media_rename"
+            | "media_move"
+            | "media_delete"
+            | "media_restore"
+            | "media_purge" => false,
+            other => panic!("decide whether {other} is an edit (counts_as_edit)"),
+        };
+        for action in Action::ALL.iter().copied() {
+            assert_eq!(
+                counts_as_edit(action),
+                expected(action.as_str()),
+                "{action}"
+            );
+            // Nothing about an account and nothing of the media library.
+            if action.group() != ActionGroup::Content {
+                assert!(!counts_as_edit(action), "{action}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_query_asks_for_the_names_of_the_edits() {
+        assert_eq!(
+            edit_action_names(),
+            [
+                "create",
+                "update",
+                "revert",
+                "delete",
+                "restore",
+                "purge",
+                "publish",
+                "unpublish",
+                "reorder",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_accounts_are_a_type_of_the_activity_log() {
+        assert!(PEOPLE_ENTITY_TYPES.contains(&ACCOUNTS));
     }
 
     #[test]
@@ -501,7 +884,37 @@ mod tests {
                 })
                 .collect(),
         );
+        let edits = EditsPerUser {
+            rows: (0..EDITOR_ROWS)
+                .map(|_| UserEdits {
+                    id: i64::MAX,
+                    name: "\u{1}".repeat(users::NAME_MAX_CHARS),
+                    active: false,
+                    long: i64::MAX,
+                    short: i64::MAX,
+                })
+                .collect(),
+            others: i64::MAX,
+        };
+        let most_read = |max_chars: usize| {
+            let rows: Vec<RecordReads> = (0..MOST_READ_ROWS)
+                .map(|_| RecordReads {
+                    id: i64::MAX,
+                    title: "\u{1}".repeat(max_chars),
+                    reads: LARGEST_READS,
+                })
+                .collect();
+            MostRead {
+                short: rows.clone(),
+                long: rows,
+            }
+        };
+        let coverage = days::CoverageDays::at(now).expect("the days").without(&[]);
         for json in [
+            serde_json::to_string(&edits).expect("the edits"),
+            serde_json::to_string(&most_read(posts::TITLE_MAX_CHARS)).expect("the posts"),
+            serde_json::to_string(&most_read(pages::TITLE_MAX_CHARS)).expect("the pages"),
+            serde_json::to_string(&coverage).expect("the coverage"),
             serde_json::to_string(&statistics).expect("the statistics"),
             serde_json::to_string(&drafts).expect("the drafts"),
             serde_json::to_string(&storage).expect("the media storage"),

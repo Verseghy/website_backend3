@@ -29,6 +29,8 @@
 //!   always an id the server made: backend3 drops any `x-request-id` header
 //!   a client sends before Loco reads it (`crate::controllers::request_id`;
 //!   research: DECISIONS R23 (D119)).
+//! - **What the dashboard counts** ([`edits_per_user`], ADR 0019 §6) is read
+//!   here as well, in one statement over the entries of its days.
 //! - **A request's two parts travel together**, as a [`RequestContext`]: the
 //!   request id and the client address, which an account entry records and
 //!   a model method cannot read for itself (ADR 0008 rule 3).
@@ -41,15 +43,19 @@ use std::{collections::BTreeSet, net::IpAddr};
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    PaginatorTrait, QueryFilter, QuerySelect, Select,
+    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend,
+    EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QuerySelect, Select, Statement,
     entity::prelude::{ActiveModelBehavior, IpNetwork},
 };
 use serde_json::{Map, Value};
 
 pub use super::_entities::activity_log::{self, ActiveModel, Column, Entity, Model};
-use crate::domain::activity::{
-    Action, Actor, EntryShape, StoredActorError, UnknownAction, check_entry,
+use crate::domain::{
+    activity::{Action, Actor, EntryShape, StoredActorError, UnknownAction, check_entry},
+    dashboard::{
+        ACCOUNTS, EDITOR_ROWS, EditsPerUser, UserEdits, days::EditPeriods, edit_action_names,
+    },
+    owned_files::FILE_OWNERS,
 };
 
 /// The transaction-local setting that marks a permanent-delete transaction,
@@ -426,6 +432,141 @@ where
         .filter(Column::EntityType.eq(table))
         .count(db)
         .await?)
+}
+
+/// The edits of the last days by person, in one row for each person, with how
+/// many people there are (`crate::domain::dashboard`, "What an edit is").
+///
+/// `entries` are the edits' entries, each with whether it is an upload of a
+/// record's image: an update that changed one column of the file-owner registry
+/// and nothing else (`FILE_OWNERS`). `counted` has one row for each edit:
+///
+/// - each request, its uploads of images aside, because one request is one
+///   edit; an entry without a request id stands for itself, under a text that
+///   no request id has;
+/// - each record of which a person changed nothing but images on a Budapest day.
+///   With any other entry about it, the images belong to that one.
+///
+/// `latest` is an instant of the request, or of the day, and tells whether the
+/// shorter period has it too: both periods begin at a Budapest midnight, so none
+/// cuts a day in two. `activity_log_occurred_at_idx` serves the range. What the
+/// system and the importer did has no actor, so the join leaves it out.
+///
+/// `$1` and `$2` are where the longer and the shorter period begin, `$3` is
+/// where both end, `$4` the actions that are edits, `$5` the entity type that
+/// is left out, `$6` the number of rows, and `$7` and `$8` the entities and the
+/// columns of the images, pair by pair.
+const EDITS_PER_USER: &str = "WITH entries AS (\
+         SELECT id, actor_id, occurred_at, request_id, entity_type, entity_id, \
+             (action = 'update' AND (entity_type, details->'changed_fields') IN (\
+                 SELECT entity, jsonb_build_array(member) \
+                 FROM UNNEST($7::text[], $8::text[]) AS owned (entity, member)\
+             )) IS TRUE AS image_only \
+         FROM activity_log \
+         WHERE occurred_at >= $1 AND occurred_at < $3 \
+         AND action = ANY($4) \
+         AND entity_type IS DISTINCT FROM $5\
+     ) \
+     SELECT users.id, users.name, \
+         users.active AND users.deleted_at IS NULL AS active, \
+         edits.long, edits.short, COUNT(*) OVER () AS people \
+     FROM (\
+         SELECT actor_id, COUNT(*) AS long, \
+             COUNT(*) FILTER (WHERE latest >= $2) AS short \
+         FROM (\
+             SELECT actor_id, MAX(occurred_at) AS latest \
+             FROM entries \
+             WHERE NOT image_only \
+             GROUP BY actor_id, COALESCE(request_id, '#' || id) \
+             UNION ALL \
+             SELECT actor_id, MAX(occurred_at) AS latest \
+             FROM entries \
+             GROUP BY actor_id, entity_type, entity_id, \
+                 (occurred_at AT TIME ZONE 'Europe/Budapest')::date \
+             HAVING BOOL_AND(image_only)\
+         ) AS counted \
+         GROUP BY actor_id\
+     ) AS edits \
+     JOIN users ON users.id = edits.actor_id \
+     ORDER BY edits.long DESC, edits.short DESC, users.name COLLATE hu_icu, users.id \
+     LIMIT $6";
+
+/// One row of [`EDITS_PER_USER`].
+#[derive(Debug, FromQueryResult)]
+struct EditorRow {
+    /// `users.id`.
+    id: i64,
+    /// `users.name`, whatever the account's state: an anonymised account
+    /// carries its placeholder there (`super::users`).
+    name: String,
+    /// Whether the account is active and not in the trash.
+    active: bool,
+    /// The person's edits in the longer period.
+    long: i64,
+    /// Those of them in the shorter one.
+    short: i64,
+    /// How many people have an edit in the longer period.
+    people: i64,
+}
+
+/// How often each person changed the site's content in the last days, those
+/// with the most edits first (ADR 0019 §6): by the longer period, then by the
+/// shorter one, then by name in the Hungarian alphabet (ADR 0020 §4), then by
+/// id, so that the order never depends on the database's plan.
+///
+/// - `db`: the connection or transaction to read with; one statement reads
+///   the rows and their number.
+/// - `periods`: the days to count, from the app clock's "now".
+///
+/// Everybody with an edit is named, also when the account is deactivated or in
+/// the trash since, as the activity log names them; a person without one is
+/// left out.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn edits_per_user<C>(db: &C, periods: EditPeriods) -> ModelResult<EditsPerUser>
+where
+    C: ConnectionTrait,
+{
+    let actions: Vec<String> = edit_action_names().into_iter().map(Into::into).collect();
+    let (image_entities, image_columns): (Vec<String>, Vec<String>) = FILE_OWNERS
+        .iter()
+        .map(|owner| (owner.entity.to_owned(), owner.column.to_owned()))
+        .unzip();
+    let rows = EditorRow::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        EDITS_PER_USER,
+        [
+            periods.long.from().into(),
+            periods.short.from().into(),
+            periods.long.until().into(),
+            actions.into(),
+            ACCOUNTS.into(),
+            i64::try_from(EDITOR_ROWS).unwrap_or(i64::MAX).into(),
+            image_entities.into(),
+            image_columns.into(),
+        ],
+    ))
+    .all(db)
+    .await?;
+    // No row at all means that nobody edited, and nobody is left over.
+    let people = rows.first().map_or(0, |row| row.people);
+    let rows: Vec<UserEdits> = rows
+        .into_iter()
+        .map(|row| UserEdits {
+            id: row.id,
+            name: row.name,
+            active: row.active,
+            long: row.long,
+            short: row.short,
+        })
+        .collect();
+    let named = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    Ok(EditsPerUser {
+        rows,
+        others: people.saturating_sub(named),
+    })
 }
 
 impl Model {

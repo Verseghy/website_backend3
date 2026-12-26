@@ -25,7 +25,9 @@
 //!   revision by that name, and [`snapshot_owners`] refuses a snapshot type
 //!   that lacks it. The legacy import checks with the same list that every
 //!   file an imported row names exists (data-migration.md §10, V7;
-//!   `super::import_mysql::files`).
+//!   `super::import_mysql::files`), and the dashboard tells by it the uploads
+//!   of a record's images from its other edits (`super::dashboard`, "What an
+//!   edit is").
 //! - **A column's values.** [`column_values`] reads the stored values from
 //!   a column's JSON form, a row's or a revision's: a string, or an array
 //!   of strings, with anything else set apart for the caller to warn about.

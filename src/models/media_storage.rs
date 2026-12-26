@@ -28,8 +28,10 @@
 //! after it, however long it took, so one good result stays.
 //!
 //! **Room for the other work.** The walk runs on the pool for blocking calls,
-//! uses the disk for half of the time at most (`pause_after`), and ends within
-//! `SCAN_LIMIT` or fails. When the scan is given up, by the bound or because
+//! pauses after each 256 steps for as long as they took, at most a second
+//! (`pause_after`), and ends within `SCAN_LIMIT` or fails. So it uses the disk
+//! for half of the time, and for more of it only when those steps take longer
+//! than a second. When the scan is given up, by the bound or because
 //! the process stops, the walk ends at its next step, a second later at most.
 //! Only a call that the file system itself does not answer holds its thread for
 //! longer, and the permit with it; the scans after it then fail at their bound.

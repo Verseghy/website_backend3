@@ -1505,7 +1505,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    undoes the flag), so the work after it would run with the flag too.
 4. **A new action** needs an ADR that adds it to ADR 0011 section 5 first.
    Then, in one PR: a row in the `actions!` table of `src/domain/activity.rs`
-   (in its group; `Action::ALL` follows), a migration that drops and re-adds
+   (in its group; `Action::ALL` follows), the decision in `counts_as_edit` of
+   `src/domain/dashboard.rs` whether it is an edit that the dashboard counts
+   (its `match` does not compile without it), a migration that drops and re-adds
    the `activity_log_action_known` CHECK with the whole list (ADR 0009's
    rule for string codes), and the schema snapshot. A new account action
    also drops and re-adds `activity_log_ip_account_only` and
@@ -1718,7 +1720,8 @@ outside the table; its documentation lists what a text check cannot see.
      (permanent delete, figures about individual people, ADR 0007 section
      2); never a permission;
    - `Requirement::AnyActiveUser`: the account's own screens („Fiókom”), and
-     the dashboard, whose sections ask for their own permissions (step 1);
+     the dashboard, whose sections ask for their own permissions, or for the
+     `admin` role (step 1);
    - `Requirement::Public`: only the sign-in steps of ADR 0006, which issue
      a session, and the use of a one-time reset link (section 5), by someone
      who cannot sign in. A new one goes into `PUBLIC_ROUTES` of

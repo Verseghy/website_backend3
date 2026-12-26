@@ -45,6 +45,11 @@
 //! It adds one interval of one process to a number that is no exact count to
 //! begin with: the website fetches a post twice for most views and crawlers
 //! count (public-api.md §15, "Meaning").
+//!
+//! **What reads the table** is the dashboard alone ([`most_read`], ADR 0019
+//! §6). A row outlives its record, so that read starts from the records that
+//! the public website shows and finds their counts, and a counted id without
+//! such a record never reaches it.
 
 use std::{
     mem,
@@ -53,8 +58,10 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use loco_rs::model::ModelResult;
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, IntoSimpleExpr,
+    JoinType, Order, QueryFilter, QueryOrder, QuerySelect, Select, Statement, TransactionTrait,
     entity::prelude::*,
 };
 use tokio::time::{Instant, timeout, timeout_at};
@@ -62,10 +69,14 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub use super::_entities::public_read_counts::{ActiveModel, Column, Entity, Model};
 use crate::{
     domain::{
+        dashboard::{
+            LARGEST_READS, MOST_READ_ROWS, MostRead, RecordReads,
+            days::{LastDays, ReadPeriods},
+        },
         database_failure::{DatabaseFailure, FailureKind},
         read_count::{MAX_KEYS, PendingReads, ReadDay, ReadKey, Resource},
     },
-    models::database_failure,
+    models::{database_failure, list_page},
 };
 
 /// The `public_read_counts` entity, under the name Loco's generated models
@@ -321,6 +332,118 @@ fn failed(error: &DbErr) -> FlushFailure {
         database_failure::in_chain(error)
             .unwrap_or_else(|| DatabaseFailure::unreported(FailureKind::Orm)),
     )
+}
+
+/// How often a record was read on the counted days, for the order: `numeric`, so it
+/// has no bound.
+const READS_SQL: &str = "SUM(public_read_counts.reads)";
+
+/// The same as the answer shows it: at most `$1`, which is
+/// [`LARGEST_READS`], and so always a `bigint`.
+const SHOWN_READS_SQL: &str = "LEAST(SUM(public_read_counts.reads), $1)::bigint";
+
+/// The records that `visible` selects and that the public API was asked for
+/// most in the periods (ADR 0019 §6, public-api.md §15), those with the most
+/// reads first: then by title in the Hungarian alphabet (ADR 0020 §4), then by
+/// id, so that a tie always has the same order.
+///
+/// - `db`: the pool; the two periods are read in one snapshot, so that no
+///   record has more reads in the shorter one than in the longer one.
+/// - `resource`: the kind of the records, as the counter names it.
+/// - `visible`: the records that the public website shows now, such as
+///   `posts::Model::find_live_visible()`. A count of any other id is left out,
+///   whether its record is a draft, hidden, in the trash or gone, and the next
+///   record takes its place.
+/// - `id`: the id column of the records' table.
+/// - `title`: its title column.
+/// - `periods`: the days to add up, from the app clock's "now".
+///
+/// A record without a read in a period is not in its list. The primary key
+/// begins with the day, so a period is one range of the index.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn most_read<E>(
+    db: &DatabaseConnection,
+    resource: Resource,
+    visible: Select<E>,
+    id: E::Column,
+    title: E::Column,
+    periods: ReadPeriods,
+) -> ModelResult<MostRead>
+where
+    E: EntityTrait,
+{
+    let txn = list_page::begin_snapshot(db).await?;
+    let short = ranking(&txn, resource, visible.clone(), id, title, periods.short).await?;
+    let long = ranking(&txn, resource, visible, id, title, periods.long).await?;
+    // A read-only transaction has nothing to keep; the commit ends it.
+    txn.commit().await?;
+    Ok(MostRead { short, long })
+}
+
+/// The list of one period of [`most_read`].
+///
+/// - `db`: the snapshot to read in.
+/// - `resource`, `visible`, `id`, `title`: as for [`most_read`].
+/// - `days`: the days to add up.
+async fn ranking<C, E>(
+    db: &C,
+    resource: Resource,
+    visible: Select<E>,
+    id: E::Column,
+    title: E::Column,
+    days: LastDays,
+) -> ModelResult<Vec<RecordReads>>
+where
+    C: ConnectionTrait,
+    E: EntityTrait,
+{
+    let counts = E::belongs_to(Entity).from(id).to(Column::ResourceId).into();
+    let rows = visible
+        .join(JoinType::InnerJoin, counts)
+        .filter(Column::Resource.eq(resource.name()))
+        .filter(Column::Day.gte(days.from()))
+        .filter(Column::Day.lt(days.until()))
+        .select_only()
+        .column_as(id, "id")
+        .column_as(title, "title")
+        .expr_as(
+            Expr::cust_with_values(SHOWN_READS_SQL, [LARGEST_READS]),
+            "reads",
+        )
+        .group_by(id)
+        .group_by(title)
+        .order_by(Expr::cust(READS_SQL), Order::Desc)
+        .order_by(
+            Expr::cust_with_expr("$1 COLLATE hu_icu", title.into_simple_expr()),
+            Order::Asc,
+        )
+        .order_by_asc(id)
+        .limit(MOST_READ_ROWS)
+        .into_model::<ReadsRow>()
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| RecordReads {
+            id: row.id,
+            title: row.title,
+            reads: row.reads,
+        })
+        .collect())
+}
+
+/// One record of a [`ranking`] as the database groups it.
+#[derive(Debug, FromQueryResult)]
+struct ReadsRow {
+    /// The record's id.
+    id: i64,
+    /// Its title.
+    title: String,
+    /// Its reads, at most [`LARGEST_READS`].
+    reads: i64,
 }
 
 #[cfg(test)]

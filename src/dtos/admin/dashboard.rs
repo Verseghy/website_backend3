@@ -14,15 +14,18 @@ use ts_rs::TS;
 
 use crate::{
     domain::{
-        dashboard::{NamedCount, PostStatistics, Ranking, WaitingDraft, WaitingDrafts},
+        dashboard::{
+            CanteenCoverage, EditsPerUser, MostRead, NamedCount, PostStatistics, Ranking,
+            RecordReads, UncoveredWeek, UserEdits, WaitingDraft, WaitingDrafts,
+        },
         date_text::DateTextError,
         media_storage::{Measurement, MediaStorage, PlaceFigures, PlaceKind},
     },
-    dtos::shared::CalendarDate,
+    dtos::{admin::canteen_weeks::CanteenWeekRef, shared::CalendarDate},
 };
 
-/// The dashboard as the signed-in account may see it: a section that needs a
-/// permission which the account lacks is left out.
+/// The dashboard as the signed-in account may see it: a section that asks for a
+/// permission or a role which the account lacks is left out.
 // The doc comment above is exported into the TypeScript binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
@@ -32,11 +35,30 @@ pub struct DashboardResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub waiting_drafts: Option<WaitingDraftsResponse>,
+    /// The weekdays of the next two weeks without a canteen day: with
+    /// `edit canteens`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canteen_coverage: Option<CanteenCoverageResponse>,
     /// The published posts of the last twelve months, counted: with
     /// `edit posts`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub post_statistics: Option<PostStatisticsResponse>,
+    /// The posts that the public API is asked for most: with `edit posts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub most_read_posts: Option<MostReadResponse>,
+    /// The information pages that the public API is asked for most: with
+    /// `edit pages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub most_read_pages: Option<MostReadResponse>,
+    /// How often each person changed the site's content: for the `admin` role
+    /// only, whatever extra permissions another account has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edits_per_user: Option<EditsPerUserResponse>,
     /// What each folder of the uploads volume holds: with `manage media`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -120,6 +142,93 @@ pub struct NamedCountResponse {
     /// Its posts.
     #[ts(type = "number")]
     pub posts: i64,
+}
+
+/// The weekdays, Monday to Friday, that have no canteen day, among today and
+/// the thirteen days after it in Budapest. A canteen day in the trash does not
+/// cover its date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct CanteenCoverageResponse {
+    /// The first day looked at, today.
+    pub first: CalendarDate,
+    /// The last day looked at.
+    pub last: CalendarDate,
+    /// The weeks with a missing weekday, the nearest first; empty when none is
+    /// missing.
+    pub weeks: Vec<UncoveredWeekResponse>,
+}
+
+/// The weekdays of one week that have no canteen day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct UncoveredWeekResponse {
+    /// The ISO week, as the address of the week editor names it.
+    pub week: CanteenWeekRef,
+    /// The days without a canteen day, in order; never empty.
+    pub days: Vec<CalendarDate>,
+}
+
+/// The posts, or the information pages, that the public API is asked for
+/// most, among those that the public website shows now. The numbers count
+/// requests, not visitors: the website may ask twice for one view, and search
+/// engines ask too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MostReadResponse {
+    /// At most ten of the last 7 days, today included, the most read first,
+    /// and those with as many reads by title.
+    pub last_7_days: Vec<RecordReadsResponse>,
+    /// The same of the last 30 days.
+    pub last_30_days: Vec<RecordReadsResponse>,
+}
+
+/// How often the public API was asked for one record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct RecordReadsResponse {
+    /// The record's id.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// Its title.
+    pub title: String,
+    /// Its reads, at least one. A number above 2^53 − 1 is sent as that one.
+    #[ts(type = "number")]
+    pub reads: i64,
+}
+
+/// How often each person changed the site's content in the last 90 days. What
+/// one request did is one edit, and the images that a save uploads beside it
+/// are no edits of their own; signing in, the accounts and the media library do
+/// not count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct EditsPerUserResponse {
+    /// At most ten people, the one with the most edits in the last 90 days
+    /// first.
+    pub rows: Vec<UserEditsResponse>,
+    /// How many more people have at least one edit in these days.
+    #[ts(type = "number")]
+    pub others: i64,
+}
+
+/// How often one person changed the site's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct UserEditsResponse {
+    /// The account's id, by which the activity log filters.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The account's name, as the activity log shows it.
+    pub name: String,
+    /// Whether the account is still in use: active and not in the trash.
+    pub active: bool,
+    /// Its edits in the last 90 days, today included.
+    #[ts(type = "number")]
+    pub last_90_days: i64,
+    /// Those of them in the last 30 days, today included.
+    #[ts(type = "number")]
+    pub last_30_days: i64,
 }
 
 /// What the daily scan of the uploads volume has left. Before the first scan
@@ -293,6 +402,106 @@ impl From<Ranking> for RankingResponse {
     }
 }
 
+impl TryFrom<UncoveredWeek> for UncoveredWeekResponse {
+    type Error = DateTextError;
+
+    /// The wire form of one week of the canteen coverage.
+    ///
+    /// - `week`: the week with its missing days.
+    ///
+    /// # Errors
+    ///
+    /// [`DateTextError::YearOutOfRange`], as for the post statistics.
+    fn try_from(week: UncoveredWeek) -> Result<Self, Self::Error> {
+        Ok(Self {
+            week: CanteenWeekRef {
+                iso_year: week.iso_year,
+                iso_week: week.iso_week,
+            },
+            days: week
+                .days
+                .into_iter()
+                .map(CalendarDate::new)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl TryFrom<CanteenCoverage> for CanteenCoverageResponse {
+    type Error = DateTextError;
+
+    /// The wire form of the canteen coverage.
+    ///
+    /// - `coverage`: the coverage.
+    ///
+    /// # Errors
+    ///
+    /// [`DateTextError::YearOutOfRange`], as for the post statistics.
+    fn try_from(coverage: CanteenCoverage) -> Result<Self, Self::Error> {
+        Ok(Self {
+            first: CalendarDate::new(coverage.first)?,
+            last: CalendarDate::new(coverage.last)?,
+            weeks: coverage
+                .weeks
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl From<RecordReads> for RecordReadsResponse {
+    /// The wire form of one row of the most-read records.
+    ///
+    /// - `record`: the row.
+    fn from(record: RecordReads) -> Self {
+        Self {
+            id: record.id,
+            title: record.title,
+            reads: record.reads,
+        }
+    }
+}
+
+impl From<MostRead> for MostReadResponse {
+    /// The wire form of the most-read posts, or pages.
+    ///
+    /// - `records`: the two lists.
+    fn from(records: MostRead) -> Self {
+        Self {
+            last_7_days: records.short.into_iter().map(Into::into).collect(),
+            last_30_days: records.long.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<UserEdits> for UserEditsResponse {
+    /// The wire form of one person's edits.
+    ///
+    /// - `person`: the person with the two numbers.
+    fn from(person: UserEdits) -> Self {
+        Self {
+            id: person.id,
+            name: person.name,
+            active: person.active,
+            last_90_days: person.long,
+            last_30_days: person.short,
+        }
+    }
+}
+
+impl From<EditsPerUser> for EditsPerUserResponse {
+    /// The wire form of the edits per user.
+    ///
+    /// - `edits`: the people with their edits.
+    fn from(edits: EditsPerUser) -> Self {
+        Self {
+            rows: edits.rows.into_iter().map(Into::into).collect(),
+            others: edits.others,
+        }
+    }
+}
+
 impl TryFrom<PostStatistics> for PostStatisticsResponse {
     type Error = DateTextError;
 
@@ -339,7 +548,11 @@ mod tests {
     fn a_section_that_the_account_may_not_see_is_left_out() {
         let nothing = DashboardResponse {
             waiting_drafts: None,
+            canteen_coverage: None,
             post_statistics: None,
+            most_read_posts: None,
+            most_read_pages: None,
+            edits_per_user: None,
             media_storage: None,
         };
         assert_eq!(serde_json::to_value(nothing).expect("json"), json!({}));
@@ -383,7 +596,11 @@ mod tests {
         };
         let response = DashboardResponse {
             waiting_drafts: Some(drafts.into()),
+            canteen_coverage: None,
             post_statistics: Some(statistics.try_into().expect("the months")),
+            most_read_posts: None,
+            most_read_pages: None,
+            edits_per_user: None,
             media_storage: Some(MediaStorage::default().into()),
         };
         assert_eq!(
@@ -410,6 +627,106 @@ mod tests {
                     "labels": {"rows": [], "others": 0},
                 },
                 "media_storage": {"measurement": null, "failed_at": null},
+            })
+        );
+    }
+
+    #[test]
+    fn the_canteen_coverage_has_the_documented_form() {
+        let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).expect("a day");
+        let coverage = CanteenCoverage {
+            first: day(2026, 12, 26),
+            last: day(2027, 1, 8),
+            weeks: vec![UncoveredWeek {
+                iso_year: 2026,
+                iso_week: 53,
+                days: vec![day(2026, 12, 31), day(2027, 1, 1)],
+            }],
+        };
+        let response = CanteenCoverageResponse::try_from(coverage).expect("the days");
+        assert_eq!(
+            serde_json::to_value(response).expect("json"),
+            json!({
+                "first": "2026-12-26",
+                "last": "2027-01-08",
+                "weeks": [{
+                    "week": {"iso_year": 2026, "iso_week": 53},
+                    "days": ["2026-12-31", "2027-01-01"],
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn a_covered_day_outside_the_wire_form_is_an_error() {
+        let day = |year| NaiveDate::from_ymd_opt(year, 1, 1).expect("a day");
+        let week = |year| UncoveredWeek {
+            iso_year: year,
+            iso_week: 1,
+            days: vec![day(year)],
+        };
+        for coverage in [
+            CanteenCoverage {
+                first: day(9999),
+                last: day(10_000),
+                weeks: vec![],
+            },
+            CanteenCoverage {
+                first: day(9999),
+                last: day(9999),
+                weeks: vec![week(10_000)],
+            },
+        ] {
+            assert!(CanteenCoverageResponse::try_from(coverage).is_err());
+        }
+    }
+
+    #[test]
+    fn the_most_read_records_have_the_documented_form() {
+        let record = |id, reads| RecordReads {
+            id,
+            title: "Nyílt nap".to_owned(),
+            reads,
+        };
+        let records = MostRead {
+            short: vec![record(7, 3)],
+            long: vec![record(7, 40), record(9, 12)],
+        };
+        assert_eq!(
+            serde_json::to_value(MostReadResponse::from(records)).expect("json"),
+            json!({
+                "last_7_days": [{"id": 7, "title": "Nyílt nap", "reads": 3}],
+                "last_30_days": [
+                    {"id": 7, "title": "Nyílt nap", "reads": 40},
+                    {"id": 9, "title": "Nyílt nap", "reads": 12},
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn the_edits_per_user_have_the_documented_form() {
+        let edits = EditsPerUser {
+            rows: vec![UserEdits {
+                id: 3,
+                name: "Minta Mária".to_owned(),
+                active: false,
+                long: 12,
+                short: 4,
+            }],
+            others: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(EditsPerUserResponse::from(edits)).expect("json"),
+            json!({
+                "rows": [{
+                    "id": 3,
+                    "name": "Minta Mária",
+                    "active": false,
+                    "last_90_days": 12,
+                    "last_30_days": 4,
+                }],
+                "others": 2,
             })
         );
     }

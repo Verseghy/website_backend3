@@ -17,9 +17,11 @@
 //!
 //! The action list is extensible: a later ADR adds an action as a new
 //! variant here, in [`Action::ALL`], and in a migration that replaces the
-//! `action` CHECK of the table (ADR 0009, "Column types"). Nothing else
-//! matches on the full list, and the model test that compares the CHECK
-//! with [`Action::ALL`] fails until all three agree.
+//! `action` CHECK of the table (ADR 0009, "Column types"). The model
+//! test that compares the CHECK with [`Action::ALL`] fails until all three
+//! agree. One rule matches on the full list and does not compile without the
+//! new variant: whether the dashboard counts it as an edit
+//! (`super::dashboard::counts_as_edit`).
 
 use std::{fmt, str::FromStr};
 
