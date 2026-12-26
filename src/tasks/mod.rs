@@ -6,8 +6,8 @@
 //! database work inside [`crate::models::task_lock::with_task_lock`], which
 //! skips the run while another run holds the task's lock. The skipped run
 //! exits with 0 (ADR 0016 §4; recipe 6 of the backend3 skill), but for
-//! `compare_import_reports` (ADR 0123) and `smoke_public_api` (ADR 0143,
-//! Proposed), which fail then.
+//! `compare_import_reports` (ADR 0123) and `smoke_public_api` (ADR 0143),
+//! which fail then.
 //! `tests/architecture.rs` fails for a task whose `impl Task` does not call
 //! the helper under the name the task registers.
 //!
@@ -71,7 +71,7 @@
 //! server that its argument names, over HTTP and with `GET` alone, and writes
 //! nothing but its report, so it can run at any time. It exits with 0 only
 //! when every check passed, so a run that another one kept from checking fails
-//! too (ADR 0143, Proposed).
+//! too (ADR 0143).
 
 pub mod compare_import_reports;
 pub mod content_normalize;

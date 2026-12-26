@@ -1,6 +1,6 @@
 # 0016. No Redis: in-memory cache, Postgres queue, CronJob tasks
 
-- Status: Amended by [0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) (2026-12-08), by [0075](0075-loco-s-job-queue-table-set-up-after-the-migrations.md) (2026-12-10), by [0123](0123-a-skipped-comparison-of-import-reports-fails.md) (2026-12-23) and by [0130](0130-a-share-of-the-database-pool-for-the-public-searches.md) (2026-12-24)
+- Status: Amended by [0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) (2026-12-08), by [0075](0075-loco-s-job-queue-table-set-up-after-the-migrations.md) (2026-12-10), by [0123](0123-a-skipped-comparison-of-import-reports-fails.md) (2026-12-23), by [0130](0130-a-share-of-the-database-pool-for-the-public-searches.md) (2026-12-24) and by [0143](0143-a-skipped-smoke-run-fails.md) (2026-12-26)
 - Decision questions: Q18
 
 ## Context

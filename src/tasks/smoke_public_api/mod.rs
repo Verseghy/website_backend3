@@ -20,9 +20,9 @@
 //! when a check failed, when one could not look at everything (an empty site
 //! has nothing to check), and when another run holds the task lock. Such a
 //! run has checked nothing: it prints a line that starts with `SKIPPED` and
-//! fails (ADR 0143, Proposed and awaiting the maintainer; it would amend ADR
-//! 0016 §4 for this task, as ADR 0123 did for `compare_import_reports`). The
-//! last line of a run that asked the server starts with `PASSED` or `FAILED`.
+//! fails (ADR 0143, which amends ADR 0016 §4 for this task, as ADR 0123 did
+//! for `compare_import_reports`). The last line of a run that asked the
+//! server starts with `PASSED` or `FAILED`.
 //!
 //! **It only reads.** It sends `GET` requests, slowly, one at a time
 //! ([`client`]). It writes the two files of its report, and nothing to any

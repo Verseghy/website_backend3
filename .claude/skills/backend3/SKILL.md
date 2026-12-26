@@ -1197,7 +1197,7 @@ apart (ADR 0016 §4).
    run that finds the lock held exits 0. The two exceptions are
    `compare_import_reports` and `smoke_public_api`, which fail then, because
    their exit code 0 says that two reports are equal (ADR 0123) and that
-   every check passed (ADR 0143, Proposed); another one needs an ADR of its
+   every check passed (ADR 0143); another one needs an ADR of its
    own. Lock under the registered name, and never take an advisory lock by
    hand. Write the call in the body of the `impl Task for <Type>` that
    `cargo loco generate task` writes, with

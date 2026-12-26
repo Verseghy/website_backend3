@@ -576,7 +576,7 @@ cargo loco task smoke_public_api base_url:http://localhost:5150 \
 
 It exits with 0 when every check passed, and for nothing else: a check that
 had nothing to look at is `NOT RUN` and fails the run, as a run does that
-finds its lock held (ADR 0143, Proposed). It can send `GET` only, follows no
+finds its lock held (ADR 0143). It can send `GET` only, follows no
 redirect and cannot be told to accept a bad certificate. Its output, its log and its
 report hold names of checks, counts, routes, status codes and ids of posts,
 never a value of an answer: a new line of it keeps that rule

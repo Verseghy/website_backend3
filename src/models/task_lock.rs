@@ -92,8 +92,7 @@ pub enum TaskLockOutcome<T> {
 /// `ProbeTask` in `tests/models/task_lock.rs` is a complete example. Only
 /// `compare_import_reports` and `smoke_public_api` return an error for
 /// [`TaskLockOutcome::AlreadyRunning`], because their exit code 0 says that two
-/// reports are equal (ADR 0123) and that every check passed (ADR 0143,
-/// Proposed).
+/// reports are equal (ADR 0123) and that every check passed (ADR 0143).
 ///
 /// # Errors
 ///
