@@ -26,7 +26,6 @@ import { LOADED_REVISION } from "@/data-provider/loaded-revision"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import {
-  AFTER_NAVIGATION,
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
@@ -131,7 +130,7 @@ const notice = (number: number) =>
  * @param color - the expected colour.
  */
 async function expectForm(name: string, color: string): Promise<void> {
-  await waitFor(() => expect(nameInput()).toHaveValue(name), AFTER_NAVIGATION)
+  await waitFor(() => expect(nameInput()).toHaveValue(name))
   await waitFor(() => expect(colourInput()).toHaveValue(color))
 }
 

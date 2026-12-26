@@ -31,7 +31,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 /** An invented issue with a cover, hidden. */
 const ISSUE: DiaktollIssueResponse = {
@@ -349,7 +349,7 @@ describe("creating an issue", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/diaktoll_issues")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual([
       [
         "POST /diaktoll-issues",

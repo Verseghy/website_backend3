@@ -13,7 +13,6 @@ import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
@@ -172,7 +171,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=ASC"
       )
-    }, AFTER_NAVIGATION)
+    })
 
     await userEvent.click(
       screen.getByRole("button", { name: hu.resources.labels.fields.color })
@@ -181,7 +180,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=DESC"
       )
-    }, AFTER_NAVIGATION)
+    })
 
     // Another column sorts A to Zs again. That page may come from ra-core's
     // cache, so the list's address says what it shows.
@@ -195,7 +194,7 @@ describe("the „Címkék” list", () => {
         shown.get("order"),
         shown.get("page"),
       ]).toEqual(["name", "ASC", "1"])
-    }, AFTER_NAVIGATION)
+    })
     // Every request asked for one of the two sortable fields of the
     // server's allow-list (domain::labels::LIST), never for `id` alone.
     for (const query of api.listQueries()) {
@@ -212,9 +211,7 @@ describe("the „Címkék” list", () => {
     await userEvent.click(
       screen.getByRole("button", { name: hu.ra.navigation.next })
     )
-    expect(
-      await screen.findByText("Próbacímke 26", undefined, AFTER_NAVIGATION)
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Próbacímke 26")).toBeInTheDocument()
     expect(api.listQueries()).toContain("page=2&perPage=25&sort=name&order=ASC")
     expect(screen.getByText("26–30 / 30")).toBeInTheDocument()
     expect(screen.queryByText("Próbacímke 01")).toBeNull()
@@ -228,7 +225,7 @@ describe("the „Címkék” list", () => {
     await userEvent.type(box, "ünnep %")
     await waitFor(() => {
       expect(api.listQueries()).toContain(`${FIRST_PAGE}&q=%C3%BCnnep+%25`)
-    }, AFTER_NAVIGATION)
+    })
 
     await userEvent.click(
       screen.getByRole("button", { name: hu.ra.action.clear_search })
@@ -239,7 +236,7 @@ describe("the „Címkék” list", () => {
     await waitFor(() => {
       const shown = new URLSearchParams(router.state.location.search)
       expect([shown.get("filter"), shown.get("page")]).toEqual(["{}", "1"])
-    }, AFTER_NAVIGATION)
+    })
   })
 
   it("says in Hungarian why the server refused a search term", async () => {

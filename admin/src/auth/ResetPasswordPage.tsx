@@ -13,8 +13,10 @@
  * again.
  *
  * The server decides whether the link and the password are good. Its refusal
- * of the password is shown at the input, and every other one above the form,
- * which stays: a busy server or a lock passes, and the link still works then.
+ * of the password is shown at the input, unless the password was corrected
+ * while the request was under way (`refused-input.ts`), and every other one
+ * above the form, which stays: a busy server or a lock passes, and the link
+ * still works then.
  */
 import { useState, type ReactNode } from "react"
 import { useNotifyIsFormInvalid } from "ra-core"
@@ -31,7 +33,8 @@ import { useT } from "@/i18n/keys"
 import { SourceLink } from "@/source-link/SourceLink"
 
 import { ChangePasswordError, RESET_PASSWORD_FAILED_KEY } from "./auth-provider"
-import { NewPasswordInputs } from "./ChangePasswordPage"
+import { NewPasswordInputs, PASSWORD_LABELS } from "./ChangePasswordPage"
+import { showRefusedInput } from "./refused-input"
 import { SIGN_IN_PATH } from "./sign-in-navigation"
 
 /** The client route of the page, relative to the admin basename. */
@@ -136,10 +139,10 @@ function ResetPasswordForm({ token, resetPassword }: ResetPasswordFormProps) {
   const text = (message: UiMessage) =>
     message.kind === "key" ? t(message.key, message.values) : message.text
 
-  const save = form.handleSubmit(async ({ new_password }) => {
+  const save = form.handleSubmit(async (values) => {
     setFailure(null)
     try {
-      await resetPassword({ token, new_password })
+      await resetPassword({ token, new_password: values.new_password })
       setDone(true)
     } catch (error) {
       if (!(error instanceof ChangePasswordError)) {
@@ -147,9 +150,15 @@ function ResetPasswordForm({ token, resetPassword }: ResetPasswordFormProps) {
       } else if (error.field === null) {
         setFailure(error.display)
       } else {
-        // Already a sentence, as in `ChangePasswordPage.tsx`.
-        const message = text(error.display)
-        form.setError(error.field, { type: "server", message })
+        showRefusedInput({
+          form,
+          sent: values,
+          field: error.field,
+          label: PASSWORD_LABELS[error.field],
+          display: error.display,
+          translate: t,
+          report: setFailure,
+        })
       }
     }
   })

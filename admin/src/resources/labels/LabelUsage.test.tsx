@@ -19,7 +19,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { AccessAction } from "@/bindings/AccessAction"
 import { hu } from "@/i18n/hu"
 import {
-  AFTER_NAVIGATION,
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
@@ -104,7 +103,7 @@ function mount(entry = "/admin/labels") {
  * @returns the queries of the row, once it is shown.
  */
 async function rowOf(name: string) {
-  const cell = await screen.findByRole("cell", { name }, AFTER_NAVIGATION)
+  const cell = await screen.findByRole("cell", { name })
   return within(cell.closest("tr") as HTMLElement)
 }
 
@@ -238,7 +237,7 @@ describe("the question of a label's delete", () => {
 
   it("warns on the edit page too", async () => {
     const { api } = mount("/admin/labels/2")
-    await screen.findByRole("textbox", { name: /^Név/ }, AFTER_NAVIGATION)
+    await screen.findByRole("textbox", { name: /^Név/ })
     await userEvent.click(await screen.findByRole("button", { name: DELETE }))
     const dialog = within(await screen.findByRole("dialog"))
     expect(await dialog.findByText(livePosts(12))).toBeInTheDocument()

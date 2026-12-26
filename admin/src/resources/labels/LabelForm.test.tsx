@@ -15,7 +15,6 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
@@ -142,16 +141,10 @@ describe("creating a label", () => {
     await click(save_and_back)
     // Before the list: the notice is gone after four seconds.
     expect(
-      await screen.findByText(
-        hu.ra.notification.created,
-        undefined,
-        AFTER_NAVIGATION
-      )
+      await screen.findByText(hu.ra.notification.created)
     ).toBeInTheDocument()
     await arrivedAt(router, "/admin/labels")
-    expect(
-      await screen.findByText("Sport", undefined, AFTER_NAVIGATION)
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Sport")).toBeInTheDocument()
     expect(api.saves).toEqual([
       { request: "POST /labels", body: { name: "Sport", color: "#43A047" } },
     ])
@@ -169,19 +162,11 @@ describe("creating a label", () => {
     await fill("Sport", "#43A047")
     await click(save_and_edit)
     // Before the next page: the notice is gone after four seconds.
+    expect(await screen.findAllByText(hu.ra.notification.created)).toHaveLength(
+      1
+    )
     expect(
-      await screen.findAllByText(
-        hu.ra.notification.created,
-        undefined,
-        AFTER_NAVIGATION
-      )
-    ).toHaveLength(1)
-    expect(
-      await screen.findByRole(
-        "heading",
-        { name: "Címke szerkesztése: Sport" },
-        AFTER_NAVIGATION
-      )
+      await screen.findByRole("heading", { name: "Címke szerkesztése: Sport" })
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/labels/3")
   })
@@ -242,9 +227,7 @@ describe("editing a label", () => {
     await fill("Rövid", "#1E88E5")
     await click(save_and_back)
     await arrivedAt(router, "/admin/labels")
-    expect(
-      await screen.findByText("Rövid", undefined, AFTER_NAVIGATION)
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Rövid")).toBeInTheDocument()
     // The record's id stays out of the body: the server refuses it (SHR-10).
     // The version is the one that the fake API gave the label (ADR 0064).
     expect(api.saves).toEqual([
@@ -307,11 +290,7 @@ describe("editing a label", () => {
     await fill("Hírek és események", "#E53935")
     await click(save_and_new)
     expect(
-      await screen.findByRole(
-        "heading",
-        { name: "Címke létrehozása" },
-        AFTER_NAVIGATION
-      )
+      await screen.findByRole("heading", { name: "Címke létrehozása" })
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/labels/create")
     expect(await nameInput()).toHaveValue("")

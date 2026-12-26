@@ -35,7 +35,6 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { AFTER_NAVIGATION } from "@/test/labels-admin"
 
 /** What every invented item shares. */
 const BASE = {
@@ -554,7 +553,7 @@ describe("the „Információk menü” tree", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/menu_items")
-    }, AFTER_NAVIGATION)
+    })
     for (const call of consoleError.mock.calls) {
       expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
     }
@@ -644,7 +643,7 @@ describe("the „Információk menü” tree", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/menu_items")
-    }, AFTER_NAVIGATION)
+    })
     for (const call of consoleError.mock.calls) {
       expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
     }

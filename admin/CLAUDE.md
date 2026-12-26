@@ -369,17 +369,19 @@ ADR 0005 (bindings) before changing anything here.
   into the form, except in the fields that changed since the press, which stay
   unsaved for the next save. A refusal of such a save follows one rule
   (`src/resources/refused-values.ts`), also on „Fiókom”, in its two-factor
-  forms and in the week editor below: an input that still holds what was
-  refused shows it, at its row's new place if the rows of its list were moved,
-  and a refusal of a value that was corrected meanwhile is told in a notice
-  that names the input, never at it. A field that the server judges together
-  with another one, such as an event's end with its start, stands in
-  `JUDGED_WITH` there: a change of either counts as a correction. The notice
-  takes the input's name from `resources.<resource>.fields`; a form whose
-  input has a label of its own names it in `ResourceForm`'s `ownLabels`. The
-  button of a save says which it is, with `staysOnPage` in the save's callbacks
-  (`src/resources/save-callbacks.ts`); a save that says nothing leads away, as
-  Enter in an input does. The week editor
+  forms, on the pages that set a password and in the week editor below: an
+  input that still holds what was refused shows it, at its row's new place if
+  the rows of its list were moved, and a refusal of a value that was corrected
+  meanwhile is told in a notice that names the input, never at it. A field that
+  the server judges together with another one, such as an event's end with its
+  start, stands in `JUDGED_WITH` there: a change of either counts as a
+  correction. The notice takes the input's name from
+  `resources.<resource>.fields`; a form whose input has a label of its own names
+  it in `ResourceForm`'s `ownLabels`. The two-factor forms and the password
+  pages, which have no „Mentés” button, have a notice that speaks of sending
+  (`src/auth/refused-input.ts`). The button of a save says which it is, with
+  `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
+  save that says nothing leads away, as Enter in an input does. The week editor
   „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save
   puts the answer into the form itself, except in the rows that changed
   meanwhile (`weekValuesAfterSave` of
