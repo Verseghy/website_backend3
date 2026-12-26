@@ -1,8 +1,8 @@
 //! The dashboard's figures through the process's cache (ADR 0019 §6, ADR 0016
 //! §2; parity NEW-12): a model module without an entity, because the sections
 //! read different tables. The SQL of each section stands with the model of its
-//! table (`super::posts` so far); what is cached, under which key and for how
-//! long is `crate::domain::dashboard`.
+//! table (`super::posts`, `super::media_storage`); what is cached, under which
+//! key and for how long is `crate::domain::dashboard`.
 //!
 //! Why a cache: ADR 0019 §6 asks for it. The figures are aggregates over whole
 //! tables that every signed-in editor's landing page reads, and nobody needs
@@ -29,9 +29,13 @@ use loco_rs::{cache::Cache, model::ModelResult};
 use sea_orm::DatabaseConnection;
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::posts;
-use crate::domain::dashboard::{
-    CACHE_TTL, PostStatistics, StatisticsWindow, WAITING_DRAFTS_KEY, WaitingDrafts,
+use super::{media_storage as storage, posts};
+use crate::domain::{
+    dashboard::{
+        CACHE_TTL, MEDIA_STORAGE_KEY, PostStatistics, StatisticsWindow, WAITING_DRAFTS_KEY,
+        WaitingDrafts,
+    },
+    media_storage::MediaStorage,
 };
 
 /// The value of `key`: the cached one, or what `read` answers, which is then
@@ -111,4 +115,18 @@ pub async fn post_statistics(
 /// A database error.
 pub async fn waiting_drafts(db: &DatabaseConnection, cache: &Cache) -> ModelResult<WaitingDrafts> {
     cached(cache, WAITING_DRAFTS_KEY, posts::Model::waiting_drafts(db)).await
+}
+
+/// What the last scans of the uploads volume have left ([`storage::read_media_storage`]).
+/// The scan itself is a daily job; a new one shows once the cached figures
+/// expire.
+///
+/// - `db`: the pool.
+/// - `cache`: the application's cache, `ctx.cache`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn media_storage(db: &DatabaseConnection, cache: &Cache) -> ModelResult<MediaStorage> {
+    cached(cache, MEDIA_STORAGE_KEY, storage::read_media_storage(db)).await
 }

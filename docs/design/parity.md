@@ -325,7 +325,7 @@ These are capabilities that other decisions add. They do not map onto a single l
 | NEW-09 | TOTP two-factor login with recovery codes | new | [0006] | Available to every account, mandatory for none |
 | NEW-10 | Account lifecycle: active flag, bulk deactivate, last login shown | new | [0006] | Deactivated users keep their authorship and history |
 | NEW-11 | Canteen week editor: ISO week, Monday-Friday rows, pickers grouped by course | new | [0018] | Inline dish creation; duplicate names shown with usage counts. What is picked or taken off while the week is being saved stays, for the next save (research: DECISIONS R89 (D406)); a refusal of a day that was changed meanwhile is told in a notice that names the day. |
-| NEW-12 | Dashboard usage statistics: posts per month, author and label; drafts waiting; edits per user; canteen coverage; media storage | new | [0019] | Each widget is gated by a permission |
+| NEW-12 | Dashboard usage statistics: posts per month, author and label; drafts waiting; edits per user; canteen coverage; media storage | new | [0019] | Each widget is gated by a permission. The uploads volume is measured once a day, by a job that a daily CronJob queues with `backend3-cli task enqueue_media_storage_scan` (ADR 0016). |
 | NEW-13 | Self-hosted read counter for public post and page reads | new | [0019] | Daily counts only. No cookies, IP addresses or user agents. Counted by the final answer, `200` or `304`, and written every 60 seconds and at shutdown (public-api.md §15). The dashboard shows them with NEW-12. |
 | NEW-14 | Automatic image optimisation on upload | new | [0015] | Visually lossless re-encode (about q85) and metadata strip. Format, dimensions, URL and extension stay the same. |
 

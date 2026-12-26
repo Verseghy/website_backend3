@@ -1,13 +1,15 @@
 /**
  * A horizontal bar chart of the dashboard that is a table (ADR 0019 §6): one
- * row for each month, author or label, with its number of posts and a bar as
- * long as the number.
+ * row for each month, author, label or folder, with its number and a bar as
+ * long as the number. A table may have a third column with something else about
+ * each row, which no bar shows.
  *
  * Why no chart library: the admin has none, and a drawing would need a table
  * beside it anyway, since a screen reader cannot read a drawing. Here the
  * table is the chart. The bars are decoration, hidden from a screen reader,
  * and the number stands beside each, so nothing needs a pointer or an eye for
- * colours. All bars have one colour, because they count the same thing.
+ * colours. All bars of a table have one colour, because they measure the same
+ * thing.
  */
 import { useId } from "react"
 
@@ -19,8 +21,11 @@ export interface BarTableProps {
   readonly title: string
   /** What the rows are, the header of the first column, for a screen reader. */
   readonly rowHeader: string
-  /** What is counted, the header of the second column, for a screen reader. */
-  readonly countHeader: string
+  /** What is measured, the header of the second column, for a screen reader. */
+  readonly valueHeader: string
+  /** The header of the third column, the rows' `detail`, for a screen reader;
+   * without it the table has two columns. */
+  readonly detailHeader?: string
   /** The rows, in the order to show them. */
   readonly rows: readonly BarRow[]
   /** What stands in place of the table without a row. */
@@ -38,7 +43,8 @@ export interface BarTableProps {
 export function BarTable({
   title,
   rowHeader,
-  countHeader,
+  valueHeader,
+  detailHeader,
   rows,
   empty,
   note,
@@ -57,11 +63,14 @@ export function BarTable({
           <thead className="sr-only">
             <tr>
               <th scope="col">{rowHeader}</th>
-              <th scope="col">{countHeader}</th>
+              <th scope="col">{valueHeader}</th>
+              {detailHeader === undefined ? null : (
+                <th scope="col">{detailHeader}</th>
+              )}
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ key, name, posts }, index) => (
+            {rows.map(({ key, name, value, text, detail }, index) => (
               <tr key={key}>
                 <th
                   scope="row"
@@ -81,10 +90,15 @@ export function BarTable({
                       />
                     </div>
                     <span className="min-w-6 text-right tabular-nums">
-                      {posts}
+                      {text ?? value}
                     </span>
                   </div>
                 </td>
+                {detailHeader === undefined ? null : (
+                  <td className="w-22 py-1 pl-3 text-right text-muted-foreground tabular-nums">
+                    {detail}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

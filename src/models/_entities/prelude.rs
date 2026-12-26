@@ -12,6 +12,8 @@ pub use super::events::Entity as Events;
 pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
 pub use super::login_throttle_addresses::Entity as LoginThrottleAddresses;
+pub use super::media_storage_folders::Entity as MediaStorageFolders;
+pub use super::media_storage_scans::Entity as MediaStorageScans;
 pub use super::menu_items::Entity as MenuItems;
 pub use super::notices::Entity as Notices;
 pub use super::pages::Entity as Pages;

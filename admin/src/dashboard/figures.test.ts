@@ -5,16 +5,16 @@ import { describe, expect, it } from "vitest"
 import { barLengths, type BarRow } from "./figures"
 
 /**
- * Rows with these numbers of posts.
+ * Rows with these numbers.
  *
- * @param posts - the numbers.
+ * @param values - the numbers.
  * @returns one row for each.
  */
-function rows(...posts: number[]): BarRow[] {
-  return posts.map((count, index) => ({
+function rows(...values: number[]): BarRow[] {
+  return values.map((value, index) => ({
     key: index,
     name: `${String(index)}.`,
-    posts: count,
+    value,
   }))
 }
 
@@ -28,20 +28,20 @@ describe("barLengths", () => {
     expect(barLengths(input)).toEqual(expected)
   })
 
-  it("are in proportion to the posts, from nothing to the whole width", () => {
+  it("are in proportion to the numbers, from nothing to the whole width", () => {
     fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: 100_000 }), { minLength: 1 }),
-        (posts) => {
-          const lengths = barLengths(rows(...posts))
-          const most = Math.max(...posts)
-          expect(lengths).toHaveLength(posts.length)
-          posts.forEach((count, index) => {
+        (values) => {
+          const lengths = barLengths(rows(...values))
+          const most = Math.max(...values)
+          expect(lengths).toHaveLength(values.length)
+          values.forEach((value, index) => {
             const length = lengths[index]
             expect(length).toBeGreaterThanOrEqual(0)
             expect(length).toBeLessThanOrEqual(100)
-            expect(length === 0).toBe(count === 0)
-            expect(length === 100).toBe(count === most && most > 0)
+            expect(length === 0).toBe(value === 0)
+            expect(length === 100).toBe(value === most && most > 0)
           })
         }
       )

@@ -2,14 +2,19 @@
  * The pure rules of the dashboard's bars (`./BarTable.tsx`).
  */
 
-/** One bar: what it counts, and how many posts that is. */
+/** One bar: what it is about, and the number that it stands for. */
 export interface BarRow {
-  /** What tells the row apart in its table: a record's id, or a month. */
+  /** What tells the row apart in its table, such as a record's id or a month. */
   readonly key: string | number
   /** The row's name, as the reader sees it. */
   readonly name: string
-  /** How many posts it has. */
-  readonly posts: number
+  /** The number, 0 or more: the bar's length, and by itself what stands
+   * beside it. */
+  readonly value: number
+  /** What stands beside the bar in place of the number, such as a size. */
+  readonly text?: string
+  /** What the table's third column says of the row, if it has one. */
+  readonly detail?: string
 }
 
 /**
@@ -19,9 +24,9 @@ export interface BarRow {
  *
  * @param rows - the rows of one table.
  * @returns the lengths in percent of the whole width, from 0 to 100, in the
- *   rows' order; all 0 when no row has a post.
+ *   rows' order; all 0 when every number is 0.
  */
 export function barLengths(rows: readonly BarRow[]): number[] {
-  const most = Math.max(0, ...rows.map(({ posts }) => posts))
-  return rows.map(({ posts }) => (most === 0 ? 0 : (posts / most) * 100))
+  const most = Math.max(0, ...rows.map(({ value }) => value))
+  return rows.map(({ value }) => (most === 0 ? 0 : (value / most) * 100))
 }

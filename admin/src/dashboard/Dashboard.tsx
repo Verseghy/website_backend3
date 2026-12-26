@@ -3,21 +3,22 @@
  * parity NEW-12, NAV-02).
  *
  * It greets every account and shows the sections that the server's answer has
- * (`./dashboard-handlers.ts`): the waiting drafts, then the post statistics.
+ * (`./dashboard-handlers.ts`): the waiting drafts, the post statistics, then
+ * what the uploaded files take.
  * The server decides by the account's permissions what is in the answer, so
  * this page asks for none of them. An account that may see no section keeps
  * the greeting, which points to the menu. A later section (the edits, the
- * canteen, the media library) is one more optional member of the answer and
- * one more card here.
+ * canteen) is one more optional member of the answer and one more card here.
  *
  * The greeting does not wait for the figures, and a failed read leaves it in
  * place: the page has no other work than to be the way into the admin.
  *
  * The figures come from the server's cache and may be a few minutes old, which
- * the line under them says. react-query reads them whenever the page opens and
- * again when the window regains focus (its defaults, which `src/main.tsx`
- * keeps). When such a later read fails, the figures read before stay, with the
- * failure above them.
+ * the line under those of the posts says; the uploaded files, measured once a
+ * day, stand below that line and say themselves when that was. react-query
+ * reads them whenever the page opens and again when the window regains focus
+ * (its defaults, which `src/main.tsx` keeps). When such a later read fails, the
+ * figures read before stay, with the failure above them.
  */
 import { useQuery } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
@@ -31,6 +32,7 @@ import { useT } from "@/i18n/keys"
 import { rejectionValues } from "@/resources/notify-rejection"
 
 import { DASHBOARD } from "./dashboard-handlers"
+import { MediaStorage } from "./MediaStorage"
 import { PostStatistics } from "./PostStatistics"
 import { WaitingDrafts } from "./WaitingDrafts"
 
@@ -38,22 +40,27 @@ import { WaitingDrafts } from "./WaitingDrafts"
  * The sections that the account may see.
  *
  * @param props.dashboard - the server's answer.
- * @returns a card for each section, and the line on their age; nothing for an
- *   account that may see none.
+ * @returns a card for each section, with the line on the age of the posts'
+ *   figures right under theirs; nothing for an account that may see none.
  */
 function Sections({ dashboard }: { readonly dashboard: DashboardResponse }) {
   const t = useT()
-  const { waiting_drafts: drafts, post_statistics: statistics } = dashboard
-  if (drafts === undefined && statistics === undefined) {
-    return null
-  }
+  const {
+    waiting_drafts: drafts,
+    post_statistics: statistics,
+    media_storage: storage,
+  } = dashboard
   return (
     <>
       {drafts === undefined ? null : <WaitingDrafts drafts={drafts} />}
       {statistics === undefined ? null : (
         <PostStatistics statistics={statistics} />
       )}
-      <p className="text-sm text-muted-foreground">{t("dashboard.age")}</p>
+      {drafts === undefined && statistics === undefined ? null : (
+        <p className="text-sm text-muted-foreground">{t("dashboard.age")}</p>
+      )}
+      {/* After that line, which is not about it: its figures are a day old. */}
+      {storage === undefined ? null : <MediaStorage storage={storage} />}
     </>
   )
 }

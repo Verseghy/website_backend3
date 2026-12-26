@@ -93,8 +93,10 @@ use crate::{
     settings::MediaSettings,
 };
 
-/// How a folder below the media root is opened.
-const FOLDER_FLAGS: OFlags = OFlags::RDONLY
+/// How a folder below the media root is opened: as a folder, and never through
+/// a symbolic link. The scan of the volume (`super::media_storage`) opens its
+/// folders with the same flags.
+pub(super) const FOLDER_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);

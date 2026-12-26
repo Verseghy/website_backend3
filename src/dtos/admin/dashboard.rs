@@ -16,6 +16,7 @@ use crate::{
     domain::{
         dashboard::{NamedCount, PostStatistics, Ranking, WaitingDraft, WaitingDrafts},
         date_text::DateTextError,
+        media_storage::{Measurement, MediaStorage, PlaceFigures, PlaceKind},
     },
     dtos::shared::CalendarDate,
 };
@@ -36,6 +37,10 @@ pub struct DashboardResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub post_statistics: Option<PostStatisticsResponse>,
+    /// What each folder of the uploads volume holds: with `manage media`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub media_storage: Option<MediaStorageResponse>,
 }
 
 /// The live drafts, which wait for somebody to publish them.
@@ -115,6 +120,126 @@ pub struct NamedCountResponse {
     /// Its posts.
     #[ts(type = "number")]
     pub posts: i64,
+}
+
+/// What the daily scan of the uploads volume has left. Before the first scan
+/// both members are `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaStorageResponse {
+    /// The figures of the last scan that succeeded; `null` when none has.
+    pub measurement: Option<MediaMeasurementResponse>,
+    /// When the last scan began, an RFC 3339 instant in UTC, if it failed; the
+    /// figures are those of an earlier one then. `null` when it succeeded.
+    #[ts(type = "string | null")]
+    pub failed_at: Option<DateTime<Utc>>,
+}
+
+/// What one scan of the uploads volume measured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaMeasurementResponse {
+    /// When the scan began, an RFC 3339 instant in UTC.
+    #[ts(type = "string")]
+    pub measured_at: DateTime<Utc>,
+    /// The size of every file together, in bytes, those of the folders that
+    /// are not named included.
+    #[ts(type = "number")]
+    pub total_bytes: i64,
+    /// How many files there are.
+    #[ts(type = "number")]
+    pub total_files: i64,
+    /// The twenty largest folders, the largest first; then the files beside
+    /// the folders, if there are any; then the media trash.
+    pub places: Vec<MediaPlaceResponse>,
+    /// How many more folders there are.
+    #[ts(type = "number")]
+    pub other_folders: i64,
+}
+
+/// What one place of the uploads volume holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaPlaceResponse {
+    /// What the place is.
+    pub kind: MediaPlaceKind,
+    /// The folder's own name, never a path; empty for a place that is no
+    /// folder.
+    pub name: String,
+    /// The size of its files together, in bytes.
+    #[ts(type = "number")]
+    pub bytes: i64,
+    /// How many files it has.
+    #[ts(type = "number")]
+    pub files: i64,
+}
+
+/// What a place of the uploads volume is: a folder at its top (`folder`), the
+/// files beside the folders (`root`), or the media trash (`trash`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum MediaPlaceKind {
+    /// A folder at the top, with everything below it.
+    Folder,
+    /// The files directly at the top.
+    Root,
+    /// The media trash.
+    Trash,
+}
+
+impl From<PlaceKind> for MediaPlaceKind {
+    /// The wire form of a place's kind.
+    ///
+    /// - `kind`: the kind.
+    fn from(kind: PlaceKind) -> Self {
+        match kind {
+            PlaceKind::Folder => Self::Folder,
+            PlaceKind::Root => Self::Root,
+            PlaceKind::Trash => Self::Trash,
+        }
+    }
+}
+
+impl From<PlaceFigures> for MediaPlaceResponse {
+    /// The wire form of the figures of one place.
+    ///
+    /// - `place`: the figures.
+    fn from(place: PlaceFigures) -> Self {
+        Self {
+            kind: place.kind.into(),
+            name: place.name,
+            bytes: place.bytes,
+            files: place.files,
+        }
+    }
+}
+
+impl From<Measurement> for MediaMeasurementResponse {
+    /// The wire form of the figures of one scan.
+    ///
+    /// - `measurement`: the figures.
+    fn from(measurement: Measurement) -> Self {
+        Self {
+            measured_at: measurement.measured_at,
+            total_bytes: measurement.total_bytes,
+            total_files: measurement.total_files,
+            places: measurement.places.into_iter().map(Into::into).collect(),
+            other_folders: measurement.other_folders,
+        }
+    }
+}
+
+impl From<MediaStorage> for MediaStorageResponse {
+    /// The wire form of the media storage.
+    ///
+    /// - `storage`: what the scans have left.
+    fn from(storage: MediaStorage) -> Self {
+        Self {
+            measurement: storage.measurement.map(Into::into),
+            failed_at: storage.failed_at,
+        }
+    }
 }
 
 impl From<WaitingDraft> for WaitingDraftResponse {
@@ -215,6 +340,7 @@ mod tests {
         let nothing = DashboardResponse {
             waiting_drafts: None,
             post_statistics: None,
+            media_storage: None,
         };
         assert_eq!(serde_json::to_value(nothing).expect("json"), json!({}));
     }
@@ -258,6 +384,7 @@ mod tests {
         let response = DashboardResponse {
             waiting_drafts: Some(drafts.into()),
             post_statistics: Some(statistics.try_into().expect("the months")),
+            media_storage: Some(MediaStorage::default().into()),
         };
         assert_eq!(
             serde_json::to_value(response).expect("json"),
@@ -282,6 +409,48 @@ mod tests {
                     },
                     "labels": {"rows": [], "others": 0},
                 },
+                "media_storage": {"measurement": null, "failed_at": null},
+            })
+        );
+    }
+
+    #[test]
+    fn the_media_storage_has_the_documented_form() {
+        let place = |kind, name: &str, bytes| PlaceFigures {
+            kind,
+            name: name.to_owned(),
+            bytes,
+            files: 2,
+        };
+        let day = |day| {
+            Utc.with_ymd_and_hms(2026, 12, day, 2, 30, 0)
+                .single()
+                .expect("an instant")
+        };
+        let storage = MediaStorage::new(
+            Some(day(24)),
+            Some(day(25)),
+            vec![
+                place(PlaceKind::Trash, "", 9),
+                place(PlaceKind::Root, "", 5),
+                place(PlaceKind::Folder, "uploads", 700),
+            ],
+        );
+        assert_eq!(
+            serde_json::to_value(MediaStorageResponse::from(storage)).expect("json"),
+            json!({
+                "measurement": {
+                    "measured_at": "2026-12-24T02:30:00Z",
+                    "total_bytes": 714,
+                    "total_files": 6,
+                    "places": [
+                        {"kind": "folder", "name": "uploads", "bytes": 700, "files": 2},
+                        {"kind": "root", "name": "", "bytes": 5, "files": 2},
+                        {"kind": "trash", "name": "", "bytes": 9, "files": 2},
+                    ],
+                    "other_folders": 0,
+                },
+                "failed_at": "2026-12-25T02:30:00Z",
             })
         );
     }
