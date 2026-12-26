@@ -77,10 +77,8 @@
 //! wrote before it stopped.
 
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use chrono::{DateTime, Utc};
@@ -101,19 +99,12 @@ use crate::{
     models::{
         content::{ContentSanitising, Renormalised, RenormalisedBody},
         content_normalize::{ReadBatches, StoredRow, read_batch, record_retags, retag, rewrite},
+        report_dir::{create_or_require_empty, resolved, write_new_file},
         task_lock::{TaskLockOutcome, with_task_lock},
     },
     settings::Settings,
     workers::generate_sitemap::enqueue_after_commit,
 };
-
-/// The mode of every report file: read and write for the owner only. The
-/// umask can only take bits away.
-pub const REPORT_FILE_MODE: u32 = 0o600;
-
-/// The mode of a report directory that a run creates, and of the parents it
-/// creates for it: the owner only.
-pub const REPORT_DIR_MODE: u32 = 0o700;
 
 /// The task: `backend3-cli task content_normalize [mode:dry-run|mode:apply]
 /// report:<directory>`.
@@ -600,65 +591,11 @@ fn prepare_report_dir(report: &Path, media_root: &Path) -> Result<()> {
         })?;
     check_report_outside_media_root(&resolved_report, &resolved_root)
         .map_err(|refusal| Error::Message(refusal.to_string()))?;
-    match fs::symlink_metadata(report) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => DirBuilder::new()
-            .recursive(true)
-            .mode(REPORT_DIR_MODE)
-            .create(report)
-            .map_err(|error| refuse(format!("which cannot be created ({error})"))),
-        Err(error) => Err(refuse(format!("which cannot be read ({error})"))),
-        Ok(metadata) if !metadata.is_dir() => Err(refuse(
-            "which is not a directory; give a new or an empty directory".to_owned(),
-        )),
-        Ok(_) => {
-            let mut entries = fs::read_dir(report)
-                .map_err(|error| refuse(format!("which cannot be listed ({error})")))?;
-            match entries.next() {
-                None => Ok(()),
-                Some(Ok(_)) => Err(refuse(
-                    "which is not empty, so it may hold the report of another run; give a new \
-                     or an empty directory"
-                        .to_owned(),
-                )),
-                Some(Err(error)) => Err(refuse(format!("which cannot be listed ({error})"))),
-            }
-        }
-    }
-}
-
-/// The canonical form of `path`'s longest existing ancestor, with the rest
-/// of `path` after it: where `path` will be once it is created, with every
-/// symbolic link on the way that exists resolved.
-///
-/// - `path`: an absolute path without `..` components.
-///
-/// # Errors
-///
-/// The error of `fs::canonicalize` for an ancestor that exists but cannot be
-/// resolved.
-fn resolved(path: &Path) -> io::Result<PathBuf> {
-    let mut rest = Vec::new();
-    let mut existing = path;
-    loop {
-        match fs::canonicalize(existing) {
-            Ok(mut canonical) => {
-                canonical.extend(rest.iter().rev());
-                return Ok(canonical);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
-                    return Err(error);
-                };
-                rest.push(name.to_owned());
-                existing = parent;
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    create_or_require_empty(report).map_err(refuse)
 }
 
 /// Writes `bytes` as the new file `name` of the report directory `dir`,
-/// readable by the owner only ([`REPORT_FILE_MODE`]), and syncs it to disk,
+/// readable by the owner only (`models::report_dir`), and syncs it to disk,
 /// on a blocking thread.
 ///
 /// - `dir`: the run's report directory.
@@ -672,21 +609,12 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
 async fn write_report_file(dir: &Path, name: &str, bytes: Vec<u8>) -> Result<()> {
     let path = dir.join(name);
     blocking(move || {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(REPORT_FILE_MODE)
-            .open(&path)
-            .and_then(|mut file| {
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .map_err(|error| {
-                Error::Message(format!(
-                    "{TASK_NAME}: the report file {:?} could not be written ({error})",
-                    path.to_string_lossy()
-                ))
-            })
+        write_new_file(&path, &bytes).map_err(|error| {
+            Error::Message(format!(
+                "{TASK_NAME}: the report file {:?} could not be written ({error})",
+                path.to_string_lossy()
+            ))
+        })
     })
     .await?
 }
@@ -731,6 +659,8 @@ fn print(out: &mut (dyn Write + Send), text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::PathBuf};
+
     use super::*;
 
     /// A new directory below the crate's target directory for one test,
@@ -813,17 +743,5 @@ mod tests {
         ])
         .expect_err("three errors");
         assert_eq!(all.to_string(), "a; then also: b; then also: c");
-    }
-
-    #[test]
-    fn a_path_resolves_through_its_existing_ancestor() {
-        let dir = scratch("resolved");
-        let canonical = fs::canonicalize(&dir).expect("exists");
-        assert_eq!(
-            resolved(&dir.join("x/y")).expect("resolves"),
-            canonical.join("x/y")
-        );
-        assert_eq!(resolved(&dir).expect("resolves"), canonical);
-        fs::remove_dir_all(&dir).expect("removed");
     }
 }

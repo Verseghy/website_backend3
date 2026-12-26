@@ -1171,7 +1171,7 @@ The maintainer chose new tests written from this specification as the proof that
 
 - Tests assert parsed JSON values, field by field or with an insta snapshot of backend3's own output. They never compare against backend2 output.
 - Every list test asserts the full order, not only membership.
-- Every response body is also validated against the component schema that the OpenAPI document declares for it ([ADR 0005](adr/0005-rust-dtos-are-the-api-contract-ts-rs-utoipa-openapi.md)). The check reads the document as `GET /api/v1/openapi.json` serves it and validates with an independent JSON Schema 2020-12 validator, the `jsonschema` crate, as the spike did with Ajv ([openapi-spike.md](openapi-spike.md), P4); `tests/support/openapi_schema.rs` holds it.
+- Every response body is also validated against the component schema that the OpenAPI document declares for it ([ADR 0005](adr/0005-rust-dtos-are-the-api-contract-ts-rs-utoipa-openapi.md)). The check reads the document as `GET /api/v1/openapi.json` serves it and validates with an independent JSON Schema 2020-12 validator, the `jsonschema` crate, as the spike did with Ajv ([openapi-spike.md](openapi-spike.md), P4); `tests/support/openapi_schema.rs` holds it. The smoke suite of 16.4 checks its answers with a small validator of its own (`src/domain/smoke/schema.rs`), so that the image needs no crate for it, and `tests/domain/smoke_schema.rs` holds that one to `jsonschema`.
 - Time-dependent tests inject "now"; none reads the wall clock.
 - Tests that check headers assert `Content-Type`, `Cache-Control`, `ETag` presence, `Access-Control-Allow-Origin` and, for the admin paths, its absence.
 - The test harness refuses any database that is not local ([ADR 0024](adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md)).
@@ -1187,15 +1187,19 @@ Beyond the per-endpoint lists of section 7, these apply to every endpoint: the t
 
 The nightly import rehearsals ([ADR 0003](adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md)) run against copies of the production dump, on the LAN-only staging environment. They are invariant checks of backend3's own answers, not a diff against backend2:
 
-- home paging reaches every published post exactly once;
-- every published post id answers `200` on `/posts/{id}`, with a non-null `author`, `date` and `indexImage`;
-- every slug the Angular templates hard-code (section 3) answers `200`, and every `page_link` in `/menu` resolves to a page that answers `200`;
-- `/menu` lists the items in today's served order (17.2);
-- every media URL in every response equals what backend2's rule `{STORAGE_BASE_URL}/{disk}/{stored value}` gives for the legacy row (2.3), and points at a file that exists in the uploads snapshot;
-- `/canteen/{isoYear}/{isoWeek}` returns at most one day per date for every week in the data;
-- every event renders back to its legacy wall time.
+| Check | Where it is done |
+|---|---|
+| home paging reaches every published post exactly once | `smoke_public_api`: `home_paging`, held against `archive` |
+| every published post id answers `200` on `/posts/{id}`, with a non-null `author`, `date` and `indexImage` | `smoke_public_api`: `posts` |
+| every slug the Angular templates hard-code (section 3) answers `200`, and every `page_link` in `/menu` resolves to a page that answers `200` | `smoke_public_api`: `site_pages` and `menu` |
+| `/menu` lists the items in today's served order (17.2) | the import: V9 |
+| every media URL in every response equals what backend2's rule `{STORAGE_BASE_URL}/{disk}/{stored value}` gives for the legacy row (2.3), and points at a file that exists in the uploads snapshot | the import: V4 for the stored value and V7 for the file; `smoke_public_api`, `media_addresses`, for the base and the form of every address |
+| `/canteen/{isoYear}/{isoWeek}` returns at most one day per date for every week in the data | `smoke_public_api`: `canteen`; the import: V8 for every row |
+| every event renders back to its legacy wall time | the import: V11 |
 
-Because these checks run on staging copies of production data, their outputs stay in the private runbooks, never in this repository.
+The smoke suite asks a running server and never sees the legacy rows, so the checks that need them belong to the import ([data-migration.md](data-migration.md) §10). [cutover.md](cutover.md) §5.2 describes the suite and its other checks. A new route gets its smoke check in the PR that adds it: `tests/tasks/smoke_public_api/mod.rs` fails until `domain::smoke::route::Route` knows it.
+
+Because these checks run on staging copies of production data, their outputs stay in the private runbooks, never in this repository, although the suite's hold no content.
 
 ## 17. Test fixtures that must exist
 

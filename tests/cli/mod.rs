@@ -31,6 +31,7 @@ mod read_counts;
 mod seed_release1;
 mod session_secret;
 mod sitemap_without_import;
+mod smoke_public_api;
 mod staging_seed;
 mod task_arguments;
 mod vacuum_truncate;

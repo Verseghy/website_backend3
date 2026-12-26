@@ -427,12 +427,34 @@ axum-test = "17"
 # INSTA_UPDATE=no, so a mismatch fails and no .snap.new (or, for the inline
 # snapshot, .pending-snap) draft is written. No extra features.
 insta = "1"
-# The HTTP client of the media contract suite (tests/media_contract/, ADR 0015
-# §1): hyper's connection-pooling client over plain HTTP/1.1, which sends the
-# request target exactly as given, so the suite can probe dot-segments and
-# encoded names that a URL type would normalise first. axum-test already
-# builds these features, so the graph gains no crate.
+# The HTTP client of the smoke suite (src/tasks/smoke_public_api/client.rs,
+# cutover.md §5.2) and of the media contract suite (tests/media_contract/,
+# ADR 0015 §1): hyper's connection-pooling client over HTTP/1.1. It sends the
+# request target exactly as given, so the media suite can probe dot-segments
+# and encoded names that a URL type would normalise first, and it follows no
+# redirect. axum builds hyper-util for its server, so the graph gains no crate;
+# the client adds hyper's client half to the binary.
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# TLS for the smoke suite's client (src/tasks/smoke_public_api/tls.rs, whose
+# module documentation compares the ways to it): the rustls and the Mozilla
+# roots that sqlx already builds for PostgreSQL and MySQL, with the
+# features that it turns on, so Cargo.lock gains no crate. Default features
+# are off, because rustls' own default is aws-lc-rs, a second cryptographic
+# library with a C build; `ring` is the one that the graph has. `std` is for
+# `ConnectionCommon`'s readers and writers, and `tls12` for a server or router
+# without TLS 1.3.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { version = "1", default-features = false }
+# The `pattern` keyword of the smoke suite's schema check
+# (src/domain/smoke/schema.rs): the regular expressions of the OpenAPI
+# document, which match in linear time. tracing-subscriber's filter builds
+# regex already, so the graph gains no crate.
+regex = "1"
+# The keys of the certificates that the smoke suite's TLS tests make at run
+# time (tests/tasks/smoke_public_api/tls.rs, ADR 0034 §3): the ring that
+# rustls uses, whose provider signs but makes no key. Test-only as a direct
+# dependency.
+ring = "0.17"
 # The response-shape check of the /api/v1 request tests (ADR 0005 §4,
 # public-api.md §16.2): every body is validated against the component schema
 # that the served OpenAPI document declares for it
@@ -443,9 +465,12 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 # `$ref`s over HTTP (reqwest with an aws-lc-rs TLS stack) and from files,
 # which the document never needs (its references are all local) and a test
 # must never do; `idna` only adds the `idn-*` formats, which no public
-# schema uses. MIT, like most of the 21 crates it adds to Cargo.lock; each
-# has a licence that deny.toml allows. Test-only: none of it is built into
-# backend3-cli or the image.
+# schema uses. MIT, like most of the crates it adds to Cargo.lock. Test-only:
+# none of it is built into backend3-cli or the image, and it has to stay so,
+# because one of those crates, borrow-or-share, is under MIT-0, which
+# deny.toml does not list (cargo-deny does not check the licences of
+# development dependencies). The smoke suite has a small check of its own
+# instead (src/domain/smoke/schema.rs).
 jsonschema = { version = "0.61", default-features = false }
 
 [package]
@@ -561,6 +586,11 @@ gif = { workspace = true }
 rustix = { workspace = true }
 getrandom = { workspace = true }
 futures-util = { workspace = true }
+# The HTTP client, its TLS and the schema check of the `smoke_public_api` task.
+hyper-util = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
+regex = { workspace = true }
 # The importer's MySQL driver, only with the `import-mysql` feature below.
 # `chrono` decodes the legacy `DATETIME` and `TIMESTAMP` values (the source
 # session's latest timestamp, tasks::import_mysql::session); Sea-ORM's
@@ -606,8 +636,8 @@ proptest = { workspace = true }
 brotli-decompressor = { workspace = true }
 axum-test = { workspace = true }
 insta = { workspace = true }
-hyper-util = { workspace = true }
 jsonschema = { workspace = true }
+ring = { workspace = true }
 png = { workspace = true }
 # libwebp's animation encoder builds test animations, and its animation
 # decoder plays stored ones back frame by frame to compare them with the

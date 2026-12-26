@@ -617,7 +617,10 @@ dependencies = [
  "png",
  "prometheus-client",
  "proptest",
+ "regex",
+ "ring",
  "rustix",
+ "rustls",
  "scraper",
  "sea-orm",
  "serde",
@@ -637,6 +640,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "utoipa",
+ "webpki-roots",
  "webpx",
 ]
 

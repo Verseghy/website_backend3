@@ -428,7 +428,7 @@ Not carried over: the Laravel bookkeeping table, password reset rows, remember-m
 
 ## How the cut-over works
 
-1. **Rehearse.** Every night the importer loads the newest `--lock-all-tables` dump into PostgreSQL on the hub's LAN-only staging, normalises it, writes a machine-readable import report, and runs the read-only smoke suite against staging's `/api/v1` ([cutover.md](cutover.md) §5.2).
+1. **Rehearse.** Every night the importer loads the newest `--lock-all-tables` dump into PostgreSQL on the hub's LAN-only staging, normalises it, writes a machine-readable import report, and runs the read-only smoke suite, the task `smoke_public_api`, against staging's `/api/v1` ([cutover.md](cutover.md) §5.2).
 2. **Stage.** The Angular build that calls `/api/v1` is built ahead of time and its image bump PR waits. The rewrite makes no change in backend2 ([ADR 0026](adr/0026-backend2-unchanged-and-running-until-decommissioning.md)): the fixed posts paging and ISO-week handling reach visitors with backend3's `/api/v1` at the flip.
 3. **Flip.** In one evening window, every credential is rotated first. Then, with an admin write freeze of about 1-3 h, MySQL goes read-only, the final dump is imported and verified, the Angular REST build is promoted, and after the maintainer's go/no-go the new admin opens.
 4. **Point of no return.** The first content change (create, update or delete) in the new admin; logins and rehashes do not count. Before it, rollback is free: revert the Angular tag, so the site reads backend2 again, which never stopped; close the new admin and reset its database; undo any media change made in the window; then lift read-only on MySQL. After it, PostgreSQL is the source of truth and backend3 is fixed forward ([ADR 0003](adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md) §8).
@@ -594,6 +594,7 @@ ADR 0139 was accepted on 2026-12-24; it amends point 5 of ADR 0018 §3.6 for a d
 ADR 0140 was accepted on 2026-12-26; it amends the name of the preview's second option in ADR 0013 §9 (research: DECISIONS R92 (D427)).
 ADR 0141 was accepted on 2026-12-25; it amends the "Logs" paragraph of ADR 0023 §9 and the `Referrer-Policy` of `/admin` in its §6.
 ADR 0142 was accepted on 2026-12-25, once the maintainer had answered its question (research: DECISIONS R91 (D423)).
+ADR 0143 was accepted on 2026-12-26, once the maintainer had answered its question (research: DECISIONS R92 (D428)); it amends the lock paragraph of ADR 0016 §4 for `smoke_public_api`.
 ADR 0148 was accepted on 2026-12-24; it amends, for imported bodies only, ADR 0037 §2 and the structural-pass bullet of ADR 0013 §5.
 The [ADR index](adr/README.md) has longer summaries and the template.
 
@@ -706,6 +707,7 @@ The [ADR index](adr/README.md) has longer summaries and the template.
 | [0140](adr/0140-the-name-of-the-second-site-in-the-preview.md) | The name of the second site in the preview | Accepted | Amends ADR 0013 §9: the preview's second option is called „Jelenlegi honlap”, not „Élő oldal (Angular)” (D427). |
 | [0141](adr/0141-what-people-search-for-kept-out-of-the-log.md) | What people search for, kept out of the log | Accepted | Amends ADR 0023 §9, "Logs": what a person types into a search box, public or in the admin, reaches no log; the whole query of the public search, of every `/api/admin` route and of the admin UI's addresses is hidden there, and the path stays (D418). Amends ADR 0023 §6: `/admin` is served with `Referrer-Policy: strict-origin`; the media server's access log has no referrer. |
 | [0142](adr/0142-the-release-1-seed-as-the-last-step-of-the-import.md) | The release-1 seed as the last step of the import | Accepted | The task `seed_release1` writes the release-1 seed of ADR 0019 §5 once, only after the import has written every one of its tables, and never over anybody's work; its rows are the importer's, its pictures the reviewed files byte for byte, and its report a file of its own. |
+| [0143](adr/0143-a-skipped-smoke-run-fails.md) | A skipped smoke run fails | Accepted | Amends ADR 0016 §4 for `smoke_public_api` too: a run that finds its lock held says so and fails, so that the exit code 0 means that every check passed and nothing else (D428). |
 | [0148](adr/0148-the-inner-link-kept-and-words-kept-apart-in-imported-texts.md) | The inner link kept, and words kept apart, in imported texts | Accepted | Amends ADR 0037 §2 and ADR 0013 §5 for imported bodies only: the inner of two nested links, and of a `sub` in a `sup`, is kept, while a save keeps the outer one as before; a space takes the place of a removed element that alone parted two words (D408, D409). |
 
 ## Specs

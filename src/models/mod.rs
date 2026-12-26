@@ -106,6 +106,9 @@
 //!   read of them goes through (ADR 0011 §3).
 //! - [`public_read_counts`]: the public reads per day, post and page, counted
 //!   in memory and added to their table (ADR 0019 §6, public-api.md §15).
+//! - [`report_dir`]: the new or empty directory that a task writes its run
+//!   report into, for the owner only, which `content_normalize` and
+//!   `smoke_public_api` share; a model module without an entity.
 //! - [`revisions`]: the append-only revisions of every admin-editable
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
@@ -193,6 +196,7 @@ pub mod password_reset_tokens;
 pub mod post_labels;
 pub mod posts;
 pub mod public_read_counts;
+pub mod report_dir;
 pub mod revisions;
 pub mod roles;
 pub mod search;
