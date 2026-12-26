@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { DashboardResponse } from "@/bindings/DashboardResponse"
+import type { MediaMeasurementResponse } from "@/bindings/MediaMeasurementResponse"
 import type { PostStatisticsResponse } from "@/bindings/PostStatisticsResponse"
 import type { WaitingDraftsResponse } from "@/bindings/WaitingDraftsResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
@@ -62,6 +63,22 @@ const STATISTICS: PostStatisticsResponse = {
     others: 1,
   },
   labels: { rows: [{ id: 1, name: "Hírek", posts: 5 }], others: 2 },
+}
+
+/** What a scan of the uploads volume measured, a folder that the admin does
+ * not know among them. */
+const MEASUREMENT: MediaMeasurementResponse = {
+  measured_at: "2026-12-24T02:30:00Z",
+  total_bytes: 1_879_048_192,
+  total_files: 6215,
+  places: [
+    { kind: "folder", name: "posts_images", bytes: 1_342_177_280, files: 5631 },
+    { kind: "folder", name: "uploads", bytes: 536_870_912, files: 515 },
+    { kind: "folder", name: "régi_képek", bytes: 0, files: 0 },
+    { kind: "root", name: "", bytes: 512, files: 1 },
+    { kind: "trash", name: "", bytes: 13_421_773, files: 68 },
+  ],
+  other_folders: 2,
 }
 
 /**
@@ -265,6 +282,115 @@ describe("the dashboard", () => {
     ).toBeInTheDocument()
     expect(card.queryByRole("table")).not.toBeInTheDocument()
   })
+
+  it("shows what the uploaded files take, in total and by folder", async () => {
+    mountDashboard({
+      media_storage: { measurement: MEASUREMENT, failed_at: null },
+    })
+    const card = within(await screen.findByTestId("media-storage"))
+    expect(
+      card.getByRole("heading", { name: "A feltöltött fájlok mérete" })
+    ).toBeInTheDocument()
+    expect(card.getByText("Összesen 1,8 GB, 6215 fájl")).toBeInTheDocument()
+    expect(card.getByText("Mérés: 2026. 12. 24. 03:30")).toBeInTheDocument()
+    // A folder that the admin does not know has its own name.
+    expect(tableRows("Mappánként")).toEqual([
+      "Mappa: Méret: Fájlok száma",
+      "Bejegyzések képei: 1,3 GB: 5631 fájl",
+      "Médiatár: 512 MB: 515 fájl",
+      "régi_képek: 0 B: 0 fájl",
+      "Mappán kívüli fájlok: 512 B: 1 fájl",
+      "A médiatár lomtára: 12,8 MB: 68 fájl",
+    ])
+    expect(bars("Mappánként").slice(0, 3)).toEqual(["100%", "40%", "0%"])
+    expect(card.getByText("És még 2 mappa")).toBeInTheDocument()
+    expect(card.queryByText(/nem sikerült/)).not.toBeInTheDocument()
+    // The card has its own time; the line is about the posts' figures.
+    expect(
+      screen.queryByText("Az adatok néhány percesek is lehetnek.")
+    ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["waiting-drafts", { waiting_drafts: DRAFTS }],
+    ["post-statistics", { post_statistics: STATISTICS }],
+  ])(
+    "has the line on the posts' figures between %s and the uploaded files",
+    async (testId, posts) => {
+      mountDashboard({
+        ...posts,
+        media_storage: { measurement: MEASUREMENT, failed_at: null },
+      })
+      const storage = await screen.findByTestId("media-storage")
+      const line = screen.getByText("Az adatok néhány percesek is lehetnek.")
+      const following = Node.DOCUMENT_POSITION_FOLLOWING
+      expect(screen.getByTestId(testId).compareDocumentPosition(line)).toBe(
+        following
+      )
+      expect(line.compareDocumentPosition(storage)).toBe(following)
+    }
+  )
+
+  it("writes a large number of files with its thousands apart", async () => {
+    const [place] = MEASUREMENT.places
+    mountDashboard({
+      media_storage: {
+        measurement: {
+          ...MEASUREMENT,
+          total_files: 12_345,
+          places: [{ ...place, files: 10_987 }],
+        },
+        failed_at: null,
+      },
+    })
+    const card = within(await screen.findByTestId("media-storage"))
+    // The space within a number is one that breaks no line; the query reads
+    // every white space as a plain one, the cells' text does not.
+    expect(card.getByText("Összesen 1,8 GB, 12 345 fájl")).toBeInTheDocument()
+    expect(tableRows("Mappánként")[1]).toBe(
+      "Bejegyzések képei: 1,3 GB: 10\u00a0987 fájl"
+    )
+  })
+
+  it("keeps the figures and says so when a later measurement failed", async () => {
+    mountDashboard({
+      media_storage: {
+        measurement: { ...MEASUREMENT, other_folders: 0 },
+        failed_at: "2026-12-25T02:30:00Z",
+      },
+    })
+    const card = within(await screen.findByTestId("media-storage"))
+    expect(
+      card.getByText(
+        "A legutóbbi mérés (2026. 12. 25. 03:30) nem sikerült, ezért az adatok régebbiek."
+      )
+    ).toBeInTheDocument()
+    expect(card.getByText("Mérés: 2026. 12. 24. 03:30")).toBeInTheDocument()
+    expect(tableRows("Mappánként")).toHaveLength(6)
+    expect(card.queryByText(/És még/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [
+      "no scan has run yet",
+      null,
+      "Még nincs adat. A szerver naponta egyszer méri meg a fájlokat.",
+    ],
+    [
+      "the first scan failed",
+      "2026-12-25T02:30:00Z",
+      "Még nincs adat, mert a legutóbbi mérés (2026. 12. 25. 03:30) nem sikerült. A szerver naponta egyszer méri meg a fájlokat.",
+    ],
+  ])(
+    "has a sentence in place of the figures while %s",
+    async (_when, failed_at, sentence) => {
+      mountDashboard({ media_storage: { measurement: null, failed_at } })
+      const card = within(await screen.findByTestId("media-storage"))
+      expect(card.getByText(sentence)).toBeInTheDocument()
+      expect(card.queryByRole("table")).not.toBeInTheDocument()
+      expect(card.queryByText(/Összesen|Mérés:/)).not.toBeInTheDocument()
+    }
+  )
 
   it.each([
     [

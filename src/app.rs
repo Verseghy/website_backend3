@@ -24,7 +24,9 @@
 //!   `PurgeMediaTrash` worker ([`MediaTrash`]: the media settings, ADR 0015
 //!   §5), the handle of the `GenerateSitemap` worker ([`Sitemap`]: the media
 //!   settings, the public site address and whether it may write before the
-//!   import, ADR 0136), the
+//!   import, ADR 0136), the handle of the `ScanMediaStorage` worker
+//!   ([`MediaScan`]: the media settings and the one permit to scan, ADR 0019
+//!   §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
@@ -219,7 +221,8 @@ use crate::{
         content::{CanaryMetrics, ContentSanitising},
         content_serve::{ContentServing, ReadMetrics},
         diaktoll_issues, dishes, events, labels, login_throttle_accounts, login_throttle_addresses,
-        menu_items, notices, pages,
+        media_storage::MediaScan,
+        media_storage_folders, media_storage_scans, menu_items, notices, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         public_read_counts::{self, ReadCounts},
@@ -717,8 +720,9 @@ impl Hooks for App {
     /// once-log of both APIs' row warnings ([`RowWarnings`]), the handles of the
     /// `DeleteOwnedFiles` worker
     /// ([`OwnedFiles`]), whose file-owner registry it checks, the handle of
-    /// the `PurgeMediaTrash` worker ([`MediaTrash`]) and of the
-    /// `GenerateSitemap` worker ([`Sitemap`]), the session
+    /// the `PurgeMediaTrash` worker ([`MediaTrash`]), of the
+    /// `GenerateSitemap` worker ([`Sitemap`]) and of the `ScanMediaStorage`
+    /// worker ([`MediaScan`]), the session
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
     /// ([`SignInRules`]),
@@ -807,6 +811,9 @@ impl Hooks for App {
         ctx.shared_store.insert(MediaTrash::new(&settings));
         // The GenerateSitemap worker's volume and site address (ADR 0136).
         ctx.shared_store.insert(Sitemap::new(&settings));
+        // The ScanMediaStorage worker's volume and the one permit of this
+        // process to scan it (ADR 0019 §6).
+        ctx.shared_store.insert(MediaScan::new(&settings.media));
         // The session refresh's absolute limit (ADR 0006 §1, §8), from the
         // same validated settings.
         ctx.shared_store.insert(SessionLimits::new(&settings));
@@ -1084,6 +1091,9 @@ impl Hooks for App {
         queue
             .register(crate::workers::generate_sitemap::Worker::build(ctx))
             .await?;
+        queue
+            .register(crate::workers::scan_media_storage::Worker::build(ctx))
+            .await?;
         Ok(())
     }
 
@@ -1101,6 +1111,7 @@ impl Hooks for App {
         tasks.register(tasks::content_normalize::ContentNormalize);
         tasks.register(tasks::enqueue_media_trash_purge::EnqueueMediaTrashPurge);
         tasks.register(tasks::enqueue_sitemap::EnqueueSitemap);
+        tasks.register(tasks::enqueue_media_storage_scan::EnqueueMediaStorageScan);
         tasks.register(tasks::staging_seed::StagingSeed);
         tasks.register(tasks::seed_release1::SeedRelease1);
         tasks.register(tasks::smoke_public_api::SmokePublicApi);
@@ -1139,7 +1150,9 @@ impl Hooks for App {
     /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
     /// reference nothing, and without their rows every lock is simply over. So
     /// does `public_read_counts`, whose counts name posts and pages by id
-    /// without referencing them (ADR 0019 §6).
+    /// without referencing them (ADR 0019 §6), and so do the figures of the
+    /// media storage, `media_storage_folders` and `media_storage_scans`, which
+    /// the next scan measures again.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
@@ -1159,6 +1172,8 @@ impl Hooks for App {
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         truncate_table(&ctx.db, public_read_counts::Entity).await?;
+        truncate_table(&ctx.db, media_storage_folders::Entity).await?;
+        truncate_table(&ctx.db, media_storage_scans::Entity).await?;
         Ok(())
     }
 

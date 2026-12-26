@@ -2,9 +2,10 @@
  * The preview's frame in real browsers (editor.md §12): the site's sizes at
  * its two widths, a height that follows the content, the part of a page that a
  * narrow window shows first, and the frame's isolation without the admin's
- * Content-Security-Policy, which Vite's servers do not send. How the site's
- * elements look in it is tested beside the editing surface's
- * (`EditingSurface.browser.test.tsx`).
+ * Content-Security-Policy, which Vite's servers do not send. How the coming
+ * site's elements look in it is tested beside the editing surface's
+ * (`EditingSurface.browser.test.tsx`); what the live site does differently,
+ * which is why the preview has it (editor.md §11.4), is tested here.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { CoreAdminContext } from "ra-core"
@@ -15,22 +16,33 @@ import { page, server } from "vitest/browser"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import "@/index.css"
+import { angularRenderers } from "@/rich-text/preview/angular/renderer"
 import { frontend2Renderer } from "@/rich-text/preview/frontend2/renderer"
 import {
   PREVIEW_PAGE,
   previewDocument,
+  type PublicPage,
 } from "@/rich-text/preview/preview-document"
 import { MAX_HEIGHT, PreviewFrame } from "@/rich-text/preview/PreviewFrame"
 
-import { BodyPreview } from "./BodyPreview"
+import { BodyPreview, type PreviewSite } from "./BodyPreview"
+
+/** What a test's preview shows. */
+interface PreviewProps {
+  /** The body. */
+  readonly html: string
+  /** What it belongs to, by default a post. */
+  readonly publicPage?: PublicPage
+}
 
 /**
  * The preview with the state that the body editor holds for it.
  *
- * @param props - `html`: the body.
+ * @param props - see {@link PreviewProps}.
  */
-function Preview({ html }: { readonly html: string }) {
+function Preview({ html, publicPage = "post" }: PreviewProps) {
   const [phone, setPhone] = useState(false)
+  const [site, setSite] = useState<PreviewSite>("frontend2")
   return (
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
@@ -38,6 +50,9 @@ function Preview({ html }: { readonly html: string }) {
       <BodyPreview
         html={html}
         document={document}
+        publicPage={publicPage}
+        site={site}
+        onSiteChange={setSite}
         phone={phone}
         onPhoneChange={setPhone}
       />
@@ -45,9 +60,16 @@ function Preview({ html }: { readonly html: string }) {
   )
 }
 
-/** The preview's frame. */
+/** What a screen reader calls the frame, by the site that it shows. */
+const frameName = (site: PreviewSite) =>
+  hu.editor.preview.frame.replace("%{site}", hu.editor.preview[site])
+
+/** The preview's frame, whichever site it shows. */
 const frame = () =>
-  screen.getByTitle<HTMLIFrameElement>(hu.editor.preview.frame)
+  screen.getByTitle<HTMLIFrameElement>(
+    (title) =>
+      title === frameName("frontend2") || title === frameName("angular")
+  )
 
 /**
  * An element of the frame's document, once it is there.
@@ -78,6 +100,29 @@ async function showPreview(html: string) {
     /** Shows another body in its place. */
     change: (other: string) => rerender(<Preview html={other} />),
   }
+}
+
+/**
+ * Shows a body as the live site does.
+ *
+ * @param props - see {@link PreviewProps}.
+ * @returns the site's `article`, which holds the body, once its fonts are
+ *   there and the frame is as high as its page: until then Chromium shows a
+ *   scrollbar, which moves the middle of the window.
+ */
+async function showLive(props: PreviewProps) {
+  render(<Preview {...props} />)
+  fireEvent.click(
+    screen.getByRole("button", { name: hu.editor.preview.angular })
+  )
+  expect(frame().title).toBe(frameName("angular"))
+  const article = await inFrame("article")
+  await frame().contentDocument!.fonts.ready
+  await waitFor(() => {
+    const { contentDocument: shown, contentWindow: view } = frame()
+    expect(shown!.documentElement.clientWidth).toBe(view!.innerWidth)
+  })
+  return article
 }
 
 /** Presses the button of the phone's width. */
@@ -203,7 +248,7 @@ describe("the frame's window", () => {
           document
         )}
         viewport={{ width: 1280, textStart: 0 }}
-        title={hu.editor.preview.frame}
+        title={frameName("frontend2")}
       />
     )
     await waitFor(
@@ -278,51 +323,199 @@ describe("the frame's window", () => {
   })
 })
 
-describe("the frame's isolation without the served policy", () => {
-  it("runs no script of a body that nothing has cleaned", async () => {
-    // editor.md §12.2: the sandbox alone holds, whatever a renderer lets by.
-    const reach = "parent.document.documentElement.dataset.reached = '1'"
-    const hostile =
-      `<script>${reach}</script>` +
-      `<img src="data:," onerror="${reach}">` +
-      `<svg onload="${reach}"></svg>` +
-      `<iframe srcdoc="<script>parent.${reach}</script>"></iframe>` +
-      `<a id="link" href="javascript:${reach}">a</a>` +
-      '<p id="end">Vége</p>'
-    // The same markup in a frame without a sandbox does reach the page, so
-    // the attack works.
-    const open = document.createElement("iframe")
-    open.srcdoc = hostile
-    document.body.append(open)
-    try {
-      await waitFor(() => {
-        expect(document.documentElement.dataset.reached).toBe("1")
-      })
-    } finally {
-      open.remove()
-    }
-    delete document.documentElement.dataset.reached
+describe("the live site", () => {
+  /** An image of 40 × 20 px, which needs no server. */
+  const IMAGE =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/%3E"
 
-    render(
-      <PreviewFrame
-        // Put in as it is: `previewDocument` takes the link's address off.
-        srcDoc={previewDocument(frontend2Renderer, "", document).replace(
+  /** A table that is wider than either page's box. */
+  const WIDE_TABLE = `<table><tbody><tr>${"<td>Széles cella</td>".repeat(20)}</tr></tbody></table>`
+
+  /**
+   * The place of an element in the site's window, in whole px.
+   *
+   * @param element - the element.
+   */
+  const place = (element: Element) => {
+    const { x, width } = element.getBoundingClientRect()
+    return { x: Math.round(x), width: Math.round(width) }
+  }
+
+  it("has its own sizes of the headings, on a desktop and on a phone", async () => {
+    const article = await showLive({
+      html: "<h1>1</h1><h2>2</h2><h3>3</h3><h4>4</h4><p>Szöveg</p>",
+    })
+    const sizes = () =>
+      [...article.children].map((element) =>
+        Number.parseFloat(getComputedStyle(element).fontSize).toFixed(1)
+      )
+    // editor.md §11.4; the coming site has 26, 22, 20 and 19 px.
+    expect(sizes()).toEqual(["36.0", "27.0", "21.1", "18.0", "18.0"])
+    expect(place(article.querySelector("p")!)).toEqual({ x: 290, width: 700 })
+    showPhone()
+    // The title's rule for a phone, 24 px, is not for an `h1` of the body.
+    await waitFor(() => {
+      expect(sizes()).toEqual(["32.0", "24.0", "18.7", "16.0", "16.0"])
+    })
+    expect(place(article.querySelector("p")!)).toEqual({ x: 20, width: 460 })
+  })
+
+  it("has the light italic, which the admin's own page does not get", async () => {
+    // The coming site has no italic face: its `em` is synthesised, and so is
+    // the editor's as long as the admin declares none (editor.md §11.3).
+    const italics = (shown: Document) =>
+      [...shown.fonts]
+        .filter(
+          ({ family, style }) =>
+            /^"?Roboto"?$/.test(family) && style === "italic"
+        )
+        .map(({ weight }) => weight)
+    await showLive({ html: "<p><em>dőlt</em></p>" })
+    const live = frame().contentDocument!
+    expect(new Set(italics(live))).toEqual(new Set(["300"]))
+    await waitFor(() => {
+      expect(
+        [...live.fonts].some(
+          ({ style, status }) => style === "italic" && status === "loaded"
+        )
+      ).toBe(true)
+    })
+    expect(italics(document)).toEqual([])
+  })
+
+  it.each([
+    ["post", { x: 140, width: 1000 }],
+    ["page", { x: 175, width: 930 }],
+  ] as const)(
+    "gives a table and an image without a width the whole box of a %s",
+    async (publicPage, box) => {
+      const article = await showLive({
+        publicPage,
+        html:
+          `<p>Szöveg</p><p>Kép: <img src="${IMAGE}"></p>` +
+          `<p><img src="${IMAGE}" style="width: 350px"></p>` +
+          // The stored width is ignored on the live site.
+          '<table style="width: 300px"><tbody><tr><td>a</td></tr></tbody></table>',
+      })
+      // Each image has left its paragraph and stands in front of it.
+      expect(
+        [...article.children].map(({ localName, textContent }) => [
+          localName,
+          textContent,
+        ])
+      ).toEqual([
+        ["p", "Szöveg"],
+        ["img", ""],
+        ["p", "Kép: "],
+        ["img", ""],
+        ["p", ""],
+        ["table", "a"],
+      ])
+      const [text, wide, , bounded, , table] = [...article.children].map(place)
+      expect(place(article)).toEqual(box)
+      expect(text).toEqual({ x: 290, width: 700 })
+      expect(wide).toEqual(box)
+      expect(bounded).toEqual({ x: 465, width: 350 })
+      expect(table).toEqual(box)
+    }
+  )
+
+  it.each([
+    // The whole page grows with the table, 20 px on either side of it, and
+    // scrolls sideways (editor.md §11.4, the row of the phone's width).
+    ["post", { x: 20, width: 1000 }, 1040],
+    // The table scrolls in its own box.
+    ["page", { x: 20, width: 460 }, 500],
+  ] as const)(
+    "shows on a phone what a wide table does to a %s",
+    async (publicPage, box, scrollWidth) => {
+      const article = await showLive({
+        publicPage,
+        html: `<p>Szöveg</p>${WIDE_TABLE}`,
+      })
+      showPhone()
+      const table = article.querySelector("table")!
+      await waitFor(() => {
+        expect(frame().contentWindow!.innerWidth).toBe(500)
+        expect(place(table)).toEqual(box)
+      })
+      expect(table.scrollWidth).toBeGreaterThan(1000)
+      expect(frame().contentDocument!.documentElement.scrollWidth).toBe(
+        scrollWidth
+      )
+    }
+  )
+
+  it.each(["post", "page"] as const)(
+    "has a frame as high as the page of a %s, though the site's is as high as its window",
+    async (publicPage) => {
+      await showLive({ publicPage, html: "<p>Szöveg</p>".repeat(3) })
+      const shown = await inFrame(PREVIEW_PAGE)
+      await expectWholePage(shown)
+      expect(frame().clientHeight).toBeLessThan(300)
+    }
+  )
+})
+
+describe("the frame's isolation without the served policy", () => {
+  it.each([
+    [
+      "put into the document as it is",
+      // `previewDocument` takes the link's address off.
+      (hostile: string) =>
+        previewDocument(frontend2Renderer, "", document).replace(
           "</body>",
           () => `${hostile}</body>`
-        )}
-        viewport={{ width: 1280, textStart: 0 }}
-        title={hu.editor.preview.frame}
-      />
-    )
-    const loaded = new Promise((resolve) => {
-      frame().addEventListener("load", resolve, { once: true })
-    })
-    await inFrame("#end")
-    const link = await inFrame("#link")
-    await loaded
-    link.click()
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(document.documentElement.dataset.reached).toBeUndefined()
-    expect(frame().contentDocument?.querySelector("#end")).not.toBeNull()
-  })
+        ),
+    ],
+    [
+      "as the live site shows it",
+      (hostile: string) =>
+        previewDocument(angularRenderers.post, hostile, document),
+    ],
+  ])(
+    "runs no script of a body that nothing has cleaned, %s",
+    async (_name, documentOf) => {
+      // editor.md §12.2: the sandbox alone holds, whatever a renderer lets by.
+      const reach = "parent.document.documentElement.dataset.reached = '1'"
+      const hostile =
+        `<script>${reach}</script>` +
+        `<img src="data:," onerror="${reach}">` +
+        `<svg onload="${reach}"></svg>` +
+        `<iframe srcdoc="<script>parent.${reach}</script>"></iframe>` +
+        `<a id="link" href="javascript:${reach}">a</a>` +
+        '<p id="end">Vége</p>'
+      // The same markup in a frame without a sandbox does reach the page, so
+      // the attack works.
+      const open = document.createElement("iframe")
+      open.srcdoc = hostile
+      document.body.append(open)
+      try {
+        await waitFor(() => {
+          expect(document.documentElement.dataset.reached).toBe("1")
+        })
+      } finally {
+        open.remove()
+      }
+      delete document.documentElement.dataset.reached
+
+      render(
+        <PreviewFrame
+          srcDoc={documentOf(hostile)}
+          viewport={{ width: 1280, textStart: 0 }}
+          title={frameName("frontend2")}
+        />
+      )
+      const loaded = new Promise((resolve) => {
+        frame().addEventListener("load", resolve, { once: true })
+      })
+      await inFrame("#end")
+      const link = await inFrame("#link")
+      await loaded
+      link.click()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(document.documentElement.dataset.reached).toBeUndefined()
+      expect(frame().contentDocument?.querySelector("#end")).not.toBeNull()
+    }
+  )
 })

@@ -1,0 +1,265 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+/*
+ * site.css: the stylesheet in which the live site shows a body, for the frame
+ * of the editor's preview (editor.md §12.1). It is a copy, not a place to
+ * style anything: a change of the site's look comes from its repository.
+ *
+ * Derived from website_frontend (https://github.com/Verseghy/website_frontend)
+ * at commit f74c765cb29f50e96ece14e006daf57894734157, MPL-2.0 (./LICENSE), as
+ * its build makes it: compiled by Sass (sass 1.54.4), then scoped by Angular's
+ * compiler (`ShadowCss` of @angular/compiler 14.2.12). Its autoprefixer
+ * changes nothing in these rules. The files, all under apps/frontend/src/:
+ *   1. styles.scss, the global stylesheet;
+ *   2. app/app.component.scss, the grid around every page;
+ *   3. app/modules/posts/components/posts/posts.component.scss, a post's page;
+ *   4. app/modules/information/components/information/information.component.scss,
+ *      the page behind a menu item, whose address the page form shows (the
+ *      site's other address of a page, /pages/<slug>, has a box of 1000 px in
+ *      a stylesheet of its own, which is not here: editor.md §12.1);
+ *   5. app/modules/shared/components/page-renderer/page-renderer.component.scss,
+ *      whole: the look of a body, of a post's and of a page's.
+ *
+ * The attributes are Angular's scopes. A rule reaches only the elements that
+ * the component's own template makes, so its rules for `h1`, which are the
+ * title's, never reach an `h1` of a body; what stands after `::ng-deep` in the
+ * source has no attribute here and does. `renderer.ts` writes the elements
+ * with the attributes, so both hold in the preview as on the site.
+ *
+ * MODIFIED for website_backend3 on 2026-12-25: each scope has a name instead
+ * of a number; Prettier formats the file; and these rules are left out,
+ * because nothing that they style is in the preview:
+ *   - of 1, the Angular Material theme, whose rules are all for the elements,
+ *     classes and attributes of its own components, and the rules of the
+ *     loading animation, of the PDF viewer and of a disabled link;
+ *   - of 2, the height of the page, the rows of the grid, the header and the
+ *     footer;
+ *   - of 3, all but the page's column;
+ *   - of 4, the menu beside the text, its title and its loading animation.
+ *     The room of the menu is left out too, so section 6 puts the text's
+ *     column in the middle, where a post has it. Its width is the site's.
+ *
+ * `clap` in section 5 is the site's own word. CSS has no such function, but
+ * the declaration has a `var()`, so a browser refuses it only when it is
+ * computed: every table then has the automatic width, whatever it stores.
+ *
+ * The site loads Roboto 400 and 700 upright and 300 upright and italic from
+ * Google Fonts; these are the same faces from the admin's own address, the
+ * only one that its CSP allows (ADR 0023 §6). An `em` has weight 400, for
+ * which the browser takes the only italic face, the light one. The upright
+ * 300 is left out: no rule here and no style of content-v1 asks for it.
+ * The other two families of the site's request are the header's, the footer's
+ * and the home page's.
+ */
+@import "@fontsource/roboto/300-italic.css";
+@import "@fontsource/roboto/400.css";
+@import "@fontsource/roboto/700.css";
+
+/* 1. The global stylesheet. */
+* {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+html {
+  font-size: 10px;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: #fff;
+  font-family: "Roboto", sans-serif;
+  font-size: 1.6rem;
+}
+
+/* 2. The grid around every page. Its one column is at least as wide as what
+   stands in it, which is why a wide table widens a post's page on a phone. */
+[_nghost-app] {
+  display: grid;
+}
+
+/* 3. A post's page. */
+.container[_ngcontent-post] {
+  margin: 0 auto;
+  padding: 0 20px 5px;
+  max-width: 1000px;
+}
+
+/* 4. The page behind a menu item. */
+[_nghost-information] {
+  max-width: min(1200px, 100vw - 40px);
+  padding: 0 20px;
+  margin-top: 30px;
+  margin-right: auto;
+  margin-left: auto;
+  display: flex;
+}
+@media screen and (max-width: 992px) {
+  [_nghost-information] {
+    flex-direction: column;
+  }
+}
+.content[_ngcontent-information] {
+  width: calc(100% - 270px);
+}
+@media screen and (max-width: 992px) {
+  .content[_ngcontent-information] {
+    width: 100%;
+  }
+}
+
+/* 5. The body. */
+.content[_ngcontent-renderer] {
+  --content-page-width: 70rem;
+  --content-page-width-wide: 100rem;
+  font-size: 1.8rem;
+  font-weight: 400;
+  color: #202124;
+  line-height: 1.55;
+  word-break: break-word;
+}
+@media (max-width: 992px) {
+  .content[_ngcontent-renderer] {
+    font-size: 1.6rem;
+  }
+}
+.content[_ngcontent-renderer] h1[_ngcontent-renderer] {
+  font-weight: 700;
+  font-size: 3.6rem;
+  margin: 3rem auto 2rem;
+  max-width: var(--content-page-width);
+}
+@media (max-width: 992px) {
+  .content[_ngcontent-renderer] h1[_ngcontent-renderer] {
+    font-size: 2.4rem;
+  }
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] > p {
+  width: min(var(--content-page-width), 100%);
+  margin: 0 auto 2.1rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h1,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h2,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h3,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h4,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h5,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h6 {
+  margin: 2em auto 1.5rem;
+  max-width: var(--content-page-width);
+  font-weight: 700;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h1 {
+  font-size: 2em;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h2 {
+  font-size: 1.5em;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h3 {
+  font-size: 1.17em;
+  margin-bottom: 1rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h4 {
+  font-size: 1em;
+  margin-bottom: 1rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h5 {
+  font-size: 0.83em;
+  margin-bottom: 1rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] h6 {
+  font-size: 0.67em;
+  margin-bottom: 1rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] blockquote {
+  background: #f5f5f5;
+  border-radius: 0.8rem;
+  max-width: var(--content-page-width);
+  padding: 2rem;
+  margin: 0 auto 2.1rem;
+  font-style: italic;
+  color: #525252;
+  border-left: 0.2rem solid #525252;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table {
+  margin: 0 auto 2.1rem;
+  background: #f5f5f5;
+  padding: 1rem;
+  border-radius: 0.8rem;
+  font-size: 1.6rem;
+  box-sizing: border-box;
+  border-collapse: collapse;
+  overflow-x: auto;
+  white-space: nowrap;
+  display: block;
+  width: clap(
+    var(--content-page-width),
+    100%,
+    var(--content-page-width-wide)
+  ) !important;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table tbody {
+  display: table;
+  min-width: 100%;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table th,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table td {
+  padding: 0.5rem;
+  border-right: 1px solid #e5e5e5;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table th:last-child,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table td:last-child {
+  border-right: 0;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table tr {
+  border-bottom: 1px solid #e5e5e5;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table tr:last-child {
+  border-bottom: 0;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] table p {
+  margin: 0;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ol,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ul {
+  max-width: var(--content-page-width);
+  margin: 0 auto 2.1rem;
+  list-style-position: outside;
+  padding-left: 2.4rem;
+  box-sizing: border-box;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ol ol,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ol ul,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ul ol,
+.content[_ngcontent-renderer] article[_ngcontent-renderer] ul ul {
+  margin-bottom: 0;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] a {
+  text-decoration: underline;
+  color: inherit;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] hr {
+  max-width: var(--content-page-width);
+  margin: 0 auto;
+  background: #e5e5e5;
+  height: 0.2rem;
+}
+.content[_ngcontent-renderer] article[_ngcontent-renderer] img {
+  width: 100%;
+  height: 100% !important;
+  border-radius: 8px;
+  display: block;
+  margin: 0 auto;
+}
+
+/* 6. Not the site's: see "of 4" above. */
+[_nghost-information] {
+  justify-content: center;
+}

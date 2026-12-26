@@ -33,7 +33,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 import { held } from "@/test/saved-form"
 
 /** An invented page link in a menücsoport. */
@@ -367,7 +367,7 @@ describe("creating a menu item", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/menu_items")
-    }, AFTER_NAVIGATION)
+    })
     for (const call of consoleError.mock.calls) {
       expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
     }

@@ -27,7 +27,13 @@
 //! for every account that may see them, so the process keeps one copy of each
 //! for [`CACHE_TTL`], under a key that names what it holds. The rankings and
 //! the list of drafts are cut to [`RANKING_ROWS`] and [`WAITING_DRAFT_ROWS`]
-//! rows, which keeps each value far below the 64 KiB that ADR 0016 §2 allows.
+//! rows, and the media storage's folders to
+//! [`FOLDER_ROWS`](super::media_storage::FOLDER_ROWS), which keeps each value
+//! far below the 64 KiB that ADR 0016 §2 allows.
+//!
+//! **The media storage** is measured by a daily job and not by the request
+//! that shows it, so what it says is `super::media_storage`'s; here stands only
+//! who sees it.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -61,6 +67,9 @@ pub const CACHE_TTL: Duration = Duration::from_mins(3);
 /// The cache key of the waiting drafts.
 pub const WAITING_DRAFTS_KEY: &str = "dashboard:waiting_drafts";
 
+/// The cache key of the media storage.
+pub const MEDIA_STORAGE_KEY: &str = "dashboard:media_storage";
+
 /// One section of the dashboard, a row of ADR 0019 §6's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -68,11 +77,17 @@ pub enum Section {
     PostStatistics,
     /// The drafts that wait for a publisher.
     WaitingDrafts,
+    /// What each folder of the uploads volume holds.
+    MediaStorage,
 }
 
 impl Section {
     /// Every section, in the order of the page.
-    pub const ALL: [Self; 2] = [Self::WaitingDrafts, Self::PostStatistics];
+    pub const ALL: [Self; 3] = [
+        Self::WaitingDrafts,
+        Self::PostStatistics,
+        Self::MediaStorage,
+    ];
 
     /// What an account must meet to see the section, all of it.
     ///
@@ -84,6 +99,11 @@ impl Section {
     /// an extra grant would otherwise read the titles of drafts that it may not
     /// open. So the section asks what the access table's `publish` action on
     /// posts asks; the tests hold the two together.
+    ///
+    /// The media storage asks for `manage media`, which the media library's
+    /// own list asks for, although it also counts the images of the posts and
+    /// of the other records, which that library does not show: it names a
+    /// folder and says how much it holds, and nothing of a record.
     #[must_use]
     pub const fn requires(self) -> &'static [Requirement] {
         match self {
@@ -92,6 +112,7 @@ impl Section {
                 Requirement::Permission(Permission::EditPosts),
                 Requirement::Permission(Permission::PublishPosts),
             ],
+            Self::MediaStorage => &[Requirement::Permission(Permission::ManageMedia)],
         }
     }
 
@@ -273,7 +294,9 @@ mod tests {
     use crate::domain::{
         authors,
         authz::{AccessAction, RESOURCE_ACCESS, Role, allows},
-        labels, posts,
+        labels,
+        media_storage::{FOLDER_ROWS, MediaStorage, PlaceFigures, PlaceKind},
+        posts,
     };
 
     /// An instant of UTC, `YYYY-MM-DD HH:MM`.
@@ -314,10 +337,14 @@ mod tests {
 
     #[test]
     fn each_role_sees_the_sections_of_its_permissions() {
-        // ADR 0007 §2: a writer edits posts, a supervisor and an admin publish
-        // them too, a secretary does neither.
+        // ADR 0007 §2: a writer edits posts and manages the media, a
+        // supervisor and an admin publish posts too, a secretary does nothing
+        // of the kind.
         for (role, expected) in [
-            (Role::Writer, &[Section::PostStatistics][..]),
+            (
+                Role::Writer,
+                &[Section::PostStatistics, Section::MediaStorage][..],
+            ),
             (Role::Secretary, &[]),
             (Role::Supervisor, &Section::ALL),
             (Role::Admin, &Section::ALL),
@@ -333,11 +360,25 @@ mod tests {
         let publish = Permission::PublishPosts;
         assert_eq!(seen(&with_grants(&[edit])), [Section::PostStatistics]);
         assert_eq!(seen(&with_grants(&[publish])), []);
-        assert_eq!(seen(&with_grants(&[edit, publish])), Section::ALL);
+        assert_eq!(
+            seen(&with_grants(&[edit, publish])),
+            [Section::WaitingDrafts, Section::PostStatistics]
+        );
     }
 
     #[test]
-    fn a_section_of_posts_asks_what_the_access_table_asks() {
+    fn the_media_storage_needs_the_permission_of_the_media_alone() {
+        for permission in Permission::ALL {
+            assert_eq!(
+                seen(&with_grants(&[permission])).contains(&Section::MediaStorage),
+                permission == Permission::ManageMedia,
+                "{permission:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_section_asks_what_the_access_table_asks() {
         // ADR 0007 §4: the list permission of the data, and for the drafts
         // that wait for a publisher what the `publish` action asks.
         let every_pair = Permission::ALL.into_iter().flat_map(|one| {
@@ -346,13 +387,14 @@ mod tests {
                 .map(move |other| with_grants(&[one, other]))
         });
         for grants in every_pair.chain(Role::ALL.map(with_role)) {
-            for (section, action) in [
-                (Section::PostStatistics, AccessAction::List),
-                (Section::WaitingDrafts, AccessAction::Publish),
+            for (section, resource, action) in [
+                (Section::PostStatistics, "posts", AccessAction::List),
+                (Section::WaitingDrafts, "posts", AccessAction::Publish),
+                (Section::MediaStorage, "media", AccessAction::List),
             ] {
                 assert_eq!(
                     section.is_shown_to(&grants),
-                    allows(RESOURCE_ACCESS, "posts", action, &grants),
+                    allows(RESOURCE_ACCESS, resource, action, &grants),
                     "{section:?} {grants:?}"
                 );
             }
@@ -443,9 +485,26 @@ mod tests {
                 })
                 .collect(),
         };
+        // A name on the volume has 255 bytes at most, and 765 once each of
+        // them is no text and becomes U+FFFD; control characters are longer in
+        // JSON than that.
+        let now = utc(2026, 12, 22, 9, 0);
+        let storage = MediaStorage::new(
+            Some(now),
+            Some(now + TimeDelta::days(1)),
+            (0..3 * FOLDER_ROWS)
+                .map(|_| PlaceFigures {
+                    kind: PlaceKind::Folder,
+                    name: "\u{1}".repeat(255),
+                    bytes: i64::MAX,
+                    files: i64::MAX,
+                })
+                .collect(),
+        );
         for json in [
             serde_json::to_string(&statistics).expect("the statistics"),
             serde_json::to_string(&drafts).expect("the drafts"),
+            serde_json::to_string(&storage).expect("the media storage"),
         ] {
             assert!(json.len() < 34 * 1024, "{} bytes", json.len());
         }

@@ -72,9 +72,6 @@ const RECOVERY_CODE = "Helyreállító kód *"
 const PASSWORD = "Jelenlegi jelszó *"
 const QR = "QR-kód a hitelesítő alkalmazásnak"
 
-/** A navigation renders as a transition, which a loaded machine holds back. */
-const AFTER_NAVIGATION = { timeout: 15_000 }
-
 /** A refusal with the error envelope of ADR 0021 §4. */
 function refusal(
   status: number,
@@ -162,7 +159,7 @@ function mountAdmin(
 
 /** The section, once the page shows it. */
 async function section() {
-  return screen.findByTestId("two-factor", {}, AFTER_NAVIGATION)
+  return screen.findByTestId("two-factor")
 }
 
 /** Clicks the button named `name`. */
@@ -676,7 +673,7 @@ describe("TwoFactorSection, when an input was corrected before its refusal came"
       expect(input).toHaveValue("222222")
       expect(
         within(await section()).getByText(
-          `A mentés nem sikerült. ${name}: ${message} Ha közben már javítottad, mentsd el újra!`
+          `A művelet nem sikerült. ${name}: ${message} Ha közben már javítottad, küldd el újra!`
         )
       ).toBeVisible()
 
@@ -702,7 +699,7 @@ describe("TwoFactorSection, when an input was corrected before its refusal came"
         expect.stringContaining(USED_CODE)
       )
     })
-    expect(screen.queryByText(/^A mentés nem sikerült\./)).toBeNull()
+    expect(screen.queryByText(/^A művelet nem sikerült\./)).toBeNull()
   })
 })
 

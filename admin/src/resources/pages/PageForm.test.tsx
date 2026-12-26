@@ -32,7 +32,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 import { movesSlug } from "./PageForm"
 import { answeredMenuItems, hidesPage } from "./PageHideWarning"
@@ -326,7 +326,7 @@ describe("creating a page", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/pages")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual([
       [
         "POST /pages",
@@ -815,6 +815,24 @@ describe("the body on the „Tartalom” tab (PAGE-02, EDIT-01)", () => {
     })
     expect(saves[0]?.[1]).toMatchObject({ title: "Ebédlő" })
     expect(saves[0]?.[1]).not.toHaveProperty("content")
+  })
+
+  it("is previewed as the live site shows a page", async () => {
+    mount("/admin/pages/7")
+    await openBody()
+    await userEvent.click(
+      screen.getByRole("tab", { name: hu.editor.preview.preview })
+    )
+    await click(hu.editor.preview.angular)
+    const frame = screen.getByTitle<HTMLIFrameElement>(
+      hu.editor.preview.frame.replace("%{site}", hu.editor.preview.angular)
+    )
+    // Its box is narrower than that of a post (editor.md §12.1).
+    expect(
+      new DOMParser()
+        .parseFromString(frame.srcdoc, "text/html")
+        .querySelector("verseghy-information article")?.textContent
+    ).toBe(STORED_TEXT)
   })
 
   it("saves a changed body with the page, shows the saved version without reading it again, and sends none after it", async () => {

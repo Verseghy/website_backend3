@@ -311,7 +311,7 @@ function AccountForm({
     if (isAsked) {
       setPasswordAsked(true)
     }
-    // A sentence already, as in `ChangePasswordPage.tsx`.
+    // A sentence already, as in `refused-input.ts`.
     const message =
       display.kind === "key" ? t(display.key, display.values) : display.text
     const now = form.getValues()

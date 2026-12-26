@@ -166,7 +166,10 @@ ADR 0005 (bindings) before changing anything here.
   a cycle rules its move out: the move shows at once, the server's tree
   replaces it, a refused one is put back with its message, and the focus
   stays on the node's buttons, also when the node is mounted anew under
-  another parent.
+  another parent. An open edit form names its record's parent as the tree has
+  it (`useTreeParent` of `tree-queries.ts`), never from the open record, which
+  a move does not read again: a new reading would reset the form and the
+  stale-save check with it.
   Behind the same gate every node has a handle to drag it by
   (`TreeDragParts.tsx`, `use-tree-drag.ts`), and a drop is the same move,
   through the same `useTreeMove`: `tree-drop.ts` turns the pointer's height
@@ -287,11 +290,20 @@ ADR 0005 (bindings) before changing anything here.
   The button of a dialog sends nothing once the dialog is closed, because it
   fades out with it: its handler returns early then, or its form is taken out
   of the closed dialog. react-query's `reset()` of a mutation that is under
-  way, as a dialog that forgets its answer calls it, drops that `onSettled`,
-  and the button would stay closed for good (`users/CredentialButtons.tsx`).
+  way drops that `onSettled`, and the button would stay closed for good, so a
+  dialog that forgets its answer keeps it in a state of its own
+  (`users/CredentialButtons.tsx`).
   A request that states where a record goes needs none of this
   (`ListOrderButtons.tsx`, `src/components/tree/MoveButtons.tsx`). A new
   button of this kind gets its row in `src/resources/second-press.test.tsx`.
+  The mutation's `gcTime` is `MUTATION_GC_TIME`
+  (`src/resources/mutation-gc-time.ts`), never 0, with which react-query looks
+  after a request without an answer again and again without a pause once its
+  screen is gone; the row for that is in `unanswered-mutations.test.tsx`. An
+  answer that is a secret goes straight to what shows it, not into the
+  mutation's result, and nowhere once that is gone: a plain `setQueryData`
+  makes the query of a closed form anew and keeps it for minutes
+  (`posts/PostLink.tsx`).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -369,17 +381,23 @@ ADR 0005 (bindings) before changing anything here.
   into the form, except in the fields that changed since the press, which stay
   unsaved for the next save. A refusal of such a save follows one rule
   (`src/resources/refused-values.ts`), also on „Fiókom”, in its two-factor
-  forms and in the week editor below: an input that still holds what was
-  refused shows it, at its row's new place if the rows of its list were moved,
-  and a refusal of a value that was corrected meanwhile is told in a notice
-  that names the input, never at it. A field that the server judges together
-  with another one, such as an event's end with its start, stands in
-  `JUDGED_WITH` there: a change of either counts as a correction. The notice
-  takes the input's name from `resources.<resource>.fields`; a form whose
-  input has a label of its own names it in `ResourceForm`'s `ownLabels`. The
-  button of a save says which it is, with `staysOnPage` in the save's callbacks
-  (`src/resources/save-callbacks.ts`); a save that says nothing leads away, as
-  Enter in an input does. The week editor
+  forms, on the pages that set a password and in the week editor below: an
+  input that still holds what was refused shows it, at its row's new place if
+  the rows of its list were moved, and a refusal of a value that was corrected
+  meanwhile is told in a notice that names the input, never at it. A field that
+  the server judges together with another one, such as an event's end with its
+  start, stands in `JUDGED_WITH` there: a change of either counts as a
+  correction. The notice takes the input's name from
+  `resources.<resource>.fields`; a form whose input has a label of its own names
+  it in `ResourceForm`'s `ownLabels`. A form without a „Mentés” button has a
+  notice that speaks of sending (`requestRefusedBeforeChange`): the two-factor
+  forms and the password pages (`src/auth/refused-input.ts`), the code of a
+  sign-in, which is emptied after a refusal only if it is still the refused one
+  (`codeErrorMessage` of `src/auth/SignInPage.tsx`), and the media library's
+  dialogs for a name or a folder (`src/resources/media/use-refusal.ts`). The
+  button of a save says which it is, with
+  `staysOnPage` in the save's callbacks (`src/resources/save-callbacks.ts`); a
+  save that says nothing leads away, as Enter in an input does. The week editor
   „Heti étlap”, which is no `ResourceForm`, stays on its page too: its save
   puts the answer into the form itself, except in the rows that changed
   meanwhile (`weekValuesAfterSave` of
@@ -1005,18 +1023,27 @@ ADR 0005 (bindings) before changing anything here.
   with `data-vfg-ui`, where the utilities work. A style that only the editor
   needs goes into `src/components/site-rich-text/editing-surface.css`.
   `vfg-content.css` declares Roboto in 400 and 700; declare no other Roboto
-  face anywhere, least of all an italic one, which would replace the slant
-  that the site shows.
+  face in the admin's page, least of all an italic one, which would replace
+  the slant that the site shows. (`preview/angular/site.css` declares one in
+  the preview's frame, a document of its own.)
 - **The preview of a body (editor.md §12).** `src/rich-text/preview/` shows a
   body in a frame with `sandbox="allow-same-origin"`. Never add
   `allow-scripts` to it, never loosen its document's policy, and never put a
   body into the admin's own page: a preview shows what the server's sanitiser
   has not seen. A renderer's cleaning is the site's look, not a protection.
-  Links in it have no address (`previewDocument` takes it off): the sandbox
-  does not stop a middle click from opening one.
-  `frontend2/site.css` and `frontend2/sanitize.ts` are copies of
-  website_frontend2's; a change of the site's look goes into both `site.css`
-  and `vfg-content.css`.
+  Links in it have no address (`previewDocument` takes it off, with what
+  could give one later): the sandbox does not stop a middle click from
+  opening one.
+  It shows a body as either of two sites. `frontend2/site.css` and
+  `frontend2/sanitize.ts` are copies of website_frontend2's; a change of that
+  site's look goes into both `site.css` and `vfg-content.css`. `angular/` is
+  the live site, website_frontend, under MPL-2.0 (its own `LICENSE`): never
+  edit, format or lint-fix the lines between the marks of
+  `process-custom-tags.ts`, nor a rule of its `site.css`: tests hold the
+  checksums of both, and both are copied again as a whole when the live site
+  changes (editor.md §12.1, "When the copy must be updated"). It has no
+  cleaning step, so only the frame and the policies stand between a pasted
+  script and the admin.
 - **Fonts and images are files.** `build.assetsInlineLimit` is 0, because the
   CSP refuses the `data:` addresses that Vite writes for small ones;
   `src/recorder/production-bundle.test.ts` checks the build.
@@ -1043,7 +1070,7 @@ npm run lint        # ESLint, including the local/ rules of eslint-rules/
 npm run format:check  # Prettier; `npm run format` rewrites the files it names
 npm run typecheck   # tsc -b --noEmit over the app, the scripts and the E2E suite
 npm test            # Vitest: unit tests, i18n completeness checks, licence-policy tests
-npm run test:browser  # the paste and editing surface tests in Chromium, Firefox and WebKit (below)
+npm run test:browser  # the paste and editing surface tests and the import's round trip in Chromium, Firefox and WebKit (below)
 npm run licenses    # the production-dependency licence check
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
@@ -1175,7 +1202,8 @@ Two specs run in all three engines, in the `engine-*` projects of
 `npx playwright install --with-deps chromium firefox webkit`:
 `e2e/storage.spec.ts` opens files under `/storage`, and
 `e2e/body-preview-engines.spec.ts` shows hostile bodies in the body editor's
-preview and compares its geometry with the editor's (editor.md §12.2, §13.7).
+preview, as each of its two sites, and compares its geometry with the
+editor's and that of the sites with each other (editor.md §12.2, §13.7).
 The tests of hostile files and bodies do not use that guard: what the browser
 stops is reported as exactly those errors, which is what they test. They
 import `unguardedTest` of `e2e/fixtures.ts`, the same cleanup of request
@@ -1188,7 +1216,10 @@ the degrade-safely suite among them, and
 `src/rich-text/extensions/office-paste.test.ts`) in Chromium, Firefox and
 WebKit through Vitest's browser mode (`vitest.browser.config.ts`,
 `@vitest/browser-playwright`), because the paste filter reads styles through
-each engine's CSSOM (editor.md §13.5). It needs the same browsers as the
+each engine's CSSOM (editor.md §13.5), and the round trip of the import
+normaliser's outputs (`src/rich-text/normaliser-round-trip.test.ts`,
+data-migration.md §10 V13), because each engine has a parser of its own. It
+needs the same browsers as the
 E2E suite (`npx playwright install --with-deps chromium firefox webkit`) but
 no running backend3; the `Admin test` CI job runs it after `npm test`. The
 same files also run under jsdom with `npm test`. A `*.browser.test.tsx` file
@@ -1196,7 +1227,8 @@ runs only in the browsers: it measures the layout and the cascade of the
 admin's real stylesheets, which jsdom does not compute
 (`src/components/site-rich-text/EditingSurface.browser.test.tsx`, the look of
 the body editor's surface, and `BodyPreview.browser.test.tsx` beside it, the
-preview's frame), or needs an engine's own keys, clipboard and cursor
+preview's frame and what the live site does differently in it), or needs an
+engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
 a form whose save leads away, and
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a

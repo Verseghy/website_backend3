@@ -16,7 +16,6 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   DELETION,
   LABEL_EDITOR,
   mountLabelsAdmin,
@@ -80,7 +79,7 @@ function mount(entry: string, access: AccessAction[] = EDITOR) {
  * @returns the queries of the row, once it is shown.
  */
 async function rowOf(name: string) {
-  const cell = await screen.findByRole("cell", { name }, AFTER_NAVIGATION)
+  const cell = await screen.findByRole("cell", { name })
   return within(cell.closest("tr") as HTMLElement)
 }
 
@@ -304,12 +303,12 @@ describe("„Törlés” on an edit page", () => {
   it("leads to the list, which takes the page's place in the history", async () => {
     const { api, router, queryClient } = mount("/admin/labels")
     await userEvent.click(await screen.findByRole("cell", { name: "Sport" }))
-    await screen.findByRole("textbox", { name: /^Név/ }, AFTER_NAVIGATION)
+    await screen.findByRole("textbox", { name: /^Név/ })
     await userEvent.click(await screen.findByRole("button", { name: DELETE }))
     await confirm(DELETE)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/labels")
-    }, AFTER_NAVIGATION)
+    })
     await rowOf("Hírek")
     expect(screen.queryByRole("cell", { name: "Sport" })).toBeNull()
     expect(await screen.findByRole("button", { name: UNDO })).toBeEnabled()
@@ -322,13 +321,13 @@ describe("„Törlés” on an edit page", () => {
     await router.navigate(-1)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/labels")
-    }, AFTER_NAVIGATION)
+    })
   })
 
   it("leaves no form open on the copy that the list of the trash has cached", async () => {
     expectLoggedRejection()
     const { router, queryClient } = mount("/admin/labels/2")
-    await screen.findByRole("textbox", { name: /^Név/ }, AFTER_NAVIGATION)
+    await screen.findByRole("textbox", { name: /^Név/ })
     await act(() => router.navigate("/admin/labels"))
     await clickInRow("Sport", DELETE)
     await confirm(DELETE)
@@ -345,12 +344,10 @@ describe("„Törlés” on an edit page", () => {
     })
 
     await act(() => router.navigate("/admin/labels/2"))
-    expect(
-      await screen.findByText(hu.errors.not_found, {}, AFTER_NAVIGATION)
-    ).toBeInTheDocument()
+    expect(await screen.findByText(hu.errors.not_found)).toBeInTheDocument()
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/labels")
-    }, AFTER_NAVIGATION)
+    })
   })
 
   it("stays on the page when the delete is refused", async () => {

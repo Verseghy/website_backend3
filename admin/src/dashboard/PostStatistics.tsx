@@ -30,7 +30,11 @@ import type { BarRow } from "./figures"
  * @returns one row for each, in the server's order.
  */
 function rankingRows(ranking: RankingResponse): BarRow[] {
-  return ranking.rows.map(({ id, name, posts }) => ({ key: id, name, posts }))
+  return ranking.rows.map(({ id, name, posts }) => ({
+    key: id,
+    name,
+    value: posts,
+  }))
 }
 
 /** Props of {@link PostStatistics}. */
@@ -49,7 +53,7 @@ export interface PostStatisticsProps {
 export function PostStatistics({ statistics }: PostStatisticsProps) {
   const t = useT()
   const { months, authors, labels } = statistics
-  const countHeader = t("dashboard.posts.count")
+  const valueHeader = t("dashboard.posts.count")
   const noPosts = t("dashboard.posts.none", { smart_count: months.length })
   const hasPosts = months.some(({ posts }) => posts > 0)
   return (
@@ -70,18 +74,18 @@ export function PostStatistics({ statistics }: PostStatisticsProps) {
             <BarTable
               title={t("dashboard.posts.by_month")}
               rowHeader={t("dashboard.posts.month")}
-              countHeader={countHeader}
+              valueHeader={valueHeader}
               rows={months.map(({ month, posts }) => ({
                 key: month,
                 name: yearMonthName(t, monthOf(month)),
-                posts,
+                value: posts,
               }))}
               empty={noPosts}
             />
             <BarTable
               title={t("dashboard.posts.by_author")}
               rowHeader={t("resources.posts.fields.author_name")}
-              countHeader={countHeader}
+              valueHeader={valueHeader}
               rows={rankingRows(authors)}
               empty={noPosts}
               note={
@@ -95,7 +99,7 @@ export function PostStatistics({ statistics }: PostStatisticsProps) {
             <BarTable
               title={t("dashboard.posts.by_label")}
               rowHeader={t("dashboard.posts.label")}
-              countHeader={countHeader}
+              valueHeader={valueHeader}
               rows={rankingRows(labels)}
               empty={t("dashboard.posts.no_labels")}
               note={

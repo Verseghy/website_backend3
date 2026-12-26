@@ -19,4 +19,8 @@ src/hooks/use-mobile.ts
 src/lib/utils.ts
 src/lib/field.type.ts
 src/lib/i18nProvider.ts
+
+# The live site's own lines, byte for byte: a checksum in the test beside the
+# file holds them (THIRD_PARTY.md).
+src/rich-text/preview/angular/process-custom-tags.ts
 AGENTS.md

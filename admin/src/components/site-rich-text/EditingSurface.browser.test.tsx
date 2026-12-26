@@ -50,6 +50,7 @@ async function showBody(stored: string) {
               <SiteRichTextInput
                 source="content"
                 label="resources.posts.fields.content"
+                publicPage="post"
                 stored={stored}
               />
               <button type="submit">{hu.ra.action.save}</button>
@@ -105,7 +106,7 @@ function showStored(
 async function openPreview(): Promise<HTMLElement> {
   fireEvent.click(screen.getByRole("tab", { name: hu.editor.preview.preview }))
   const frame = await screen.findByTitle<HTMLIFrameElement>(
-    hu.editor.preview.frame
+    hu.editor.preview.frame.replace("%{site}", hu.editor.preview.frontend2)
   )
   return waitFor(() => {
     const body =
@@ -126,6 +127,20 @@ const loadRoboto = (target: Document) =>
       target.fonts.load(`${weight} 18px "Roboto"`, "árvíztűrő")
     )
   )
+
+/**
+ * Waits until the preview's frame is as high as its page. Until then Chromium
+ * shows a scrollbar in the frame, which takes room from a phone's column, so
+ * the lines end at other words.
+ *
+ * @param preview - an element of the frame's document, whose fonts are loaded:
+ *   they change the height of the page.
+ */
+const withoutScrollbar = (preview: HTMLElement) =>
+  waitFor(() => {
+    const { documentElement: root, defaultView: view } = preview.ownerDocument
+    expect(root.clientWidth).toBe(view!.innerWidth)
+  })
 
 /**
  * The editor of a shown body, for a selection that has no other way in.
@@ -482,6 +497,7 @@ describe("the content as website_frontend2 shows it", () => {
       expect(difference(content)).toBeLessThan(0.5)
       const preview = await openPreview()
       await loadRoboto(preview.ownerDocument)
+      await withoutScrollbar(preview)
       expect(linesOfText(preview)).toEqual(siteLines)
       expect(difference(preview)).toBeLessThan(0.5)
     }

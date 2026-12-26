@@ -334,3 +334,25 @@ export function canHaveChildren(
 ): boolean {
   return maxDepth === undefined || (node.rooted && node.depth < maxDepth)
 }
+
+/**
+ * Finds the parent of a record as the rows have it, which are ahead of what
+ * the record itself says of its parent once a move was shown
+ * (`moveInTree` of `./tree-moves.ts` changes `parent_id` only).
+ *
+ * @param records - the flat rows, in any order.
+ * @param id - the record's id or key.
+ * @returns the parent's row; `null` for a record on the top level;
+ *   `undefined` when the rows do not tell: the record is not among them, or
+ *   it names a parent that is not (`buildTree` shows such a record on the
+ *   top level, where it is not).
+ */
+export function parentInTree<R extends TreeRecord>(
+  records: readonly R[],
+  id: Identifier
+): R | null | undefined {
+  const find = (wanted: Identifier) =>
+    records.find((record) => treeKey(record.id) === treeKey(wanted))
+  const parent = find(id)?.parent_id
+  return parent === undefined || parent === null ? parent : find(parent)
+}

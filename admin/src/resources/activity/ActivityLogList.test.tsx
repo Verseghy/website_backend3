@@ -12,11 +12,7 @@ import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { filterSearch } from "@/resources/list-link"
 import { accessChecksAnswered } from "@/test/access-checks"
-import {
-  AFTER_NAVIGATION,
-  LABEL_EDITOR,
-  mountLabelsAdmin,
-} from "@/test/labels-admin"
+import { LABEL_EDITOR, mountLabelsAdmin } from "@/test/labels-admin"
 
 /** What an admin may do with the records of these tests. */
 const ADMIN: MeResponse["access"] = {
@@ -151,7 +147,7 @@ function mount(access = ADMIN, entries = ENTRIES, query = "") {
  * @returns the rows, without the header, once they are there.
  */
 async function rows(): Promise<HTMLElement[]> {
-  const table = await screen.findByRole("table", {}, AFTER_NAVIGATION)
+  const table = await screen.findByRole("table")
   return within(table).getAllByRole("row").slice(1)
 }
 
@@ -496,7 +492,7 @@ describe("the filters of the log", () => {
         expect(api.listQueries("activity").at(-1)).toBe(
           `page=1&perPage=25&sort=occurred_at&order=DESC&${query}`
         )
-      }, AFTER_NAVIGATION)
+      })
     }
     await rows()
     await pick(fields.actor, "Volt Író (inaktív)")
@@ -556,7 +552,7 @@ describe("the filters of the log", () => {
       expect(api.listQueries("activity").at(-1)).toBe(
         "page=1&perPage=25&sort=occurred_at&order=DESC&entity_type=site_settings"
       )
-    }, AFTER_NAVIGATION)
+    })
   })
 
   it("still offer the system and the importer when the accounts cannot be read", async () => {
@@ -567,7 +563,7 @@ describe("the filters of the log", () => {
     await pick(hu.resources.activity.fields.actor, hu.history.actor.system)
     await waitFor(() => {
       expect(api.listQueries("activity").at(-1)).toContain("actor=system")
-    }, AFTER_NAVIGATION)
+    })
     expect(error).toHaveBeenCalledTimes(1)
   })
 
@@ -587,7 +583,7 @@ describe("the filters of the log", () => {
     await userEvent.clear(id)
     await waitFor(() => {
       expect(api.listQueries("activity").at(-1)).toMatch(/entity_type=labels$/)
-    }, AFTER_NAVIGATION)
+    })
     // The list without the id is on screen, and the same field still is.
     await rows()
     expect(id).toBeInTheDocument()
@@ -595,6 +591,6 @@ describe("the filters of the log", () => {
     expect(id).toHaveValue("12")
     await waitFor(() => {
       expect(api.listQueries("activity").at(-1)).toContain("entity_id=12")
-    }, AFTER_NAVIGATION)
+    })
   })
 })

@@ -1,7 +1,9 @@
 //! The whole import (data-migration.md §12), on two or three fresh databases:
 //! a dry run and an `apply` of one source with a row in every table that the
 //! import writes and with every known data shape (ADR 0019 §2) but the one
-//! that it refuses. V1 to V11 pass, a second `apply` into the same database is
+//! that it refuses. V1 to V11 pass, `content_normalize` finds nothing to do
+//! after the first `apply` (V13), no word of a body stands in an output but the
+//! diffs, a second `apply` into the same database is
 //! refused, and V12 (§10, §11.2) holds: two imports of one source write the
 //! same data, and their reports say so.
 //!
@@ -51,6 +53,7 @@ use serde_json::{Value, json};
 use super::{
     import_inline_images::{PIXEL, SQUARE, base64},
     import_mysql::{Paths, passed_checks, run, start, with_source},
+    import_post_bodies::assert_content_normalize_finds_nothing,
     legacy_rows::with_legacy_rows,
 };
 use crate::support::with_app_at;
@@ -142,7 +145,7 @@ fn legacy_rows() -> String {
          (9, 'Próba Tanár', 'magyar', 1), (10, 'Dr. Próba Tanár', 'ének', 1); \
          INSERT INTO pages (id, template, name, title, slug, content, extras, created_at, \
          updated_at) VALUES (13, 'page', 'Házirend <-- új', 'Házirend', 'hazirend', \
-         '<p>H&aacute;zirend</p>', '{{\"meta_title\": null, \"meta_keywords\": null, \
+         '<p>H&aacute;zirend: v&aacute;lt&oacute;cipő</p>', '{{\"meta_title\": null, \"meta_keywords\": null, \
          \"meta_description\": null}}', '2020-01-08 09:00:00', '2023-05-04 10:20:30'), \
          (14, 'page', 'Szabályzat', 'Szabályzat', 'szabalyzat', '<p>Szöveg</p>', \
          '{{\"meta_title\": null, \"meta_keywords\": null, \"meta_description\": null}}', \
@@ -320,6 +323,55 @@ fn summary_of(report: &Path) -> Value {
     serde_json::from_str(&summary).expect("JSON")
 }
 
+/// Words of [`legacy_body`] and of the body of page 13 that no title, label or
+/// other row holds, each with the one file of the report that may hold it.
+const BODY_WORDS: [(&str, &str); 5] = [
+    ("Közép", "posts.diff"),
+    ("Négyzet", "posts.diff"),
+    ("Széles", "posts.diff"),
+    ("Cella", "posts.diff"),
+    ("váltócipő", "pages.diff"),
+];
+
+/// Asserts that the report directory `report` holds the diffs of the changed
+/// bodies, and the words of the bodies in no other file.
+fn assert_only_the_diffs_hold_words(report: &Path) {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(report).expect("the report") {
+        let path = entry.expect("a file").path();
+        let name = path
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        let text = fs::read_to_string(&path).expect("text");
+        for (word, diff) in BODY_WORDS {
+            assert_eq!(text.contains(word), name == diff, "{word} in {name}");
+        }
+        files.push(name);
+    }
+    files.sort_unstable();
+    assert_eq!(
+        files,
+        [
+            "pages.diff",
+            "posts.diff",
+            "report.md",
+            "signoff.md",
+            "summary.json"
+        ]
+    );
+    // The bodies are cut into their elements, both sides.
+    let diff = fs::read_to_string(report.join("posts.diff")).expect("the diff");
+    for line in [
+        "\n--- posts/15 stored\n+++ posts/15 normalised\n",
+        "\n-<center>K&ouml;z&eacute;pen\n",
+        "\n+<p style=\"text-align: center\">Középen\n",
+    ] {
+        assert!(diff.contains(line), "{line} in {diff}");
+    }
+}
+
 /// Asserts that the run of `summary` passed every check that this build has,
 /// saw a row of every known shape but the one that it refuses, and none of an
 /// unknown one.
@@ -369,6 +421,8 @@ async fn two_imports_of_one_source_differ_only_in_the_listed_values_of_the_run()
                 summary: summary_of(first),
                 rows: written_rows(&ctx.db).await,
             };
+            // V13: posts 3, 5 and 11 to 15 and both pages have a body.
+            Box::pin(assert_content_normalize_finds_nothing(&ctx, 7, 2)).await;
 
             let error = try_import(&ctx, paths, "apply", again, SNAPSHOT_AT)
                 .await
@@ -390,6 +444,17 @@ async fn two_imports_of_one_source_differ_only_in_the_listed_values_of_the_run()
         for summary in [&summary_of(&dry_run), &one.summary, &two.summary] {
             assert_everything_was_checked(summary);
         }
+        for report in [&dry_run, &first, &second] {
+            assert_only_the_diffs_hold_words(report);
+            for file in ["posts.diff", "pages.diff"] {
+                assert_eq!(
+                    fs::read(report.join(file)).expect("a diff"),
+                    fs::read(dry_run.join(file)).expect("a diff"),
+                    "{file}"
+                );
+            }
+        }
+        assert_eq!(one.summary["body_checks"], two.summary["body_checks"]);
 
         // The rows cover every table that has a step, so that no table is
         // compared empty.

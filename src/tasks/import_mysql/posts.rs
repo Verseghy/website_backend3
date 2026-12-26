@@ -56,7 +56,8 @@
 //! and the report's part, is `domain::import_mysql::bodies`'. All bodies are
 //! done before the first row is written, so that a dry run lists them all
 //! and `apply` stops at N7 with `posts` still empty, and so are the files of
-//! their inline images (§7.1 N4).
+//! their inline images (§7.1 N4). Once the table is written, every body is read
+//! back for V5 and V6 ([`super::body_checks`]).
 //!
 //! **The revisions are written with the table.** `revisions` is append-only
 //! (ADR 0011 §5: no UPDATE, no TRUNCATE), and the writer appends every
@@ -266,7 +267,7 @@ fn columns_without_body(id: i64, imported: &ImportedPost) -> posts::ActiveModel 
 
 /// Resolves D1 and D5, checks D3, normalises the bodies and reviews them (D4,
 /// N7), writes the files of their inline images (N4), then writes the legacy
-/// posts into `posts`.
+/// posts into `posts` and checks the stored bodies (V5, V6).
 ///
 /// - `writer`: the run's table writer.
 /// - `detector`: the run's defect detector, which judges every D1, D5, D3 and
@@ -279,8 +280,8 @@ fn columns_without_body(id: i64, imported: &ImportedPost) -> posts::ActiveModel 
 /// - `new_token`: the generator of the preview token of a draft that has
 ///   none (`models::posts::new_preview_token`); a test hands in its own.
 /// - `parts`: the run's report, which gains the D1, D5, D3, D4 and N7 records,
-///   the bodies' part, the inline images' part and the table report of
-///   `posts`, also when the step fails.
+///   the bodies' part, the inline images' part, the table report of `posts`
+///   and the part of the body checks, also when the step fails.
 ///
 /// # Errors
 ///
@@ -288,9 +289,10 @@ fn columns_without_body(id: i64, imported: &ImportedPost) -> posts::ActiveModel 
 /// covers, or an entry whose precondition does not hold), before anything
 /// is written; a body for which the sanitiser had no permit; in both modes,
 /// an inline image whose path is taken and every other error of
-/// [`super::inline_images::store`]; and every error of [`TableWriter::write`]. A
-/// file that is missing is only recorded, and fails the run at its end, as a
-/// D1, D5, D3 or N7 problem of a dry run does (`ReportParts::conclude`).
+/// [`super::inline_images::store`]; and every error of [`TableWriter::write`]
+/// and of [`super::body_checks::BodiesToCheck::check`]. A file that is missing
+/// is only recorded, and fails the run at its end, as a D1, D5, D3 or N7
+/// problem of a dry run does (`ReportParts::conclude`).
 pub async fn import(
     writer: &TableWriter<'_>,
     detector: &DefectDetector<'_>,
@@ -324,7 +326,11 @@ pub async fn import(
             source: post.content.as_deref(),
         })
         .collect();
-    let NormalisedBodies { bodies, mut stored } = import
+    let NormalisedBodies {
+        bodies,
+        mut stored,
+        to_check,
+    } = import
         .normalise_and_review(ContentEntity::Posts, bodies, detector, parts)
         .await?;
 
@@ -407,7 +413,8 @@ pub async fn import(
         expected: times,
         found: stored_times,
     };
-    writer.write(table, Some(times), &mut parts.tables).await
+    writer.write(table, Some(times), &mut parts.tables).await?;
+    to_check.check(writer.txn, import.options.mode, parts).await
 }
 
 /// The id of a row read back from `posts`, and its instants in the order of

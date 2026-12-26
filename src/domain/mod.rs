@@ -63,6 +63,7 @@ pub mod list_query;
 pub mod media_paths;
 pub mod media_references;
 pub mod media_rules;
+pub mod media_storage;
 pub mod media_trash;
 pub mod menu;
 pub mod migration_locks;

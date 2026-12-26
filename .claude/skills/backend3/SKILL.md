@@ -287,9 +287,10 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     `tests/fixtures/images/`) in `tests/domain/`, because `src/domain/` may
     not read files; model tests in `tests/models/`; request tests in
     `tests/requests/`; admin unit tests next to the components (`npm test`),
-    and for paste code, the body editor's look and the tree's drag and drop
-    also in Chromium, Firefox and WebKit (`npm run test:browser`,
-    `admin/vitest.browser.config.ts`, editor.md §13.5);
+    and for paste code, the body editor's look, the tree's drag and drop and
+    the round trip of the import's outputs also in Chromium, Firefox and
+    WebKit (`npm run test:browser`, `admin/vitest.browser.config.ts`,
+    editor.md §13.4, §13.5);
     one Playwright test of the main flow
     (`npm run e2e`), which signs the seed account in first with `signIn(page)`
     of `admin/e2e/fixtures.ts` and lists any HTTP error answer it expects in
@@ -800,7 +801,15 @@ is its specification; each slice adds the step for its own tables.
    together (`BodyImport::normalise_and_review`), hands back what to store
    (`StoredBodies::take`, `expected_body` for V4) and, after the step has
    judged its rows, writes the files (`store_inline_images`), as the posts'
-   and the pages' steps use it. Its pure half is
+   and the pages' steps use it. The step then calls `BodiesToCheck::check`
+   right after its writer, which reads every stored body back for V5 and V6
+   (`domain::import_mysql::body_checks`, `legacy_markup`). These judge the
+   normaliser, so they never call one of its rules, and a new difference that
+   a rule makes in a text is an exception of its own in `body_checks`, with a
+   proof, a body that it excuses and one that differs in one more word. The
+   diff of each changed body goes into `posts.diff` or `pages.diff`
+   (`BodyDiffs`), the only output that may hold a word of a body. Its pure
+   half is
    `domain::import_mysql::bodies`: a `LegacyBody` is a row's source with what
    became of it, `review` runs D4 (posts only) and N7 through the detector
    and through `n7_review::N7Review`, which
@@ -1006,7 +1015,8 @@ is its specification; each slice adds the step for its own tables.
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
 5. **Verification and report**: the writer runs V1 to V4 and V7, and V11 with
-   a `TimesPlan`, and reports the table, and V8 runs once after the last step;
+   a `TimesPlan`, and reports the table, a step with bodies runs V5 and V6
+   (step 2), and V8 runs once after the last step;
    add the other checks of section 10
    that touch it (an invariant that a query can ask for is a variant of
    `domain::import_mysql::invariants::Invariant` and of the V8 row), the data
@@ -1077,7 +1087,8 @@ is its specification; each slice adds the step for its own tables.
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty
    dir>` against the local databases (the default `resolutions` path is the
    image's copy, `/app/data/import/resolutions.toml`), then check
-   `report.md`, `signoff.md` and `summary.json` in the report directory. The task refuses
+   `report.md`, `signoff.md`, `summary.json` and the two `.diff` files in the
+   report directory. The task refuses
    an unset source (empty or `disabled`), an unknown argument, a
    `snapshot_at` that is not UTC or lies after the start of the run, a
    report directory that is not empty or lies inside `storage_root`, and a
@@ -1215,15 +1226,15 @@ apart (ADR 0016 §4).
 3. **Idempotent**: two runs give the same result as one, because the
    `CronJob` retries a failed run. A task that needs the uploads volume only
    enqueues a job for the worker (ADR 0015 §3), as
-   `enqueue_media_trash_purge` and `enqueue_sitemap` do. The one task that
-   reads the volume itself, `orphan_sweep`, runs by hand in a backend3 pod,
-   which mounts it, never as a `CronJob`, and it too only lists the files
-   and leaves their removal to the `DeleteOwnedFiles` job (research:
-   DECISIONS R31 (D141)). `staging_seed`, which stores the pictures of its posts there,
-   runs by hand too, in staging's backend3 pod and never on production
-   (ADR 0113), and `seed_release1`, which stores the partner banners'
-   pictures, runs by hand in a backend3 pod right after the import (ADR
-   0142).
+   `enqueue_media_trash_purge`, `enqueue_sitemap` and
+   `enqueue_media_storage_scan` do. The one task that reads the volume
+   itself, `orphan_sweep`, runs by hand in a backend3 pod, which mounts it,
+   never as a `CronJob`, and it too only lists the files and leaves their
+   removal to the `DeleteOwnedFiles` job (research: DECISIONS R31 (D141)).
+   `staging_seed`, which stores the pictures of its posts there, runs by hand
+   too, in staging's backend3 pod and never on production (ADR 0113), and
+   `seed_release1`, which stores the partner banners' pictures, runs by hand
+   in a backend3 pod right after the import (ADR 0142).
 4. **Tests** in `tests/tasks/<name>.rs`, including the lock-held test that
    ADR 0016 (Consequences) requires of every task: take the lock with
    `support::hold_task_lock(&ctx.db, "<name>")`, run the task with
@@ -1540,7 +1551,9 @@ this recipe follows.
    does not fail (ADR 0016, "What must be true").
 5. **Outcome**: a job that works on a row records its outcome there
    (ADR 0016 §3), and a reconciliation task re-enqueues the rows still
-   marked as not done. A job whose work is files (`DeleteOwnedFiles`,
+   marked as not done. A job that measures something (`ScanMediaStorage`)
+   writes its result, and on a failure only that it failed, so that the last
+   good result stays. A job whose work is files (`DeleteOwnedFiles`,
    `PurgeMediaTrash`, `GenerateSitemap`) has no row to mark: its outcome is the
    state of the files, a failure leaves only orphans that nothing refers to
    (ADR 0011 §6) or, for `GenerateSitemap`, the last whole sitemap, which may

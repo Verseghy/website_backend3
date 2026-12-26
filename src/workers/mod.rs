@@ -2,11 +2,11 @@
 //!
 //! `cargo loco generate worker` appends its module here and registers it in
 //! `App::connect_workers`. Every worker is idempotent and takes small
-//! arguments. A worker that works on a row records its outcome there; a
-//! worker whose work is files has no such row, so its outcome is the state
-//! of the files, a failure leaves only orphans or, for the sitemap, the last
-//! whole file, and the recovery is `jobs retry` (ADR 0016 §3, ADR 0011 §6;
-//! `AGENTS.md`, "Queue workers").
+//! arguments. A worker that works on a row, or writes one, records its outcome
+//! there; a worker whose work is files has no such row, so its outcome is the
+//! state of the files, a failure leaves only orphans or, for the sitemap, the
+//! last whole file, and the recovery is `jobs retry` (ADR 0016 §3, ADR 0011
+//! §6; `AGENTS.md`, "Queue workers").
 //!
 //! - [`delete_owned_files`]: `DeleteOwnedFiles`, which removes the owned
 //!   files that a purge left unreferenced (ADR 0011 §6).
@@ -14,6 +14,8 @@
 //!   `/storage/sitemap.xml` up to date (ADR 0019 §4, ADR 0136).
 //! - [`purge_media_trash`]: `PurgeMediaTrash`, which deletes for good what
 //!   has been in the media trash for more than 30 days (ADR 0015 §5).
+//! - [`scan_media_storage`]: `ScanMediaStorage`, which measures the uploads
+//!   volume for the dashboard (ADR 0019 §6).
 //! - [`read_only_queue`]: not a worker, but the queue of a server that starts
 //!   on a read-only database (ADR 0003).
 //! - [`read_count_flush`]: not a worker either, but the loop of a running
@@ -34,3 +36,4 @@ pub mod purge_media_trash;
 pub mod queue_table;
 pub mod read_count_flush;
 pub mod read_only_queue;
+pub mod scan_media_storage;

@@ -77,21 +77,29 @@ this stylesheet (below).
 ## The preview
 
 `preview/` makes the document of the body editor's „Előnézet” (editor.md §12):
-a stored body as the public site shows it, in a sandboxed frame, because the
-body may not have been through the server's sanitiser yet.
-`../components/site-rich-text/BodyPreview.tsx` is the tab around it.
+a stored body as the coming site or the live one shows it, in a sandboxed
+frame, because the body may not have been through the server's sanitiser yet.
+`../components/site-rich-text/BodyPreview.tsx` is the tab around it, with the
+buttons that choose the site and the width.
 
-| Module                  | What it is                                                                                                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preview-document.ts`   | `previewDocument(renderer, stored, host)`, the frame's `srcdoc`, without the links' addresses; the frame's sandbox and the document's policy; `SiteRenderer`, what a public site gives |
-| `PreviewFrame.tsx`      | the frame at a site window's width, as high as its content, measured from outside                                                                                                      |
-| `frontend2/renderer.ts` | `frontend2Renderer`, website_frontend2 as a `SiteRenderer`                                                                                                                             |
-| `frontend2/sanitize.ts` | the site's own steps over a body (DOMPurify, the image host, the links), copied from website_frontend2                                                                                 |
-| `frontend2/site.css`    | the site's own stylesheet, compiled, copied from website_frontend2 and never edited for looks                                                                                          |
+| Module                           | What it is                                                                                                                                                                                                             |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preview-document.ts`            | `previewDocument(renderer, stored, host)`, the frame's `srcdoc`, without the links' addresses; the frame's sandbox and the document's policy; `SiteRenderer`, what a public site gives; `PublicPage`, a post or a page |
+| `PreviewFrame.tsx`               | the frame at a site window's width, as high as its content, measured from outside                                                                                                                                      |
+| `frontend2/renderer.ts`          | `frontend2Renderer`, website_frontend2 as a `SiteRenderer`                                                                                                                                                             |
+| `frontend2/sanitize.ts`          | the site's own steps over a body (DOMPurify, the image host, the links), copied from website_frontend2                                                                                                                 |
+| `frontend2/site.css`             | the site's own stylesheet, compiled, copied from website_frontend2 and never edited for looks                                                                                                                          |
+| `angular/renderer.ts`            | `angularRenderers`, website_frontend, the live site, as a `SiteRenderer` for a post and one for a page                                                                                                                 |
+| `angular/process-custom-tags.ts` | the live site's one step over a body, its lines copied byte for byte (MPL-2.0); it has no cleaning step, and throws on an image without an address                                                                     |
+| `angular/site.css`               | the live site's stylesheet, compiled and scoped as its build does it (MPL-2.0), never edited for looks                                                                                                                 |
 
 What protects the admin is the frame and its policies, never a renderer's
-cleaning. `../../e2e/body-preview-engines.spec.ts` checks both with a hostile
-body in three engines, and compares the preview's geometry with the editor's.
+cleaning: the live site's has no such step.
+`../../e2e/body-preview-engines.spec.ts` checks both with a hostile body in
+three engines, and compares the preview's geometry with the editor's and that
+of the two sites with each other.
+`angular/` is a copy of a site that may be deployed again: editor.md §12.1
+says when to compare it, and with what.
 
 ## The stored-HTML serialiser
 

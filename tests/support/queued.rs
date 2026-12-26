@@ -9,7 +9,8 @@
 //! database needs the queue table first (`super::create_queue_table`). The
 //! tests of the `DeleteOwnedFiles` and `GenerateSitemap` workers, of the
 //! content changes that queue the second, and of the tasks that queue a job,
-//! `orphan_sweep`, `enqueue_media_trash_purge` and `enqueue_sitemap`, use them.
+//! `orphan_sweep`, `enqueue_media_trash_purge`, `enqueue_sitemap` and
+//! `enqueue_media_storage_scan`, use them.
 
 use std::sync::Arc;
 

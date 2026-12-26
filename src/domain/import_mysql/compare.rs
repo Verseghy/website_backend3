@@ -1403,6 +1403,9 @@ mod tests {
             (7, "failed", "V8"),
             (7, "not_run", "V8"),
             (0, "not_run", "V1"),
+            // As in a report from before the build that has them.
+            (4, "not_run", "V5"),
+            (5, "not_run", "V6"),
             (10, "yes", "V11"),
         ] {
             let error = refusal(&second(|document| {
@@ -1415,9 +1418,8 @@ mod tests {
             "the check V8 did not pass in its run: read its report, fix that and run the import \
              again"
         );
-        let edits: [fn(&mut Value); 4] = [
-            // V5 and V12, which this build never passes.
-            |document| document["checks"][4]["outcome"] = json!("passed"),
+        let edits: [fn(&mut Value); 3] = [
+            // V12, which no run passes by itself.
             |document| document["checks"][11]["outcome"] = json!("passed"),
             // One missing, and two in each other's place.
             |document| {

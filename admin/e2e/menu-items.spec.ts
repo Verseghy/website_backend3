@@ -17,7 +17,9 @@
  * badges before the server answers and kept after a reload; a drop that would
  * make a third level is marked as not allowed and asks nothing, as does a
  * drag that Escape ends; and where the main pointer is a finger, the tree has
- * the buttons and no handle. How a drag meets the tree's other cases is
+ * the buttons and no handle. The open item's form names the menücsoport that
+ * the item has been dragged into, or the old one again when the server refuses
+ * the move, and what is typed in it is then saved. How a drag meets the tree's other cases is
  * tested in three engines in
  * `src/components/tree/TreeDrag.browser.test.tsx`.
  *
@@ -35,6 +37,7 @@ import { randomUUID } from "node:crypto"
 import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { expectNewestInHistory } from "./history.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
 
@@ -352,6 +355,20 @@ async function holdMoves(page: Page) {
     await route.continue()
   })
   return { asked, letGo }
+}
+
+/**
+ * The menücsoport that the edit form of the open item names.
+ *
+ * @param page - the test's page, with the form open.
+ * @returns its locator.
+ */
+function shownParent(page: Page): Locator {
+  return page
+    .locator("dl")
+    .filter({ has: page.getByText("Menücsoport", { exact: true }) })
+    .getByRole("definition")
+    .first()
 }
 
 /**
@@ -847,6 +864,125 @@ test.describe("the „Információk menü” under the mouse", () => {
       page.getByRole("status").filter({ hasText: `„${item}”` })
     ).toHaveText(`„${item}” új helye: „${other}” alatt 2. a(z) 2 közül.`)
     expect(asked).toEqual([{ parentId: otherId, index: 1 }])
+  })
+})
+
+test.describe("the open item's form beside a move", () => {
+  // As above: room for the whole tree under the mouse.
+  test.use({
+    viewport: { width: 1280, height: 2400 },
+    // The move that the second test lets the server refuse.
+    expectedHttpErrors: [
+      [{ status: 422, path: /^\/api\/admin\/menu-items\/\d+\/move$/ }],
+      { scope: "test" },
+    ],
+  })
+
+  test("name the new menücsoport at once, keep what is typed, and save it on the version that the form was filled with", async ({
+    page,
+  }) => {
+    const [from, to] = [writtenName("E2E régi"), writtenName("E2E új")]
+    const [item, neighbour] = [`${from} elem`, `${from} szomszéd`]
+    const { name } = inputs(page)
+    await signIn(page)
+    await page.goto(TREE)
+    const fromId = await createItem(page, from, null)
+    const toId = await createItem(page, to, null)
+    const itemId = await createItem(page, item, fromId)
+    await createItem(page, neighbour, fromId)
+    await page.goto(`${TREE}/${String(itemId)}`)
+    await expect(shownParent(page)).toHaveText(from)
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    const newestEntry = page
+      .getByRole("table", { name: "Tevékenységnapló", exact: true })
+      .locator("tbody tr")
+      .first()
+    await expect(newestEntry).toContainText("1. változat")
+    const typed = `${item} átírva`
+    await name.fill(typed)
+
+    // Another item takes its place in the list: nothing changes in the form.
+    await grab(page, neighbour)
+    await pointAt(page, item, "upper")
+    await expect(markOn(page, item, "before")).toBeVisible()
+    await page.mouse.up()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${neighbour}”` })
+    ).toHaveText(`„${neighbour}” új helye: 1. a(z) 2 közül.`)
+    await expect(shownParent(page)).toHaveText(from)
+    await expect(name).toHaveValue(typed)
+
+    // The open item itself: its form follows before the server answers.
+    const { asked, letGo } = await holdMoves(page)
+    await grab(page, item)
+    await pointAt(page, to, "middle")
+    await page.mouse.up()
+    await expect(shownParent(page)).toHaveText(to)
+    await expect.poll(() => asked).toEqual([{ parentId: toId, index: 0 }])
+    // The editor types on while the answer is on its way.
+    await name.press("End")
+    await page.keyboard.type(" közben")
+    letGo()
+    await expect(
+      page.getByRole("status").filter({ hasText: `„${item}”` })
+    ).toHaveText(`„${item}” új helye: „${to}” alatt 1. a(z) 1 közül.`)
+    await expect(shownParent(page)).toHaveText(to)
+    await expect(name).toHaveValue(`${typed} közben`)
+    await expect(name).toBeFocused()
+    // The history's newest entry is the move's.
+    await expect(newestEntry).toContainText(`Áthelyezve: ${from} → ${to}`)
+
+    // The moves left the item's version alone, so the save is not refused.
+    expect(await save(page, GO_ON, "PUT")).toMatchObject({
+      status: 200,
+      body: { id: itemId, name: `${typed} közben`, parent_id: toId },
+    })
+    await expect(
+      node(page, to).getByRole("link", {
+        name: `${typed} közben`.slice(0, 20),
+      })
+    ).toBeVisible()
+    await expect(shownParent(page)).toHaveText(to)
+    await expectNewestInHistory(page, 2)
+  })
+
+  test("name the old place again after a refused move, and keep what is typed", async ({
+    page,
+  }) => {
+    const [group, item] = [writtenName("E2E törölt"), writtenName("E2E marad")]
+    const { name } = inputs(page)
+    await signIn(page)
+    await page.goto(TREE)
+    const groupId = await createItem(page, group, null)
+    const itemId = await createItem(page, item, null)
+    await page.goto(`${TREE}/${String(itemId)}`)
+    await expect(shownParent(page)).toHaveText("Felső szint")
+    await expect(rowOf(page, group)).toBeVisible()
+    await name.fill(`${item} átírva`)
+
+    // Another person deletes the menücsoport, which this tree still shows.
+    const deleted = await page.request.delete(
+      `${MENU_ITEMS_PATH}/${String(groupId)}`,
+      { headers: { Origin: new URL(page.url()).origin } }
+    )
+    expect(deleted.status()).toBe(200)
+    const { asked, letGo } = await holdMoves(page)
+    await grab(page, item)
+    await pointAt(page, group, "middle")
+    await page.mouse.up()
+    await expect(shownParent(page)).toHaveText(group)
+    await expect.poll(() => asked).toEqual([{ parentId: groupId, index: 0 }])
+    letGo()
+    await expect(shownParent(page)).toHaveText("Felső szint")
+    await expect(rowOf(page, group)).toHaveCount(0)
+    await expect(name).toHaveValue(`${item} átírva`)
+    expect(await save(page, GO_ON, "PUT")).toMatchObject({
+      status: 200,
+      body: { id: itemId, name: `${item} átírva`, parent_id: null },
+    })
+    await expect(
+      treeOf(page).getByRole("link", { name: `${item} átírva`, exact: true })
+    ).toBeVisible()
   })
 })
 

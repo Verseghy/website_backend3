@@ -338,6 +338,12 @@ export const hu = {
       // `message` is the server's reason, a whole sentence.
       refused_before_change:
         "A mentés nem sikerült. %{field}: %{message} Ha közben már javítottad, mentsd el újra!",
+      // The same where the button does not say „Mentés”: the password change,
+      // the reset page, the forms of two-factor sign-in, the code step of the
+      // sign-in and the dialogs of the media library, where a refused folder's
+      // path may stand for `field`.
+      request_refused_before_change:
+        "A művelet nem sikerült. %{field}: %{message} Ha közben már javítottad, küldd el újra!",
       pick_color: "Szín kiválasztása",
       // A text in a date input that names no day.
       invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
@@ -1877,7 +1883,7 @@ export const hu = {
     welcome: "Üdv a Verseghy-adminban!",
     // For every account, also for one that sees no figure below it.
     intro: "A menüben azt találod, amihez jogosultságod van.",
-    // Under the figures, which the server keeps for a few minutes.
+    // Under the figures of the posts, which the server keeps for a few minutes.
     age: "Az adatok néhány percesek is lehetnek.",
     // The drafts that wait for somebody who may publish them.
     drafts: {
@@ -1905,6 +1911,37 @@ export const hu = {
       // How many more have a post beside the ones that the table names.
       other_authors: "És még %{smart_count} szerző",
       other_labels: "És még %{smart_count} címke",
+    },
+    // What the uploaded files take, measured once a day. `size` is a size of
+    // the media library, as „1,7 GB”, and `files` a written number of files,
+    // as „12 345”.
+    media: {
+      title: "A feltöltött fájlok mérete",
+      total: "Összesen %{size}, %{files} fájl",
+      measured: "Mérés: %{date}",
+      not_measured:
+        "Még nincs adat. A szerver naponta egyszer méri meg a fájlokat.",
+      failed:
+        "A legutóbbi mérés (%{date}) nem sikerült, ezért az adatok régebbiek.",
+      // No earlier measurement has succeeded either.
+      failed_without_figures:
+        "Még nincs adat, mert a legutóbbi mérés (%{date}) nem sikerült. A szerver naponta egyszer méri meg a fájlokat.",
+      by_folder: "Mappánként",
+      folder: "Mappa",
+      size: "Méret",
+      files: "Fájlok száma",
+      file_count: "%{files} fájl",
+      // The folders that the admin itself writes, by their names on the
+      // volume; any other shows its own name.
+      folders: {
+        uploads: "Médiatár",
+        posts_images: "Bejegyzések képei",
+        colleagues_images: "Munkatársak képei",
+        authors_images: "Szerzők képei",
+      },
+      // The files that lie in no folder, such as the sitemap.
+      root: "Mappán kívüli fájlok",
+      other_folders: "És még %{smart_count} mappa",
     },
   },
   // The sign-in screens and the sign-out of ADR 0006 (ADR 0021 §2's `auth.*`
@@ -2225,18 +2262,26 @@ export const hu = {
       phone: "Telefonnézet",
     },
     // The two views of the body editor, „Szerkesztés” and „Előnézet”
-    // (editor.md §12.1): the preview's two window widths, what does not work
-    // in its frame, and the lines in the place of a body that it cannot show.
+    // (editor.md §12.1): the two sites that the preview can show, its two
+    // window widths, what does not work in its frame, and the lines in the
+    // place of a body that it cannot show.
     preview: {
       views: "A tartalom nézetei",
       edit: "Szerkesztés",
       preview: "Előnézet",
+      sites: "Az előnézetben látható honlap",
+      // The site that is being made, website_frontend2. Not „Új oldal”: an
+      // „oldal” is a page here (`resources.pages.name`).
+      frontend2: "Új honlap",
+      // The site that readers see today, by the name of ADR 0013 §9.
+      angular: "Élő oldal (Angular)",
       widths: "Az előnézet szélessége",
       desktop: "Asztali (%{width} px)",
       phone: "Telefon (%{width} px)",
       inert:
         "Az előnézetben a hivatkozások nem nyílnak meg, a videók és a Padletek pedig nem működnek: csak a helyük és a méretük látszik.",
-      frame: "A tartalom előnézete",
+      // `site` is the shown site's name, one of the two above.
+      frame: "A tartalom előnézete: %{site}",
       reading: "A tárolt tartalom betöltése folyamatban…",
       // Also of a body that the server refused, which the warning above names.
       empty: "Nincs megjeleníthető tartalom.",

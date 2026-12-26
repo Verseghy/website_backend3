@@ -15,9 +15,10 @@
  * - The server owns the rules: a refusal (`media.name_taken`,
  *   `media.extension_changed`, `media.move_into_itself`, `media.fixed_folder`
  *   of the Diáktoll issues' PDF folder, …) is shown in the dialog, which
- *   keeps what was typed or browsed. The rename dialog names a file's
- *   extension beside its input before the request, as the server refuses
- *   another one.
+ *   keeps what was typed or browsed. A refused name or folder looks refused
+ *   only while the dialog holds it (`use-refusal.ts`). The rename dialog names
+ *   a file's extension beside its input before the request, as the server
+ *   refuses another one.
  * - The move dialog browses the folders in its own state, as the picker
  *   does (`./MediaLibraryPicker.tsx`), from the entry's own folder, where its
  *   button waits: the entry is there already. A moved folder is shown, but
@@ -28,7 +29,9 @@
  *   (`listsGoneFolder`): the tree drops them when their parent's list
  *   arrives.
  * - Both are sent at once and wait for the server, never held back until
- *   the network returns (`admin/CLAUDE.md`, "One sign-out").
+ *   the network returns (`admin/CLAUDE.md`, "One sign-out"), and once for one
+ *   press (`src/resources/use-press-once.ts`): the server refuses a second one,
+ *   because the entry has left its path.
  */
 import {
   useMutation,
@@ -39,7 +42,6 @@ import { Folder, FolderInput, FolderUp, PencilLine } from "lucide-react"
 import { useDataProvider, useGetList, useNotify } from "ra-core"
 import { useId, useState, type FormEvent, type ReactNode } from "react"
 
-import type { UiMessage } from "@/api/error-envelope"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import { Button } from "@/components/ui/button"
 import {
@@ -53,7 +55,9 @@ import {
 import { Input } from "@/components/ui/input"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { RequiredLabel } from "@/resources/RequiredLabel"
+import { usePressOnce } from "@/resources/use-press-once"
 
 import { folderQuery } from "./folder-query"
 import {
@@ -64,6 +68,7 @@ import {
   useMediaReferences,
 } from "./MediaReferences"
 import { MEDIA_RESOURCE, UPLOADS } from "./media-handlers"
+import { Refusal } from "./Refusal"
 import { refusalMessage } from "./refusal-message"
 import {
   extensionOf,
@@ -71,6 +76,7 @@ import {
   listsGoneFolder,
   parentFolder,
 } from "./relocate-paths"
+import { useRefusal } from "./use-refusal"
 
 /** The notices of a finished rename and move. */
 const RENAMED = "media.rename.done" satisfies MessageKey
@@ -96,59 +102,79 @@ export function readFoldersAgain(
   })
 }
 
+/** What {@link useRelocation} needs to know. */
+interface Relocation {
+  /** The entry. */
+  readonly entry: MediaEntryResponse
+  /** The request's member that the dialog asks for. */
+  readonly field: "name" | "folder"
+  /** What the dialog holds for it now. */
+  readonly target: string
+  /** What a refusal calls the target if it was changed since. */
+  readonly label: string
+  /** The notice of a finished one. */
+  readonly done: MessageKey
+  /** The request with the new name or folder. */
+  readonly request: (
+    dataProvider: AdminDataProvider,
+    target: string
+  ) => Promise<unknown>
+  /** Closes the dialog. */
+  readonly onDone: () => void
+}
+
 /**
  * The rename or the move of one entry: what the dialog sends, and what it
  * does once the server has answered.
  *
- * @param entry - the entry.
- * @param done - the notice of a finished one.
- * @param send - the request.
- * @param onDone - closes the dialog.
- * @returns react-query's mutation.
+ * @param relocation - see {@link Relocation}.
+ * @returns what sends the target, whether one is under way, and where the
+ *   refusal of the last one is shown (`use-refusal.ts`).
  */
-function useRelocation<Target>(
-  entry: MediaEntryResponse,
-  done: MessageKey,
-  send: (dataProvider: AdminDataProvider, target: Target) => Promise<unknown>,
-  onDone: () => void
-) {
+function useRelocation({
+  entry,
+  field,
+  target,
+  label,
+  done,
+  request,
+  onDone,
+}: Relocation) {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
   const notify = useNotify()
-  return useMutation({
+  const { isClosed, press } = usePressOnce()
+  const { atInput, above, forget, take } = useRefusal(field, target)
+  const { mutate } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    gcTime: 0,
-    mutationFn: (target: Target) => send(dataProvider, target),
+    gcTime: MUTATION_GC_TIME,
+    mutationFn: (sent: string) => request(dataProvider, sent),
     onSuccess: () => {
       onDone()
       notify(done, { type: "success" })
       readFoldersAgain(queryClient, [entry.id])
     },
   })
-}
-
-/**
- * A refusal, shown in the dialog.
- *
- * @param props.id - the paragraph's id, for the input that it describes.
- * @param props.message - the refusal's message.
- * @returns the paragraph.
- */
-function Refusal({
-  id,
-  message,
-}: {
-  readonly id?: string
-  readonly message: UiMessage
-}) {
-  const t = useT()
-  return (
-    <p id={id} role="alert" className="text-sm break-words text-destructive">
-      {message.kind === "key" ? t(message.key, message.values) : message.text}
-    </p>
-  )
+  return {
+    isPending: isClosed,
+    atInput,
+    above,
+    send: () => {
+      press((end) => {
+        forget()
+        mutate(target, {
+          onError: (error) => {
+            take(error, target, label)
+          },
+          onSettled: (_answer, error) => {
+            end(error)
+          },
+        })
+      })
+    },
+  }
 }
 
 /** Props of the two forms. */
@@ -170,33 +196,36 @@ function RenameForm({ entry, onDone }: RelocateFormProps) {
   const id = useId()
   const [name, setName] = useState(entry.name)
   const references = useMediaReferences(entry.id)
-  const rename = useRelocation(
+  const { isPending, atInput, above, send } = useRelocation({
     entry,
-    RENAMED,
-    (dataProvider, newName: string) =>
+    field: "name",
+    target: name,
+    label: t("media.rename.name"),
+    done: RENAMED,
+    request: (dataProvider, newName) =>
       dataProvider.renameMedia(MEDIA_RESOURCE, {
         data: { path: entry.id, name: newName },
       }),
-    onDone
-  )
-  const refusal = rename.error ? refusalMessage(rename.error) : undefined
+    onDone,
+  })
   const extension = entry.kind === "folder" ? null : extensionOf(entry.name)
   const hintId = `${id}-hint`
   const errorId = `${id}-error`
   const describedBy = [
     extension === null ? undefined : hintId,
-    refusal === undefined ? undefined : errorId,
+    atInput === undefined ? undefined : errorId,
   ]
     .filter((part) => part !== undefined)
     .join(" ")
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    rename.mutate(name)
+    send()
   }
 
   return (
     <form className="grid gap-4" onSubmit={submit}>
+      <Refusal message={above} />
       <div className="grid gap-2">
         <RequiredLabel htmlFor={id}>{t("media.rename.name")}</RequiredLabel>
         <Input
@@ -205,7 +234,7 @@ function RenameForm({ entry, onDone }: RelocateFormProps) {
           autoFocus
           autoComplete="off"
           aria-required
-          aria-invalid={refusal !== undefined}
+          aria-invalid={atInput !== undefined}
           aria-describedby={describedBy === "" ? undefined : describedBy}
           onChange={(event) => setName(event.target.value)}
         />
@@ -216,16 +245,14 @@ function RenameForm({ entry, onDone }: RelocateFormProps) {
               : t("media.rename.keeps_extension", { extension })}
           </p>
         )}
-        {refusal === undefined ? null : (
-          <Refusal id={errorId} message={refusal} />
-        )}
+        <Refusal id={errorId} message={atInput} />
       </div>
       <MediaReferences read={references} folder={entry.kind === "folder"} />
       <DialogFooter>
         <Button
           type="submit"
           disabled={
-            rename.isPending ||
+            isPending ||
             !settled(references) ||
             blocked(references) ||
             name === entry.name
@@ -270,7 +297,7 @@ function FolderBrowser({
   const refusal = error ? refusalMessage(error) : undefined
   return (
     <div className="grid gap-2">
-      {refusal === undefined ? null : <Refusal message={refusal} />}
+      <Refusal message={refusal} />
       <ul className="max-h-[40vh] overflow-y-auto">
         {folder === UPLOADS ? null : (
           <li>
@@ -318,26 +345,25 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
   const current = parentFolder(entry.id)
   const [folder, setFolder] = useState(current)
   const references = useMediaReferences(entry.id)
-  const move = useRelocation(
+  const { isPending, atInput, above, send } = useRelocation({
     entry,
-    MOVED,
-    (dataProvider, target: string) =>
+    field: "folder",
+    target: folder,
+    // By its path: no input has a name here, and a reason that says „this
+    // folder” comes while the dialog shows another one.
+    label: folder,
+    done: MOVED,
+    request: (dataProvider, newFolder) =>
       dataProvider.moveMedia(MEDIA_RESOURCE, {
-        data: { path: entry.id, folder: target },
+        data: { path: entry.id, folder: newFolder },
       }),
-    onDone
-  )
-  const refusal = move.error ? refusalMessage(move.error) : undefined
+    onDone,
+  })
   const here = folder === current
-
-  function open(next: string) {
-    setFolder(next)
-    move.reset()
-  }
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    move.mutate(folder)
+    send()
   }
 
   return (
@@ -345,22 +371,20 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
       <p className="text-sm font-medium break-all" aria-live="polite">
         {t("media.move.folder", { path: folder })}
       </p>
-      <FolderBrowser folder={folder} moved={entry} onOpen={open} />
+      <FolderBrowser folder={folder} moved={entry} onOpen={setFolder} />
       {here ? (
         <p className="text-sm text-muted-foreground">
           {t("media.move.same_folder")}
         </p>
       ) : null}
-      {refusal === undefined ? null : <Refusal message={refusal} />}
+      {/* One place for both: there is no input here to blame. */}
+      <Refusal message={atInput ?? above} />
       <MediaReferences read={references} folder={entry.kind === "folder"} />
       <DialogFooter>
         <Button
           type="submit"
           disabled={
-            move.isPending ||
-            !settled(references) ||
-            blocked(references) ||
-            here
+            isPending || !settled(references) || blocked(references) || here
           }
         >
           {t(

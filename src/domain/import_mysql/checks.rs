@@ -2,7 +2,8 @@
 //! §10, §11.3): the Summary part's list of V1 to V12.
 //!
 //! Every check keeps its details where they belong: V1 to V4, V7 and V11 with
-//! their table, V7 of the bodies' files with the files, V9 with the menu, V10
+//! their table, V5 and V6 with the body checks of their table, V7 of the
+//! bodies' files with the files, V9 with the menu, V10
 //! with the accounts. This module only sums them up, so that a reader of the
 //! report, and the comparison of two reports, see one answer per check.
 //!
@@ -11,18 +12,27 @@
 //! (`Check::places` names them from closed lists, not from what the run
 //! happened to report): a run that stopped after the third table has not
 //! passed V1, and neither has one whose step forgot to hand over its times
-//! passed V11. A result that is not a pass names those places. And the checks
+//! passed V11. A result that is not a pass names those places. V5 also does not
+//! pass while it could judge a body only in part, and says that in other words,
+//! because such a run did not stop (`Check::judged_in_part`). And the checks
 //! that this task does not run at all say so with the reason
 //! ([`Check::not_run_here`]).
+//!
+//! **A row that a dry run left out keeps no check from passing.** It is a
+//! problem of its own, which fails the run (ADR 0047), and the checks of its
+//! table are about the rows that the target holds: V1 and V2 expect it to be
+//! missing, V4 reads what is there, and so do V5 and V6. The report lists a row
+//! that V5 did not see (`BodyChecksPart::not_stored`).
 
 use super::{
+    body_checks::BodyChecksPart,
     inline_images::v7_of_all,
     invariants::InvariantsPart,
     report::ReportParts,
     tables::{CheckOutcome, TableReport},
     target::IMPORT_TARGET_TABLES,
 };
-use crate::domain::owned_files::FILE_OWNERS;
+use crate::domain::{owned_files::FILE_OWNERS, rich_text::integrity::ContentEntity};
 
 /// The tables of [`IMPORT_TARGET_TABLES`] that no table step writes: the
 /// writer fills them beside every table.
@@ -56,6 +66,9 @@ const ROLES: &str = "roles";
 
 /// The place of V7 that is no table: the files of the bodies' inline images.
 const INLINE_IMAGES: &str = "inline images";
+
+/// The bodies that V5 judges only in part, in a dry run.
+const OPEN_REMOVALS: &str = "the bodies with N7 removals that no entry accepts";
 
 /// One check of data-migration.md §10 that belongs to a run or to two runs.
 /// V13 and V14 look at the committed import and at the public API.
@@ -147,12 +160,13 @@ impl Check {
     #[must_use]
     pub const fn not_run_here(self) -> Option<&'static str> {
         match self {
-            Self::V5 | Self::V6 => Some("this build does not have the check yet"),
             Self::V12 => Some("checked by compare_import_reports, over the reports of two runs"),
             Self::V1
             | Self::V2
             | Self::V3
             | Self::V4
+            | Self::V5
+            | Self::V6
             | Self::V7
             | Self::V8
             | Self::V9
@@ -190,6 +204,8 @@ impl Check {
                 places
             }
             Self::V4 => of_tables(all, |table| table.digests.outcome()),
+            Self::V5 => of_bodies(parts, BodyChecksPart::v5),
+            Self::V6 => of_bodies(parts, BodyChecksPart::v6),
             Self::V7 => {
                 let owners = written_tables()
                     .filter(|table| FILE_OWNERS.iter().any(|owner| owner.entity == *table))
@@ -227,9 +243,35 @@ impl Check {
             Self::V11 => of_tables(TIMED_TABLES.to_vec(), |table| {
                 table.times.unwrap_or_default()
             }),
-            Self::V5 | Self::V6 | Self::V12 => Vec::new(),
+            Self::V12 => Vec::new(),
         }
     }
+
+    /// What the check looked at but could judge only in part, if anything, so
+    /// that it has not passed, although the run did not stop before it.
+    fn judged_in_part(self, parts: &ReportParts) -> Option<&'static str> {
+        let has_open_removals = || {
+            parts
+                .body_checks
+                .iter()
+                .any(|part| !part.not_judged.is_empty())
+        };
+        (self == Self::V5 && has_open_removals()).then_some(OPEN_REMOVALS)
+    }
+}
+
+/// The outcome of a check of the stored bodies for each table that has any.
+fn of_bodies(
+    parts: &ReportParts,
+    outcome: fn(&BodyChecksPart) -> CheckOutcome,
+) -> Vec<(&'static str, CheckOutcome)> {
+    ContentEntity::ALL
+        .into_iter()
+        .map(|table| {
+            let part = parts.body_checks.iter().find(|part| part.table == table);
+            (table.as_str(), part.map(outcome).unwrap_or_default())
+        })
+        .collect()
 }
 
 /// The tables that the table steps write.
@@ -252,7 +294,8 @@ pub struct CheckResult {
     /// Whether it passed, failed or did not run.
     pub outcome: CheckOutcome,
     /// For a check that did not pass, the places where it failed or did not
-    /// run, or why this task does not run it; fixed words only.
+    /// run, what it judged only in part, or why this task does not run it;
+    /// fixed words only.
     pub detail: Option<String>,
 }
 
@@ -266,7 +309,7 @@ pub fn results(parts: &ReportParts) -> Vec<CheckResult> {
         .map(|check| {
             let (outcome, detail) = match check.not_run_here() {
                 Some(reason) => (CheckOutcome::NotRun, Some(reason.to_owned())),
-                None => sum_up(&check.places(parts)),
+                None => sum_up(&check.places(parts), check.judged_in_part(parts)),
             };
             CheckResult {
                 check,
@@ -278,9 +321,15 @@ pub fn results(parts: &ReportParts) -> Vec<CheckResult> {
 }
 
 /// The outcome of a check over all its `places`: failed when it failed in
-/// one, not run when it did not run in one (or has none), and passed otherwise;
-/// with the places that say so.
-fn sum_up(places: &[(&'static str, CheckOutcome)]) -> (CheckOutcome, Option<String>) {
+/// one, not run when it did not run in one (or has none) or left something
+/// judged only in part, and passed otherwise; with the places that say so.
+///
+/// - `places`: every place of the check, with its outcome.
+/// - `in_part`: what the check judged only in part.
+fn sum_up(
+    places: &[(&'static str, CheckOutcome)],
+    in_part: Option<&'static str>,
+) -> (CheckOutcome, Option<String>) {
     let of = |wanted: CheckOutcome| -> Vec<&str> {
         places
             .iter()
@@ -292,15 +341,20 @@ fn sum_up(places: &[(&'static str, CheckOutcome)]) -> (CheckOutcome, Option<Stri
     if !failed.is_empty() {
         return (CheckOutcome::Failed, Some(failed.join(", ")));
     }
+    let mut open = Vec::new();
     let not_run = of(CheckOutcome::NotRun);
     if !not_run.is_empty() || places.is_empty() {
-        let detail = format!(
+        open.push(format!(
             "the run stopped before it had checked: {}",
             not_run.join(", ")
-        );
-        return (CheckOutcome::NotRun, Some(detail));
+        ));
     }
-    (CheckOutcome::Passed, None)
+    open.extend(in_part.map(|what| format!("judged only in part: {what}")));
+    if open.is_empty() {
+        (CheckOutcome::Passed, None)
+    } else {
+        (CheckOutcome::NotRun, Some(open.join("; ")))
+    }
 }
 
 /// What the tests of the report and of the comparison share.
@@ -310,6 +364,7 @@ pub(super) mod testing {
     use crate::domain::{
         import_mysql::{
             accounts::{self, AccountCounts, per_role, verify_accounts},
+            body_checks::BodyChecksPart,
             digests::{ColumnDigest, ColumnSource},
             files::TableFiles,
             inline_images::InlineImagesPart,
@@ -393,6 +448,7 @@ pub(super) mod testing {
                     v7: CheckOutcome::Passed,
                 })
                 .to_vec(),
+            body_checks: ContentEntity::ALL.map(BodyChecksPart::new).to_vec(),
             shapes: Some(shapes::testing::part(&[])),
             invariants: Some(invariants::testing::part(None)),
             ..ReportParts::default()
@@ -408,8 +464,13 @@ mod tests {
 
     use super::{testing::passed_parts, *};
     use crate::domain::{
-        import_mysql::invariants::{self, Invariant},
-        rich_text::integrity::ContentEntity,
+        content_normalize::Refusal,
+        import_mysql::{
+            invariants::{self, Invariant},
+            tables::{RowRefusal, TargetRule},
+            values::RowKey,
+        },
+        rich_text::{integrity::ContentEntity, serve::ReadRefusal},
     };
 
     /// The document whose section 10 lists the checks.
@@ -460,10 +521,6 @@ mod tests {
     fn a_run_that_passed_everything_says_so_and_names_what_it_did_not_run() {
         for found in results(&passed_parts()) {
             let expected = match found.check {
-                Check::V5 | Check::V6 => (
-                    CheckOutcome::NotRun,
-                    Some("this build does not have the check yet"),
-                ),
                 Check::V12 => (
                     CheckOutcome::NotRun,
                     Some("checked by compare_import_reports, over the reports of two runs"),
@@ -559,6 +616,97 @@ mod tests {
                 "dishes",
             ),
         ]);
+    }
+
+    /// V5 and V6 have a part of the report of their own for each table with
+    /// bodies.
+    #[test]
+    fn each_table_with_bodies_counts() {
+        assert_results(&[
+            (
+                |parts| {
+                    parts.body_checks.pop();
+                },
+                Check::V5,
+                CheckOutcome::NotRun,
+                "the run stopped before it had checked: pages",
+            ),
+            (
+                |parts| parts.body_checks.clear(),
+                Check::V6,
+                CheckOutcome::NotRun,
+                "the run stopped before it had checked: posts, pages",
+            ),
+            (
+                |parts| parts.body_checks[0].add_mismatch(5),
+                Check::V5,
+                CheckOutcome::Failed,
+                "posts",
+            ),
+            (
+                |parts| parts.body_checks[1].legacy[3].found = 1,
+                Check::V6,
+                CheckOutcome::Failed,
+                "pages",
+            ),
+            (
+                // A body that a dry run judged only in part has not passed,
+                // and that run did not stop.
+                |parts| parts.body_checks[0].not_judged.push(5),
+                Check::V5,
+                CheckOutcome::NotRun,
+                "judged only in part: the bodies with N7 removals that no entry accepts",
+            ),
+            (
+                // This one did, after the posts.
+                |parts| {
+                    parts.body_checks[0].not_judged.push(5);
+                    parts.body_checks.pop();
+                },
+                Check::V5,
+                CheckOutcome::NotRun,
+                "the run stopped before it had checked: pages; judged only in part: the bodies \
+                 with N7 removals that no entry accepts",
+            ),
+            (
+                // A failure is not hidden by what was not judged.
+                |parts| {
+                    parts.body_checks[0].not_judged.push(5);
+                    parts.body_checks[1].add_mismatch(6);
+                },
+                Check::V5,
+                CheckOutcome::Failed,
+                "pages",
+            ),
+        ]);
+        // The two checks do not answer for each other.
+        let mut parts = passed_parts();
+        parts.body_checks[0].add_mismatch(5);
+        assert_eq!(result(&parts, Check::V6), (CheckOutcome::Passed, None));
+        let mut parts = passed_parts();
+        parts.body_checks[0].not_judged.push(5);
+        assert_eq!(result(&parts, Check::V6), (CheckOutcome::Passed, None));
+    }
+
+    /// A body that the normaliser refused is not in the target, as V1 and V4
+    /// have it for every row that a dry run left out: its own problem fails the
+    /// run, and V5 and V6 pass over the bodies that are there.
+    #[test]
+    fn a_row_that_a_dry_run_left_out_keeps_no_check_from_passing() {
+        let mut parts = passed_parts();
+        table(&mut parts, "posts").refused.push(RowRefusal {
+            table: "posts",
+            key: RowKey::id(5),
+            rule: TargetRule::Body(Refusal {
+                reason: ReadRefusal::ContentTooLarge,
+                detail: "over the limit".to_owned(),
+            }),
+        });
+        parts.body_checks[0].not_stored.push(5);
+        for check in [Check::V1, Check::V4, Check::V5, Check::V6] {
+            assert_eq!(result(&parts, check), (CheckOutcome::Passed, None));
+        }
+        assert!(parts.conclude().is_err());
     }
 
     /// So is one of the places that are no table: the sequence of the roles,

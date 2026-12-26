@@ -383,16 +383,19 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Install the Playwright browsers
-        # The paste tests run in Chromium, Firefox and WebKit too, and the
-        # editing surface's tests only there (editor.md §13.5): Vitest's
-        # browser mode drives Playwright's browsers, the same three that the
-        # E2E job installs for its two specs in three engines.
+        # The paste tests and the round trip of the import's outputs run in
+        # Chromium, Firefox and WebKit too, and the editing surface's tests
+        # only there (editor.md §13.4, §13.5): Vitest's browser mode drives
+        # Playwright's browsers, the same three that the E2E job installs for
+        # its two specs in three engines.
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
-      - name: The paste and editing surface tests in Chromium, Firefox and WebKit
+      - name: The paste, editing surface and round-trip tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
-        # degrade-safely suite among them, and the paste extension's tests,
-        # in each engine's CSSOM and HTML parser; and the look of the body
-        # editor (*.browser.test.tsx), in each engine's cascade and layout.
+        # degrade-safely suite among them, the paste extension's tests, and
+        # the round trip of the import normaliser's outputs through the
+        # editor (V13 of data-migration.md §10), in each engine's CSSOM and
+        # HTML parser; and the look of the body editor (*.browser.test.tsx),
+        # in each engine's cascade and layout.
         run: npm run test:browser
 
   admin-licenses:

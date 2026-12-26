@@ -36,9 +36,9 @@
 //! body and every entry as this review does. An entry accepts whatever N7
 //! removes from the bytes it was signed for: a later change to the
 //! sanitiser, the normaliser or a dependency that removes more from an
-//! accepted body goes through without a new review, and only the dry run's
-//! per-body diff and V5(c)'s check of the text show it (data-migration.md
-//! §10).
+//! accepted body goes through without a new review, and only the body's diff
+//! in the report ([`super::body_diffs`]) and V5(c)'s check of the text
+//! ([`super::body_checks`]) show it.
 //!
 //! **Dry run and apply** (data-migration.md §4.2, §11.1). [`N7Review`] follows
 //! the rule the maintainer accepted for the import's defects (ADR 0047;

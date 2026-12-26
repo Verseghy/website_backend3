@@ -129,6 +129,14 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
         "the sign-in throttle's failures per client address, written by the same attempts",
     ),
     (
+        "media_storage_folders",
+        "what the daily scan of the uploads volume measured, before the import too",
+    ),
+    (
+        "media_storage_scans",
+        "when that scan last succeeded and last failed",
+    ),
+    (
         "notices",
         "the home page's notices, a release-1 addition that no legacy table holds and that \
          the cut-over seed leaves out (public-api.md §10): editors write them in backend3 only",

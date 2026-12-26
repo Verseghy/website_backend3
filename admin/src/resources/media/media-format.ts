@@ -1,5 +1,6 @@
 /**
- * How the media library writes sizes (ADR 0021 §5) and folder links.
+ * How the media library writes sizes and numbers of files (ADR 0021 §5), and
+ * folder links.
  */
 
 /** The size units; each is 1,024 of the one before, as Windows counts. */
@@ -22,6 +23,19 @@ export function formatSize(bytes: number): string {
     unit += 1
   }
   return `${SIZE.format(value)} ${UNITS[unit]}`
+}
+
+const COUNT = new Intl.NumberFormat("hu-HU")
+
+/**
+ * A number of files, with its thousands apart from 10,000 on. A phrase gets it
+ * as a text of its own: `smart_count` would write the bare digits.
+ *
+ * @param count - the number, 0 or more.
+ * @returns for example „12 345”, with a space that breaks no line, or „1234”.
+ */
+export function formatCount(count: number): string {
+  return COUNT.format(count)
 }
 
 /**

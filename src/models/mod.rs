@@ -83,6 +83,11 @@
 //! - [`media_library`]: the folders and files of `uploads/`, listed, a new
 //!   folder (ADR 0015 §5), and the first bytes of a file that a record names;
 //!   a model module without an entity.
+//! - [`media_storage`]: the daily scan of the uploads volume and the figures it
+//!   leaves for the dashboard (ADR 0019 §6); a model module without an entity.
+//! - [`media_storage_folders`]: its figures, one row per folder at the top.
+//! - [`media_storage_scans`]: when its last good and its last failed scan
+//!   began.
 //! - [`notices`]: the home page's notices (parity NEW-01), with the live-row
 //!   finders every read of them goes through (ADR 0011 §3), the create and
 //!   edit that write a notice under the safety net (ADR 0011 §7), and their
@@ -179,6 +184,9 @@ pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;
 pub mod media;
 pub mod media_library;
+pub mod media_storage;
+pub mod media_storage_folders;
+pub mod media_storage_scans;
 pub mod menu_items;
 pub mod notices;
 pub mod owned_files;

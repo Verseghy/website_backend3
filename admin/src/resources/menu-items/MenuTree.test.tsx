@@ -12,13 +12,13 @@
  * buttons lead, with the real forms in its pane and their parent picker,
  * which offers the menücsoportok of the tree, a move with „Le”, and moves
  * with „Beljebb” and „Kijjebb” under the menu's two levels, with the badges
- * while the server's answer is still held back; the test setup
- * fails a test on a missing Hungarian key. The move buttons'
- * access gate and their focus are tested in
+ * and the menücsoport in the open item's form while the server's answer is
+ * still held back; the test setup fails a test on a missing Hungarian key.
+ * The move buttons' access gate and their focus are tested in
  * `src/components/tree/MoveButtons.test.tsx`.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -35,7 +35,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { AFTER_NAVIGATION } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 /** What every invented item shares. */
 const BASE = {
@@ -149,6 +149,8 @@ interface MountOptions {
   readonly trashed?: readonly MenuItemResponse[]
   /** What each move's answer waits for. */
   readonly beforeMoveAnswer?: () => Promise<void>
+  /** The answer to every move, which then moves nothing. */
+  readonly refuseMove?: () => Response
 }
 
 /**
@@ -156,7 +158,9 @@ interface MountOptions {
  * create appends one to its menücsoport, an edit renames one.
  *
  * @param options - see {@link MountOptions}.
- * @returns the memory router, the tree reads and the saves so far.
+ * @returns the memory router, the stored items, which a test changes as
+ *   another person would, the tree reads, the reads of single items and the
+ *   saves so far.
  */
 function mountMenu({
   entry = "/admin/menu_items",
@@ -165,10 +169,12 @@ function mountMenu({
   failures = 0,
   trashed: inTrash = [],
   beforeMoveAnswer = async () => undefined,
+  refuseMove,
 }: MountOptions = {}) {
   const stored = [...items]
   const trashed = [...inTrash]
   const saves: [string, unknown][] = []
+  const itemReads: number[] = []
   let treeReads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
@@ -213,6 +219,10 @@ function mountMenu({
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       saves.push([`${method} ${url.pathname}`, body])
       const moved = /^\/api\/admin\/menu-items\/(\d+)\/move$/.exec(url.pathname)
+      if (method === "POST" && moved !== null && refuseMove !== undefined) {
+        await beforeMoveAnswer()
+        return refuseMove()
+      }
       if (method === "POST" && moved !== null) {
         // The server's move: the item at the clamped index of its new
         // parent's list, both lists renumbered, and the whole tree in the
@@ -290,6 +300,7 @@ function mountMenu({
       ({ id }) => url.pathname === `/api/admin/menu-items/${String(id)}`
     )
     if (item !== undefined) {
+      itemReads.push(item.id)
       return Response.json(item)
     }
     // The empty history panel of an item's edit form.
@@ -330,7 +341,7 @@ function mountMenu({
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves, treeReads: () => treeReads }
+  return { router, stored, saves, itemReads, treeReads: () => treeReads }
 }
 
 const { page_hidden, page_hidden_help, tree } = hu.resources.menu_items
@@ -554,7 +565,7 @@ describe("the „Információk menü” tree", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/menu_items")
-    }, AFTER_NAVIGATION)
+    })
     for (const call of consoleError.mock.calls) {
       expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
     }
@@ -644,7 +655,7 @@ describe("the „Információk menü” tree", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/menu_items")
-    }, AFTER_NAVIGATION)
+    })
     for (const call of consoleError.mock.calls) {
       expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
     }
@@ -915,6 +926,188 @@ describe("the badges during a move", () => {
       expect(told()).toHaveTextContent("2. a(z) 2 közül.")
     })
     expect(badges()).toBe(2)
+  })
+})
+
+describe("the menücsoport in the open item's form", () => {
+  const { fields, top_level } = hu.resources.menu_items
+
+  /** The menücsoport that the open form names. */
+  const shownParent = () => {
+    const row = screen.getByText(fields.parent_id, { selector: "dt" })
+    return within(row.parentElement as HTMLElement).getAllByRole(
+      "definition"
+    )[0]
+  }
+
+  /** The name input of the open form, once it is there. */
+  const nameInput = () => screen.findByRole("textbox", { name: /^Név/ })
+
+  /** The tree's status line, which speaks after the server's answer. */
+  const told = () => screen.queryByText(/ új helye: /)
+
+  /**
+   * Holds back the answers to the moves.
+   *
+   * @returns what each move's answer waits for, and `answer`, which lets the
+   *   only held one go once it was asked for.
+   */
+  const heldMoves = () => {
+    const held: (() => void)[] = []
+    return {
+      beforeMoveAnswer: () =>
+        new Promise<void>((resolve) => {
+          held.push(resolve)
+        }),
+      answer: async () => {
+        await waitFor(() => {
+          expect(held).toHaveLength(1)
+        })
+        held.pop()?.()
+      },
+    }
+  }
+
+  it.each([
+    {
+      what: "out of its menücsoport",
+      id: 2,
+      name: "Partner",
+      button: hu.tree.move_out,
+      from: "Rólunk",
+      to: top_level,
+    },
+    {
+      what: "into a menücsoport",
+      id: 4,
+      name: "Tanulóknak",
+      button: hu.tree.move_in,
+      from: top_level,
+      to: "Rólunk",
+    },
+  ])(
+    "follows a move $what at once and after the answer, and leaves alone what is typed, the focus and the version of the next save",
+    async ({ id, name, button, from, to }) => {
+      const { beforeMoveAnswer, answer } = heldMoves()
+      const { saves, itemReads, treeReads } = mountMenu({ beforeMoveAnswer })
+      const nav = await findTree()
+      await userEvent.click(within(nav).getByRole("link", { name }))
+      const input = await nameInput()
+      expect(shownParent()).toHaveTextContent(from)
+      // The form shows the tree that the screen has read, and reads none.
+      expect(treeReads()).toBe(1)
+      await userEvent.type(input, " ma")
+
+      await userEvent.click(
+        await within(nav).findByRole("button", { name: button })
+      )
+      await waitFor(() => {
+        expect(shownParent()).toHaveTextContent(to)
+      })
+      // The server has not answered yet, and the editor types on.
+      expect(told()).toBeNull()
+      await userEvent.type(input, " is")
+      await answer()
+      await waitFor(() => {
+        expect(told()).not.toBeNull()
+      })
+      expect(shownParent()).toHaveTextContent(to)
+      expect(await nameInput()).toBe(input)
+      expect(input).toHaveFocus()
+      expect(input).toHaveValue(`${name} ma is`)
+      expect(itemReads).toEqual([id])
+
+      // The save is based on the version that the form was filled with.
+      await userEvent.click(
+        screen.getByRole("button", { name: hu.app.form.save_and_edit })
+      )
+      await waitFor(() => {
+        expect(saves).toHaveLength(2)
+      })
+      expect(saves[1]).toEqual([
+        `PUT /api/admin/menu-items/${String(id)}`,
+        expect.objectContaining({
+          name: `${name} ma is`,
+          version: BASE.version,
+        }),
+      ])
+      expect(saves[1][1]).not.toHaveProperty("overwrite")
+      expect(await within(nav).findByText(`${name} ma is`)).toBeInTheDocument()
+      expect(shownParent()).toHaveTextContent(to)
+      expect(screen.queryByTestId("stale-save")).toBeNull()
+    }
+  )
+
+  it("goes back to the old one when the server refuses the move, and keeps what is typed", async () => {
+    // ra-core's useDataProvider logs a rejected call outside production;
+    // this test owns the console spy and accepts exactly the refusal.
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+    const { beforeMoveAnswer, answer } = heldMoves()
+    const { itemReads } = mountMenu({
+      entry: "/admin/menu_items/4",
+      beforeMoveAnswer,
+      refuseMove: refusal(422, "field_unavailable_record", "parentId"),
+    })
+    const nav = await findTree()
+    const input = await nameInput()
+    await userEvent.type(input, " ma")
+    await userEvent.click(
+      await within(nav).findByRole("button", { name: hu.tree.move_in })
+    )
+    await waitFor(() => {
+      expect(shownParent()).toHaveTextContent("Rólunk")
+    })
+    await userEvent.click(input)
+    await answer()
+    await waitFor(() => {
+      expect(shownParent()).toHaveTextContent(top_level)
+    })
+    expect(input).toBeInTheDocument()
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue("Tanulóknak ma")
+    expect(itemReads).toEqual([4])
+    expect(
+      await screen.findByText(hu.errors.field_unavailable_record)
+    ).toBeInTheDocument()
+    expect(consoleError.mock.calls).toEqual([
+      [expect.objectContaining({ status: 422 })],
+    ])
+  })
+
+  it("stays, with what is typed, when other items move or get another name", async () => {
+    const { stored, treeReads } = mountMenu({ entry: "/admin/menu_items/2" })
+    const nav = await findTree()
+    const input = await nameInput()
+    await userEvent.type(input, " ma")
+
+    // Another person puts „Beiskolázás” before „Partner”, and renames the
+    // other menücsoport; the window that gets the focus back reads both.
+    for (const changed of [
+      { id: 3, position: 0 },
+      { id: 2, position: 1 },
+      { id: 4, name: "Diákoknak" },
+    ]) {
+      const at = stored.findIndex(({ id }) => id === changed.id)
+      stored[at] = { ...stored[at], ...changed }
+    }
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"))
+    })
+    await waitFor(() => {
+      expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+        "Rólunk",
+        "Beiskolázás",
+        "Partner",
+        "Diákoknak",
+      ])
+    })
+    expect(treeReads()).toBe(2)
+    expect(shownParent()).toHaveTextContent("Rólunk")
+    expect(await nameInput()).toBe(input)
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue("Partner ma")
   })
 })
 

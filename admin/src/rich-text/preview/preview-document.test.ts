@@ -1,14 +1,17 @@
 /**
  * The preview's document (editor.md §12.2): its own policy stands before
  * everything it covers, the frame's sandbox runs no script, no link has an
- * address, the site's stylesheet names no other host, and the body is where
- * the site has it.
+ * address or gets one later, each site's stylesheet names no other host, the
+ * live site's is the copy that was made, and the body is where the site has
+ * it.
  */
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
+import { angularRenderers } from "./angular/renderer"
 import { frontend2Renderer } from "./frontend2/renderer"
 import {
   PREVIEW_CSP,
@@ -73,7 +76,88 @@ describe("previewDocument", () => {
     expect(page.innerHTML).not.toContain("href")
     expect(page.innerHTML).not.toContain("example.com")
   })
+
+  it.each([
+    {
+      where: "in a document inside a frame",
+      hostile:
+        '<iframe title="a" srcdoc="<a href=\'https://example.com/\'>a</a>"></iframe>',
+      left: '<iframe title="a"></iframe>',
+    },
+    {
+      // Without the attribute it is an ordinary template, which shows nothing;
+      // so it is on the sites, which insert a body with `innerHTML`.
+      where: "in a shadow root",
+      hostile:
+        '<div><template shadowrootmode="open"><a href="https://example.com/">a</a></template></div>',
+      left: '<div><template><a href="https://example.com/">a</a></template></div>',
+    },
+    ...["href", "xlink:href", " HREF "].flatMap((name) =>
+      ["set", "animate"].map((animation) => ({
+        where: `that a <${animation}> of „${name}” gives`,
+        hostile: `<svg><a><${animation} attributeName="${name}" to="https://example.com/"></${animation}><text>a</text></a></svg>`,
+        left: "<svg><a><text>a</text></a></svg>",
+      }))
+    ),
+  ])("leaves no address $where", ({ hostile, left }) => {
+    const { body } = parsed(previewDocument(PLAIN, hostile, document))
+    expect(body.querySelector(PREVIEW_PAGE)?.innerHTML).toBe(left)
+  })
+
+  it("leaves the animations that give no address", () => {
+    const moving =
+      '<svg><rect><animate attributeName="width" to="9"></animate></rect></svg>'
+    const { body } = parsed(previewDocument(PLAIN, moving, document))
+    expect(body.querySelector(PREVIEW_PAGE)?.innerHTML).toBe(moving)
+  })
+
+  it("leaves no address that only a later reading of the page makes a link", () => {
+    // A form in a form cannot be written down: each reading of this one's
+    // HTML leaves one out, until the `style` stands in the `math`, ends with
+    // it, and its text becomes elements.
+    const hidden = (forms: number) =>
+      `<div><form><math><mtext></form>${"<form></form>".repeat(forms)}<form><mglyph><style></math><a href="https://example.com/">a</a></style></mglyph></form></mtext></math></form></div>`
+    const links = (html: string) => parsed(html).links.length
+    // The frame reads what two readings before it have written.
+    let html = hidden(1)
+    const seen = [links(html)]
+    for (let reading = 0; reading < 2; reading += 1) {
+      html = parsed(html).body.innerHTML
+      seen.push(links(html))
+    }
+    expect(seen).toEqual([0, 0, 1])
+
+    for (const renderer of [PLAIN, angularRenderers.post]) {
+      for (const forms of [0, 1, 2]) {
+        expect(links(previewDocument(renderer, hidden(forms), document))).toBe(
+          0
+        )
+      }
+    }
+    // With a next one each time, the body is not shown at all.
+    const endless = Array.from({ length: 9 }, (_, forms) => hidden(forms))
+    expect(() => previewDocument(PLAIN, endless.join(""), document)).toThrow(
+      "still has an address"
+    )
+  })
 })
+
+/**
+ * A site's stylesheet without its comments.
+ *
+ * Read from the disk: Vitest gives an imported stylesheet as "".
+ *
+ * @param site - the site's directory.
+ */
+const stylesheet = (site: string) =>
+  readFileSync(resolve(import.meta.dirname, site, "site.css"), "utf8").replace(
+    /\/\*[^]*?\*\//g,
+    ""
+  )
+
+/** The files that a stylesheet of {@link stylesheet} imports. */
+const imports = (css: string) =>
+  [...css.matchAll(/@import "([^"]+)"/g)].map(([, path]) => path)
 
 describe("the renderer of website_frontend2", () => {
   it("puts the cleaned body into the site's column and content", () => {
@@ -98,15 +182,99 @@ describe("the renderer of website_frontend2", () => {
   })
 
   it("has a stylesheet that stays inside its element and names no host", () => {
-    // Read from the disk: Vitest gives an imported stylesheet as "".
-    const css = readFileSync(
-      resolve(import.meta.dirname, "frontend2/site.css"),
-      "utf8"
-    ).replace(/\/\*[^]*?\*\//g, "")
+    const css = stylesheet("frontend2")
     expect(css).not.toContain("</")
     expect(css).not.toContain("url(")
+    expect(imports(css)).toEqual([
+      "@fontsource/roboto/400.css",
+      "@fontsource/roboto/700.css",
+    ])
+  })
+})
+
+describe("the renderers of the live site", () => {
+  it.each([
+    [
+      "post",
+      "verseghy-posts > .container[_ngcontent-post]",
+      "verseghy-information",
+    ],
+    [
+      "page",
+      "verseghy-information[_nghost-information] > .content[_ngcontent-information]",
+      "verseghy-posts",
+    ],
+  ] as const)(
+    "put the body of a %s, not cleaned, where the site's page of it has it",
+    (publicPage, around, other) => {
+      const { body } = parsed(
+        previewDocument(
+          angularRenderers[publicPage],
+          '<p onclick="x()">Szöveg <img src="https://backend.example.net/storage/a.png"></p>',
+          document
+        )
+      )
+      const article = body.querySelector(
+        `${PREVIEW_PAGE} > verseghy-root[_nghost-app] > main > ${around} > verseghy-page-renderer > .content[_ngcontent-renderer] > article[_ngcontent-renderer]`
+      )
+      // The image reads its file from the admin's own address, the only one
+      // that the frame may ask.
+      expect(article?.innerHTML).toBe(
+        `<img src="${location.origin}/storage/a.png" style="width: 100%;"><p onclick="x()">Szöveg </p>`
+      )
+      expect(body.querySelector(other)).toBeNull()
+    }
+  )
+
+  it("have an empty article for an empty body", () => {
     expect(
-      [...css.matchAll(/@import "([^"]+)"/g)].map(([, path]) => path)
-    ).toEqual(["@fontsource/roboto/400.css", "@fontsource/roboto/700.css"])
+      parsed(
+        previewDocument(angularRenderers.post, "", document)
+      ).querySelector("article")?.innerHTML
+    ).toBe("")
+  })
+
+  it("need the document of a window", () => {
+    const inert = document.implementation.createHTMLDocument()
+    expect(() => angularRenderers.post.render("<p>x</p>", inert)).toThrow(
+      "the document of an open window"
+    )
+  })
+
+  it("have a stylesheet that stays inside its element and names no host", () => {
+    const css = stylesheet("angular")
+    expect(css).not.toContain("</")
+    expect(css).not.toContain("url(")
+    // The light italic is the one that an `em` has on the site.
+    expect(imports(css)).toEqual([
+      "@fontsource/roboto/300-italic.css",
+      "@fontsource/roboto/400.css",
+      "@fontsource/roboto/700.css",
+    ])
+  })
+
+  it("have the site's rules, none of them edited", () => {
+    // The rules of `angular/site.css` without its comments and line breaks. A
+    // new sum belongs only to a new copy (editor.md §12.1, "When the copy must
+    // be updated"). To make one, in a clone of website_frontend: compile the
+    // five files that the header names with its version of Sass, scope each
+    // component's with `ShadowCss` of its @angular/compiler, write a name for
+    // each number of a scope, and leave out what the header says.
+    const rules = stylesheet("angular").replace(/\s+/g, " ").trim()
+    expect(createHash("sha256").update(rules).digest("hex")).toBe(
+      "41595df0223422265abf09965da182308c9953ae3d753d60a23b25c93cc22c4c"
+    )
+  })
+
+  it("write every scope that their stylesheet asks for", () => {
+    // A rule whose attribute no element has would be lost without a word.
+    const scopes = (text: string) =>
+      [...new Set(text.match(/_ng(?:content|host)-[a-z]+/g) ?? [])].sort()
+    expect(
+      scopes(
+        angularRenderers.post.render("<p>x</p>", document) +
+          angularRenderers.page.render("<p>x</p>", document)
+      )
+    ).toEqual(scopes(stylesheet("angular")))
   })
 })

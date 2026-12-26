@@ -10,6 +10,10 @@
  * so the reader accepts an answer without any of them.
  */
 import type { DashboardResponse } from "@/bindings/DashboardResponse"
+import type { MediaMeasurementResponse } from "@/bindings/MediaMeasurementResponse"
+import type { MediaPlaceKind } from "@/bindings/MediaPlaceKind"
+import type { MediaPlaceResponse } from "@/bindings/MediaPlaceResponse"
+import type { MediaStorageResponse } from "@/bindings/MediaStorageResponse"
 import type { MonthCountResponse } from "@/bindings/MonthCountResponse"
 import type { NamedCountResponse } from "@/bindings/NamedCountResponse"
 import type { PostStatisticsResponse } from "@/bindings/PostStatisticsResponse"
@@ -152,6 +156,84 @@ function parseStatistics(value: unknown): PostStatisticsResponse | undefined {
     : { months, authors, labels }
 }
 
+/** Every kind of place, so that an answer's own is one of them. */
+const PLACE_KINDS = {
+  folder: true,
+  root: true,
+  trash: true,
+} satisfies Record<MediaPlaceKind, true>
+
+/**
+ * Whether `value` is the kind of a place of the uploads volume.
+ *
+ * @param value - a member of an answer.
+ * @returns `true` for one of the binding's kinds.
+ */
+function isPlaceKind(value: unknown): value is MediaPlaceKind {
+  return typeof value === "string" && Object.hasOwn(PLACE_KINDS, value)
+}
+
+/**
+ * Reads one place of the media storage.
+ *
+ * @param value - a member of its `places`.
+ * @returns the place with exactly the binding's fields, or `undefined`.
+ */
+function parsePlace(value: unknown): MediaPlaceResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { kind, name, bytes, files } = value
+  return isPlaceKind(kind) &&
+    typeof name === "string" &&
+    isCount(bytes) &&
+    isCount(files)
+    ? { kind, name, bytes, files }
+    : undefined
+}
+
+/**
+ * Reads the figures of the media storage.
+ *
+ * @param value - its `measurement`, which is not `null`.
+ * @returns the figures, or `undefined` for a value that is not their binding.
+ */
+function parseMeasurement(
+  value: unknown
+): MediaMeasurementResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { measured_at, total_bytes, total_files, other_folders } = value
+  const places = readAll(value.places, parsePlace)
+  return isInstant(measured_at) &&
+    isCount(total_bytes) &&
+    isCount(total_files) &&
+    isCount(other_folders) &&
+    places !== undefined
+    ? { measured_at, total_bytes, total_files, places, other_folders }
+    : undefined
+}
+
+/**
+ * Reads the media storage.
+ *
+ * @param value - the answer's `media_storage`.
+ * @returns the section, or `undefined` for a value that is not its binding.
+ */
+function parseStorage(value: unknown): MediaStorageResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { failed_at } = value
+  const measurement =
+    value.measurement === null ? null : parseMeasurement(value.measurement)
+  return measurement !== undefined &&
+    (failed_at === null || isInstant(failed_at))
+    ? { measurement, failed_at }
+    : undefined
+}
+
 /**
  * Reads the answer of the dashboard.
  *
@@ -179,6 +261,13 @@ export function parseDashboard(value: unknown): DashboardResponse | undefined {
       return undefined
     }
     dashboard.post_statistics = statistics
+  }
+  if (value.media_storage !== undefined) {
+    const storage = parseStorage(value.media_storage)
+    if (storage === undefined) {
+      return undefined
+    }
+    dashboard.media_storage = storage
   }
   return dashboard
 }

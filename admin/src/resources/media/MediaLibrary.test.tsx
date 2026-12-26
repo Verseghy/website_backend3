@@ -107,7 +107,10 @@ function mountAdmin(
       }
       const siblings = folders.get(parent) ?? []
       if (siblings.some((entry) => entry.name === name)) {
-        return json(409, refusal("media.name_taken", { name }))
+        return json(409, {
+          ...refusal("media.name_taken", { name }),
+          field: "name",
+        })
       }
       const created = folder(`${parent}/${name}`)
       folders.set(parent, [...siblings, created]).set(created.id, [])

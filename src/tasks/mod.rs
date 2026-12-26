@@ -48,6 +48,10 @@
 //! `GenerateSitemap` job, whose worker has the volume, and adds none while one
 //! waits.
 //!
+//! `enqueue_media_storage_scan` runs in a daily `CronJob` as well (ADR 0019 §6).
+//! It only queues the `ScanMediaStorage` job, whose worker has the volume, and
+//! adds none while one waits.
+//!
 //! `content_normalize` runs by hand, after a policy change, a key rotation, a
 //! lost key or a restored backup (editor.md §8.3): a dry run, its default,
 //! reports and writes its report and nothing else, and `mode:apply` writes
@@ -76,6 +80,7 @@
 pub mod compare_import_reports;
 pub mod content_normalize;
 pub mod create_account;
+pub mod enqueue_media_storage_scan;
 pub mod enqueue_media_trash_purge;
 pub mod enqueue_sitemap;
 pub mod events_tz_report;

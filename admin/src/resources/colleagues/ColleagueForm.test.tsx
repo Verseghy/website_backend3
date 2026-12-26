@@ -36,7 +36,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 /** An invented colleague with an image. */
 const COLLEAGUE: ColleagueResponse = {
@@ -366,7 +366,7 @@ describe("creating a colleague with an image", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/colleagues")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual(CREATE)
   })
 
@@ -382,13 +382,11 @@ describe("creating a colleague with an image", () => {
     expect(notice).toHaveTextContent(/A PNG kép sérült/)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/colleagues/7")
-    }, AFTER_NAVIGATION)
+    })
     // The create form holds the name too.
-    await screen.findByRole(
-      "heading",
-      { name: `Munkatárs szerkesztése: ${COLLEAGUE.name}` },
-      AFTER_NAVIGATION
-    )
+    await screen.findByRole("heading", {
+      name: `Munkatárs szerkesztése: ${COLLEAGUE.name}`,
+    })
     expect(await nameInput()).toHaveValue(COLLEAGUE.name)
     expect(saves).toEqual(CREATE)
   })

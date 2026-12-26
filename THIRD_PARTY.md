@@ -73,10 +73,20 @@ Nothing of it is served over HTTP
 | `admin/src/rich-text/preview/frontend2/sanitize.ts` | website_frontend2, `src/utils/sanitize.ts` | commit `8108c88ee4bf2a9474e7d542a6a8a46b667ddca1` | `AGPL-3.0-only` | [`LICENSE`](LICENSE), as above | Yes, on 2026-12-22, as the file's header says: the browser's half only, the window and the image origin as arguments, the hook registered once (editor.md §12.1) |
 | `admin/src/rich-text/preview/frontend2/site.css` (the page around a body, the column and the content rules) | website_frontend2, `src/scss/global.scss`, `src/pages/Post.module.scss` and `src/components/PageRenderer.module.scss`, compiled | commit `8108c88ee4bf2a9474e7d542a6a8a46b667ddca1` | `AGPL-3.0-only` | [`LICENSE`](LICENSE), as above | Yes, on 2026-12-22, as the file's header says: plain class names, and without the rules and tokens that no body uses (editor.md §12.1) |
 | `admin/src/rich-text/preview/frontend2/site.css` (the first rules, for the document and the elements of content-v1) | modern-normalize (npm), as above | 3.0.1 | `MIT` (Copyright (c) Sindre Sorhus, Jonathan Neal, Nicolas Gallagher) | `admin/src/rich-text/LICENSE.modern-normalize`; the file's comment holds the notice too | Yes: only the rules that reach content-v1 |
+| `admin/src/rich-text/preview/angular/process-custom-tags.ts` | [website_frontend](https://github.com/Verseghy/website_frontend), `apps/frontend/src/app/modules/shared/components/page-renderer/page-renderer.component.ts`, lines 24 to 63 | commit `f74c765cb29f50e96ece14e006daf57894734157` | `MPL-2.0` | `admin/src/rich-text/preview/angular/LICENSE`, a byte copy of website_frontend's `LICENSE` at that commit | Yes, on 2026-12-25, as the file's header says: the lines themselves are byte for byte, and a function around them stands in for the rest of their module (editor.md §12.1). See the note on website_frontend's licence below |
+| `admin/src/rich-text/preview/angular/site.css` | website_frontend, `apps/frontend/src/styles.scss` and, below `apps/frontend/src/app/`, `app.component.scss`, `modules/posts/components/posts/posts.component.scss`, `modules/information/components/information/information.component.scss` and `modules/shared/components/page-renderer/page-renderer.component.scss`, compiled | commit `f74c765cb29f50e96ece14e006daf57894734157` | `MPL-2.0` | `admin/src/rich-text/preview/angular/LICENSE`, as above | Yes, on 2026-12-25, as the file's header says: compiled and scoped as the site's build does it, with named scopes, and without the rules of what stands around a body (editor.md §12.1) |
 | `admin/src/i18n/hu.ts` (the inherited `ra.*` strings) | [ra-language-hungarian](https://github.com/phelion/ra-language-hungarian) | 1.4.0, commit `043a984f32c1d5ec7170033fb2f4d22bad1be86a` (its `index.js` equals the npm tarball's, whose integrity matches npm's `dist.integrity`) | `MIT` | `admin/src/i18n/LICENSE.ra-language-hungarian` | Yes. The inherited strings were reviewed one by one and adapted, and backend3's own keys were added ([ADR 0021](docs/design/adr/0021-hungarian-only-admin-ui.md)) |
 
 Notes:
 
+- **website_frontend's licence.** Its `LICENSE` holds the text of the Mozilla
+  Public License 2.0, while the `license` field of its `package.json` says
+  `MIT`. The licence file governs, so what is copied from it is recorded, and
+  kept, as `MPL-2.0` ([editor.md](docs/design/editor.md) §13.1). MPL-2.0 holds
+  file by file: a change to one of the two files above stays under it, and the
+  rest of the admin is not affected. Its section 3.3 allows them in a work
+  under this repository's licence, because no file of website_frontend has the
+  "Incompatible With Secondary Licenses" notice of the licence's Exhibit B.
 - **The ra-language-hungarian licence file.** Neither the 1.4.0 npm tarball
   nor the upstream repository ships a licence file; the README says the
   translation is MIT-licensed and `package.json` says `"license": "MIT"`. As

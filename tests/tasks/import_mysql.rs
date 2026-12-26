@@ -411,6 +411,15 @@ pub(crate) fn passed_checks() -> Value {
         .collect()
 }
 
+/// The files that a run leaves in its report directory, by name.
+const REPORT_FILES: [&str; 5] = [
+    "pages.diff",
+    "posts.diff",
+    "report.md",
+    "signoff.md",
+    "summary.json",
+];
+
 /// The defects that a whole run looks for, in the order in which its steps run
 /// their rules: D2 before `authors`, then those of `labels`, `posts`, the
 /// canteen days, `pages` and `menu_items`.
@@ -471,11 +480,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 .await
                 .unwrap_or_else(|error| panic!("{mode}: {error}"));
 
-            assert_eq!(
-                paths.report_files(),
-                ["report.md", "signoff.md", "summary.json"],
-                "{mode}"
-            );
+            assert_eq!(paths.report_files(), REPORT_FILES, "{mode}");
             let text = fs::read_to_string(paths.report().join("summary.json")).expect("summary");
             let summary: Value = serde_json::from_str(&text).expect("JSON");
             assert_eq!(summary["outcome"], "completed", "{mode}");
@@ -519,7 +524,8 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 markdown.contains("\n## Source\n\nThe schema fingerprint of the 17 legacy tables"),
                 "{markdown}"
             );
-            assert!(markdown.contains(NO_STEP_YET), "{markdown}");
+            // Every part of the report has its step.
+            assert!(!markdown.contains(NO_STEP_YET), "{markdown}");
             for row in NOT_MIGRATED_TABLES {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
@@ -1260,10 +1266,7 @@ async fn the_task_exits_successfully_without_its_work_while_another_run_holds_th
         run(&ctx, paths.arguments())
             .await
             .expect("a free lock runs the task");
-        assert_eq!(
-            paths.report_files(),
-            ["report.md", "signoff.md", "summary.json"]
-        );
+        assert_eq!(paths.report_files(), REPORT_FILES);
     })
     .await;
 }
@@ -1311,9 +1314,9 @@ async fn the_report_files_are_readable_by_the_task_user_only() {
     with_importable_source("", |ctx, _url| async move {
         let paths = Paths::new();
         run(&ctx, paths.arguments()).await.expect("the run");
-        for file in ["report.md", "signoff.md", "summary.json"] {
+        for file in paths.report_files() {
             assert_eq!(
-                mode_of(&paths.report().join(file)),
+                mode_of(&paths.report().join(&file)),
                 REPORT_FILE_MODE,
                 "{file}"
             );

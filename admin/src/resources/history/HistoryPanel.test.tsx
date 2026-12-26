@@ -14,7 +14,6 @@ import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
@@ -431,12 +430,8 @@ describe("HistoryPanel", () => {
     // Label 2 is cached now, so the page goes from 1 to 2 without a pause
     // that would unmount the panel.
     await act(() => router.navigate("/admin/labels/1"))
-    await waitFor(
-      () =>
-        expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue(
-          "Hírek"
-        ),
-      AFTER_NAVIGATION
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue("Hírek")
     )
     await toggle()
     await screen.findByRole("table", { name: hu.history.compare.title })
@@ -444,12 +439,8 @@ describe("HistoryPanel", () => {
     expect(radio("Előtte", 1)).toBeChecked()
 
     await act(() => router.navigate("/admin/labels/2"))
-    await waitFor(
-      () =>
-        expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue(
-          "Sport"
-        ),
-      AFTER_NAVIGATION
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue("Sport")
     )
     // The panel itself stayed open.
     await screen.findByRole("table", { name: hu.history.compare.title })

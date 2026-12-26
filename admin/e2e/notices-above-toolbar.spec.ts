@@ -330,8 +330,11 @@ test.describe("in a phone's window", () => {
     await expect(noticeWith(page, `Visszaállítva: „${first}”.`)).toBeVisible()
     await expect(rowOf(page, first)).toBeVisible()
 
-    // The two rows are still ticked, and the pointer reaches „Törlés”.
+    // The two rows are still ticked, and the pointer reaches „Törlés” once
+    // the answered notice is gone: while it leaves, sonner stretches the area
+    // that takes the pointer to twice its height, over the toolbar.
     await expect(toolbar(page)).toContainText("2 elem kijelölve")
+    await expect(rowNotice).toHaveCount(0)
     await deleteTicked(page, others, null)
   })
 })

@@ -335,6 +335,14 @@ const NOT_GUARDED: &[(&str, &str)] = &[
         "the sign-in throttle's failures per client address, written by the same attempts",
     ),
     (
+        "media_storage_folders",
+        "what the daily scan of the uploads volume measured, with or without content",
+    ),
+    (
+        "media_storage_scans",
+        "when that scan last succeeded and last failed",
+    ),
+    (
         "password_reset_tokens",
         "each row belongs to an account, and `users` is guarded",
     ),

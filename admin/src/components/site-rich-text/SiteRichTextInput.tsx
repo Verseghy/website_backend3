@@ -67,7 +67,7 @@
  * and styled as website_frontend2 shows it, whatever the admin's theme and
  * window are (editor.md §11). „Előnézet”, the tab beside „Szerkesztés” above
  * it, shows the same body, with the changes that are not saved yet, as the
- * public site does (`BodyPreview.tsx`, §12.1).
+ * coming site and the live one do (`BodyPreview.tsx`, §12.1).
  *
  * {@link UnreadRichTextGuard} stands in for the input while its page has
  * not read the stored body yet, so that a version loaded meanwhile is not
@@ -105,10 +105,11 @@ import {
 } from "@/rich-text/extensions/pending-images"
 import { altMissingNumbers, numberedImages } from "@/rich-text/image-numbers"
 import { factLabel, type LostFact } from "@/rich-text/loss-guard"
+import type { PublicPage } from "@/rich-text/preview/preview-document"
 import { storedDocument } from "@/rich-text/serialize/to-stored-html"
 import { focusAltBadge } from "@/rich-text/views/alt-badge"
 
-import { BodyPreview } from "./BodyPreview"
+import { BodyPreview, type PreviewSite } from "./BodyPreview"
 import { CONTENT_CLASS, EditingSurface, SurfaceButtons } from "./EditingSurface"
 import {
   checkedUpload,
@@ -128,6 +129,8 @@ export interface SiteRichTextInputProps {
   readonly label: MessageKey
   /** The `hu.ts` key of its help text. */
   readonly helperText?: MessageKey
+  /** What the body belongs to, for the preview. */
+  readonly publicPage: PublicPage
   /**
    * The stored body as `serve_content` serves it: `""` when the server
    * refused it, `null` for a record without one, `undefined` while it is
@@ -220,6 +223,7 @@ export function SiteRichTextInput({
   source,
   label,
   helperText,
+  publicPage,
   stored,
   refusal,
   readOnly = false,
@@ -371,9 +375,12 @@ export function SiteRichTextInput({
     placeholder: t("editor.placeholder"),
   })
 
-  // How the body is seen, not what it is: neither goes into the form.
+  // How the body is seen, not what it is: none of it goes into the form. It
+  // stays while the input does, so also when „Szerkesztés” is shown between
+  // two looks at the preview.
   const room = useSurfaceRoom()
   const [phone, setPhone] = useState(false)
+  const [site, setSite] = useState<PreviewSite>("frontend2")
   const [view, setView] = useState<BodyView>("edit")
 
   // Asked only while the document is empty (once something is typed, the
@@ -568,6 +575,9 @@ export function SiteRichTextInput({
               <BodyPreview
                 html={held ?? (stored === null ? "" : stored)}
                 document={editor.view.dom.ownerDocument}
+                publicPage={publicPage}
+                site={site}
+                onSiteChange={setSite}
                 phone={phone}
                 onPhoneChange={setPhone}
               />

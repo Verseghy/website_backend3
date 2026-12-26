@@ -38,9 +38,6 @@ const DUE: MeResponse = { ...FULL, scope: "password_change" }
 const TEMPORARY = "ideiglenes jelszó"
 const { change_password: TEXT, sign_in: SIGN_IN } = hu.auth
 
-/** A navigation renders as a transition, which a loaded machine holds back. */
-const AFTER_NAVIGATION = { timeout: 15_000 }
-
 /** A refusal with the error envelope of ADR 0021 §4. */
 function refusal(
   status: number,
@@ -113,7 +110,7 @@ function mountAdmin(entry: string, session?: MeResponse) {
 
 /** The forced screen, once it is shown. */
 function forcedScreen(): Promise<HTMLElement> {
-  return screen.findByTestId("forced-password-change", {}, AFTER_NAVIGATION)
+  return screen.findByTestId("forced-password-change")
 }
 
 /** Changes the password from `current` to `next`. */

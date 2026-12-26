@@ -148,7 +148,8 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>, Unread> {
 
 /// Resolves D10, normalises the bodies and reviews them (N7), writes the
 /// files of their inline images (N4), then writes the legacy pages into
-/// `pages` and checks their values (V4) and their times (V11).
+/// `pages` and checks their values (V4), their times (V11) and their bodies
+/// (V5, V6).
 ///
 /// - `writer`: the run's table writer.
 /// - `detector`: the run's defect detector, which judges every D10 entry and
@@ -158,8 +159,8 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>, Unread> {
 /// - `import`: the content write service, and where the files of the inline
 ///   images are written.
 /// - `parts`: the run's report, which gains the D10 and N7 records, the
-///   pages' parts about the bodies and their inline images, and the table
-///   report of `pages`, also when the step fails.
+///   pages' parts about the bodies, their inline images and their checks, and
+///   the table report of `pages`, also when the step fails.
 ///
 /// # Errors
 ///
@@ -168,7 +169,7 @@ pub fn decode(read: &SourceRead) -> Result<Decoded<SourcePages>, Unread> {
 /// body for which the sanitiser had no permit; in both modes, an inline image
 /// whose path is taken and every other error of
 /// [`super::inline_images::store`]; and every error of
-/// [`TableWriter::write`].
+/// [`TableWriter::write`] and of [`super::body_checks::BodiesToCheck::check`].
 pub async fn import(
     writer: &TableWriter<'_>,
     detector: &DefectDetector<'_>,
@@ -194,7 +195,11 @@ pub async fn import(
             source: Some(&page.content),
         })
         .collect();
-    let NormalisedBodies { bodies, mut stored } = import
+    let NormalisedBodies {
+        bodies,
+        mut stored,
+        to_check,
+    } = import
         .normalise_and_review(ContentEntity::Pages, bodies, detector, parts)
         .await?;
 
@@ -268,7 +273,8 @@ pub async fn import(
         expected,
         found: stored_times,
     };
-    writer.write(table, Some(times), &mut parts.tables).await
+    writer.write(table, Some(times), &mut parts.tables).await?;
+    to_check.check(writer.txn, import.options.mode, parts).await
 }
 
 /// The id of a row read back from `pages`, and its instants in the order of

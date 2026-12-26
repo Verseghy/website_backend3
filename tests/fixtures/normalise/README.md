@@ -58,7 +58,8 @@ or form feed in its text, which the editor's whitespace rule (editor.md §3.8)
 never leaves.
 
 `tests/normalise/legacy_markup.rs` counts the legacy markup of check V6
-(data-migration.md §10) in every `.out.html`, and there is none.
+(data-migration.md §10) in every `.out.html` with the import's own counters,
+and there is none; every form of it occurs in some input.
 
 The admin's suite loads every output into the editor and asserts that it
 saves each byte for byte

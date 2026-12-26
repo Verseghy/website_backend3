@@ -29,7 +29,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 /** An invented author with every field. */
 const AUTHOR: AuthorResponse = {
@@ -198,7 +198,7 @@ async function leave(
   await act(() => router.navigate(ELSEWHERE))
   await waitFor(() => {
     expect(screen.queryByRole("textbox", { name: /^Rövid leírás/ })).toBeNull()
-  }, AFTER_NAVIGATION)
+  })
 }
 
 /** An upload that waits for its answer. */
@@ -241,7 +241,7 @@ describe("creating an author", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/authors")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual([
       [
         "POST /authors",
@@ -299,7 +299,7 @@ describe("creating an author with an image", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/authors")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual(CREATE)
   })
 
@@ -332,13 +332,11 @@ describe("creating an author with an image", () => {
       expect(notice).toHaveTextContent(reason)
       await waitFor(() => {
         expect(router.state.location.pathname).toBe("/admin/authors/7")
-      }, AFTER_NAVIGATION)
+      })
       // The create form holds the name too, and takes nothing any more.
-      await screen.findByRole(
-        "heading",
-        { name: `Szerző szerkesztése: ${AUTHOR.name}` },
-        AFTER_NAVIGATION
-      )
+      await screen.findByRole("heading", {
+        name: `Szerző szerkesztése: ${AUTHOR.name}`,
+      })
       expect(await nameInput()).toHaveValue(AUTHOR.name)
       await userEvent.upload(
         fileInput(),
@@ -368,7 +366,7 @@ describe("creating an author with an image", () => {
     answer(Response.json(AUTHOR))
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/authors")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual(CREATE)
   })
 

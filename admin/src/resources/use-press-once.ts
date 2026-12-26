@@ -1,7 +1,8 @@
 /**
  * Lets one press of a button through at a time, for the actions outside a form
  * that must not run twice: the copy of a page, the trash steps, the state of
- * an account, a new password or link, a new folder, a new dish.
+ * an account, a new password or link, a new folder, a new dish, the rename and
+ * the move of a file.
  *
  * Why it exists: a button is still on the screen, and at work, at two moments
  * at which its request must not go out again.
@@ -35,8 +36,9 @@
  * A dialog that fades out keeps its buttons for a moment, too. It asks its own
  * state, not this one: a dialog that is closed sends nothing. A dialog that
  * forgets its answer once it has faded out (`CredentialButtons.tsx`) depends on
- * that: react-query's `reset` of a mutation that is under way drops the
- * `onSettled` of its `mutate`, so the press would never end.
+ * that, since it would hold an answer that comes later. It does not forget with
+ * react-query's `reset`, which drops the `onSettled` of a `mutate` that is
+ * under way, so the press would never end.
  *
  * The forms that save a record have `SaveOnce.tsx`, which also closes their
  * inputs. Actions whose repetition is the same action need nothing of

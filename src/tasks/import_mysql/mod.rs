@@ -81,16 +81,18 @@
 //!    sequence, runs the checks V1 to V4 (and V11 for every table with a time
 //!    in the legacy data: the accounts, the posts, the dishes, the canteen
 //!    days, the events, the pages and the menu), and looks for the files that
-//!    the rows name below `storage_root` (V7, [`files`]);
+//!    the rows name below `storage_root` (V7, [`files`]). After their table is
+//!    written, the posts and the pages read every body back for V5 and V6
+//!    ([`body_checks`]);
 //! 5. runs V8 over all of it, the queries for the invariants of the imported
 //!    data ([`invariants`]);
 //! 6. concludes the run, last: a run that collected a defect problem, a row
-//!    that a rule of the target refuses, a value of an unknown form, a missing
-//!    file or a broken invariant fails here, naming every one
-//!    (`ReportParts::conclude`). Only a dry run can collect the first three,
-//!    because `apply` stops at the first (ADR 0047, data-migration.md §4.2,
-//!    §11.1); a missing file and a broken invariant fail both modes here
-//!    (§10).
+//!    that a rule of the target refuses, a value of an unknown form, a body
+//!    that fails V5 or V6, a missing file or a broken invariant fails here,
+//!    naming every one (`ReportParts::conclude`). Only a dry run can collect
+//!    the first four, because `apply` stops at the first (ADR 0047,
+//!    data-migration.md §4.2, §11.1); a missing file and a broken invariant
+//!    fail both modes here (§10).
 //!
 //! Every table that the import writes has its step. Each brings the defect
 //! rules of its tables, as the labels step brings D8, the posts step D1 to D5
@@ -113,6 +115,8 @@
 pub mod accounts;
 pub mod authors;
 pub mod bodies;
+pub mod body_checks;
+pub mod body_diffs;
 pub mod canteen;
 pub mod colleagues;
 pub mod events;
