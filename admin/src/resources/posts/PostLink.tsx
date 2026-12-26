@@ -44,6 +44,7 @@ import { Label } from "@/components/ui/label"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { usePressOnce } from "@/resources/use-press-once"
 
@@ -218,21 +219,31 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    // The new link leaves the mutation cache at once; the query keeps it.
-    gcTime: 0,
+    gcTime: MUTATION_GC_TIME,
+    // The new link goes to the query, which the form's end forgets, and never
+    // into the mutation cache: the result says only whether there is one. An
+    // answer that comes after the form's end goes nowhere: `setQueryData`
+    // would make the query anew, and keep the link for react-query's five
+    // minutes.
     mutationFn: async () => {
       const { data } = await dataProvider.regeneratePreviewToken(
         POSTS_RESOURCE,
         { id: post.id }
       )
-      return answered(data)
+      const link = answered(data)
+      if (link !== null) {
+        queryClient.setQueryData<PostLinkResponse | null>(
+          linkKey(post),
+          (shown) => (shown === undefined ? undefined : link)
+        )
+      }
+      return link !== null
     },
-    onSuccess: (link) => {
+    onSuccess: (isRenewed) => {
       setIsOpen(false)
-      if (link === null) {
+      if (!isRenewed) {
         return
       }
-      queryClient.setQueryData(linkKey(post), link)
       // The edit page shows the post's activity, where the entry is.
       refreshHistory({ resource: POSTS_RESOURCE, id: post.id })
       notify(REGENERATED, { type: "success" })
@@ -289,7 +300,7 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
           }
           press((end) => {
             regenerate(undefined, {
-              onSettled: (_link, error) => {
+              onSettled: (_isRenewed, error) => {
                 end(error)
               },
             })

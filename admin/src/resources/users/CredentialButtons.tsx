@@ -14,11 +14,11 @@
  *   account's sessions end.
  * - One press issues one (`usePressOnce`): each issue ends the credential
  *   before it, so of two the dialog could show the one that is dead. A dialog
- *   that is closed issues none while it fades out: nothing would show it, and
- *   the dialog's end would forget the request before its answer.
+ *   that is closed issues none while it fades out: nothing would show it.
  * - The credential is shown in the same dialog, which a click beside it does
  *   not close, because nothing can show it again. Closing the dialog forgets
- *   it: it is in no cache and no notification.
+ *   it: the dialog's own state is the one place that holds it, never a cache
+ *   or a notification.
  * - Who may issue one is asked of `authProvider.canAccess`, as everything else
  *   (ADR 0007 §7), with one question for both, since one rule decides both
  *   (ADR 0062). The server decides, and its refusal is a notification. A
@@ -70,6 +70,7 @@ import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { usePressOnce } from "@/resources/use-press-once"
 import { cn } from "@/lib/utils"
@@ -323,19 +324,24 @@ function IssueCredential({
   const readAgainWhenStale = useReadAgainWhenStale(user.id)
   const [isOpen, setIsOpen] = useState(false)
   const { isClosed, press } = usePressOnce()
-  const {
-    data: issued,
-    mutate: issue,
-    reset: forget,
-  } = useMutation({
+  const [issued, setIssued] = useState<IssuedCredential | null>(null)
+  const forget = () => {
+    setIssued(null)
+  }
+  const { mutate: issue } = useMutation({
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    // The credential leaves the mutation cache with the dialog.
-    gcTime: 0,
-    mutationFn: () => KINDS[kind].issue(dataProvider, user.id),
-    onSuccess: (answer) => {
-      if (answer === null) {
+    gcTime: MUTATION_GC_TIME,
+    // The credential goes to the dialog, and never into the mutation cache:
+    // the result says only whether there is one.
+    mutationFn: async () => {
+      const answer = await KINDS[kind].issue(dataProvider, user.id)
+      setIssued(answer)
+      return answer !== null
+    },
+    onSuccess: (isThere) => {
+      if (!isThere) {
         setIsOpen(false)
       } else {
         // The edit page shows the account's activity.
@@ -355,7 +361,7 @@ function IssueCredential({
       readAgainWhenStale(error)
     },
   })
-  const isIssued = issued !== undefined && issued !== null
+  const isIssued = issued !== null
   // The dialog can be closed as soon as the credential is in it.
   const isAwaited = isClosed && !isIssued
   const Icon = KINDS[kind].icon
@@ -425,7 +431,7 @@ function IssueCredential({
                   }
                   press((end) => {
                     issue(undefined, {
-                      onSettled: (_issued, error) => {
+                      onSettled: (_isThere, error) => {
                         end(error)
                       },
                     })

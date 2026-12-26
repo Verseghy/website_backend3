@@ -378,6 +378,15 @@ describe.each(KINDS)(
         await user.click(dialog.getByRole("button", { name: texts.copy }))
         expect(await dialog.findByText(texts.copied)).toBeVisible()
         expect(await navigator.clipboard.readText()).toBe(value)
+        // Only the dialog holds it, also while it shows it.
+        const cached = () =>
+          [
+            ...queryClient.getMutationCache().getAll(),
+            ...queryClient.getQueryCache().getAll(),
+          ]
+            .map(({ state }) => JSON.stringify(state.data))
+            .join()
+        expect(cached()).not.toContain(value)
 
         const [close] = dialog.getAllByRole("button", {
           name: hu.ra.action.close,
@@ -386,11 +395,7 @@ describe.each(KINDS)(
         await waitFor(() => {
           expect(screen.queryByRole("dialog")).toBeNull()
         })
-        const cached = [
-          ...queryClient.getMutationCache().getAll(),
-          ...queryClient.getQueryCache().getAll(),
-        ].map(({ state }) => JSON.stringify(state.data))
-        expect(cached.join()).not.toContain(value)
+        expect(cached()).not.toContain(value)
         // Opened again, it asks again.
         const again = await openDialog()
         expect(again.getByRole("button", { name: texts.issue })).toBeEnabled()

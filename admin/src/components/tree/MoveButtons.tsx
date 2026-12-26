@@ -60,6 +60,7 @@ import { Button } from "@/components/ui/button"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
+import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 
 import { treeKey, type TreeRecord } from "./tree-model"
@@ -131,7 +132,7 @@ export function useTreeMove<R extends TreeRecord>(
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    gcTime: 0,
+    gcTime: MUTATION_GC_TIME,
     mutationFn: async ({ record, to }: Move<R>) => {
       const { data } = await dataProvider.moveInTree<R>(resource, {
         id: record.id,
