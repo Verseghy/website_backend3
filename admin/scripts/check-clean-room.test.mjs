@@ -46,7 +46,7 @@ function run(files) {
 }
 
 const CLEAN_PACKAGE = JSON.stringify(
-  { dependencies: { "ra-core": "^5.15.5", "@base-ui/react": "^1.9.0" } },
+  { dependencies: { "ra-core": "^5.15.5", "@base-ui/react": "^1.10.0" } },
   null,
   2
 )

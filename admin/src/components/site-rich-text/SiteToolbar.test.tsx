@@ -503,6 +503,13 @@ describe("SiteToolbar", () => {
       })
     )
     expect(page.html()).toContain("background-color: #ddebf7")
+    // The colours stay open after a choice, over the menu. Escape closes one of
+    // the two at a time, the colours first.
+    expect(screen.getAllByRole("menu", { hidden: true })).toHaveLength(2)
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.getAllByRole("menu")).toHaveLength(1)
+    })
     await userEvent.keyboard("{Escape}")
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull()

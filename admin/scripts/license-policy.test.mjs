@@ -35,7 +35,7 @@ const tree = (licenses) =>
 describe("packageName", () => {
   it("strips the version of plain and scoped ids", () => {
     expect(packageName("react@19.3.1")).toBe("react")
-    expect(packageName("@base-ui/react@1.9.0")).toBe("@base-ui/react")
+    expect(packageName("@base-ui/react@1.10.0")).toBe("@base-ui/react")
   })
 })
 
