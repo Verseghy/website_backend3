@@ -21,7 +21,8 @@ use backend3::{
         _entities::{activity_log, posts, revisions},
         content::{ContentSanitising, Renormalised, StoredContent},
         content_normalize::{
-            NotTheReadBody, ReadBatches, StoredRow, read_batch, record_retags, retag, rewrite,
+            NotTheReadBody, ReadBatches, StoredRow, read_batch, read_batch_of_every_row,
+            record_retags, retag, rewrite,
         },
     },
 };
@@ -153,6 +154,17 @@ async fn the_batches_read_every_row_with_a_body_once() {
             .await
             .expect("a read");
         assert_eq!(pages.len(), 0);
+        // The export's read has the rows without a body too, in their place.
+        let every =
+            read_batch_of_every_row(&ctx.db, ContentEntity::Posts, i64::MIN, ReadBatches::TASK)
+                .await
+                .expect("a read");
+        let found: Vec<(i64, bool)> = every
+            .iter()
+            .map(|row| (row.id, row.content.is_some()))
+            .collect();
+        let expected: Vec<(i64, bool)> = (1..=7).map(|id| (id, id % 3 != 0)).collect();
+        assert_eq!(found, expected);
     })
     .await;
 }

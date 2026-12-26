@@ -1,0 +1,14 @@
+{
+  /* The editor's round trip over the stored bodies (scripts/editor-corpus/):
+     a Node.js program that runs the editor's own modules, so it needs the
+     types of both and the `@/` alias of src/. ES2024 for the one string method
+     that finds an unpaired surrogate, which every Node.js that jsdom runs on
+     has. */
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.editor-corpus.tsbuildinfo",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+  },
+  "include": ["scripts/editor-corpus", "src/vite-env.d.ts"],
+  "exclude": []
+}

@@ -25,6 +25,7 @@ const local = {
 export default defineConfig([
   globalIgnores([
     "dist",
+    "dist-ssr",
     "coverage",
     "playwright-report",
     "test-results",
@@ -94,6 +95,15 @@ export default defineConfig([
     extends: [js.configs.recommended],
     languageOptions: {
       globals: globals.node,
+    },
+  },
+  {
+    // The editor's round trip over the stored bodies: a Node.js program that
+    // runs the editor's modules, so it has the globals of both. The rules are
+    // those of the TypeScript above.
+    files: ["scripts/editor-corpus/**/*.ts"],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.browser },
     },
   },
   {

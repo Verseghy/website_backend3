@@ -62,7 +62,7 @@ use crate::{
         report::{MARKDOWN_FILE, RunReport, SKIPPED, SUMMARY_FILE},
     },
     models::{
-        report_dir::{create_or_require_empty, resolved, write_new_file},
+        private_dir,
         task_lock::{TaskLockOutcome, with_task_lock},
     },
     settings::Settings,
@@ -188,15 +188,8 @@ fn prepare_report_dir(report: &Path, media_root: &Path) -> Result<()> {
             report.to_string_lossy()
         ))
     };
-    let place =
-        resolved(report).map_err(|error| refuse(format!("which cannot be resolved ({error})")))?;
-    let published = std::path::absolute(media_root)
-        .and_then(|root| resolved(&root))
-        .map_err(|error| {
-            refuse(format!(
-                "and settings.media.root cannot be resolved ({error})"
-            ))
-        })?;
+    let (place, published) =
+        private_dir::resolve_beside_media_root(report, media_root).map_err(refuse)?;
     if place.starts_with(&published) {
         return Err(refuse(
             "inside settings.media.root, which the media server publishes at /storage; give a \
@@ -204,7 +197,7 @@ fn prepare_report_dir(report: &Path, media_root: &Path) -> Result<()> {
                 .to_owned(),
         ));
     }
-    create_or_require_empty(report).map_err(refuse)
+    private_dir::create_or_check_empty(report).map_err(refuse)
 }
 
 /// Writes the two files of the report.
@@ -220,7 +213,7 @@ fn write_report(directory: &Path, report: &RunReport) -> Result<()> {
         (MARKDOWN_FILE, report.to_markdown()),
         (SUMMARY_FILE, report.to_json()),
     ] {
-        write_new_file(&directory.join(name), text.as_bytes()).map_err(|error| {
+        private_dir::write_new_file(&directory.join(name), text.as_bytes()).map_err(|error| {
             Error::Message(format!(
                 "{TASK_NAME}: the report file {name} could not be written ({error})"
             ))

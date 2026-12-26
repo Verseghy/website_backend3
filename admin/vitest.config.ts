@@ -8,9 +8,11 @@ import { defineConfig } from "vitest/config"
  * Kept apart from `vite.config.ts` so tests never depend on build-only
  * settings (base path, dev proxy, source-commit validation). Playwright's
  * end-to-end tests in `e2e/` are not unit tests and are excluded. Every
- * test here runs under jsdom; `vitest.browser.config.ts` runs the paste
- * tests again in Chromium, Firefox and WebKit (`npm run test:browser`), and
- * the `*.browser.test.tsx` files, which need a real browser, only there.
+ * test here runs under jsdom, but for the files that ask for Node.js alone;
+ * `vitest.browser.config.ts` runs the paste tests and the editor's round trip
+ * over the importer's fixtures again in Chromium, Firefox and WebKit
+ * (`npm run test:browser`), and the `*.browser.test.tsx` files, which need a
+ * real browser, only there.
  */
 export default defineConfig({
   plugins: [react()],
@@ -43,7 +45,7 @@ export default defineConfig({
     hookTimeout: 60_000,
     include: [
       "src/**/*.test.{ts,tsx}",
-      "scripts/**/*.test.mjs",
+      "scripts/**/*.test.{mjs,ts}",
       "eslint-rules/**/*.test.mjs",
     ],
     exclude: [

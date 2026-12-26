@@ -1109,6 +1109,7 @@ impl Hooks for App {
         tasks.register(tasks::rebuild_search_text::RebuildSearchText);
         tasks.register(tasks::orphan_sweep::OrphanSweep);
         tasks.register(tasks::content_normalize::ContentNormalize);
+        tasks.register(tasks::export_rich_text_bodies::ExportRichTextBodies);
         tasks.register(tasks::enqueue_media_trash_purge::EnqueueMediaTrashPurge);
         tasks.register(tasks::enqueue_sitemap::EnqueueSitemap);
         tasks.register(tasks::enqueue_media_storage_scan::EnqueueMediaStorageScan);

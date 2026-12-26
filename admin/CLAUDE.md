@@ -1074,6 +1074,7 @@ npm run test:browser  # the paste and editing surface tests and the import's rou
 npm run licenses    # the production-dependency licence check
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
+npm run editor-corpus -- <directory>  # the editor over exported bodies (below); CI runs it over the importer's fixtures only
 npm run e2e         # Playwright: the admin in Chromium, /storage and the preview's isolation in Chromium, Firefox and WebKit
 ```
 
@@ -1211,6 +1212,43 @@ handlers without the guard. The guard itself ignores one line, the browser's
 report of a script that a sandboxed frame did not run, because Playwright puts
 a script of its own into every frame, the preview's too.
 
+`npm run editor-corpus -- <directory>` checks that the body editor returns
+every stored body byte for byte (editor.md §13.4, data-migration.md V13). It
+reads the file that `backend3-cli task export_rich_text_bodies
+dir:<directory>` wrote. `scripts/editor-corpus/` is a Node.js program in
+TypeScript, with a project of its own (`tsconfig.editor-corpus.json`), and
+`vite.editor-corpus.config.ts` builds it into one file,
+`dist-ssr/editor-corpus.mjs`, that runs without `node_modules`. What a change
+there must keep:
+
+- **The bodies are private.** Nothing that the program writes holds a piece of
+  one: a failure is a table, an id and the names of the checks, an exception
+  is the name of its class (`class-name.ts`), and a broken line is its number.
+  Never write an error's message, a lost element's name or a diff. The tests
+  put a marker into the bodies and look for it in everything written.
+- **No rule of the editor is copied.** `J` is
+  `src/rich-text/headless-editor.ts`, which the unit tests use too, and the
+  comparisons call `loss-guard.ts` and `style-decls.ts`.
+- **The exit codes** are 0 (every body passed), 20 (a body fails) and 21 (no
+  result), apart from the codes that Node.js itself ends with. A run that
+  checked no body has no result.
+- **stdout holds the report alone**, but npm writes two lines of its own there
+  first. A caller that reads the report uses
+  `npm run --silent editor-corpus -- <directory>` or runs the built file.
+- **A failed `bytes` is never harmless by itself.** The other checks do not see
+  a lost text, paragraph or link address (`checks.ts`), so nothing may say that
+  such a body is only spelled another way.
+- **The modules that need the DOM** are loaded in the worker thread only, after
+  `dom.ts` (`worker.ts`), because prosemirror-view looks at the DOM as it
+  loads.
+- **jsdom reads two files beside its own code**, which the build puts into the
+  bundle. A jsdom update that moves them fails the build with a message that
+  names the place in `vite.editor-corpus.config.ts`.
+
+CI runs it in the `Contract` job over the importer's fixtures, exported by the
+task, and never over a body of the site. `AGENTS.md` ("Before you call it done")
+has the two commands.
+
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and
 `src/rich-text/extensions/office-paste.test.ts`) in Chromium, Firefox and
@@ -1218,8 +1256,9 @@ WebKit through Vitest's browser mode (`vitest.browser.config.ts`,
 `@vitest/browser-playwright`), because the paste filter reads styles through
 each engine's CSSOM (editor.md §13.5), and the round trip of the import
 normaliser's outputs (`src/rich-text/normaliser-round-trip.test.ts`,
-data-migration.md §10 V13), because each engine has a parser of its own. It
-needs the same browsers as the
+data-migration.md §10 V13), because each engine has a parser of its own and
+the check over the site's own bodies runs under jsdom only (editor.md §13.4).
+It needs the same browsers as the
 E2E suite (`npx playwright install --with-deps chromium firefox webkit`) but
 no running backend3; the `Admin test` CI job runs it after `npm test`. The
 same files also run under jsdom with `npm test`. A `*.browser.test.tsx` file

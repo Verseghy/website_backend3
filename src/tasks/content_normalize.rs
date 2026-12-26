@@ -99,7 +99,7 @@ use crate::{
     models::{
         content::{ContentSanitising, Renormalised, RenormalisedBody},
         content_normalize::{ReadBatches, StoredRow, read_batch, record_retags, retag, rewrite},
-        report_dir::{create_or_require_empty, resolved, write_new_file},
+        private_dir,
         task_lock::{TaskLockOutcome, with_task_lock},
     },
     settings::Settings,
@@ -579,24 +579,16 @@ fn prepare_report_dir(report: &Path, media_root: &Path) -> Result<()> {
     };
     // Before anything is created: a symbolic link on the way, or a relative
     // media root, cannot hide the media root from the comparison.
-    let resolved_report = resolved(report)
-        .map_err(|error| refuse(format!("whose path cannot be resolved ({error})")))?;
-    let resolved_root = std::path::absolute(media_root)
-        .and_then(|root| resolved(&root))
-        .map_err(|error| {
-            refuse(format!(
-                "and settings.media.root {:?} cannot be resolved ({error})",
-                media_root.to_string_lossy()
-            ))
-        })?;
+    let (resolved_report, resolved_root) =
+        private_dir::resolve_beside_media_root(report, media_root).map_err(refuse)?;
     check_report_outside_media_root(&resolved_report, &resolved_root)
         .map_err(|refusal| Error::Message(refusal.to_string()))?;
-    create_or_require_empty(report).map_err(refuse)
+    private_dir::create_or_check_empty(report).map_err(refuse)
 }
 
 /// Writes `bytes` as the new file `name` of the report directory `dir`,
-/// readable by the owner only (`models::report_dir`), and syncs it to disk,
-/// on a blocking thread.
+/// readable by the owner only (`private_dir::write_new_file`), and syncs it to
+/// disk, on a blocking thread.
 ///
 /// - `dir`: the run's report directory.
 /// - `name`: the file's name, which no file there may have yet.
@@ -609,7 +601,7 @@ fn prepare_report_dir(report: &Path, media_root: &Path) -> Result<()> {
 async fn write_report_file(dir: &Path, name: &str, bytes: Vec<u8>) -> Result<()> {
     let path = dir.join(name);
     blocking(move || {
-        write_new_file(&path, &bytes).map_err(|error| {
+        private_dir::write_new_file(&path, &bytes).map_err(|error| {
             Error::Message(format!(
                 "{TASK_NAME}: the report file {:?} could not be written ({error})",
                 path.to_string_lossy()

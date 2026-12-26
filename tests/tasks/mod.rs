@@ -7,6 +7,7 @@ mod enqueue_media_storage_scan;
 mod enqueue_media_trash_purge;
 mod enqueue_sitemap;
 mod events_tz_report;
+mod export_rich_text_bodies;
 mod import_feature;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).
 #[cfg(feature = "import-mysql")]

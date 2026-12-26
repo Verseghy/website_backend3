@@ -1201,7 +1201,13 @@ apart (ADR 0016 §4).
    pairs hides by keeping only the last: pass `vars.args()` and the task's
    keys to `task_arguments::repeated_key`, as `create_account`,
    `import_mysql`, `compare_import_reports`, `content_normalize`,
-   `staging_seed`, `seed_release1` and `smoke_public_api` do.
+   `export_rich_text_bodies`, `staging_seed`, `seed_release1` and
+   `smoke_public_api` do. A task that writes private files (stored bodies, a
+   report about them or about the site) takes their directory as a required
+   argument, compares it with `settings.media.root` and creates it and its
+   files through `src/models/private_dir.rs`, and puts nothing of a row into a
+   message or a log line, as `content_normalize` and
+   `export_rich_text_bodies` do.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a

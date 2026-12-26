@@ -83,7 +83,7 @@ pub mod diff;
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -100,7 +100,7 @@ use super::{
         integrity::{ContentEntity, Verdict},
         serve::ReadRefusal,
     },
-    task_arguments::repeated_key,
+    task_arguments::{is_plain_absolute, repeated_key},
 };
 
 /// The task's name, as `backend3-cli task content_normalize` calls it and
@@ -313,16 +313,6 @@ impl NormalizeOptions {
         }
         Ok(Self { mode, report })
     }
-}
-
-/// Whether `path` is absolute and made of its root and normal components
-/// only: no `..` and, on Windows, no prefix. A `.` inside the path is no
-/// component (`Path::components` leaves it out), so it changes nothing.
-fn is_plain_absolute(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .components()
-            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
 }
 
 /// Refuses a report directory that is the media root or lies below it: the

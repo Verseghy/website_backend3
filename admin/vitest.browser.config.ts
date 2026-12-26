@@ -24,7 +24,9 @@ import { defineConfig } from "vitest/config"
  * The round trip of the import normaliser's outputs
  * (`src/rich-text/normaliser-round-trip.test.ts`; data-migration.md §10, V13)
  * runs here too: loading and saving a body depends on each engine's own HTML
- * parser and CSSOM, and the editors use no jsdom.
+ * parser and CSSOM, and the editors use no jsdom. The check over the site's
+ * own bodies runs under jsdom only (`scripts/editor-corpus/`, editor.md
+ * §13.4): over the same bodies, the fixtures, both must find the same.
  *
  * Every engine builds the `<style>` sheets of a `DOMParser` document, and
  * jsdom does not; the filter reads a constructed sheet there instead, so
@@ -78,6 +80,18 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
+    },
+  },
+  server: {
+    fs: {
+      // The round trip reads the import normaliser's fixtures, and the module
+      // that reads them the sanitiser's too (src/test/stored-html.ts), as in
+      // vitest.config.ts.
+      allow: [
+        import.meta.dirname,
+        resolve(import.meta.dirname, "../tests/fixtures/regressions"),
+        resolve(import.meta.dirname, "../tests/fixtures/normalise"),
+      ],
     },
   },
   test: {

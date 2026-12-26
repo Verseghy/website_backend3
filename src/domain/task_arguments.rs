@@ -20,8 +20,10 @@
 //! refuse such a run also reads the arguments as they were typed
 //! (`Vars::args`) and asks [`repeated_key`], the one reading of that rule,
 //! which `domain::create_account`, `domain::import_mysql::options`,
-//! `domain::content_normalize`, `domain::staging_seed` and
-//! `domain::release1_seed` share.
+//! `domain::content_normalize`, `domain::staging_seed`,
+//! `domain::release1_seed` and `domain::rich_text_export` share.
+
+use std::path::{Component, Path};
 
 /// The names of Loco's `task` subcommand: its own and its alias (loco-rs 1.4.0
 /// `src/cli.rs`, `Commands::Task`).
@@ -156,6 +158,24 @@ pub fn repeated_key(keys: &[&'static str], typed: &[String]) -> Option<&'static 
             None
         }
     })
+}
+
+/// Whether `path` is absolute and made of its root and normal components
+/// only: no `..` and, on Windows, no prefix. A `.` inside the path is no
+/// component (`Path::components` leaves it out), so it changes nothing.
+///
+/// A task that compares its directory with the published media root asks
+/// for this form, so that the comparison depends neither on where the
+/// command runs nor on a link before a `..` (`domain::content_normalize`,
+/// `domain::rich_text_export`).
+///
+/// - `path`: the argument's value.
+#[must_use]
+pub fn is_plain_absolute(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
 }
 
 #[cfg(test)]
@@ -305,6 +325,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_plain_absolute_path_has_neither_a_start_in_the_working_directory_nor_a_way_up() {
+        for path in ["/", "/data", "/data/a b/./c", "//data/x/"] {
+            assert!(is_plain_absolute(Path::new(path)), "{path}");
+        }
+        for path in [
+            "",
+            "data",
+            "./data",
+            "../data",
+            "/data/..",
+            "/data/../media",
+        ] {
+            assert!(!is_plain_absolute(Path::new(path)), "{path}");
+        }
+    }
+
     proptest! {
         /// The key reported is the task's key whose second occurrence comes
         /// first, against a model that counts the occurrences of each.
@@ -348,6 +385,20 @@ mod tests {
         ) {
             let given: Vec<String> = keys.iter().map(|key| format!("{key}:{value}")).collect();
             prop_assert_eq!(repeated_key(KEYS, &given), None);
+        }
+
+        /// A path is plain and absolute exactly when it starts at the root and
+        /// no part of it is `..`.
+        #[test]
+        fn a_path_is_plain_and_absolute_exactly_without_a_way_up(
+            absolute in any::<bool>(),
+            parts in prop::collection::vec("[.a]{1,3}", 1..6),
+        ) {
+            let path = format!("{}{}", if absolute { "/" } else { "" }, parts.join("/"));
+            prop_assert_eq!(
+                is_plain_absolute(Path::new(&path)),
+                absolute && !parts.iter().any(|part| part == "..")
+            );
         }
 
         /// A task call passes exactly when each of its arguments is a pair,
