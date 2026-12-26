@@ -12,6 +12,10 @@ fixture `x` and saves it (editor.md §6, `J`). Never edit them by hand.
   (P2, `S(e1) == e1`), that it removes no element, attribute or style
   property from it (P3, naming each one it drops), and that the P0 oracle
   accepts it.
+- **Read by** two more tests: `admin/e2e/sink-chain.spec.ts` sends every file
+  through the public site's own code in three browsers (P6), and the weekly
+  drift check (`admin/e2e/site-drift.ts`, editor.md §13.7) compares where the
+  live site and the preview's copy of it put the elements of each.
 - **Checked for drift** by the `Contract` CI job, which runs
   `npm run test:e1` in `admin/` and then `scripts/ci/check-contract-drift.sh`:
   a PR whose editor stores other bytes than the committed files fails until

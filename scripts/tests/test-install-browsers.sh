@@ -151,12 +151,15 @@ for args in "" "--bogus x chromium" "--limits" "--limits 0 chromium" "--limits 1
   check "usage error: '$args'" "2 " "$status $calls"
 done
 
-# Both jobs must use the script: a plain `playwright install` has no limit.
-workflow="$ROOT/.github/workflows/ci.yml"
+# Every job must use the script: a plain `playwright install` has no limit.
+workflows="$ROOT/.github/workflows"
 check "ci.yml installs the three browsers with the script, in two jobs" 2 \
-  "$(grep -cE '^ +run: bash \.\./scripts/ci/install-browsers\.sh chromium firefox webkit$' "$workflow")"
-check "ci.yml never runs playwright install itself" "" \
-  "$(grep -nE '^[^#]*playwright install' "$workflow" || true)"
+  "$(grep -cE '^ +run: bash \.\./scripts/ci/install-browsers\.sh chromium firefox webkit$' "$workflows/ci.yml")"
+check "the scheduled workflows install theirs with the script" \
+  $'chromium firefox webkit\nchromium' \
+  "$(sed -nE 's#^ +run: bash \.\./scripts/ci/install-browsers\.sh (.*)$#\1#p' "$workflows"/{rich-text-nightly,site-drift}.yml)"
+check "no workflow runs playwright install itself" "" \
+  "$(grep -nE '^[^#]*playwright install' "$workflows"/*.yml || true)"
 
 echo "1..$tests_run"
 if ((failures > 0)); then

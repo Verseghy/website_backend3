@@ -3,8 +3,8 @@
 # The job *names* are branch-protection contexts. website_k8s
 # (prow/configmaps.yaml) and any GitHub ruleset list them, so renaming a job
 # blocks merging until that configuration changes in step.
-# scripts/tests/test-check-workflow-policy.sh fails if the job names across
-# .github/workflows/ stop matching ADR 0022's table.
+# scripts/tests/test-check-workflow-policy.sh fails if the names of the jobs
+# that a pull request starts stop matching ADR 0022's table.
 #
 # Ground rules (ADR 0022 sections 1 and 3, ADR 0029; checked by the "Workflow
 # policy" job with scripts/ci/check-workflow-policy.sh):
@@ -403,7 +403,7 @@ jobs:
         # Chromium, Firefox and WebKit too, and the editing surface's tests
         # only there (editor.md §13.4, §13.5): Vitest's browser mode drives
         # Playwright's browsers, the same three that the E2E job installs for
-        # its two specs in three engines.
+        # its three specs in three engines.
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: The paste, editing surface and round-trip tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
@@ -484,7 +484,21 @@ jobs:
           VITE_CLIPBOARD_RECORDER: "1"
         run: npm run build
       - name: Build backend3 (debug)
-        run: cargo build --locked
+        # Together with the tests that the next step runs, because they need
+        # the server's library too: apart, it would be compiled twice, a good
+        # minute each, and the second build would replace the server's binary
+        # all the same. Built together, the dependencies have the features
+        # that the dev-dependencies ask for, as in the Test job, whose cached
+        # builds then serve here. The Contract job builds the binary without
+        # them (`cargo run`), and so does the image.
+        run: cargo build --locked --bins --test rich_text
+      - name: Write down what the sanitiser makes of generated bodies
+        # 512 of each kind, for admin/e2e/sink-chain.spec.ts, which sends them
+        # through the public site's own code (editor.md section 13.6, P6). In
+        # this job because the bodies must be this commit's, and nothing is
+        # handed from one job to another. The log names the seed.
+        # The long run is .github/workflows/rich-text-nightly.yml.
+        run: bash scripts/ci/sanitiser-outputs.sh --out "$RUNNER_TEMP/sanitiser-outputs"
       - name: Ensure the E2E database exists
         # compose.yaml's init script creates backend3_e2e when the container
         # initialises its (tmpfs) data directory; the server's auto-migrate
@@ -535,11 +549,13 @@ jobs:
         # development, test and e2e; production refuses `db seed`.
         run: target/debug/backend3-cli db seed
       - name: Install the Playwright browsers
-        # Chromium for the admin suite, and all three engines for two specs:
-        # admin/e2e/storage.spec.ts, files under /storage, which this server
-        # serves with the fallback router (config/e2e.yaml; editor.md §13
-        # P9), and admin/e2e/body-preview-engines.spec.ts, hostile bodies in
-        # the body editor's preview (editor.md §12.2). `chromium` installs
+        # Chromium for the admin suite, and all three engines for three
+        # specs: admin/e2e/storage.spec.ts, files under /storage, which this
+        # server serves with the fallback router (config/e2e.yaml; editor.md
+        # §13 P9), admin/e2e/body-preview-engines.spec.ts, hostile bodies in
+        # the body editor's preview (editor.md §12.2), and
+        # admin/e2e/sink-chain.spec.ts, the sanitiser's output in the public
+        # site's page (editor.md §13.6 P6). `chromium` installs
         # both the headless shell and the full build those specs run in. The
         # Admin test job installs the same three for the paste and the
         # editing surface tests (editor.md §13.5).
@@ -547,6 +563,8 @@ jobs:
         run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Playwright
         working-directory: admin
+        env:
+          RICH_TEXT_OUTPUTS_DIR: ${{ runner.temp }}/sanitiser-outputs
         run: npm run e2e
       - name: Stop backend3
         if: always()

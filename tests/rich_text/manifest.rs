@@ -18,7 +18,7 @@ use backend3::domain::rich_text::{
 };
 use serde_json::Value;
 
-use crate::support::repository_root;
+use crate::repository_root;
 
 /// How to bring the committed copies up to date.
 const FIX: &str = "run `cargo loco task rich_text_manifest` from the repository root and \

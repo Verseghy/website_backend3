@@ -67,7 +67,7 @@ use serde::Deserialize;
 use url::{ParseError, Url};
 
 use super::{regressions::fixtures, sanitizer};
-use crate::support::repository_root;
+use crate::repository_root;
 
 // ---------------------------------------------------------------------------
 // policy.json, as the oracle reads it

@@ -17,8 +17,10 @@ write the same bytes and the same report (P5).
 ## Adding a fixture
 
 - Every shrunk failure of the P1 or P5 proptests
-  (`tests/rich_text/properties.rs`) becomes a fixture, named after what it
-  exercises, in lower-case words joined by `-`.
+  (`tests/rich_text/properties.rs`), and every shortened input that the test
+  of the live sink chain fails on (P6, `admin/e2e/sink-chain.spec.ts`),
+  becomes a fixture, named after what it exercises, in lower-case words
+  joined by `-`.
 - Write the input by hand. Fixtures are invented markup, never copied from
   production content (`CLAUDE.md`, public-safety rules).
 - Write the expected output only after checking it against editor.md §3 and
@@ -29,6 +31,8 @@ write the same bytes and the same report (P5).
   `npm run test:e1` in `admin/` (Node.js as `admin/.node-version` says) and
   commit what it wrote under `tests/fixtures/e1/`; the `Contract` CI job
   fails until then, and `tests/rich_text/golden.rs` checks the new files.
+- P6 sends every expected output through the public site's own code in three
+  browsers. It reads this directory itself, so there is nothing to add for it.
 
 ## When an expected output changes
 

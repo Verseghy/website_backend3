@@ -35,7 +35,7 @@ use std::{collections::BTreeMap, fmt, fs, path::PathBuf};
 use scraper::{ElementRef, Node};
 
 use super::{oracle, sanitizer};
-use crate::support::repository_root;
+use crate::repository_root;
 
 /// The directory of the golden files.
 fn golden_dir() -> PathBuf {
