@@ -25,18 +25,20 @@
 //! event-handler attribute, as a renderer's parse reads it.
 //!
 //! P1 runs at least 512 cases; `PROPTEST_CASES` raises that (the nightly
-//! run asks for 20,000). Every shrunk failure is added to
+//! run asks for 20,000). Its two properties hand every case to `outputs.rs`,
+//! which writes it down for the test of the live sink chain (P6) when that
+//! is asked for. Every shrunk failure is added to
 //! `tests/fixtures/regressions/` with its expected output, so it is checked
 //! on every run from then on.
 
-use backend3::domain::rich_text::Sanitizer;
 use backend3::domain::rich_text::policy::element_rule;
+use backend3::domain::rich_text::{Sanitized, Sanitizer};
 use html5ever::ns;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use scraper::{Html, Node};
 
-use super::sanitizer;
+use super::{outputs::record, sanitizer};
 
 /// Tags from §13.6: the content-v1 tags, the forbidden and raw-text ones,
 /// the `svg` and `math` surface, and the elements whose unwrapping or
@@ -319,8 +321,9 @@ pub(super) fn config() -> ProptestConfig {
     }
 }
 
-/// Checks P1 for `input` with `sanitizer`.
-fn assert_idempotent(sanitizer: &Sanitizer, input: &str) -> Result<(), TestCaseError> {
+/// Checks P1 for `input` with `sanitizer`, and returns what the sanitiser
+/// made of it.
+fn assert_idempotent(sanitizer: &Sanitizer, input: &str) -> Result<Sanitized, TestCaseError> {
     let once = sanitizer
         .sanitize(input)
         .map_err(|error| TestCaseError::fail(format!("{input:?} was refused: {error}")))?;
@@ -334,7 +337,7 @@ fn assert_idempotent(sanitizer: &Sanitizer, input: &str) -> Result<(), TestCaseE
         once.html,
         twice.report
     );
-    Ok(())
+    Ok(once)
 }
 
 proptest! {
@@ -343,7 +346,8 @@ proptest! {
     // P1.
     #[test]
     fn sanitising_twice_equals_sanitising_once(input in arb_html()) {
-        assert_idempotent(&sanitizer(), &input)?;
+        let output = assert_idempotent(&sanitizer(), &input)?;
+        record("soup", &input, output.html.as_str());
     }
 
     // P0 over generated input: the independent oracle (`oracle.rs`) finds
@@ -378,16 +382,14 @@ proptest! {
         input in arb_foreign_soup()
     ) {
         let sanitizer = sanitizer();
-        assert_idempotent(&sanitizer, &input)?;
-        let first = sanitizer
-            .sanitize(&input)
-            .map_err(|error| TestCaseError::fail(format!("{input:?} was refused: {error}")))?;
+        let first = assert_idempotent(&sanitizer, &input)?;
         super::oracle::assert_content_v1(first.html.as_str()).map_err(TestCaseError::fail)?;
         assert_html_only(first.html.as_str())?;
         for _ in 0..3 {
             let again = super::sanitizer().sanitize(&input);
             prop_assert_eq!(again.as_ref(), Ok(&first), "{:?}", input);
         }
+        record("foreign-soup", &input, first.html.as_str());
     }
 }
 

@@ -32,7 +32,7 @@ fn the_vector_file_matches_the_snapshot() {
     assert_eq!(file, css_vectors_jsonl());
     assert_eq!(file.lines().count(), CASES.len());
     // The plain file name: insta would otherwise prefix it with the module
-    // path of the `mod` test crate.
+    // path.
     insta::with_settings!({
         prepend_module_to_snapshot => false,
         description => DESCRIPTION,

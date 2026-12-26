@@ -21,7 +21,7 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use super::sanitizer;
-use crate::support::repository_root;
+use crate::repository_root;
 
 /// The directory of the fixtures.
 fn fixtures_dir() -> PathBuf {

@@ -15,6 +15,10 @@
 //! (ADR 0015 §1). Its nginx test starts a container, so it is ignored here and
 //! run by its own step of the Test job. `requests::storage` runs the same
 //! suite against backend3's fallback router, in the ordinary run.
+//!
+//! Two test binaries stand beside this one: `architecture.rs`, which reads
+//! the source (ADR 0008), and `rich_text/`, which two more CI jobs build on
+//! its own.
 
 mod boot;
 mod cli;
@@ -25,7 +29,6 @@ mod migration;
 mod models;
 mod normalise;
 mod requests;
-mod rich_text;
 mod schema;
 mod seed;
 mod support;
