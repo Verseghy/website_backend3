@@ -56,6 +56,15 @@
  * stalls leaves a reload as the way on, which costs nothing more: the user
  * has already chosen to leave the unsaved changes.
  *
+ * Nor does the dialog close what is open on the page behind it: a popup, a
+ * menu or a select stays open, with what was typed into it. Base UI leaves
+ * them alone while the focus and the presses are inside this dialog, and three
+ * things here see to the rest: how the focus gets into the dialog
+ * (`focusPassword`), that a press beside the dialog is one in it
+ * (`COVERS_THE_PAGE`), and that Base UI does not see a press on no element at
+ * all (`hidePressesOnNoElement`). A press on a notice, which lies above the
+ * dialog, still closes them, as it does without the dialog.
+ *
  * The queue and the three auth calls come in as props, so tests mount the
  * dialog with stubs, and nothing here reads `window`.
  */
@@ -174,6 +183,54 @@ export function SessionExpiryDialog({
  */
 function ignoreCloseRequest(): void {}
 
+/**
+ * Lays the dialog's popup, invisibly and behind its content, over the whole
+ * page. Base UI takes a press for the dialog's own only inside the popup; its
+ * backdrop does not count, so a press beside the dialog would close a popup,
+ * a menu or a select that is open on the page. The popup is centred, so the
+ * longer side of the window reaches past every edge.
+ */
+const COVERS_THE_PAGE = "before:absolute before:-inset-[100vmax] before:-z-10"
+
+/** The events by which Base UI learns of a press outside a popup. */
+const PRESS_EVENTS = ["pointerdown", "mousedown", "touchstart", "click"]
+
+/**
+ * Hides the presses on no element of the page from Base UI, which would close
+ * a popup, a menu or a select that is open on the page. Their target is the
+ * root element or the body:
+ *
+ * - a page that scrolls keeps an empty strip in the place of its scrollbar
+ *   while a modal dialog is open (`scrollbar-gutter`), into which no element
+ *   reaches, {@link COVERS_THE_PAGE} neither;
+ * - a press that begins in the dialog and ends in that strip or on a notice,
+ *   as when a text is selected with the mouse, clicks what holds both.
+ *
+ * The window sees an event before Base UI's listeners on the document do. What
+ * the browser itself does with the press is left alone.
+ *
+ * @param popup - the dialog's popup, from its `ref`.
+ * @returns what React calls when the popup leaves the page: it ends the hiding.
+ */
+function hidePressesOnNoElement(popup: HTMLElement | null) {
+  const page = popup?.ownerDocument
+  const view = page?.defaultView
+  const hide = (event: Event) => {
+    if (event.target === page?.documentElement || event.target === page?.body) {
+      event.stopPropagation()
+    }
+  }
+  const options = { capture: true, passive: true }
+  for (const type of PRESS_EVENTS) {
+    view?.addEventListener(type, hide, options)
+  }
+  return () => {
+    for (const type of PRESS_EVENTS) {
+      view?.removeEventListener(type, hide, options)
+    }
+  }
+}
+
 /** Props of {@link SignInAgain}. */
 interface SignInAgainProps {
   /** The retry queue, whose round the form ends. */
@@ -230,6 +287,35 @@ function SignInAgain({
       codeRef.current?.focus()
     }
   }, [codeAsked])
+
+  /**
+   * Takes the focus from the page and puts it into the password, in the same
+   * task in which the dialog enters the page. Both keep a popup of the page
+   * open, which Base UI closes when the focus goes from its button, or by a
+   * press from inside it, to an element elsewhere: the focus first goes
+   * nowhere, and no press can come before it, as one could before the next
+   * animation frame, for which Base UI alone waits.
+   *
+   * It does so in a microtask, once Base UI has looked where the focus is: a
+   * focus that Base UI finds in the dialog already is put back into the
+   * password in that next frame, also from the code, if the user has gone on
+   * to it by then.
+   *
+   * @returns the password, for Base UI's own frame: asking for it calls off
+   *   the frame in which a popup that has only just opened would take the
+   *   focus back out of the dialog.
+   */
+  const focusPassword = () => {
+    const password = passwordRef.current
+    queueMicrotask(() => {
+      const focused = password?.ownerDocument.activeElement
+      if (focused instanceof HTMLElement) {
+        focused.blur()
+      }
+      password?.focus()
+    })
+    return password
+  }
 
   /**
    * Signs out with the server's confirmation, which ends the wait; on a
@@ -301,8 +387,10 @@ function SignInAgain({
 
   return (
     <DialogContent
+      ref={hidePressesOnNoElement}
+      className={COVERS_THE_PAGE}
       showCloseButton={false}
-      initialFocus={passwordRef}
+      initialFocus={focusPassword}
       data-testid="session-expiry-dialog"
     >
       <DialogHeader>

@@ -257,8 +257,8 @@ updates:
       # must pass that job. Until the job exists, an ammonia update may merge
       # without it when its change was read in full and a comparison of the old
       # and the new version shows no difference at all; one byte of difference
-      # means that the maintainer decides (ADR 0137; editor.md section 7.4 says
-      # what "exists" is taken to mean).
+      # means that the maintainer decides (ADR 0137). The job exists once its
+      # two checks have passed on staging (ADR 0144; editor.md section 7.4).
       # ammonia, html5ever, scraper and cssparser are dependencies
       # (src/domain/rich_text/, cssparser for the style grammar in its css/
       # module; ammonia exactly "=4.2.7", whose behaviour the pinned-ammonia

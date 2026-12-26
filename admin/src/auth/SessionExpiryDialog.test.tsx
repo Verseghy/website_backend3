@@ -5,7 +5,7 @@
  * page behind it stays open (ADR 0006, "Follow-up work"; ADR 0021); and the
  * code of an account with two-factor on (ADR 0006 §4).
  */
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -19,10 +19,11 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover"
+  openPagePopup,
+  PAGE_POPUPS,
+  POPUP_BUTTON,
+  POPUP_INPUT,
+} from "@/test/page-popups"
 import { renderHungarian } from "@/test/render"
 import { held } from "@/test/saved-form"
 
@@ -93,6 +94,36 @@ function expire(expiry: SessionExpiry): Promise<string> {
     wait = expiry.waitForSignIn(expiry.round())
   })
   return wait
+}
+
+/**
+ * Lets no animation frame come by itself, as on a machine whose test is faster
+ * than its frames.
+ *
+ * @returns a function that runs every frame asked for since.
+ */
+function holdFrames(): () => void {
+  const frames = new Map<number, FrameRequestCallback>()
+  // Above every number that a real frame has had: Base UI may still call one
+  // of those off.
+  let last = 1_000_000
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    last += 1
+    frames.set(last, callback)
+    return last
+  })
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id)
+  })
+  return () => {
+    const waiting = [...frames.values()]
+    frames.clear()
+    act(() => {
+      for (const frame of waiting) {
+        frame(performance.now())
+      }
+    })
+  }
 }
 
 describe("SessionExpiryDialog", () => {
@@ -210,31 +241,106 @@ describe("SessionExpiryDialog", () => {
     expect(expiry.round()).toBe(1)
   })
 
-  it("leaves a popup of the page open, with what was typed into it", async () => {
+  it.each(Object.entries(PAGE_POPUPS))(
+    "leaves a %s of the page open, however soon the password is pressed",
+    async (_kind, popup) => {
+      const { expiry } = mountDialog(undefined, undefined, undefined, popup)
+      // No wait between two steps, and an open menu makes the page inert.
+      const user = userEvent.setup({ delay: null, pointerEventsCheck: 0 })
+      const { button, content } = await openPagePopup((opener) =>
+        user.click(opener)
+      )
+      await user.keyboard("Próba")
+
+      // From here on no animation frame comes, so every press is made before
+      // the frame in which Base UI would move the focus into the sign-in.
+      holdFrames()
+      const wait = expire(expiry)
+      await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+      await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+      await expect(wait).resolves.toBe("resumed")
+
+      expect(button).toHaveAttribute("aria-expanded", "true")
+      expect(content).toBeInTheDocument()
+      expect(content.contains(document.activeElement)).toBe(true)
+      // The menu and the select have no input: there the text picks an item.
+      for (const input of content.querySelectorAll("input")) {
+        expect(input).toHaveValue("Próba")
+      }
+    }
+  )
+
+  it.each(Object.entries(PAGE_POPUPS))(
+    "leaves a %s of the page open on a press that meets no element",
+    async (_kind, popup) => {
+      const { expiry } = mountDialog(undefined, undefined, undefined, popup)
+      const user = userEvent.setup({ pointerEventsCheck: 0 })
+      const { button } = await openPagePopup((opener) => user.click(opener))
+      void expire(expiry)
+
+      // A finger that moves on, which user-event does not send.
+      const touchAt = (clientY: number) => ({
+        touches: [{ clientX: 0, clientY }],
+      })
+      const { documentElement: root, body } = document
+      for (const target of [root, body]) {
+        await user.click(target)
+        // Begun in the dialog, as when its text is selected with the mouse.
+        await user.pointer([
+          { keys: "[MouseLeft>]", target: screen.getByLabelText("Jelszó") },
+          { keys: "[/MouseLeft]", target },
+        ])
+        fireEvent.touchStart(target, touchAt(0))
+        fireEvent.touchMove(target, touchAt(40))
+        expect(button).toHaveAttribute("aria-expanded", "true")
+      }
+
+      // Only the dialog hides these presses, and only while it is open.
+      act(() => expiry.resume())
+      await user.click(root)
+      expect(button).toHaveAttribute("aria-expanded", "false")
+    }
+  )
+
+  it("leaves a popover of the page open while the focus is on its button", async () => {
     const { expiry } = mountDialog(
       undefined,
       undefined,
       undefined,
-      <Popover>
-        <PopoverTrigger>Szerző</PopoverTrigger>
-        <PopoverContent>
-          <Input aria-label="Keresés" />
-        </PopoverContent>
-      </Popover>
+      PAGE_POPUPS.popover
     )
     const user = userEvent.setup()
-    const trigger = screen.getByRole("button", { name: "Szerző" })
-    await user.click(trigger)
-    await user.type(await screen.findByLabelText("Keresés"), "Próba")
-    const wait = expire(expiry)
+    const { button } = await openPagePopup((opener) => user.click(opener))
+    await user.keyboard("Próba")
+    await user.tab({ shift: true })
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute("aria-expanded", "true")
 
-    // Each of these presses is outside the popup.
-    await user.type(await screen.findByLabelText("Jelszó"), "helyes jelszó")
-    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    const wait = expire(expiry)
+    await waitFor(() => expect(screen.getByLabelText("Jelszó")).toHaveFocus())
+    await user.keyboard("helyes jelszó{Enter}")
     await expect(wait).resolves.toBe("resumed")
-    expect(trigger).toHaveAttribute("aria-expanded", "true")
-    await waitFor(() => expect(screen.getByLabelText("Keresés")).toHaveFocus())
-    expect(screen.getByLabelText("Keresés")).toHaveValue("Próba")
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    expect(button).toHaveFocus()
+    expect(screen.getByLabelText(POPUP_INPUT)).toHaveValue("Próba")
+  })
+
+  it("keeps the focus from a popover that was opened right before it", async () => {
+    const { expiry } = mountDialog(
+      undefined,
+      undefined,
+      undefined,
+      PAGE_POPUPS.popover
+    )
+    const runFrames = holdFrames()
+    await userEvent.click(screen.getByRole("button", { name: POPUP_BUTTON }))
+    // The popover waits for a frame to take the focus.
+    expect(await screen.findByLabelText(POPUP_INPUT)).not.toHaveFocus()
+
+    void expire(expiry)
+    await waitFor(() => expect(screen.getByLabelText("Jelszó")).toHaveFocus())
+    runFrames()
+    expect(screen.getByLabelText("Jelszó")).toHaveFocus()
   })
 
   it("leaves a dialog of the page open on Escape after a click beside it", async () => {
@@ -294,6 +400,21 @@ describe("SessionExpiryDialog", () => {
     await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
     await expect(wait).resolves.toBe("resumed")
     expect(resume).toHaveBeenCalledExactlyOnceWith("helyes jelszó", "123 456")
+  })
+
+  it("leaves the focus in the code that is typed before the first frame", async () => {
+    const resume = vi.fn(async () => "resumed" as const)
+    const { expiry } = mountDialog(resume, undefined, TWO_FACTOR_ACCOUNT)
+    const runFrames = holdFrames()
+    const wait = expire(expiry)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+    await user.type(screen.getByLabelText("Hatjegyű kód"), "123")
+    // Base UI's own frame for the password.
+    runFrames()
+    await user.keyboard("456{Enter}")
+    await expect(wait).resolves.toBe("resumed")
+    expect(resume).toHaveBeenCalledExactlyOnceWith("helyes jelszó", "123456")
   })
 
   it("asks for the code before it signs in", async () => {
