@@ -25,8 +25,9 @@
 #   So semver-major alone keeps a 0.x crate on its minor line, and its patch
 #   releases still flow. The commit metadata of a Dependabot PR may still call
 #   such a move "semver-minor" (#188's did); the ignore rules do not use it.
-# - Only loco-rs and the Sea-ORM crates are ignored entirely (ADR 0024
-#   section 3).
+# - Only loco-rs and the Sea-ORM crates (ADR 0024 section 3) and domino, which
+#   a test needs in the live site's version (its rule below), are ignored
+#   entirely.
 # - The `update-types` rules filter version updates only. A security-update
 #   job applies a rule's version ranges but not its `update-types`
 #   (`ignored_versions` in
@@ -335,6 +336,13 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/react-dom"
         update-types: ["version-update:semver-major"]
+      # domino: the parser of the live site's server-side rendering, for the
+      # test of the live sink chain (docs/design/editor.md section 13.6, P6).
+      # It must be the version that website_frontend locks, patches included,
+      # so it moves only when that site moves. This rule holds back security
+      # PRs too (see the header); an alert still reports the advisory, about
+      # a package that only this test runs.
+      - dependency-name: domino
       # Vite 8 (ADR 0004 section 1; section 2 derives the Node.js floor from
       # Vite 8's requirement).
       - dependency-name: vite

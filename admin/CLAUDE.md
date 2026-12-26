@@ -1012,6 +1012,11 @@ ADR 0005 (bindings) before changing anything here.
   removed them only together with unrelated version changes.
   `src/rich-text/pins.test.ts` fails on a range, a second version or a second
   copy.
+- **domino** (a development dependency) is the parser of the live site's
+  server, in the version that website_frontend locks, 2.1.6, for the test of
+  the live sink chain (editor.md §13.6, P6). It moves only when that site
+  does, so Dependabot leaves it alone, security updates included; its alerts
+  still report an advisory.
 - **Pinned majors.** `../.github/dependabot.yml` keeps Dependabot's version
   updates off the majors the ADRs pin: `@types/node` on the `.node-version`
   major, react-router 7, ra-core 5 and its peers, React 19, Vite 8,
@@ -1086,7 +1091,7 @@ npm run licenses    # the production-dependency licence check
 npm run clean-room  # no @react-admin/ (Enterprise) package in package.json or the lockfile
 npm run build       # writes dist/, which backend3 serves at /admin
 npm run editor-corpus -- <directory>  # the editor over exported bodies (below); CI runs it over the importer's fixtures only
-npm run e2e         # Playwright: the admin in Chromium, /storage and the preview's isolation in Chromium, Firefox and WebKit
+npm run e2e         # Playwright: the admin in Chromium, /storage, the preview's isolation and the live sink chain in Chromium, Firefox and WebKit
 ```
 
 The image build type-checks a copy of `admin/` alone, so a unit test reads a
@@ -1209,13 +1214,23 @@ server's, or, while that is not set, `config/e2e.yaml`'s default,
 `backend3_e2e` on `localhost:5432`, and refuses one that is not local. A run
 on a database of its own sets the same `DATABASE_URL` for the server and for
 `npm run e2e`.
-Two specs run in all three engines, in the `engine-*` projects of
+Three specs run in all three engines, in the `engine-*` projects of
 `playwright.config.ts`, so they need
 `npx playwright install --with-deps chromium firefox webkit`:
-`e2e/storage.spec.ts` opens files under `/storage`, and
+`e2e/storage.spec.ts` opens files under `/storage`,
 `e2e/body-preview-engines.spec.ts` shows hostile bodies in the body editor's
 preview, as each of its two sites, and compares its geometry with the
-editor's and that of the sites with each other (editor.md §12.2, §13.7).
+editor's and that of the sites with each other (editor.md §12.2, §13.7), and
+`e2e/sink-chain.spec.ts` sends the sanitiser's output through the public
+site's own code into a page (editor.md §13.6, P6). The last one needs neither
+backend3 nor the admin. Its generated bodies come from the Rust property
+tests: `bash ../scripts/ci/sanitiser-outputs.sh --out DIR` writes them, and
+`RICH_TEXT_OUTPUTS_DIR=DIR npx playwright test e2e/sink-chain.spec.ts` runs
+over them (an absolute `DIR` for both). Without the variable those two tests
+are skipped on your machine and fail in CI. What runs in its page
+(`e2e/sink-chain-page.ts`) is sent there as text, so a function there uses no
+name from outside itself, and it shares no code with the editor or the
+sanitiser, whose mistakes it is to find.
 The tests of hostile files and bodies do not use that guard: what the browser
 stops is reported as exactly those errors, which is what they test. They
 import `unguardedTest` of `e2e/fixtures.ts`, the same cleanup of request
@@ -1259,6 +1274,14 @@ there must keep:
 CI runs it in the `Contract` job over the importer's fixtures, exported by the
 task, and never over a body of the site. `AGENTS.md` ("Before you call it done")
 has the two commands.
+
+`npm run site-drift -- --site ORIGIN` compares a public site with the
+preview's copy of the live one (`src/rich-text/preview/angular/`, editor.md
+§12.1, §13.7). It is no part of the gate: `.github/workflows/site-drift.yml`
+runs it weekly against the public site, and `e2e/site-drift.spec.ts` against
+a local one made from the copy. Never run it against the public site to try a
+change of the check. Its log is public, so nothing that comes from the site
+may get into it.
 
 `npm run test:browser` runs the paste tests (`src/rich-text/paste/*.test.ts`,
 the degrade-safely suite among them, and

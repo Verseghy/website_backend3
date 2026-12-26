@@ -18,6 +18,7 @@
     "licenses": "node scripts/check-licenses.mjs",
     "clean-room": "node scripts/check-clean-room.mjs",
     "e2e": "playwright test",
+    "site-drift": "node e2e/site-drift-cli.ts",
     "format": "prettier --write \"**/*.{ts,tsx,mjs,js}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mjs,js}\""
   },
@@ -85,6 +86,7 @@
     "@types/spdx-expression-parse": "^4.0.0",
     "@vitejs/plugin-react": "^6",
     "@vitest/browser-playwright": "^5.1.2",
+    "domino": "2.1.6",
     "eslint": "^10",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",

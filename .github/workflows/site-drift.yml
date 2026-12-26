@@ -1,0 +1,74 @@
+# The weekly drift check of the preview's copy of the live site
+# (docs/design/editor.md section 13.7; ADR 0022 section 3).
+#
+# The body editor's preview "Jelenlegi honlap" shows a body as the public site
+# does, from a committed copy of the site's stylesheet and step
+# (admin/src/rich-text/preview/angular/). The site is deployed on its own, so
+# no pull request here can notice that it has changed. This run opens the
+# site's newest article once a week, as one visitor without scripts, puts the
+# editor's golden bodies into the page that stands in its own browser, and
+# compares their geometry with the copy's (admin/e2e/site-drift.ts). It only
+# reads, and its output names fixtures, elements and numbers, never anything
+# of the site.
+#
+# A red run says one of three things, and the log says which:
+#   - the site has changed: section 12.1 of editor.md says what to do;
+#   - the site did not answer: that is no drift, and nothing was measured.
+#     The run is red all the same, because a check that has not measured for
+#     weeks must not look like one that passes;
+#   - the check itself is broken.
+#
+# It is noticed as the weekly run of cargo-deny.yml is: GitHub sends the
+# failure notification only to the user who last changed the cron line, and in
+# a public repository it disables the schedule after 60 days without
+# repository activity. Nothing reports that, so whoever checks by the runbook
+# that cargo-deny.yml's schedule is still enabled must check this one too.
+#
+# It is a workflow of its own and not a job of rich-text-nightly.yml, because
+# that one runs every night: with two schedules in one file, each job would
+# need a job-level `if:`, which ADR 0029 bans. No pull request starts it, so
+# its job is no context of ADR 0022's table. The ground rules of ci.yml apply
+# here as well.
+name: Site drift
+
+on:
+  schedule:
+    # Mondays 04:23 UTC, before the school's day and off the top of the hour
+    # when GitHub's scheduler is busiest.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  site-drift:
+    name: Site drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: admin/.node-version
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - name: Install the admin dependencies
+        working-directory: admin
+        run: npm ci
+      - name: Install the Playwright browser
+        working-directory: admin
+        run: bash ../scripts/ci/install-browsers.sh chromium
+      - name: Compare the public site with the committed copy
+        working-directory: admin
+        run: npm run --silent site-drift -- --site https://verseghy-gimnazium.net

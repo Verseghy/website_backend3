@@ -130,6 +130,8 @@ The job names below are the branch-protection contexts. Renaming one blocks merg
 
 Branch protection also keeps Prow's `tide` context.
 
+Editorial note (2026-12-26, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): this section names the workflows that check a pull request. Two more run from a schedule or by hand, and never for a pull request, so their jobs are no contexts of the table and website_k8s does not list them. `rich-text-nightly.yml` is the long run of the sanitiser's property tests and of the live sink chain ([editor.md](../editor.md) §13.6), and `site-drift.yml` the weekly comparison of the live site with the preview's copy of it (editor.md §13.7). The rules of section 1 and the pins hold for them too, and their failures are noticed as those of the weekly advisories run are. `scripts/tests/test-check-workflow-policy.sh` fails when a workflow without a `pull_request` trigger is not one of these two. The `E2E` job runs the live sink chain as well, over 512 generated bodies of each kind: it builds the server together with the sanitiser's tests, runs the properties that write those bodies, so that a failure of theirs fails this job beside `Test`, and opens the result in Chromium, Firefox and WebKit.
+
 **Toolchain pin.** `rust-toolchain.toml` at the repo root is the single source:
 
 ```toml

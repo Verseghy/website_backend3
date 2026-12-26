@@ -321,7 +321,10 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     `npm test` or `npm run test:e1` in `admin/`, which rewrites the editor's
     golden files in `tests/fixtures/e1/`, and commits them: the same
     job checks them, and `tests/rich_text/golden.rs` checks that the server
-    stores each one unchanged (editor.md §13.6, P2 and P3). A new editor
+    stores each one unchanged (editor.md §13.6, P2 and P3). Both kinds of
+    files, and generated bodies, then go through the public site's own code
+    in three browsers (`admin/e2e/sink-chain.spec.ts`, editor.md §13.6, P6;
+    `AGENTS.md`, "Before you call it done", has the commands). A new editor
     feature joins `admin/src/test/editor-fixtures.ts`, and a paste fixture
     joins `admin/test/fixtures/paste/` (the `paste-` golden group of
     `admin/src/test/golden-e1.ts`), so

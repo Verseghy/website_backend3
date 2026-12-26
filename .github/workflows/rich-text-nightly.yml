@@ -1,0 +1,96 @@
+# The long run of the sanitiser's property tests and of the live sink chain
+# (docs/design/editor.md section 13.6, P1 and P6; ADR 0022 section 3).
+#
+# Every pull request runs both over 512 generated bodies of each kind: P1 in
+# the "Test" and "E2E" jobs of ci.yml, P6 in "E2E". This run takes 20,000 of
+# each, with a new random seed every night, to meet the inputs that 512 do not
+# reach. Its first step runs P1, which writes down what the sanitiser made of
+# every input; Playwright then sends all of them through the public site's own
+# code into a page, in Chromium, Firefox and WebKit.
+#
+# A failure is a finding about the sanitiser on master, not about a commit of
+# the day. The log names the seed and the command that makes the same bodies
+# again, and the artifact holds the failing cases only, at most 100 of each
+# test. The shortened input becomes a fixture of tests/fixtures/regressions/.
+#
+# It is noticed as the weekly run of cargo-deny.yml is: GitHub sends the
+# failure notification only to the user who last changed the cron line, and in
+# a public repository it disables the schedule after 60 days without
+# repository activity. Nothing reports that, so whoever checks by the runbook
+# that cargo-deny.yml's schedule is still enabled must check this one too.
+#
+# No pull request starts this workflow, so its job is no context of ADR 0022's
+# table. The ground rules of ci.yml apply here as well. It has no input for
+# a manual run: nothing that somebody types reaches a command.
+name: Rich text nightly
+
+on:
+  schedule:
+    # Every night at 01:43 UTC, off the top of the hour when GitHub's scheduler
+    # is busiest.
+    - cron: "43 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# The three of ci.yml, with its values: rust-cache makes every variable whose
+# name begins with CARGO or RUST a part of the cache's key, and the cache that
+# this run restores is the one that ci.yml's Test job saves. With another set
+# it would find none and compile every dependency.
+# scripts/tests/test-check-workflow-policy.sh compares the two.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: short
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  long-run:
+    name: Rich text long run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: debug
+          save-if: "false"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: admin/.node-version
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - name: Install the admin dependencies
+        working-directory: admin
+        run: npm ci
+      - name: P1 over 20,000 inputs of each kind
+        run: bash scripts/ci/sanitiser-outputs.sh --cases 20000 --out "$RUNNER_TEMP/sanitiser-outputs"
+      - name: Install the Playwright browsers
+        working-directory: admin
+        run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
+      - name: P6 over what the sanitiser made of them
+        # Neither backend3 nor the admin runs: the spec makes its own page.
+        working-directory: admin
+        env:
+          RICH_TEXT_OUTPUTS_DIR: ${{ runner.temp }}/sanitiser-outputs
+        run: npm run e2e -- e2e/sink-chain.spec.ts
+      - name: Upload the failing cases
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failing-cases
+          path: admin/test-results/**/failing-cases.jsonl
+          if-no-files-found: ignore
+          retention-days: 14

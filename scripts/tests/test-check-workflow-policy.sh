@@ -428,9 +428,41 @@ mkdir -p "$WORK/empty"
 run_case "a directory without workflows is a usage error" 2 --contains "no *.yml" -- bash "$SCRIPT" "$WORK/empty"
 run_case "a missing directory is a usage error" 2 --contains "does not exist" -- bash "$SCRIPT" "$WORK/nope"
 
-# The real job names are exactly ADR 0022's branch-protection contexts.
+# The jobs that a pull request starts are exactly ADR 0022's
+# branch-protection contexts. A workflow without a pull_request trigger gives
+# a pull request no context, so its jobs are not in that table; which
+# workflows those are, and that nothing but a schedule or a person starts
+# them, is held below, so that a check cannot leave the table by losing its
+# trigger unseen.
 adr_jobs=$(sed -n '/^### 3\. PR checks/,/^### 4\./p' "$ADR" | sed -n 's/^| `\([^`]*\)` |.*/\1/p' | sort)
-real_jobs=$(yq -N '.jobs | to_entries | .[] | (.value.name // .key)' "$ROOT"/.github/workflows/*.yml | sort)
+real_jobs=$(yq -N 'select(.on | has("pull_request")) | .jobs | to_entries | .[] | (.value.name // .key)' "$ROOT"/.github/workflows/*.yml | sort)
+# Each other workflow and its triggers, one line each.
+other_triggers=$(yq -N 'select(.on | has("pull_request") | not) | filename + ": " + (.on | keys | join(" "))' \
+  "$ROOT"/.github/workflows/*.yml | sed 's#.*/##' | sort)
+expected_triggers=$(printf '%s: schedule workflow_dispatch\n' rich-text-nightly.yml site-drift.yml)
+if [[ $other_triggers == "$expected_triggers" ]]; then
+  run_case "only the scheduled workflows run without a pull request" 0 -- true
+else
+  run_case "only the scheduled workflows run without a pull request" 0 -- \
+    bash -c 'echo "expected / workflows:"; diff <(printf "%s\n" "$1") <(printf "%s\n" "$2"); exit 1' _ "$expected_triggers" "$other_triggers"
+fi
+# A manual run takes no text, so nothing that somebody types can reach a
+# command of theirs.
+run_case "a manual run has no inputs" 0 -- \
+  test "$(yq -N '.on.workflow_dispatch.inputs // "" | length' "$ROOT"/.github/workflows/{rich-text-nightly,site-drift}.yml | paste -sd,)" = "0,0"
+# The nightly run restores the cache that ci.yml's Test job saves. rust-cache
+# makes each variable with one of these prefixes a part of the cache's key
+# (src/config.ts of the pinned action), so one that only one of the two sets
+# would leave the nightly run without a cache, and nothing else would tell.
+cache_env() {
+  yq -N '.env // {} | to_entries | .[] | select(.key | test("^(CARGO|CC|CFLAGS|CXX|CMAKE|RUST)")) | .key + "=" + .value' \
+    "$ROOT/.github/workflows/$1" | sort
+}
+ci_env=$(cache_env ci.yml)
+nightly_env=$(cache_env rich-text-nightly.yml)
+run_case "ci.yml sets variables that name its Rust cache" 0 -- test -n "$ci_env"
+run_case "the nightly run sets the same variables, so it finds that cache" 0 -- \
+  diff <(printf '%s\n' "$ci_env") <(printf '%s\n' "$nightly_env")
 run_case "ADR 0022 lists 16 contexts" 0 -- test "$(wc -l <<<"$adr_jobs")" -eq 16
 if [[ $adr_jobs == "$real_jobs" ]]; then
   run_case "job names equal ADR 0022's contexts" 0 -- true
