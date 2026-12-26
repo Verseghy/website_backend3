@@ -3,11 +3,13 @@
      a Node.js program that runs the editor's own modules, so it needs the
      types of both and the `@/` alias of src/. ES2024 for the one string method
      that finds an unpaired surrogate, which every Node.js that jsdom runs on
-     has. */
+     has. allowJs for the types of scripts/licence-notices.mjs, which the tests
+     of the build read its notices with; tsconfig.node.json checks that file. */
   "extends": "./tsconfig.app.json",
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.editor-corpus.tsbuildinfo",
-    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "allowJs": true
   },
   "include": ["scripts/editor-corpus", "src/vite-env.d.ts"],
   "exclude": []

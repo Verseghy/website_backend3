@@ -2,21 +2,30 @@
 /**
  * `npm run licenses`: the `Admin licenses` check of ADR 0022 §4.
  *
- * It reads the licence of every production dependency in the installed
- * `admin/node_modules` tree (everything that can end up in `admin/dist`) with
- * license-checker-rseidelsohn, and judges them with `license-policy.mjs`
- * against `admin/license-policy.json`. It fails on any licence outside the
- * policy and on any package without one. Development-only tools are not
- * gated: they never ship in the image. backend3-admin itself is private and
- * AGPL-3.0-only, so `excludePrivatePackages` leaves it out.
+ * It reads the licence of every npm package that an image can hold and judges
+ * them with `license-policy.mjs` against `admin/license-policy.json`. It fails
+ * on any licence outside the policy and on any package without one. Two images
+ * hold npm packages:
+ *
+ * - backend3's, with `admin/dist`: every production dependency in the
+ *   installed `admin/node_modules` tree, read with license-checker-rseidelsohn.
+ *   backend3-admin itself is private and AGPL-3.0-only, so
+ *   `excludePrivatePackages` leaves it out.
+ * - the editor check's (ADR 0145): the packages in its one file. Some of them,
+ *   jsdom and what it needs, are development dependencies here, which no tree
+ *   tells from the tools beside them. So the check builds the file, without
+ *   writing it, and reads the packages from its licence notices.
+ *
+ * Every other development-only tool is not gated: it ships in no image.
  *
  * Usage: `node scripts/check-licenses.mjs [--start <dir>] [--policy <file>]`;
  * both default to this admin project. The options exist for tests.
  */
 import { readFileSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { LICENCE_NOTICES_FILE, parseNotices } from "./licence-notices.mjs"
 import { evaluateLicenses, validatePolicy } from "./license-policy.mjs"
 
 /** @typedef {import("./license-policy.mjs").InstalledPackage} InstalledPackage */
@@ -48,11 +57,50 @@ export async function readInstalledProductionTree(start) {
 }
 
 /**
+ * Reads the packages in the editor check's one file, by building it with
+ * `vite.editor-corpus.config.ts` and without writing anything.
+ *
+ * @param {string} start - the npm project directory with that configuration.
+ * @returns {Promise<Record<string, InstalledPackage>>} packages by
+ *   `name@version`, each with the licence that its `package.json` names.
+ * @throws {Error} when the build fails or writes no licence notices.
+ */
+export async function readEditorCheckPackages(start) {
+  const { build } = await import("vite")
+  const result = await build({
+    root: start,
+    configFile: join(start, "vite.editor-corpus.config.ts"),
+    build: { write: false },
+  })
+  const files = [result]
+    .flat()
+    .flatMap((one) => ("output" in one ? one.output : []))
+  const notices = files.find(
+    ({ fileName }) => fileName === LICENCE_NOTICES_FILE
+  )
+  if (notices === undefined || !("source" in notices)) {
+    throw new Error(
+      `vite.editor-corpus.config.ts writes no ${LICENCE_NOTICES_FILE}, which names the packages of the editor's check (ADR 0145).`
+    )
+  }
+  return Object.fromEntries(
+    parseNotices(String(notices.source)).packages.map(
+      ({ name, version, identifier }) => [
+        `${name}@${version}`,
+        { licenses: identifier },
+      ]
+    )
+  )
+}
+
+/**
  * @typedef {object} CheckOptions
  * @property {string} start - the npm project whose installed tree is checked.
  * @property {string} policyPath - the policy file.
  * @property {(start: string) => Promise<Record<string, InstalledPackage>>} readTree -
- *   how the installed tree is read; tests pass a stub.
+ *   how the production dependencies are read; tests pass a stub.
+ * @property {(start: string) => Promise<Record<string, InstalledPackage>>} readEditorCheck -
+ *   how the packages of the editor's check are read; tests pass a stub.
  * @property {(line: string) => void} log - normal output.
  * @property {(line: string) => void} logError - violation output.
  */
@@ -61,29 +109,37 @@ export async function readInstalledProductionTree(start) {
  * Runs the check and reports the result.
  *
  * @param {CheckOptions} options - see {@link CheckOptions}.
- * @returns {Promise<number>} the process exit code: 0 when every production
- *   package passes, 1 otherwise.
+ * @returns {Promise<number>} the process exit code: 0 when every package
+ *   passes, 1 otherwise.
  */
 export async function runLicenseCheck({
   start,
   policyPath,
   readTree,
+  readEditorCheck,
   log,
   logError,
 }) {
   const policy = validatePolicy(JSON.parse(readFileSync(policyPath, "utf8")))
-  const packages = await readTree(start)
-  if (Object.keys(packages).length === 0) {
+  const production = await readTree(start)
+  if (Object.keys(production).length === 0) {
     logError(
       `No production packages found under ${start}. Run \`npm ci\` in admin/ first.`
     )
     return 1
   }
-  const result = evaluateLicenses(packages, policy)
+  const editorCheck = await readEditorCheck(start)
+  if (Object.keys(editorCheck).length === 0) {
+    logError(
+      `The licence notices of the editor's check under ${start} name no package, so nothing would hold its licences.`
+    )
+    return 1
+  }
+  const result = evaluateLicenses({ ...editorCheck, ...production }, policy)
 
   for (const license of result.unusedAllow) {
     log(
-      `warning: "${license}" is allowed but no production package uses it; consider removing it from the policy.`
+      `warning: "${license}" is allowed but no package uses it; consider removing it from the policy.`
     )
   }
   for (const exception of result.unusedExceptions) {
@@ -93,7 +149,7 @@ export async function runLicenseCheck({
   }
   if (result.violations.length > 0) {
     logError(
-      `Admin licenses: ${result.violations.length} of ${result.checked} production packages fail the policy:`
+      `Admin licenses: ${result.violations.length} of ${result.checked} packages fail the policy:`
     )
     for (const { id, license, problem } of result.violations) {
       logError(`  ${id} (${license}): ${problem}`)
@@ -101,7 +157,7 @@ export async function runLicenseCheck({
     return 1
   }
   log(
-    `Admin licenses: all ${result.checked} production packages pass admin/license-policy.json.`
+    `Admin licenses: all ${result.checked} packages pass admin/license-policy.json.`
   )
   return 0
 }
@@ -143,6 +199,7 @@ if (
       start,
       policyPath,
       readTree: readInstalledProductionTree,
+      readEditorCheck: readEditorCheckPackages,
       log: (line) => console.log(line),
       logError: (line) => console.error(line),
     })

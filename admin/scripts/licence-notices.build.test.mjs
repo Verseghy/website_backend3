@@ -44,7 +44,7 @@ const VITE = join(ADMIN, "node_modules/vite/bin/vite.js")
 let outDir = ""
 let notices = ""
 /** @type {ReturnType<typeof parseNotices>} */
-let parsed = { packages: [], copied: [] }
+let parsed = { packages: [], further: [], copied: [] }
 /** @type {string[]} output files, relative and `/`-separated */
 let files = []
 /** @type {Set<string>} the source files the JavaScript chunks' maps name */
@@ -181,14 +181,16 @@ afterAll(async () => {
 })
 
 /**
- * Whether an entry of a bundled package's top directory is a NOTICE file:
- * any name that starts with `notice`, in any case, since a package names
- * its file as it likes (`NOTICE`, `NOTICE.md`, `notices.txt`).
+ * Whether an entry of a bundled package's top directory is a notice or a
+ * licence: any name that starts with `notice`, `copyright`, `third party` or
+ * one of the licence names, in any case, since a package names its file as it
+ * likes (`NOTICE.md`, `ThirdPartyNotices.txt`, `LICENSE-MIT`).
  *
  * @param {string} name - the entry's name.
  * @returns {boolean} whether the test counts it.
  */
-const isPackageNotice = (name) => /^notice/i.test(name)
+const isPackageNotice = (name) =>
+  /^(?:notice|copyright|(?:third|3rd).?party|licen[cs]e|copying)/i.test(name)
 
 /**
  * Whether a file or folder below `src/` is a NOTICE file that copied code
@@ -292,17 +294,31 @@ describe("the notices file of the image build", () => {
     )
   })
 
-  it("leaves out no NOTICE file of the bundled code", async () => {
+  it("leaves out no NOTICE file and no further licence of the bundled code", async () => {
     const dirs = [
       ...chunkPackages().keys(),
       ...(await stylesheetPackages()).keys(),
     ]
+    const listed = new Set(
+      parsed.further.map(({ path }) => resolve(ADMIN, path))
+    )
     const found = []
     for (const dir of new Set(dirs)) {
-      for (const name of (await readdir(dir)).filter(isPackageNotice)) {
-        found.push(`${dir}/${name}`)
+      const { name, version } = readNoticeEntry(dir)
+      const entry = parsed.packages.find(
+        (one) => one.name === name && one.version === version
+      )
+      for (const file of (await readdir(dir)).filter(isPackageNotice)) {
+        const path = resolve(dir, file)
+        // The one licence file whose text is the package's entry.
+        if ((await readFile(path, "utf8")).trim() === entry?.body) continue
+        if (!listed.has(path)) found.push(`${dir}/${file}`)
       }
     }
+    // @tiptap/pm lists ProseMirror's licence beside its own: a control.
+    expect(listed).toContain(
+      join(ADMIN, "node_modules/@tiptap/pm/THIRD_PARTY_LICENSES.md")
+    )
     found.push(
       ...(
         await listFiles(join(ADMIN, "src"), (path) =>
@@ -310,11 +326,11 @@ describe("the notices file of the image build", () => {
         )
       ).map((path) => `src/${path}`)
     )
-    // Vite and licenceNotices read licence files only. Apache-2.0 §4 asks
-    // that a NOTICE file travel with the code as well, so a bundled package
-    // or copied code that brings one needs licenceNotices to add it first
-    // (ADR 0038 §1).
-    expect(found, "NOTICE files that the notices would leave out").toEqual([])
+    // Apache-2.0 §4 asks that a NOTICE file travel with the code as well.
+    // licenceNotices adds those of the packages in the JavaScript chunks. A
+    // stylesheet's package or copied code that brings one needs it to add
+    // that too (ADR 0038 §1).
+    expect(found, "files that the notices would leave out").toEqual([])
   })
 })
 

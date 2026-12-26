@@ -1,0 +1,11 @@
+This file holds data that tldts makes from the Public Suffix List, an
+initiative of Mozilla that its community maintains. tldts's own licence, MIT,
+does not cover the list. The list's header says:
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+The list as source: https://publicsuffix.org/list/public_suffix_list.dat
+The revision of the list that a version of tldts holds is the submodule
+"publicsuffix" at that version's tag of https://github.com/remusao/tldts.

@@ -4,6 +4,11 @@
  * `node_modules`, started as a process of its own over an export. The export's
  * form is written by hand here; the Contract CI job runs the program over a
  * file that the task itself wrote (`.github/workflows/ci.yml`).
+ *
+ * The build also writes the licence notices of what it bundled, which go into
+ * the image with the program (`Containerfile.editor-check`, ADR 0145). They are
+ * compared with the source map and the module list of the same build, which
+ * name every file that the program holds.
  */
 import { spawnSync } from "node:child_process"
 import {
@@ -12,16 +17,24 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 
 import { build } from "vite"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { POLICY_VERSION } from "@/rich-text/policy"
 
+import {
+  LICENCE_NOTICES_FILE,
+  ancestorDirs,
+  packageOfPath,
+  parseNotices,
+  readNoticeEntry,
+} from "../licence-notices.mjs"
 import { BODIES_FILE } from "./export-file"
 import type { Report } from "./run"
 import { BODY_FAILED, NOT_JUDGED, PASSED } from "./run"
@@ -40,18 +53,42 @@ const TIME_LIMIT = 300_000
 
 let directory: string
 let program: string
+let notices: ReturnType<typeof parseNotices>
+/** The files of the program's modules, absolute. */
+const bundledFiles = new Set<string>()
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "editor-corpus-program-"))
   const outDir = join(directory, "built")
-  await build({
+  const result = await build({
     root: ADMIN,
     configFile: join(ADMIN, "vite.editor-corpus.config.ts"),
-    build: { outDir, emptyOutDir: true },
+    build: { outDir, emptyOutDir: true, sourcemap: "hidden" },
   })
-  // One file, whatever the program imports.
-  expect(readdirSync(outDir)).toEqual(["editor-corpus.mjs"])
+  // One file, whatever the program imports, and its notices.
+  expect(readdirSync(outDir).sort()).toEqual([
+    "editor-corpus.mjs",
+    "editor-corpus.mjs.map",
+    LICENCE_NOTICES_FILE,
+  ])
   program = join(outDir, "editor-corpus.mjs")
+  notices = parseNotices(
+    readFileSync(join(outDir, LICENCE_NOTICES_FILE), "utf8")
+  )
+  const { sources } = JSON.parse(readFileSync(`${program}.map`, "utf8")) as {
+    sources: string[]
+  }
+  for (const source of sources) {
+    bundledFiles.add(resolve(outDir, source))
+  }
+  // A JSON module, such as those of mdn-data, has no place in the map.
+  for (const output of [result].flat()) {
+    for (const file of "output" in output ? output.output : []) {
+      if (file.type === "chunk") {
+        file.moduleIds.forEach((id) => bundledFiles.add(id.split("?")[0]))
+      }
+    }
+  }
 }, TIME_LIMIT)
 
 afterAll(() => rmSync(directory, { recursive: true, force: true }))
@@ -169,4 +206,96 @@ describe("the built program", () => {
     },
     TIME_LIMIT
   )
+})
+
+/** The directories of the bundled packages. */
+function bundledPackages(): string[] {
+  const dirs = [...bundledFiles].map((file) => packageOfPath(file)?.dir)
+  return [...new Set(dirs)].filter((dir) => dir !== undefined)
+}
+
+describe("the licence notices of the program", () => {
+  it("list every bundled package with the text of its licence", () => {
+    const listed = new Map(
+      notices.packages.map(({ name, version, body }) => [
+        `${name}@${version}`,
+        body,
+      ])
+    )
+    const bundled = bundledPackages()
+      .map(readNoticeEntry)
+      .map(({ name, version }) => `${name}@${version}`)
+    // A control on both readings: of the map, and of the module list alone.
+    for (const name of ["jsdom", "@tiptap/core", "prosemirror-model"]) {
+      expect(
+        bundled.some((id) => id.startsWith(`${name}@`)),
+        name
+      ).toBe(true)
+    }
+    expect(bundled.some((id) => id.startsWith("mdn-data@"))).toBe(true)
+    expect(bundled.filter((id) => !listed.has(id))).toEqual([])
+    // When this names a package, its npm package has no licence file: add the
+    // text of its repository to MISSING_LICENCE_TEXTS of the build.
+    expect([...listed].filter(([, body]) => body === "")).toEqual([])
+  })
+
+  it("hold the text that the repository keeps for saxes", () => {
+    const saxes = notices.packages.find(({ name }) => name === "saxes")
+    expect(saxes?.body).toMatch(
+      /^The ISC License\n\nCopyright \(c\) Contributors/
+    )
+    expect(saxes?.body).toContain("Isaac Z. Schlueter and Contributors")
+  })
+
+  it("name the list under MPL-2.0 that tldts holds as data", () => {
+    const list = notices.further.find(({ path }) =>
+      path.startsWith("node_modules/tldts/")
+    )
+    // What MPL-2.0 §3.2 asks of a form that is not the source: the licence,
+    // and where the source is.
+    expect(list?.text).toMatch(/Mozilla Public\s+License, v\. 2\.0/)
+    expect(list?.text).toContain("https://publicsuffix.org/list/")
+  })
+
+  it("lose no licence or notice file beside a bundled module or above it", () => {
+    // Wider than the names that the plugin reads, so a file under a name that
+    // it does not know, or a directory of licences, fails here.
+    const looksLikeOne = (name: string) =>
+      /licen[cs]e|copying|notice|copyright|(third|3rd).?party|patents/i.test(
+        name
+      ) && !/\.([cm]?[jt]sx?|json|map|css)$/i.test(name)
+    const entryOf = (dir: string) => {
+      const { name, version } = readNoticeEntry(dir)
+      return notices.packages.find(
+        (entry) => entry.name === name && entry.version === version
+      )?.body
+    }
+    const found = new Set<string>()
+    for (const file of bundledFiles) {
+      const owner = packageOfPath(file)?.dir
+      if (owner === undefined) continue
+      for (const dir of ancestorDirs(file, resolve(owner))) {
+        for (const name of readdirSync(dir).filter(looksLikeOne)) {
+          found.add(join(dir, name))
+        }
+      }
+    }
+    const paths = [...found]
+      // The one file whose text stands in the package's own entry.
+      .filter((file) => {
+        const dir = dirname(file)
+        const isEntry =
+          dir === resolve(packageOfPath(file)?.dir ?? "") &&
+          statSync(file).isFile() &&
+          readFileSync(file, "utf8").trim() === entryOf(dir)
+        return !isEntry
+      })
+      .map((file) => relative(ADMIN, file))
+    // Controls: undici's fetch is under somebody else's copyright, and
+    // @tiptap/pm lists ProseMirror's licence beside its own.
+    expect(paths.some((path) => path.endsWith("/web/fetch/LICENSE"))).toBe(true)
+    expect(paths).toContain("node_modules/@tiptap/pm/THIRD_PARTY_LICENSES.md")
+    const listed = notices.further.map(({ path }) => path)
+    expect(paths.filter((path) => !listed.includes(path))).toEqual([])
+  })
 })

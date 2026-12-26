@@ -297,13 +297,15 @@ updates:
     commit-message:
       prefix: build(admin)
     ignore:
-      # Node.js 24: admin/.node-version pins the major, and the Containerfile's
-      # NODE_VERSION ARG and UBI 9 nodejs-24 image must equal it (ADR 0004
-      # section 2; the `Toolchain` job, ADR 0022 section 3). @types/node
+      # Node.js 24: admin/.node-version pins the major, and the NODE_VERSION ARG
+      # and the UBI 9 Node.js image of the Containerfile and of
+      # Containerfile.editor-check must equal it (ADR 0004 section 2, ADR 0145;
+      # the `Toolchain` job, ADR 0022 section 3). @types/node
       # describes one Node.js major, so a newer one lets code type-check
       # against APIs the runtime lacks; #187 (@types/node 26) passed every
       # check. The Node.js LTS move is its own PR that changes .node-version,
-      # the Containerfile and @types/node together.
+      # both container files, the `target` of admin/vite.editor-corpus.config.ts
+      # and @types/node together.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # react-router 7 (ADR 0004 sections 1 and 3, admin/CLAUDE.md): ra-core
