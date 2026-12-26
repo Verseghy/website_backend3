@@ -17,7 +17,6 @@ import type { TrashRow } from "@/resources/trash/global-trash-handlers"
 import { purgeConsequence } from "@/resources/trash/GlobalTrashButtons"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   DELETION,
   LABEL_EDITOR,
   mountLabelsAdmin,
@@ -76,11 +75,7 @@ function mount(access = ADMIN, labels = LABELS, query = "") {
  * @returns the queries of the row, once it is shown.
  */
 async function rowOf(label: string) {
-  const cell = await screen.findByRole(
-    "cell",
-    { name: label },
-    AFTER_NAVIGATION
-  )
+  const cell = await screen.findByRole("cell", { name: label })
   return within(cell.closest("tr") as HTMLElement)
 }
 
@@ -113,7 +108,7 @@ async function toolbar(count: number) {
 async function nothingSelected(): Promise<void> {
   await waitFor(() => {
     expect(screen.queryByText(/ elem kijelölve$/)).toBeNull()
-  }, AFTER_NAVIGATION)
+  })
 }
 
 /**

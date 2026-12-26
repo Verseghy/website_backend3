@@ -24,7 +24,6 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { AFTER_NAVIGATION } from "@/test/labels-admin"
 
 const DEACTIVATE = "Deaktiválás"
 const ACTIVATE = "Aktiválás"
@@ -237,7 +236,7 @@ function gate(): { held: Promise<void>; release: () => void } {
  * @returns the row's queries, once it is shown.
  */
 async function rowOf({ name }: UserResponse) {
-  const link = await screen.findByRole("link", { name }, AFTER_NAVIGATION)
+  const link = await screen.findByRole("link", { name })
   return within(link.closest("tr") as HTMLElement)
 }
 
@@ -350,9 +349,9 @@ describe("the button of one account", () => {
       expect(
         screen.queryByRole("checkbox", { name: hu.ra.action.select_row })
       ).toBeNull()
-    }, AFTER_NAVIGATION)
+    })
     expect(
-      await screen.findByRole("button", { name: ACTIVATE }, AFTER_NAVIGATION)
+      await screen.findByRole("button", { name: ACTIVATE })
     ).toBeInTheDocument()
     expect(screen.getByText(hu.enums.user_status.inactive)).toBeInTheDocument()
     expect(screen.queryByText(hu.enums.user_status.active)).toBeNull()
@@ -361,9 +360,7 @@ describe("the button of one account", () => {
 
   it("activates an account from its page without a question", async () => {
     const { steps } = mountAdmin("/admin/users/2/show", [BELA])
-    await userEvent.click(
-      await screen.findByRole("button", { name: ACTIVATE }, AFTER_NAVIGATION)
-    )
+    await userEvent.click(await screen.findByRole("button", { name: ACTIVATE }))
     expect(
       await screen.findByText("Aktiválva: „Próba Béla”.")
     ).toBeInTheDocument()
@@ -380,7 +377,7 @@ describe("the button of one account", () => {
     const { refusals } = mountAdmin("/admin/users/4/show", [DORA], ADMIN)
     refusals.set(DORA.id, "user.last_admin")
     await userEvent.click(
-      await screen.findByRole("button", { name: DEACTIVATE }, AFTER_NAVIGATION)
+      await screen.findByRole("button", { name: DEACTIVATE })
     )
     await answer("Deaktiválod ezt a fiókot: „Próba Dóra”?", DEACTIVATE)
     expect(
@@ -393,11 +390,7 @@ describe("the button of one account", () => {
     // ra-core logs a rejected data-provider call.
     vi.spyOn(console, "error").mockImplementation(() => undefined)
     const { stored, steps, bodies } = mountAdmin("/admin/users/2/show", [BELA])
-    const activate = await screen.findByRole(
-      "button",
-      { name: ACTIVATE },
-      AFTER_NAVIGATION
-    )
+    const activate = await screen.findByRole("button", { name: ACTIVATE })
     // Another editor renamed the account since the page read it.
     const newer = "2026-11-30T08:00:00.000099Z"
     stored.set(BELA.id, { ...BELA, name: "Próba Bella", version: newer })
@@ -443,7 +436,7 @@ describe("the button of one account", () => {
   it("is not on an account in the trash", async () => {
     const trashed = { ...ANNA, deleted_at: "2026-11-15T08:00:00Z" }
     const { queryClient } = mountAdmin("/admin/users/1/show", [trashed])
-    await screen.findByText(hu.enums.user_status.trashed, {}, AFTER_NAVIGATION)
+    await screen.findByText(hu.enums.user_status.trashed)
     await accessChecksAnswered(queryClient)
     expect(screen.queryByRole("button", { name: DEACTIVATE })).toBeNull()
   })

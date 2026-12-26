@@ -16,7 +16,6 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
-  AFTER_NAVIGATION,
   DELETION,
   LABEL_EDITOR,
   mountLabelsAdmin,
@@ -65,8 +64,7 @@ function mount(
  * @param name - the label's name.
  * @returns the cell, once it is shown.
  */
-const cellOf = (name: string) =>
-  screen.findByRole("cell", { name }, AFTER_NAVIGATION)
+const cellOf = (name: string) => screen.findByRole("cell", { name })
 
 /**
  * Selects rows.
@@ -97,7 +95,7 @@ async function toolbar(count: number) {
 async function nothingSelected(): Promise<void> {
   await waitFor(() => {
     expect(screen.queryByText(/ elem kijelölve$/)).toBeNull()
-  }, AFTER_NAVIGATION)
+  })
 }
 
 /**
@@ -327,9 +325,7 @@ describe("„Törlés” of the selected rows", () => {
     await deleteSelected(2)
     await cellOf("Próbacímke 1")
     await undo()
-    expect(
-      await screen.findByText("1–25 / 27", {}, AFTER_NAVIGATION)
-    ).toBeInTheDocument()
+    expect(await screen.findByText("1–25 / 27")).toBeInTheDocument()
   })
 })
 
@@ -375,18 +371,18 @@ describe("the selection of a list", () => {
     )
     await waitFor(() => {
       expect(api.listQueries().at(-1)).toContain("sort=color")
-    }, AFTER_NAVIGATION)
+    })
     await select("Hírek")
 
     await act(() => router.navigate("/admin/labels/2"))
-    await screen.findByRole("textbox", { name: /^Név/ }, AFTER_NAVIGATION)
+    await screen.findByRole("textbox", { name: /^Név/ })
     const before = api.listQueries().length
     await act(() => router.navigate("/admin/labels"))
     await cellOf("Hírek")
     await nothingSelected()
     await waitFor(() => {
       expect(api.listQueries().slice(before).at(-1)).toContain("sort=color")
-    }, AFTER_NAVIGATION)
+    })
   })
 })
 

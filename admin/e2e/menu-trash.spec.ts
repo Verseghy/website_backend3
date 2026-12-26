@@ -203,8 +203,9 @@ async function openTrash(page: Page): Promise<void> {
 test("an item deleted from its form comes back with „Visszavonás” and from the menu's trash, last each time, and goes for good", async ({
   page,
 }) => {
-  // Three deletes, an undo, two visits to the trash and a purge: close to the
-  // 30-second default on a loaded machine, so it gets three times that.
+  // Three deletes, an undo, two visits to the trash and a purge: with the
+  // browser slowed four times on a busy machine that took from 69 to over 90
+  // seconds, so it gets three times the default.
   test.slow()
   await signIn(page)
   await page.goto(TREE)

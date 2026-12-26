@@ -58,7 +58,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 /** The server's today, which is never the test machine's. */
 const TODAY = "2026-07-15"
@@ -568,7 +568,7 @@ describe("creating a post", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/posts")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual([
       [
         "POST /posts",
@@ -983,7 +983,7 @@ describe("editing a draft", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/posts")
-    }, AFTER_NAVIGATION)
+    })
     // The trash step states no version (ADR 0064 §4).
     expect(saves).toEqual([["DELETE /posts/7", null]])
   })
@@ -1436,7 +1436,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/posts")
-    }, AFTER_NAVIGATION)
+    })
     expect(await screen.findByText(CHANGED)).toBeVisible()
   })
 
@@ -1528,7 +1528,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
     await click(save_and_back)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/posts")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves).toEqual([
       [
         "PUT /posts/7",
@@ -1544,7 +1544,7 @@ describe("the body on the „Tartalom” tab (POS-C02)", () => {
           name: hu.resources.posts.fields.content,
         })
       ).toBeNull()
-    }, AFTER_NAVIGATION)
+    })
     expect(reads).toContain("/posts")
     // The same version as the save answered: nobody saved since.
     await act(() => router.navigate("/admin/posts/7"))
@@ -2547,7 +2547,7 @@ describe("a post saved elsewhere meanwhile (ADR 0064)", () => {
     // As „Mentés és vissza” would have: back to the list.
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/posts")
-    }, AFTER_NAVIGATION)
+    })
     expect(saves.map(([request]) => request)).toEqual([
       "PUT /posts/7",
       "PUT /posts/7",

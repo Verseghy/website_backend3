@@ -41,7 +41,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+import { refusal } from "@/test/labels-admin"
 
 import { PageList } from "./PageList"
 
@@ -188,7 +188,7 @@ describe("„Másolat készítése”", () => {
     )
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/pages/8")
-    }, AFTER_NAVIGATION)
+    })
     // The route reads no body and states no version: the copy is a create.
     expect(writes).toEqual([["POST /pages/7/clone", "{}"]])
     expect(

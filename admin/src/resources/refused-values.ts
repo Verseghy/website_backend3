@@ -26,8 +26,10 @@
  * - „Mentés és szerkesztés” of an edit form, „Mentés” of a form edited in
  *   place and „Mentés így is” of the stale-save notice, through
  *   {@link useRefusalsAtInputs}, as a notification;
- * - „Fiókom” (`src/auth/AccountPage.tsx`) and its two-factor forms
- *   (`src/auth/TwoFactorSection.tsx`), above their form;
+ * - „Fiókom” (`src/auth/AccountPage.tsx`), above its form;
+ * - its two-factor forms, the password change and the reset page, above their
+ *   form and in words of their own, as none of them has a „Mentés” button
+ *   (`src/auth/refused-input.ts`);
  * - the canteen's week editor (`canteen-weeks/CanteenWeekEditor.tsx`), as a
  *   notification that names the day.
  *

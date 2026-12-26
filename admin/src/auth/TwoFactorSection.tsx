@@ -36,7 +36,7 @@
  * input never goes into ra-core's `Form` (`AccountPage.tsx`). Their inputs go
  * on taking text while a step is under way, so a refusal of one that has been
  * changed since, such as a code by the app's next one, stands above the form
- * (`src/resources/refused-values.ts`).
+ * (`refused-input.ts`).
  */
 import { useId, useState, type ReactNode } from "react"
 import { QRCodeSVG } from "qrcode.react"
@@ -59,13 +59,13 @@ import { TextInput } from "@/components/admin/text-input"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { useT, type MessageKey } from "@/i18n/keys"
-import { placeNow, refusedBeforeChange } from "@/resources/refused-values"
 
 import {
   TWO_FACTOR_FAILED_KEY,
   TwoFactorError,
   type TwoFactorField,
 } from "./auth-provider"
+import { showRefusedInput } from "./refused-input"
 
 const CODE_LABEL = "auth.two_factor.code" satisfies MessageKey
 const CODE_HINT = "auth.two_factor.code_hint" satisfies MessageKey
@@ -291,15 +291,15 @@ function showRejection(
     return
   }
   const { field, display } = error
-  const message =
-    display.kind === "key"
-      ? translate(display.key, display.values)
-      : display.text
-  if (placeNow(field, sent, form.getValues()) === undefined) {
-    report(refusedBeforeChange(translate(LABELS[field]), message))
-  } else {
-    form.setError(field, { type: "server", message })
-  }
+  showRefusedInput({
+    form,
+    sent,
+    field,
+    label: LABELS[field],
+    display,
+    translate,
+    report,
+  })
 }
 
 /** Props of {@link Enrolment}. */

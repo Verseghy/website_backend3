@@ -9,6 +9,12 @@
  * input is filled and that the new password was typed twice alike, since
  * nobody sees what they type.
  *
+ * The inputs go on taking text while the change is under way. A refusal of one
+ * that has been corrected since stands above the form (`refused-input.ts`).
+ * The repeated password is never refused by the server: one that alone was
+ * changed meanwhile leaves the refusal at the new password, and the next press
+ * says that the two differ and sends nothing.
+ *
  * A wrong current password is a field error and nothing more. It answers
  * `401 invalid_credentials`, which is no ended session, so the in-place
  * sign-in does not open (`session-expiry.ts`).
@@ -22,7 +28,12 @@
  */
 import { useState, type ReactNode } from "react"
 import { required, useNotify, useNotifyIsFormInvalid } from "ra-core"
-import { FormProvider, useForm, type FieldValues } from "react-hook-form"
+import {
+  FormProvider,
+  useForm,
+  useFormContext,
+  type FieldValues,
+} from "react-hook-form"
 
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
 import type { ChangePasswordRequest } from "@/bindings/ChangePasswordRequest"
@@ -37,6 +48,7 @@ import {
   CHANGE_PASSWORD_FAILED_KEY,
   ChangePasswordError,
 } from "./auth-provider"
+import { showRefusedInput } from "./refused-input"
 
 /** The client route of the page, relative to the admin basename. */
 export const CHANGE_PASSWORD_PATH = "/change-password"
@@ -53,11 +65,22 @@ const REPEAT_LABEL = "auth.change_password.repeat" satisfies MessageKey
 const MISMATCH = "auth.change_password.mismatch" satisfies MessageKey
 const CHANGED = "auth.change_password.changed" satisfies MessageKey
 
+/** The labels of the inputs that the server can refuse. */
+export const PASSWORD_LABELS: Readonly<
+  Record<keyof ChangePasswordRequest, MessageKey>
+> = {
+  current_password: CURRENT_LABEL,
+  new_password: NEW_LABEL,
+}
+
+/** The name of the input that only the browser compares. */
+const REPEATED_PASSWORD = "repeated_password"
+
 /** The values of a fresh form; only the user fills it. */
 const EMPTY: FieldValues = {
   current_password: "",
   new_password: "",
-  repeated_password: "",
+  [REPEATED_PASSWORD]: "",
 }
 
 const REQUIRED = required()
@@ -70,11 +93,11 @@ const REPEATED = [
 ]
 
 /** A refusal that belongs to one input. */
-interface RefusedInput {
+interface Refusal {
   /** The input's name. */
   readonly field: keyof ChangePasswordRequest
-  /** The sentence to show there. */
-  readonly message: string
+  /** Why the server refused it. */
+  readonly display: UiMessage
 }
 
 /** Props of {@link ChangePasswordPage}. */
@@ -139,9 +162,7 @@ export function ChangePasswordCard({
     message.kind === "key" ? t(message.key, message.values) : message.text
 
   /** Sends the change; returns the refusal of an input, if there is one. */
-  const submit = async (
-    values: FieldValues
-  ): Promise<RefusedInput | undefined> => {
+  const submit = async (values: FieldValues): Promise<Refusal | undefined> => {
     setPending(true)
     setFailure(null)
     try {
@@ -159,7 +180,7 @@ export function ChangePasswordCard({
       } else if (error.field === null) {
         setFailure(error.display)
       } else {
-        return { field: error.field, message: text(error.display) }
+        return { field: error.field, display: error.display }
       }
     } finally {
       setPending(false)
@@ -181,7 +202,12 @@ export function ChangePasswordCard({
             <AlertDescription>{text(failure)}</AlertDescription>
           </Alert>
         )}
-        <PasswordInputs key={changes} pending={pending} submit={submit} />
+        <PasswordInputs
+          key={changes}
+          pending={pending}
+          submit={submit}
+          report={setFailure}
+        />
         {children}
       </CardContent>
     </Card>
@@ -193,7 +219,9 @@ interface PasswordInputsProps {
   /** Whether a change is on its way, which disables the button. */
   readonly pending: boolean
   /** Sends the change; resolves to the refusal of an input, if any. */
-  readonly submit: (values: FieldValues) => Promise<RefusedInput | undefined>
+  readonly submit: (values: FieldValues) => Promise<Refusal | undefined>
+  /** Shows a message above the form. */
+  readonly report: (message: UiMessage) => void
 }
 
 /**
@@ -202,7 +230,7 @@ interface PasswordInputsProps {
  *
  * @param props - see {@link PasswordInputsProps}.
  */
-function PasswordInputs({ pending, submit }: PasswordInputsProps) {
+function PasswordInputs({ pending, submit, report }: PasswordInputsProps) {
   const t = useT()
   const form = useForm({ defaultValues: EMPTY })
   // What ra-core's `Form` does too: a notification beside the field errors.
@@ -210,10 +238,14 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
   const save = form.handleSubmit(async (values) => {
     const refused = await submit(values)
     if (refused !== undefined) {
-      // Already a sentence: ra-core's own lookup of the message fills no
-      // placeholder and shows it as it is.
-      const { field, message } = refused
-      form.setError(field, { type: "server", message })
+      showRefusedInput({
+        form,
+        sent: values,
+        ...refused,
+        label: PASSWORD_LABELS[refused.field],
+        translate: t,
+        report,
+      })
     }
   })
   return (
@@ -251,9 +283,21 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
  * The inputs `new_password`, with the length limits below it, and
  * `repeated_password`, which must be the same. They belong in a
  * react-hook-form form with both values.
+ *
+ * react-hook-form checks only the input that changes, so „A két új jelszó nem
+ * egyezik.” would stay at the repeated password when the new one is made like
+ * it. A change of the new password therefore checks the repeated one again,
+ * but only while it shows an error: nobody is told that the two differ while
+ * they are still typing the first of them.
  */
 export function NewPasswordInputs() {
   const t = useT()
+  const { getFieldState, trigger } = useFormContext()
+  const checkRepeatedAgain = () => {
+    if (getFieldState(REPEATED_PASSWORD).invalid) {
+      void trigger(REPEATED_PASSWORD)
+    }
+  }
   return (
     <>
       <TextInput
@@ -265,11 +309,12 @@ export function NewPasswordInputs() {
           ...PASSWORD_LIMITS,
         })}
         validate={REQUIRED}
+        onChange={checkRepeatedAgain}
         aria-required
       />
       <TextInput
         label={REPEAT_LABEL}
-        source="repeated_password"
+        source={REPEATED_PASSWORD}
         type="password"
         autoComplete="new-password"
         validate={REPEATED}

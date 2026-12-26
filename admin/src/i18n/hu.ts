@@ -335,7 +335,8 @@ export const hu = {
       save_and_new: "Mentés és új",
       // A refusal of an input that was changed during the save, or that is no
       // longer there (`src/resources/refused-values.ts`), also on „Fiókom”:
-      // `message` is the server's reason, a whole sentence.
+      // `message` is the server's reason, a whole sentence. The forms without
+      // a „Mentés” button have `auth.refused_before_change`.
       refused_before_change:
         "A mentés nem sikerült. %{field}: %{message} Ha közben már javítottad, mentsd el újra!",
       pick_color: "Szín kiválasztása",
@@ -1911,6 +1912,12 @@ export const hu = {
   // row). A wrong address or password shows `errors.invalid_credentials`, the
   // one generic message of every failed sign-in (ADR 0006 §4).
   auth: {
+    // A refusal of an input that was changed while the request was under way,
+    // on the password change, the reset page and the forms of two-factor
+    // sign-in (`src/auth/refused-input.ts`), whose buttons do not say
+    // „Mentés”: `message` is the server's reason, a whole sentence.
+    refused_before_change:
+      "A művelet nem sikerült. %{field}: %{message} Ha közben már javítottad, küldd el újra!",
     sign_in: {
       title: "Bejelentkezés",
       intro: "Jelentkezz be a szerkesztőfelület használatához.",

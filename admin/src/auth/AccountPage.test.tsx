@@ -59,9 +59,6 @@ const SAVED = "A fiókod adatait elmentettük."
 // The buttons of the notice of a save over a newer version (ADR 0064).
 const { load: LOAD, overwrite: OVERWRITE } = hu.app.form.stale_save
 
-/** A navigation renders as a transition, which a loaded machine holds back. */
-const AFTER_NAVIGATION = { timeout: 15_000 }
-
 /** A refusal with the error envelope of ADR 0021 §4. */
 function refusal(
   status: number,
@@ -196,7 +193,7 @@ function mountAdmin(
 /** Replaces what an input holds, once the page shows it. */
 async function type(label: string, value: string) {
   const user = userEvent.setup()
-  const input = await screen.findByLabelText(label, {}, AFTER_NAVIGATION)
+  const input = await screen.findByLabelText(label)
   await user.clear(input)
   await user.type(input, value)
 }
@@ -235,7 +232,7 @@ describe("AccountPage", () => {
     const menu = await screen.findByRole("button", { name: "Profil" })
     await user.click(menu)
     await user.click(await screen.findByRole("menuitem", { name: "Fiókom" }))
-    const name = await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
+    const name = await screen.findByLabelText(NAME)
     expect(router.state.location.pathname).toBe("/admin/account")
     expect(name).toHaveValue(ME.name)
     expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
@@ -261,7 +258,7 @@ describe("AccountPage", () => {
     store({ name: "Minta Olga", email: NEW_EMAIL })
     await user.click(menu)
     await user.click(await screen.findByRole("menuitem", { name: "Fiókom" }))
-    const name = await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
+    const name = await screen.findByLabelText(NAME)
     await waitFor(() => expect(name).toHaveValue("Minta Olga"))
     expect(screen.getByLabelText(EMAIL)).toHaveValue(NEW_EMAIL)
     expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
@@ -317,7 +314,7 @@ describe("AccountPage", () => {
 
   it("bases a save on a newer answer that came while nothing was typed", async () => {
     const { saves, store } = mountAdmin("/admin/account")
-    await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
+    await screen.findByLabelText(NAME)
     store({ name: "Másik Név" })
     returnToTheTab()
     await waitFor(() =>
@@ -386,15 +383,9 @@ describe("AccountPage", () => {
     const { router } = mountAdmin("/admin/account")
     await userEvent
       .setup()
-      .click(
-        await screen.findByRole(
-          "link",
-          { name: "Jelszó módosítása" },
-          AFTER_NAVIGATION
-        )
-      )
+      .click(await screen.findByRole("link", { name: "Jelszó módosítása" }))
     expect(
-      await screen.findByTestId("change-password-page", {}, AFTER_NAVIGATION)
+      await screen.findByTestId("change-password-page")
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/change-password")
   })
@@ -527,7 +518,7 @@ describe("AccountPage", () => {
     ["state", { state: { record: FILLED } }],
   ])("takes nothing from the location's %s", async (_, location) => {
     const { saves } = mountAdmin({ pathname: "/admin/account", ...location })
-    await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
+    await screen.findByLabelText(NAME)
     await save()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
     expect(saves).toEqual([
