@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { keyMessage } from "@/api/error-envelope"
 import { renderHungarian } from "@/test/render"
+import { held } from "@/test/saved-form"
 
 import {
   SignInError,
@@ -284,6 +285,49 @@ describe("SessionExpiryDialog", () => {
     expect(screen.getByLabelText("Jelszó")).toHaveValue("helyes jelszó")
     expect(expiry.isWaiting()).toBe(true)
   })
+
+  it.each([
+    [
+      "is about the code before it",
+      new SignInError(401, keyMessage(TOTP_CODE_WRONG_KEY), false, "code"),
+      "A művelet nem sikerült. Hatjegyű kód: A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját! Ha közben már javítottad, küldd el újra!",
+    ],
+    [
+      "is about no code",
+      new SignInError(401, keyMessage("errors.invalid_credentials")),
+      "Hibás e-mail-cím vagy jelszó.",
+    ],
+  ])(
+    "keeps a code that was typed during the sign-in, when its refusal %s",
+    async (_what, error, message) => {
+      const answer = held<ResumeOutcome>()
+      const resume = vi
+        .fn<(password: string, code?: string) => Promise<ResumeOutcome>>()
+        .mockReturnValueOnce(answer.promise)
+        .mockResolvedValueOnce("resumed")
+      const { expiry } = mountDialog(resume, undefined, TWO_FACTOR_ACCOUNT)
+      void expire(expiry)
+      await userEvent.type(await screen.findByLabelText("Jelszó"), "jelszó")
+      const code = screen.getByLabelText("Hatjegyű kód")
+      await userEvent.type(code, "111111{Enter}")
+      const signIn = screen.getByRole("button", { name: "Bejelentkezés" })
+      expect(signIn).toBeDisabled()
+      await userEvent.clear(code)
+      await userEvent.type(code, "222222")
+      answer.refuse(error)
+
+      expect((await screen.findByRole("alert")).textContent).toBe(message)
+      expect(code).toHaveValue("222222")
+      expect(code).toHaveFocus()
+      await userEvent.keyboard("{Enter}")
+      await waitFor(() =>
+        expect(resume.mock.calls).toEqual([
+          ["jelszó", "111111"],
+          ["jelszó", "222222"],
+        ])
+      )
+    }
+  )
 
   it("signs in with the Enter key too", async () => {
     const resume = vi.fn(async () => "resumed" as const)

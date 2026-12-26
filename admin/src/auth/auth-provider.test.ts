@@ -906,6 +906,25 @@ describe("totpStepError", () => {
     )
   })
 
+  it.each([
+    [401, "invalid_credentials", "code", "code"],
+    [401, "invalid_credentials", "recovery_code", "recovery_code"],
+    // The code step refuses nothing else with it.
+    [401, "invalid_credentials", null, "code"],
+    [422, "totp.code_malformed", "code", "code"],
+    [422, "totp.recovery_code_malformed", "recovery_code", "recovery_code"],
+    [429, "too_many_attempts", null, null],
+    [422, "invalid_body", "email", null],
+    [401, "unauthorized", null, null],
+  ])(
+    "says which code was refused: %i %s at %s",
+    (status, code, field, refused) => {
+      expect(totpStepError(status, { ...envelope(code), field }).field).toBe(
+        refused
+      )
+    }
+  )
+
   it("starts again exactly for a 401 that is not invalid_credentials", () => {
     fc.assert(
       fc.property(

@@ -1,7 +1,8 @@
 /**
  * Lets one press of a button through at a time, for the actions outside a form
  * that must not run twice: the copy of a page, the trash steps, the state of
- * an account, a new password or link, a new folder, a new dish.
+ * an account, a new password or link, a new folder, a new dish, the rename and
+ * the move of a file.
  *
  * Why it exists: a button is still on the screen, and at work, at two moments
  * at which its request must not go out again.

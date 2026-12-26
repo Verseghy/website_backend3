@@ -364,7 +364,10 @@ export type AccountField = Exclude<
  * The members of the own account's two-factor requests that a refusal can
  * name: the password, the code, or the recovery code in its place.
  */
-export type TwoFactorField = "current_password" | "code" | "recovery_code"
+export type TwoFactorField = "current_password" | CodeField
+
+/** The two codes, of which every step takes one. */
+export type CodeField = "code" | "recovery_code"
 
 /**
  * Whether ra-core's `logout` call is the user's sign-out.
@@ -481,19 +484,31 @@ export class SignInError extends Error {
    * step. The code alone can no longer complete it.
    */
   readonly restart: boolean
+  /**
+   * The code that was refused, the authenticator app's or a recovery code, or
+   * `null` for a refusal that is about neither.
+   */
+  readonly field: CodeField | null
 
   /**
    * @param status - the HTTP status of the answer, or `null` when the request
    *   failed before an answer arrived.
    * @param display - the message to show.
    * @param restart - see {@link SignInError.restart}; `false` unless given.
+   * @param field - see {@link SignInError.field}; `null` unless given.
    */
-  constructor(status: number | null, display: UiMessage, restart = false) {
+  constructor(
+    status: number | null,
+    display: UiMessage,
+    restart = false,
+    field: CodeField | null = null
+  ) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "SignInError"
     this.status = status
     this.display = display
     this.restart = restart
+    this.field = field
   }
 }
 
@@ -1189,28 +1204,33 @@ export function signInFailureMessage(status: number, body: unknown): UiMessage {
  *   {@link SignInError.restart} set; the envelope's message for any other
  *   refusal that carries one (too many attempts, a code that is not six
  *   digits, a recovery code that is not ten characters); otherwise
- *   `auth.sign_in.failed`.
+ *   `auth.sign_in.failed`. A refusal that names a code has it as its
+ *   {@link SignInError.field}.
  */
 export function totpStepError(status: number, body: unknown): SignInError {
   const envelope = parseErrorEnvelope(body)
   if (envelope?.error === "invalid_credentials") {
-    return new SignInError(
-      status,
-      keyMessage(
-        envelope.field === "recovery_code"
-          ? RECOVERY_CODE_WRONG_KEY
-          : TOTP_CODE_WRONG_KEY
-      )
-    )
+    return envelope.field === "recovery_code"
+      ? new SignInError(
+          status,
+          keyMessage(RECOVERY_CODE_WRONG_KEY),
+          false,
+          "recovery_code"
+        )
+      : new SignInError(status, keyMessage(TOTP_CODE_WRONG_KEY), false, "code")
   }
   if (status === 401) {
     return new SignInError(status, keyMessage(TOTP_STEP_EXPIRED_KEY), true)
   }
+  if (envelope === undefined) {
+    return new SignInError(status, keyMessage(SIGN_IN_FAILED_KEY))
+  }
+  const { field } = envelope
   return new SignInError(
     status,
-    envelope === undefined
-      ? keyMessage(SIGN_IN_FAILED_KEY)
-      : envelopeMessage(envelope)
+    envelopeMessage(envelope),
+    false,
+    field === "code" || field === "recovery_code" ? field : null
   )
 }
 

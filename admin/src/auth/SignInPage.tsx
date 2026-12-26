@@ -33,16 +33,19 @@
  * („Kétlépcsős azonosítás”), which asks for the code of the authenticator
  * app and sends it with `login` again; that opens the session, and ra-core
  * goes on as after a password alone. A wrong or used code keeps the code
- * step, with `auth.two_factor.code_wrong`. „Helyreállító kódot használok”
- * swaps the code's input for a recovery code's, which stands in for the
- * code once (ADR 0006 §4, §6), and back; a wrong or used recovery code
- * keeps the code step with `auth.two_factor.recovery_code_wrong` and what
- * was typed, since a recovery code is copied from paper and may only need a
- * fix. A code step whose five minutes
- * are over (`SignInError.restart`) goes back to the password, with the
- * address kept and `auth.sign_in.totp_expired` shown; so does „Vissza”,
- * without a message. Everything that a successful sign-in does here
- * happens when the session opens, after the code.
+ * step, with `auth.two_factor.code_wrong`, and empties the input.
+ * „Helyreállító kódot használok” swaps the code's input for a recovery
+ * code's, which stands in for the code once (ADR 0006 §4, §6), and back; a
+ * wrong or used recovery code keeps the code step with
+ * `auth.two_factor.recovery_code_wrong` and what was typed, since a recovery
+ * code is copied from paper and may only need a fix. The input goes on taking
+ * text while a code is checked, and the app shows the next one every 30
+ * seconds: a code that was typed meanwhile stays, and the message then names
+ * the input whose code was refused ({@link codeErrorMessage}). A code step
+ * whose five minutes are over (`SignInError.restart`) goes back to the
+ * password, with the address kept and `auth.sign_in.totp_expired` shown; so
+ * does „Vissza”, without a message. Everything that a successful sign-in does
+ * here happens when the session opens, after the code.
  *
  * What it shows when the sign-in fails, inline above the form so that a
  * screen reader announces it (`role="alert"`): `errors.invalid_credentials`
@@ -92,8 +95,12 @@ import { TextInput } from "@/components/admin/text-input"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { forgetOwnSaves } from "@/data-provider/stale-save"
-import { useT, type MessageKey } from "@/i18n/keys"
+import { useT, type MessageKey, type TypedTranslate } from "@/i18n/keys"
 import { forgetSavedBodies } from "@/data-provider/saved-bodies"
+import {
+  placeNow,
+  requestRefusedBeforeChange,
+} from "@/resources/refused-values"
 import { SourceLink } from "@/source-link/SourceLink"
 
 import {
@@ -104,7 +111,11 @@ import {
   type SignInParams,
 } from "./auth-provider"
 import { SIGN_IN_PATH } from "./sign-in-navigation"
-import { CodeInput, RecoveryCodeInput } from "./TwoFactorSection"
+import {
+  CodeInput,
+  RecoveryCodeInput,
+  TWO_FACTOR_LABELS,
+} from "./TwoFactorSection"
 
 /** The label keys of the two inputs; ra-core's `FieldTitle` translates them. */
 const EMAIL_LABEL = "auth.sign_in.email" satisfies MessageKey
@@ -134,6 +145,37 @@ export function signInErrorMessage(error: unknown): UiMessage {
   return error instanceof SignInError
     ? error.display
     : keyMessage(SIGN_IN_FAILED_KEY)
+}
+
+/**
+ * The message for whatever a sign-in with a code rejected with, here and in the
+ * in-place sign-in (`SessionExpiryDialog.tsx`). It stands above the form, over
+ * whatever the input holds by then, so a refusal of a code that is no longer
+ * there says which one it is about (`src/resources/refused-values.ts`).
+ *
+ * @param error - the rejection.
+ * @param isChanged - whether the input holds another code than the one that
+ *   was sent.
+ * @param translate - fills a message key.
+ * @returns the message of {@link signInErrorMessage}; for a refused code that
+ *   was changed since, one that names its input and has that message as the
+ *   reason. No code is in it.
+ */
+export function codeErrorMessage(
+  error: unknown,
+  isChanged: boolean,
+  translate: TypedTranslate
+): UiMessage {
+  const message = signInErrorMessage(error)
+  if (!isChanged || !(error instanceof SignInError) || error.field === null) {
+    return message
+  }
+  return requestRefusedBeforeChange(
+    translate(TWO_FACTOR_LABELS[error.field]),
+    message.kind === "key"
+      ? translate(message.key, message.values)
+      : message.text
+  )
 }
 
 /**
@@ -248,12 +290,16 @@ export function createSignInPage(
         if (error instanceof SignInError && error.restart) {
           toPassword(error.display)
         } else {
+          const field = recovery ? "recovery_code" : "code"
+          const isChanged =
+            placeNow(field, values, codeForm.getValues()) === undefined
           // A wrong code is retyped from the app, never corrected; a
-          // recovery code stays for a fix.
-          if (!recovery) {
+          // recovery code stays for a fix, and so does the next code, which
+          // was typed during the request.
+          if (!recovery && !isChanged) {
             codeForm.resetField("code")
           }
-          setFailure(signInErrorMessage(error))
+          setFailure(codeErrorMessage(error, isChanged, t))
         }
       } finally {
         setPending(false)

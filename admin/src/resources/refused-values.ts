@@ -27,9 +27,12 @@
  *   place and „Mentés így is” of the stale-save notice, through
  *   {@link useRefusalsAtInputs}, as a notification;
  * - „Fiókom” (`src/auth/AccountPage.tsx`), above its form;
- * - its two-factor forms, the password change and the reset page, above their
- *   form and in words of their own, as none of them has a „Mentés” button
- *   (`src/auth/refused-input.ts`);
+ * - its two-factor forms, the password change and the reset page
+ *   (`src/auth/refused-input.ts`), the code of a sign-in
+ *   (`codeErrorMessage` of `src/auth/SignInPage.tsx`), and the dialogs of the
+ *   media library that take a name or a folder (`media/use-refusal.ts`), above
+ *   their form and in words of their own, as none of them has a „Mentés” button
+ *   ({@link requestRefusedBeforeChange});
  * - the canteen's week editor (`canteen-weeks/CanteenWeekEditor.tsx`), as a
  *   notification that names the day.
  *
@@ -111,6 +114,25 @@ export function refusedBeforeChange(
   return {
     kind: "key",
     key: "app.form.refused_before_change",
+    values: { field, message },
+  }
+}
+
+/**
+ * The same for a request that no „Mentés” button sends: the message speaks of
+ * sending, not of saving.
+ *
+ * @param field - the input's name, as the user reads it.
+ * @param message - the server's reason, a whole sentence.
+ * @returns the message.
+ */
+export function requestRefusedBeforeChange(
+  field: string,
+  message: string
+): UiMessage {
+  return {
+    kind: "key",
+    key: "app.form.request_refused_before_change",
     values: { field, message },
   }
 }

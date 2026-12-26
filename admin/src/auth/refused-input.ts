@@ -9,15 +9,18 @@
  * that still holds what was refused shows the refusal; a refusal of a value
  * that was corrected meanwhile stands above the form, with the input's name.
  *
- * They do not take that module's notice, which speaks of a save: none of them
- * has a „Mentés” button. This one speaks of sending. „Fiókom”, whose button is
- * „Mentés”, keeps the other (`AccountPage.tsx`).
+ * None of them has a „Mentés” button, so theirs is that module's message about
+ * sending. „Fiókom”, whose button is „Mentés”, keeps the one about a save
+ * (`AccountPage.tsx`).
  */
 import type { FieldValues, UseFormReturn } from "react-hook-form"
 
 import type { UiMessage } from "@/api/error-envelope"
 import type { MessageKey, TypedTranslate } from "@/i18n/keys"
-import { placeNow } from "@/resources/refused-values"
+import {
+  placeNow,
+  requestRefusedBeforeChange,
+} from "@/resources/refused-values"
 
 /** What {@link showRefusedInput} needs to know. */
 export interface RefusedInput {
@@ -59,11 +62,7 @@ export function showRefusedInput({
       ? translate(display.key, display.values)
       : display.text
   if (placeNow(field, sent, form.getValues()) === undefined) {
-    report({
-      kind: "key",
-      key: "auth.refused_before_change",
-      values: { field: translate(label), message },
-    })
+    report(requestRefusedBeforeChange(translate(label), message))
   } else {
     form.setError(field, { type: "server", message })
   }

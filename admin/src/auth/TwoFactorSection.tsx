@@ -78,7 +78,7 @@ const ENABLED = "auth.two_factor.enabled" satisfies MessageKey
 const DISABLED = "auth.two_factor.disabled" satisfies MessageKey
 
 /** The labels of the inputs that a refused step can name. */
-const LABELS: Readonly<Record<TwoFactorField, MessageKey>> = {
+export const TWO_FACTOR_LABELS: Readonly<Record<TwoFactorField, MessageKey>> = {
   current_password: PASSWORD_LABEL,
   code: CODE_LABEL,
   recovery_code: RECOVERY_CODE_LABEL,
@@ -295,7 +295,7 @@ function showRejection(
     form,
     sent,
     field,
-    label: LABELS[field],
+    label: TWO_FACTOR_LABELS[field],
     display,
     translate,
     report,
