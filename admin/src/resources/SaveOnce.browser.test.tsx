@@ -109,7 +109,7 @@ async function showForm(
       <TextInput source="title" />
       <TextInput source="description" multiline />
       {pageName === "edit" && (
-        <RecordContent resource="posts" texts={BODY_TEXTS} />
+        <RecordContent resource="posts" publicPage="post" texts={BODY_TEXTS} />
       )}
     </ResourceForm>
   )

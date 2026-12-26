@@ -61,6 +61,7 @@ import {
 } from "@/rich-text/extensions/pending-images"
 import { renderHungarian } from "@/test/render"
 
+import type { PreviewSite } from "./BodyPreview"
 import { SiteRichTextInput, UnreadRichTextGuard } from "./SiteRichTextInput"
 
 /** The heading button of the toolbar, which changes the first block. */
@@ -183,6 +184,7 @@ function mountInput({
               source="content"
               label="resources.posts.fields.content"
               helperText="resources.posts.help.content"
+              publicPage="post"
               stored={stored}
               refusal={refusal}
               readOnly={readOnly}
@@ -272,6 +274,7 @@ function ServedInput({ initial }: { readonly initial: string }) {
       source="content"
       label="resources.posts.fields.content"
       helperText="resources.posts.help.content"
+      publicPage="post"
       stored={stored}
     />
   )
@@ -372,12 +375,20 @@ const openView = (name: "edit" | "preview") =>
   userEvent.click(screen.getByRole("tab", { name: hu.editor.preview[name] }))
 
 /**
- * What the preview shows.
+ * What a screen reader calls the preview's frame.
+ *
+ * @param site - the site that it shows.
+ */
+const frameName = (site: PreviewSite) =>
+  hu.editor.preview.frame.replace("%{site}", hu.editor.preview[site])
+
+/**
+ * What the preview shows as the coming site, its default, does.
  *
  * @returns the body's HTML in the frame's document.
  */
 function previewed(): string | undefined {
-  const frame = screen.getByTitle<HTMLIFrameElement>(hu.editor.preview.frame)
+  const frame = screen.getByTitle<HTMLIFrameElement>(frameName("frontend2"))
   return new DOMParser()
     .parseFromString(frame.srcdoc, "text/html")
     .querySelector(".content > div")?.innerHTML
@@ -847,14 +858,14 @@ describe("the „Előnézet” tab", () => {
   it("shows the stored body, and saves no body", async () => {
     const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
     await surface()
-    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+    expect(screen.queryByTitle(frameName("frontend2"))).toBeNull()
     await openView("preview")
     expect(previewed()).toBe("<p>Régi hír</p>")
     // The editor stays, with its document and its undo steps, but unseen.
     expect(screen.queryByRole("toolbar")).toBeNull()
     expect(document.querySelectorAll(".vfg-content")).toHaveLength(1)
     await openView("edit")
-    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+    expect(screen.queryByTitle(frameName("frontend2"))).toBeNull()
     expect(await surface()).toHaveTextContent("Régi hír")
     await save()
     expect((await saved(onSubmit)).content).toBeUndefined()
@@ -901,7 +912,7 @@ describe("the „Előnézet” tab", () => {
     await surface()
     await openView("preview")
     expect(screen.getByText(message)).toBeVisible()
-    expect(screen.queryByTitle(hu.editor.preview.frame)).toBeNull()
+    expect(screen.queryByTitle(frameName("frontend2"))).toBeNull()
   })
 
   it("keeps the phone's width of the editing surface, and gives it back", async () => {
@@ -911,7 +922,7 @@ describe("the „Előnézet” tab", () => {
       screen.getByRole("button", { name: hu.editor.toolbar.phone })
     )
     await openView("preview")
-    expect(screen.getByTitle(hu.editor.preview.frame)).toHaveStyle({
+    expect(screen.getByTitle(frameName("frontend2"))).toHaveStyle({
       width: "500px",
     })
     await userEvent.click(
@@ -923,6 +934,40 @@ describe("the „Előnézet” tab", () => {
     expect(
       screen.getByRole("button", { name: hu.editor.toolbar.phone })
     ).toHaveAttribute("aria-pressed", "false")
+  })
+
+  it("shows the coming site first, and keeps the choice of the live one", async () => {
+    const onSubmit = mountInput({ stored: "<p>Régi hír</p>" })
+    await surface()
+    await openView("preview")
+    expect(screen.getByTitle(frameName("frontend2"))).toBeVisible()
+    const live = () =>
+      screen.getByRole("button", { name: hu.editor.preview.angular })
+    await userEvent.click(live())
+    // The focus stays where it was, for the next key.
+    expect(live()).toHaveFocus()
+    expect(screen.queryByTitle(frameName("frontend2"))).toBeNull()
+    expect(screen.getByTitle(frameName("angular"))).toHaveStyle({
+      width: "1280px",
+    })
+    // The width and the site do not change each other.
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: hu.editor.preview.phone.replace("%{width}", "500"),
+      })
+    )
+    expect(screen.getByTitle(frameName("angular"))).toHaveStyle({
+      width: "500px",
+    })
+    await openView("edit")
+    await openView("preview")
+    expect(live()).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTitle(frameName("angular"))).toHaveStyle({
+      width: "500px",
+    })
+    // How the body is seen is no change of the form.
+    await save()
+    expect((await saved(onSubmit)).content).toBeUndefined()
   })
 
   it("gives way to the editor when the save refuses the body, each time", async () => {

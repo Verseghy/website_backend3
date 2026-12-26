@@ -77,7 +77,11 @@ async function upload(
         <ResourceContextProvider value={resource}>
           <RecordContextProvider value={record}>
             <Form record={record}>
-              <RecordContent resource={resource} texts={TEXTS} />
+              <RecordContent
+                resource={resource}
+                publicPage="post"
+                texts={TEXTS}
+              />
             </Form>
           </RecordContextProvider>
         </ResourceContextProvider>
