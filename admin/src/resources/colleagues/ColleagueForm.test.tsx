@@ -229,8 +229,9 @@ const textbox = (label: string) =>
 const nameInput = () =>
   screen.findByRole("textbox", { name: new RegExp(`^${fields.name}`) })
 
-/** The category's radio group, the form's only one. */
-const categoryGroup = () => screen.getByRole("radiogroup")
+/** The category's radio group, which its visible label names. */
+const categoryGroup = () =>
+  screen.getByRole("radiogroup", { name: fields.category })
 
 /** The image's hidden file input. */
 const fileInput = () =>
@@ -275,6 +276,8 @@ describe("creating a colleague", () => {
       expect(radio).not.toBeChecked()
     }
     expect(categoryGroup()).toHaveAttribute("aria-required", "true")
+    // The kit writes no label over radio buttons on its own.
+    expect(screen.getByText(fields.category)).toHaveTextContent(/\*$/)
     // COL-04: the help text says one award per line.
     expect(textbox(fields.awards)).toHaveAccessibleDescription(help.awards)
     for (const label of [

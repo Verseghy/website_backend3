@@ -2049,7 +2049,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    resource's default order as its `sort`, and the kit's `DataTable`, one
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
    label in `hu.ts`; a text column takes `field={TruncatedTextField}`,
-   which cuts a long value to 40 characters (SHR-05). A list's search box is
+   which cuts a long value to 40 characters (SHR-05); give the resource a
+   record in `src/test/sample-records.ts`, with which
+   `resources/list-cells.test.tsx` checks its cells. A list's search box is
    the kit's `SearchInput` in the list's `filters`, with `SEARCH_PARAM` of
    `list-contract.ts` as its `source` and `alwaysOn` (`LABEL_LIST_FILTERS`).
    The other filters follow
@@ -2537,6 +2539,23 @@ updates, and both answer the saved record as the record route sends it.
     `noteOwnSave` (`resources/users/user-handlers.ts`), unless it moves no
     version, as the unlock there. Test a refusal on the
     resource's form (`resources/labels/LabelForm.test.tsx`).
+11. **The registry of the shared rules** (parity SHR-05, SHR-07, SHR-09,
+    SHR-10, SHR-13). `tests/requests/admin_form_rules.rs` sends every field
+    of every admin write its limit and one more, white space around it,
+    nothing, U+0000 and an unknown member beside it, and fails until a new
+    route, member, text column or CHECK is registered. Add the resource to
+    `tests/requests/admin_form_rules/registry.rs`: a `Form` for each of its
+    create and update, with a valid sample of every field, its kind and the
+    domain's limit constant, and the column that stores it, a link table's for
+    a list; or an `OtherWrite` with its reason for a write that is no form,
+    such as a step. An update's sample holds a value in every optional field,
+    so that the check sees whether an empty one clears it.
+    Which fields are required stands in `tests/fixtures/form_fields.json`
+    only, one line per form and state, which the admin's
+    `resources/form-fields.test.tsx` compares with the form's markers. Where
+    a documented decision differs from a rule, add an `Exception` with the
+    decision and with what the server does instead; any other answer still
+    fails, and so does an exception that is no longer needed.
 
 ---
 

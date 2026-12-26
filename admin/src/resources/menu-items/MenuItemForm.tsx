@@ -117,6 +117,28 @@ function TargetInput() {
 }
 
 /**
+ * The kind's radio buttons, under the field's label with its marker.
+ *
+ * @returns the input.
+ */
+function KindInput() {
+  const t = useT()
+  return (
+    <RadioButtonGroupInput
+      source="kind"
+      choices={KIND_CHOICES}
+      validate={REQUIRED}
+      // The kit shows no label, and so no marker, unless one is given.
+      label="resources.menu_items.fields.kind"
+      // The visible label names no labelable element, so the group gets the
+      // same name for screen readers; the marker is hidden from them too.
+      aria-label={t("resources.menu_items.fields.kind")}
+      aria-required
+    />
+  )
+}
+
+/**
  * The menücsoport of the edited item, which an edit does not change.
  *
  * @returns its name, or „Felső szint”, with why it has no input; nothing
@@ -172,11 +194,7 @@ function MenuItemForm({ edit }: { readonly edit: boolean }) {
         aria-required
         helperText="resources.menu_items.help.name"
       />
-      <RadioButtonGroupInput
-        source="kind"
-        choices={KIND_CHOICES}
-        validate={REQUIRED}
-      />
+      <KindInput />
       <TargetInput />
       {edit ? (
         <FixedParent />
