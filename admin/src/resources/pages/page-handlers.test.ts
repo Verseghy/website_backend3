@@ -174,6 +174,31 @@ describe("the pages' handlers", () => {
       version: V,
     })
   })
+
+  it("give the address of the body that the old admin had stored", async () => {
+    const original = {
+      revision_no: 1,
+      created_at: "2026-12-10T08:00:00Z",
+      reason: "import_original",
+      actor: { kind: "import" },
+    }
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [PAGES_RESOURCE]: createPageHandlers() },
+      fetch: vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ data: [original], total: 1 })
+      ),
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.getRevisions(PAGES_RESOURCE, { id: 7, page: 1 })
+    ).resolves.toEqual({
+      data: [
+        { ...original, originalHref: "/api/admin/pages/7/revisions/1/raw" },
+      ],
+      total: 1,
+    })
+  })
 })
 
 describe("pageEditRequest", () => {

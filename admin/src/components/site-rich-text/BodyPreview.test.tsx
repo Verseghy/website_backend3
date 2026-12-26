@@ -17,7 +17,8 @@ import {
 } from "@/rich-text/preview/preview-document"
 import { renderHungarian } from "@/test/render"
 
-import { BodyPreview, type PreviewSite } from "./BodyPreview"
+import { BodyPreview } from "./BodyPreview"
+import type { PreviewSite } from "./preview-sites"
 
 const DESKTOP = hu.editor.preview.desktop.replace("%{width}", "1280")
 const PHONE = hu.editor.preview.phone.replace("%{width}", "500")

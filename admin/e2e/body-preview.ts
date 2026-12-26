@@ -4,7 +4,7 @@
  *
  * Why the API is answered: over plain `http://localhost` WebKit keeps no
  * `Secure` cookie, so it cannot sign in to the E2E server, and no server
- * stores the hostile body that `body-preview-engines.spec.ts` needs. The
+ * stores the hostile body (`hostile-body.ts`) that these specs need. The
  * admin itself, its files and its Content-Security-Policy are the server's.
  */
 import type { BrowserContext, Page } from "@playwright/test"
@@ -30,7 +30,7 @@ export const SITE_BODY: Readonly<Record<Site, string>> = {
 /** A moment, as the API writes one. */
 const VERSION = "2026-12-01T10:00:00.000000Z"
 
-/** An invented account that may edit pages (`MeResponse`). */
+/** An invented account that may edit pages and see their history (`MeResponse`). */
 const ME = {
   pid: "00000000-0000-4000-8000-000000000001",
   name: "Próba Szerkesztő",
@@ -39,7 +39,7 @@ const ME = {
   roles: [],
   permissions: ["edit pages"],
   is_admin: false,
-  access: { pages: ["list", "show", "create", "edit"] },
+  access: { pages: ["list", "show", "create", "edit", "history"] },
   totp_enabled: false,
   version: VERSION,
 }
@@ -64,10 +64,13 @@ const PAGE = {
  *
  * @param context - the test's browser context.
  * @param content - the page's stored body.
+ * @param more - answers to other requests, by the method and the path, as
+ *   `GET /api/admin/pages/1/revisions`.
  */
 export async function answerPage(
   context: BrowserContext,
-  content: string
+  content: string,
+  more: Readonly<Record<string, unknown>> = {}
 ): Promise<void> {
   const answers: Readonly<Record<string, unknown>> = {
     "GET /api/admin/auth/me": ME,
@@ -75,6 +78,7 @@ export async function answerPage(
     "POST /api/admin/auth/refresh": null,
     "GET /api/admin/pages/1": PAGE,
     "GET /api/admin/pages/1/content": { content },
+    ...more,
   }
   await context.route("**/api/admin/**", (route) => {
     const request = route.request()

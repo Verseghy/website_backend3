@@ -4,10 +4,11 @@
 //! The admin loads images from its own host, which its CSP allows and which
 //! works in every environment, so no answer may be built from
 //! `media.public_base_url`; that is the public API's. The test calls every
-//! `GET` route of the admin route table, and the uploads, on records that
-//! have images, and reads every text of every answer. The one absolute
-//! address is the media library's `public_url`, which an editor copies; it is
-//! built from `public_site_url`. Every account and record is invented.
+//! `GET` route of the admin route table but the history's raw download, and the
+//! uploads, on records that have images, and reads every text of every answer.
+//! The one absolute address is the media library's `public_url`, which an
+//! editor copies; it is built from `public_site_url`. Every account and record
+//! is invented.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +17,11 @@ use axum::http::{
     header::{COOKIE, ORIGIN},
 };
 use backend3::{
-    controllers::admin::{media::MediaUploads, media_library::MediaLibrary, routes::table},
+    controllers::admin::{
+        media::MediaUploads,
+        media_library::MediaLibrary,
+        routes::{AdminRoute, table},
+    },
     domain::{authz::Role, base_url::BaseUrl},
 };
 use sea_orm::ConnectionTrait as _;
@@ -252,7 +257,13 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             assert!(response.status_code().is_success(), "{route}");
             answers.push((route.to_owned(), response.json::<Value>()));
         }
-        for route in table().iter().filter(|route| route.method() == Method::GET) {
+        // The raw download is a file of stored bytes and no answer with
+        // addresses, and record 1 has no original to download
+        // (`tests/requests/admin_history_raw.rs`).
+        let reads = |route: &AdminRoute| {
+            route.method() == Method::GET && !route.path().ends_with("/revisions/{no}/raw")
+        };
+        for route in table().iter().filter(|route| reads(route)) {
             // The usage of several labels takes its ids as a query, the dish
             // picker the slot's course, and the references of a media library
             // entry its path.

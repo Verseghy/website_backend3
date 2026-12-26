@@ -1776,15 +1776,85 @@ export const hu = {
       pick_before: "Előtte: %{number}. változat",
       pick_after: "Utána: %{number}. változat",
       changed: "módosult",
-      // Only what the table shows, which holds a rich-text field as the text
-      // of its display copy until the rendered view of editor.md §12.3 comes
-      // (the history's rich-text view may then widen this string).
+      // Only what the comparison shows. A rich-text body is compared by the
+      // server's display copies (editor.md §12.4), and two versions whose
+      // copies are equal may still differ in what is stored, as an imported
+      // body and the old admin's original of it do. So the text does not say
+      // that the two versions are the same.
       same: "Az itt látható mezők a két változatban megegyeznek.",
+      // Heard, not seen, when another pair is on the screen. `fields` are the
+      // labels of the changed fields.
+      shown:
+        "%{before}. és %{after}. változat összehasonlítva. Módosult: %{fields}.",
+      shown_same: "%{before}. és %{after}. változat összehasonlítva.",
       empty: "üres",
       // A rich-text field whose stored body the server refused, and so sent
       // as `""` (D97) with the reason, in the words of `editor.refused.*`:
       // not an empty body (research: DECISIONS R70 (D327)).
       refused: "a változat tárolt tartalma nem jeleníthető meg (%{reason})",
+    },
+    // Two versions of a rich-text body (editor.md §12.3). The sites and the
+    // widths have the names of the body editor's preview (`editor.preview.*`).
+    body: {
+      views: "A tartalom összehasonlításának nézetei",
+      rendered: "Megjelenés",
+      text: "Szöveg",
+      source: "HTML-forrás",
+      // The name of a version's frame: the field's label, the version's
+      // number and the site that it is shown as.
+      frame: "%{field}, %{number}. változat: %{site}",
+      inert:
+        "A hivatkozások itt nem nyílnak meg, a videók és a Padletek helyén szürke doboz áll, és a betűtípus eltérhet a honlapétól.",
+      // Only what is shown here, as `history.compare.same` says it: what is
+      // stored may still differ.
+      same: "A tartalom itt látható alakja a két változatban megegyezik.",
+      both: "%{before}. és %{after}. változat",
+      // Of an `import_original` revision, whose display copy is what the
+      // import makes of the stored original. The import's own revision, the
+      // next one, has the same copy, and this says why there are two.
+      converted:
+        "%{number}. változat: itt az importáláskor átalakított tartalom látszik, nem a régi adminban tárolt eredeti. Az eredeti a „Változatok” táblázatban, a változat sorában tölthető le.",
+      // A version that has no body at all, as a post's first one.
+      missing: "Ehhez a változathoz nem tartozik tartalom.",
+      empty: "A tartalom ebben a változatban üres.",
+      // The site's own steps failed on the body, or gave a link that no
+      // cleaning takes the address off (`preview-document.ts`).
+      failed:
+        "Ezt a változatot ennek a honlapnak a megjelenésével nem sikerült megmutatni.",
+      legend:
+        "Ami kikerült, az áthúzva és − jellel, ami bekerült, az aláhúzva és + jellel látszik.",
+      // Beside the legend, when a comparison has such a sign: it stands for
+      // white space that changed, and is not in the body (`diff-rows.ts`).
+      signs:
+        "A módosult szóközt és sorvéget jel mutatja: · szóköz, ° nem törhető szóköz, ¶ sorvége.",
+      // Heard before a changed part, not seen.
+      removed: "kikerült:",
+      added: "bekerült:",
+      // The only difference is one that a text does not show.
+      text_same:
+        "A két változat szövege megegyezik. Ami eltér, például formázás, kép vagy hivatkozás, azt a „HTML-forrás” nézet mutatja.",
+      source_same: "A két változat HTML-forrása csak szóközökben tér el.",
+      // The limit of the comparison's work was reached (`text-diff.ts`).
+      lines_only:
+        "A változás túl nagy ahhoz, hogy minden szó össze legyen hasonlítva, ezért egyes sorok egészben látszanak kikerültnek és bekerültnek.",
+      not_compared:
+        "A két változat túl hosszú, és túl sok helyen tér el, ezért nem készült összehasonlítás. A „Megjelenés” nézetben egymás mellett megnézhetők.",
+      // One of the bodies has too many elements to be written as lines
+      // (`MAX_ELEMENTS`), however little the two differ.
+      too_long:
+        "A tartalom túl hosszú, ezért nem készült összehasonlítás. A két változat a „Megjelenés” nézetben egymás mellett megnézhető.",
+      // Lines without a change that are left out between two changes.
+      unchanged: "%{smart_count} változatlan sor",
+      more: "További sorok megjelenítése (még %{count})",
+    },
+    // The body of an `import_original` revision as the old admin had stored
+    // it, as a file (editor.md §12.3): the one version that no sanitiser has
+    // seen, which the link says.
+    original: {
+      download: "Eredeti tartalom letöltése (nem ellenőrzött)",
+      // The link's name, which also says which revision it belongs to.
+      download_for:
+        "Eredeti tartalom letöltése (nem ellenőrzött): %{number}. változat",
     },
     // Loading an earlier revision into the edit form (ADR 0011 §4, "Revert").
     // Nothing is stored until the form is saved, which the notice says.
@@ -2278,6 +2348,8 @@ export const hu = {
       widths: "Az előnézet szélessége",
       desktop: "Asztali (%{width} px)",
       phone: "Telefon (%{width} px)",
+      // The history's frames, where the phone is as narrow as its place.
+      phone_fluid: "Telefon (legfeljebb %{width} px)",
       inert:
         "Az előnézetben a hivatkozások nem nyílnak meg, a videók és a Padletek pedig nem működnek: csak a helyük és a méretük látszik.",
       // `site` is the shown site's name, one of the two above.

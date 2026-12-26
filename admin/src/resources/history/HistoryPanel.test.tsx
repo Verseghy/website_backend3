@@ -122,6 +122,10 @@ async function table(name: string): Promise<string[][]> {
 const radio = (column: string, number: number) =>
   screen.getByRole("radio", { name: `${column}: ${number}. változat` })
 
+/** The part of the panel that compares two revisions. */
+const comparison = () =>
+  screen.getByRole("region", { name: hu.history.compare.title })
+
 /** The requests to the history routes so far. */
 const historyRequests = (api: ReturnType<typeof mount>) =>
   api.fetch.mock.calls
@@ -212,6 +216,10 @@ describe("HistoryPanel", () => {
       ["Szín", "#1E88E5", "#1E88E5"],
     ])
     expect(document.querySelector("img")).toBeNull()
+    const announced = () => within(comparison()).getByRole("status").textContent
+    expect(announced()).toBe(
+      "2. és 3. változat összehasonlítva. Módosult: Név."
+    )
 
     // The older one stays the older one.
     expect(radio("Előtte", 3)).toBeDisabled()
@@ -219,6 +227,7 @@ describe("HistoryPanel", () => {
     await userEvent.click(radio("Előtte", 1))
     await screen.findByRole("cell", { name: "Régi" })
     expect((await table(title))[1]).toEqual(["Névmódosult", "Régi", "Hírek"])
+    expect(announced()).toMatch(/^1\. és 3\. változat összehasonlítva\./)
     await userEvent.click(radio("Utána", 2))
     await screen.findByRole("cell", { name: "<img src=x onerror=alert(1)>" })
     expect((await table(title))[1]).toEqual([
@@ -261,6 +270,50 @@ describe("HistoryPanel", () => {
     mount([revision(2, "Hírek"), revision(1, "Hírek")])
     await toggle()
     expect(await screen.findByText(hu.history.compare.same)).toBeVisible()
+    expect(within(comparison()).getByRole("status")).toHaveTextContent(
+      /^1\. és 2\. változat összehasonlítva\.$/
+    )
+  })
+
+  it("says why a body was refused also in a field that it does not know as rich text", async () => {
+    const fields = (refused: boolean): StoredRevision["fields"] => [
+      {
+        name: "name",
+        value: refused ? "" : "Hírek",
+        purged_ids: [],
+        ...(refused ? { refusal: "content_too_deep" as const } : {}),
+      },
+    ]
+    mount([
+      revision(2, "Hírek", { fields: fields(false) }),
+      revision(1, "", { fields: fields(true) }),
+    ])
+    await toggle()
+    const reason = hu.history.compare.refused.replace(
+      "%{reason}",
+      hu.editor.refused.content_too_deep
+    )
+    // Never „üres”: the version had a body (research: DECISIONS R70 (D327)).
+    expect((await table(hu.history.compare.title))[1]).toEqual([
+      "Névmódosult",
+      reason,
+      "Hírek",
+    ])
+  })
+
+  it("offers no file for a resource without a body", async () => {
+    mount([
+      revision(2, "Hírek", { reason: "import", actor: { kind: "import" } }),
+      revision(1, "Régi", {
+        reason: "import_original",
+        actor: { kind: "import" },
+      }),
+    ])
+    await toggle()
+    expect(
+      await screen.findByText(hu.history.reason.import_original)
+    ).toBeVisible()
+    expect(document.querySelector("a[href*='/raw']")).toBeNull()
   })
 
   it("has nothing to compare for one revision, and names an empty history", async () => {

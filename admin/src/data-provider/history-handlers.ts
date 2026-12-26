@@ -5,6 +5,10 @@
  * resource with a history answers the same way. A slice registers them with
  * one call of {@link createHistoryHandlers}.
  *
+ * A resource with a rich-text body says so, and the list of its revisions
+ * then has the address of each body that the import kept as it was
+ * (editor.md §12.3), which the browser downloads without these handlers.
+ *
  * They send and refuse as the reads of `./list-handlers.ts` do. An answer is
  * read into its binding member by member, so what the panel shows is what
  * the binding promises.
@@ -24,7 +28,7 @@ import { hu } from "@/i18n/hu"
 
 import { isContentRefusal } from "./content-handlers"
 import { DataProviderConfigError, type ResourceHandlers } from "./data-provider"
-import type { HISTORY_METHODS } from "./history-methods"
+import type { HISTORY_METHODS, ListedRevision } from "./history-methods"
 import { PAGE_PARAM, isRecordId } from "./list-contract"
 import {
   UnreadableAnswerError,
@@ -209,17 +213,29 @@ export function parseActivityEntry(
   }
 }
 
+/** The options of {@link createHistoryHandlers}. */
+export interface HistoryHandlersOptions {
+  /**
+   * Whether the resource has a rich-text body, and so the route
+   * `<path>/<id>/revisions/<no>/raw` for the body that an `import_original`
+   * revision holds (editor.md §12.3). By default it has none.
+   */
+  readonly hasRichText?: boolean
+}
+
 /**
  * Builds the history handlers of one resource.
  *
  * @param path - the resource's path below the admin API, for example
  *   `/labels`.
+ * @param options - see {@link HistoryHandlersOptions}.
  * @returns the three handlers, for `createDataProvider`'s `resources`. A
  *   page has the server's default size, 25 rows.
  * @throws {DataProviderConfigError} when `path` is not a root-relative path.
  */
 export function createHistoryHandlers(
-  path: string
+  path: string,
+  { hasRichText = false }: HistoryHandlersOptions = {}
 ): Required<Pick<ResourceHandlers, (typeof HISTORY_METHODS)[number]>> {
   const problem = basePathProblem("path", path)
   if (problem !== undefined) {
@@ -231,7 +247,20 @@ export function createHistoryHandlers(
     async getRevisions({ id, page, signal }, context) {
       const list = `${recordPath(path, id)}/revisions`
       return getPage(
-        { path: list, parseRow: parseRevision },
+        {
+          path: list,
+          parseRow(value): ListedRevision | undefined {
+            const revision = parseRevision(value)
+            // The address goes with the row, because only this module knows
+            // where the API is; the browser follows it by itself.
+            return hasRichText && revision?.reason === "import_original"
+              ? {
+                  ...revision,
+                  originalHref: `${context.apiBaseUrl}${list}/${revision.revision_no}/raw`,
+                }
+              : revision
+          },
+        },
         context,
         pageSearch(page),
         signal

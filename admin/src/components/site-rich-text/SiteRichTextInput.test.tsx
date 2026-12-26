@@ -61,7 +61,7 @@ import {
 } from "@/rich-text/extensions/pending-images"
 import { renderHungarian } from "@/test/render"
 
-import type { PreviewSite } from "./BodyPreview"
+import type { PreviewSite } from "./preview-sites"
 import { SiteRichTextInput, UnreadRichTextGuard } from "./SiteRichTextInput"
 
 /** The heading button of the toolbar, which changes the first block. */

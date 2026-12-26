@@ -439,6 +439,15 @@ pub fn table() -> Vec<AdminRoute> {
             history::revision::<models::posts::Entity>,
         )
         .serving("posts", &[AccessAction::History]),
+        // The legacy bytes of an `import_original` revision, which no sanitiser
+        // has seen, as a file and never as HTML (editor.md §12.3). Only a
+        // resource with a rich-text body has the route.
+        AdminRoute::get(
+            "/posts/{id}/revisions/{no}/raw",
+            posts::HISTORY,
+            history::raw::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
         AdminRoute::get(
             "/posts/{id}/activity",
             posts::HISTORY,
@@ -509,6 +518,13 @@ pub fn table() -> Vec<AdminRoute> {
             "/pages/{id}/revisions/{no}",
             pages::HISTORY,
             history::revision::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        // The legacy bytes of an `import_original` revision, as a post's.
+        AdminRoute::get(
+            "/pages/{id}/revisions/{no}/raw",
+            pages::HISTORY,
+            history::raw::<models::pages::Entity>,
         )
         .serving("pages", &[AccessAction::History]),
         AdminRoute::get(
@@ -2014,6 +2030,7 @@ mod tests {
             (Method::POST, "/restore", edit),
             (Method::GET, "/{id}/revisions", edit),
             (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/revisions/{no}/raw", edit),
             (Method::GET, "/{id}/activity", edit),
         ]
         .map(|(method, path, asks)| (method, format!("/api/admin/posts{path}"), asks));
@@ -2060,6 +2077,7 @@ mod tests {
             (Method::POST, "/restore", edit),
             (Method::GET, "/{id}/revisions", edit),
             (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/revisions/{no}/raw", edit),
             (Method::GET, "/{id}/activity", edit),
         ]
         .map(|(method, path, asks)| (method, format!("/api/admin/pages{path}"), asks));

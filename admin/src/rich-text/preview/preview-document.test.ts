@@ -3,7 +3,8 @@
  * everything it covers, the frame's sandbox runs no script, no link has an
  * address or gets one later, each site's stylesheet names no other host, the
  * live site's is the copy that was made, and the body is where the site has
- * it.
+ * it. And a version's document in the history panel (§12.3): the same, without
+ * a font and without the address of an embed.
  */
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -18,6 +19,9 @@ import {
   PREVIEW_PAGE,
   PREVIEW_SANDBOX,
   previewDocument,
+  REVISION_CSP,
+  REVISION_SANDBOX,
+  revisionDocument,
   type SiteRenderer,
 } from "./preview-document"
 
@@ -139,6 +143,74 @@ describe("previewDocument", () => {
     expect(() => previewDocument(PLAIN, endless.join(""), document)).toThrow(
       "still has an address"
     )
+  })
+})
+
+describe("revisionDocument", () => {
+  /** An embed as the server stores it, and one of each other kind. */
+  const EMBEDS =
+    '<p data-youtube-video=""><iframe src="https://www.youtube-nocookie.com/embed/a" width="640" height="360" title="Videó" allow="autoplay" style="width: 100%"></iframe></p>' +
+    '<embed src="https://example.com/a"><object data="https://example.com/b"></object>'
+
+  it("allows nothing in its frame, and no frame in its policy", () => {
+    expect(REVISION_SANDBOX).toBe("")
+    expect(REVISION_CSP).toBe(
+      "script-src 'none'; object-src 'none'; frame-src 'none'"
+    )
+    const { head } = parsed(revisionDocument(PLAIN, "<p>a</p>", document))
+    expect(head.children[1]?.outerHTML).toBe(
+      `<meta http-equiv="Content-Security-Policy" content="${REVISION_CSP}">`
+    )
+  })
+
+  it("leaves an embed its place and size, and no address", () => {
+    const { body } = parsed(revisionDocument(PLAIN, EMBEDS, document))
+    const page = body.querySelector(PREVIEW_PAGE)!
+    expect(page.innerHTML).not.toMatch(/https:|src=|data="/)
+    const frame = page.querySelector("iframe")
+    expect(frame?.getAttribute("width")).toBe("640")
+    expect(frame?.getAttribute("height")).toBe("360")
+    expect(frame?.getAttribute("style")).toBe("width: 100%")
+    // Nothing is left to stop at there.
+    expect(page.querySelectorAll("[tabindex='-1']")).toHaveLength(3)
+    // The preview keeps them: there the player's page is shown.
+    expect(previewDocument(PLAIN, EMBEDS, document)).toContain(
+      'src="https://www.youtube-nocookie.com/embed/a"'
+    )
+  })
+
+  it("is one stop of the Tab key, which the preview is not", () => {
+    const stops = (html: string) =>
+      [...parsed(html).querySelectorAll("[tabindex='0']")].map(
+        ({ localName }) => localName
+      )
+    expect(stops(revisionDocument(PLAIN, EMBEDS, document))).toEqual(["body"])
+    expect(stops(previewDocument(PLAIN, EMBEDS, document))).toEqual([])
+  })
+
+  it("leaves no link an address, and shows the images", () => {
+    const { body } = parsed(
+      revisionDocument(
+        frontend2Renderer,
+        '<p><a href="https://example.com/">a</a> <img src="/storage/a.png"></p>',
+        document
+      )
+    )
+    expect(body.querySelector("a")?.hasAttribute("href")).toBe(false)
+    expect(body.querySelector("img")?.getAttribute("src")).toBe(
+      `${location.origin}/storage/a.png`
+    )
+  })
+
+  it("asks for no font, and keeps every other rule of the site", () => {
+    const face =
+      '@font-face {\n  font-family: "Roboto";\n  src: url(/a.woff2) format("woff2"), url(/a.woff) format("woff");\n  unicode-range: U+0-FF, U+131;\n}'
+    const rules = 'p { font-family: "Roboto", sans-serif }'
+    const site = { ...PLAIN, styles: `${face}${face}${rules}${face}` }
+    const styles = (html: string) =>
+      parsed(html).head.querySelector("style")?.textContent
+    expect(styles(revisionDocument(site, "", document))).toBe(rules)
+    expect(styles(previewDocument(site, "", document))).toBe(site.styles)
   })
 })
 

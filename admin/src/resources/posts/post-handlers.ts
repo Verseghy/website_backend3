@@ -331,7 +331,7 @@ export function createPostHandlers(): ResourceHandlers {
       sentBody: (data) => postEditRequest(data).content,
     }),
     ...createTrashHandlers(resource),
-    ...createHistoryHandlers(POSTS_PATH),
+    ...createHistoryHandlers(POSTS_PATH, { hasRichText: true }),
     async getDefaults({ signal }, context) {
       const target = `${POSTS_PATH}/defaults`
       const { status, body } = await requestJson(context, target, signal)

@@ -2824,7 +2824,8 @@ one revision. The handlers are generic over the entity
 
 1. **The routes** (recipe 10): `/<resource>/{id}/revisions` with
    `history::revisions::<models::<name>::Entity>`, `.../revisions/{no}` with
-   `history::revision` and `.../activity` with `history::activity`. All three
+   `history::revision` and `.../activity` with `history::activity`; with a
+   rich-text field (step 2) also `.../revisions/{no}/raw`. All of them
    ask for the requirement of the resource's `list` in `RESOURCE_ACCESS`,
    never for a picker's "or" (D153), and are marked
    `.serving("<resource>", &[AccessAction::History])`. Add the `history` rule
@@ -2853,13 +2854,26 @@ one revision. The handlers are generic over the entity
    marks and asks about before a revert loads it (research: DECISIONS R70
    (D327)), and `null` stays `null`. So a slice that adds rich text to a
    snapshot type, also one whose history is already served, names the
-   field there and writes nothing more: the mark and the question come
-   with it. `check_snapshot_type`
+   field there and writes nothing more on the server; the panel, where the
+   mark and the question are, takes the field's name too (step 3).
+   `check_snapshot_type`
    refuses a type that lists a column of `RICH_TEXT_COLUMNS` (`content`)
    without naming it; a rich-text column of another name joins that list.
+   When an importer writes `import_original` revisions of the type, it also
+   gets the route `.../revisions/{no}/raw` with `history::raw`, which sends
+   the legacy bytes of such a revision, and of no other, as a text file
+   (editor.md §12.3). It takes a type with one rich-text field: with several
+   it does not compile, and what the file then holds is to be decided.
 3. **The admin**: add `...createHistoryHandlers(<PATH>)` of
    `admin/src/data-provider/history-handlers.ts` to the resource's handlers.
    `ResourceEdit` already shows the panel to whoever is offered `history`.
+   A rich-text field also joins `RICH_TEXT_FIELDS` of `HistoryPanel.tsx`,
+   with the page of a public site that it stands on, so that the panel shows
+   its versions as a site does and compares their text
+   (`RichTextComparison.tsx`, editor.md §12.3); without it the display copy
+   stands in the table as its HTML text. A resource with the raw route passes
+   `{ hasRichText: true }` to `createHistoryHandlers`, which gives the link to
+   the file and the panel's line that the original is not what it shows.
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
    shows: the panel and the activity log name the fields by it. A field that

@@ -14,17 +14,7 @@
 import { useEffect, useRef, useState } from "react"
 
 import { PREVIEW_PAGE, PREVIEW_SANDBOX } from "./preview-document"
-
-/** A window of the site that the preview shows. */
-export interface PreviewViewport {
-  /** Its width in CSS px, which the site's `@media` rules see. */
-  readonly width: number
-  /**
-   * How far from the window's left edge its text begins, in CSS px, less a
-   * little: a container that is narrower than the page shows this first.
-   */
-  readonly textStart: number
-}
+import { useScrollToText, type PreviewViewport } from "./viewport"
 
 /** The frame's height in px until its content is measured. */
 const FIRST_HEIGHT = 480
@@ -52,26 +42,10 @@ export interface PreviewFrameProps {
  * @param props - see {@link PreviewFrameProps}.
  * @returns the container with the frame.
  */
-export function PreviewFrame({
-  srcDoc,
-  viewport: { width, textStart },
-  title,
-}: PreviewFrameProps) {
-  const containerRef = useRef<HTMLDivElement>(null)
+export function PreviewFrame({ srcDoc, viewport, title }: PreviewFrameProps) {
+  const containerRef = useScrollToText(viewport)
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState(FIRST_HEIGHT)
-
-  // In the middle, as a window's page is, but never past the start of the
-  // text: a narrow container would show the ends of its lines.
-  useEffect(() => {
-    const container = containerRef.current
-    if (container !== null) {
-      container.scrollLeft = Math.min(
-        (width - container.clientWidth) / 2,
-        textStart
-      )
-    }
-  }, [width, textStart])
 
   useEffect(() => {
     const frame = frameRef.current
@@ -122,7 +96,7 @@ export function PreviewFrame({
         sandbox={PREVIEW_SANDBOX}
         srcDoc={srcDoc}
         className="mx-auto block bg-white"
-        style={{ width, height }}
+        style={{ width: viewport.width, height }}
       />
     </div>
   )

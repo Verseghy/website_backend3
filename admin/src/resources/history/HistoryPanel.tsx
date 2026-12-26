@@ -20,12 +20,19 @@
  *   shows to an account that may edit the record (ADR 0007). It is closed
  *   while the form is, after the press of a save that leads away
  *   (`../SaveOnce.tsx`).
- * - Every value is a React text node: a snapshot's text is never parsed as
- *   HTML (ADR 0011 §4). A rich-text field comes as the server's sanitised
- *   display copy (`docs/design/editor.md` §12.4), shown as its HTML text
- *   until the rendered view of §12.3 exists.
+ * - Every value of the table is a React text node: a snapshot's text is never
+ *   parsed as HTML in the admin's page (ADR 0011 §4). A rich-text field comes
+ *   as the server's sanitised display copy (`docs/design/editor.md` §12.4) and
+ *   stands under the table, wider than it: the two versions as a public site
+ *   shows them, each in a frame in which nothing is allowed, or compared as
+ *   text or as HTML source (§12.3; `./RichTextComparison.tsx`).
+ * - The body that the old admin had stored, of an `import_original` revision,
+ *   is only offered as a file, by a link that says that nobody checked it
+ *   (§12.3).
+ * - Another pair is announced to a screen reader, with the fields that
+ *   changed.
  * - A rich-text body that the server refused comes as `""` with the reason
- *   beside it, and the comparison says so in its place, with the body
+ *   beside it, and the comparison says so in the frame's place, with the body
  *   editor's words for the reason; the revisions' list holds no fields, so
  *   the mark is where a revision's fields are shown. „Visszaállítás erre a
  *   változatra” of such a revision asks first, and loads nothing unless the
@@ -35,12 +42,7 @@
  *   `""` again until it reads the stored body anew (`useConfirmedRefusal`).
  * - A changed row says so in words, not in colour alone.
  */
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  RotateCcw,
-} from "lucide-react"
+import { ChevronDown, ChevronRight, Download, RotateCcw } from "lucide-react"
 import {
   useCanAccess,
   useRecordContext,
@@ -62,7 +64,6 @@ import { useSearchParams } from "react-router-dom"
 import { RecordAccessGate } from "@/auth/access-buttons"
 import type { ContentRefusal } from "@/bindings/ContentRefusal"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
-import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { Confirm } from "@/components/admin/confirm"
 import { REFUSAL_REASONS } from "@/components/site-rich-text/refusal-reasons"
 import { Badge } from "@/components/ui/badge"
@@ -75,6 +76,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import type { ListedRevision } from "@/data-provider/history-methods"
 import { formatDay, formatInstant, formatWallTimeInput } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
@@ -82,10 +84,13 @@ import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
 import { NOTICES_RESOURCE } from "@/resources/notices/notice-handlers"
+import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
+import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
 import { phoneTexts } from "@/resources/site-settings/phone-texts"
 import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
 import { useIsFormClosed } from "@/resources/SaveOnce"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
+import type { PublicPage } from "@/rich-text/preview/preview-document"
 
 import {
   compareFields,
@@ -105,6 +110,8 @@ import {
 } from "./history-queries"
 import { linkedPair } from "./linked-revision"
 import { ParentChangeText } from "./ParentChangeText"
+import { RefusedCopy } from "./RefusedCopy"
+import { RichTextComparison } from "./RichTextComparison"
 
 /** The snapshot field that holds a day, `YYYY-MM-DD`. */
 const DAY_FIELD = "date"
@@ -160,6 +167,26 @@ const FIELD_TEXTS: ReadonlyMap<
   string,
   ReadonlyMap<string, (value: unknown) => unknown>
 > = new Map([[SITE_SETTINGS_RESOURCE, new Map([["phones", phoneTexts]])]])
+
+/**
+ * The snapshot fields that hold a rich-text body, with the page of a public
+ * site that it stands on, by resource: `RevisionSnapshot::RICH_TEXT_FIELDS`
+ * of the server. One that is missing here stands in the table, as the HTML
+ * text of its display copy.
+ */
+const RICH_TEXT_FIELDS: ReadonlyMap<
+  string,
+  ReadonlyMap<string, PublicPage>
+> = new Map<string, ReadonlyMap<string, PublicPage>>([
+  [POSTS_RESOURCE, new Map([["content", "post"]])],
+  [PAGES_RESOURCE, new Map([["content", "page"]])],
+])
+
+/**
+ * The width of what is read line by line. Only the versions of a body, which
+ * stand beside each other, take the whole panel.
+ */
+const READABLE = "max-w-4xl"
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
@@ -254,7 +281,7 @@ function RecordHistory() {
   }
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section className="@container mt-8 max-w-4xl">
+    <section className="@container mt-8">
       <h3>
         <Button
           type="button"
@@ -377,14 +404,16 @@ function Revisions({
           {t("history.no_revisions")}
         </p>
       ) : (
-        <RevisionTable
-          record={record}
-          labelledBy={heading}
-          revisions={rows}
-          pair={pair}
-          onPick={setPicked}
-          revert={revert}
-        />
+        <div className={READABLE}>
+          <RevisionTable
+            record={record}
+            labelledBy={heading}
+            revisions={rows}
+            pair={pair}
+            onPick={setPicked}
+            revert={revert}
+          />
+        </div>
       )}
       <RefusedRevisionQuestion
         asking={revert.asking}
@@ -396,6 +425,7 @@ function Revisions({
         <Comparison
           record={record}
           pair={pair}
+          revisions={rows ?? []}
           inView={linked !== undefined && pair === picked}
         />
       ) : rows?.length === 1 ? (
@@ -412,7 +442,7 @@ interface RevisionTableProps {
   /** The id of the table's heading. */
   readonly labelledBy: string
   /** The loaded revisions, newest first. */
-  readonly revisions: readonly RevisionResponse[]
+  readonly revisions: readonly ListedRevision[]
   /** The compared pair; `undefined` when there is nothing to compare. */
   readonly pair: RevisionPair | undefined
   /** Called with the pair that the editor picked. */
@@ -470,68 +500,106 @@ function RevisionTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {revisions.map(({ revision_no, created_at, actor, reason }, index) => (
-          <TableRow key={revision_no}>
-            {pair === undefined ? null : (
-              <>
-                <TableCell data-label={t("history.compare.before")}>
-                  <input
-                    type="radio"
-                    name={`${group}-before`}
-                    aria-label={t("history.compare.pick_before", {
-                      number: revision_no,
-                    })}
-                    checked={revision_no === pair.before}
-                    disabled={revision_no >= pair.after}
-                    onChange={() => onPick({ ...pair, before: revision_no })}
-                  />
-                </TableCell>
-                <TableCell data-label={t("history.compare.after")}>
-                  <input
-                    type="radio"
-                    name={`${group}-after`}
-                    aria-label={t("history.compare.pick_after", {
-                      number: revision_no,
-                    })}
-                    checked={revision_no === pair.after}
-                    disabled={revision_no <= pair.before}
-                    onChange={() => onPick({ ...pair, after: revision_no })}
-                  />
-                </TableCell>
-              </>
-            )}
-            <TableCell>
-              {t("history.revision", { number: revision_no })}
-            </TableCell>
-            <TableCell>
-              <Time instant={created_at} />
-            </TableCell>
-            <TableCell>
-              <ActorName actor={actor} />
-            </TableCell>
-            <TableCell>{t(`history.reason.${reason}`)}</TableCell>
-            {canRevert ? (
+        {revisions.map(
+          ({ revision_no, created_at, actor, reason, originalHref }, index) => (
+            <TableRow key={revision_no}>
+              {pair === undefined ? null : (
+                <>
+                  <TableCell data-label={t("history.compare.before")}>
+                    <input
+                      type="radio"
+                      name={`${group}-before`}
+                      aria-label={t("history.compare.pick_before", {
+                        number: revision_no,
+                      })}
+                      checked={revision_no === pair.before}
+                      disabled={revision_no >= pair.after}
+                      onChange={() => onPick({ ...pair, before: revision_no })}
+                    />
+                  </TableCell>
+                  <TableCell data-label={t("history.compare.after")}>
+                    <input
+                      type="radio"
+                      name={`${group}-after`}
+                      aria-label={t("history.compare.pick_after", {
+                        number: revision_no,
+                      })}
+                      checked={revision_no === pair.after}
+                      disabled={revision_no <= pair.before}
+                      onChange={() => onPick({ ...pair, after: revision_no })}
+                    />
+                  </TableCell>
+                </>
+              )}
               <TableCell>
-                {index === 0 ? null : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t("history.revert.action_for", {
-                      number: revision_no,
-                    })}
-                    disabled={isPending || isFormClosed}
-                    onClick={() => load(revision_no)}
-                  >
-                    {t("history.revert.action")}
-                  </Button>
+                {t("history.revision", { number: revision_no })}
+              </TableCell>
+              <TableCell>
+                <Time instant={created_at} />
+              </TableCell>
+              <TableCell>
+                <ActorName actor={actor} />
+              </TableCell>
+              <TableCell>
+                {t(`history.reason.${reason}`)}
+                {originalHref === undefined ? null : (
+                  <OriginalLink href={originalHref} number={revision_no} />
                 )}
               </TableCell>
-            ) : null}
-          </TableRow>
-        ))}
+              {canRevert ? (
+                <TableCell>
+                  {index === 0 ? null : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("history.revert.action_for", {
+                        number: revision_no,
+                      })}
+                      disabled={isPending || isFormClosed}
+                      onClick={() => load(revision_no)}
+                    >
+                      {t("history.revert.action")}
+                    </Button>
+                  )}
+                </TableCell>
+              ) : null}
+            </TableRow>
+          )
+        )}
       </TableBody>
     </Table>
+  )
+}
+
+/**
+ * The link that downloads the body as the old admin had stored it.
+ *
+ * @param props - `href`: the address of the file; `number`: the revision's
+ *   number.
+ * @returns the link.
+ */
+function OriginalLink({
+  href,
+  number,
+}: {
+  readonly href: string
+  readonly number: number
+}) {
+  const t = useT()
+  return (
+    <a
+      href={href}
+      // The server names the file. Without `download` the browser would open
+      // an error answer, such as that of a session that ended, in place of
+      // the page, with what was typed into its form.
+      download
+      aria-label={t("history.original.download_for", { number })}
+      className="mt-1 flex items-center gap-1 underline underline-offset-4"
+    >
+      <Download aria-hidden className="size-4 shrink-0" />
+      {t("history.original.download")}
+    </a>
   )
 }
 
@@ -594,6 +662,8 @@ interface ComparisonProps {
   readonly record: HistoryRecord
   /** The two revisions. */
   readonly pair: RevisionPair
+  /** The loaded revisions, of which a linked pair need not be. */
+  readonly revisions: readonly ListedRevision[]
   /** Whether a link led here, so that the table is scrolled into view. */
   readonly inView: boolean
 }
@@ -609,15 +679,15 @@ interface LoadedPair {
 }
 
 /**
- * The before/after table of two revisions: every field that the server
- * sends, the changed ones marked.
+ * The comparison of two revisions: the before/after table of every field that
+ * the server sends, the changed ones marked, and under it the rich-text ones.
  *
  * @param props - see {@link ComparisonProps}.
- * @returns the table. While a newly picked revision loads, the last pair's
+ * @returns the comparison. While a newly picked revision loads, the last pair's
  *   stays, under its own numbers, so that the page does not jump; nothing
  *   before the first pair is there.
  */
-function Comparison({ record, pair, inView }: ComparisonProps) {
+function Comparison({ record, pair, revisions, inView }: ComparisonProps) {
   const t = useT()
   const translateLabel = useTranslateLabel()
   const heading = useId()
@@ -651,56 +721,105 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
     return null
   }
   const rows = compareFields(shown.before, shown.after)
+  const richText = RICH_TEXT_FIELDS.get(record.resource)
+  const labelOf = (source: string) =>
+    translateLabel({ source, resource: record.resource }) as string
+  const changed = rows.filter((row) => row.changed)
+  const hasOriginal = (number: number) =>
+    revisions.some(
+      ({ revision_no, originalHref }) =>
+        revision_no === number && originalHref !== undefined
+    )
   return (
     <section ref={section} aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
         {t("history.compare.title")}
       </h4>
-      {rows.some(({ changed }) => changed) ? null : (
+      {/* The two radio buttons that lead here are far above it. */}
+      <p role="status" className="sr-only">
+        {t(
+          changed.length === 0
+            ? "history.compare.shown_same"
+            : "history.compare.shown",
+          {
+            ...shown.pair,
+            fields: changed.map(({ name }) => labelOf(name)).join(", "),
+          }
+        )}
+      </p>
+      {changed.length > 0 ? null : (
         <p className="text-sm text-muted-foreground">
           {t("history.compare.same")}
         </p>
       )}
-      <Table aria-labelledby={heading}>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{t("history.columns.field")}</TableHead>
-            <TableHead>
-              {t("history.compare.pick_before", { number: shown.pair.before })}
-            </TableHead>
-            <TableHead>
-              {t("history.compare.pick_after", { number: shown.pair.after })}
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => (
-            <TableRow key={row.name} className="align-top">
-              <TableHead scope="row">
-                {translateLabel({
-                  source: row.name,
-                  resource: record.resource,
+      <div className={READABLE}>
+        <Table aria-labelledby={heading}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("history.columns.field")}</TableHead>
+              <TableHead>
+                {t("history.compare.pick_before", {
+                  number: shown.pair.before,
                 })}
-                {row.changed ? (
-                  <Badge className="ml-2">{t("history.compare.changed")}</Badge>
-                ) : null}
               </TableHead>
-              <ValueCell
-                resource={record.resource}
-                name={row.name}
-                value={row.before}
-                refusal={row.beforeRefusal}
-              />
-              <ValueCell
-                resource={record.resource}
-                name={row.name}
-                value={row.after}
-                refusal={row.afterRefusal}
-              />
+              <TableHead>
+                {t("history.compare.pick_after", { number: shown.pair.after })}
+              </TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {rows
+              .filter(({ name }) => !richText?.has(name))
+              .map((row) => (
+                <TableRow key={row.name} className="align-top">
+                  <TableHead scope="row">
+                    {labelOf(row.name)}
+                    {row.changed ? (
+                      <Badge className="ml-2">
+                        {t("history.compare.changed")}
+                      </Badge>
+                    ) : null}
+                  </TableHead>
+                  <ValueCell
+                    resource={record.resource}
+                    name={row.name}
+                    value={row.before}
+                    refusal={row.beforeRefusal}
+                  />
+                  <ValueCell
+                    resource={record.resource}
+                    name={row.name}
+                    value={row.after}
+                    refusal={row.afterRefusal}
+                  />
+                </TableRow>
+              ))}
+          </TableBody>
+        </Table>
+      </div>
+      {rows.map((row) => {
+        const publicPage = richText?.get(row.name)
+        return publicPage === undefined ? null : (
+          <RichTextComparison
+            key={row.name}
+            label={labelOf(row.name)}
+            publicPage={publicPage}
+            changed={row.changed}
+            before={{
+              number: shown.pair.before,
+              value: row.before,
+              refusal: row.beforeRefusal,
+              hasOriginal: hasOriginal(shown.pair.before),
+            }}
+            after={{
+              number: shown.pair.after,
+              value: row.after,
+              refusal: row.afterRefusal,
+              hasOriginal: hasOriginal(shown.pair.after),
+            }}
+          />
+        )
+      })}
     </section>
   )
 }
@@ -710,7 +829,8 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  *
  * @param props - `resource`: the record's resource; `name`: the field's
  *   name; `value`: the value; `refusal`: why the server refused the stored
- *   rich-text body that it sent as `value`, `""`, if it did.
+ *   rich-text body that it sent as `value`, `""`, if it did. Only a field
+ *   that {@link RICH_TEXT_FIELDS} does not name comes here with one.
  * @returns the cell; a refused body says so with the reason, an empty value
  *   is named as such, a day has the Hungarian form (ADR 0021 §5), and a
  *   role, a permission, a menu item's kind, a dish's course, a notice's
@@ -731,22 +851,15 @@ function ValueCell({
 }) {
   const t = useT()
   const translate = useTranslate()
+  const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
+  const texts = FIELD_TEXTS.get(resource)?.get(name)
   if (refusal !== undefined) {
-    // Not "üres": the version had a body, which the server could not
-    // show (research: DECISIONS R70 (D327)).
     return (
       <TableCell className={WRAPPED}>
-        <em className="text-destructive">
-          <AlertTriangle aria-hidden className="mr-1 inline size-4" />
-          {t("history.compare.refused", {
-            reason: t(REFUSAL_REASONS[refusal]),
-          })}
-        </em>
+        <RefusedCopy reason={refusal} />
       </TableCell>
     )
   }
-  const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
-  const texts = FIELD_TEXTS.get(resource)?.get(name)
   let shown = value
   // By the field's name: a title may be the text of a day, and is shown as
   // it was written.
@@ -798,48 +911,50 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
       {rows === undefined ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("activity.none")}</p>
       ) : (
-        <Table aria-labelledby={heading} className={STACKED}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t("history.columns.time")}</TableHead>
-              <TableHead>{t("history.columns.actor")}</TableHead>
-              <TableHead>{t("history.columns.action")}</TableHead>
-              <TableHead>{t("history.columns.changed")}</TableHead>
-              <TableHead>{t("history.columns.revision")}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((entry) => (
-              <TableRow key={entry.id}>
-                <TableCell>
-                  <Time instant={entry.occurred_at} />
-                </TableCell>
-                <TableCell>
-                  <ActorName actor={entry.actor} />
-                </TableCell>
-                <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
-                <TableCell data-label={t("history.columns.changed")}>
-                  {/* A menu item's move to another parent says where it
-                      went; it changes no field (ADR 0098). */}
-                  {entry.parent_change === null ? (
-                    entry.changed_fields
-                      .map((source) =>
-                        translateLabel({ source, resource: record.resource })
-                      )
-                      .join(", ")
-                  ) : (
-                    <ParentChangeText change={entry.parent_change} />
-                  )}
-                </TableCell>
-                <TableCell>
-                  {entry.revision_no === null
-                    ? null
-                    : t("history.revision", { number: entry.revision_no })}
-                </TableCell>
+        <div className={READABLE}>
+          <Table aria-labelledby={heading} className={STACKED}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("history.columns.time")}</TableHead>
+                <TableHead>{t("history.columns.actor")}</TableHead>
+                <TableHead>{t("history.columns.action")}</TableHead>
+                <TableHead>{t("history.columns.changed")}</TableHead>
+                <TableHead>{t("history.columns.revision")}</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {rows.map((entry) => (
+                <TableRow key={entry.id}>
+                  <TableCell>
+                    <Time instant={entry.occurred_at} />
+                  </TableCell>
+                  <TableCell>
+                    <ActorName actor={entry.actor} />
+                  </TableCell>
+                  <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
+                  <TableCell data-label={t("history.columns.changed")}>
+                    {/* A menu item's move to another parent says where it
+                      went; it changes no field (ADR 0098). */}
+                    {entry.parent_change === null ? (
+                      entry.changed_fields
+                        .map((source) =>
+                          translateLabel({ source, resource: record.resource })
+                        )
+                        .join(", ")
+                    ) : (
+                      <ParentChangeText change={entry.parent_change} />
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {entry.revision_no === null
+                      ? null
+                      : t("history.revision", { number: entry.revision_no })}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
       <ListEnd list={list} label="activity.older" />
     </section>
