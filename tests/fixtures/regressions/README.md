@@ -83,3 +83,10 @@ the forced embed attributes, are gone; their marker paragraphs stay, empty
 (`<p data-youtube-video=""></p>`, `<p data-padlet-embed=""></p>`), and every
 embed whose address the policy keeps is unchanged. No input changed: each
 case still fails or passes for the reason it was written for.
+
+The rule for an address without the two slashes after its scheme
+(`POLICY_VERSION` `"content-v4"`; editor.md §3.6, the row `a[href]`) added
+`link-addresses-without-two-slashes` and changed no other output. The pair
+holds the addresses that the rule for links into `/storage/` refuses once
+they are resolved against the page, one that does not parse without a page,
+and those that are kept as they are written.

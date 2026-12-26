@@ -47,6 +47,20 @@ describe("isAllowedHref", () => {
     ["another site", "https://example.org/"],
     ["an e-mail address", "mailto:titkarsag@example.org"],
     ["a page path", "/hirek/12"],
+    // One slash or none after the scheme: an address on the page.
+    ["a page path after a scheme", "https:/hirek/12"],
+    ["a path-relative link after a scheme", "https:hirek/12"],
+    ["a page path after http", "http:/hirek/12"],
+    ["an uploaded PDF after a scheme", "https:/storage/uploads/doc.pdf"],
+    ["a directory after a scheme", "https:/storage/x.svg/"],
+    ["a path that looks like another host", "https:/example.org/storage/x.svg"],
+    // Two, however they are written: another host.
+    ["a host with the prefix's name", "https://storage/x.svg"],
+    ["the same over http", "http://storage/x.svg"],
+    ["a host after two backslashes", "https:\\\\storage/x.svg"],
+    ["a host after a slash and a backslash", "https:/\\storage/x.svg"],
+    ["a host after slashes split by a tab", "https:/\t/storage/x.svg"],
+    ["a host after three slashes", "https:///storage/x.svg"],
   ])("keeps %s", (_name, href) => {
     expect(allowed(href)).toBe(true)
   })
@@ -64,6 +78,11 @@ describe("isAllowedHref", () => {
     ["sms, which TipTap's stock rule allows", "sms:+3612345"],
     ["an unparsable host", "http://[::1"],
     ["a scheme without a host", "https://"],
+    ["a scheme alone", "https:"],
+    ["a scheme and one slash", "https:/"],
+    ["a scheme and a fragment", "https:#top"],
+    ["a scheme and a query", "http:?q=1"],
+    ["a path after a scheme that is no host either", "https:/a b"],
     ["a scheme-relative URL", "//evil.example/x"],
     ["a slash and a backslash", "/\\evil.example/x"],
     ["two backslashes", "\\\\evil.example"],
@@ -97,6 +116,28 @@ describe("isAllowedHref", () => {
       "an own host with a port",
       "https://verseghy-gimnazium.net:8443/storage/x.htm",
     ],
+    ["an SVG after a scheme and one slash", "https:/storage/x.svg"],
+    ["an SVG after http and one slash", "http:/storage/x.svg"],
+    ["an SVG after a scheme and no slash", "https:storage/x.svg"],
+    ["an SVG after http and no slash", "http:storage/x.svg"],
+    ["XML through a parent path after a scheme", "https:../storage/x.xml"],
+    ["an SVG after an upper-case scheme", "HTTPS:/storage/x.svg"],
+    ["an SVG after a scheme and a backslash", "https:\\storage\\x.svg"],
+    ["an SVG after a scheme, with blanks around", " https:/storage/x.svg\n"],
+    ["an SVG after a scheme split by a tab", "ht\ttps:/storage/x.svg"],
+    ["an SVG after a scheme and a line break", "https:\r\n/storage/x.svg"],
+    ["an SVG after a slash and a tab", "https:/\tstorage/x.svg"],
+    ["an encoded prefix after a scheme", "https:/%73torage/x.SVG"],
+    ["an encoded climb after a scheme", "https:/x/..%2Fstorage/x.html"],
+    [
+      "an SVG with a query after a scheme",
+      "https:/storage/x.svg?download=1#top",
+    ],
+    [
+      "an own host after one slash",
+      "https:/verseghy-gimnazium.net/storage/x.svg",
+    ],
+    ["an own host after no slash", "http:verseghy-gimnazium.net/storage/x.svg"],
   ])("refuses %s", (_name, href) => {
     expect(allowed(href)).toBe(false)
   })
@@ -157,6 +198,25 @@ describe("isAllowedHref", () => {
           ]) {
             expect(allowed(href), href).toBe(false)
           }
+        }
+      )
+    )
+  })
+
+  it("counts the slashes after the scheme, however they are written", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("https:", "http:", "HTTPS:", " ht\ttp:", "https\n:"),
+        fc.array(fc.constantFrom("/", "\\", "/\t", "\\\r\n"), { maxLength: 3 }),
+        fc.stringMatching(/^[a-z0-9]{1,10}$/),
+        fc.constantFrom(...URLS.link.forbidden_storage_extensions),
+        fc.constantFrom(...URLS.own_hosts),
+        (scheme, slashes, name, extension, host) => {
+          const start = scheme + slashes.join("")
+          const file = `storage/${name}.${extension}`
+          expect(allowed(start + file), start + file).toBe(slashes.length > 1)
+          expect(allowed(`${start}hirek/${name}.${extension}`)).toBe(true)
+          expect(allowed(`${start}${host}/${file}`)).toBe(false)
         }
       )
     )

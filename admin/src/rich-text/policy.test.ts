@@ -54,9 +54,9 @@ describe("readPolicy", () => {
     [
       "a newer policy version",
       (json) => {
-        json.policy_version = "content-v4"
+        json.policy_version = "content-v5"
       },
-      'policy_version is "content-v4", but this admin implements content-v3',
+      'policy_version is "content-v5", but this admin implements content-v4',
     ],
     [
       "a forbidden tag, in any case",

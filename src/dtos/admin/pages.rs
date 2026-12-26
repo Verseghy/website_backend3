@@ -706,7 +706,7 @@ mod tests {
         // no text, `null` included.
         for (member, value) in [
             ("id", json!(1)),
-            ("content_policy", json!("content-v3")),
+            ("content_policy", json!("content-v4")),
             (SLUG_FIELD, json!(5)),
             (CONTENT_FIELD, json!(null)),
             (CONTENT_FIELD, json!(5)),

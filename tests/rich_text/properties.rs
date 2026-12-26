@@ -93,6 +93,14 @@ const URLS: &[&str] = &[
     "https://www.youtube.com/embed?listType=playlist&list=PL1",
     // Links into /storage/ that name a directory, which the link rule keeps.
     "/storage/x.svg/", "/storage/x.svg%2F",
+    // Addresses without the two slashes after the scheme, which a page of
+    // that scheme resolves against itself: one or no slash, a backslash, what
+    // the parser cleans up, an own host's name, and pages; then two slashes,
+    // which name a host.
+    "https:/storage/x.svg", "https:storage/x.html", "http:/storage/x.xml", "http:storage/x.svg",
+    "HTTPS:\\storage/x.svg", "ht\ttps:/storage/x.svg", " https:&#10;/storage/x.svg",
+    "https:verseghy-gimnazium.net/storage/x.svg", "https:/hirek/12", "http:hirek/12",
+    "https://storage/x.svg",
     "/storage/uploads/../../x.jpg", "/storage/uploads/a.jpg", "/storage/uploads/a%2F..%2Fb.jpg",
     "/storage/uploads/%FF.png", "https://verseghy-gimnazium.net/storage/uploads/a.png",
     "https://backend.verseghy-gimnazium.net/storage/x.svg", "/storage/x.html", "mailto:a@example.org",
@@ -175,9 +183,33 @@ fn arb_attribute() -> impl Strategy<Value = String> {
         })
 }
 
+/// A start tag with an address of the pool in the attribute that its element
+/// reads one from. [`arb_attribute`] puts a given address into a link less than
+/// once in a hundred thousand attributes, too rarely for the 512 cases of a run
+/// to say anything about the URL rules.
+fn arb_addressed_tag() -> impl Strategy<Value = String> {
+    (
+        prop::sample::select(
+            &[
+                ("a", "href"),
+                ("a", "href"),
+                ("img", "src"),
+                ("iframe", "src"),
+            ][..],
+        ),
+        0u8..3,
+        prop::sample::select(URLS),
+    )
+        .prop_map(|((tag, attribute), case, url)| {
+            let url = url.replace('"', "&quot;");
+            format!(r#"<{} {attribute}="{url}">"#, cased(tag, case))
+        })
+}
+
 /// One piece of tag soup.
 fn arb_part() -> impl Strategy<Value = String> {
     prop_oneof![
+        1 => arb_addressed_tag(),
         4 => (
             prop::sample::select(TAGS),
             0u8..3,
@@ -407,6 +439,11 @@ fn the_generator_reaches_the_tricky_parts() {
         sample.push_str(&tree.current());
     }
     let lower = sample.to_ascii_lowercase();
+    // Every address of the pool stands in a link.
+    for url in URLS {
+        let link = format!(r#"<a href="{}">"#, url.replace('"', "&quot;"));
+        assert!(sample.contains(&link), "{link}");
+    }
     for needle in [
         "<svg",
         "<math",

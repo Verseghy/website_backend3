@@ -29,9 +29,12 @@ import policyJson from "./policy.json"
  * the empty first paragraph of editor.md §3.7 (item D148). `content-v3`
  * removes an iframe without `src`, the one whose address the policy refused
  * included, as an image without `src` (editor.md §7.5; research: DECISIONS
- * R69 (D326)). `policy.rs` says the same.
+ * R69 (D326)). `content-v4` resolves an http or https address without the two
+ * slashes after the scheme against the page's own address, as a browser does
+ * it, before the rule for links into `/storage/` is applied (editor.md §3.6,
+ * `link-href.ts`). `policy.rs` says the same.
  */
-export const POLICY_VERSION = "content-v3"
+export const POLICY_VERSION = "content-v4"
 
 /** How an attribute's value is checked (editor.md §3.2, §3.9). */
 export type AttributeValueRule =

@@ -20,6 +20,8 @@ import { join, resolve } from "node:path"
 import { build } from "vite"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
+import { POLICY_VERSION } from "@/rich-text/policy"
+
 import { BODIES_FILE } from "./export-file"
 import type { Report } from "./run"
 import { BODY_FAILED, NOT_JUDGED, PASSED } from "./run"
@@ -80,7 +82,7 @@ function exportOf(bodies: readonly (string | null)[]): string {
     JSON.stringify({
       resource: "posts",
       id: index + 1,
-      policy: body === null ? null : "content-v3",
+      policy: body === null ? null : POLICY_VERSION,
       body,
     })
   )

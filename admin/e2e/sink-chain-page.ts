@@ -327,21 +327,21 @@ export function inspectBodies({
   const hasExtension = (name: string, extensions: readonly string[]) =>
     extensions.some((extension) => name.toLowerCase().endsWith(`.${extension}`))
 
-  /** The rule of a link, `null` when it holds. */
-  const linkProblem = (value: string): string | null => {
-    const url = parse(value, document.baseURI)
+  /** The rule of a link on the page `page`, `null` when it holds. */
+  const linkProblemOn = (page: URL, value: string): string | null => {
+    const url = parse(value, page.href)
     if (url === null) {
       return "cannot be read"
     }
     if (!urls.schemes.includes(url.protocol.slice(0, -1))) {
       return "has another scheme"
     }
-    if (parse(value) === null && url.origin !== location.origin) {
+    if (parse(value) === null && url.origin !== page.origin) {
       return "leads to another host without naming its scheme"
     }
     // The page stands for one of the site's, so its host is an own host too.
     const own =
-      url.origin === location.origin ||
+      url.origin === page.origin ||
       (/^https?:$/.test(url.protocol) &&
         urls.own_hosts.includes(url.hostname.replace(/\.$/, "")))
     if (!own) {
@@ -366,6 +366,20 @@ export function inspectBodies({
       ? "leads to an uploaded file that a browser runs"
       : null
   }
+  // Where a link leads may depend on the page: a relative one starts at the
+  // page's path, and one without two slashes after its scheme names a host
+  // only on a page of another scheme. So it is read on this page and on the
+  // site's front page, opened with `https` and with `http`.
+  const pages = [
+    document.baseURI,
+    `https://${location.host}/`,
+    `http://${location.host}/`,
+  ].map((page) => new URL(page))
+  /** The rule of a link on every one of them, `null` when it holds. */
+  const linkProblem = (value: string): string | null =>
+    pages
+      .map((page) => linkProblemOn(page, value))
+      .find((problem) => problem !== null) ?? null
 
   /** The rule of an image's address, `null` when it holds. */
   const imageProblem = (value: string): string | null => {
