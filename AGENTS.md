@@ -308,11 +308,15 @@ own and never call a rule of the normaliser, and a failure, which stops
 `apply` right there, names the row and the kind of difference, never a word
 of the body. After the last table, V8 asks the target for the rows that
 break one of six invariants (`src/domain/import_mysql/invariants.rs`), and a
-broken one fails either mode at the end of the run. The foreign keys, unique
-indexes and checks need no query, because PostgreSQL checks each as a row is
-written: `tests/tasks/import_invariants.rs` fails on a constraint of an
-imported table that is `NOT VALID`, `NOT ENFORCED` or deferrable. The accounts
-step
+broken one fails either mode at the end of the run, and so does V15
+(`src/domain/import_mysql/media_addresses.rs`), which holds the address that the
+public API makes of every stored picture and file to the one that backend2 made
+of the legacy row: backend2's rule is written out a second time there on
+purpose, so never replace it by a call of `domain::public_media`. The foreign
+keys, unique indexes and checks need no query, because PostgreSQL checks each
+as a row is written: `tests/tasks/import_invariants.rs` fails on a constraint
+of an imported table that is `NOT VALID`, `NOT ENFORCED` or deferrable. The
+accounts step
 (`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
 roles and permissions as a whole, which stops both modes, and ends with V10
 and V3 of the sequence of `roles`;
@@ -342,13 +346,19 @@ nobody copies them out of the pod, and no line of them may reach the report,
 stdout or a log line.
 `summary.json` also holds the digest of every row by its id, but for the
 accounts, whose tables are sealed (data-migration.md §11.3), the result of
-every check V1 to V12 in one list, where one that did not run never looks
-like one that passed (`src/domain/import_mysql/checks.rs`), and the Shapes
+every check V1 to V12 and V15 in one list, where one that did not run never
+looks like one that passed (`src/domain/import_mysql/checks.rs`), and the Shapes
 part (`src/domain/import_mysql/shapes.rs`): how often each data shape of ADR
 0019 §2 occurs in the source, and the legacy ids of the rows that took a
 fallback branch of a transform. A row added to that table of the ADR needs a
-`ShapeClass` with a counter, and a row with the shape in
-`tests/tasks/import_determinism.rs`. The
+`ShapeClass` with a counter, a row with the shape in
+`tests/tasks/import_determinism.rs`, and a fixture and a test in the second
+table of public-api.md §17.2, or `tests/domain/legacy_shape_table.rs` fails.
+What the public API answers for an imported shape is
+`tests/tasks/import_public_api.rs`: it imports one source with every row of
+§17.2 once and asks for the exact answers, so a new row in either table of
+§17.2 that names this test gets its legacy row, its question and its expected
+answer there. The
 `compare_import_reports` task
 (`src/tasks/compare_import_reports.rs`, rules in
 `src/domain/import_mysql/compare.rs`; in every build) compares the reports

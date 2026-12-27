@@ -99,15 +99,20 @@
 //! of the diffs than their files' names, counts and digests
 //! ([`super::body_diffs`]): the diffs are files of their own.
 //!
-//! **The result of every check, V1 to V12, is in the Summary section** and in
-//! the list `checks` of `summary.json`, one line per check, summed up from the
-//! parts above ([`super::checks`]).
+//! The eleventh is V15's: per column that names a file, how many addresses
+//! backend2 made of the legacy rows, how many rows have others in the public
+//! API, and the first of their ids ([`super::media_addresses`]), in the Tables
+//! section after V8. It holds no address and no file name.
+//!
+//! **The result of every check, V1 to V12 and V15, is in the Summary section**
+//! and in the list `checks` of `summary.json`, one line per check, summed up
+//! from the parts above ([`super::checks`]).
 //!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
 //! collected a problem in any part (ADR 0047), and any run whose rows name
-//! a missing file (V7, data-migration.md §10) or break an invariant (V8). A
-//! body that fails V5 or V6 stops `apply` right after its table and is
-//! collected by a dry run.
+//! a missing file (V7, data-migration.md §10), break an invariant (V8) or get
+//! another media address than backend2 gave them (V15). A body that fails V5 or
+//! V6 stops `apply` right after its table and is collected by a dry run.
 //!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
@@ -138,6 +143,7 @@ use super::{
     files::{MissingFile, TableFiles},
     inline_images::{ExtractedImage, InlineImagesPart, v7_of_all},
     invariants::{InvariantResult, InvariantsPart},
+    media_addresses::{ColumnAddresses, MediaAddressesPart},
     menu_items::MenuPart,
     n7_review::N7Summary,
     not_migrated::NOT_MIGRATED_TABLES,
@@ -203,13 +209,16 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 apply stops at the first. A row that an open defect leaves out \
                                 is one of them, and its problem is the one in the Defects \
                                 part. A missing file fails both at their end. The \
-                                last table is V8: the invariants of the imported data that \
+                                table after them is V8: the invariants of the imported data that \
                                 queries ask the target after every table, how many rows break \
                                 each, and the first of their ids; one such row fails both modes \
-                                at their end. After it come V5 and V6 over every stored body, \
-                                read back: the failures, with the row's id and the kind of \
-                                difference and no text, and the rows whose no-break spaces became \
-                                fewer with a hit of N1, N3 or N4. A body with a removal of N7 \
+                                at their end. After it comes V15: per column that names a file, \
+                                how many addresses backend2 made of the legacy rows, and the rows \
+                                to which the public API gives another address, or none, which \
+                                fail both modes at their end too. After it come V5 and V6 over \
+                                every stored body, read back: the failures, with the row's id and \
+                                the kind of difference and no text, and the rows whose no-break \
+                                spaces became fewer with a hit of N1, N3 or N4. A body with a removal of N7 \
                                 that no entry accepts is judged on V5 (a) and (d) and on V6 only. \
                                 apply stops at the first table with a failure; a dry run fails at \
                                 its end. summary.json also has three SHA-256 digests per body.";
@@ -362,6 +371,9 @@ pub struct ReportParts {
     pub shapes: Option<ShapesPart>,
     /// V8 ([`super::invariants`]), or `None` when the run stopped before it.
     pub invariants: Option<InvariantsPart>,
+    /// V15 ([`super::media_addresses`]), or `None` when the run stopped before
+    /// it.
+    pub media_addresses: Option<MediaAddressesPart>,
     /// V5 and V6 ([`super::body_checks`]), one part per table whose stored
     /// bodies were all looked at, in the order the steps ran.
     pub body_checks: Vec<BodyChecksPart>,
@@ -372,16 +384,16 @@ impl ReportParts {
     /// complete and fails when the run collected a problem. Only a dry run
     /// collects defect problems, refused rows, unknown shapes and the problems
     /// of the stored bodies, at which `apply` stops (ADR 0047); V7's missing
-    /// files and V8's broken invariants are collected, and fail the run here,
-    /// in both modes.
+    /// files, V8's broken invariants and V15's differing addresses are
+    /// collected, and fail the run here, in both modes.
     ///
     /// # Errors
     ///
     /// [`RunProblems`], which counts the problems and names them: the defect
     /// problems, the rows that a rule of the target refuses (but for those
     /// that a defect among the first leaves out), the missing files, the rows
-    /// with an unknown shape, the broken invariants and the failures of V5 and
-    /// V6.
+    /// with an unknown shape, the broken invariants, the columns with another
+    /// media address and the failures of V5 and V6.
     pub fn conclude(&mut self) -> Result<(), Box<RunProblems>> {
         let defects = self.defects.conclude().err();
         // A row that an open defect leaves out is no second problem: the
@@ -404,6 +416,12 @@ impl ReportParts {
                 .invariants
                 .iter()
                 .flat_map(InvariantsPart::broken)
+                .cloned()
+                .collect(),
+            addresses: self
+                .media_addresses
+                .iter()
+                .flat_map(MediaAddressesPart::differing)
                 .cloned()
                 .collect(),
             bodies: self
@@ -435,8 +453,9 @@ impl ReportParts {
 }
 
 /// The problems a run collected, which fail it at its end: those of a dry run
-/// (ADR 0047 §2), and the missing files and the broken invariants of either
-/// mode. An `apply` that finds an unknown shape stops with that part alone.
+/// (ADR 0047 §2), and the missing files, the broken invariants and the
+/// differing media addresses of either mode. An `apply` that finds an unknown
+/// shape stops with that part alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunProblems {
     /// The defect problems, if any.
@@ -450,6 +469,8 @@ pub struct RunProblems {
     pub unknown: Vec<UnknownShape>,
     /// The invariants of V8 that do not hold.
     pub broken: Vec<InvariantResult>,
+    /// The columns with a row whose media address differs (V15).
+    pub addresses: Vec<ColumnAddresses>,
     /// The failures of V5 and V6.
     pub bodies: Vec<BodyProblem>,
 }
@@ -457,7 +478,8 @@ pub struct RunProblems {
 impl fmt::Display for RunProblems {
     /// The defect problems as [`DefectProblems`] writes them, then the
     /// refused rows, the missing files, the unknown shapes, the broken
-    /// invariants and the problems of the stored bodies, one line each.
+    /// invariants, the columns with another media address and the problems of
+    /// the stored bodies, one line each.
     /// Together they name the first 50 problems (`SHOWN_PROBLEMS`), in that
     /// order; the rest are counted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -531,6 +553,20 @@ impl fmt::Display for RunProblems {
             )?;
             write_lines(f, &self.broken, &mut shown)?;
         }
+        let total = self.addresses.len();
+        if total > 0 {
+            start(f)?;
+            write!(
+                f,
+                "V15 failed: the public API gives the rows of {total} column{} another address of \
+                 a picture or file than the old site did, or none (public-api.md §2.3). A row that \
+                 V7 names too holds a value that names no file, which the editors fix in the \
+                 current admin before the final dump; any other row is a defect of backend3 to fix \
+                 before the next run. The Tables part of the report lists every column:",
+                if total == 1 { "" } else { "s" },
+            )?;
+            write_lines(f, &self.addresses, &mut shown)?;
+        }
         if !self.bodies.is_empty() {
             start(f)?;
             f.write_str(&body_checks::heading(&self.bodies))?;
@@ -580,6 +616,7 @@ struct SummaryJson<'a> {
     defects: DefectsJson,
     tables: Vec<TableJson>,
     invariants: Option<Vec<InvariantJson>>,
+    media_addresses: Option<Vec<MediaAddressesJson>>,
     body_checks: Vec<BodyChecksJson>,
     accounts: Option<AccountsJson>,
     menu: Option<MenuJson>,
@@ -590,7 +627,7 @@ struct SummaryJson<'a> {
 }
 
 /// The result of one check in `summary.json`'s `checks` list, which holds V1
-/// to V12.
+/// to V12 and V15.
 #[derive(Serialize)]
 struct CheckJson {
     /// The check's id, `V1`.
@@ -629,6 +666,33 @@ impl InvariantJson {
             invariant: result.invariant.name(),
             table: result.invariant.table(),
             found: result.found,
+            first: result.first.clone(),
+        }
+    }
+}
+
+/// One column of V15 in `summary.json`'s `media_addresses` list.
+#[derive(Serialize)]
+struct MediaAddressesJson {
+    table: &'static str,
+    column: &'static str,
+    /// How many addresses backend2 made of the legacy values of the rows that
+    /// the target holds.
+    addresses: usize,
+    /// How many rows have other addresses in the public API.
+    differing: usize,
+    /// The first of their ids.
+    first: Vec<i64>,
+}
+
+impl MediaAddressesJson {
+    fn new(result: &ColumnAddresses) -> Self {
+        let owner = result.column.owner();
+        Self {
+            table: owner.entity,
+            column: owner.column,
+            addresses: result.addresses,
+            differing: result.differing,
             first: result.first.clone(),
         }
     }
@@ -1702,8 +1766,8 @@ impl RunSummary {
     /// zero), `arguments` spells out every argument of the run with its
     /// defaults ([`ImportOptions::to_arguments`]), `resolutions_sha256` is the
     /// digest of the resolution file, `error` is `null` unless the run failed,
-    /// `checks` is the result of every check V1 to V12 (`check`, `outcome`:
-    /// `passed`, `failed` or `not_run`, and `detail`, where it failed or did
+    /// `checks` is the result of every check V1 to V12 and V15 (`check`,
+    /// `outcome`: `passed`, `failed` or `not_run`, and `detail`, where it failed or did
     /// not run or why, `null` for one that passed), and `source` is the source
     /// session's part,
     /// `null` when the run stopped before the session ended: `fingerprint`
@@ -1738,6 +1802,10 @@ impl RunSummary {
     /// `invariants` is V8, `null` when the run stopped before it: per
     /// `invariant` its `table`, the number of rows that break it, `found`, and
     /// the `first` of their ids.
+    /// `media_addresses` is V15, `null` when the run stopped before it: per
+    /// `table` and `column` that names a file, how many `addresses` backend2
+    /// made of the legacy rows, how many rows are `differing` in the public
+    /// API, and the `first` of their ids.
     /// `body_checks` is V5 and V6, one object per table whose stored bodies
     /// were looked at: `table`, the outcomes `v5` and `v6`, the counts
     /// `checked`, `empty` and `without_body`, the ids `not_judged` (a removal
@@ -1818,6 +1886,11 @@ impl RunSummary {
                 .invariants
                 .as_ref()
                 .map(|part| part.results().iter().map(InvariantJson::new).collect()),
+            media_addresses: self
+                .parts
+                .media_addresses
+                .as_ref()
+                .map(|part| part.columns().iter().map(MediaAddressesJson::new).collect()),
             body_checks: self
                 .parts
                 .body_checks
@@ -1912,8 +1985,8 @@ impl RunSummary {
     }
 
     /// The second table of the Summary section: the result of every check V1
-    /// to V12 ([`checks::results`]), with where or why for one that did not
-    /// pass.
+    /// to V12 and V15 ([`checks::results`]), with where or why for one that
+    /// did not pass.
     fn checks(&self) -> String {
         let mut text =
             "\n| Check | What it checks | Result | Where or why |\n|---|---|---|---|\n".to_owned();
@@ -1941,6 +2014,30 @@ impl RunSummary {
                 result.invariant.table(),
                 result.invariant.name(),
                 &result.found.to_string(),
+                &first_ids(&result.first),
+            ]));
+        }
+        text
+    }
+
+    /// V15 in the Tables section: a row per column that names a file, with the
+    /// number of its addresses, the number of rows whose address differs and
+    /// the first of their ids, or nothing when V15 did not run, which the
+    /// Summary says.
+    fn media_addresses(&self) -> String {
+        let Some(part) = &self.parts.media_addresses else {
+            return String::new();
+        };
+        let mut text = "\n| Table | V15 compares | Addresses | Differing rows | First ids |\n\
+                        |---|---|---|---|---|\n"
+            .to_owned();
+        for result in part.columns() {
+            let owner = result.column.owner();
+            text.push_str(&cells_row(&[
+                owner.entity,
+                owner.column,
+                &result.addresses.to_string(),
+                &result.differing.to_string(),
                 &first_ids(&result.first),
             ]));
         }
@@ -2341,6 +2438,7 @@ impl RunSummary {
         }
         section.push_str(&self.differing_columns());
         section.push_str(&self.invariants());
+        section.push_str(&self.media_addresses());
         section.push_str(&self.body_checks());
         section
     }
@@ -2756,6 +2854,7 @@ mod tests {
         },
         files::FileProblem,
         invariants::{self, Invariant},
+        media_addresses::{self, AddressColumn},
         menu_items::PlacedItem,
         options::{CanteenAuditLocalBefore, Mode},
         published_posts::{INDEX_IMAGE_CHECK, MissingIndexImages, PostNeeds},
@@ -2865,6 +2964,7 @@ mod tests {
             "\"defects\"",
             "\"tables\"",
             "\"invariants\"",
+            "\"media_addresses\"",
             "\"body_checks\"",
             "\"accounts\"",
             "\"menu\"",
@@ -2887,8 +2987,8 @@ mod tests {
         run.parts = checks::testing::passed_parts();
         let json = parsed(&run);
         let listed = json["checks"].as_array().expect("a list");
-        assert_eq!(listed.len(), 12);
-        for (entry, check) in listed.iter().zip(1..) {
+        assert_eq!(listed.len(), 13);
+        for (entry, check) in listed.iter().zip((1..=12).chain([15])) {
             assert_eq!(entry["check"], format!("V{check}"));
             let expected = match check {
                 12 => serde_json::json!({
@@ -2908,7 +3008,8 @@ mod tests {
              | V1 | Row counts | passed | - |\n",
             "| V5 | Body checks | passed | - |\n",
             "| V12 | Determinism | not\\_run | checked by compare\\_import\\_reports, over the \
-             reports of two runs |\n",
+             reports of two runs |\n\
+             | V15 | Media addresses | passed | - |\n",
         ] {
             assert!(markdown.contains(row), "{row} in {markdown}");
         }
@@ -2916,6 +3017,7 @@ mod tests {
         // A run that stopped before the pages.
         run.parts.tables.truncate(12);
         run.parts.invariants = None;
+        run.parts.media_addresses = None;
         let json = parsed(&run);
         assert_eq!(
             json["checks"][0],
@@ -2927,6 +3029,9 @@ mod tests {
         );
         assert_eq!(json["checks"][7]["outcome"], "not_run");
         assert_eq!(json["invariants"], serde_json::Value::Null);
+        assert_eq!(json["checks"][12]["outcome"], "not_run");
+        assert_eq!(json["media_addresses"], serde_json::Value::Null);
+        assert!(!run.to_markdown().contains("V15 compares"));
     }
 
     #[test]
@@ -2965,6 +3070,55 @@ mod tests {
         );
         assert!(
             text.ends_with("\n- labels: duplicate_live_label_name: 2 rows: id 3, 7"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_media_addresses_are_in_the_tables_part_with_their_first_ids() {
+        let mut run = summary(Outcome::Completed);
+        run.parts = checks::testing::passed_parts();
+        run.parts.media_addresses = Some(media_addresses::testing::part(Some((
+            AddressColumn::PostIndexImage,
+            &[3, 7],
+        ))));
+        let column = |table: &str, column: &str, first: &[i64]| {
+            serde_json::json!({
+                "table": table, "column": column, "addresses": 3, "differing": first.len(),
+                "first": first,
+            })
+        };
+        let json = parsed(&run);
+        assert_eq!(
+            json["media_addresses"],
+            serde_json::json!([
+                column("authors", "image", &[]),
+                column("colleagues", "image", &[]),
+                column("posts", "index_image", &[3, 7]),
+                column("posts", "images", &[]),
+            ])
+        );
+        let markdown = run.to_markdown();
+        let table = concat!(
+            "\n| Table | V15 compares | Addresses | Differing rows | First ids |\n",
+            "|---|---|---|---|---|\n",
+            "| authors | image | 3 | 0 | none |\n",
+            "| colleagues | image | 3 | 0 | none |\n",
+            "| posts | index\\_image | 3 | 2 | 3, 7 |\n",
+            "| posts | images | 3 | 0 | none |\n",
+        );
+        assert!(markdown.contains(table), "{markdown}");
+
+        let text = run.parts.conclude().expect_err("two rows").to_string();
+        assert!(
+            text.starts_with(
+                "V15 failed: the public API gives the rows of 1 column another address of a \
+                 picture or file than the old site did, or none (public-api.md §2.3)."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\n- posts: index_image: 2 rows: id 3, 7"),
             "{text}"
         );
     }
@@ -3231,12 +3385,17 @@ mod tests {
             Invariant::MenuDepth,
             &[9],
         ))));
+        parts.media_addresses = Some(media_addresses::testing::part(Some((
+            AddressColumn::PostImages,
+            &[9],
+        ))));
         let all = parts.conclude().expect_err("every kind").to_string();
         let places: Vec<usize> = [
             "a rule of the target refuses 2 rows",
             "V7 failed: 1 file",
             "2 legacy rows hold",
             "V8 failed: 1 invariant",
+            "V15 failed: the public API gives the rows of 1 column",
         ]
         .iter()
         .map(|group| {
@@ -5212,6 +5371,10 @@ mod tests {
                         Invariant::LiveLabelNames,
                         &[3, 7],
                     ))))),
+                    proptest::option::of(Just(media_addresses::testing::part(Some((
+                        AddressColumn::PostImages,
+                        &[3, 7],
+                    ))))),
                     prop_oneof![Just(Vec::new()), Just(vec![failed_bodies()])],
                 ),
             ),
@@ -5233,7 +5396,7 @@ mod tests {
                         bodies,
                         inline_images,
                         shapes,
-                        (invariants, body_checks),
+                        (invariants, media_addresses, body_checks),
                     ),
                 )| {
                     RunSummary {
@@ -5261,6 +5424,7 @@ mod tests {
                             inline_images: inline_images.into_iter().collect(),
                             shapes,
                             invariants,
+                            media_addresses,
                             body_checks,
                         },
                     }
@@ -5504,7 +5668,7 @@ mod tests {
                     "| Item | Parent | Position |",
                     run.parts.menu.iter().map(|part| part.unpositioned.len()).sum(),
                 ),
-                ("| Check | What it checks | Result | Where or why |", 12),
+                ("| Check | What it checks | Result | Where or why |", 13),
                 (
                     "| Table | V8 counts | Rows | First ids |",
                     run.parts
@@ -5512,6 +5676,15 @@ mod tests {
                         .iter()
                         .filter(|_| !tables.is_empty())
                         .map(|_| Invariant::ALL.len())
+                        .sum(),
+                ),
+                (
+                    "| Table | V15 compares | Addresses | Differing rows | First ids |",
+                    run.parts
+                        .media_addresses
+                        .iter()
+                        .filter(|_| !tables.is_empty())
+                        .map(|_| AddressColumn::ALL.len())
                         .sum(),
                 ),
                 (

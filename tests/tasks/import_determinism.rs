@@ -1,7 +1,7 @@
 //! The whole import (data-migration.md §12), on two or three fresh databases:
 //! a dry run and an `apply` of one source with a row in every table that the
 //! import writes and with every known data shape (ADR 0019 §2) but the one
-//! that it refuses. V1 to V11 pass, `content_normalize` finds nothing to do
+//! that it refuses. V1 to V11 and V15 pass, `content_normalize` finds nothing to do
 //! after the first `apply` (V13), no word of a body stands in an output but the
 //! diffs, a second `apply` into the same database is
 //! refused, and V12 (§10, §11.2) holds: two imports of one source write the

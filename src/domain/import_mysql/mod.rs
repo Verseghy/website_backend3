@@ -84,8 +84,8 @@
 //!   days' dishes positioned by course, then id (§6.8), D7, the days with
 //!   fewer than two dishes, imported unchanged and listed (§8.1), and the
 //!   source's side of V11;
-//! - [`checks`]: the result of every check V1 to V12 in one place, for the
-//!   Summary part of the report (§10, §11.3);
+//! - [`checks`]: the result of every check V1 to V12 and V15 in one place, for
+//!   the Summary part of the report (§10, §11.3);
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
 //! - [`compare`]: V12, the comparison of the reports of two runs, for the task
 //!   `compare_import_reports`: the rows that differ, by table and id, and the
@@ -99,6 +99,9 @@
 //!   queries ask the target after the last table (§10);
 //! - [`labels`]: the labels step's row (§6.2), D8, and the labels on the
 //!   posts after its merges (§6.3);
+//! - [`media_addresses`]: V15, the address that the public API gives each
+//!   picture and file, held to the one that backend2 made of the legacy row
+//!   (§10, public-api.md §16.4);
 //! - [`menu_items`]: the menu step's rules (§6.11): the checks of the whole
 //!   menu, the served order with D9, the row, the report's Menu part, V9 and
 //!   the source's side of V11;
@@ -154,6 +157,7 @@ pub mod inline_images;
 pub mod invariants;
 pub mod labels;
 pub mod legacy_markup;
+pub mod media_addresses;
 pub mod menu_items;
 pub mod n7_review;
 pub mod not_migrated;

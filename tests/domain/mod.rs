@@ -8,7 +8,8 @@
 //! `structure_cases`, the tables, blocks, marks and white space of both),
 //! live here instead. So does `smoke_schema`, which holds the smoke suite's
 //! schema check to the one of the request tests, over the document that the
-//! controllers build.
+//! controllers build, and `legacy_shape_table`, which holds the tables of the
+//! legacy data shapes in public-api.md §17.2 to the tests that they name.
 
 mod authz_cases;
 mod embed_cases;
@@ -23,6 +24,7 @@ mod import_run_values;
 mod import_site_linked_slugs;
 mod import_source_tables;
 mod import_target_tables;
+pub(crate) mod legacy_shape_table;
 mod library_types;
 mod list_contract;
 mod menu_move_cases;

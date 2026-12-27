@@ -21,15 +21,18 @@ use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use backend3::{
     controllers::admin::content_sanitising,
-    domain::import_mysql::{
-        defects::{
-            Decision, DefectDetector, DefectId, DefectOutcome, DefectRule, DefectsPart, Instance,
-            Proposal, Subject, Value,
+    domain::{
+        base_url::BaseUrl,
+        import_mysql::{
+            defects::{
+                Decision, DefectDetector, DefectId, DefectOutcome, DefectRule, DefectsPart,
+                Instance, Proposal, Subject, Value,
+            },
+            options::{CanteenAuditLocalBefore, ImportOptions, Mode},
+            report::ReportParts,
+            resolutions::{FileDigest, PostDateShift, ResolutionFile, SENTINEL_DATE},
+            signoff,
         },
-        options::{CanteenAuditLocalBefore, ImportOptions, Mode},
-        report::ReportParts,
-        resolutions::{FileDigest, PostDateShift, ResolutionFile, SENTINEL_DATE},
-        signoff,
     },
     tasks::import_mysql::{
         report::{self, REPORT_FILE_MODE},
@@ -394,6 +397,11 @@ fn report_directory(scratch: &ScratchDir) -> PathBuf {
     directory
 }
 
+/// `media.public_base_url` of the test configuration, which V15 compares with.
+fn media_base() -> BaseUrl {
+    BaseUrl::parse("http://localhost/storage").expect("a base URL")
+}
+
 /// The task's own `run` concludes the defect check last. A dry run whose
 /// detectors collected a problem goes through every step (the source session
 /// included), then fails naming the problem, with its Defects part complete,
@@ -412,7 +420,7 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
             .expect("a dry run goes on");
 
         let content = content_sanitising(&ctx).expect("App::after_context stores it");
-        let error = run(&source, &ctx.db, &options, &loaded, &content, &mut parts)
+        let error = run(&source, &ctx.db, &options, &loaded, &content, &media_base(), &mut parts)
             .await
             .expect_err("the dry run fails at its end")
             .to_string();
@@ -461,9 +469,17 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
         let mut parts = ReportParts::default();
 
         let content = content_sanitising(&ctx).expect("App::after_context stores it");
-        run(&source, &ctx.db, &options, &loaded, &content, &mut parts)
-            .await
-            .expect("nothing to refuse");
+        run(
+            &source,
+            &ctx.db,
+            &options,
+            &loaded,
+            &content,
+            &media_base(),
+            &mut parts,
+        )
+        .await
+        .expect("nothing to refuse");
         assert!(parts.defects.is_complete());
         let records = parts.defects.records();
         assert_eq!(records.len(), 1, "{records:?}");

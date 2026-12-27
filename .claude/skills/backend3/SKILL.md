@@ -1007,7 +1007,12 @@ is its specification; each slice adds the step for its own tables.
    that a written row names in a column of the file-owner registry
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
    columns are registered needs no code for it; a missing file fails the run
-   in both modes, after its last table (section 10). A body that the
+   in both modes, after its last table (section 10). V15 compares the addresses
+   that the public API makes of those columns with backend2's: a new column of
+   an imported table there is a variant of
+   `domain::import_mysql::media_addresses::AddressColumn`, whose test fails
+   until it is one, with its legacy values (`LegacyValues::new`) and its query
+   (`src/tasks/import_mysql/media_addresses.rs`). A body that the
    normaliser changed also needs its `import_original` revision first:
    `add_rewritten` the row with the snapshot that holds the legacy body, as
    `posts.rs` does, instead of `add`ing it. `revisions` is append-only
@@ -1042,7 +1047,8 @@ is its specification; each slice adds the step for its own tables.
    the writer for the rows, by retrying a failing batch row by row inside
    savepoints, so each refused row is reported and left out. `run` ends with
    `ReportParts::conclude`, which fails a dry run that collected a problem,
-   so it still exits non-zero, and either mode when a file is missing (V7).
+   so it still exits non-zero, and either mode when a file is missing (V7), an
+   invariant is broken (V8) or a media address changed (V15).
    A refusal never shows a value of the row: it may be an account. A legacy
    calendar day converts through `budapest::date_to_stored_midnight`, never
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
@@ -1050,12 +1056,16 @@ is its specification; each slice adds the step for its own tables.
    row (ADR 0010 point 6, ADR 0041 §2).
 5. **Verification and report**: the writer runs V1 to V4 and V7, and V11 with
    a `TimesPlan`, and reports the table, a step with bodies runs V5 and V6
-   (step 2), and V8 runs once after the last step;
+   (step 2), and V8 and V15 run once after the last step;
    add the other checks of section 10
    that touch it (an invariant that a query can ask for is a variant of
    `domain::import_mysql::invariants::Invariant` and of the V8 row), the data
    shapes and fallback branches of its rows to
-   `src/domain/import_mysql/shapes.rs` (ADR 0019 section 2, section 11.3), and
+   `src/domain/import_mysql/shapes.rs` (ADR 0019 section 2, section 11.3), the
+   shapes that a visitor can see to public-api.md section 17.2 and to
+   `tests/tasks/import_public_api.rs`, which imports one source and asks the
+   public API for the exact answer of every row (write the expected answer out,
+   never compute it with a function of backend3), and
    the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that
