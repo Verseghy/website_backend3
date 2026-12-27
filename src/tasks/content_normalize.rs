@@ -33,8 +33,9 @@
 //!    before the lock and before any row is read. The operator gives a
 //!    directory on a volume of the operator's choice that outlives the pod,
 //!    such as the uploads volume beside `settings.media.root`, copies the
-//!    report off the pod afterwards and then removes it from that volume
-//!    (editor.md §8.3).
+//!    report on the server afterwards, over the volume's mount there and not
+//!    out of the pod, whose image has no `tar` for `oc cp`, and then removes
+//!    it from that volume (editor.md §8.3).
 //! 2. **The rows.** It reads the posts, then the pages, with a body, live or
 //!    in the trash, in batches of at most 100 rows and 16 MiB
 //!    (`models::content_normalize::read_batch`), and for each one the verdict

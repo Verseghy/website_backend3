@@ -222,8 +222,8 @@ pub enum ArgumentError {
          an empty directory for the run report, as an absolute path outside settings.media.root \
          on a volume that outlives the pod, such as the uploads volume, as in \
          report:<directory>. The report keeps the replaced bytes of every body that the run \
-         changes, so copy it off the pod afterwards (editor.md §8.3). Usage: {USAGE}. Nothing was \
-         read or written."
+         changes, so copy it on the server afterwards, over the volume's mount there, not out of \
+         the pod (editor.md §8.3). Usage: {USAGE}. Nothing was read or written."
     )]
     ReportMissing,
     /// A [`REPORT`] that is not an absolute path, or one with a `..`

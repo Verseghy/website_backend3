@@ -118,14 +118,6 @@ pub(super) fn succeeded(run: &CliRun, args: &str) -> String {
     run.stdout.clone()
 }
 
-/// What a command that ran in a blocking task wrote to stderr, or why the
-/// task ended without its outcome, for a failure message.
-///
-/// - `run`: what the task's handle gave.
-pub(super) fn stderr_of(run: Result<CliRun, tokio::task::JoinError>) -> String {
-    run.map_or_else(|error| error.to_string(), |run| run.stderr)
-}
-
 /// Connects to the database of `url`.
 pub(super) async fn connect(url: &str) -> DatabaseConnection {
     sea_orm::Database::connect(url)

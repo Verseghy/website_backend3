@@ -3294,42 +3294,102 @@ allows "if grep -q echo 'kubectl get' notes.md | bash; then true; fi"
 
 # The cases below guard the fixes that made the hook's work on a long
 # command grow linearly, where it once grew quadratically and took a minute
-# or more. Each one bounds the CPU time (user and system) that the check took
-# in this shell and its child processes, which are the hook and every process
-# that the hook starts, and not the wall time: other processes that keep the
-# machine busy (a shared CI runner, a load of 50 on a developer's machine)
-# stretch the wall time many times over, so a wall-time bound failed although
-# the hook was as fast as ever. They stretch the CPU time of the hook's own
-# work far less, though not to nothing, since the cores share their caches
-# and their clock: in six runs on a loaded machine, the case of 400
-# here-strings took from 4.4 s to 11.9 s of CPU time, and once 45 s of wall
-# time, and no case took more than 18.4 s of CPU time. The bound, 30 s,
-# leaves room for that spread and is still far below the quadratic cost. The
-# harness's own share, the payload that jq builds and the check of the
-# verdict, is a few milliseconds of it. Bash's `time` keyword measures both
-# times, in every bash; the wall time is only logged.
+# or more. Each one measures the CPU time (user and system) that the check
+# took in this shell and its child processes, which are the hook and every
+# process that the hook starts, and not the wall time: other processes that
+# keep the machine busy (a shared CI runner, a load of 50 on a developer's
+# machine) stretch the wall time many times over. They stretch the CPU time
+# too, though less, since the cores share their caches and their clock: the
+# case of 1600 segments, the longest, took 14 s to 28 s of it on one machine
+# with a load of 15 to 20.
+#
+# So one bound in seconds does not tell the two apart on every machine. A
+# check in under 30 s of CPU time is cheap enough, and one of 2 minutes or
+# more, which no load makes of 14 s, is not. One in between is judged by its
+# growth, against an eighth of the same command. Work that grows linearly
+# takes an eighth of the time for it or somewhat more, and work that grows
+# quadratically a sixty-fourth. The line between them is a sixteenth: a hook
+# whose work is partly quadratic passes it while that part costs less than
+# four thirds of the linear one.
+#
+# Load only ever adds to a time, by up to three times and for half a minute
+# on end, so the shortest of several times is the nearest to what the work
+# costs. The eighth is checked up to eight times, which together takes about
+# as long as the whole command, so that stretched times of it do not make
+# quadratic work look linear. A whole command that is over the line, or over
+# the 2 minutes, is checked again, up to three times in all, so that a
+# stretched time of it does not make linear work look quadratic. Bash's `time`
+# keyword measures the CPU time and the wall time, in every bash; the wall
+# time is only logged.
+
+# The CPU times, in milliseconds, under which a check is cheap enough without
+# a look at its growth, and from which it is too dear whatever its growth.
+cheap_ms=30000
+dear_ms=120000
 
 # Milliseconds from a time in seconds with three decimals, as bash's `time`
 # prints it for a TIMEFORMAT of %3R, %3U or %3S: "12.345", or "12,345" where
-# the locale writes a decimal comma.
+# the locale writes a decimal comma. When the time rounds up to the next
+# second, bash does not carry: it prints the thousand thousandths as ":00"
+# (the character after "9"), so "14.:00" is 15 seconds.
 #   $1 - the time.
 # Exits the script when the time has another form.
 to_ms() {
-  if [[ ! "$1" =~ ^[0-9]+[.,][0-9]{3}$ ]]; then
+  if [[ "$1" =~ ^([0-9]+)[.,]([0-9]{3}|:00)$ ]]; then
+    printf '%d' "$((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]/:/10}))"
+  else
     echo "test-guard-bash.sh: cannot read '$1' as a time that bash's time keyword printed" >&2
     exit 1
   fi
-  local digits="${1/[.,]/}"
-  printf '%d' "$((10#$digits))"
+}
+
+# Asserts what to_ms reads.
+#   $1 - the time as bash printed it;
+#   $2 - the milliseconds, or nothing for a text that to_ms must refuse.
+reads_time() {
+  local got
+  # to_ms exits, here the subshell only.
+  got="$(to_ms "$1" 2>/dev/null)" || got=''
+  if [[ "$got" == "$2" ]]; then
+    report ok "the time '$1' is read as '$2' ms" ""
+  else
+    report fail "the time '$1' is read as '$2' ms" "  got '$got'"
+  fi
+}
+reads_time 0.000 0
+reads_time 0.008 8
+reads_time 12.345 12345
+reads_time 12,345 12345
+reads_time 14.:00 15000
+reads_time 14,:00 15000
+reads_time 0.:00 1000
+for not_a_time in '' 14 14.5 14.0:0 14.:01 14.:000 .:00 1m0.500s -1.000; do
+  reads_time "$not_a_time" ''
+done
+
+# Prints a command with a repeated part.
+#   $1 - how many times the part is repeated;
+#   $2 - the text before it, printed as it is;
+#   $3 - the part, whose escapes (\n) are read and whose every %d becomes the
+#        number of the repetition, from 1;
+#   $4 - the text after it, printed as it is.
+long_command() {
+  local i
+  printf '%s' "$2"
+  for ((i = 1; i <= $1; i++)); do
+    printf '%b' "${3//%d/$i}"
+  done
+  printf '%s' "$4"
 }
 
 # Runs `allows` on a command, which asserts the verdict as for every other
-# case, and sets cpu_ms, the CPU time that it took in this shell and its
-# children, and wall_ms, its wall time, both in milliseconds.
-#   $1 - the command text.
+# case, sets cpu_ms, the CPU time that it took in this shell and its
+# children, in milliseconds, and logs it with the wall time.
+#   $1 - what the command is, for the log;
+#   $2 - the command text.
 allows_timed() {
-  local TIMEFORMAT='%3R %3U %3S' real='' user='' sys='' user_ms sys_ms
-  { time allows "$1"; } 2>"$work/time"
+  local TIMEFORMAT='%3R %3U %3S' real='' user='' sys='' wall_ms user_ms sys_ms
+  { time allows "$2"; } 2>"$work/time"
   # A missing line leaves the three empty, which to_ms then reports.
   read -r real user sys < <(tail -n 1 "$work/time") || true
   # One assignment each, so that set -e stops the script when to_ms fails.
@@ -3337,88 +3397,156 @@ allows_timed() {
   user_ms="$(to_ms "$user")"
   sys_ms="$(to_ms "$sys")"
   cpu_ms=$((user_ms + sys_ms))
+  printf '# %s (%d bytes) took %d ms of CPU time, %d ms of wall time\n' "$1" "${#2}" "$cpu_ms" "$wall_ms"
 }
 
-# Asserts that a long command is allowed and checked in under 30 s of CPU
-# time, and logs its CPU time and its wall time.
+# Asserts that a long command is allowed, and that its check is cheap or grows
+# linearly with the command, as the comment above says.
 #   $1 - what the command is, for the report;
-#   $2 - the command text.
+#   $2 to $5 - the command, as the four arguments of long_command.
 allows_in_time() {
-  allows_timed "$2"
-  printf '# %s (%d bytes) took %d ms of CPU time, %d ms of wall time\n' "$1" "${#2}" "$cpu_ms" "$wall_ms"
-  if ((cpu_ms < 30000)); then
-    report ok "$1 is checked in under 30 s of CPU time" ""
+  local what="$1 is checked cheaply or in proportion to its length"
+  local count="$2" before="$3" part="$4" after="$5" round i
+  # The shortest times so far, of the whole command and of an eighth of it.
+  local full_ms='' eighth_ms=''
+  for round in 1 2 3; do
+    allows_timed "$1" "$(long_command "$count" "$before" "$part" "$after")"
+    if [[ -z "$full_ms" ]] || ((cpu_ms < full_ms)); then full_ms="$cpu_ms"; fi
+    if ((full_ms < cheap_ms)); then
+      report ok "$what" ""
+      return
+    fi
+    ((full_ms < dear_ms)) || continue
+    for i in 1 2 3 4 5 6 7 8; do
+      # Over the line already, which a further eighth cannot change.
+      if [[ -n "$eighth_ms" ]] && ((full_ms >= 16 * eighth_ms)); then break; fi
+      allows_timed "an eighth of $1, round $round, check $i" \
+        "$(long_command "$((count / 8))" "$before" "$part" "$after")"
+      if [[ -z "$eighth_ms" ]] || ((cpu_ms < eighth_ms)); then eighth_ms="$cpu_ms"; fi
+    done
+    if ((full_ms < 16 * eighth_ms)); then
+      report ok "$what" ""
+      return
+    fi
+  done
+  report fail "$what" "  its shortest check took $full_ms ms of CPU time, that of an eighth of it ${eighth_ms:-(not checked)} ms"
+}
+
+# Asserts the verdict of allows_in_time itself, for the CPU times that its
+# checks would take, so nothing is measured here.
+#   $1 - "ok" or "not ok", the verdict;
+#   $2 - which checks take so long, for the report;
+#   $3... - the CPU times in milliseconds of all its checks, in their order: of
+#           the command, of up to eight eighths of it, and the same again.
+judges_times() {
+  local verdict="$1" why="$2" judged
+  shift 2
+  local -a times=("$@")
+  # The function replaces the real one in this subshell only.
+  judged="$(
+    allows_timed() {
+      cpu_ms="${times[0]}"
+      times=("${times[@]:1}")
+    }
+    allows_in_time "a command" 8 '' 'oc get pods\n' ''
+    echo "${#times[@]} times left"
+  )"
+  if [[ "$judged" == "$verdict "[0-9]*$'\n0 times left' ]]; then
+    report ok "$why: $verdict" ""
   else
-    report fail "$1 is checked in under 30 s of CPU time" "  took ${cpu_ms} ms of CPU time and ${wall_ms} ms of wall time"
+    report fail "$why: $verdict" "  $judged"
   fi
 }
+judges_times ok "a cheap check" 29999
+judges_times ok "linear work on a slow machine" \
+  41000 5200 5100 7900 5200 9800 5300 5200 5200
+judges_times ok "linear work under a load that ended after the first check" \
+  41000 2400 24000
+judges_times ok "linear work under a load that made its first check too dear" \
+  130000 45000 5600 5700 5600 5600 9100 5600 5800 5600
+judges_times ok "linear work on a slow machine, its first two checks under load" \
+  90000 5500 89000 60000 5600 7600 5500 5500 5700 5500 5500 5600
+judges_times "not ok" "quadratic work" \
+  100000 1700 100000 100000
+judges_times "not ok" "quadratic work beside linear work" \
+  100000 5900 100000 100000
+judges_times "not ok" "quadratic work, an eighth of it once under load" \
+  49000 5300 2000 53000 57000
+judges_times "not ok" "quadratic work, an eighth of it under load seven times" \
+  49000 5300 4100 3900 5600 4800 4400 3700 2000 53000 57000
+judges_times "not ok" "quadratic work, its first check under load too" \
+  96000 4300 42000 4400 4100 2000 45000
+judges_times "not ok" "work that is too dear whatever its growth" \
+  120000 120000 120000
 
 # A long heredoc: its time is logged only.
-long_body="$(for i in $(seq 1 3000); do printf 'line %d: plain text that mentions cargo and psql\n' "$i"; done)"
-allows_timed "cat > notes.txt <<'EOF'"$'\n'"$long_body"$'\n'"EOF"
-printf '# a %d-byte heredoc command took %d ms of CPU time, %d ms of wall time\n' "${#long_body}" "$cpu_ms" "$wall_ms"
+allows_timed "a long heredoc" "$(long_command 3000 "cat > notes.txt <<'EOF'"$'\n' 'line %d: plain text that mentions cargo and psql\n' 'EOF')"
 
 # Many segments with inline assignments: each segment checks only the
 # assignments in scope for it, so the work grows linearly. (Before, every
 # segment walked every assignment of the whole command: 1600 such lines took
-# about 100 s, longer than a hook may run.) The bound is generous for slow
-# machines and still far below the quadratic cost.
-assign_body="$(for i in $(seq 1 1600); do printf 'echo step %d && DATABASE_URL=%s cargo test case_%d;\n' "$i" "$local_pg" "$i"; done)"
-allows_in_time "a command of 1600 segments with inline assignments" "$assign_body"
+# about 100 s.)
+allows_in_time "a command of 1600 segments with inline assignments" 1600 \
+  '' "echo step %d && DATABASE_URL=$local_pg cargo test case_%d;\n" ''
 
 # Text that oc exec reads on stdin is split as commands, so one long line of
 # it is one long segment, as are long echo arguments. Each word costs the same
 # however long its segment is. (When every word looked back over its segment,
 # or every trigger word read the rest of it, a 32 KB line took about a minute
-# or more, longer than a hook may run.)
-stdin_line="$(for i in $(seq 1 920); do printf 'word %d mentions cargo and the db ' "$i"; done)"
-allows_in_time "a 32 KB here-string into oc exec" "oc exec -i deploy/backend3 -- tee /tmp/notes.txt <<< '$stdin_line'"
-allows_in_time "32 KB of piped printf text into oc exec" "printf '%s' '$stdin_line' | oc exec -i deploy/backend3 -- tee /tmp/notes.txt"
-allows_in_time "32 KB of echo arguments" "echo $stdin_line | oc get pods -n web"
+# or more.)
+stdin_part='word %d mentions cargo and the db '
+allows_in_time "a 32 KB here-string into oc exec" 920 \
+  "oc exec -i deploy/backend3 -- tee /tmp/notes.txt <<< '" "$stdin_part" "'"
+allows_in_time "32 KB of piped printf text into oc exec" 920 \
+  "printf '%s' '" "$stdin_part" "' | oc exec -i deploy/backend3 -- tee /tmp/notes.txt"
+allows_in_time "32 KB of echo arguments" 920 \
+  'echo ' "$stdin_part" ' | oc get pods -n web'
 
 # A heredoc counts on every line since ADR 0036, so a command with many of
 # them is read heredoc by heredoc; the work must still grow linearly.
-heredoc_lines="$(for i in $(seq 1 800); do printf "cat > f%d.txt <<'EOF'\nline %d mentions cargo and the db\nEOF\n" "$i" "$i"; done)"
-allows_in_time "800 heredocs, one after another" "$heredoc_lines"
+allows_in_time "800 heredocs, one after another" 800 \
+  '' "cat > f%d.txt <<'EOF'\nline %d mentions cargo and the db\nEOF\n" ''
 
 # An inline manifest is encoded into one synthetic word (ADR 0036), and a
 # long one must cost no more than the text around it.
-manifest_body="$(for i in $(seq 1 900); do printf '  key%d: value %d mentions cargo and the db\n' "$i" "$i"; done)"
-allows_in_time "a 32 KB inline manifest in a heredoc into oc apply" "oc apply -f - <<'EOF'"$'\n'"data:"$'\n'"$manifest_body"$'\n'"EOF"
-allows_in_time "a 32 KB inline manifest piped into oc apply" "printf '%s' 'data:"$'\n'"$manifest_body' | oc apply -f -"
+manifest_part='  key%d: value %d mentions cargo and the db\n'
+allows_in_time "a 32 KB inline manifest in a heredoc into oc apply" 900 \
+  "oc apply -f - <<'EOF'"$'\ndata:\n' "$manifest_part" 'EOF'
+allows_in_time "a 32 KB inline manifest piped into oc apply" 900 \
+  "printf '%s' 'data:"$'\n' "$manifest_part" "' | oc apply -f -"
 
 # Every `<<` is looked at with the quoting model, and one whose delimiter
 # never comes makes the reader search the rest of the text, so many of
 # them must stay cheap too: unclosed operators (arithmetic shifts), and
 # quoted ones, which make the hook read the command twice.
-unclosed_lines="$(for i in $(seq 1 1000); do printf 'echo $((1<<%d)) mentions oc get pods\n' "$i"; done)"
-allows_in_time "1000 lines with an unclosed <<" "$unclosed_lines"
-quoted_lines="$(for i in $(seq 1 400); do printf "echo 'a <<X%d' && oc get pods \"it's\"\nX%d\n" "$i" "$i"; done)"
-allows_in_time "400 quoted << operators, each with its delimiter" "$quoted_lines"
+allows_in_time "1000 lines with an unclosed <<" 1000 \
+  '' 'echo $((1<<%d)) mentions oc get pods\n' ''
+allows_in_time "400 quoted << operators, each with its delimiter" 400 \
+  '' "echo 'a <<X%d' && oc get pods \"it's\"\nX%d\n" ''
 
 # Every env -S is written out and read again, and every heredoc that a shell
 # reads gets a scope of its own (D175).
-split_lines="$(for i in $(seq 1 400); do printf "env -S 'RUST_LOG=debug cargo test t%d'\n" "$i"; done)"
-allows_in_time "400 env -S commands" "$split_lines"
-script_lines="$(for i in $(seq 1 800); do printf "bash <<'EOF'\npsql -c 'select %d'\nEOF\n" "$i"; done)"
-allows_in_time "800 heredocs that a shell reads" "$script_lines"
+allows_in_time "400 env -S commands" 400 \
+  '' "env -S 'RUST_LOG=debug cargo test t%d'\n" ''
+allows_in_time "800 heredocs that a shell reads" 800 \
+  '' "bash <<'EOF'\npsql -c 'select %d'\nEOF\n" ''
 
 # The targets of redirections are read apart from the words (D201), and what
 # an if, a case or a loop prints is read again when a `|` follows it.
-redirected_lines="$(for i in $(seq 1 800); do printf 'oc get pods >out%d.txt 2>&1 </dev/null\n' "$i"; done)"
-allows_in_time "800 commands with three redirections" "$redirected_lines"
-substituted_targets="$(for i in $(seq 1 1000); do printf ' >$(date)%d.log' "$i"; done)"
-allows_in_time "one command with 1000 redirections to a \$(...) name" "oc get pods$substituted_targets"
-expansion_targets="$(for i in $(seq 1 1500); do printf ' >${LOG:-log %d}.txt >${LOG' "$i"; done)"
-allows_in_time "one command with 3000 redirections to a \${...} name, half of them open" "oc get pods$expansion_targets"
-here_strings="$(for i in $(seq 1 200); do printf 'bash <<< $(echo "oc get pod %d"); xargs oc get <<< "$(echo pods)"\n' "$i"; done)"
-allows_in_time "400 here-strings with a \$(...)" "$here_strings"
-piped_loops="$(for i in $(seq 1 600); do printf 'for i in a; do echo "oc get pod %d"; done | sh\n' "$i"; done)"
-allows_in_time "600 loops piped into a shell" "$piped_loops"
-piped_groups="$(for i in $(seq 1 300); do printf '{ echo oc get pod %d; } | cat; ' "$i"; done)"
-allows_in_time "300 piped groups in one piped group" "{ $piped_groups } | sh"
-runner_line="$(for i in $(seq 1 1500); do printf 'word%d oc time env ' "$i"; done)"
-allows_in_time "32 KB of words after a runner, piped into a shell" "sudo $runner_line | sh"
+allows_in_time "800 commands with three redirections" 800 \
+  '' 'oc get pods >out%d.txt 2>&1 </dev/null\n' ''
+allows_in_time "one command with 1000 redirections to a \$(...) name" 1000 \
+  'oc get pods' ' >$(date)%d.log' ''
+allows_in_time "one command with 3000 redirections to a \${...} name, half of them open" 1500 \
+  'oc get pods' ' >${LOG:-log %d}.txt >${LOG' ''
+allows_in_time "400 here-strings with a \$(...)" 200 \
+  '' 'bash <<< $(echo "oc get pod %d"); xargs oc get <<< "$(echo pods)"\n' ''
+allows_in_time "600 loops piped into a shell" 600 \
+  '' 'for i in a; do echo "oc get pod %d"; done | sh\n' ''
+allows_in_time "300 piped groups in one piped group" 300 \
+  '{ ' '{ echo oc get pod %d; } | cat; ' ' } | sh'
+allows_in_time "32 KB of words after a runner, piped into a shell" 1500 \
+  'sudo ' 'word%d oc time env ' ' | sh'
 
 # ------------------------------------------------------------- summary
 

@@ -948,7 +948,10 @@ async fn every_refused_argument_is_named_and_nothing_is_read_or_written() {
             .expect_err("refused")
             .to_string();
         assert!(
-            missing.contains("report:<directory>") && missing.contains("copy it off the pod"),
+            missing.contains("report:<directory>")
+                && missing.contains(
+                    "copy it on the server afterwards, over the volume's mount there, not out of the pod"
+                ),
             "{missing}"
         );
 

@@ -48,8 +48,8 @@
 //!   compute the same password hashes.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
 //!   test's database slow to answer.
-//! - [`staged`]: a scene that a test stages while a lock wait of backend3
-//!   runs out, once more when a busy machine was too late for it.
+//! - [`staged`]: a scene that a test stages while a bound of backend3 runs,
+//!   once more when a busy machine was too late for it.
 //! - [`vacuum_truncate`]: the tables that vacuum must not truncate, rows
 //!   that each takes, and their storage parameters as the catalog holds
 //!   them, for the tests of the migration that sets them.

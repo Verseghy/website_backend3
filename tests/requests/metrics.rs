@@ -9,8 +9,8 @@
 //!   each scrape; the queue age grows while no worker runs, and a queue that
 //!   cannot be read leaves only its own families out. Of the scrapes of a
 //!   locked queue table, one waits, on one connection, which comes back while
-//!   the table is still locked. A full pool delays a scrape by at most its
-//!   time limit.
+//!   the table is still locked. A full pool delays a scrape by its own time
+//!   limit, never by the pool's longer one.
 //! - `serve_until` serves both listeners from one task, and a shutdown still
 //!   runs `on_shutdown` before both stop.
 
@@ -489,13 +489,6 @@ async fn a_checked_out_connection_counts_as_used() {
     .await;
 }
 
-/// A scrape like `GET /metrics`, and how long it took.
-async fn timed_scrape(ctx: &AppContext) -> (String, Duration) {
-    let started = Instant::now();
-    let body = scrape_now(ctx).await;
-    (body, started.elapsed())
-}
-
 #[tokio::test]
 async fn scrapes_of_a_locked_queue_table_keep_the_pool_free() {
     with_app(|_router, ctx| async move {
@@ -565,16 +558,37 @@ async fn scrapes_of_a_locked_queue_table_keep_the_pool_free() {
 async fn a_scrape_while_every_connection_is_busy_answers_in_time() {
     with_app(|_router, ctx| async move {
         create_queue_table(&ctx).await;
-        // config/test.yaml caps the pool at 2 connections; both are taken.
+        // config/test.yaml caps the pool at 2 connections; both are taken
+        // until the scrape has answered.
         let first = ctx.db.begin().await.expect("begin");
         let second = ctx.db.begin().await.expect("begin");
 
-        let (body, took) = timed_scrape(&ctx).await;
-        // The scrape's own limit, not the pool's longer acquire timeout.
+        // The scrape waits for a connection, and its own limit runs from
+        // its first poll at the latest.
+        let started = Instant::now();
+        let mut scraping = pin!(scrape_now(&ctx));
         assert!(
-            (QUEUE_QUERY_TIMEOUT..QUEUE_QUERY_TIMEOUT + Duration::from_secs(1)).contains(&took),
-            "{took:?}"
+            poll_immediate(scraping.as_mut()).await.is_none(),
+            "a scrape waits for a connection while both are taken"
         );
+        // The scrape's own limit ends that wait, not the pool's longer
+        // acquire timeout. An upper bound on the time that it took would
+        // fail when the machine stops for a moment. So a second timer of the
+        // same length, started after the scrape's, says when the scrape is
+        // late: the runtime ends the two in the order of their deadlines,
+        // however late it gets to them, and the scrape, which waits for
+        // nothing after its limit, has the first turn (`biased`).
+        let body = tokio::select! {
+            biased;
+            body = scraping => body,
+            () = tokio::time::sleep(QUEUE_QUERY_TIMEOUT) => {
+                panic!("the scrape waits for a connection beyond its own limit")
+            }
+        };
+        // Nor did it give up before its limit. A slow machine only adds to
+        // this time.
+        let took = started.elapsed();
+        assert!(took >= QUEUE_QUERY_TIMEOUT, "{took:?}");
         assert!(!body.contains("loco_queue"), "{body}");
         assert_eq!(
             sample(&body, r#"db_client_connections{state="used"}"#),
