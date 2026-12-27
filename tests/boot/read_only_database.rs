@@ -375,11 +375,20 @@ async fn a_refused_flush_is_logged_once_and_its_counts_arrive_once_writes_are_ta
         assert_eq!(lines(&log), from_ref(&refused), "the last flush");
         assert_eq!(stored_reads(&ctx.db).await, 0);
 
+        let mut said = Vec::new();
         let failed = serve(router(), app, &app.db, (SOON, generous()), |running| {
-            let ctx = &ctx;
+            let (log, ctx, said) = (&log, &ctx, &mut said);
             async move {
                 // The requests go on while the flushes fail.
                 running.read().await;
+                // Without this wait, the database could take writes again
+                // before the first flush, and none would fail.
+                until("the refusal is logged", || {
+                    said.extend(lines(log));
+                    let logged = !said.is_empty();
+                    async move { logged }
+                })
+                .await;
                 assert_eq!(running.status("/_readiness").await, 200);
                 assert_refuses_writes(&app.db).await;
                 take_writes_again(ctx).await;
@@ -394,7 +403,8 @@ async fn a_refused_flush_is_logged_once_and_its_counts_arrive_once_writes_are_ta
         })
         .await;
         assert!(failed >= 1, "{failed}");
-        let said = lines(&log);
+        said.extend(lines(&log));
+        assert_eq!(said[0][2], "25006", "{said:?}");
         // A flush whose session was ended says that too, as another cause.
         assert!(
             said.iter().filter(|line| line[2] == "25006").count() <= 1,
