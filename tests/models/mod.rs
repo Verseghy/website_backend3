@@ -48,6 +48,7 @@ mod login_throttle;
 mod media;
 mod media_library;
 mod media_library_references;
+mod media_library_references_each;
 mod media_library_relocate;
 mod media_library_shipped;
 mod media_library_trash;

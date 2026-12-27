@@ -197,12 +197,20 @@ test("ticked files and a folder go with one question and come back with one „V
   const toolbar = page
     .locator('[data-slot="card"]')
     .filter({ hasText: "3 elem kijelölve" })
+  // What names the entries is read in one request (ADR 0110 §3).
+  const reads: string[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/admin/media/references") {
+      reads.push(request.method())
+    }
+  })
   await toolbar.getByRole("button", { name: "Törlés" }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("A kijelölt elemeket törlöd (3).")
   await expect(dialog).toContainText(
     "A kijelölt elemek egyetlen bejegyzésben, oldalon, menüpontban, értesítés linkjében, eseményben, Diáktoll-számban és partnerbannerben sem szerepelnek."
   )
+  expect(reads).toEqual(["POST"])
   await dialog.getByRole("button", { name: "Törlés" }).click()
   const deleted = noticeWith(page, "3 elem a lomtárba került.")
   await expect(deleted).toBeVisible()

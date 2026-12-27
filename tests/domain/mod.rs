@@ -9,7 +9,9 @@
 //! live here instead. So does `smoke_schema`, which holds the smoke suite's
 //! schema check to the one of the request tests, over the document that the
 //! controllers build, and `legacy_shape_table`, which holds the tables of the
-//! legacy data shapes in public-api.md §17.2 to the tests that they name.
+//! legacy data shapes in public-api.md §17.2 to the tests that they name, and
+//! `media_references`, which holds a rule to a second form of it that the
+//! model's tests run in PostgreSQL.
 
 mod authz_cases;
 mod embed_cases;
@@ -27,6 +29,7 @@ mod import_target_tables;
 pub(crate) mod legacy_shape_table;
 mod library_types;
 mod list_contract;
+mod media_references;
 mod menu_move_cases;
 mod sitemap;
 mod smoke_schema;

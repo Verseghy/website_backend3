@@ -16,8 +16,11 @@
  *   link is rewritten, and the button says „Törlés így is”: pressing it is
  *   the confirmation. A read that fails says so and leaves the delete
  *   possible: the server decides.
- * - The delete of several entries asks one question with their number and
- *   sends one request; the server takes each path on its own (ADR 0110). Its
+ * - The delete of several entries asks one question with their number, reads
+ *   the records of all of them in one request, and sends one request; the
+ *   server takes each path on its own (ADR 0110). An entry that is gone by
+ *   the time of the read has no records: the dialog says that not everything
+ *   could be read, and still tells what it knows of the others. The delete's
  *   notice is the bulk delete's of every list (`DeleteSelectedButton.tsx`,
  *   ADR 0056): what moved, with one „Visszavonás”, which restores those items
  *   by their trash ids, the last one first, and each refused path with its
@@ -29,19 +32,13 @@
  *   the same permission. They are sent at once and wait for the server, never
  *   held back until the network returns (`admin/CLAUDE.md`, "One sign-out").
  */
-import {
-  useMutation,
-  useQueries,
-  useQueryClient,
-  type UseQueryResult,
-} from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Trash } from "lucide-react"
 import { useDataProvider } from "ra-core"
 import { useState, type FormEvent } from "react"
 
 import { ResourceAccessGate } from "@/auth/access-buttons"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
-import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -52,7 +49,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
-import type { MediaDeleteOutcome } from "@/data-provider/media-methods"
+import type {
+  MediaDeleteOutcome,
+  MediaReferencesOutcome,
+} from "@/data-provider/media-methods"
 import { useT } from "@/i18n/keys"
 import { MUTATION_GC_TIME } from "@/resources/mutation-gc-time"
 import { useNotifyRejection } from "@/resources/notify-rejection"
@@ -64,7 +64,6 @@ import { usePressOnce } from "@/resources/use-press-once"
 import {
   MEDIA_REFERENCES_QUERY,
   MediaReferences,
-  answeredReferences,
   blocked,
   blockingReferences,
   hasReferences,
@@ -180,29 +179,55 @@ function useMediaDelete(paths: readonly string[], onDone: () => void) {
 }
 
 /**
- * Reads the places of several entries, once for each opening of the dialog,
- * as {@link useMediaReferences} reads one entry's (under the same keys).
+ * An entry's share of the read of several entries.
  *
- * @param paths - the entries' paths.
+ * @param failed - whether the whole read failed.
+ * @param outcomes - what it answered: one outcome per entry, `null` after a
+ *   sign-out, or `undefined` while it is open or when it failed.
+ * @param index - the entry's place in the question.
+ * @returns the entry's own read: failed too when the server refused this
+ *   entry alone, because somebody else has deleted it for example.
+ */
+function readOfEntry(
+  failed: boolean,
+  outcomes: readonly MediaReferencesOutcome[] | null | undefined,
+  index: number
+): ReferencesRead {
+  if (outcomes === null || outcomes === undefined) {
+    return { isError: failed, data: outcomes }
+  }
+  const { references, refusal } = outcomes[index]
+  return {
+    isError: failed || refusal !== null,
+    data: references ?? undefined,
+  }
+}
+
+/**
+ * Reads the places of several entries in one request, once for each opening
+ * of the dialog, as {@link useMediaReferences} reads one entry's.
+ *
+ * @param paths - the entries' paths, 1 to {@link MAX_DELETE_PATHS}.
  * @returns one read per path, in their order.
  */
 function useManyMediaReferences(paths: readonly string[]): ReferencesRead[] {
   const dataProvider = useDataProvider<AdminDataProvider>()
-  return useQueries({
-    queries: paths.map((path) => ({
-      queryKey: [MEDIA_REFERENCES_QUERY, path] as const,
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const { data } = await dataProvider.getMediaReferences(MEDIA_RESOURCE, {
-          path,
-          signal,
-        })
-        return answeredReferences(data)
-      },
-      gcTime: 0,
-      retry: false,
-      networkMode: "always" as const,
-    })),
-  }) as UseQueryResult<readonly MediaReferenceResponse[] | null>[]
+  const { isError, data } = useQuery({
+    queryKey: [MEDIA_REFERENCES_QUERY, paths] as const,
+    queryFn: async ({ signal }) => {
+      const { data } = await dataProvider.getManyMediaReferences(
+        MEDIA_RESOURCE,
+        { paths, signal }
+      )
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      return Array.isArray(data) ? data : null
+    },
+    // As for one entry (`useMediaReferences`).
+    gcTime: 0,
+    retry: false,
+    networkMode: "always",
+  })
+  return paths.map((_path, index) => readOfEntry(isError, data, index))
 }
 
 /** Props of {@link ManyReferences}. */

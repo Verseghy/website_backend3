@@ -121,6 +121,8 @@ ADR 0005 (bindings) before changing anything here.
   issue or a partner banner's image (`blocks`) keeps the button off, and
   what only links to the file, a post, a menu item, a notice, a partner
   banner's own link or an event for example, warns, and
+  `getManyMediaReferences`, the same for the ticked entries of a delete in
+  one request, one outcome per path, its records or its refusal, and
   `renameMedia` and `moveMedia`, which answer the entry under its new path,
   and `deleteMedia`, which moves entries into the media trash and answers
   each one's trash id or refusal (`src/data-provider/media-methods.ts`),

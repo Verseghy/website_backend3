@@ -6,6 +6,9 @@
 //! `POST /api/admin/media/files` reads a [`MediaUploadQuery`] beside its file
 //! and answers the stored one. `GET /api/admin/media/references?path=` answers
 //! a `ListResponse<MediaReferenceResponse>`, the records that name an entry,
+//! and `POST /api/admin/media/references`, the same question about several
+//! entries, reads a [`MediaReferencesRequest`] and answers a
+//! [`MediaReferencesResponse`], one result per path.
 //! `POST /api/admin/media/rename` reads a [`MediaRenameRequest`] and
 //! `POST /api/admin/media/move` a [`MediaMoveRequest`], and both answer the
 //! entry under its new path. The media trash (ADR 0111): `POST
@@ -55,6 +58,10 @@ pub const PATH_FIELD: &str = "path";
 
 /// The request member that names the folder that a moved entry goes into.
 pub const FOLDER_FIELD: &str = "folder";
+
+/// The request member that names the entries to delete, or to look up before
+/// that.
+pub const PATHS_FIELD: &str = "paths";
 
 /// What an entry of the media library is. A file's kind comes from its
 /// extension alone.
@@ -290,6 +297,54 @@ pub struct MediaReferenceResponse {
     pub blocks: bool,
 }
 
+/// The body of `POST /api/admin/media/references`: the files and folders
+/// that the delete of several entries asks about at once, before it sends
+/// them as a [`MediaDeleteRequest`] (ADR 0110 §3). A body and not a query,
+/// because a hundred paths with every accent encoded can be longer than what
+/// the servers on the way take as an address.
+///
+/// Read only from a JSON object with exactly this member, which holds 1 to
+/// `MAX_STEP_RECORDS` paths, as many as the delete takes.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaReferencesRequest {
+    /// The entries' paths, such as `uploads/posts/a.jpg`.
+    pub paths: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for MediaReferencesRequest {
+    /// Reads the request as [`deserialize_paths`] says.
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_paths(deserializer).map(|paths| Self { paths })
+    }
+}
+
+/// The records that name one path of a [`MediaReferencesRequest`], or why
+/// there is no list for it: exactly one of `references` and `refusal` is
+/// `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaReferencesResult {
+    /// The path, as the request named it.
+    pub path: String,
+    /// What `GET /api/admin/media/references` lists for the path, in its
+    /// order; `null` with a `refusal`.
+    pub references: Option<Vec<MediaReferenceResponse>>,
+    /// Why the path has no list, `not_found` for example when somebody
+    /// deleted the entry meanwhile. It keeps no list from the other paths.
+    pub refusal: Option<ErrorEnvelope>,
+}
+
+/// The answer to `POST /api/admin/media/references`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MediaReferencesResponse {
+    /// One result per path of the request, in its order.
+    pub results: Vec<MediaReferencesResult>,
+}
+
 /// What an upload does with a file that already has its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -339,25 +394,31 @@ pub struct MediaDeleteRequest {
     pub paths: Vec<String>,
 }
 
-/// The members of a [`MediaDeleteRequest`], read by serde's derive, which
-/// refuses any other member.
+/// The members of a [`MediaDeleteRequest`] and a [`MediaReferencesRequest`],
+/// read by serde's derive, which refuses any other member.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MediaDeleteFields {
+struct PathsFields {
     paths: Vec<String>,
 }
 
+/// The `paths` of a request about several entries: from a JSON object only
+/// ([`deserialize_object`] says why), with 1 to `MAX_STEP_RECORDS` paths.
+///
+/// - `deserializer`: the JSON body.
+fn deserialize_paths<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let PathsFields { paths } =
+        deserialize_object(deserializer, "a JSON object with the member paths")?;
+    check_length(paths.len())?;
+    Ok(paths)
+}
+
 impl<'de> Deserialize<'de> for MediaDeleteRequest {
-    /// Reads the request from a JSON object only
-    /// ([`deserialize_object`] says why), with 1 to `MAX_STEP_RECORDS`
-    /// paths.
+    /// Reads the request as [`deserialize_paths`] says.
     ///
     /// - `deserializer`: the JSON body.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let MediaDeleteFields { paths } =
-            deserialize_object(deserializer, "a JSON object with the member paths")?;
-        check_length(paths.len())?;
-        Ok(Self { paths })
+        deserialize_paths(deserializer).map(|paths| Self { paths })
     }
 }
 
@@ -407,8 +468,8 @@ pub struct MediaTrashEntryResponse {
 /// The `422 media.invalid_path` of a path that is not one of the media
 /// library.
 ///
-/// - `field`: [`PATH_PARAMETER`] or [`PARENT_FIELD`], where the path came
-///   from.
+/// - `field`: where the path came from, [`PATH_PARAMETER`] or [`PATHS_FIELD`]
+///   for example.
 /// - `error`: the rule it breaks, for the English description.
 #[must_use]
 pub fn invalid_path_envelope(field: &str, error: UploadsPathError) -> ErrorEnvelope {
@@ -970,6 +1031,55 @@ mod tests {
             json!("media.fixed_folder")
         );
         assert_eq!(value["results"][1]["refusal"]["field"], json!(null));
+    }
+
+    #[test]
+    fn a_question_about_several_entries_takes_what_their_delete_takes() {
+        for body in [
+            json!({"paths": ["uploads/a.pdf", "uploads/docs"]}),
+            json!({"paths": vec!["uploads/a.pdf"; MAX_STEP_RECORDS]}),
+            json!({"paths": vec!["uploads/a.pdf"; MAX_STEP_RECORDS + 1]}),
+            json!({"paths": []}),
+            json!(["uploads/a.pdf"]),
+            json!({"path": "uploads/a.pdf"}),
+            json!({"paths": ["uploads/a.pdf"], "ids": [1]}),
+        ] {
+            let asked = serde_json::from_value::<MediaReferencesRequest>(body.clone());
+            let deleted = serde_json::from_value::<MediaDeleteRequest>(body.clone());
+            match (asked, deleted) {
+                (Ok(asked), Ok(deleted)) => assert_eq!(asked.paths, deleted.paths),
+                (Err(asked), Err(deleted)) => assert_eq!(asked.to_string(), deleted.to_string()),
+                (asked, deleted) => panic!("{body}: {asked:?}, {deleted:?}"),
+            }
+        }
+        let error = serde_json::from_value::<MediaReferencesRequest>(json!({"paths": []}))
+            .expect_err("refused");
+        assert!(error.to_string().contains("1 to 100 records"), "{error}");
+    }
+
+    #[test]
+    fn the_references_of_several_entries_are_a_list_or_a_refusal_for_each() {
+        let response = MediaReferencesResponse {
+            results: vec![
+                MediaReferencesResult {
+                    path: "uploads/a.pdf".to_owned(),
+                    references: Some(vec![]),
+                    refusal: None,
+                },
+                MediaReferencesResult {
+                    path: "uploads/nincs.pdf".to_owned(),
+                    references: None,
+                    refusal: Some(ErrorEnvelope::new(ErrorCode::NotFound)),
+                },
+            ],
+        };
+        let value = serde_json::to_value(response).expect("serializes");
+        assert_eq!(
+            value["results"][0],
+            json!({"path": "uploads/a.pdf", "references": [], "refusal": null})
+        );
+        assert_eq!(value["results"][1]["references"], json!(null));
+        assert_eq!(value["results"][1]["refusal"]["error"], json!("not_found"));
     }
 
     #[test]

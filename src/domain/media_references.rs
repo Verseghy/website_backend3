@@ -46,21 +46,25 @@
 //! followed by `/`, so its files' links are found and `uploads/a` is not
 //! found in `uploads/ab`.
 //!
-//! [`like_patterns`] gives the SQL `LIKE` patterns of all of these, which
-//! the model (`models::media_library::references`) looks for in every post
-//! and page, live and trashed.
+//! **One look at a text for all entries.** [`EntryFinder`] says which of the
+//! entries that somebody asked about a text names: it goes to each address of
+//! the library in the text and compares what stands there with the spellings
+//! of every entry. The model (`models::media_library::references`) hands it
+//! every post and page, live and trashed, that holds such an address at all
+//! ([`library_pattern`]), so a question about a hundred entries reads each
+//! text once, as one about a single entry does.
 //!
 //! **A link** of a menu item, a home-page notice or a partner banner
 //! (`menu_items.link`, `notices.link`, `banners.link`) may point at a
 //! library file too, a downloadable form for example, in the same spellings
-//! ([`link_patterns`]). The column holds the bare address, not HTML, so
+//! ([`Held::Link`]). The column holds the bare address, not HTML, so
 //! nothing is escaped in it and a file's name also ends where the link ends.
 //! It is listed and never refuses anything, as a post is (research: DECISIONS
 //! R68 (D314) for the menu items, R81 (D366) for the others).
 //!
 //! **An event's description** (`events.description`) is plain text, in which
 //! an address stands bare among words, in the same spellings
-//! ([`text_patterns`]; R81 (D366)). Nothing closes it there as the `"` of an
+//! ([`Held::Text`]; R81 (D366)). Nothing closes it there as the `"` of an
 //! attribute does, so a file's name ends at the end of the text, at a space
 //! (a no-break one too), a tab or a line break, or at a mark that closes a
 //! sentence, a quotation or a bracket; [`TEXT_MARKS`] lists them all. `a.pdf`
@@ -79,10 +83,7 @@
 //! date and title ([`issue_label`]), a banner by its place and alternative
 //! text ([`banner_label`]).
 
-use std::{
-    borrow::Cow,
-    fmt::{Display, Write as _},
-};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write as _};
 
 use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -233,17 +234,66 @@ pub fn address(path: &UploadsPath, spelling: Spelling, case: HexCase) -> String 
     address
 }
 
-/// The distinct texts of the address of `path` in every [`Spelling`], in the
-/// order of [`Spelling::ALL`], upper-case before lower-case.
+/// How a column holds an address, which decides how the address is written
+/// there and where a file's name ends (the module documentation says why).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Held {
+    /// In the HTML of a post's or a page's body, as an attribute's value.
+    Body,
+    /// As the whole link of a menu item, a notice or a partner banner.
+    Link,
+    /// Among the words of a plain text, an event's description.
+    Text,
+}
+
+impl Held {
+    /// Every way, in the order of the declaration.
+    pub const ALL: [Self; 3] = [Self::Body, Self::Link, Self::Text];
+
+    /// `address` as such a column holds it.
+    ///
+    /// - `address`: what [`address`] gives.
+    fn written(self, address: String) -> String {
+        match self {
+            Self::Body => attribute_text(&address),
+            Self::Link | Self::Text => address,
+        }
+    }
+
+    /// Whether an entry's name ends where `rest` starts; otherwise the
+    /// address is another entry's, whose name only starts with this one's.
+    ///
+    /// - `named`: whether the entry is a file or a folder.
+    /// - `rest`: what follows the entry's address in the column.
+    fn ends_name(self, named: Named, rest: &str) -> bool {
+        match (named, self) {
+            (Named::Folder, _) => rest.starts_with('/'),
+            (Named::File, Self::Body) => rest.starts_with(['"', '?', '#']),
+            (Named::File, Self::Link) => rest.is_empty() || rest.starts_with(['?', '#']),
+            (Named::File, Self::Text) => {
+                let after_stop = rest.strip_prefix('.').unwrap_or(rest);
+                after_stop.is_empty()
+                    || after_stop.starts_with(TEXT_MARKS)
+                    // Two full stops start an ellipsis typed as full stops,
+                    // and no file extension.
+                    || rest.starts_with("..")
+            }
+        }
+    }
+}
+
+/// Every distinct spelling of the address of `path` as a column may hold it
+/// (the module documentation lists them), in the order of [`Spelling::ALL`],
+/// upper-case before lower-case.
 ///
 /// - `path`: a path of the library.
-/// - `held`: how the column holds an address: [`attribute_text`] in HTML,
-///   and as it is in a link or a plain text.
-fn distinct_addresses(path: &UploadsPath, held: fn(&str) -> String) -> Vec<String> {
+/// - `held`: how the column holds an address.
+#[must_use]
+pub fn spellings(path: &UploadsPath, held: Held) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for spelling in Spelling::ALL {
         for case in [HexCase::Upper, HexCase::Lower] {
-            let text = held(&address(path, spelling, case));
+            let text = held.written(address(path, spelling, case));
             if !found.contains(&text) {
                 found.push(text);
             }
@@ -252,32 +302,120 @@ fn distinct_addresses(path: &UploadsPath, held: fn(&str) -> String) -> Vec<Strin
     found
 }
 
-/// Every distinct spelling of the address of `path` that a stored body may
-/// hold, as it stands in the body's HTML (the module documentation lists
-/// them), in the order of [`Spelling::ALL`], upper-case before lower-case.
-///
-/// - `path`: a path of the library.
-#[must_use]
-pub fn spellings(path: &UploadsPath) -> Vec<String> {
-    distinct_addresses(path, attribute_text)
-}
-
 /// What the looked-for path is, which decides where its name may end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Named {
-    /// A file: its address ends with the link, at `"`, `?` or `#`.
+    /// A file: its address ends with the link, or with the word in a text.
     File,
     /// A folder: its address is followed by `/` and a file's name.
     Folder,
 }
 
-impl Named {
-    /// The characters that may follow the address in a body that names it.
-    const fn ends(self) -> &'static [char] {
-        match self {
-            Self::File => &['"', '?', '#'],
-            Self::Folder => &['/'],
+/// What closes a file's address in a plain text: a space, a line break, a tab
+/// or a no-break space, the start of a query or a fragment, and the marks that
+/// end a clause, a quotation or a bracket. The quotation marks are those that
+/// close „…”, „…“, »…«, «…», ‘…’ and ‚…‘, and the straight ones. A full stop is
+/// not one of them, since a file's name may hold one: the text must end or
+/// one of these must stand after it (`Held::ends_name`).
+const TEXT_MARKS: [char; 25] = [
+    ' ', '\n', '\r', '\t', '\u{a0}', '?', '#', ',', ';', ':', '!', '…', '"', '”', '“', '»', '«',
+    '\'', '’', '‘', ')', ']', '}', '<', '>',
+];
+
+/// What the address of every library file starts with. `uploads` has one
+/// spelling, so an address in any spelling does.
+fn library_address() -> String {
+    format!("{STORAGE_PREFIX}/{}", UploadsPath::root())
+}
+
+/// The SQL `LIKE` pattern of every text that holds an address of the library:
+/// a text without one names no entry, so the model reads none of those from
+/// the database ([`EntryFinder`] finds nothing in them). It holds no
+/// character that `LIKE` reads otherwise.
+#[must_use]
+pub fn library_pattern() -> String {
+    format!("%{}/%", library_address())
+}
+
+/// One spelling of the address of an entry that [`EntryFinder`] looks for.
+#[derive(Debug, Clone)]
+struct EntryAddress {
+    /// The address, as the column holds it.
+    text: String,
+    /// Whether the entry is a file or a folder.
+    named: Named,
+    /// The entry's index in the question.
+    entry: usize,
+}
+
+/// Which of the asked entries a text names: the one rule behind the admin's
+/// list, for one entry and for many.
+///
+/// A text is gone through once, from one address of the library to the next,
+/// and only there compared with every spelling of every entry. One address
+/// can name several entries, a file and the folders above it for example, and
+/// so can one spelling: `a%20b.pdf` is the raw name of one file and the
+/// encoded name of another.
+#[derive(Debug, Clone)]
+pub struct EntryFinder {
+    /// How the texts hold an address.
+    held: Held,
+    /// What every address starts with (`library_address`).
+    start: String,
+    /// The spellings of all entries.
+    addresses: Vec<EntryAddress>,
+}
+
+impl EntryFinder {
+    /// A finder for the texts of one kind of column.
+    ///
+    /// - `held`: how the column holds an address.
+    /// - `entries`: the paths asked about, each below `uploads/`, and what
+    ///   each is; one may be there twice.
+    #[must_use]
+    pub fn new(held: Held, entries: &[(UploadsPath, Named)]) -> Self {
+        let addresses = entries
+            .iter()
+            .enumerate()
+            .flat_map(|(entry, (path, named))| {
+                spellings(path, held)
+                    .into_iter()
+                    .map(move |text| EntryAddress {
+                        text,
+                        named: *named,
+                        entry,
+                    })
+            })
+            .collect();
+        Self {
+            held,
+            start: library_address(),
+            addresses,
         }
+    }
+
+    /// The entries that `text` names, as indexes of the entries given to
+    /// [`EntryFinder::new`].
+    ///
+    /// - `text`: a value of the column.
+    #[must_use]
+    pub fn named_in(&self, text: &str) -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        // `match_indices` gives matches that do not overlap, and this text
+        // cannot overlap itself, so these are all of them.
+        for (at, _) in text.match_indices(&self.start) {
+            let here = &text[at..];
+            found.extend(
+                self.addresses
+                    .iter()
+                    .filter(|address| {
+                        here.strip_prefix(address.text.as_str())
+                            .is_some_and(|rest| self.held.ends_name(address.named, rest))
+                    })
+                    .map(|address| address.entry),
+            );
+        }
+        found
     }
 }
 
@@ -295,114 +433,6 @@ pub fn like_literal(text: &str) -> String {
         out.push(character);
     }
     out
-}
-
-/// The SQL `LIKE` patterns, with `\` as their escape character, of which a
-/// body matches one exactly when it names `path` in a spelling of
-/// [`spellings`] that ends as `named` says.
-///
-/// - `path`: a path of the library below `uploads/`.
-/// - `named`: whether `path` is a file or a folder.
-#[must_use]
-pub fn like_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
-    spellings(path)
-        .iter()
-        .flat_map(|spelling| {
-            named
-                .ends()
-                .iter()
-                .map(move |end| format!("%{}%", like_literal(&format!("{spelling}{end}"))))
-        })
-        .collect()
-}
-
-/// What follows a file's address in a link, as the ends of `LIKE` patterns:
-/// the end of the link, or the start of a query or a fragment.
-const LINK_ENDS: [&str; 3] = ["", "?%", "#%"];
-
-/// What closes a file's address in a plain text: a space, a line break, a tab
-/// or a no-break space, the start of a query or a fragment, and the marks that
-/// end a clause, a quotation or a bracket. The quotation marks are those that
-/// close „…”, „…“, »…«, «…», ‘…’ and ‚…‘, and the straight ones. A full stop is
-/// not one of them, since a file's name may hold one ([`text_ends`]), and none
-/// is a wildcard of `LIKE`.
-const TEXT_MARKS: [char; 25] = [
-    ' ', '\n', '\r', '\t', '\u{a0}', '?', '#', ',', ';', ':', '!', '…', '"', '”', '“', '»', '«',
-    '\'', '’', '‘', ')', ']', '}', '<', '>',
-];
-
-/// What follows a file's address in a plain text, as the ends of `LIKE`
-/// patterns: the end of the text or one of [`TEXT_MARKS`], with or without
-/// the full stop of a sentence before it, or two full stops, with which an
-/// ellipsis typed as full stops starts and no file extension does.
-fn text_ends() -> Vec<String> {
-    ["", "."]
-        .into_iter()
-        .flat_map(|stop| {
-            let marks = TEXT_MARKS.iter().map(move |mark| format!("{stop}{mark}%"));
-            std::iter::once(stop.to_owned()).chain(marks)
-        })
-        .chain(std::iter::once("..%".to_owned()))
-        .collect()
-}
-
-/// The SQL `LIKE` pattern of every text that holds an address of the library,
-/// which each text that matches a pattern of [`like_patterns`],
-/// [`link_patterns`] or [`text_patterns`] matches too: `uploads` has one
-/// spelling. The model asks for it first, because a path has a hundred
-/// patterns and more in a plain text, and few texts hold any such address.
-#[must_use]
-pub fn library_pattern() -> String {
-    format!("%{STORAGE_PREFIX}/{}/%", UploadsPath::root())
-}
-
-/// The SQL `LIKE` patterns, with `\` as their escape character, that find the
-/// address of `path` in a column without HTML, in every spelling of
-/// [`address`]: root-relative or on any host, as [`like_patterns`] finds it
-/// in a body.
-///
-/// - `path`: a path of the library below `uploads/`.
-/// - `named`: whether `path` is a file or a folder, whose address `/` and a
-///   file's name follow.
-/// - `file_ends`: what may follow a file's address, as the ends of patterns.
-fn address_patterns<E: Display>(
-    path: &UploadsPath,
-    named: Named,
-    file_ends: impl IntoIterator<Item = E>,
-) -> Vec<String> {
-    let ends: Vec<String> = match named {
-        Named::File => file_ends.into_iter().map(|end| end.to_string()).collect(),
-        Named::Folder => vec!["/%".to_owned()],
-    };
-    distinct_addresses(path, str::to_owned)
-        .iter()
-        .map(|address| like_literal(address))
-        .flat_map(|literal| ends.iter().map(move |end| format!("%{literal}{end}")))
-        .collect()
-}
-
-/// The SQL `LIKE` patterns, with `\` as their escape character, of which the
-/// link of a menu item, a notice or a partner banner matches one when it
-/// points at `path`, or at a file below it, in one of the spellings of
-/// [`address`].
-///
-/// - `path`: a path of the library below `uploads/`.
-/// - `named`: whether `path` is a file or a folder.
-#[must_use]
-pub fn link_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
-    address_patterns(path, named, LINK_ENDS)
-}
-
-/// The SQL `LIKE` patterns, with `\` as their escape character, of which a
-/// plain text, an event's description, matches one when it holds the address
-/// of `path`, or of a file below it, in one of the spellings of [`address`].
-/// [`TEXT_MARKS`] says where a file's name ends in it.
-///
-/// - `path`: a path of the library below `uploads/`.
-/// - `named`: whether `path` is a file or a folder.
-#[must_use]
-pub fn text_patterns(path: &UploadsPath, named: Named) -> Vec<String> {
-    address_patterns(path, named, text_ends())
 }
 
 /// The SQL `LIKE` pattern, with `\` as its escape character, of the stored
@@ -478,33 +508,11 @@ mod tests {
         UploadsPath::parse(text).expect(text)
     }
 
-    /// The literal that a pattern of [`like_patterns`] looks for: every
-    /// pattern is `%`, an escaped literal and `%`.
-    fn literal(pattern: &str) -> String {
-        let inner = pattern
-            .strip_prefix('%')
-            .and_then(|rest| rest.strip_suffix('%'))
-            .expect("%…%");
-        let mut out = String::new();
-        let mut escaped = false;
-        for character in inner.chars() {
-            if !escaped && character == '\\' {
-                escaped = true;
-                continue;
-            }
-            assert!(escaped || !matches!(character, '%' | '_'), "{pattern}");
-            escaped = false;
-            out.push(character);
-        }
-        out
-    }
-
-    /// Whether `body` matches one of `patterns`, as PostgreSQL's `LIKE`
-    /// decides it for patterns of this shape.
-    fn matches(body: &str, patterns: &[String]) -> bool {
-        patterns
-            .iter()
-            .any(|pattern| body.contains(&literal(pattern)))
+    /// Whether `text`, a value of a column that holds addresses as `held`
+    /// says, names `path`.
+    fn names(held: Held, path: &UploadsPath, named: Named, text: &str) -> bool {
+        let found = EntryFinder::new(held, &[(path.clone(), named)]).named_in(text);
+        !found.is_empty()
     }
 
     /// The sanitiser of content-v1, as every admin write uses it.
@@ -550,7 +558,7 @@ mod tests {
         }
         // As the HTML holds them: the `&` of the raw and WHATWG ones escaped.
         assert_eq!(
-            spellings(&path),
+            spellings(&path, Held::Body),
             [
                 "/storage/uploads/Képek [PR] (1)/100% a&amp;b ^.jpg",
                 "/storage/uploads/K%C3%A9pek%20%5BPR%5D%20%281%29/100%25%20a%26b%20%5E.jpg",
@@ -561,24 +569,28 @@ mod tests {
                 "/storage/uploads/K%c3%a9pek%20%5bPR%5d%20(1)/100%25%20a%26b%20%5e.jpg",
             ]
         );
+        // A link and a plain text hold no HTML, so nothing is escaped there.
+        for held in [Held::Link, Held::Text] {
+            let bare = spellings(&path, held);
+            assert_eq!(bare.len(), 7, "{held:?}");
+            assert_eq!(
+                bare[0], "/storage/uploads/Képek [PR] (1)/100% a&b ^.jpg",
+                "{held:?}"
+            );
+            assert!(!bare.iter().any(|text| text.contains("&amp;")), "{held:?}");
+        }
     }
 
     #[test]
     fn a_plain_name_has_one_spelling() {
-        let path = path("uploads/docs/terv-2026_v2.pdf");
-        assert_eq!(spellings(&path), ["/storage/uploads/docs/terv-2026_v2.pdf"]);
-        assert_eq!(
-            like_patterns(&path, Named::File),
-            [
-                "%/storage/uploads/docs/terv-2026\\_v2.pdf\"%",
-                "%/storage/uploads/docs/terv-2026\\_v2.pdf?%",
-                "%/storage/uploads/docs/terv-2026\\_v2.pdf#%",
-            ]
-        );
-        assert_eq!(
-            like_patterns(&path, Named::Folder),
-            ["%/storage/uploads/docs/terv-2026\\_v2.pdf/%"]
-        );
+        for held in Held::ALL {
+            assert_eq!(
+                spellings(&path("uploads/docs/terv-2026_v2.pdf"), held),
+                ["/storage/uploads/docs/terv-2026_v2.pdf"],
+                "{held:?}"
+            );
+        }
+        assert_eq!(library_pattern(), "%/storage/uploads/%");
     }
 
     #[test]
@@ -601,43 +613,107 @@ mod tests {
 
     #[test]
     fn a_file_is_not_found_in_a_longer_name_and_a_folder_not_in_a_longer_folder() {
-        let file = like_patterns(&path("uploads/a.doc"), Named::File);
-        assert!(matches(r#"<a href="/storage/uploads/a.doc">x</a>"#, &file));
-        assert!(matches(
-            r#"<a href="/storage/uploads/a.doc#page=2">x</a>"#,
-            &file
-        ));
-        assert!(matches(
-            r#"<a href="/storage/uploads/a.doc?v=1">x</a>"#,
-            &file
-        ));
-        // The same path with the page's scheme in front of it.
-        assert!(matches(
-            r#"<a href="https:/storage/uploads/a.doc">x</a>"#,
-            &file
-        ));
-        assert!(!matches(
-            r#"<a href="/storage/uploads/a.docx">x</a>"#,
-            &file
-        ));
-        assert!(!matches(
-            r#"<a href="/storage/uploads/b/a.doc">x</a>"#,
-            &file
-        ));
-        let folder = like_patterns(&path("uploads/a"), Named::Folder);
-        assert!(matches(
-            r#"<img src="/storage/uploads/a/b.jpg" alt="">"#,
-            &folder
-        ));
-        assert!(matches(
-            r#"<a href="https://verseghy-gimnazium.net/storage/uploads/a/c/d.pdf">x</a>"#,
-            &folder
-        ));
-        assert!(!matches(
-            r#"<a href="/storage/uploads/ab/c.pdf">x</a>"#,
-            &folder
-        ));
-        assert!(!matches(r#"<a href="/storage/uploads/a">x</a>"#, &folder));
+        let file = path("uploads/a.doc");
+        for (body, named) in [
+            (r#"<a href="/storage/uploads/a.doc">x</a>"#, true),
+            (r#"<a href="/storage/uploads/a.doc#page=2">x</a>"#, true),
+            (r#"<a href="/storage/uploads/a.doc?v=1">x</a>"#, true),
+            // The same path with the page's scheme in front of it.
+            (r#"<a href="https:/storage/uploads/a.doc">x</a>"#, true),
+            (r#"<a href="/storage/uploads/a.docx">x</a>"#, false),
+            (r#"<a href="/storage/uploads/a.doc/b.pdf">x</a>"#, false),
+            (r#"<a href="/storage/uploads/b/a.doc">x</a>"#, false),
+            (r#"<a href="/storage/uploads/A.doc">x</a>"#, false),
+            // A body's text outside a link, whose end nothing marks.
+            ("<p>/storage/uploads/a.doc</p>", false),
+            ("<p>/storage/uploads/a.doc", false),
+        ] {
+            assert_eq!(names(Held::Body, &file, Named::File, body), named, "{body}");
+        }
+        let folder = path("uploads/a");
+        for (body, named) in [
+            (r#"<img src="/storage/uploads/a/b.jpg" alt="">"#, true),
+            (
+                r#"<a href="https://verseghy-gimnazium.net/storage/uploads/a/c/d.pdf">x</a>"#,
+                true,
+            ),
+            (r#"<a href="/storage/uploads/ab/c.pdf">x</a>"#, false),
+            (r#"<a href="/storage/uploads/a">x</a>"#, false),
+        ] {
+            assert_eq!(
+                names(Held::Body, &folder, Named::Folder, body),
+                named,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_look_at_a_text_finds_each_asked_entry_that_it_names() {
+        let entries = [
+            (path("uploads/docs/a b.pdf"), Named::File),
+            (path("uploads/docs"), Named::Folder),
+            // Its raw name is how the first one is encoded.
+            (path("uploads/docs/a%20b.pdf"), Named::File),
+            // Its name starts the first one's.
+            (path("uploads/docs/a"), Named::File),
+            (path("uploads/other"), Named::Folder),
+            // The first one again.
+            (path("uploads/docs/a b.pdf"), Named::File),
+        ];
+        let found = |held, text: &str| -> Vec<usize> {
+            EntryFinder::new(held, &entries)
+                .named_in(text)
+                .into_iter()
+                .collect()
+        };
+        assert_eq!(
+            found(
+                Held::Body,
+                r#"<a href="/storage/uploads/docs/a%20b.pdf">x</a>"#
+            ),
+            [0, 1, 2, 5]
+        );
+        assert_eq!(
+            found(
+                Held::Body,
+                r#"<a href="/storage/uploads/docs/a b.pdf">x</a>"#
+            ),
+            [0, 1, 5]
+        );
+        // Several addresses in one text, the second one right behind another
+        // start.
+        assert_eq!(
+            found(
+                Held::Body,
+                r#"<a href="/storage/uploads/docs/a?v=1">x</a><img src="/storage/uploads/storage/uploads/other/b.jpg">"#
+            ),
+            [1, 3, 4]
+        );
+        assert_eq!(found(Held::Link, "/storage/uploads/docs/a"), [1, 3]);
+        assert_eq!(
+            found(
+                Held::Text,
+                "Lap: /storage/uploads/docs/a. Képek: /storage/uploads/other/b.jpg"
+            ),
+            [1, 3, 4]
+        );
+        for held in Held::ALL {
+            for text in [
+                "",
+                "/storage/uploads",
+                "/storage/uploads/",
+                "uploads/docs/a",
+            ] {
+                assert!(found(held, text).is_empty(), "{held:?}: {text}");
+            }
+            assert!(
+                EntryFinder::new(held, &[])
+                    .named_in(r#"<a href="/storage/uploads/docs/a">x</a>"#)
+                    .is_empty(),
+                "{held:?}"
+            );
+        }
     }
 
     /// The `url` crate's own serialisation of a raw path, `?` and `#` given
@@ -679,7 +755,7 @@ mod tests {
     fn every_spelling_survives_the_sanitiser_and_is_found() {
         let sanitizer = sanitizer();
         let path = path("uploads/Képek [PR] (1)/a&b c^.jpg");
-        let patterns = like_patterns(&path, Named::File);
+        let named = |text: &str| names(Held::Body, &path, Named::File, text);
         for spelling in Spelling::ALL {
             for case in [HexCase::Upper, HexCase::Lower] {
                 let written = address(&path, spelling, case);
@@ -692,10 +768,7 @@ mod tests {
                     stored.as_str().contains("<a href") && stored.as_str().contains("<img"),
                     "{spelling:?}: {stored}"
                 );
-                assert!(
-                    matches(stored.as_str(), &patterns),
-                    "{spelling:?} {case:?}: {stored}"
-                );
+                assert!(named(stored.as_str()), "{spelling:?} {case:?}: {stored}");
                 // A link on the own host too.
                 let absolute = format!("https://verseghy-gimnazium.net{written}");
                 let stored = sanitizer
@@ -705,14 +778,11 @@ mod tests {
                     ))
                     .expect("sanitised")
                     .html;
-                assert!(
-                    matches(stored.as_str(), &patterns),
-                    "{spelling:?}: {stored}"
-                );
+                assert!(named(stored.as_str()), "{spelling:?}: {stored}");
             }
         }
         // The folder of the same file, in every spelling.
-        let folder = like_patterns(&path.parent().expect("a folder"), Named::Folder);
+        let folder = path.parent().expect("a folder");
         for spelling in Spelling::ALL {
             let stored = sanitizer
                 .sanitize(&body(&attribute_text(&address(
@@ -722,39 +792,17 @@ mod tests {
                 ))))
                 .expect("sanitised")
                 .html;
-            assert!(matches(stored.as_str(), &folder), "{spelling:?}: {stored}");
+            assert!(
+                names(Held::Body, &folder, Named::Folder, stored.as_str()),
+                "{spelling:?}: {stored}"
+            );
         }
-    }
-
-    /// Whether `text` matches one of `patterns`, as PostgreSQL's `LIKE`
-    /// decides it for the two shapes of [`link_patterns`] and
-    /// [`text_patterns`]: a literal at the end of the text, or anywhere in it.
-    fn text_matches(text: &str, patterns: &[String]) -> bool {
-        patterns.iter().any(|pattern| {
-            let mut literals = vec![String::new()];
-            let mut characters = pattern.chars();
-            while let Some(character) = characters.next() {
-                match character {
-                    '%' => literals.push(String::new()),
-                    '\\' => literals
-                        .last_mut()
-                        .expect("one literal")
-                        .push(characters.next().expect("an escaped character")),
-                    '_' => panic!("an unescaped wildcard: {pattern}"),
-                    character => literals.last_mut().expect("one literal").push(character),
-                }
-            }
-            match literals.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                ["", end] => text.ends_with(end),
-                ["", inside, ""] => text.contains(inside),
-                _ => panic!("another shape: {pattern}"),
-            }
-        })
     }
 
     #[test]
     fn a_menu_link_names_a_file_to_its_end_and_a_folder_before_a_slash() {
-        let file = link_patterns(&path("uploads/docs/a&b_1.doc"), Named::File);
+        let file = path("uploads/docs/a&b_1.doc");
+        let file = |link: &str| names(Held::Link, &file, Named::File, link);
         for link in [
             "/storage/uploads/docs/a&b_1.doc",
             "/storage/uploads/docs/a%26b_1.doc",
@@ -762,7 +810,7 @@ mod tests {
             "/storage/uploads/docs/a%26b_1.doc#page=3",
             "https://verseghy-gimnazium.net/storage/uploads/docs/a&b_1.doc",
         ] {
-            assert!(text_matches(link, &file), "{link}");
+            assert!(file(link), "{link}");
         }
         for link in [
             "/storage/uploads/docs/a&b_1.docx",
@@ -772,36 +820,14 @@ mod tests {
             "/docs/a&b_1.doc",
             "/",
         ] {
-            assert!(!text_matches(link, &file), "{link}");
+            assert!(!file(link), "{link}");
         }
-        let folder = link_patterns(&path("uploads/docs"), Named::Folder);
-        assert_eq!(folder, ["%/storage/uploads/docs/%"]);
-        assert!(text_matches("/storage/uploads/docs/b/c.pdf", &folder));
+        let folder = path("uploads/docs");
+        let folder = |link: &str| names(Held::Link, &folder, Named::Folder, link);
+        assert!(folder("/storage/uploads/docs/b/c.pdf"));
         for link in ["/storage/uploads/docs", "/storage/uploads/docs2/a.pdf"] {
-            assert!(!text_matches(link, &folder), "{link}");
+            assert!(!folder(link), "{link}");
         }
-    }
-
-    #[test]
-    fn a_link_has_each_spelling_once_with_each_end() {
-        let plain = path("uploads/a_b.pdf");
-        assert_eq!(
-            link_patterns(&plain, Named::File),
-            [
-                "%/storage/uploads/a\\_b.pdf",
-                "%/storage/uploads/a\\_b.pdf?%",
-                "%/storage/uploads/a\\_b.pdf#%",
-            ]
-        );
-        let accented = path("uploads/kép.pdf");
-        assert_eq!(
-            link_patterns(&accented, Named::Folder),
-            [
-                "%/storage/uploads/kép.pdf/%",
-                "%/storage/uploads/k\\%C3\\%A9p.pdf/%",
-                "%/storage/uploads/k\\%c3\\%a9p.pdf/%",
-            ]
-        );
     }
 
     /// Every mark after which a plain text may go on, written out here and not
@@ -813,34 +839,35 @@ mod tests {
 
     #[test]
     fn a_text_may_go_on_after_a_mark_or_the_full_stop_of_a_sentence() {
-        let file = text_patterns(&path("uploads/a.pdf"), Named::File);
+        let file = path("uploads/a.pdf");
+        let file = |text: &str| names(Held::Text, &file, Named::File, text);
         for mark in CLOSING_MARKS {
             for stop in ["", "."] {
                 for after in ["", "és más"] {
                     let text = format!("Lap: /storage/uploads/a.pdf{stop}{mark}{after}");
-                    assert!(text_matches(&text, &file), "{text:?}");
+                    assert!(file(&text), "{text:?}");
                 }
             }
         }
         for rest in ["", ".", "..", "...", "... és más", "...)"] {
             let text = format!("Lap: /storage/uploads/a.pdf{rest}");
-            assert!(text_matches(&text, &file), "{text:?}");
+            assert!(file(&text), "{text:?}");
         }
-        // Nothing else is an end, and the only wildcard is a pattern's last
-        // character.
-        assert_eq!(text_ends().len(), 2 * (CLOSING_MARKS.len() + 1) + 1);
-        assert!(!text_ends().iter().any(|end| end == ".%"));
-        assert!(
-            !TEXT_MARKS
-                .iter()
-                .any(|mark| matches!(mark, '%' | '_' | '\\' | '.'))
-        );
-        assert_eq!(library_pattern(), "%/storage/uploads/%");
+        // Nothing else is an end: neither another character nor a full stop
+        // that another character follows.
+        for other in (0..=0x2fff_u32).filter_map(char::from_u32) {
+            let mark = CLOSING_MARKS.contains(&other.to_string().as_str());
+            for stop in ["", "."] {
+                let text = format!("Lap: /storage/uploads/a.pdf{stop}{other}");
+                assert_eq!(file(&text), mark || other == '.', "{text:?}");
+            }
+        }
     }
 
     #[test]
     fn a_text_names_a_file_among_words_and_a_folder_before_a_slash() {
-        let file = text_patterns(&path("uploads/docs/a&b_1.doc"), Named::File);
+        let file = path("uploads/docs/a&b_1.doc");
+        let file = |text: &str| names(Held::Text, &file, Named::File, text);
         for text in [
             "/storage/uploads/docs/a&b_1.doc",
             "Jelentkezési lap: /storage/uploads/docs/a%26b_1.doc",
@@ -854,7 +881,7 @@ mod tests {
             "Lap: /storage/uploads/docs/a&b_1.doc?v=2 és más",
             "Lap: /storage/uploads/docs/a&b_1.doc#page=3",
         ] {
-            assert!(text_matches(text, &file), "{text}");
+            assert!(file(text), "{text}");
         }
         for text in [
             "Lap: /storage/uploads/docs/a&b_1.docx",
@@ -864,16 +891,13 @@ mod tests {
             "Lap: /storage/uploads/a&b_1.doc",
             "Lap: a&b_1.doc",
         ] {
-            assert!(!text_matches(text, &file), "{text}");
+            assert!(!file(text), "{text}");
         }
-        let folder = text_patterns(&path("uploads/docs"), Named::Folder);
-        assert_eq!(folder, ["%/storage/uploads/docs/%"]);
-        assert!(text_matches(
-            "Lap: /storage/uploads/docs/b/c.pdf, péntekig",
-            &folder
-        ));
-        assert!(!text_matches("/storage/uploads/docs2/a.pdf", &folder));
-        assert!(!text_matches("Minden itt: /storage/uploads/docs.", &folder));
+        let folder = path("uploads/docs");
+        let folder = |text: &str| names(Held::Text, &folder, Named::Folder, text);
+        assert!(folder("Lap: /storage/uploads/docs/b/c.pdf, péntekig"));
+        assert!(!folder("/storage/uploads/docs2/a.pdf"));
+        assert!(!folder("Minden itt: /storage/uploads/docs."));
     }
 
     #[test]
@@ -942,20 +966,20 @@ mod tests {
                 .sanitize(&format!("<p><a href=\"{written}\">x</a></p>"))
                 .expect("sanitised")
                 .html;
-            prop_assert!(matches(stored.as_str(), &like_patterns(&path, Named::File)), "{}", stored);
+            prop_assert!(names(Held::Body, &path, Named::File, stored.as_str()), "{}", stored);
             if let Some(parent) = path.parent().filter(|parent| *parent != UploadsPath::root()) {
-                prop_assert!(matches(stored.as_str(), &like_patterns(&parent, Named::Folder)));
+                prop_assert!(names(Held::Body, &parent, Named::Folder, stored.as_str()));
             }
             // Never in a file whose name the path's name starts.
             let longer = UploadsPath::parse(&format!("{text}x")).expect("still a path");
-            prop_assert!(!matches(stored.as_str(), &like_patterns(&longer, Named::File)));
+            prop_assert!(!names(Held::Body, &longer, Named::File, stored.as_str()));
         }
 
         #[test]
-        fn every_pattern_is_one_escaped_literal(
+        fn every_spelling_is_an_address_of_the_library_and_there_once(
             folders in proptest::collection::vec(segment(), 0..3),
             name in segment(),
-            folder in any::<bool>(),
+            held in proptest::sample::select(Held::ALL.to_vec()),
         ) {
             let text = std::iter::once("uploads".to_owned())
                 .chain(folders)
@@ -963,19 +987,53 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("/");
             let Ok(path) = UploadsPath::parse(&text) else { return Ok(()); };
-            let named = if folder { Named::Folder } else { Named::File };
-            let patterns = like_patterns(&path, named);
-            let spellings = spellings(&path);
-            prop_assert_eq!(patterns.len(), spellings.len() * named.ends().len());
+            let spellings = spellings(&path, held);
             prop_assert!(!spellings.is_empty() && spellings.len() <= 7);
-            for (pattern, spelling) in patterns.iter().zip(
-                spellings.iter().flat_map(|spelling| std::iter::repeat_n(spelling, named.ends().len())),
-            ) {
-                // `literal` refuses an unescaped wildcard.
-                let literal = literal(pattern);
-                prop_assert!(literal.starts_with(spelling.as_str()));
-                prop_assert!(literal.starts_with("/storage/uploads/"));
+            let distinct: BTreeSet<&String> = spellings.iter().collect();
+            prop_assert_eq!(distinct.len(), spellings.len());
+            // So `library_pattern` keeps no text back that names an entry.
+            let library = library_pattern();
+            for spelling in &spellings {
+                prop_assert!(spelling.starts_with(library.trim_matches('%')), "{}", spelling);
             }
+        }
+
+        #[test]
+        fn a_question_about_many_entries_is_one_about_each(
+            names_asked in proptest::collection::vec((segment(), any::<bool>()), 1..8),
+            written in proptest::collection::vec(
+                (
+                    any::<proptest::sample::Index>(),
+                    proptest::sample::select(Spelling::ALL.to_vec()),
+                    proptest::sample::select(vec!["", "\"", "?v=1", "/b.pdf", ".", "x", " és "]),
+                ),
+                0..6,
+            ),
+            held in proptest::sample::select(Held::ALL.to_vec()),
+        ) {
+            let entries: Vec<(UploadsPath, Named)> = names_asked
+                .iter()
+                .filter_map(|(name, folder)| {
+                    let named = if *folder { Named::Folder } else { Named::File };
+                    Some((UploadsPath::parse(&format!("uploads/{name}")).ok()?, named))
+                })
+                .collect();
+            if entries.is_empty() { return Ok(()); }
+            let text = written
+                .iter()
+                .map(|(which, spelling, end)| {
+                    let (path, _) = which.get(&entries);
+                    held.written(address(path, *spelling, HexCase::Upper)) + *end
+                })
+                .collect::<Vec<_>>()
+                .concat();
+            let one_by_one: BTreeSet<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, (path, named))| names(held, path, *named, &text))
+                .map(|(index, _)| index)
+                .collect();
+            prop_assert_eq!(EntryFinder::new(held, &entries).named_in(&text), one_by_one);
         }
     }
 
@@ -992,11 +1050,11 @@ mod tests {
             let Ok(path) = UploadsPath::parse(&text) else { return Ok(()); };
             let case = if lower { HexCase::Lower } else { HexCase::Upper };
             let link = format!("{}{end}", address(&path, spelling, case));
-            prop_assert!(text_matches(&link, &link_patterns(&path, Named::File)), "{}", link);
+            prop_assert!(names(Held::Link, &path, Named::File, &link), "{}", link);
             let parent = path.parent().expect("a folder");
-            prop_assert!(text_matches(&link, &link_patterns(&parent, Named::Folder)), "{}", link);
+            prop_assert!(names(Held::Link, &parent, Named::Folder, &link), "{}", link);
             let longer = UploadsPath::parse(&format!("{text}x")).expect("still a path");
-            prop_assert!(!text_matches(&link, &link_patterns(&longer, Named::File)), "{}", link);
+            prop_assert!(!names(Held::Link, &longer, Named::File, &link), "{}", link);
         }
 
         #[test]
@@ -1023,32 +1081,12 @@ mod tests {
                 |mark| format!("{stop}{mark}{after}"),
             );
             let text = format!("{before}{written}{rest}");
-            prop_assert!(text_matches(&text, &text_patterns(&path, Named::File)), "{}", text);
+            prop_assert!(names(Held::Text, &path, Named::File, &text), "{}", text);
             let parent = path.parent().expect("a folder");
-            prop_assert!(text_matches(&text, &text_patterns(&parent, Named::Folder)), "{}", text);
+            prop_assert!(names(Held::Text, &parent, Named::Folder, &text), "{}", text);
             // A name that goes on is another file's.
             let longer = format!("{before}{written}x{rest}");
-            prop_assert!(!text_matches(&longer, &text_patterns(&path, Named::File)), "{}", longer);
-        }
-
-        #[test]
-        fn no_pattern_finds_a_text_that_the_librarys_does_not(
-            folder in segment(),
-            name in segment(),
-            named in proptest::sample::select(vec![Named::File, Named::Folder]),
-        ) {
-            let Ok(path) = UploadsPath::parse(&format!("uploads/{folder}/{name}")) else {
-                return Ok(());
-            };
-            let library = library_pattern();
-            let library = library.trim_matches('%');
-            for pattern in like_patterns(&path, named)
-                .into_iter()
-                .chain(link_patterns(&path, named))
-                .chain(text_patterns(&path, named))
-            {
-                prop_assert!(pattern[1..].starts_with(library), "{}", pattern);
-            }
+            prop_assert!(!names(Held::Text, &path, Named::File, &longer), "{}", longer);
         }
 
         #[test]

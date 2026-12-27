@@ -118,6 +118,13 @@ interface MountOptions {
   readonly kept?: readonly string[]
   /** The paths that the link of {@link BANNER} and an event name. */
   readonly linked?: readonly string[]
+  /**
+   * The paths that somebody else has deleted by the time their references are
+   * read; the folder on screen still lists them.
+   */
+  readonly gone?: readonly string[]
+  /** Whether the references of several entries are a `500`. */
+  readonly referencesFail?: boolean
   /** The items of the trash, the oldest first. */
   readonly trashed?: readonly MediaTrashEntryResponse[]
   /** How many files the folder `uploads/sok` holds. */
@@ -129,8 +136,8 @@ interface MountOptions {
  *
  * @param entry - the address.
  * @param options - see {@link MountOptions}.
- * @returns the server's folders and trash, and the bodies of the steps that
- *   were sent, by route.
+ * @returns the server's folders and trash, the bodies of the steps that
+ *   were sent, by route, and the paths of each question about references.
  */
 function mountAdmin(
   entry: string,
@@ -139,6 +146,8 @@ function mountAdmin(
     referenced = [],
     kept = [],
     linked = [],
+    gone = [],
+    referencesFail = false,
     trashed = [],
     many = 0,
   }: MountOptions = {}
@@ -179,6 +188,16 @@ function mountAdmin(
   )
   let nextId = 41
   const sent: { route: string; body: unknown }[] = []
+  const asked: string[][] = []
+
+  /** The records that name the entry at `path`. */
+  function references(path: string): MediaReferenceResponse[] {
+    return [
+      ...(kept.includes(path) ? [BANNER] : []),
+      ...(referenced.includes(path) ? [POST] : []),
+      ...(linked.includes(path) ? LINKS : []),
+    ]
+  }
 
   /** Moves the entry at `path` into the trash. */
   function remove(path: string) {
@@ -244,12 +263,22 @@ function mountAdmin(
       return json(200, me)
     }
     if (url.pathname === "/api/admin/media/references") {
+      if (init?.method === "POST") {
+        const { paths } = body as { paths: string[] }
+        asked.push(paths)
+        return referencesFail
+          ? json(500, refusal("internal"))
+          : json(200, {
+              results: paths.map((path) =>
+                gone.includes(path)
+                  ? { path, references: null, refusal: refusal("not_found") }
+                  : { path, references: references(path), refusal: null }
+              ),
+            })
+      }
       const path = url.searchParams.get("path") ?? ""
-      const data = [
-        ...(kept.includes(path) ? [BANNER] : []),
-        ...(referenced.includes(path) ? [POST] : []),
-        ...(linked.includes(path) ? LINKS : []),
-      ]
+      asked.push([path])
+      const data = references(path)
       return json(200, { data, total: data.length })
     }
     if (url.pathname === "/api/admin/media/delete") {
@@ -312,7 +341,7 @@ function mountAdmin(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { folders, trash, sent }
+  return { folders, trash, sent, asked }
 }
 
 /** The table of the screen. */
@@ -606,6 +635,94 @@ describe("„Törlés” of the ticked rows", () => {
     expect(
       within(dialog).getByRole("button", { name: "Törlés" })
     ).toBeDisabled()
+  })
+
+  it("reads the records of a hundred entries in one request", async () => {
+    const { asked } = mountAdmin("/admin/media?path=uploads/sok", {
+      many: MAX_DELETE_PATHS,
+      linked: ["uploads/sok/99.pdf"],
+    })
+    await (await table()).findByRole("row", { name: /^.*99\.pdf/ })
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Összes kijelölése" })
+    )
+    await userEvent.click(
+      (await toolbar(MAX_DELETE_PATHS)).getByRole("button", { name: "Törlés" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText("uploads/sok/99.pdf: 2 helyen")
+    ).toBeInTheDocument()
+    expect(asked).toHaveLength(1)
+    expect(asked[0].toSorted()).toEqual(
+      Array.from(
+        { length: MAX_DELETE_PATHS },
+        (_, index) => `uploads/sok/${index}.pdf`
+      ).toSorted()
+    )
+  })
+
+  it("tells of the others when an entry is gone, and still deletes", async () => {
+    const { sent } = mountAdmin("/admin/media", {
+      gone: ["uploads/docs"],
+      kept: ["uploads/b.pdf"],
+      linked: ["uploads/a.pdf"],
+    })
+    await tick("docs")
+    await tick("a\\.pdf")
+    await tick("b\\.pdf")
+    await userEvent.click(
+      (await toolbar(3)).getByRole("button", { name: "Törlés" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText(hu.media.delete.references_failed)
+    ).toBeInTheDocument()
+    expect(dialog).toHaveTextContent(
+      "uploads/b.pdf (Partnerbanner: 2. „Példa Kft.”)"
+    )
+    expect(dialog).toHaveTextContent("uploads/a.pdf: 2 helyen")
+    expect(dialog).not.toHaveTextContent(hu.media.delete.references_none)
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Törlés így is" })
+    )
+    await waitFor(() => {
+      expect(sent).toEqual([
+        {
+          route: "/api/admin/media/delete",
+          body: { paths: ["uploads/docs", "uploads/a.pdf", "uploads/b.pdf"] },
+        },
+      ])
+    })
+  })
+
+  it("leaves the delete possible when the records cannot be read", async () => {
+    // ra-core logs every failed request.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sent, asked } = mountAdmin("/admin/media", {
+      referencesFail: true,
+      kept: ["uploads/b.pdf"],
+    })
+    await tick("a\\.pdf")
+    await tick("b\\.pdf")
+    await userEvent.click(
+      (await toolbar(2)).getByRole("button", { name: "Törlés" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText(hu.media.delete.references_failed)
+    ).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent(hu.media.delete.references_none)
+    // A failure is shown at once and not asked again.
+    expect(asked).toEqual([["uploads/a.pdf", "uploads/b.pdf"]])
+    // The server decides, and refuses what a record keeps.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    )
+    expect(
+      await screen.findByText("A lomtárba került: „uploads/a.pdf”.")
+    ).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
   })
 
   it("says how many one delete takes instead of offering more", async () => {

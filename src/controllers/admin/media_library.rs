@@ -10,6 +10,8 @@
 //! which refuse it, and the posts, the pages, the menu items, the notices,
 //! the partner banners' own links and the events, which it warns of, since
 //! release 1 rewrites no link (`crate::models::media_library::references`).
+//! The delete of several entries asks for all of them at once,
+//! `POST /api/admin/media/references`, and gets one result per path.
 //! (`super::media` is what every upload endpoint shares, the entity images'
 //! too.)
 //!
@@ -38,7 +40,8 @@
 //!    that is not a [`MediaUploadQuery`] or a body that is not one file part;
 //!    the rename and the move: a body that is not a [`MediaRenameRequest`] or
 //!    a [`MediaMoveRequest`]; the references: a missing `path` is
-//!    `422 field_required`;
+//!    `422 field_required`, and for several entries a body that is not a
+//!    [`MediaReferencesRequest`] is `422 invalid_body`;
 //! 2. a path that is not `uploads` or plainly below it is
 //!    `422 media.invalid_path` (`crate::domain::media_paths`), before the
 //!    file system is touched, on the member that holds it: an entity image
@@ -67,6 +70,11 @@
 //!    `409 media.named_by_issues` or `media.named_by_banners`, on no field,
 //!    with the records in its params (research: DECISIONS R68 (D314)). The
 //!    delete is refused the same way (`super::media_trash`).
+//!
+//! For the references of several entries, what 2, 4 and 5 say about a path is
+//! the `refusal` in the result of that path, with the same code: the answer
+//! is `200` all the same, so that one entry that is gone by now does not hide
+//! the lists of the others.
 //!
 //! A missing media root, or an `uploads` that is a file or a symbolic link,
 //! is a `500` whose log line names `settings.media.root`, and so is a rename
@@ -115,11 +123,12 @@ use crate::{
             list::{ListResponse, list_query_error_envelope},
             media::{
                 FOLDER_FIELD, MediaEntryResponse, MediaFolderRequest, MediaKind, MediaMoveRequest,
-                MediaReferenceResource, MediaReferenceResponse, MediaRenameRequest,
+                MediaReferenceResource, MediaReferenceResponse, MediaReferencesRequest,
+                MediaReferencesResponse, MediaReferencesResult, MediaRenameRequest,
                 MediaUploadQuery, NAME_FIELD, PARENT_FIELD, PATH_FIELD, PATH_PARAMETER,
-                extension_changed_envelope, invalid_path_envelope, name_conflict_envelope,
-                named_by_records_envelope, new_name_envelope, relocation_envelope,
-                type_not_allowed_envelope,
+                PATHS_FIELD, extension_changed_envelope, invalid_path_envelope,
+                name_conflict_envelope, named_by_records_envelope, new_name_envelope,
+                relocation_envelope, type_not_allowed_envelope,
             },
         },
         shared::CalendarDate,
@@ -128,7 +137,9 @@ use crate::{
         media::UploadError,
         media_library::{
             self, Entry, LibraryError,
-            references::{InUse, Keeper, Reference, ReferenceTable, references_of},
+            references::{
+                InUse, Keeper, Reference, ReferenceTable, references_of, references_of_each,
+            },
             relocate::{self, RelocateError},
             upload::{
                 MissingFolder, StoreError, StoredFile, Target, Uploader, receive_file, store_file,
@@ -348,15 +359,93 @@ pub async fn references(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) 
     };
     let library = library(&ctx)?;
     match references_of(&ctx.db, &library.media, &path).await {
-        Ok(found) => {
-            let found = found
-                .into_iter()
-                .map(reference_response)
-                .collect::<Result<Vec<_>>>()?;
-            Ok(format::json(ListResponse::whole(found))?)
-        }
+        Ok(found) => Ok(format::json(ListResponse::whole(reference_responses(
+            found,
+        )?))?),
         Err(error) => relocate_error_response(error, PATH_PARAMETER, path.name()),
     }
+}
+
+/// `POST /api/admin/media/references`: for each of several files and folders
+/// what [`references`] lists for it, which the delete of the ticked entries
+/// shows before it (ADR 0110 §3). The records are read once for all of them.
+/// It is a `POST` because its paths are too long for an address
+/// ([`MediaReferencesRequest`]); it changes nothing and writes no activity
+/// entry.
+///
+/// Answers `200` with one result per path. A path without a list has the
+/// refusal that [`references`] answers for it, and the others have their
+/// lists. The field is the one that the delete gives: a path that is not of
+/// the library is refused on [`PATHS_FIELD`], and `uploads` itself and a path
+/// that names no entry any more on no field, since the result names the path.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`MediaLibrary`] from it.
+/// - `body`: the paths, a [`MediaReferencesRequest`]; anything else is
+///   `422 invalid_body`.
+///
+/// # Errors
+///
+/// As for [`references`]: a volume or a database that fails answers for no
+/// path.
+#[debug_handler]
+pub async fn references_of_several(
+    State(ctx): State<AppContext>,
+    body: std::result::Result<Json<MediaReferencesRequest>, JsonRejection>,
+) -> HandlerResult {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let library = library(&ctx)?;
+    let mut checked = Vec::with_capacity(request.paths.len());
+    let mut results: Vec<MediaReferencesResult> = request
+        .paths
+        .into_iter()
+        .map(|path| {
+            let refusal = match UploadsPath::parse(&path) {
+                Ok(parsed) => {
+                    checked.push(parsed);
+                    None
+                }
+                Err(error) => Some(invalid_path_envelope(PATHS_FIELD, error)),
+            };
+            MediaReferencesResult {
+                path,
+                references: None,
+                refusal,
+            }
+        })
+        .collect();
+    let answers = match references_of_each(&ctx.db, &library.media, &checked).await {
+        Ok(answers) => answers,
+        Err(error) => return relocate_error_response(error, PATHS_FIELD, ""),
+    };
+    // One answer for each path that passed the check above, in their order.
+    let asked = results.iter_mut().filter(|result| result.refusal.is_none());
+    for (result, answer) in asked.zip(answers) {
+        match answer {
+            Ok(found) => result.references = Some(reference_responses(found)?),
+            Err(error) => {
+                result.refusal = Some(ErrorEnvelope {
+                    field: None,
+                    ..relocate_refusal(error, PATHS_FIELD, "")?
+                });
+            }
+        }
+    }
+    Ok(format::json(MediaReferencesResponse { results })?)
+}
+
+/// The wire form of the records that name one entry, in their order.
+///
+/// - `references`: the records.
+///
+/// # Errors
+///
+/// As for [`reference_response`].
+fn reference_responses(references: Vec<Reference>) -> Result<Vec<MediaReferenceResponse>> {
+    references.into_iter().map(reference_response).collect()
 }
 
 /// The wire form of a record that names an entry.
@@ -513,21 +602,36 @@ pub async fn move_entry(
 /// An internal error (`500`) for a failure inside backend3 or on the
 /// volume.
 fn relocate_error_response(error: RelocateError, field: &str, name: &str) -> HandlerResult {
+    Ok(envelope_response(relocate_refusal(error, field, name)?))
+}
+
+/// The refusal that a [`RelocateError`] is, as an envelope.
+///
+/// - `error`, `field`, `name`: as for [`relocate_error_response`].
+///
+/// # Errors
+///
+/// As for [`relocate_error_response`].
+fn relocate_refusal(error: RelocateError, field: &str, name: &str) -> Result<ErrorEnvelope> {
     match error {
-        RelocateError::Path(error) => Ok(envelope_response(relocation_envelope(error))),
-        RelocateError::ExtensionChanged { extension } => Ok(envelope_response(
-            extension_changed_envelope(extension.as_deref()),
-        )),
-        RelocateError::InUse(records) => Ok(envelope_response(in_use_envelope(&records))),
-        RelocateError::Library(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
-        RelocateError::Library(LibraryError::NameTaken) => Ok(envelope_response(
-            name_conflict_envelope(ErrorCode::MediaNameTaken, field, name),
+        RelocateError::Path(error) => Ok(relocation_envelope(error)),
+        RelocateError::ExtensionChanged { extension } => {
+            Ok(extension_changed_envelope(extension.as_deref()))
+        }
+        RelocateError::InUse(records) => Ok(in_use_envelope(&records)),
+        RelocateError::Library(LibraryError::NotFound) => {
+            Ok(ErrorEnvelope::new(ErrorCode::NotFound))
+        }
+        RelocateError::Library(LibraryError::NameTaken) => Ok(name_conflict_envelope(
+            ErrorCode::MediaNameTaken,
+            field,
+            name,
         )),
         // As in `create_folder`: the database's own error, for its log line.
         RelocateError::Library(LibraryError::Entry(error)) | RelocateError::Query(error) => {
             Err(error.into())
         }
-        RelocateError::Library(error) => Err(Error::Message(error.to_string()).into()),
+        RelocateError::Library(error) => Err(Error::Message(error.to_string())),
     }
 }
 

@@ -11,6 +11,7 @@ import {
   parseMediaDeleteResult,
   parseMediaEntry,
   parseMediaReference,
+  parseMediaReferencesResult,
   parseMediaTrashEntry,
   type MediaUpload,
 } from "./media-handlers"
@@ -236,6 +237,43 @@ describe("parseMediaReference", () => {
   })
 })
 
+/** The refusal of an entry that is not there any more. */
+const GONE = {
+  error: "not_found",
+  description: "d",
+  field: null,
+  params: {},
+}
+
+describe("parseMediaReferencesResult", () => {
+  it("reads an entry with records, one without any and a refused one", () => {
+    const path = "uploads/a.pdf"
+    for (const value of [
+      { path, references: [POST, { ...POST, id: 8 }], refusal: null },
+      { path, references: [], refusal: null },
+      { path, references: null, refusal: GONE },
+    ]) {
+      expect(parseMediaReferencesResult({ ...value, extra: 1 }, path)).toEqual(
+        value
+      )
+    }
+  })
+
+  it("refuses another path, both records and a refusal, neither, and an unreadable record", () => {
+    const path = "uploads/a.pdf"
+    for (const value of [
+      { path: "uploads/b.pdf", references: [], refusal: null },
+      { path, references: [], refusal: GONE },
+      { path, references: null, refusal: null },
+      { path, references: null, refusal: {} },
+      { path, references: [POST, { ...POST, id: "7" }], refusal: null },
+      null,
+    ]) {
+      expect(parseMediaReferencesResult(value, path)).toBeUndefined()
+    }
+  })
+})
+
 describe("the rename, the move and the references", () => {
   it("read the references of one path, with the query's signal", async () => {
     const rows = [
@@ -266,6 +304,43 @@ describe("the rename, the move and the references", () => {
     await expect(
       dataProvider.getMediaReferences(MEDIA_RESOURCE, { path: "uploads/a" })
     ).rejects.toThrow("ra.notification.http_error")
+  })
+
+  it("read those of several paths in one request, with the query's signal", async () => {
+    const results = [
+      { path: "uploads/a.pdf", references: [POST], refusal: null },
+      { path: "uploads/nincs.pdf", references: null, refusal: GONE },
+    ]
+    const { fetch, dataProvider } = provider(200, { results })
+    const { signal } = new AbortController()
+    const paths = ["uploads/a.pdf", "uploads/nincs.pdf"]
+    await expect(
+      dataProvider.getManyMediaReferences(MEDIA_RESOURCE, { paths, signal })
+    ).resolves.toEqual({ data: results })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(String(url)).toBe("/api/admin/media/references")
+    expect(init?.method).toBe("POST")
+    expect(init?.signal).toBe(signal)
+    expect(JSON.parse(String(init?.body))).toEqual({ paths })
+  })
+
+  it("refuse an answer that does not tell of each path", async () => {
+    const paths = ["uploads/a.pdf", "uploads/b.pdf"]
+    const first = { path: "uploads/a.pdf", references: [], refusal: null }
+    for (const body of [
+      { results: [first] },
+      { results: [first, first] },
+      { results: "x" },
+      {},
+    ]) {
+      await expect(
+        provider(200, body).dataProvider.getManyMediaReferences(
+          MEDIA_RESOURCE,
+          { paths }
+        )
+      ).rejects.toThrow("ra.notification.http_error")
+    }
   })
 
   it("post a rename with exactly its two members and answer the entry", async () => {

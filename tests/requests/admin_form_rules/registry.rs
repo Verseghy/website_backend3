@@ -35,7 +35,10 @@ use backend3::{
         dishes::DishRequest,
         events::EventRequest,
         labels::LabelRequest,
-        media::{MediaDeleteRequest, MediaFolderRequest, MediaMoveRequest, MediaRenameRequest},
+        media::{
+            MediaDeleteRequest, MediaFolderRequest, MediaMoveRequest, MediaReferencesRequest,
+            MediaRenameRequest,
+        },
         menu_items::{MenuItemCreateRequest, MenuItemEditRequest, MenuItemMoveRequest},
         notices::NoticeRequest,
         pages::{PageEditRequest, PageRequest},
@@ -1243,12 +1246,39 @@ fn credentials() -> Vec<OtherWrite> {
     writes
 }
 
+/// The media library's requests that name entries by their paths alone.
+fn media_paths() -> Vec<OtherWrite> {
+    const PATHS: &str = "the paths of entries that the page shows, compared byte for byte \
+                         (domain::media_paths)";
+    vec![
+        json_write(
+            Method::POST,
+            "/media/move",
+            PATHS,
+            json!({"path": "uploads/docs/nincs", "folder": "uploads"}),
+            vec![("", members::<MediaMoveRequest>())],
+        ),
+        json_write(
+            Method::POST,
+            "/media/delete",
+            PATHS,
+            json!({"paths": ["uploads/docs/nincs"]}),
+            vec![("", members::<MediaDeleteRequest>())],
+        ),
+        json_write(
+            Method::POST,
+            "/media/references",
+            PATHS,
+            json!({"paths": ["uploads/docs/nincs"]}),
+            vec![("", members::<MediaReferencesRequest>())],
+        ),
+    ]
+}
+
 /// The steps of one record or of the library that carry no text of a person.
 fn steps() -> Vec<OtherWrite> {
     const STATE: &str = "a state step, which states only the version it is based on (ADR 0064)";
     const PLACE: &str = "a move: a place in the order, which the server brings into its range";
-    const PATHS: &str = "the paths of entries that the page shows, compared byte for byte \
-                         (domain::media_paths)";
     let mut writes = vec![
         json_write(
             Method::POST,
@@ -1271,20 +1301,6 @@ fn steps() -> Vec<OtherWrite> {
             json!({"index": 0}),
             vec![("", members::<BannerMoveRequest>())],
         ),
-        json_write(
-            Method::POST,
-            "/media/move",
-            PATHS,
-            json!({"path": "uploads/docs/nincs", "folder": "uploads"}),
-            vec![("", members::<MediaMoveRequest>())],
-        ),
-        json_write(
-            Method::POST,
-            "/media/delete",
-            PATHS,
-            json!({"paths": ["uploads/docs/nincs"]}),
-            vec![("", members::<MediaDeleteRequest>())],
-        ),
         OtherWrite {
             sent_to: Some("/api/admin/canteen-weeks/2026/40".to_owned()),
             ..json_write(
@@ -1305,6 +1321,7 @@ fn steps() -> Vec<OtherWrite> {
             )
         },
     ];
+    writes.extend(media_paths());
     for step in ["deactivate", "activate"] {
         writes.push(json_write(
             Method::POST,
