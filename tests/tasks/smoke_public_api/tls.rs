@@ -109,6 +109,10 @@ fn serve(
     identity: (CertificateDer<'static>, PrivateKeyDer<'static>),
     answers: Vec<Vec<u8>>,
 ) -> (u16, JoinHandle<Vec<String>>) {
+    #[expect(
+        deprecated,
+        reason = "the server takes the ring that the client under test uses"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

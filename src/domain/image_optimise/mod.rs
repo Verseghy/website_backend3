@@ -101,7 +101,7 @@ pub use webp::optimise_webp;
 /// ADR 0033 §6 keeps are held to the same totals.
 ///
 /// The value is webpx's default `max_frames` for untrusted input
-/// (`webpx@0.4.1:src/limits.rs`), which the maintainer accepted for WebP as
+/// (`webpx@0.5.1:src/limits.rs`), which the maintainer accepted for WebP as
 /// built (decision D79). The WebP and GIF optimisers count the frames while
 /// they walk the file and stop at the one that passes a limit, so a file
 /// that declares millions of frames costs no memory for them.

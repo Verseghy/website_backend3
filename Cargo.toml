@@ -372,7 +372,7 @@ crc32fast = "1"
 # decodes each animation frame. The tests add `animation` (below). The
 # metadata layer (`icc`) is not used: src/domain/image_optimise/webp/ writes
 # the container.
-webpx = { version = "0.4.1", default-features = false, features = [
+webpx = { version = "0.5.1", default-features = false, features = [
   "decode",
   "encode",
   "std",
