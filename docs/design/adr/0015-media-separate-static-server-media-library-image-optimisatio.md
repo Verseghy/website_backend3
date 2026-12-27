@@ -257,6 +257,8 @@ Editorial note (2026-12-21, under [ADR 0001](0001-record-architecture-decisions.
   - **What stays unread** is the other plain text, a notice's message or a post's short description for example: D366 names the three places above.
   - **The cost.** The dialog of several entries reads the list once for each, 100 at most. Each of the small tables is one query more, and every query for links first asks whether the text holds any address of the library, so that the many patterns of a plain text run on few rows. The posts' bodies are nearly all of the cost, and the same check spares every body without such an address: with 2,500 invented posts, half of them without one, the posts' query took a little more than half the time that it took before, and the three new queries together about a hundredth of that. The share of events with an address decides their cost, since only those are compared with every pattern: for 2,000 invented events the query took about 5 ms with one such event in 100, and about 95 ms with one in four.
 
+    Editorial note (2026-12-27, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the cost as built since then. The dialog of several entries asks once for all of them, and each text is read once for the whole question ([ADR 0110](0110-deleting-several-media-library-entries-at-once.md) §3, the second note). PostgreSQL gives only the texts with an address of the library, and backend3 compares their addresses with the entries itself, so no text runs through many patterns any more. What is listed is the same.
+
 ### 6. Upload rules
 
 | Rule | Value |

@@ -462,22 +462,24 @@ mod tests {
     /// the delete of several selected labels show (parity LBL-04, ADR 0011
     /// §3), and the records that name a media library entry, which the
     /// delete's question shows as the rename's and the move's do (ADR
-    /// 0015 §5, References). They ask what the delete asks, so they serve its
-    /// action for the access map; [`routes_of`] leaves them out, and
+    /// 0015 §5, References), or each of several entries, which is a `POST`
+    /// for its paths alone and changes nothing. They ask what the delete
+    /// asks, so they serve its action for the access map; [`routes_of`]
+    /// leaves them out, and
     /// `only_the_known_reads_serve_a_step_without_taking_it` holds the list
     /// to the table.
-    const QUESTION_READS: [(&str, &str); 3] = [
-        ("/api/admin/labels/{id}/usage", "labels"),
-        ("/api/admin/labels/usage", "labels"),
-        ("/api/admin/media/references", "media"),
+    const QUESTION_READS: [(&str, &str, &str); 4] = [
+        ("GET", "/api/admin/labels/{id}/usage", "labels"),
+        ("GET", "/api/admin/labels/usage", "labels"),
+        ("GET", "/api/admin/media/references", "media"),
+        ("POST", "/api/admin/media/references", "media"),
     ];
 
     /// Whether `route` is one of the [`QUESTION_READS`].
     fn is_question_read(route: &AdminRoute) -> bool {
-        *route.method() == axum::http::Method::GET
-            && QUESTION_READS
-                .iter()
-                .any(|(path, _)| *path == route.path().as_str())
+        QUESTION_READS
+            .iter()
+            .any(|(method, path, _)| *route.method() == *method && *path == route.path())
     }
 
     /// The type with a trash called `resource`.
@@ -522,10 +524,12 @@ mod tests {
             AccessAction::Purge,
         ];
         // Every read that serves a step of a type with a trash is one of
-        // them, so a new one is a decision of its own, not hidden here.
+        // them, so a new one is a decision of its own, not hidden here. A
+        // `POST` that is not among them is taken for a step, whose routes the
+        // next test holds to the table.
         let reads: Vec<(String, Requirement)> = table()
             .iter()
-            .filter(|route| *route.method() == axum::http::Method::GET)
+            .filter(|route| *route.method() == axum::http::Method::GET || is_question_read(route))
             .filter(|route| {
                 REGISTRY
                     .iter()
@@ -536,7 +540,7 @@ mod tests {
         // Each asks what its type's delete asks, and serves the delete only.
         let expected: Vec<(String, Requirement)> = QUESTION_READS
             .iter()
-            .map(|(path, resource)| {
+            .map(|(_, path, resource)| {
                 let delete_requires = routes_of(kind_of(resource), AccessAction::Delete)
                     .first()
                     .map_or_else(
@@ -547,11 +551,11 @@ mod tests {
             })
             .collect();
         assert_eq!(reads, expected);
-        for (path, resource) in QUESTION_READS {
+        for (method, path, resource) in QUESTION_READS {
             let kind = kind_of(resource);
             let route = table()
                 .into_iter()
-                .find(|route| *route.method() == axum::http::Method::GET && route.path() == path)
+                .find(|route| *route.method() == *method && route.path() == path)
                 .unwrap_or_else(|| panic!("{path} is in the table"));
             assert!(serves(&route, kind, AccessAction::Delete), "{path}");
             assert!(!serves(&route, kind, AccessAction::Restore), "{path}");

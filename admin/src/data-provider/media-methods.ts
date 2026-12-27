@@ -9,8 +9,9 @@
  *
  * The dialogs of „Átnevezés”, „Áthelyezés” and „Törlés” read the references
  * when they open, so that they warn with the places of the moment, „Ez a
- * fájl N helyen szerepel.”, or say that a record keeps the file. Release 1
- * rewrites no link.
+ * fájl N helyen szerepel.”, or say that a record keeps the file. The delete
+ * of several entries reads theirs in one request, `getManyMediaReferences`,
+ * for which the server reads its records once. Release 1 rewrites no link.
  *
  * The delete of entries is here too (ADR 0111, ADR 0110): ra-core's
  * `delete` and `deleteMany` take a record's id and answer the record, while
@@ -25,11 +26,13 @@ import type { MediaDeleteResult } from "@/bindings/MediaDeleteResult"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaMoveRequest } from "@/bindings/MediaMoveRequest"
 import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
+import type { MediaReferencesResult } from "@/bindings/MediaReferencesResult"
 import type { MediaRenameRequest } from "@/bindings/MediaRenameRequest"
 
 /** The names of the methods. */
 export const MEDIA_METHODS = [
   "getMediaReferences",
+  "getManyMediaReferences",
   "renameMedia",
   "moveMedia",
   "deleteMedia",
@@ -56,6 +59,27 @@ export interface MediaReferencesParams {
   readonly path: string
   /** Ends the request, and its wait for the sign-in. */
   readonly signal?: AbortSignal
+}
+
+/** What {@link MediaMethods.getManyMediaReferences} takes. */
+export interface ManyMediaReferencesParams {
+  /** The paths of the files and folders, 1 to 100. */
+  readonly paths: readonly string[]
+  /** Ends the request, and its wait for the sign-in. */
+  readonly signal?: AbortSignal
+}
+
+/**
+ * The records that name one path of several, or why it has no list: the
+ * `MediaReferencesResult` binding, whose refusal may have a code that this
+ * build does not know.
+ */
+export interface MediaReferencesOutcome extends Omit<
+  MediaReferencesResult,
+  "refusal"
+> {
+  /** Why the path has no list, or `null` when it has one. */
+  readonly refusal: ReceivedErrorEnvelope | null
 }
 
 /** What {@link MediaMethods.renameMedia} takes. */
@@ -86,6 +110,16 @@ export interface MediaMethods {
     resource: string,
     params: MediaReferencesParams
   ) => Promise<{ data: MediaReferenceResponse[] }>
+  /**
+   * The same for each of several files and folders, in one request, one
+   * outcome per path, in their order: its records, or its refusal, such as
+   * `not_found` for an entry that somebody else has deleted, which leaves
+   * the others their records. Writes nothing.
+   */
+  getManyMediaReferences: (
+    resource: string,
+    params: ManyMediaReferencesParams
+  ) => Promise<{ data: MediaReferencesOutcome[] }>
   /**
    * Renames the file or folder in its folder and answers it under its new
    * path. A file keeps its extension; no link to it is rewritten.

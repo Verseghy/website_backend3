@@ -80,7 +80,7 @@ use crate::{
         list::{ListResponse, list_query_error_envelope},
         media::{
             MediaDeleteRequest, MediaDeleteResponse, MediaDeleteResult, MediaKind,
-            MediaTrashEntryResponse, delete_refusal_envelope, invalid_path_envelope,
+            MediaTrashEntryResponse, PATHS_FIELD, delete_refusal_envelope, invalid_path_envelope,
             restore_folder_missing_envelope, restore_taken_envelope,
         },
     },
@@ -94,9 +94,6 @@ use crate::{
 /// role (ADR 0011 §6: "Restoring a file needs `manage media`; deleting it
 /// permanently before the purge needs the `admin` role (section 8).").
 pub const PURGE: Requirement = Requirement::AdminRole;
-
-/// The request member that names the entries to delete.
-pub const PATHS_FIELD: &str = "paths";
 
 /// `GET /api/admin/media/trash`: the items in the media trash, the latest
 /// deletion first, each with its former path and when and by whom it was

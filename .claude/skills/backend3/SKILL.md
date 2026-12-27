@@ -2182,11 +2182,13 @@ research: DECISIONS R68 (D314), R70 (D332)). A new table needs all of these:
   `admin/src/i18n/hu.ts`).
 
 A column that only links to files, as `menu_items.link` or
-`events.description` does, joins `references_of` alone, which the dialogs warn
-from and no step asks (ADR 0015 §5; research: DECISIONS R81 (D366)): one call
-of `linking` with the patterns of `domain::media_references` for how the
-column holds an address (`like_patterns` for HTML, `link_patterns` for a bare
-link, `text_patterns` for plain text), a `ReferenceTable` and a
+`events.description` does, joins `naming_each` alone, the read behind
+`references_of` and `references_of_each`, which the dialogs warn from and no
+step asks (ADR 0015 §5; research: DECISIONS R81 (D366)): one call of
+`add_linking` with the `EntryFinder` of `domain::media_references` for how the
+column holds an address (`Held::Body` for HTML, `Held::Link` for a bare link,
+`Held::Text` for plain text), so that its texts are read once however many
+entries are asked about, a `ReferenceTable` and a
 `MediaReferenceResource` for a new table, and its line in
 `media.references.<resource>`. `blocks` is then `false`; a table that is there
 for both reasons, as `banners` is, has a text for each (`bannerKey` in

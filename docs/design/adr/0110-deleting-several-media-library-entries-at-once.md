@@ -37,6 +37,13 @@ ADR 0056 §3 holds as it is: the question gives the number of entries (or the pa
 
 Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the question names menu items beside posts and pages, and names apart the entries that stay because a Diáktoll issue or a partner banner names them (research: DECISIONS R68 (D314), R70 (D332); [ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md) §5, the note on "References"). It counts notices, partner banners' own links and events among the places of the others (research: DECISIONS R81 (D366)).
 
+Editorial note (2026-12-27, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6), the question for many entries as built. Nothing that this ADR decides changes: the editor sees the same lists, and the delete is the same request.
+
+- **One read for all ticked entries.** The question is one request, `POST /api/admin/media/references` with `{"paths": [...]}`, 1 to 100 paths as the delete's, for `manage media`; any other body is `422 invalid_body`. The server reads the texts of posts, pages, menu items, notices, partner banners and events once for all of them, one row after the other, and looks each address of the library that it finds up among the entries (`models::media_library::references`). So a hundred entries cost about what one costs, and hold one connection of the pool at a time.
+- **A `POST` that changes nothing.** A hundred paths with every accent encoded can be longer than an address may be. The route writes no activity entry.
+- **One result per path.** The answer is `200` with `{"path", "references", "refusal"}` for each path, in the request's order: what `GET /api/admin/media/references?path=` lists for the path, which the dialogs of one entry go on asking, or why there is no list. An entry that somebody else has deleted meanwhile is `not_found` there, and the others still get their lists; the dialog says that it could not look at every entry, as it did before.
+- What is said below of up to 100 requests, under Consequences and under Alternatives, is how the question was built first.
+
 ### 4. What this amends
 
 | Amended text of ADR 0056 | Change |
@@ -46,7 +53,7 @@ Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.
 ## Consequences
 
 - Positive: clearing out a folder takes one question, and one click undoes it.
-- Negative: the question reads the references of each ticked entry, up to 100 requests, before its button acts.
+- Negative: the question reads the references of each ticked entry, up to 100 requests, before its button acts (one request since 2026-12-27; the second note in section 3).
 - What must be true in code and tests:
   - both routes ask for `manage media` and never for `view logs`;
   - a refused entry changes nothing and writes no entry, and the entries around it move;
@@ -58,7 +65,7 @@ Editorial note (2026-12-22, under [ADR 0001](0001-record-architecture-decisions.
 |---|---|---|
 | One entry at a time | research: DECISIONS R46 (D202) | Not chosen: "Yes, files too". |
 | The global trash's restore as the undo | ADR 0056 | It asks for `view logs`, which an editor may not have. |
-| One reference read for all ticked entries | this ADR | The references route takes one path; a route for several is a change of its own, which the number of ticked entries does not yet need. |
+| One reference read for all ticked entries | this ADR | The references route takes one path; a route for several is a change of its own, which the number of ticked entries does not yet need. Built on 2026-12-27; the second note in section 3. |
 
 ## References
 

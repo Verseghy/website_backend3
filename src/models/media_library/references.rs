@@ -65,17 +65,37 @@
 //! name every variant, so the code does not compile until the new one has its
 //! error code (`controllers::admin::media_library::in_use_envelope`) and its
 //! resource in the list; its label is made in [`holders`], beside its row.
-//! Another column that only links to library files joins [`references_of`].
+//! Another column that only links to library files joins [`naming_each`].
 //!
-//! **What the list costs.** A `LIKE` with a wildcard at its start reads every
-//! row, and the delete of several entries asks for the list once per entry,
-//! 100 at most (ADR 0110). The posts' bodies are nearly all of that cost. The
-//! menu items, the notices, the banners and the events are few and short, so
-//! each has a plain query of its own; [`names_any`] keeps the many patterns
-//! of an event's description away from the rows that hold no address of the
-//! library, and most bodies too.
+//! **What the list costs.** One question reads each text once, on one
+//! connection at a time, whether it is about one entry or about the hundred
+//! that a delete takes at most (ADR 0110): one query for each table, and two
+//! for the banners, by their image and by their link. [`references_of_each`]
+//! is that read, and [`references_of`] asks it for a single entry. PostgreSQL
+//! gives only the texts that hold an address of the library at all
+//! (`media_references::library_pattern`), and
+//! `media_references::EntryFinder` compares the addresses in each with those
+//! of all entries. The posts' bodies are nearly all of that cost, so the rows
+//! arrive one by one and no more than one body is held at a time. The SQL
+//! could compare the addresses too, with a `LIKE` for each spelling and end,
+//! but PostgreSQL reads a long body back from its compressed storage for
+//! every one of them, which took longer for one accented name than this read
+//! takes for a hundred.
+//!
+//! **No bound of its own.** The home page's figures and the public searches
+//! hold back what runs of them at a time (`crate::models::dashboard`,
+//! ADR 0130), because each opening of a page and each search asks again. This
+//! question is asked once, when somebody opens a dialog, by an account with
+//! `manage media`, and it holds one connection of the pool for the time of one
+//! read. sqlx sends PostgreSQL no cancel request, so the statement of a
+//! question that is given up goes on and keeps its connection until it has
+//! ended, which is at most the rest of that one read, whatever the number of
+//! entries.
+
+use std::slice;
 
 use chrono::NaiveDate;
+use futures_util::TryStreamExt as _;
 use loco_rs::model::{ModelError, ModelResult};
 use rustix::fs::FileType;
 use sea_orm::{
@@ -84,7 +104,7 @@ use sea_orm::{
 };
 
 use super::{
-    Volume, file_head_blocking,
+    LibraryError, Volume, file_head_blocking,
     relocate::{RelocateError, blocking_relocate, open_entry, parent_of},
     trash::{HeldItem, TrashError},
 };
@@ -93,8 +113,8 @@ use crate::{
         budapest,
         media_paths::UploadsPath,
         media_references::{
-            Named, banner_label, below_pattern, issue_label, library_pattern, like_patterns,
-            link_patterns, names_path, text_patterns,
+            EntryFinder, Held, Named, banner_label, below_pattern, issue_label, library_pattern,
+            names_path,
         },
         trash::{Dependents, MAX_NAMED_DEPENDENTS},
     },
@@ -232,45 +252,65 @@ fn banner_reference(banner: banners::Model, blocks: bool) -> Reference {
     }
 }
 
-/// The condition that `column` holds the path of `path` or of a file below
-/// it: `media_references::names_path`, in SQL.
+/// The condition that `column` holds one of `paths` or the path of a file
+/// below one: `media_references::names_path`, in SQL.
 ///
 /// - `column`: a column of a library file's path.
-/// - `path`: the entry's path.
-fn holds_path<C: ColumnTrait>(column: C, path: &UploadsPath) -> Condition {
-    Condition::any()
-        .add(column.eq(path.as_str()))
-        .add(column.like(LikeExpr::new(below_pattern(path)).escape('\\')))
+/// - `paths`: the entries' paths.
+fn holds_path<C: ColumnTrait>(column: C, paths: &[UploadsPath]) -> Condition {
+    paths.iter().fold(Condition::any(), |condition, path| {
+        condition
+            .add(column.eq(path.as_str()))
+            .add(column.like(LikeExpr::new(below_pattern(path)).escape('\\')))
+    })
 }
 
 /// The Diáktoll issues, then the partner banners, live and in the trash, that
-/// name the entry at `path` or a file below it, each by id: the one read
-/// behind every refusal and the admin's list. A step takes it through
-/// [`check_unused`], and a permanent delete, which has the volume to ask too,
-/// hands it to [`check_item_unneeded`].
+/// name the entry at `path` or a file below it, each by id. A step takes them
+/// through [`check_unused`], and a permanent delete, which has the volume to
+/// ask too, hands them to [`check_item_unneeded`].
 ///
 /// - `db`: the connection or transaction to read with.
 /// - `path`: the entry's path; that of a trashed item for its purge.
 ///
 /// # Errors
 ///
-/// [`ModelError::DbErr`] when a query fails, and [`ModelError::Any`] when an
-/// issue's stored date is no Budapest midnight, which its CHECK refuses.
+/// As for [`holders_of_any`].
 pub(super) async fn holders(
     db: &impl ConnectionTrait,
     path: &UploadsPath,
 ) -> ModelResult<Vec<Holder>> {
+    holders_of_any(db, slice::from_ref(path)).await
+}
+
+/// The Diáktoll issues, then the partner banners, live and in the trash, that
+/// name one of the entries at `paths` or a file below one, each by id: the
+/// one read behind every refusal, which asks about one entry ([`holders`]),
+/// and the admin's list, which may ask about several.
+///
+/// - `db`: the connection or transaction to read with.
+/// - `paths`: the entries' paths, at least one ([`naming_each`] reads nothing
+///   for none).
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when a query fails, and [`ModelError::Any`] when an
+/// issue's stored date is no Budapest midnight, which its CHECK refuses.
+async fn holders_of_any(
+    db: &impl ConnectionTrait,
+    paths: &[UploadsPath],
+) -> ModelResult<Vec<Holder>> {
     let issues = diaktoll_issues::Entity::find()
         .filter(
             Condition::any()
-                .add(holds_path(diaktoll_issues::Column::Pdf, path))
-                .add(holds_path(diaktoll_issues::Column::CoverImage, path)),
+                .add(holds_path(diaktoll_issues::Column::Pdf, paths))
+                .add(holds_path(diaktoll_issues::Column::CoverImage, paths)),
         )
         .order_by_asc(diaktoll_issues::Column::Id)
         .all(db)
         .await?;
     let shown = banners::Entity::find()
-        .filter(holds_path(banners::Column::Image, path))
+        .filter(holds_path(banners::Column::Image, paths))
         .order_by_asc(banners::Column::Id)
         .all(db)
         .await?;
@@ -292,7 +332,7 @@ pub(super) async fn holders(
             },
             paths: std::iter::once(issue.pdf)
                 .chain(issue.cover_image)
-                .filter(|stored| names_path(stored, path))
+                .filter(|stored| paths.iter().any(|path| names_path(stored, path)))
                 .collect(),
         });
     }
@@ -419,68 +459,201 @@ fn needs_item(
         && file_head_blocking(volume, &stored, 0)?.is_none())
 }
 
-/// The condition that `column` matches one of `patterns`, `LIKE` patterns
-/// whose escape character is `\`.
+/// Adds the records of a table, live and in the trash, to the list of each
+/// entry that their text names, by id.
 ///
-/// It asks for `media_references::library_pattern` too, which every pattern
-/// implies. PostgreSQL checks the cheaper of two conditions first, so a row
-/// without any address of the library costs one `LIKE` and not one per
-/// pattern, each of which would read a long body back from its compressed
-/// storage again.
-///
-/// - `column`: the column of a body, a link or a plain text.
-/// - `patterns`: the patterns of `media_references::like_patterns`,
-///   `link_patterns` or `text_patterns`.
-fn names_any<C: ColumnTrait>(column: C, patterns: &[String]) -> Condition {
-    let any = patterns
-        .iter()
-        .fold(Condition::any(), |condition, pattern| {
-            condition.add(column.like(LikeExpr::new(pattern.as_str()).escape('\\')))
-        });
-    Condition::all()
-        .add(column.like(library_pattern()))
-        .add(any)
-}
-
-/// The records of `table`, live and in the trash, whose `text` matches one
-/// of `patterns`, by id.
+/// The rows are read one by one, and each is dropped before the next: the
+/// text may be a post's whole body.
 ///
 /// - `db`: the database.
 /// - `table`: the table, for the answer.
 /// - `columns`: the columns of `E`: the id, the title or name, the text that
-///   may name the entry, and `deleted_at`.
-/// - `patterns`: as for [`names_any`].
+///   may name an entry, and `deleted_at`.
+/// - `finder`: finds the entries in such a text.
+/// - `found`: the lists, one for each entry of `finder`, in its order.
 ///
 /// # Errors
 ///
 /// [`ModelError::DbErr`] when the query fails.
-async fn linking<E: EntityTrait>(
+async fn add_linking<E: EntityTrait>(
     db: &DatabaseConnection,
     table: ReferenceTable,
     [id, title, text, deleted_at]: [E::Column; 4],
-    patterns: &[String],
-) -> ModelResult<Vec<Reference>> {
-    let rows: Vec<(i64, String, bool)> = E::find()
+    finder: &EntryFinder,
+    found: &mut [Vec<Reference>],
+) -> ModelResult<()> {
+    let mut rows = E::find()
         .select_only()
         .column(id)
         .column(title)
+        .column(text)
         .expr(deleted_at.is_not_null())
-        .filter(names_any(text, patterns))
+        .filter(text.like(library_pattern()))
         .order_by_asc(id)
-        .into_tuple()
+        .into_tuple::<(i64, String, String, bool)>()
+        .stream(db)
+        .await?;
+    while let Some((id, title, text, trashed)) = rows.try_next().await? {
+        for entry in finder.named_in(&text) {
+            found[entry].push(Reference {
+                table,
+                id,
+                title: title.clone(),
+                date: None,
+                place: None,
+                trashed,
+                blocks: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The records that name each of `entries`, in the order of
+/// [`references_of`]; one list for each entry, in their order.
+///
+/// - `db`: the database, asked with one query after the other.
+/// - `entries`: the entries, each below `uploads/`, and what each is. Nothing
+///   is read for none.
+///
+/// # Errors
+///
+/// As for [`holders_of_any`].
+async fn naming_each(
+    db: &DatabaseConnection,
+    entries: &[(UploadsPath, Named)],
+) -> ModelResult<Vec<Vec<Reference>>> {
+    let mut found = vec![Vec::new(); entries.len()];
+    if entries.is_empty() {
+        return Ok(found);
+    }
+    let paths: Vec<UploadsPath> = entries.iter().map(|(path, _)| path.clone()).collect();
+    for holder in holders_of_any(db, &paths).await? {
+        for (path, list) in paths.iter().zip(&mut found) {
+            if holder.paths.iter().any(|stored| names_path(stored, path)) {
+                list.push(holder.reference.clone());
+            }
+        }
+    }
+    let bodies = EntryFinder::new(Held::Body, entries);
+    {
+        use posts::Column::{Content, DeletedAt, Id, Title};
+        let columns = [Id, Title, Content, DeletedAt];
+        add_linking::<posts::Entity>(db, ReferenceTable::Posts, columns, &bodies, &mut found)
+            .await?;
+    }
+    {
+        use pages::Column::{Content, DeletedAt, Id, Title};
+        let columns = [Id, Title, Content, DeletedAt];
+        add_linking::<pages::Entity>(db, ReferenceTable::Pages, columns, &bodies, &mut found)
+            .await?;
+    }
+    let links = EntryFinder::new(Held::Link, entries);
+    {
+        use menu_items::Column::{DeletedAt, Id, Link, Name};
+        let table = ReferenceTable::MenuItems;
+        let columns = [Id, Name, Link, DeletedAt];
+        add_linking::<menu_items::Entity>(db, table, columns, &links, &mut found).await?;
+    }
+    {
+        use notices::Column::{DeletedAt, Id, Link, Message};
+        let columns = [Id, Message, Link, DeletedAt];
+        add_linking::<notices::Entity>(db, ReferenceTable::Notices, columns, &links, &mut found)
+            .await?;
+    }
+    // Whole rows, for the place that names a banner in its list.
+    let linked = banners::Entity::find()
+        .filter(banners::Column::Link.like(library_pattern()))
+        .order_by_asc(banners::Column::Id)
         .all(db)
         .await?;
-    Ok(rows
+    for banner in linked {
+        let named = links.named_in(&banner.link);
+        let reference = banner_reference(banner, false);
+        for entry in named {
+            found[entry].push(reference.clone());
+        }
+    }
+    let texts = EntryFinder::new(Held::Text, entries);
+    {
+        use events::Column::{DeletedAt, Description, Id, Title};
+        let columns = [Id, Title, Description, DeletedAt];
+        add_linking::<events::Entity>(db, ReferenceTable::Events, columns, &texts, &mut found)
+            .await?;
+    }
+    Ok(found)
+}
+
+/// What the entry at `path` is.
+///
+/// - `volume`: the media root.
+/// - `path`: the entry.
+///
+/// # Errors
+///
+/// As for [`references_of`], without the query's.
+fn kind_blocking(volume: &Volume, path: &UploadsPath) -> Result<Named, RelocateError> {
+    let dir = volume.open(volume.open_root()?, &parent_of(path)?)?;
+    let (_, stat) = open_entry(volume, &dir, path)?;
+    Ok(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => Named::Folder,
+        _ => Named::File,
+    })
+}
+
+/// For each of `paths` what [`references_of`] answers for it, in their
+/// order, from one read for all of them (the module documentation says what
+/// it costs).
+///
+/// A path that has no answer of its own, because it is `uploads` itself or
+/// because nothing is there any more, does not take the others theirs.
+///
+/// - `db`: the database.
+/// - `media`: the media settings; `root` is used.
+/// - `paths`: the entries, each below `uploads/`; one may be there twice. The
+///   caller bounds how many (ADR 0110 §2). The database is not asked when
+///   none of them has an answer.
+///
+/// # Errors
+///
+/// For one path, [`RelocateError::Path`] or [`RelocateError::Library`] with
+/// [`LibraryError::NotFound`], as for [`references_of`]; for the whole
+/// question, its other errors, since a volume or a database that fails
+/// answers for no entry.
+pub async fn references_of_each(
+    db: &DatabaseConnection,
+    media: &MediaSettings,
+    paths: &[UploadsPath],
+) -> Result<Vec<Result<Vec<Reference>, RelocateError>>, RelocateError> {
+    let root = media.root.clone();
+    let asked = paths.to_vec();
+    let kinds = blocking_relocate(move || {
+        let volume = Volume { root };
+        asked
+            .iter()
+            .map(|path| match kind_blocking(&volume, path) {
+                Ok(named) => Ok(Ok(named)),
+                Err(
+                    refused @ (RelocateError::Path(_)
+                    | RelocateError::Library(LibraryError::NotFound)),
+                ) => Ok(Err(refused)),
+                Err(failed) => Err(failed),
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    let entries: Vec<(UploadsPath, Named)> = paths
+        .iter()
+        .zip(&kinds)
+        .filter_map(|(path, kind)| kind.as_ref().ok().map(|named| (path.clone(), *named)))
+        .collect();
+    let mut found = naming_each(db, &entries)
+        .await
+        .map_err(RelocateError::Query)?
+        .into_iter();
+    Ok(kinds
         .into_iter()
-        .map(|(id, title, trashed)| Reference {
-            table,
-            id,
-            title,
-            date: None,
-            place: None,
-            trashed,
-            blocks: false,
-        })
+        .map(|kind| kind.map(|_| found.next().unwrap_or_default()))
         .collect())
 }
 
@@ -491,8 +664,9 @@ async fn linking<E: EntityTrait>(
 /// partner banners by the link behind them and the events, each by id. A
 /// banner whose image and link both name it is there twice.
 ///
-/// Its name is no method's of the standard library, for the architecture
-/// test of the public API (`super::trash::find_trashed_path` says why).
+/// It is [`references_of_each`] for a single entry. Its name is no method's
+/// of the standard library, for the architecture test of the public API
+/// (`super::trash::find_trashed_path` says why).
 ///
 /// - `db`: the database.
 /// - `media`: the media settings; `root` is used.
@@ -502,75 +676,17 @@ async fn linking<E: EntityTrait>(
 ///
 /// [`RelocateError::Path`] for `uploads` itself, which the library cannot
 /// rename or move, [`RelocateError::Library`] with
-/// [`LibraryError::NotFound`](super::LibraryError::NotFound) when there is no
-/// such entry, or it is reached through a symbolic link, or with
-/// [`LibraryError::Storage`](super::LibraryError::Storage) when the volume
+/// [`LibraryError::NotFound`] when there is no such entry, or it is reached
+/// through a symbolic link, or with [`LibraryError::Storage`] when the volume
 /// fails, and [`RelocateError::Query`] when a query fails.
 pub async fn references_of(
     db: &DatabaseConnection,
     media: &MediaSettings,
     path: &UploadsPath,
 ) -> Result<Vec<Reference>, RelocateError> {
-    let root = media.root.clone();
-    let entry = path.clone();
-    let named = blocking_relocate(move || {
-        let volume = Volume { root };
-        let dir = volume.open(volume.open_root()?, &parent_of(&entry)?)?;
-        let (_, stat) = open_entry(&volume, &dir, &entry)?;
-        Ok(match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => Named::Folder,
-            _ => Named::File,
-        })
-    })
-    .await?;
-    let bodies = like_patterns(path, named);
-    let links = link_patterns(path, named);
-    let texts = text_patterns(path, named);
-    let read = async {
-        let mut found: Vec<Reference> = holders(db, path)
-            .await?
-            .into_iter()
-            .map(|holder| holder.reference)
-            .collect();
-        found.extend({
-            use posts::Column::{Content, DeletedAt, Id, Title};
-            let columns = [Id, Title, Content, DeletedAt];
-            linking::<posts::Entity>(db, ReferenceTable::Posts, columns, &bodies).await?
-        });
-        found.extend({
-            use pages::Column::{Content, DeletedAt, Id, Title};
-            let columns = [Id, Title, Content, DeletedAt];
-            linking::<pages::Entity>(db, ReferenceTable::Pages, columns, &bodies).await?
-        });
-        found.extend({
-            use menu_items::Column::{DeletedAt, Id, Link, Name};
-            let columns = [Id, Name, Link, DeletedAt];
-            linking::<menu_items::Entity>(db, ReferenceTable::MenuItems, columns, &links).await?
-        });
-        found.extend({
-            use notices::Column::{DeletedAt, Id, Link, Message};
-            let columns = [Id, Message, Link, DeletedAt];
-            linking::<notices::Entity>(db, ReferenceTable::Notices, columns, &links).await?
-        });
-        // Whole rows, for the place that names a banner in its list.
-        let linked = banners::Entity::find()
-            .filter(names_any(banners::Column::Link, &links))
-            .order_by_asc(banners::Column::Id)
-            .all(db)
-            .await?;
-        found.extend(
-            linked
-                .into_iter()
-                .map(|banner| banner_reference(banner, false)),
-        );
-        found.extend({
-            use events::Column::{DeletedAt, Description, Id, Title};
-            let columns = [Id, Title, Description, DeletedAt];
-            linking::<events::Entity>(db, ReferenceTable::Events, columns, &texts).await?
-        });
-        ModelResult::Ok(found)
-    };
-    read.await.map_err(RelocateError::Query)
+    let mut each = references_of_each(db, media, slice::from_ref(path)).await?;
+    // One answer for the one path.
+    each.swap_remove(0)
 }
 
 #[cfg(test)]

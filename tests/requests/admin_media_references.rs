@@ -4,9 +4,11 @@
 //! research: DECISIONS R68 (D314), R70 (D332), R81 (D366); parity FILE-01,
 //! NEW-05): the `409` of the rename, the move, the delete, the permanent
 //! delete and the global trash's, with the records in its params, and the
-//! list that tells the dialogs of it before. The bodies of
+//! list that tells the dialogs of it before, for one entry and for the ones
+//! that a delete takes together (ADR 0110 §3). The bodies of
 //! posts and pages are in `admin_media_relocate.rs`, and the matching has its
-//! own tests (`tests/models/media_library_references.rs`). Every record is
+//! own tests (`tests/models/media_library_references.rs`,
+//! `media_library_references_each.rs`). Every record is
 //! invented and every test has a media volume of its own.
 
 use std::fs;
@@ -38,6 +40,9 @@ const MOVE: &str = "/api/admin/media/move";
 
 /// The delete.
 const DELETE: &str = "/api/admin/media/delete";
+
+/// The list, of one entry with `GET` and of several with `POST`.
+const REFERENCES: &str = "/api/admin/media/references";
 
 /// An issue of 2026-12-14 with the id 40, whose PDF is
 /// `uploads/diaktoll/tel.pdf`.
@@ -290,6 +295,126 @@ async fn the_references_list_notices_banner_links_and_events_as_a_warning() {
                 "{path}"
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn several_entries_are_each_answered_as_one_is() {
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let uploads = volume.settings().root.join("uploads");
+        fs::create_dir_all(uploads.join("diaktoll")).expect("create");
+        for file in ["diaktoll/tel.pdf", "docs/logó.png", "a.pdf"] {
+            fs::write(uploads.join(file), file).expect("write");
+        }
+        for sql in [ISSUE, LINKS] {
+            write(&ctx, sql).await;
+        }
+        // As for one entry, an account that may open none of these records
+        // sees their names.
+        let manager = [Permission::ManageMedia];
+        let user = account_with(&ctx, "mediatar@example.test", &[], &manager, |_| {}).await;
+        let paths = [
+            "uploads/docs/logó.png",
+            // Deleted by somebody else since it was ticked, no path of the
+            // library, and one that no delete takes.
+            "uploads/nincs.pdf",
+            "uploads/diaktoll/tel.pdf",
+            "posts_images/a.jpg",
+            "uploads",
+            "uploads/a.pdf",
+            "uploads/docs",
+        ];
+        let body = json!({ "paths": paths });
+        let response = post_json(&server, &ctx, REFERENCES, &user, &body).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let body = response.json::<Value>();
+        let results = body["results"].as_array().expect("results");
+        assert_eq!(results.len(), paths.len(), "{body}");
+        let mut listed = Vec::new();
+        for (path, result) in paths.into_iter().zip(results) {
+            assert_eq!(result["path"], path, "{result}");
+            let query: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("path", path)
+                .finish();
+            let one = format!("{REFERENCES}?{query}");
+            let one = call(&server, &ctx, Method::GET, &one, Some(&user)).await;
+            let status = one.status_code();
+            let one = one.json::<Value>();
+            if status == StatusCode::OK {
+                assert_eq!(result["references"], one["data"], "{path}");
+                assert_eq!(result["refusal"], Value::Null, "{path}");
+                listed.push(result["references"].as_array().expect("a list").len());
+            } else {
+                assert_eq!(result["references"], Value::Null, "{path}");
+                assert_eq!(result["refusal"]["error"], one["error"], "{path}");
+            }
+        }
+        assert_eq!(listed, [5, 1, 0, 5]);
+        let refusals: Vec<(&Value, &Value)> = [1, 3, 4]
+            .map(|index: usize| &results[index]["refusal"])
+            .into_iter()
+            .map(|refusal| (&refusal["error"], &refusal["field"]))
+            .collect();
+        assert_eq!(
+            refusals,
+            [
+                (&json!("not_found"), &Value::Null),
+                (&json!("media.invalid_path"), &json!("paths")),
+                (&json!("media.top_folder"), &Value::Null),
+            ]
+        );
+        // The question changes nothing.
+        assert_eq!(media_entries(&ctx).await, 0);
+        assert!(uploads.join("a.pdf").is_file());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_question_is_about_one_to_a_hundred_paths_and_fails_with_the_volume() {
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx, 0);
+        let manager = [Permission::ManageMedia];
+        let user = account_with(&ctx, "mediatar@example.test", &[], &manager, |_| {}).await;
+        let paths = |count: usize| -> Vec<String> {
+            (0..count).map(|n| format!("uploads/{n}.pdf")).collect()
+        };
+        for body in [
+            json!({ "paths": paths(0) }),
+            json!({ "paths": paths(101) }),
+            json!({"path": "uploads/docs"}),
+            json!({"paths": ["uploads/docs"], "folder": "uploads"}),
+            json!(["uploads/docs"]),
+        ] {
+            let refused = post_json(&server, &ctx, REFERENCES, &user, &body).await;
+            assert_envelope(
+                &refused,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                &Value::Null,
+                &json!({}),
+                &body.to_string(),
+            );
+        }
+        // As many as a delete takes, none of which is there.
+        let body = json!({ "paths": paths(100) });
+        let answered = post_json(&server, &ctx, REFERENCES, &user, &body).await;
+        assert_eq!(answered.status_code(), StatusCode::OK);
+        let results = answered.json::<Value>()["results"].clone();
+        let results = results.as_array().expect("results");
+        assert_eq!(results.len(), 100);
+        assert!(
+            results
+                .iter()
+                .all(|result| result["refusal"]["error"] == "not_found")
+        );
+        // A volume that cannot be read answers for no path.
+        fs::remove_dir_all(&volume.settings().root).expect("remove");
+        let body = json!({"paths": ["uploads/docs", "uploads"]});
+        let failed = post_json(&server, &ctx, REFERENCES, &user, &body).await;
+        assert_eq!(failed.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     })
     .await;
 }

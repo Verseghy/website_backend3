@@ -42,9 +42,14 @@ import { MEDIA_RESOURCE } from "./media-handlers"
 /** The root of the read's query key. */
 export const MEDIA_REFERENCES_QUERY = "mediaReferences"
 
-/** The read of one entry's places: `null` after a sign-out (below). */
-export type ReferencesRead = UseQueryResult<
-  readonly MediaReferenceResponse[] | null
+/**
+ * The read of one entry's places: `null` after a sign-out (below). It is a
+ * query of its own, or an entry's share of the one that a delete of several
+ * entries sends (`./DeleteMediaButtons.tsx`).
+ */
+export type ReferencesRead = Pick<
+  UseQueryResult<readonly MediaReferenceResponse[] | null>,
+  "data" | "isError"
 >
 
 /**

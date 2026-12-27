@@ -49,6 +49,9 @@
 //!   thread.
 //! - [`hashing_cost`]: a hasher that counts, for the tests that several paths
 //!   compute the same password hashes.
+//! - [`library_patterns`]: which texts name an entry of the media library,
+//!   written as SQL `LIKE` patterns, which `domain::media_references` is held
+//!   to.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
 //!   test's database slow to answer.
 //! - [`staged`]: a scene that a test stages while a bound of backend3 runs,
@@ -67,6 +70,7 @@ pub mod fixtures;
 pub mod form_rules;
 pub mod hashing_cost;
 pub mod history;
+pub mod library_patterns;
 pub mod log_capture;
 pub mod office_files;
 pub mod openapi_schema;

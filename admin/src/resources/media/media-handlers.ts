@@ -10,7 +10,8 @@
  * `create` makes a folder from a `MediaFolderRequest`, or uploads the file of
  * a {@link MediaUpload}. `renameMedia` and `moveMedia` rename a file or a
  * folder and move it into another folder, and answer it under its new path;
- * `getMediaReferences` reads the records that name one
+ * `getMediaReferences` reads the records that name one, and
+ * `getManyMediaReferences` those of several in one request
  * (`src/data-provider/media-methods.ts`).
  *
  * `deleteMedia` moves entries into the media trash, „Lomtár”, and `getList`
@@ -25,7 +26,10 @@
  * its folder, whose id is a path, not a row of the trash's list.
  */
 import type { MediaConflict } from "@/bindings/MediaConflict"
-import type { MediaDeleteOutcome } from "@/data-provider/media-methods"
+import type {
+  MediaDeleteOutcome,
+  MediaReferencesOutcome,
+} from "@/data-provider/media-methods"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaFolderRequest } from "@/bindings/MediaFolderRequest"
 import type { MediaKind } from "@/bindings/MediaKind"
@@ -69,7 +73,7 @@ export const MEDIA_FOLDERS_PATH = "/media/folders"
 /** The upload's path below the admin API. */
 export const MEDIA_FILES_PATH = "/media/files"
 
-/** The references' path below the admin API. */
+/** The references' path below the admin API, of one entry and of several. */
 export const MEDIA_REFERENCES_PATH = "/media/references"
 
 /** The rename's path below the admin API. */
@@ -261,6 +265,69 @@ export function parseMediaDeleteResult(
 }
 
 /**
+ * Reads what names one of several paths.
+ *
+ * @param value - one item of the answer's `results`.
+ * @param path - the path that the request named in its place.
+ * @returns the result: the records or a refusal, never both; or `undefined`
+ *   for another shape than the binding's, or another path.
+ */
+export function parseMediaReferencesResult(
+  value: unknown,
+  path: string
+): MediaReferencesOutcome | undefined {
+  if (!isRecord(value) || value.path !== path) {
+    return undefined
+  }
+  const { references, refusal } = value
+  if (refusal === null) {
+    if (!Array.isArray(references)) {
+      return undefined
+    }
+    const records = references.flatMap((row) => parseMediaReference(row) ?? [])
+    return records.length === references.length
+      ? { path, references: records, refusal: null }
+      : undefined
+  }
+  const envelope = parseErrorEnvelope(refusal)
+  return references === null && envelope !== undefined
+    ? { path, references: null, refusal: envelope }
+    : undefined
+}
+
+/**
+ * Sends the paths of several entries and reads the answer's result for each.
+ *
+ * @param context - the provider's context.
+ * @param target - the route below the admin API.
+ * @param paths - the entries' paths, all that the request names: the server
+ *   refuses another member.
+ * @param parseResult - reads the result of one path, `undefined` for another
+ *   shape than the binding's.
+ * @param signal - ends the request, when a query sends it.
+ * @returns one outcome per path, in their order.
+ * @throws {UnreadableAnswerError} when a path has no readable result.
+ * Rejects as {@link requestJson} does for a refusal of the whole request.
+ */
+async function resultsOfPaths<Outcome>(
+  context: DataProviderContext,
+  target: string,
+  paths: readonly string[],
+  parseResult: (value: unknown, path: string) => Outcome | undefined,
+  signal?: AbortSignal
+): Promise<{ data: Outcome[] }> {
+  const { status, body } = await requestJson(context, target, signal, { paths })
+  const results: unknown = isRecord(body) ? body.results : undefined
+  const data = Array.isArray(results)
+    ? paths.flatMap((path, index) => parseResult(results[index], path) ?? [])
+    : []
+  if (data.length !== paths.length) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return { data }
+}
+
+/**
  * Sends a rename or a move and reads the entry it answers.
  *
  * @param context - the provider's context.
@@ -351,28 +418,8 @@ export function createMediaHandlers(): ResourceHandlers {
         ids: records.map(({ id }) => id),
       }),
 
-    async deleteMedia({ paths }, context) {
-      // The request names the paths alone: the server refuses another member.
-      const { status, body } = await requestJson(
-        context,
-        MEDIA_DELETE_PATH,
-        undefined,
-        { paths }
-      )
-      const results: unknown = isRecord(body) ? body.results : undefined
-      const data = Array.isArray(results)
-        ? paths.flatMap(
-            (path, index) => parseMediaDeleteResult(results[index], path) ?? []
-          )
-        : []
-      if (data.length !== paths.length) {
-        throw new UnreadableAnswerError(
-          `${context.apiBaseUrl}${MEDIA_DELETE_PATH}`,
-          status
-        )
-      }
-      return { data }
-    },
+    deleteMedia: ({ paths }, context) =>
+      resultsOfPaths(context, MEDIA_DELETE_PATH, paths, parseMediaDeleteResult),
 
     async getList(params, context) {
       const { path, trash } = params.filter as {
@@ -428,6 +475,15 @@ export function createMediaHandlers(): ResourceHandlers {
       )
       return { data }
     },
+
+    getManyMediaReferences: ({ paths, signal }, context) =>
+      resultsOfPaths(
+        context,
+        MEDIA_REFERENCES_PATH,
+        paths,
+        parseMediaReferencesResult,
+        signal
+      ),
 
     renameMedia({ data }, context) {
       const { path, name } = data

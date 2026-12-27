@@ -1200,13 +1200,20 @@ pub fn table() -> Vec<AdminRoute> {
         // The records that name an entry, which the rename, the move and the
         // delete show first (so it serves the delete too, as a
         // question's read of the trash does: `trash::tests::QUESTION_READS`),
-        // and the two changes themselves.
+        // the same for the entries that one delete takes, a read whose paths
+        // need a body, and the two changes themselves.
         AdminRoute::get(
             "/media/references",
             media_library::MANAGE,
             media_library::references,
         )
         .serving("media", &[AccessAction::Edit, AccessAction::Delete]),
+        AdminRoute::post(
+            "/media/references",
+            media_library::MANAGE,
+            media_library::references_of_several,
+        )
+        .serving("media", &[AccessAction::Delete]),
         AdminRoute::post(
             "/media/rename",
             media_library::MANAGE,
