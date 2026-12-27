@@ -166,7 +166,7 @@ mod tests {
                 );
             }
         }
-        // The values are webpx 0.4.1's defaults for untrusted input, which
+        // The values are webpx 0.5.1's defaults for untrusted input, which
         // ADR 0033 §4 accepts for WebP, GIF and APNG.
         assert_eq!(MAX_ANIMATION_FRAMES, 4096);
         assert_eq!(MAX_ANIMATION_PIXELS, 268_435_456);

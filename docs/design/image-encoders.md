@@ -893,7 +893,7 @@ kept). The maintainer accepted libwebp as a C build dependency for this.
 
 | Candidate | Licence | Verdict |
 |---|---|---|
-| libwebp 1.6.0 through [`webpx`](https://crates.io/crates/webpx/0.4.1) 0.4.1 and `libwebp-sys` 0.14.4 | webpx `MIT OR Apache-2.0`; libwebp-sys `MIT`; the libwebp sources it bundles `BSD-3-Clause` | **Chosen.** libwebp is the reference encoder that `cwebp` and the browsers' decoders come from. webpx is a safe API over it, so backend3 keeps `unsafe_code = "forbid"`, and it exposes libwebp's decoder limits, scaled decoding, YUV input and output, and error reasons. |
+| libwebp 1.6.0 through [`webpx`](https://crates.io/crates/webpx/0.5.1) 0.5.1 and `libwebp-sys` 0.14.5 | webpx `MIT OR Apache-2.0`; libwebp-sys `MIT`; the libwebp sources it bundles `BSD-3-Clause` | **Chosen.** libwebp is the reference encoder that `cwebp` and the browsers' decoders come from. webpx is a safe API over it, so backend3 keeps `unsafe_code = "forbid"`, and it exposes libwebp's decoder limits, scaled decoding, YUV input and output, and error reasons. |
 | libwebp through [`webp`](https://crates.io/crates/webp/0.3.1) 0.3.1 and `libwebp-sys` 0.9.6 | `MIT OR Apache-2.0`; `MIT` | Not chosen, not measured. Its decoder has no limits and gives no error reason (`Option`), its encoder takes only RGB or RGBA, and its animation decoder holds every frame in memory at once. Its libwebp is a snapshot from after 1.3.1: its `vendor/` sources carry the CVE-2023-4863 fix (`HuffmanTablesSegment` in `src/utils/huffman_utils.h`), but none of the fixes of releases 1.4 to 1.6. |
 | [`image-webp`](https://crates.io/crates/image-webp/0.2.4) 0.2.4, pure Rust | `MIT OR Apache-2.0` | Not usable: its encoder writes lossless WebP only. |
 | [`zenwebp`](https://crates.io/crates/zenwebp/0.4.6) 0.4.6, a pure-Rust port of libwebp | `AGPL-3.0-only OR LicenseRef-Imazen-Commercial` | Not measured. `AGPL-3.0-only` is not on the `deny.toml` list, and adding a licence needs its own PR (ADR 0022 §4). |
@@ -1144,7 +1144,7 @@ so a crafted file of millions of frames is refused at frame 4097 and costs
 no memory beyond the upload (the table above). libwebp's decoders then see
 only the stored file, or one frame's chunks at a time, never the upload's
 own layout. The decoders are held to the same budget. The
-libwebp version moves with libwebp-sys, which webpx requires as `^0.14.2`,
+libwebp version moves with libwebp-sys, which webpx requires as `^0.14.5`,
 so a webpx release that Dependabot proposes or a lock file update picks a
 new one up; the `cargo-deny check advisories` job watches the whole graph
 (ADR 0022 §3).

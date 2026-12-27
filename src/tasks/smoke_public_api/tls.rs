@@ -95,7 +95,13 @@ impl Connector {
     /// [`Error::Message`] when ring offers no TLS version that rustls takes,
     /// a defect of the build.
     pub fn new(roots: RootCertStore) -> Result<Self> {
-        let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        #[expect(
+            deprecated,
+            reason = "rustls discourages ring, which has no post-quantum key exchange; \
+                      aws-lc-rs would be a second cryptographic library beside sqlx's ring"
+        )]
+        let provider = Arc::new(ring::default_provider());
+        let mut tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|error| Error::Message(format!("no TLS version is available: {error}")))?
             .with_root_certificates(roots)

@@ -12,7 +12,7 @@
 //! - **After another thread.** `tracing` remembers for each place in the code
 //!   that logs whether anybody wants its lines, and asks when that place logs
 //!   for the first time. While only one subscriber exists in the process,
-//!   tracing-core 0.1.36 asks only the thread that is there first
+//!   tracing-core 0.1.37 asks only the thread that is there first
 //!   (`Rebuilder::JustOne`). When that thread has no subscriber, the answer is
 //!   "nobody", for every thread, the test's own included, until the next
 //!   subscriber is made. In `cargo test`, which runs the tests of a program in
