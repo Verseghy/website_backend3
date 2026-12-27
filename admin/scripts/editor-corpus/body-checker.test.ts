@@ -10,6 +10,7 @@ import { Worker } from "node:worker_threads"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  BODY_TIME_LIMIT_MS,
   BodyChecker,
   CHECKS,
   EditorStartError,
@@ -53,12 +54,52 @@ const THREAD = `
   parentPort.postMessage("${READY}")
 `
 
+/**
+ * Gates between a test and the threads below: a wait at one lasts until the
+ * other side opens it, so what comes first never depends on the machine.
+ */
+const GATES = {
+  /** The test's reader has a line of the thread's stdout. */
+  READING: 0,
+  /** The test has the verdict. */
+  JUDGED: 1,
+  /** The thread has thrown, and Node.js has sent its error. */
+  THROWN: 2,
+  /** The thread may end. */
+  END: 3,
+} as const
+
+/** Ends a wait at a gate that never opens; the test then fails by itself. */
+const GATE_LIMIT_MS = 30_000
+
+/**
+ * The start of a thread that throws and then does not end until the test lets
+ * it or ends it. `process.reallyExit` is the last that a thread's own code can
+ * reach, after Node.js has sent the error. It is undocumented, so every test
+ * with this code also looks at the events that came.
+ */
+const HELD = `
+  const { parentPort, workerData: gates } = require("node:worker_threads")
+  const wait = (gate) => Atomics.wait(gates, gate, 0, ${GATE_LIMIT_MS})
+  const { reallyExit } = process
+  process.reallyExit = (code) => {
+    Atomics.store(gates, ${GATES.THROWN}, 1)
+    Atomics.notify(gates, ${GATES.THROWN})
+    wait(${GATES.END})
+    reallyExit.call(process, code)
+  }
+  const verdict = { failed: ["bytes"], exception: null }
+`
+
 let checker: BodyChecker | null = null
 
 /** Settles when the thread that the checker started last has ended. */
 let ended: Promise<unknown> = Promise.resolve()
 
-afterEach(() => checker?.close())
+afterEach(async () => {
+  vi.useRealTimers()
+  await checker?.close()
+})
 
 /** A checker whose thread runs this code. */
 function checkerOf(
@@ -76,6 +117,55 @@ function checkerOf(
     return worker
   }, timeLimit)
   return checker
+}
+
+/**
+ * A checker whose first thread runs {@link HELD} and this code, and every
+ * later one {@link THREAD}.
+ *
+ * The reader of the first thread's stdout is slow: it holds this process until
+ * that thread has thrown. Node.js brings the error over the port of that output
+ * and the thread's messages over another one, so the error comes first,
+ * whatever the thread sent before it.
+ *
+ * @returns the checker; `events`, the starts, errors and ends of its threads
+ *   so far; `thrown`, which settles with the first error; and `open`, which
+ *   opens a gate.
+ */
+function checkerOfHeld(code: string) {
+  const gates = new Int32Array(new SharedArrayBuffer(4 * 4))
+  const open = (gate: number) => {
+    Atomics.store(gates, gate, 1)
+    Atomics.notify(gates, gate)
+  }
+  const events: string[] = []
+  let tell: () => void
+  const thrown = new Promise<void>((resolve) => {
+    tell = resolve
+  })
+  const bodies = new BodyChecker(() => {
+    const isHeld = events.length === 0
+    const worker = new Worker(isHeld ? HELD + code : THREAD, {
+      ...WORKER_OPTIONS,
+      workerData: gates,
+      eval: true,
+    })
+    events.push("start")
+    worker.on("error", () => {
+      events.push("error")
+      tell()
+    })
+    worker.on("exit", () => events.push("exit"))
+    if (isHeld) {
+      worker.stdout.once("data", () => {
+        open(GATES.READING)
+        Atomics.wait(gates, GATES.THROWN, 0, GATE_LIMIT_MS)
+      })
+    }
+    return worker
+  })
+  checker = bodies
+  return { bodies, events, thrown, open }
 }
 
 describe("BodyChecker", () => {
@@ -141,6 +231,77 @@ describe("BodyChecker", () => {
     await ended
     expect(await bodies.check("b")).toMatchObject({ failed: [], seen: 1 })
     expect(bodies.lateDeath()).toBeNull()
+  })
+
+  it("keeps a verdict that comes after the error of its thread", async () => {
+    const { bodies, events } = checkerOfHeld(`
+      parentPort.on("message", () => {
+        console.log("${MARKER}")
+        wait(${GATES.READING})
+        parentPort.postMessage(verdict)
+        throw new RangeError("${MARKER}")
+      })
+      parentPort.postMessage("${READY}")
+    `)
+    expect(await bodies.check("a")).toEqual({
+      failed: ["bytes"],
+      exception: null,
+    })
+    expect(events).toEqual(["start", "error"])
+    expect(bodies.lateDeath()).toBe("RangeError")
+  })
+
+  it("gives no body to a thread that has thrown and not ended yet", async () => {
+    const { bodies, events, thrown, open } = checkerOfHeld(`
+      parentPort.on("message", () => {
+        parentPort.postMessage(verdict)
+        wait(${GATES.JUDGED})
+        throw new RangeError("${MARKER}")
+      })
+      parentPort.postMessage("${READY}")
+    `)
+    await bodies.check("a")
+    open(GATES.JUDGED)
+    await thrown
+    expect(events).toEqual(["start", "error"])
+    // The death is the body's before, not that of the next one.
+    expect(bodies.lateDeath()).toBe("RangeError")
+    expect(bodies.lateDeath()).toBeNull()
+    expect(await bodies.check("b")).toMatchObject({ failed: [], seen: 1 })
+    expect(bodies.lateDeath()).toBeNull()
+    // Never two threads at a time: each may take WORKER_MEMORY_MB.
+    expect(events).toEqual(["start", "error", "exit", "start"])
+  })
+
+  it("does not take a thread for started whose error came before its word", async () => {
+    const { bodies, events } = checkerOfHeld(`
+      console.log("${MARKER}")
+      wait(${GATES.READING})
+      parentPort.postMessage("${READY}")
+      throw new RangeError("${MARKER}")
+    `)
+    await expect(bodies.check("a")).rejects.toThrow(
+      new EditorStartError("the editor's thread did not start (RangeError)")
+    )
+    expect(events).toEqual(["start", "error", "exit"])
+  })
+
+  it("does not call a body late whose thread threw in time and ended late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const { bodies, events, thrown, open } = checkerOfHeld(`
+      parentPort.on("message", () => { throw new RangeError("${MARKER}") })
+      parentPort.postMessage("${READY}")
+    `)
+    const verdict = bodies.check("a")
+    await thrown
+    expect(events).toEqual(["start", "error"])
+    vi.advanceTimersByTime(BODY_TIME_LIMIT_MS)
+    open(GATES.END)
+    expect(await verdict).toEqual({
+      failed: ["error"],
+      exception: "RangeError",
+    })
+    expect(events).toEqual(["start", "error", "exit"])
   })
 
   it("prints nothing of what the thread prints", async () => {
