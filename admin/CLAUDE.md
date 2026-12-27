@@ -137,6 +137,10 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
+  `src/resources/safety-net.test.tsx` (parity NEW-05, NEW-06) opens the
+  trash and the „Előzmények” panel of every type that the server's access
+  table gives them to, with an admin's account and without the `admin` role,
+  and fails on a type or an edit page without them.
 - **List screens.** A resource's list is `ResourceList` of
   `src/resources/ResourceList.tsx`, never the kit's `List`: the kit's
   defaults ask for 10 rows, offer 5, 10, 25 and 50, and add an export of

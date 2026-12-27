@@ -12,6 +12,8 @@ import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
+import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
@@ -62,6 +64,45 @@ const RECORD_PATHS: Readonly<Record<string, keyof SampleRecords>> = {
   "/media/trash": "media_trash",
 }
 
+/** A revision, with its fields. */
+export type StubRevision = RevisionResponse & RevisionFieldsResponse
+
+/** What a test wants otherwise than most do. */
+export interface StubOptions {
+  /**
+   * The rows of a list, by its record and the list's query; the record alone
+   * by default.
+   */
+  readonly rows?: (record: object, query: URLSearchParams) => readonly object[]
+  /** The revisions of every record, newest first; none by default. */
+  readonly revisions?: readonly StubRevision[]
+  /**
+   * The actions that the signed-in account may take, without the `admin` role;
+   * by default it has the role and may take every one.
+   */
+  readonly actions?: readonly AccessAction[]
+}
+
+/**
+ * The signed-in account.
+ *
+ * @param actions - the actions of an account without the `admin` role;
+ *   `undefined` for the admin.
+ * @returns what `/auth/me` answers.
+ */
+function accountWith(actions: readonly AccessAction[] | undefined): MeResponse {
+  return actions === undefined
+    ? ME
+    : {
+        ...ME,
+        roles: ["writer"],
+        is_admin: false,
+        access: Object.fromEntries(
+          Object.keys(ME.access).map((name) => [name, [...actions]])
+        ),
+      }
+}
+
 /** The screens that a registered resource has. */
 export interface RegisteredScreens {
   /** The ra-core resource name. */
@@ -101,28 +142,30 @@ export interface MountedAdmin {
 
 /**
  * Mounts the admin at `entry`, instead of the one before, over a stub that
- * answers every read from `records`: a list with `rows` of its resource.
+ * answers every read from `records`.
  *
  * @param entry - the page, below the admin's basename.
  * @param records - the records.
- * @param rows - the rows of a list, by its record; the record alone by
- *   default.
+ * @param options - the lists' rows, the revisions and the account.
  * @returns the page.
  */
 export function mountWholeAdmin(
   entry: string,
   records: StubRecords,
-  rows: (record: object) => readonly object[] = (record) => [record]
+  { rows = (record) => [record], revisions = [], actions }: StubOptions = {}
 ): MountedAdmin {
   cleanup()
   const unanswered: string[] = []
   const page = (data: readonly object[]) =>
     Response.json({ data, total: data.length })
   const fetch: typeof globalThis.fetch = (input, init) => {
-    const { pathname } = new URL(String(input), "https://backend3.example")
+    const { pathname, searchParams } = new URL(
+      String(input),
+      "https://backend3.example"
+    )
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
-    const [segment = "", id, part] = path.slice(1).split("/")
+    const [segment = "", id, part, number] = path.slice(1).split("/")
     const own = RECORD_PATHS[path]
     const name = own ?? (segment.replaceAll("-", "_") as keyof SampleRecords)
     const answer = (): Response | undefined => {
@@ -130,7 +173,7 @@ export function mountWholeAdmin(
         return undefined
       }
       if (path === "/auth/me") {
-        return Response.json(ME)
+        return Response.json(accountWith(actions))
       }
       if (path === "/posts/defaults") {
         return Response.json({ date: "2026-07-15" })
@@ -146,14 +189,14 @@ export function mountWholeAdmin(
       }
       const record: object = records[name]
       if (own !== undefined) {
-        return page(rows(record))
+        return page(rows(record, searchParams))
       }
       switch (part ?? (id === "1" ? "record" : id)) {
         case undefined:
           // The one record of the site settings has no list.
           return name === "site_settings"
             ? Response.json(record)
-            : page(rows(record))
+            : page(rows(record, searchParams))
         case "tree":
           return page([record])
         case "record":
@@ -165,7 +208,15 @@ export function mountWholeAdmin(
             kind: "preview",
             url: "https://www.example.test/posts/proba",
           })
-        case "revisions":
+        case "revisions": {
+          if (number === undefined) {
+            return page(revisions)
+          }
+          const revision = revisions.find(
+            ({ revision_no }) => String(revision_no) === number
+          )
+          return revision === undefined ? undefined : Response.json(revision)
+        }
         case "activity":
         case "menu-items":
           return page([])

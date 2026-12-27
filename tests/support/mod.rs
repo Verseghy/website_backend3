@@ -14,6 +14,10 @@
 //! - [`trash`]: the checks every entity with a trash runs on its delete,
 //!   restore and purge, and on their routes (ADR 0011 §6), proven on the same
 //!   entity.
+//! - [`record_types`]: one line for every record type, with its table, its
+//!   routes, its trash and where the public side shows it, held to what the
+//!   application lists (ADR 0011 §1), and [`safety_net_run`], which takes each
+//!   type through its life over the HTTP API.
 //! - [`owned_file_probes`]: a test-only entity that owns files in every
 //!   column shape, with its file-owner registrations, for the owned-files
 //!   model, the `DeleteOwnedFiles` worker and the `orphan_sweep` task
@@ -69,7 +73,9 @@ pub mod public_samples;
 pub mod public_sizes;
 pub mod queued;
 pub mod read_counts;
+pub mod record_types;
 pub mod safety_net;
+pub mod safety_net_run;
 pub mod session_refresh;
 pub mod sitemap_xml;
 pub mod slow_database;
