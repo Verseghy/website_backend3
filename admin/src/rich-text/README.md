@@ -190,6 +190,21 @@ rectangular; a table that gets cells ends at most as wide as it had cells. In a
 cell, the alignment commands of `extensions/site-text-align.ts` align the
 innermost cell that holds the selection.
 
+## Commands that give up
+
+`extensions/whole-commands.ts` (editor.md §4.3 row 15) keeps a command that
+cannot do its whole work from changing anything. TipTap dispatches what a
+command did before it gave up, so the list shortcuts over a body with an image
+made no list and lost its headings and lists. `WholeCommands` overrides the
+three commands that can do this under a key or a button of the site,
+`toggleList`, `setNode` and `liftListItem`, and
+`wholeOrNothing` guards a chain of our own, as Tab's in a table. A command
+that comes with a new version of TipTap or a new extension may need it too:
+`whole-commands.test.ts` presses every shortcut but the two for sub- and
+superscript over bodies of every kind and fails when one that the editor does
+not take changes something. Those two do their work over text that is all in
+the other script, and answer no all the same.
+
 ## Images and embeds
 
 The `media` group of editor.md §4.2 and §4.3 rows 8-10: atoms that live at

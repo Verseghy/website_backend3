@@ -1,7 +1,8 @@
 import { Editor } from "@tiptap/core"
+import { undoDepth } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { EditorState } from "@tiptap/pm/state"
-import { fixTables, TableMap } from "@tiptap/pm/tables"
+import { CellSelection, fixTables, TableMap } from "@tiptap/pm/tables"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { CONTENT_V1_POLICY, PolicyError } from "../policy"
@@ -576,6 +577,58 @@ describe("tables in an editor", () => {
       return true
     })
     expect(rows).toBe(2)
+  })
+
+  /** Selects the cells between two of the only table, by their numbers. */
+  function selectCells(live: Editor, anchor: number, head: number) {
+    const cells: number[] = []
+    live.state.doc.descendants((node, position) => {
+      if (node.type.name === TABLE_NODE_NAMES.cell) {
+        cells.push(position)
+      }
+      return true
+    })
+    const selection = CellSelection.create(
+      live.state.doc,
+      cells[anchor],
+      cells[head]
+    )
+    live.view.dispatch(live.state.tr.setSelection(selection))
+  }
+
+  /** Presses Tab as a browser does, and says whether the editor took it. */
+  function pressTab(live: Editor): boolean {
+    const event = new KeyboardEvent("keydown", { key: "Tab", cancelable: true })
+    live.view.dom.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  const FOUR_CELLS =
+    "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+
+  it("add no row for a Tab that has no cell to go to", () => {
+    const live = create(FOUR_CELLS)
+    // The whole last column: a new row's cell would only join the selection.
+    selectCells(live, 1, 3)
+    const before = live.state
+    expect(pressTab(live)).toBe(false)
+    expect(live.state.doc.eq(before.doc)).toBe(true)
+    expect(live.state.selection.eq(before.selection)).toBe(true)
+    expect(undoDepth(live.state)).toBe(0)
+  })
+
+  it.each([
+    ["the last cell", 3, 3],
+    ["the last row", 2, 3],
+    ["every cell", 0, 3],
+  ])("add a row for a Tab with %s selected", (_name, anchor, head) => {
+    const live = create(FOUR_CELLS)
+    selectCells(live, anchor, head)
+    expect(pressTab(live)).toBe(true)
+    expect(live.state.doc.firstChild!.childCount).toBe(3)
+    // In the new row, and one step to undo.
+    expect(live.state.selection.$from.index(1)).toBe(2)
+    expect(undoDepth(live.state)).toBe(1)
   })
 })
 

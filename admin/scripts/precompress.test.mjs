@@ -29,6 +29,14 @@ import {
 
 const SCRIPT = "export const answer = 42\n".repeat(200)
 
+/**
+ * When the files of {@link writeBuild} were written, in seconds: long ago. The
+ * check compares whole seconds, so a copy that a test writes now without its
+ * file's time is then wrong in every run, and not only when a second ends
+ * between the two writes.
+ */
+const WRITTEN = 1_790_000_000
+
 let dir = ""
 
 beforeEach(async () => {
@@ -42,9 +50,27 @@ afterEach(async () => {
 /** Writes a small build: a page, a script and a font. */
 async function writeBuild() {
   await mkdir(join(dir, "assets"))
-  await writeFile(join(dir, "index.html"), "<!doctype html>")
-  await writeFile(join(dir, "assets/app-1a2b.js"), SCRIPT)
-  await writeFile(join(dir, "assets/inter.woff2"), randomBytes(64))
+  const files = {
+    "index.html": "<!doctype html>",
+    "assets/app-1a2b.js": SCRIPT,
+    "assets/inter.woff2": randomBytes(64),
+  }
+  for (const [file, content] of Object.entries(files)) {
+    await writeFile(join(dir, file), content)
+    await utimes(join(dir, file), WRITTEN, WRITTEN)
+  }
+}
+
+/**
+ * Puts something else into a copy and leaves it as old as its file, so that
+ * only its content can give it away.
+ *
+ * @param {string} copy - the copy's path below the build.
+ * @param {string | Buffer} content - what it holds instead.
+ */
+async function replaceCopy(copy, content) {
+  await writeFile(join(dir, copy), content)
+  await utimes(join(dir, copy), WRITTEN, WRITTEN)
 }
 
 describe("getsCopies", () => {
@@ -75,11 +101,7 @@ describe("writeCopies", () => {
   it("writes both copies of each text file, smaller and as old as the file", async () => {
     await writeBuild()
     // Just below a full second, where rounding would go up.
-    await utimes(
-      join(dir, "assets/app-1a2b.js"),
-      1_790_000_000,
-      1_790_000_000.9996
-    )
+    await utimes(join(dir, "assets/app-1a2b.js"), WRITTEN, WRITTEN + 0.9996)
     await writeCopies(dir)
 
     expect((await readdir(join(dir, "assets"))).sort()).toEqual([
@@ -93,7 +115,7 @@ describe("writeCopies", () => {
       const content = await readFile(copy)
       expect(content.length).toBeLessThan(SCRIPT.length / 10)
       expect((await decode(content)).toString()).toBe(SCRIPT)
-      expect(Math.floor((await stat(copy)).mtimeMs / 1000)).toBe(1_790_000_000)
+      expect(Math.floor((await stat(copy)).mtimeMs / 1000)).toBe(WRITTEN)
     }
     expect(await findCopyProblems(dir)).toEqual([])
   })
@@ -104,17 +126,13 @@ describe("findCopyProblems", () => {
     await writeBuild()
     await writeCopies(dir)
     await rm(join(dir, "index.html.br"))
-    await writeFile(join(dir, "index.html.gz"), "not gzip")
+    await replaceCopy("index.html.gz", "not gzip")
     // A valid copy of other content, as an older build could leave behind.
-    // It is as old as the file, so only its content can give it away.
-    const script = join(dir, "assets/app-1a2b.js")
-    const { atimeMs, mtimeMs } = await stat(script)
     const [brotli] = COPIES
-    await writeFile(
-      script + brotli.suffix,
+    await replaceCopy(
+      `assets/app-1a2b.js${brotli.suffix}`,
       await brotli.encode(Buffer.from("export const answer = 41\n"))
     )
-    await utimes(script + brotli.suffix, atimeMs / 1000, mtimeMs / 1000)
     await utimes(join(dir, "assets/app-1a2b.js.gz"), 1, 1)
     await writeFile(join(dir, "assets/old-3c4d.js.br"), "")
 
