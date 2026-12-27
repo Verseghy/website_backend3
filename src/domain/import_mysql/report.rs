@@ -2688,7 +2688,7 @@ pub fn format_duration(duration: TimeDelta) -> String {
 /// Markdown source.
 ///
 /// A cell may quote a legacy body, and an operator reads the report with
-/// `cat` or `less` after copying it out of the pod, so no control character
+/// `cat` or `less` in the copy on the server, so no control character
 /// (`char::is_control`: C0, DEL and C1) reaches the terminal, as in the
 /// diffs of `content_normalize`. One that is white space, such as a line
 /// break or a tab, becomes a space, and every other one is written as

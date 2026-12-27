@@ -11,7 +11,11 @@ use backend3::{
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use tokio::time::timeout;
 
-use crate::support::{QueueTableLock, create_queue_table, enqueue_job, time_limit, with_app};
+use crate::support::{
+    QueueTableLock, create_queue_table, enqueue_job,
+    staged::{TooLate, stage},
+    time_limit, with_app,
+};
 
 /// A limit that a healthy query never reaches.
 const GENEROUS: Duration = Duration::from_secs(30);
@@ -138,22 +142,32 @@ async fn the_server_cancels_a_blocked_read_at_the_time_limit() {
         create_queue_table(&ctx).await;
         let lock = QueueTableLock::take(&ctx).await;
 
-        let started = Instant::now();
-        let error = timeout(
-            time_limit(Duration::from_secs(5)),
-            jobs_by_status(&ctx.db, Duration::from_millis(200)),
-        )
-        .await
-        .expect("PostgreSQL ends the read before the test does")
-        .expect_err("cancelled");
-        assert!(error.to_string().contains("statement timeout"), "{error}");
-        assert!(
-            started.elapsed() < time_limit(Duration::from_secs(2)),
-            "{:?}",
-            started.elapsed()
-        );
-        // The limit was local to the read's transaction.
-        assert_eq!(session_statement_timeout(&ctx).await, "0");
+        let limit = Duration::from_millis(200);
+        stage(async || {
+            // The table stays locked, so without the limit the read never
+            // ends.
+            let started = Instant::now();
+            let error = timeout(
+                time_limit(Duration::from_secs(5)),
+                jobs_by_status(&ctx.db, limit),
+            )
+            .await
+            .expect("PostgreSQL ends the read before the test does")
+            .expect_err("cancelled");
+            let took = started.elapsed();
+            assert!(error.to_string().contains("statement timeout"), "{error}");
+            assert!(took >= limit, "{took:?}");
+            // The limit was local to the read's transaction.
+            assert_eq!(session_statement_timeout(&ctx).await, "0");
+            // PostgreSQL waits for the limit that it was given. One that is
+            // too long takes too long in every attempt, a machine that
+            // stopped for a moment only in one.
+            if took >= time_limit(Duration::from_secs(2)) {
+                return Err(TooLate(format!("the read ended after {took:?}")));
+            }
+            Ok(())
+        })
+        .await;
 
         lock.release().await;
         assert_eq!(jobs_by_status(&ctx.db, GENEROUS).await.expect("query"), []);

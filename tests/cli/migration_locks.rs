@@ -50,7 +50,7 @@ pub(super) const SLACK: Duration = Duration::from_secs(10);
 /// How long a writer that queued behind the migration may take on CI's
 /// runners to get its lock once the migration has given up: the end of the
 /// migration's statement, the lock passed on and the reply.
-pub(super) const ANSWER: Duration = Duration::from_secs(1);
+const ANSWER: Duration = Duration::from_secs(1);
 
 /// The start of the command's error.
 const GAVE_UP: &str = "Error: the migration m20261211_030000_events waited 2000 ms \
@@ -108,22 +108,16 @@ async fn pid(db: &impl ConnectionTrait) -> i32 {
     .expect("a process id")
 }
 
-/// Asserts that `run` is a `db migrate` whose migration [`EVENTS`] gave up
-/// on its lock: its exit code, what its error names and says, and that it set
-/// up no queue table, which happens only after migrations that all went
-/// through.
+/// Whether the error of `run`, a `db migrate` whose migration gave up on a
+/// lock, can name that lock and the session that held it.
 ///
 /// - `run`: the command's outcome.
-/// - `holder_pid`: the process id of the session that held `users`.
 ///
 /// Returns [`TooLate`] when the command itself was too late to read which
 /// lock its migration waited for, or to read it while the session still held
 /// it up, which its error then says (ADR 0079 §3). A command that always
-/// loses the session says so in every attempt, so the test still fails on it.
-fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
-    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
-    assert!(run.stderr.starts_with(GAVE_UP), "{}", run.stderr);
-    assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+/// loses the session says so in every attempt, so a test still fails on it.
+pub(super) fn check_lock_seen(run: &CliRun) -> Result<(), TooLate> {
     for (unseen, reason) in [
         (
             "The lock that it waited for was not seen",
@@ -138,6 +132,23 @@ fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
             return Err(TooLate(reason.to_owned()));
         }
     }
+    Ok(())
+}
+
+/// Asserts that `run` is a `db migrate` whose migration [`EVENTS`] gave up
+/// on its lock: its exit code, what its error names and says, and that it set
+/// up no queue table, which happens only after migrations that all went
+/// through.
+///
+/// - `run`: the command's outcome.
+/// - `holder_pid`: the process id of the session that held `users`.
+///
+/// Returns [`TooLate`] for [`check_lock_seen`]'s reason.
+fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.starts_with(GAVE_UP), "{}", run.stderr);
+    assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+    check_lock_seen(run)?;
     for part in [
         "canceling statement due to lock timeout".to_owned(),
         format!(

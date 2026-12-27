@@ -124,11 +124,21 @@ pub const PURGE: Requirement = Requirement::AdminRole;
 ///
 /// # Errors
 ///
-/// An internal error that names the issue's id, for a stored date that is no
-/// Budapest midnight, which the table's CHECK
-/// (`diaktoll_issues_date_budapest_midnight`) keeps out of the column, or
-/// whose year is outside 0001 to 9999: a defect in the stored data, reported
-/// and never guessed at.
+/// An internal error that names the issue's id, for a stored date without a
+/// calendar day to send: a defect in the stored data, reported and never
+/// guessed at. No save stores one. The table's CHECK
+/// (`diaktoll_issues_date_budapest_midnight`) keeps out an instant that is no
+/// Budapest midnight by PostgreSQL's tz data, and nothing else, so SQL by
+/// hand could write two kinds that end here:
+///
+/// - a summer day after 2099, whose midnight PostgreSQL's tz data puts an
+///   hour before chrono-tz's
+///   (`crate::domain::budapest::CHRONO_TZ_LAST_CHANGE_YEAR`, ADR 0041 §2);
+/// - a day of a year outside 0001 to 9999.
+///
+/// It lets `infinity`, `-infinity` and the years beyond chrono's range by
+/// too, but no instant of chrono's holds them, so the query fails before a
+/// row reaches this function.
 fn response(issue: diaktoll_issues::Model) -> Result<DiaktollIssueResponse> {
     let id = issue.id;
     let date = CalendarDate::from_midnight(issue.date.to_utc()).map_err(|error| {

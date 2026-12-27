@@ -10,7 +10,7 @@
 //! line of the file and the cut loses nothing ([`join_display_lines`] puts
 //! the body back together). It writes every other control character as an
 //! escape too (`\r`, `\t`, and `\u{1b}` for an ESC), because the operator
-//! reads the diff with `cat` or `less` after copying it out of the pod, and a
+//! reads the diff with `cat` or `less` in the copy on the server, and a
 //! stored body is text that a write outside the write service may have put
 //! there: an escape sequence in it must not reach the terminal, as the lines
 //! on stdout never let one through either. Only the diff is escaped; the
