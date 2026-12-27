@@ -407,7 +407,8 @@ async fn a_client_that_leaves_and_asks_again_takes_no_second_connection() {
 #[tokio::test]
 async fn a_search_is_busy_while_other_requests_hold_the_whole_pool() {
     with_app(|_router, ctx| async move {
-        // Long enough to open the pool's connection on a loaded machine.
+        // Short, because a request waits it out. `with_pool` opens the pool
+        // again when its first connection takes longer.
         let pool_wait = time_limit(Duration::from_secs(2));
         let mut options = ConnectOptions::new(ctx.config.database.uri.clone());
         options.max_connections(1).acquire_timeout(pool_wait);

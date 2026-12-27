@@ -10,9 +10,14 @@
 //! So the test stages the scene again, up to [`ATTEMPTS`] times. An attempt
 //! checks everything that holds however late the machine is, and fails the
 //! test at once when it does not, and says [`TooLate`] only about what a slow
-//! machine can spoil: a session that came in after the bound, or a wait that
-//! lasted longer than it should. backend3 that breaks the rule breaks it in
-//! every attempt, so the test still fails on it.
+//! machine can spoil: a session that came in, or a read that was made, after
+//! the bound, or a wait that lasted longer than it should.
+//!
+//! backend3 that breaks the rule in every attempt still fails the test. One
+//! that breaks it in only some runs mostly passes, because one good attempt is
+//! enough and an attempt cannot tell such a fault from a late machine. So a
+//! rule about the moment itself needs a test without a clock too, as
+//! `domain::migration_locks::seen_in_time` has.
 
 use std::fmt::Write;
 

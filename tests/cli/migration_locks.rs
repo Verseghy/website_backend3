@@ -108,16 +108,17 @@ async fn pid(db: &impl ConnectionTrait) -> i32 {
     .expect("a process id")
 }
 
-/// Whether the error of `run`, a `db migrate` whose migration gave up on a
-/// lock, can name that lock and the session that held it.
+/// Whether the error of a `db migrate` whose migration gave up on a lock can
+/// name that lock and the session that held it. The tests of the watch itself
+/// (`tests/workers/migration_locks.rs`) ask the same.
 ///
-/// - `run`: the command's outcome.
+/// - `error`: the command's error.
 ///
 /// Returns [`TooLate`] when the command itself was too late to read which
 /// lock its migration waited for, or to read it while the session still held
 /// it up, which its error then says (ADR 0079 §3). A command that always
 /// loses the session says so in every attempt, so a test still fails on it.
-pub(super) fn check_lock_seen(run: &CliRun) -> Result<(), TooLate> {
+pub(crate) fn check_lock_seen(error: &str) -> Result<(), TooLate> {
     for (unseen, reason) in [
         (
             "The lock that it waited for was not seen",
@@ -128,7 +129,7 @@ pub(super) fn check_lock_seen(run: &CliRun) -> Result<(), TooLate> {
             "the command read the waiting lock only when nobody held it up any more",
         ),
     ] {
-        if run.stderr.contains(unseen) {
+        if error.contains(unseen) {
             return Err(TooLate(reason.to_owned()));
         }
     }
@@ -148,7 +149,7 @@ fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
     assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.starts_with(GAVE_UP), "{}", run.stderr);
     assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
-    check_lock_seen(run)?;
+    check_lock_seen(&run.stderr)?;
     for part in [
         "canceling statement due to lock timeout".to_owned(),
         format!(

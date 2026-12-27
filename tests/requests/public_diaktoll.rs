@@ -606,7 +606,8 @@ async fn a_missing_handle_and_a_closed_pool_are_a_500_without_internal_details()
 async fn a_pool_without_a_free_connection_is_a_500_until_one_is_free() {
     with_server(|_server, ctx| async move {
         fixtures::load(&ctx.db, &["Diáktoll issues"]).await;
-        // Long enough to open the pool's connection on a loaded machine.
+        // Short, because a request waits it out. `with_pool` opens the pool
+        // again when its first connection takes longer.
         let wait = time_limit(Duration::from_secs(2));
         let mut options = ConnectOptions::new(ctx.config.database.uri.clone());
         options.max_connections(1).acquire_timeout(wait);

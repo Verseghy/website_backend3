@@ -1036,7 +1036,8 @@ async fn a_code_step_is_busy_while_other_requests_hold_the_whole_pool() {
     with_server_at(instant(), |server, ctx, _clock| async move {
         let user = two_factor_account(&ctx, EMAIL, |_| {}).await;
         let token = mfa_token(&password_step(&server, EMAIL, PASSWORD).await);
-        // Long enough to open the pool's connection on a loaded machine.
+        // Short, because a request waits it out. `with_pool` opens the pool
+        // again when its first connection takes longer.
         let wait = time_limit(Duration::from_secs(2));
         let mut options = ConnectOptions::new(ctx.config.database.uri.clone());
         options.max_connections(1).acquire_timeout(wait);

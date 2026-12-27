@@ -268,7 +268,8 @@ async fn a_checked_password_that_cannot_be_recorded_answers_alike_right_or_wrong
 async fn a_sign_in_is_busy_while_other_requests_hold_the_whole_pool() {
     with_app(|_router, ctx| async move {
         account(&ctx).await;
-        // Long enough to open the pool's connection on a loaded machine.
+        // Short, because a request waits it out. `with_pool` opens the pool
+        // again when its first connection takes longer.
         let wait = time_limit(Duration::from_secs(2));
         let mut options = ConnectOptions::new(ctx.config.database.uri.clone());
         options.max_connections(1).acquire_timeout(wait);

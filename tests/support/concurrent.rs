@@ -24,10 +24,10 @@ use std::{future::Future, panic::AssertUnwindSafe, time::Duration};
 use futures_util::FutureExt;
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend,
-    Statement, TransactionTrait as _,
+    DbErr, RuntimeErr, SqlxError, Statement, TransactionTrait as _,
 };
 
-use super::time_limit;
+use super::{staged::ATTEMPTS, time_limit};
 
 /// Runs `test` with a pool of its own on the test's database, with room for
 /// `connections` sessions at once (the test configuration's pool has two),
@@ -58,14 +58,38 @@ where
     Fut: Future<Output = ()>,
 {
     options.min_connections(1).sqlx_logging(false);
-    let pool = Database::connect(options)
-        .await
-        .expect("open a second pool");
+    let pool = open(&options).await;
     let outcome = AssertUnwindSafe(test(pool.clone())).catch_unwind().await;
     pool.close().await.expect("close the second pool");
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// Opens a pool of `options` with its first connection, up to [`ATTEMPTS`]
+/// times.
+///
+/// The pool waits its acquire timeout for that connection too. A test of what a
+/// request answers while the pool has no free connection keeps that time short,
+/// and a busy machine can need longer to connect: this says nothing about the
+/// request, so the pool is opened again.
+///
+/// - `options`: the test's database and the options.
+///
+/// # Panics
+///
+/// When the database refuses the connection, or when no attempt was in time.
+async fn open(options: &ConnectOptions) -> DatabaseConnection {
+    for _ in 1..ATTEMPTS {
+        match Database::connect(options.clone()).await {
+            Err(DbErr::Conn(RuntimeErr::SqlxError(error)))
+                if matches!(*error, SqlxError::PoolTimedOut) => {}
+            opened => return opened.expect("open a second pool"),
+        }
+    }
+    Database::connect(options.clone())
+        .await
+        .expect("open a second pool")
 }
 
 /// How many sessions of the test's database wait for another

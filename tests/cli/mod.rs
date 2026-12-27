@@ -21,7 +21,8 @@ mod import_mysql;
 mod log_writer;
 mod media_public_base_url;
 mod metrics_port;
-mod migration_locks;
+// `pub(crate)`: `workers::migration_locks` reads the same error.
+pub(crate) mod migration_locks;
 mod orphan_sweep;
 mod password_hashing;
 mod png_effort;

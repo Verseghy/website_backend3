@@ -8,8 +8,13 @@
 //! watch hold a table in a session of their own, as an open transaction that
 //! wrote it holds it, and make a session of the migrator's pool ask for a
 //! lock that conflicts with it, as a migration that adds a foreign key does.
-//! Each wait for such a request races the request itself, so that one that
-//! ends before it is seen fails with its own message.
+//!
+//! PostgreSQL counts the bound down also while the test's process gets no
+//! turn, so no test takes it for granted that `pg_locks` is read within it.
+//! Where the bound does not matter, the wait lasts until the holder ends, and
+//! races what the test does meanwhile, so that a request that does not wait
+//! fails with its own message. Where the bound ends the wait, the test stages
+//! it again when the watch was too late to see it (`crate::support::staged`).
 
 use std::{
     pin::Pin,
@@ -37,8 +42,12 @@ use sea_orm::{
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use crate::support::{
-    LockRequest, load_committed_config, time_limit, wait_for_lock_request, with_empty_database,
+use crate::{
+    cli::migration_locks::check_lock_seen,
+    support::{
+        LockRequest, load_committed_config, staged::stage, time_limit, wait_for_lock_request,
+        with_empty_database,
+    },
 };
 
 /// The migration that the tests leave pending, the first of
@@ -48,8 +57,8 @@ const EVENTS: &str = "m20261211_030000_events";
 /// The table that the tests hold, which no migration knows.
 const TABLE: &str = "lock_probe";
 
-/// The bound of the migrator's sessions in the tests, the committed one:
-/// long enough that a loaded machine reads `pg_locks` within it.
+/// The bound of the migrator's sessions in the tests, the committed one: the
+/// watch reads `pg_locks` within it unless the machine is very busy.
 const BOUND_MS: u64 = 2000;
 
 /// A bound that no committed configuration has, so that a migrator's pool
@@ -316,50 +325,45 @@ async fn the_watch_sees_a_migrator_s_wait_and_who_holds_it() {
         let (holder, held, holder_pid) = hold_the_table(&url).await;
         let db = connect(&url).await;
         let name = migrator_application_name(PROCESS);
-        let migrator = connect(&migrator_url(&url)).await;
+        // A session of the migrator, without its bound: the wait lasts until
+        // the holder ends, however long the reads below take.
+        let migrator = connect(&with_parameter(&url, "application_name", &name)).await;
         // The watch connects as the migrator does, with its name, and leaves
         // its own session out.
         let watcher = connect(&migrator_url(&url)).await;
         assert_eq!(waiting_lock(&watcher, &name).await.expect("read"), None);
 
         let mut request = Box::pin(add_a_foreign_key(&migrator));
-        tokio::select! {
-            () = wait_for_lock_request(
-                &db,
-                LockRequest::Table { table: TABLE, mode: "ShareRowExclusiveLock" },
-            ) => {}
-            outcome = &mut request => panic!(
-                "the request ended before it was seen waiting: {outcome:?}"
-            ),
-        }
-        let seen = tokio::select! {
-            seen = waiting_lock(&watcher, &name) => seen.expect("read"),
-            outcome = &mut request => panic!(
-                "the request ended before the watch read it: {outcome:?}"
-            ),
+        let reads = async {
+            let asked = LockRequest::Table {
+                table: TABLE,
+                mode: "ShareRowExclusiveLock",
+            };
+            wait_for_lock_request(&db, asked).await;
+            let seen = waiting_lock(&watcher, &name).await.expect("read");
+            assert_eq!(seen.map(|seen| seen.wait), Some(expected_wait(holder_pid)));
+            // The sessions of another `db migrate`, and of anything else, are
+            // not watched.
+            for other in [
+                migrator_application_name(PROCESS + 1),
+                "another application".to_owned(),
+            ] {
+                assert_eq!(
+                    waiting_lock(&watcher, &other).await.expect("read"),
+                    None,
+                    "{other}"
+                );
+            }
         };
-        assert_eq!(seen.map(|seen| seen.wait), Some(expected_wait(holder_pid)));
-        // The sessions of another `db migrate`, and of anything else, are
-        // not watched.
-        for other in [
-            migrator_application_name(PROCESS + 1),
-            "another application".to_owned(),
-        ] {
-            assert_eq!(
-                waiting_lock(&watcher, &other).await.expect("read"),
-                None,
-                "{other}"
-            );
+        tokio::select! {
+            () = reads => {}
+            outcome = &mut request => panic!("the request does not wait: {outcome:?}"),
         }
 
-        // The request gives up within its bound, and then nothing waits.
-        let outcome = timeout(time_limit(Duration::from_millis(BOUND_MS) + SLACK), request)
-            .await
-            .expect("the request gives up within its bound");
-        assert!(outcome.is_err(), "{outcome:?}");
-        assert_eq!(waiting_lock(&watcher, &name).await.expect("read"), None);
-
+        // Once the request has its lock, nothing waits.
         held.rollback().await.expect("end the holder's transaction");
+        request.await.expect("the request goes through");
+        assert_eq!(waiting_lock(&watcher, &name).await.expect("read"), None);
         for connection in [holder, db, migrator, watcher] {
             connection.close().await.expect("close");
         }
@@ -375,36 +379,47 @@ async fn a_migration_that_gave_up_is_named_with_its_lock_and_its_table() {
         let name = migrator_application_name(PROCESS);
         let migrator = connect(&migrator_url(&url)).await;
 
-        let error = timeout(
-            time_limit(Duration::from_millis(BOUND_MS) + SLACK),
-            watch(
-                watcher(&migrator_url(&url)),
-                &name,
-                bound(),
-                add_a_foreign_key(&migrator),
-            ),
-        )
-        .await
-        .expect("the command gives up within its bound")
-        .expect_err("the command gave up")
-        .to_string();
-        assert!(
-            error.starts_with(&format!(
-                "the migration {EVENTS} waited 2000 ms (settings.migrations.lock_timeout_ms) \
-                 for a lock in vain and gave up ("
-            )),
-            "{error}"
-        );
-        for part in [
-            "canceling statement due to lock timeout".to_owned(),
-            format!(
+        stage(async || {
+            let error = timeout(
+                time_limit(Duration::from_millis(BOUND_MS) + SLACK),
+                watch(
+                    watcher(&migrator_url(&url)),
+                    &name,
+                    bound(),
+                    add_a_foreign_key(&migrator),
+                ),
+            )
+            .await
+            .expect("the command gives up within its bound")
+            .expect_err("the command gave up")
+            .to_string();
+            // What the error says also when the watch saw nothing.
+            for part in [
+                " waited 2000 ms (settings.migrations.lock_timeout_ms) for a lock in vain and \
+                 gave up (",
+                "canceling statement due to lock timeout",
+                "(ADR 0079)",
+            ] {
+                assert!(error.contains(part), "{part}: {error}");
+            }
+            // The watch may also be too late to connect, and then it cannot
+            // read the migration's name either. A watch that misses the lock
+            // in only some runs is staged again as well: which reads count,
+            // and whose holders, is tested without a clock in
+            // `domain::migration_locks`.
+            check_lock_seen(&error)?;
+            assert!(
+                error.starts_with(&format!("the migration {EVENTS} waited ")),
+                "{error}"
+            );
+            let lock = format!(
                 "It waited for ShareRowExclusiveLock on the table {TABLE}, which the session \
                  with pid {holder_pid} held: "
-            ),
-            "(ADR 0079)".to_owned(),
-        ] {
-            assert!(error.contains(&part), "{part}: {error}");
-        }
+            );
+            assert!(error.contains(&lock), "{error}");
+            Ok(())
+        })
+        .await;
 
         // Without the watch, the bound holds all the same, and the error
         // says what it could not see.
