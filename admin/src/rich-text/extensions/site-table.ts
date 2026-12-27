@@ -105,6 +105,7 @@ import type { RichTextPolicy, StyleRule } from "../policy"
 import { elementOf, PolicyError, requireAttributeRule } from "../policy"
 import { readStoredDeclarations } from "../style-decls"
 import { isStoredInteger, readIntegerAttribute } from "./site-lists"
+import { wholeOrNothing } from "./whole-commands"
 
 /** The two cell tags, `td` for `tableCell` and `th` for `tableHeader`. */
 export const CELL_TAGS = ["td", "th"] as const
@@ -789,6 +790,24 @@ export function createSiteTable(policy: RichTextPolicy): AnyExtension[] {
         { style: tableStyle },
         ["tbody", { style: tbodyStyle }, 0],
       ]
+    },
+
+    addKeyboardShortcuts() {
+      const { editor } = this
+      return {
+        ...this.parent?.(),
+        // As stock, but without a row that Tab cannot go to: with the whole
+        // last column selected, the new row's last cell joins the selection
+        // and no cell comes after it, so stock added a row and then let the
+        // browser move the focus out of the editor.
+        Tab: () =>
+          editor.commands.goToNextCell() ||
+          editor.commands.command(
+            wholeOrNothing(({ chain }) =>
+              chain().addRowAfter().goToNextCell().run()
+            )
+          ),
+      }
     },
 
     addProseMirrorPlugins() {

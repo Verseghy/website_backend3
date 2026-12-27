@@ -1042,6 +1042,10 @@ ADR 0005 (bindings) before changing anything here.
   npm 11.19, adding an override to an already installed tree left a nested
   copy of prosemirror-view under each of its dependents, and `npm dedupe`
   removed them only together with unrelated version changes.
+  For the `@tiptap/*` packages that one `npm install` fails with `ERESOLVE`,
+  because their old entries in the lockfile ask for each other at exactly the
+  old version: take the `node_modules/@tiptap/*` entries out of
+  `package-lock.json` before it.
   `src/rich-text/pins.test.ts` fails on a range, a second version or a second
   copy.
 - **domino** (a development dependency) is the parser of the live site's
@@ -1382,12 +1386,15 @@ preview's frame and what the live site does differently in it, and
 frames of two versions of a body), or needs an
 engine's own keys, clipboard and cursor
 (`src/resources/SaveOnce.browser.test.tsx`, the inputs and the body editor of
-a form whose save leads away, and
+a form whose save leads away,
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a
-list in a form whose save stays), or the browser's own drags, which jsdom does
-not have (`src/components/tree/TreeDrag.browser.test.tsx`, the drag and drop
-of the tree and the layout of its rows), or presses the mouse where the layout
-decides what is under it (`src/auth/SessionExpiryDialog.browser.test.tsx`, a
+list in a form whose save stays, and
+`src/components/site-rich-text/EditorShortcuts.browser.test.tsx`, the list
+shortcuts of the body editor over a body with an image), or the browser's own
+drags, which jsdom does not have (`src/components/tree/TreeDrag.browser.test.tsx`,
+the drag and drop of the tree and the layout of its rows), or presses the mouse
+where the layout decides what is under it
+(`src/auth/SessionExpiryDialog.browser.test.tsx`, a
 press beside the in-place sign-in with a popup open behind it). Its tests
 import `@/index.css` themselves. A test that looks at the page in the middle of
 a drag moves the mouse with the command `mouse` of `vitest.browser.config.ts`,

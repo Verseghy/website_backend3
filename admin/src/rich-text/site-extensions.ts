@@ -31,6 +31,9 @@
  * - `site-text-style.ts`: colour, highlight and `em` font size on `span`.
  * - `site-table.ts`: tables in content-v1's one shape, with the canonical
  *   cell declarations as cell attributes (rows 5-7).
+ * - `whole-commands.ts`: the lists' toggle, the change of a text block's type,
+ *   and Shift-Tab in a list item, which change nothing where they
+ *   cannot do their whole work (row 15). It adds no node or mark.
  * - `site-image.ts`, `youtube-embed.ts`, `padlet-embed.ts`: the image and
  *   the two embeds, the `media` group, top level only (rows 8-10).
  * - `office-paste.ts`: the paste filter on every HTML paste and drop, its
@@ -61,6 +64,7 @@ import { SiteSubscript, SiteSuperscript } from "./extensions/site-scripts"
 import { createSiteTable } from "./extensions/site-table"
 import { createSiteTextAlign } from "./extensions/site-text-align"
 import { createSiteTextStyle } from "./extensions/site-text-style"
+import { WholeCommands } from "./extensions/whole-commands"
 import { createYoutubeEmbed } from "./extensions/youtube-embed"
 import type { RichTextPolicy } from "./policy"
 
@@ -144,6 +148,7 @@ export function siteExtensions(options: SiteExtensionsOptions): AnyExtension[] {
     SiteSuperscript,
     ...createSiteTextStyle(policy),
     ...createSiteTable(policy),
+    WholeCommands,
     createSiteImage(policy),
     createYoutubeEmbed(policy, notify),
     createPadletEmbed(policy),
