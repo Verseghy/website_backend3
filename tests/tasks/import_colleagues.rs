@@ -379,7 +379,14 @@ async fn missing_photos_fail_both_modes_after_the_last_table() {
                     .map(|(id, problem)| format!("\n- `colleagues` id {id}: `image` {problem}"))
                     .collect::<Vec<_>>()
                     .concat();
-                assert!(message.ends_with(&lines), "{mode}: {message}");
+                // V15 names the two values that name no file, which backend2 made an
+                // address of and the public API does not.
+                let (v7, v15) = message.split_once("\nV15 failed: ").expect("V15 too");
+                assert!(v7.ends_with(&lines), "{mode}: {message}");
+                assert!(
+                    v15.ends_with(":\n- colleagues: image: 2 rows: id 4, 5"),
+                    "{mode}: {message}"
+                );
 
                 let table = run.table("colleagues");
                 assert_eq!(

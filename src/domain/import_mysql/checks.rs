@@ -1,11 +1,12 @@
 //! The result of every check of a run in one place (docs/design/data-migration.md
-//! §10, §11.3): the Summary part's list of V1 to V12.
+//! §10, §11.3): the Summary part's list of V1 to V12 and V15.
 //!
 //! Every check keeps its details where they belong: V1 to V4, V7 and V11 with
 //! their table, V5 and V6 with the body checks of their table, V7 of the
-//! bodies' files with the files, V9 with the menu, V10
-//! with the accounts. This module only sums them up, so that a reader of the
-//! report, and the comparison of two reports, see one answer per check.
+//! bodies' files with the files, V9 with the menu, V10 with the accounts, V15
+//! with the columns that name a file. This module only sums them up, so that a
+//! reader of the report, and the comparison of two reports, see one answer per
+//! check.
 //!
 //! **A check that did not run never looks like one that passed.** So a result
 //! passes only when each place that the check has to look at says so
@@ -28,6 +29,7 @@ use super::{
     body_checks::BodyChecksPart,
     inline_images::v7_of_all,
     invariants::InvariantsPart,
+    media_addresses::MediaAddressesPart,
     report::ReportParts,
     tables::{CheckOutcome, TableReport},
     target::IMPORT_TARGET_TABLES,
@@ -71,7 +73,8 @@ const INLINE_IMAGES: &str = "inline images";
 const OPEN_REMOVALS: &str = "the bodies with N7 removals that no entry accepts";
 
 /// One check of data-migration.md §10 that belongs to a run or to two runs.
-/// V13 and V14 look at the committed import and at the public API.
+/// V13 and V14 look at the committed import and at the public API, and have
+/// reports of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Check {
     /// Row counts.
@@ -98,11 +101,13 @@ pub enum Check {
     V11,
     /// Determinism.
     V12,
+    /// Media addresses.
+    V15,
 }
 
 impl Check {
     /// Every check, in the order of the table of §10.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -115,9 +120,10 @@ impl Check {
         Self::V10,
         Self::V11,
         Self::V12,
+        Self::V15,
     ];
 
-    /// The check's id, `V1` to `V12`.
+    /// The check's id, `V1` to `V12` and `V15`.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -133,6 +139,7 @@ impl Check {
             Self::V10 => "V10",
             Self::V11 => "V11",
             Self::V12 => "V12",
+            Self::V15 => "V15",
         }
     }
 
@@ -152,6 +159,7 @@ impl Check {
             Self::V10 => "Accounts",
             Self::V11 => "Times",
             Self::V12 => "Determinism",
+            Self::V15 => "Media addresses",
         }
     }
 
@@ -171,7 +179,8 @@ impl Check {
             | Self::V8
             | Self::V9
             | Self::V10
-            | Self::V11 => None,
+            | Self::V11
+            | Self::V15 => None,
         }
     }
 
@@ -244,6 +253,13 @@ impl Check {
                 table.times.unwrap_or_default()
             }),
             Self::V12 => Vec::new(),
+            Self::V15 => vec![(
+                "the media addresses",
+                parts
+                    .media_addresses
+                    .as_ref()
+                    .map_or(CheckOutcome::NotRun, MediaAddressesPart::outcome),
+            )],
         }
     }
 
@@ -299,7 +315,7 @@ pub struct CheckResult {
     pub detail: Option<String>,
 }
 
-/// The result of every check, V1 to V12.
+/// The result of every check, V1 to V12 and V15.
 ///
 /// - `parts`: what the run found, which holds each check's details.
 #[must_use]
@@ -368,7 +384,7 @@ pub(super) mod testing {
             digests::{ColumnDigest, ColumnSource},
             files::TableFiles,
             inline_images::InlineImagesPart,
-            invariants,
+            invariants, media_addresses,
             menu_items::MenuPart,
             resolutions::FileDigest,
             shapes,
@@ -451,6 +467,7 @@ pub(super) mod testing {
             body_checks: ContentEntity::ALL.map(BodyChecksPart::new).to_vec(),
             shapes: Some(shapes::testing::part(&[])),
             invariants: Some(invariants::testing::part(None)),
+            media_addresses: Some(media_addresses::testing::part(None)),
             ..ReportParts::default()
         }
     }
@@ -467,6 +484,7 @@ mod tests {
         content_normalize::Refusal,
         import_mysql::{
             invariants::{self, Invariant},
+            media_addresses::{self, AddressColumn},
             tables::{RowRefusal, TargetRule},
             values::RowKey,
         },
@@ -494,8 +512,8 @@ mod tests {
             .expect("a written table")
     }
 
-    /// The checks are the first twelve rows of the table of §10, in its order
-    /// and with its names.
+    /// The checks are the rows of the table of §10, in its order and with its
+    /// names, but for the two that look at the committed import.
     #[test]
     fn the_checks_are_those_of_section_10() {
         let documented: Vec<(&str, &str)> = DOCUMENT
@@ -508,7 +526,7 @@ mod tests {
                     cells.next().expect("a name"),
                 )
             })
-            .take(Check::ALL.len())
+            .filter(|(number, _)| !matches!(*number, "13" | "14"))
             .collect();
         let checks: Vec<(&str, &str)> = Check::ALL
             .into_iter()
@@ -710,7 +728,8 @@ mod tests {
     }
 
     /// So is one of the places that are no table: the sequence of the roles,
-    /// the inline images, the invariants, the menu and the accounts.
+    /// the inline images, the invariants, the menu, the accounts and the media
+    /// addresses.
     #[test]
     fn each_other_place_of_a_check_counts() {
         assert_results(&[
@@ -765,6 +784,23 @@ mod tests {
                 Check::V10,
                 CheckOutcome::Failed,
                 "the accounts",
+            ),
+            (
+                |parts| {
+                    parts.media_addresses = Some(media_addresses::testing::part(Some((
+                        AddressColumn::PostImages,
+                        &[9],
+                    ))));
+                },
+                Check::V15,
+                CheckOutcome::Failed,
+                "the media addresses",
+            ),
+            (
+                |parts| parts.media_addresses = None,
+                Check::V15,
+                CheckOutcome::NotRun,
+                "the run stopped before it had checked: the media addresses",
             ),
         ]);
     }

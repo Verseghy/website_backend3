@@ -51,6 +51,8 @@ mod import_post_dates;
 #[cfg(feature = "import-mysql")]
 mod import_posts;
 #[cfg(feature = "import-mysql")]
+mod import_public_api;
+#[cfg(feature = "import-mysql")]
 mod import_published_posts;
 #[cfg(feature = "import-mysql")]
 mod import_row;

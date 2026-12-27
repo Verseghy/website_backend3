@@ -85,14 +85,16 @@
 //!    written, the posts and the pages read every body back for V5 and V6
 //!    ([`body_checks`]);
 //! 5. runs V8 over all of it, the queries for the invariants of the imported
-//!    data ([`invariants`]);
+//!    data ([`invariants`]), and V15, which holds the address that the public
+//!    API gives every picture and file to the one that backend2 gave
+//!    ([`media_addresses`]);
 //! 6. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses, a value of an unknown form, a body
-//!    that fails V5 or V6, a missing file or a broken invariant fails here,
-//!    naming every one (`ReportParts::conclude`). Only a dry run can collect
-//!    the first four, because `apply` stops at the first (ADR 0047,
-//!    data-migration.md §4.2, §11.1); a missing file and a broken invariant
-//!    fail both modes here (§10).
+//!    that fails V5 or V6, a missing file, a broken invariant or another media
+//!    address fails here, naming every one (`ReportParts::conclude`). Only a
+//!    dry run can collect the first four, because `apply` stops at the first
+//!    (ADR 0047, data-migration.md §4.2, §11.1); the last three fail both modes
+//!    here (§10).
 //!
 //! Every table that the import writes has its step. Each brings the defect
 //! rules of its tables, as the labels step brings D8, the posts step D1 to D5
@@ -125,6 +127,7 @@ pub mod files;
 pub mod inline_images;
 pub mod invariants;
 pub mod labels;
+pub mod media_addresses;
 pub mod menu_items;
 pub mod pages;
 mod paths;
@@ -158,17 +161,21 @@ use self::{
 };
 use crate::{
     app,
-    domain::import_mysql::{
-        accounts::LegacyAccounts,
-        authors::LegacyAuthor,
-        colleagues::LegacyColleague,
-        defects::DefectDetector,
-        events::LegacyEvent,
-        labels::{LegacyPostLabel, PostLinks},
-        menu_items::Menu,
-        options::{ImportOptions, Mode, format_instant},
-        report::{ReportParts, RunProblems, TASK_NAME},
-        shapes::{LegacyRows, ShapesPart},
+    domain::{
+        base_url::BaseUrl,
+        import_mysql::{
+            accounts::LegacyAccounts,
+            authors::LegacyAuthor,
+            colleagues::LegacyColleague,
+            defects::DefectDetector,
+            events::LegacyEvent,
+            labels::{LegacyPostLabel, PostLinks},
+            media_addresses::LegacyValues,
+            menu_items::Menu,
+            options::{ImportOptions, Mode, format_instant},
+            report::{ReportParts, RunProblems, TASK_NAME},
+            shapes::{LegacyRows, ShapesPart},
+        },
     },
     models::{content::ContentSanitising, posts::new_preview_token, task_lock::with_task_lock},
     settings::Settings,
@@ -245,7 +252,16 @@ impl Task for ImportMysql {
             );
             let source_db = source::pool(source_options);
             let mut parts = ReportParts::default();
-            let result = run(&source_db, &ctx.db, &options, &loaded, &content, &mut parts).await;
+            let result = run(
+                &source_db,
+                &ctx.db,
+                &options,
+                &loaded,
+                &content,
+                &settings.media.public_base_url,
+                &mut parts,
+            )
+            .await;
             source_db.close().await;
             // The end is read after the source is closed, so the run time
             // covers the whole run; `finish` writes the report, also for a
@@ -277,15 +293,18 @@ impl Task for ImportMysql {
 ///   the import records.
 /// - `content`: the content write service, which normalises, sanitises and
 ///   tags every body (§7, ADR 0013 §6).
+/// - `media_base`: `media.public_base_url`, which V15 makes the addresses of
+///   the public API with.
 /// - `parts`: the report's parts, which each step fills as it ends, so the
 ///   report of a run that fails later still shows them.
 ///
 /// Everything runs in one transaction on the target ([`target`]): the
 /// checks of the code tables, the refusal of a target that holds data, the
 /// source session ([`session::read`]), the table steps, V8
-/// ([`invariants::check`]), and, last, the conclusion of the run, which fails
-/// a dry run that collected a problem (ADR 0047) and any run that misses a
-/// file (V7) or breaks an invariant (V8). `apply` commits it,
+/// ([`invariants::check`]), V15 ([`media_addresses::check`]), and, last, the
+/// conclusion of the run, which fails a dry run that collected a problem (ADR
+/// 0047) and any run that misses a file (V7), breaks an invariant (V8) or
+/// changes a media address (V15). `apply` commits it,
 /// `dry-run` rolls it back, and a failed run always rolls back. Every step
 /// runs its defect rules through the same [`DefectDetector`] and adds its
 /// part of the report.
@@ -310,6 +329,7 @@ pub async fn run(
     options: &ImportOptions,
     resolutions: &LoadedResolutions,
     content: &ContentSanitising,
+    media_base: &BaseUrl,
     parts: &mut ReportParts,
 ) -> Result<()> {
     target::in_import_transaction(target_db, options.mode, async |txn| {
@@ -390,10 +410,13 @@ pub async fn run(
         .await?;
         // V8, over everything that the steps wrote.
         parts.invariants = Some(invariants::check(txn).await?);
+        // V15, over the values that V7 looked for.
+        parts.media_addresses =
+            Some(media_addresses::check(txn, media_base, &legacy.media_values()).await?);
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
-        // and V7 and V8 over every table before a missing file or a broken
-        // invariant fails either mode.
+        // and V7, V8 and V15 over every table before a missing file, a broken
+        // invariant or another address fails either mode.
         parts.conclude().map_err(Error::msg)
     })
     .await
@@ -462,6 +485,15 @@ impl Legacy {
             pages,
             menu,
         })
+    }
+
+    /// The values of the rows that name a picture or a file, for V15.
+    fn media_values(&self) -> LegacyValues {
+        LegacyValues::new(
+            self.posts.rows.iter().map(|row| &row.post),
+            &self.authors.rows,
+            &self.colleagues.rows,
+        )
     }
 
     /// The data shapes of the rows, for the report. The rows are borrowed, and

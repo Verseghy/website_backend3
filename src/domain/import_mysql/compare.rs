@@ -32,12 +32,13 @@
 //! the column where it breaks off.
 //!
 //! **Two reports that say nothing are not equal.** A failed run, a check that
-//! did not pass, of a table or in the run's list of V1 to V12, a report
-//! without that list or without digests of its rows, and the report of one run
-//! given twice are each refused, because "no difference" would mean
-//! nothing there. The task fails on each, as it does on a difference and when
-//! another run keeps it from comparing at all ([`SKIPPED`]), so only an equal
-//! pair exits with 0 and prints a line that starts with [`EQUAL`].
+//! did not pass, of a table or in the run's list of V1 to V12 and V15, a report
+//! without that list, with one from before a check was added to it, or without
+//! digests of its rows, and the report of one run given twice are each refused,
+//! because "no difference" would mean nothing there. The task fails on each, as
+//! it does on a difference and when another run keeps it from comparing at all
+//! ([`SKIPPED`]), so only an equal pair exits with 0 and prints a line that
+//! starts with [`EQUAL`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -267,10 +268,20 @@ pub enum ReportError {
     },
     /// The report of an importer without the list of the checks.
     #[error(
-        "it has no `checks`: an importer older than the list of the results of V1 to V12 wrote \
+        "it has no `checks`: an importer older than the list of the results of the checks wrote \
          it, so nothing says that its run passed them; run the import again with this image"
     )]
     NoChecks,
+    /// The list of the checks ends before one that this build has: the report
+    /// of an importer from before that check.
+    #[error(
+        "its list `checks` ends before {check}: an importer without that check wrote it, so \
+         nothing says that its run would pass it; run the import again with this image"
+    )]
+    CheckMissing {
+        /// The first check that the list does not have, `V15`.
+        check: &'static str,
+    },
     /// A check of the whole run did not pass.
     #[error(
         "the check {check} did not pass in its run: read its report, fix that and run the import \
@@ -469,7 +480,7 @@ fn shown_name(text: &str) -> &str {
 /// ([`Check::not_run_here`]) must say so in both.
 fn require_passed_checks(checks: &Value) -> Result<(), ReportError> {
     let listed = checks.as_array().ok_or(ReportError::NoChecks)?;
-    if listed.len() != Check::ALL.len() {
+    if listed.is_empty() || listed.len() > Check::ALL.len() {
         return Err(malformed("checks"));
     }
     for (entry, check) in listed.iter().zip(Check::ALL) {
@@ -485,7 +496,11 @@ fn require_passed_checks(checks: &Value) -> Result<(), ReportError> {
             return Err(ReportError::RunCheckNotPassed { check: check.id() });
         }
     }
-    Ok(())
+    // Last, so that a check that did not pass is named first.
+    match Check::ALL.get(listed.len()) {
+        Some(check) => Err(ReportError::CheckMissing { check: check.id() }),
+        None => Ok(()),
+    }
 }
 
 /// Checks an entry of `tables` and takes the digests of its rows and columns
@@ -1421,9 +1436,12 @@ mod tests {
         let edits: [fn(&mut Value); 3] = [
             // V12, which no run passes by itself.
             |document| document["checks"][11]["outcome"] = json!("passed"),
-            // One missing, and two in each other's place.
+            // One that no build knows, and two in each other's place.
             |document| {
-                document["checks"].as_array_mut().expect("a list").pop();
+                document["checks"]
+                    .as_array_mut()
+                    .expect("a list")
+                    .push(json!({ "check": "V16", "outcome": "passed", "detail": null }));
             },
             |document| {
                 document["checks"]
@@ -1435,6 +1453,17 @@ mod tests {
         for edit in edits {
             assert_eq!(refusal(&second(edit)), malformed("checks"));
         }
+        // The list of an importer from before V15.
+        let older = refusal(&second(|document| {
+            document["checks"].as_array_mut().expect("a list").pop();
+        }));
+        assert_eq!(older, ReportError::CheckMissing { check: "V15" });
+        assert!(
+            older
+                .to_string()
+                .contains("run the import again with this image"),
+            "{older}"
+        );
         assert!(
             ReportError::NoChecks
                 .to_string()
