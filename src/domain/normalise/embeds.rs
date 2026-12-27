@@ -1848,9 +1848,19 @@ pub(super) mod tests {
 
         // In a body without white space, the only spaces are the ones that
         // part an inserted address from a word or from another address, and
-        // no rule counts white space that the body never had.
+        // no rule counts white space that the body never had. Without the
+        // removed elements in which a reader saw a gap: they leave a space
+        // between two words of the body too (`kinds.rs`, `part_words`).
         #[test]
-        fn a_space_is_written_only_to_part_an_address(raw in arb_line(BESIDE)) {
+        fn a_space_is_written_only_to_part_an_address(
+            raw in arb_line(
+                &BESIDE
+                    .iter()
+                    .copied()
+                    .filter(|piece| !["<button", "<svg"].iter().any(|gap| piece.starts_with(gap)))
+                    .collect::<Vec<_>>(),
+            ),
+        ) {
             let out = imported(&raw)
                 .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
             inserted_addresses(&raw, &out)?;

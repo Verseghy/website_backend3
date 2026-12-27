@@ -62,7 +62,9 @@
 //!   import unless the editors accept it (`N7-accept`,
 //!   `domain::import_mysql::n7_review`); it also reads the elements that
 //!   N5b took out of the body whole (`dom::set_aside`), so that their
-//!   attributes are reported too;
+//!   attributes are reported too. Where an element that it removes with its
+//!   content alone parted two words, a space has taken its place before N5b's
+//!   table rules (`kinds.rs`, "An element that N7 removes with its content");
 //! - **N8** (`dom.rs`): html5ever's serialisation, which leaves only
 //!   `&amp; &lt; &gt; &nbsp;` and, in attributes, `&quot;` as references.
 //!
@@ -547,12 +549,22 @@ fn apply_rules_and_extract(
     // have taken away or moved what stood between the two (`embeds.rs`, "The
     // words beside a link").
     embeds::part_links(html, &links);
+    // And the space between two words of the body itself, where a reader saw a
+    // gap in an element that N7 removes with its content (`kinds.rs`, "An
+    // element that N7 removes with its content"). At the same point, for the
+    // same reason, and before N5b's structure rules, which settle the marks
+    // around the space.
+    let spaces = kinds::part_words(html);
     // N5b's table rules, once no cell holds a medium any more, and then its
     // structure rules, which find the paragraphs that the media and the
     // captions left, and the marks that they emptied (D147).
     let mut growth = Growth::new(policy.max_output_bytes);
     tables::shape_tables(html, policy, &mut growth, report)?;
     structure::shape_blocks(html, policy, &mut growth, report)?;
+    // Every line has its block by now, so it is known which of those spaces N7's
+    // parse would leave at the end of one (`kinds.rs`, "A line that ends there
+    // anyway").
+    kinds::drop_line_ends(html, &spaces);
     dead_host::rewrite_links(html, report);
     Ok(())
 }
@@ -606,7 +618,7 @@ pub(in crate::domain) mod testing {
 
     pub(in crate::domain) use super::{
         embeds::tests::arb_embeds,
-        shapes::tests::arb_soup,
+        shapes::tests::{arb_removed, arb_soup},
         tests::{SANITIZER, arb_legacy},
     };
 }

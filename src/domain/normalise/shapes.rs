@@ -18,7 +18,9 @@
 //! - **the text**: no word is lost, added, joined with another or split
 //!   (V5(c)). The search text tells the words apart, with the list of block
 //!   elements that the rules use too (`BLOCK_ELEMENTS`), which has tests of
-//!   its own (`search_text.rs`);
+//!   its own (`search_text.rs`). What N7 removes with its content has a
+//!   property of its own, which knows of each such element whether a reader
+//!   saw a gap there (`REMOVED`);
 //! - **the end**: normalising the output again changes nothing (P4);
 //! - **the counts**: a body whose DOM changed has a rule hit or an unplanned
 //!   removal (V5(b));
@@ -285,7 +287,9 @@ pub(super) mod tests {
     /// of the mark, into the word that runs into it (`alma<strong>fa<img>`).
     /// This check leaves out every body with one of the three elements; V5 (c)
     /// tells the cases apart, and refuses the last
-    /// (`import_mysql::body_checks`, data-migration.md §10).
+    /// (`import_mysql::body_checks`, data-migration.md §10). It is not for a
+    /// body with a control or a picture that N7 removes, which leaves a space
+    /// where the search text sees nothing ([`arb_removed`] says what it leaves).
     ///
     /// The search text is what tells: it reads the white space and the blocks of
     /// a body as a browser does.
@@ -417,6 +421,190 @@ pub(super) mod tests {
         prop::collection::vec(one, 1..4).prop_map(|pieces| pieces.concat())
     }
 
+    /// What [`arb_removed`] writes for a removed element that leaves a space
+    /// only where no mark stands in its way ([`words_read`]): a character that
+    /// no body here holds.
+    const SHOWN: &str = "\u{e000}";
+
+    /// Elements that N7 removes with their content, one of each kind of
+    /// `kinds.rs` ("An element that N7 removes with its content"), and what
+    /// takes the place of each in a line: a space, [`SHOWN`], or nothing. None
+    /// holds a character that a reader sees ([`REMOVED_WITH_A_TEXT`]).
+    #[rustfmt::skip]
+    const REMOVED: &[(&str, &str)] = &[
+        // White space, a line break or a block, which the search text sees too.
+        ("<button><br></button>", " "), ("<button> </button>", " "),
+        ("<svg><text> </text></svg>", " "), ("<math><mi> </mi></math>", " "),
+        ("<list>\n</list>", " "), ("<applet><p></p></applet>", " "),
+        ("<object><div><b></b></div></object>", " "),
+        // A block at which the parser ends the paragraph or the item around it.
+        ("<xml><p></p></xml>", " "), ("<list><li></li></list>", " "),
+        ("<video><h2></h2></video>", " "),
+        // A box with nothing in it, also inside another element.
+        ("<button></button>", SHOWN), ("<svg><circle></circle></svg>", SHOWN),
+        ("<select><option></option></select>", SHOWN), ("<textarea></textarea>", SHOWN),
+        (r#"<video src="/a.mp4"></video>"#, SHOWN), ("<canvas></canvas>", SHOWN),
+        ("<list><button></button></list>", SHOWN), ("<applet><embed></applet>", SHOWN),
+        ("<math><mi><button></button></mi></math>", SHOWN),
+        // Nothing that a browser shows.
+        ("<math></math>", ""), ("<list><b></b></list>", ""), ("<xml><!-- c --></xml>", ""),
+        ("<script> s </script>", ""), ("<style> s </style>", ""), ("<!-- c -->", ""),
+        ("<template><p> s </p></template>", ""), ("<noscript> <br></noscript>", ""),
+        ("<list><script> s </script></list>", ""),
+    ];
+
+    /// The same with a text that N7 removes too, so that V5 (c) refuses the
+    /// body. The words on either side of it still are two.
+    const REMOVED_WITH_A_TEXT: &[(&str, &str)] = &[
+        ("<button>x</button>", SHOWN),
+        ("<svg><text>x</text></svg>", SHOWN),
+        ("<math><mi>x</mi></math>", SHOWN),
+        ("<list>x</list>", SHOWN),
+    ];
+
+    /// The words that a reader saw in the second body of [`arb_removed`], whose
+    /// only marks are `.`, `,` and `(`.
+    ///
+    /// - `read`: that body.
+    fn words_read(read: &str) -> String {
+        let text = html_to_search_text(read);
+        let mut words = String::new();
+        for part in text.split(SHOWN).filter(|part| !part.is_empty()) {
+            if !words.ends_with('(') && !part.starts_with(['.', ',']) {
+                words.push(' ');
+            }
+            words.push_str(part);
+        }
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// One or two blocks of words with the elements of [`REMOVED`] among them,
+    /// as a pair: the body, and the same body with what takes the place of
+    /// each such element ([`words_read`]).
+    ///
+    /// A `center` gets no element that holds a block: N3 gives the text in
+    /// front of a mark with a block in it a paragraph of its own, also where N7
+    /// removes that block (data-migration.md §7.4), and so may split a word.
+    ///
+    /// - `with_a_text`: whether [`REMOVED_WITH_A_TEXT`] is among them too.
+    /// - `white_space`: whether white space stands beside them.
+    pub(in crate::domain) fn arb_removed(
+        with_a_text: bool,
+        white_space: bool,
+    ) -> impl Strategy<Value = (String, String)> + use<> {
+        #[rustfmt::skip]
+        const AROUND: &[&str] = &[
+            "a", "bc", "é", "a", "bc", "é", "a", "bc", "é", "a", "bc", "é", ".", ",", "(",
+            "<b>", "</b>", r#"<a href="/x">"#, "</a>", "<q>", "</q>", "<em></em>", "<br>",
+        ];
+        const WHITE_SPACE: &[&str] = &[" ", "\n", "&nbsp;", "<b> </b>"];
+        const PLACES: &[(&str, &str)] = &[
+            ("<p>", "</p>"),
+            ("<p>", "</p>"),
+            (r#"<p style="text-align: center">"#, "</p>"),
+            ("<h2>", "</h2>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<ul><li><p>", "</p></li></ul>"),
+            ("<blockquote>", "</blockquote>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("<table><caption>", "</caption><tr><td>q</td></tr></table>"),
+            ("<div>", "</div>"),
+            ("<center>", "</center>"),
+            ("", ""),
+        ];
+        let same = |pieces: &[&'static str]| pieces.iter().map(|&piece| (piece, piece)).collect();
+        let mut around: Vec<_> = same(AROUND);
+        if white_space {
+            around.extend::<Vec<_>>(same(WHITE_SPACE));
+        }
+        let mut removed = REMOVED.to_vec();
+        if with_a_text {
+            removed.extend(REMOVED_WITH_A_TEXT);
+        }
+        let piece = prop_oneof![prop::sample::select(around), prop::sample::select(removed)];
+        let line = prop::collection::vec(piece, 0..10);
+        prop::collection::vec((prop::sample::select(PLACES), line), 1..3).prop_map(|blocks| {
+            let (mut raw, mut read) = (String::new(), String::new());
+            for ((open, close), line) in blocks {
+                for body in [&mut raw, &mut read] {
+                    body.push_str(open);
+                }
+                let parts_a_centre = |piece: &str| {
+                    let blocks = ["<p>", "<div>", "<li>", "<h2>"];
+                    blocks.iter().any(|block| piece.contains(block))
+                };
+                for (piece, left) in line {
+                    if open == "<center>" && parts_a_centre(piece) {
+                        continue;
+                    }
+                    raw.push_str(piece);
+                    read.push_str(left);
+                }
+                for body in [&mut raw, &mut read] {
+                    body.push_str(close);
+                }
+            }
+            (raw, read)
+        })
+    }
+
+    #[test]
+    fn two_words_stay_two_where_n7_removes_what_parted_them() {
+        for (raw, expected) in [
+            (
+                "<p>alma<button><br></button>k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            (
+                "<p>alma<svg><text> </text></svg>k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            // The space takes the mark of the word in front of it, and none is
+            // left around the space alone.
+            (
+                "<p>alma<strong><button> </button></strong>k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            // A box with nothing in it.
+            (
+                "<h2>alma<button></button>k\u{f6}rte</h2>",
+                "<h2>alma k\u{f6}rte</h2>",
+            ),
+            (
+                "<center>alma<button> </button>k\u{f6}rte</center>",
+                "<p style=\"text-align: center\">alma k\u{f6}rte</p>",
+            ),
+            // The same inside another element that goes.
+            (
+                "<p>alma<list><button></button></list>k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            // In front of a closing mark only white space, a `br` or a block in
+            // the element leaves one.
+            ("<p>alma<button></button>.</p>", "<p>alma.</p>"),
+            ("<p>alma<button> </button>.</p>", "<p>alma .</p>"),
+            // The parser ends the paragraph of the first word at the `p`.
+            (
+                "alma<xml><p></p></xml>k\u{f6}rte",
+                "<p>alma</p><p></p><p>k\u{f6}rte</p><p></p>",
+            ),
+            (
+                "alma<xml><p></p></xml>k\u{f6}rte<xml><p></p></xml>barack",
+                "<p>alma</p><p></p><p>k\u{f6}rte barack</p><p></p>",
+            ),
+            // Nothing that a reader saw, and nothing between two words.
+            ("<p>al<script> </script>ma</p>", "<p>alma</p>"),
+            (
+                "<p>alma</p><button><br></button><p>k\u{f6}rte</p>",
+                "<p>alma</p><p>k\u{f6}rte</p>",
+            ),
+        ] {
+            let out = normalise(raw, &SANITIZER).expect("a body that settles");
+            assert_eq!(out.html, expected, "{raw}");
+            assert_eq!(out.report.count(Rule::WhiteSpaceCollapsed), 0, "{raw}");
+        }
+    }
+
     #[test]
     fn the_checker_refuses_what_the_editor_changes() {
         for html in [
@@ -519,6 +707,41 @@ pub(super) mod tests {
                     raw,
                     out.html
                 );
+            }
+        }
+
+        /// Two words stay two where a reader saw a gap in an element that N7
+        /// removes with its content, and one word stays one where no reader saw
+        /// anything of it. The space comes alone, and it settles.
+        #[test]
+        fn what_n7_removes_leaves_the_words_that_a_reader_saw((raw, read) in arb_removed(true, true)) {
+            let out = normalise(&raw, &SANITIZER)
+                .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
+            prop_assert_eq!(
+                html_to_search_text(&out.html),
+                words_read(&read),
+                "{:?} -> {:?}",
+                raw,
+                out.html
+            );
+            prop_assert_eq!(problem_of(&out.html), None, "{:?} -> {:?}", raw, out.html);
+            let again = normalise(&out.html, &SANITIZER).expect("the output settles");
+            prop_assert_eq!(&again.html, &out.html, "{:?}", raw);
+            prop_assert!(!again.report.has_hits(), "{:?}: {:?}", raw, again.report);
+        }
+
+        /// No rule counts the space, as white space that the body never had. A
+        /// `center` inside a mark leaves a space of N3's own, which N7's parse
+        /// may put at the end of a line in the same way.
+        #[test]
+        fn the_space_for_what_n7_removes_is_no_rule_hit((raw, _) in arb_removed(true, false)) {
+            let out = normalise(&raw, &SANITIZER)
+                .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
+            if out.report.count(Rule::CenterAlignmentDropped) > 0 {
+                return Ok(());
+            }
+            for rule in [Rule::WhiteSpaceCollapsed, Rule::BlockWhiteSpaceRemoved] {
+                prop_assert_eq!(out.report.count(rule), 0, "{:?} -> {:?}", raw, out.html);
             }
         }
 
