@@ -1,6 +1,6 @@
 //! The loop that writes the public read counts beside the two servers of
 //! `App::serve` (`workers::read_count_flush`; ADR 0019 §6, public-api.md §15,
-//! parity NEW-13), through `serve_until` itself, over real connections:
+//! parity NEW-13). Through `serve_until` itself, over real connections:
 //!
 //! - every interval it writes what was read since;
 //! - its last flush has the reads of the requests that were open when the
@@ -10,9 +10,18 @@
 //!   connection fails no request and not the server, keeps the counts for the
 //!   flush that succeeds, and logs its cause once;
 //! - a flush that hangs leaves the requests and the readiness probe their
-//!   connection, and holds up the end of the server for a bounded time.
+//!   connection;
+//! - a server whose last flush hangs ends once PostgreSQL has ended that flush,
+//!   while the table is still held.
 //!
-//! Those tests give the loop an interval and a metric of their own. That the
+//! And the loop alone, without the servers: told to stop while its flushes
+//! hang, it ends after the one that runs and the last one.
+//!
+//! No test measures how long something takes, which says more about the
+//! machine than about the loop: they wait for events and count the flushes
+//! that failed, and their limits in seconds only end a run that hangs.
+//!
+//! These tests give the loop an interval and a metric of their own. That the
 //! loop of `App::serve` has the application's own (`app::read_count_flush`) is
 //! tested here too, and in `tests/cli/read_counts.rs` through the built server.
 //!
@@ -32,11 +41,13 @@ use std::{
 use backend3::{
     app::{bind_metrics_listener, read_count_flush, serve_until},
     controllers::v1::{posts::ROUTE, read_count::read_counts},
+    domain::read_count::Resource,
     models::public_read_counts::{FlushLimits, ReadCounts},
     workers::read_count_flush::{FlushFailures, ReadCountFlush},
 };
 use loco_rs::app::AppContext;
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use prometheus_client::registry::Registry;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
@@ -66,6 +77,13 @@ pub(crate) const SOON: Duration = Duration::from_millis(10);
 
 /// How long a test waits for something that is due at once.
 const HANG: Duration = Duration::from_secs(30);
+
+/// The lock that a flush asks for, and waits for while [`hold_the_counts`]
+/// holds the table.
+const FLUSH_WAITS: LockRequest = LockRequest::Table {
+    table: "public_read_counts",
+    mode: "RowExclusiveLock",
+};
 
 /// A running server: its address, and the sender whose message stops it.
 pub(crate) struct Running {
@@ -116,7 +134,7 @@ pub(crate) async fn serve<Fut: Future<Output = ()>>(
         .expect("bind a free port");
     let address = http.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel::<()>();
-    let mut registry = prometheus_client::registry::Registry::default();
+    let mut registry = Registry::default();
     let failures = FlushFailures::register(&mut registry);
     let server = serve_until(
         http,
@@ -141,14 +159,43 @@ pub(crate) async fn serve<Fut: Future<Output = ()>>(
     .await
     .expect("the server stops in time");
     outcome.expect("a flush never fails the server");
+    failed_flushes(&registry)
+}
+
+/// How many flushes have failed, as the metric that `registry` has from
+/// [`FlushFailures::register`] says.
+fn failed_flushes(registry: &Registry) -> u64 {
     let mut exposition = String::new();
-    prometheus_client::encoding::text::encode(&mut exposition, &registry).expect("encode");
+    prometheus_client::encoding::text::encode(&mut exposition, registry).expect("encode");
     exposition
         .lines()
         .find_map(|line| line.strip_prefix("backend3_read_count_flush_failures_total "))
         .expect("the metric")
         .parse()
         .expect("a count")
+}
+
+/// Limits with which PostgreSQL ends a flush that hangs after a second, long
+/// before the flush gives up, as in production: so no flush leaves a
+/// connection behind that is still in use. The flush's own limit is far away,
+/// because its timer can be over before the process has read PostgreSQL's
+/// answer.
+fn ended_by_postgresql() -> FlushLimits {
+    FlushLimits {
+        statement: Duration::from_secs(1),
+        ..generous()
+    }
+}
+
+/// Holds the table of the counts in a transaction of `other`, a pool of its
+/// own, so that every flush waits for it until the transaction ends.
+async fn hold_the_counts(other: &DatabaseConnection) -> DatabaseTransaction {
+    let holder = other.begin().await.expect("begin");
+    holder
+        .execute_unprepared("LOCK TABLE public_read_counts IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("hold the table");
+    holder
 }
 
 /// Waits until `condition` holds.
@@ -376,50 +423,99 @@ async fn a_read_only_database_neither_fails_nor_delays_the_end_of_the_server() {
 }
 
 #[tokio::test]
-async fn a_flush_that_hangs_leaves_the_requests_a_connection_and_ends_in_time() {
+async fn a_flush_that_hangs_leaves_the_requests_a_connection() {
     with_app(|router, ctx| async move {
         fixtures::load(&ctx.db, &["Gallery"]).await;
         let (log, _guard) = Log::capture();
         let other = another_pool(&ctx, "-c application_name=another").await;
-        let holder = other.begin().await.expect("begin");
-        holder
-            .execute_unprepared("LOCK TABLE public_read_counts IN ACCESS EXCLUSIVE MODE")
-            .await
-            .expect("hold the table");
-        // As in production, PostgreSQL ends the statement before the flush
-        // gives up, so no flush leaves a connection behind that is still in
-        // use.
-        let limits = FlushLimits {
-            statement: Duration::from_secs(1),
-            whole: Duration::from_secs(2),
-            ..generous()
-        };
-        let mut stopped_at = None;
-        let failed = serve(router, &ctx, &ctx.db, (SOON, limits), |server| {
-            let (other, stopped_at) = (&other, &mut stopped_at);
+        let failed = serve(router, &ctx, &ctx.db, (SOON, generous()), |server| {
+            let other = &other;
             async move {
+                let holder = hold_the_counts(other).await;
                 server.read().await;
-                let request = LockRequest::Table {
-                    table: "public_read_counts",
-                    mode: "RowExclusiveLock",
-                };
-                wait_for_lock_request(other, request).await;
-                // The flush holds one of the pool's two connections.
+                wait_for_lock_request(other, FLUSH_WAITS).await;
+                // The flush holds one of the pool's two connections until the
+                // table is released, however long the requests take.
                 server.read().await;
                 assert_eq!(server.status("/_readiness").await, 200);
-                *stopped_at = Some(Instant::now());
                 server.stop();
+                holder.rollback().await.expect("release the table");
             }
         })
         .await;
-        let stopped = stopped_at.expect("stopped").elapsed();
-        // At most the running flush and the last one, and what a slow machine
-        // adds.
-        assert!(
-            stopped < 2 * limits.whole + time_limit(Duration::from_secs(5)),
-            "{stopped:?}"
-        );
-        assert!(failed >= 2, "{failed}");
+        // No flush had ended before the requests were answered: it would have
+        // failed.
+        assert_eq!((stored_reads(&ctx.db).await, failed), (2, 0));
+        assert_eq!(lines(&log), Vec::<Value>::new(), "nothing to say");
+        other.close().await.expect("close the other pool");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_whose_last_flush_hangs_ends_while_the_table_is_still_held() {
+    with_app(|router, ctx| async move {
+        fixtures::load(&ctx.db, &["Gallery"]).await;
+        let (log, _guard) = Log::capture();
+        let other = another_pool(&ctx, "-c application_name=another").await;
+        let holder = hold_the_counts(&other).await;
+        // Only the last flush runs, so how many fail does not depend on the
+        // machine.
+        let limits = (NEVER, ended_by_postgresql());
+        let failed = serve(router, &ctx, &ctx.db, limits, |server| async move {
+            server.read().await;
+            server.stop();
+        })
+        .await;
+        // The server has ended, and nobody has released the table yet.
+        assert_eq!(failed, 1, "one flush, the last");
+        assert_eq!(lines(&log), [json!(["WARN", "server_error", "57014", 1])]);
+        holder.rollback().await.expect("release the table");
+        other.close().await.expect("close the other pool");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_loop_told_to_stop_ends_after_the_hanging_flush_and_the_last_one() {
+    // The loop itself, without the servers: `serve_until` tells it to stop
+    // only once both servers have ended, and how many flushes begin until then
+    // depends on the machine.
+    with_app(|_router, ctx| async move {
+        let (log, _guard) = Log::capture();
+        let other = another_pool(&ctx, "-c application_name=another").await;
+        let holder = hold_the_counts(&other).await;
+        let counts = read_counts(&ctx).expect("the counts");
+        let read = || {
+            let now = "2027-01-15T12:00:00Z".parse().expect("an instant");
+            counts.count_read(now, Resource::Post, GALLERY);
+        };
+        let limits = ended_by_postgresql();
+        let mut registry = Registry::default();
+        let failures = FlushFailures::register(&mut registry);
+        let (stop, stopped) = oneshot::channel::<()>();
+        read();
+        let flushes = ReadCountFlush::new(ctx.db.clone(), counts.clone(), failures, SOON, limits)
+            .run_until(async {
+                let _ = stopped.await;
+            });
+        let signal = async {
+            wait_for_lock_request(&other, FLUSH_WAITS).await;
+            // No await from here to the end, so the loop gets no turn between
+            // the signal and the count.
+            read();
+            stop.send(()).expect("the loop still runs");
+            failed_flushes(&registry)
+        };
+        let ((), before) = timeout(time_limit(4 * HANG), async {
+            tokio::join!(flushes, signal)
+        })
+        .await
+        .expect("the loop ends");
+        // The end is bounded by a number of flushes, each of which has its
+        // limits: at most the one that ran at the signal, and the last one.
+        let after = failed_flushes(&registry) - before;
+        assert!((1..=2).contains(&after), "{after}");
         // The first flush had the first read, and the last one says what is
         // lost, although its cause is the same.
         assert_eq!(

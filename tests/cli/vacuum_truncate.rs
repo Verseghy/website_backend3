@@ -135,7 +135,7 @@ fn check_gave_up(run: &CliRun, holder_pid: i32) -> Result<(), TooLate> {
     );
     assert!(run.stderr.starts_with(&gave_up), "{}", run.stderr);
     assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
-    check_lock_seen(run)?;
+    check_lock_seen(&run.stderr)?;
     let lock = format!(
         "It waited for ShareUpdateExclusiveLock on the table activity_log, which the session \
          with pid {holder_pid} held: "
