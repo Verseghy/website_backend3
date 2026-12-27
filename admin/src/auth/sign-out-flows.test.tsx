@@ -1067,6 +1067,44 @@ describe("the label form with unsaved changes", () => {
     }
   )
 
+  it.each(
+    ["/admin/labels/1", "/admin/labels/create"].flatMap((entry) =>
+      [save_and_back, save_and_edit, save_and_new].map((button) => ({
+        entry,
+        button,
+      }))
+    )
+  )(
+    "tells nothing on the sign-in page after „$button” of $entry met the ended session and the editor went back",
+    async ({ entry, button }) => {
+      // ra-core logs the refused save.
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.spyOn(window, "confirm").mockReturnValue(true)
+      const admin = mountAdmin(entry, new FakeApi(false))
+      await screen.findByTestId("sign-in-page")
+      // Signing in returns to the form, so the sign-in page is one step back.
+      await signIn()
+      await typeLabelName()
+      // A new label has no colour yet, without which nothing is sent.
+      const color = screen.getByRole("textbox", { name: /^Szín/ })
+      await userEvent.clear(color)
+      await userEvent.type(color, "#1E88E5")
+      admin.api.signedIn = false
+      await clickInToolbar(button)
+      await expiryDialog()
+      expect(logged).not.toHaveBeenCalled()
+
+      // Back, in place of the password: the save gets its `401`, on which
+      // ra-core signs out and answers `{ data: {} }`.
+      const watch = watchExit(admin)
+      await backToSignIn(admin)
+      await waitFor(() => expect(logged).toHaveBeenCalled())
+      await settle()
+      expect(screen.getByTestId("sign-in-page")).toBeInTheDocument()
+      expect(watch.notifications).toEqual([])
+    }
+  )
+
   it("is left once with „Kilépés” after the label's refetch met the ended session", async () => {
     const admin = mountAdmin("/admin/labels/1")
     await typeLabelName()

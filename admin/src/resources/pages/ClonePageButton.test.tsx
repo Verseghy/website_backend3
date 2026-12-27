@@ -495,6 +495,20 @@ describe("one press of „Másolat készítése”", () => {
     expect(clone.mock.calls.map(([, { id }]) => id)).toEqual([7, 6])
   })
 
+  it("tells nothing and stays on the list after the empty answer of a sign-out", async () => {
+    // What ra-core makes of a refusal that signed the user out.
+    clone.mockResolvedValue({ data: {} as PageResponse })
+    const { address } = await mountList()
+    const button = await cloneButton(SOURCE)
+    await userEvent.click(button)
+    expect(clone).toHaveBeenCalledOnce()
+    await waitFor(() => {
+      expect(button).toBeEnabled()
+    })
+    expect(address()).toBe("/pages")
+    expect(toast.getToasts()).toEqual([])
+  })
+
   it("works again at once after a refusal", async () => {
     // ra-core logs the refusal.
     vi.spyOn(console, "error").mockImplementation(() => undefined)

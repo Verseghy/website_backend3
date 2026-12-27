@@ -32,13 +32,17 @@
  * a revision that „Visszaállítás erre a változatra” loads name only their
  * dishes, two or three, and the slots after them are empty
  * ({@link dishSlots}). Picking a dish fills its slot and leaves the others
- * as they are; an emptied slot stays where it is, and the server closes the
- * gap when it saves (positions `0..n-1`). How many dishes a day takes, and
- * whether one repeats, is the server's rule alone, shown in Hungarian
- * (SHR-18); the help text says it beforehand.
+ * as they are, so the change starts from the form's own value: the slots of
+ * the last render lack what another slot got since, as when the dishes that
+ * „Új étel” made for two slots are answered together. An emptied slot stays
+ * where it is, and the server closes the gap when it saves (positions
+ * `0..n-1`). How many dishes a day takes, and whether one repeats, is the
+ * server's rule alone, shown in Hungarian (SHR-18); the help text says it
+ * beforehand.
  */
 import { FieldTitle, useInput, useResourceContext } from "ra-core"
 import { useId } from "react"
+import { useFormContext } from "react-hook-form"
 
 import { FormError, FormField } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
@@ -99,6 +103,7 @@ export function DishSlotsInput() {
     field,
     fieldState: { error },
   } = useInput({ source: DISH_SLOTS_SOURCE, defaultValue: EMPTY_SLOTS })
+  const { getValues } = useFormContext()
   const slots = dishSlots(field.value)
   const groupId = `${id}-slots`
   // Only a refusal of the slots as a whole has a message of its own; one of
@@ -140,7 +145,7 @@ export function DishSlotsInput() {
             defaultCourse={SLOT_COURSES[slot]}
             value={slots[slot]}
             onChange={(value) => {
-              field.onChange(slots.with(slot, value))
+              field.onChange(dishSlots(getValues(field.name)).with(slot, value))
             }}
             onBlur={field.onBlur}
             // react-hook-form focuses the first slot when the slots are

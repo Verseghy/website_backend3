@@ -36,6 +36,14 @@
  *   refusal is shown in the popup in Hungarian, and nothing goes into the
  *   slot. While the create runs, „Fogás” cannot be switched, and the dish
  *   that a refusal offers keeps the course that the create asked for.
+ * - **A create that is answered late**, such as one that waited for the
+ *   in-place sign-in, finds the slot as it is by then: the editor may have
+ *   closed the popup and gone on. The dish goes into its slot and changes no
+ *   other slot, unless the editor chose or made another dish for the slot
+ *   later: what was asked for last counts, in whatever order the answers
+ *   come. A popup that was opened again stays open. A create that ended in a
+ *   sign-out made no dish: the slot, the popup and the typed name stay as
+ *   they are.
  * - **A dish in the trash** that the slot holds is shown by name, marked as
  *   the record pickers mark one (`app.form.picker.unavailable`): the server
  *   refuses it at its slot, so the editor sees which one to replace.
@@ -77,7 +85,9 @@ import {
   FieldTitle,
   HttpError,
   useDataProvider,
+  useEvent,
   useGetMany,
+  useIsMounted,
   useResourceContext,
 } from "ra-core"
 import {
@@ -100,6 +110,7 @@ import {
 import type { DishCourse } from "@/bindings/DishCourse"
 import type { DishPickerOption } from "@/bindings/DishPickerOption"
 import type { DishPickerResponse } from "@/bindings/DishPickerResponse"
+import type { DishResponse } from "@/bindings/DishResponse"
 import { FormError, FormField, FormLabel } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
 import { repeatsEnter, returnFocus } from "@/components/popup-focus/popup-focus"
@@ -345,6 +356,14 @@ export function slotCourse(
   return switched ?? chosen ?? defaultCourse
 }
 
+/** A press of „Új étel”, which its answer is compared with. */
+interface CreatePress {
+  /** Its place in the order of the slot's choices and presses. */
+  readonly turn: number
+  /** The dish that the slot held then, if any. */
+  readonly held: number | undefined
+}
+
 /** Props of {@link DishSearch}. */
 interface DishSearchProps {
   /**
@@ -363,8 +382,26 @@ interface DishSearchProps {
   readonly onCourse: (course: DishCourse) => void
   /** The id of the dish that the slot holds, which is ticked. */
   readonly chosen: number | undefined
-  /** Called with the dish that the editor chose or created. */
+  /** Called with the dish that the editor chose. */
   readonly onChoose: (dish: PickedDish) => void
+  /**
+   * Called when „Új étel” is pressed.
+   *
+   * @returns the press, for `onCreated`.
+   */
+  readonly onCreate: () => CreatePress
+  /**
+   * Called with a dish that „Új étel” made, also when this popup is gone.
+   *
+   * @param dish - the new dish.
+   * @param press - what `onCreate` returned for it.
+   * @param isShown - whether the popup of the press is still there.
+   */
+  readonly onCreated: (
+    dish: PickedDish,
+    press: CreatePress,
+    isShown: boolean
+  ) => void
   /**
    * Whether the popup is open. A closing popup asks the server nothing more:
    * the chosen dish's course becomes the slot's at once, which would be a
@@ -391,6 +428,8 @@ function DishSearch({
   onCourse,
   chosen,
   onChoose,
+  onCreate,
+  onCreated,
   isOpen,
 }: DishSearchProps) {
   const t = useT()
@@ -440,11 +479,16 @@ function DishSearch({
     enabled: isOpen,
   })
   const { isClosed: isCreating, press: pressCreate } = usePressOnce()
+  const isShown = useIsMounted()
   // The course goes in with the name, so that a refusal is read with the
   // course that the create asked for, whatever the slot shows when it comes
   // (the chosen dish's record can arrive meanwhile and move the slot's course).
   const { mutate: create } = useMutation({
+    // Never held back until the network returns: it would be sent then,
+    // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
+    networkMode: "always",
     gcTime: MUTATION_GC_TIME,
+    onMutate: () => onCreate(),
     mutationFn: async (params: DishInPickerParams) => {
       const { data } = await dataProvider.createDishInPicker(
         DISHES_RESOURCE,
@@ -452,10 +496,15 @@ function DishSearch({
       )
       return data
     },
-    onSuccess: (dish) => {
+    onSuccess: (dish, _params, createPress) => {
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      const { id }: Partial<DishResponse> = dish
+      if (id === undefined) {
+        return
+      }
       // Every list, record and picker answer of the dishes lacks it.
       void queryClient.invalidateQueries({ queryKey: [DISHES_RESOURCE] })
-      onChoose(dish)
+      onCreated(dish, createPress, isShown.current)
     },
     onError: (error, { course: asked }) => {
       setTaken(takenDish(error, asked))
@@ -728,7 +777,9 @@ export interface DishPickerControlProps {
    */
   readonly defaultCourse: DishCourse
   /**
-   * Called with the slot's new value.
+   * Called with the slot's new value. The dishes that „Új étel” made for two
+   * slots may be answered between two renders, so a holder of several slots
+   * changes their value of that moment, not the one that it rendered.
    *
    * @param value - the chosen dish's id, or `null` when it was taken off.
    */
@@ -801,6 +852,13 @@ export function DishPickerControl({
   const [switched, setSwitched] = useState<DishCourse>()
   // The dishes chosen here, until the server has answered them.
   const [picked, setPicked] = useState<readonly PickedDish[]>([])
+  // Every choice and every press of „Új étel” takes the next turn. The slot
+  // notes the turn of the dish that it got last, at once and not with the next
+  // render, since two creates may be answered before that.
+  const turns = useRef(0)
+  const latest = useRef<{ readonly id: number; readonly turn: number }>(
+    undefined
+  )
   const { errors } = useFormState({ name })
   const error: unknown = get(errors, name)
 
@@ -842,10 +900,18 @@ export function DishPickerControl({
     }
   }
 
-  const choose = (dish: PickedDish) => {
+  const nextTurn = () => {
+    turns.current += 1
+    return turns.current
+  }
+  const take = (dish: PickedDish, turn: number) => {
+    latest.current = { id: dish.id, turn }
     setPicked((before) => [...before, dish])
-    setSwitched(undefined)
     onChange(dish.id)
+  }
+  const choose = (dish: PickedDish, turn: number) => {
+    take(dish, turn)
+    setSwitched(undefined)
     // Now, not once the popup has faded out: a Tab pressed before that would
     // go to „Fogás” in the closing popup, and the next dish would replace
     // this one. An inline create may be answered after the editor has moved
@@ -853,6 +919,30 @@ export function DishPickerControl({
     returnFocus(popup.current, trigger.current)
     setOpen(false)
   }
+  // `useEvent`: the answer may come when the popup of the press is long gone,
+  // and it must meet the value and the holder's `onChange` of that moment.
+  // Those of the press would put back what the holder's other slots held.
+  const takeCreated = useEvent(
+    (dish: PickedDish, { turn, held }: CreatePress, isShown: boolean) => {
+      const last = latest.current
+      if (last !== undefined && last.turn > turn) {
+        // The editor chose or made another dish for the slot later. That one
+        // stays, or was taken off again.
+        return
+      }
+      if (typeof value === "number" && value !== held && value !== last?.id) {
+        // The form was filled anew since, as with an earlier version, which
+        // stays. An older create's dish does not: this one replaces it.
+        return
+      }
+      if (isOpen && !isShown) {
+        // Opened again, for another search, which goes on.
+        take(dish, turn)
+        return
+      }
+      choose(dish, turn)
+    }
+  )
   /**
    * Keeps a held Enter from pressing the slot's button again
    * ({@link repeatsEnter}), and applies the grid's keyboard
@@ -1013,7 +1103,14 @@ export function DishPickerControl({
             course={course}
             onCourse={setSwitched}
             chosen={typeof value === "number" ? value : undefined}
-            onChoose={choose}
+            onChoose={(dish) => {
+              choose(dish, nextTurn())
+            }}
+            onCreate={() => ({
+              turn: nextTurn(),
+              held: typeof value === "number" ? value : undefined,
+            })}
+            onCreated={takeCreated}
             isOpen={isOpen}
           />
         </PopoverContent>

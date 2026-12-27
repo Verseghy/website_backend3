@@ -3,7 +3,8 @@
  * `upload-run.ts`, tied to the data provider and to the folders on screen.
  *
  * A run starts in an event handler, not in an effect, which React's strict
- * mode would run twice. It ends with the screen that started it.
+ * mode would run twice. It ends with the screen that started it, and with a
+ * sign-out, after which it sends and tells nothing more.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useDataProvider, useNotify } from "ra-core"
@@ -65,8 +66,10 @@ export function useUploads(): Uploads {
   async function upload(
     folder: string,
     files: readonly File[],
-    { signal }: AbortController
+    controller: AbortController
   ) {
+    const { signal } = controller
+    let isSignedOut = false
     const all = await uploadFiles(files, {
       signal,
       async send(file, conflict) {
@@ -75,6 +78,12 @@ export function useUploads(): Uploads {
           MEDIA_RESOURCE,
           { data, meta: { signal } }
         )
+        // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+        const { id }: Partial<MediaEntryResponse> = stored.data
+        if (id === undefined) {
+          isSignedOut = true
+          controller.abort()
+        }
         return stored.data
       },
       ask: () =>
@@ -91,6 +100,9 @@ export function useUploads(): Uploads {
             shown && { ...shown, states: shown.states.with(index, state) }
         ),
     })
+    if (isSignedOut) {
+      return
+    }
     // Also after an abort: the files before it are stored.
     void queryClient.invalidateQueries({
       queryKey: [MEDIA_RESOURCE, "getList"],

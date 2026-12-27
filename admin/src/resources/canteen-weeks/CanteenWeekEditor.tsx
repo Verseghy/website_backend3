@@ -140,6 +140,7 @@ function RowSlots({
     field,
     fieldState: { error },
   } = useInput({ source: rowSource(row) })
+  const { getValues } = useFormContext()
   const slots = dishSlots(field.value)
   const groupId = `${id}-slots`
   // Only a refusal of the row as a whole has a message of its own; one of a
@@ -163,7 +164,8 @@ function RowSlots({
             defaultCourse={SLOT_COURSES[slot]}
             value={slots[slot]}
             onChange={(value) => {
-              field.onChange(slots.with(slot, value))
+              // From the form's value, as in the single-day form.
+              field.onChange(dishSlots(getValues(field.name)).with(slot, value))
             }}
             onBlur={field.onBlur}
             // react-hook-form focuses the first slot when the row is

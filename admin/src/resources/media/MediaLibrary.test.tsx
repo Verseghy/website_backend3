@@ -130,6 +130,11 @@ function mountAdmin(
       const { name } = (init?.body as FormData).get("file") as File
       const conflict = url.searchParams.get("conflict")
       uploaded.push({ path, name, conflict })
+      if (name === "proxy.pdf") {
+        // Refused before it reached the admin API, by a proxy's own `401`,
+        // which waits for no sign-in in place.
+        return new Response("", { status: 401 })
+      }
       if (name === "lassu.pdf") {
         // Until the editor gives up.
         return new Promise((_resolve, reject) => {
@@ -495,6 +500,33 @@ describe("the „Médiatár” screen", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(uploaded).toHaveLength(1)
   })
+
+  it.each([
+    { files: ["proxy.pdf"], what: "a single file" },
+    { files: ["proxy.pdf", "b.pdf"], what: "a file with another after it" },
+  ])(
+    "tells only of the sign-out, and sends nothing more, when the upload of $what ended in one",
+    async ({ files }) => {
+      // ra-core logs the refused request.
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
+      const notices = new Set<unknown>()
+      const observer = new MutationObserver(() => {
+        told().forEach((notice) => notices.add(notice))
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      await choose(...files)
+      await screen.findByTestId("sign-in-page")
+      await settled()
+      observer.disconnect()
+      told().forEach((notice) => notices.add(notice))
+      // ra-core's own notice of the sign-out goes away with the page, so it
+      // may or may not have been seen here.
+      notices.delete(hu.errors.unauthorized)
+      expect([...notices]).toEqual([])
+      expect(uploaded.map(({ name }) => name)).toEqual(["proxy.pdf"])
+    }
+  )
 
   it("takes dropped files, and leaves dragged text to the browser", async () => {
     const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
