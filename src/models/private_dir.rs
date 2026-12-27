@@ -1,8 +1,9 @@
 //! A directory that an operator names for a task's private output, such as
-//! the report of `content_normalize` or `smoke_public_api`, or the bodies that
-//! `export_rich_text_bodies` writes: resolved, so that the caller can keep it
-//! out of the published media root, and then created for the owner only, or
-//! taken while it is empty. It also creates the private files in it.
+//! the report of `content_normalize`, `smoke_public_api` or `export_activity`,
+//! or the bodies that `export_rich_text_bodies` writes: resolved, so that the
+//! caller can keep it out of the published media root, and then created for
+//! the owner only, or taken while it is empty. It also creates the private
+//! files in it.
 //!
 //! `import_mysql` has stricter rules of its own (`tasks::import_mysql`),
 //! because the operator makes its directory beforehand (data-migration.md

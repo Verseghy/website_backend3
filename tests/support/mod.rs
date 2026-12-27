@@ -703,8 +703,12 @@ impl Clock for RunawayClock {
     }
 }
 
-/// Replaces the app clock of `ctx` with a [`TestClock`] at `start`.
-fn install_test_clock(ctx: &AppContext, start: DateTime<Utc>) -> Arc<TestClock> {
+/// Replaces the app clock of `ctx` with a [`TestClock`] at `start`, for a test
+/// that boots a server of its own; the others use [`with_app_at`].
+///
+/// - `ctx`: the context whose store every copy shares.
+/// - `start`: what the clock answers until the test moves it.
+pub fn install_test_clock(ctx: &AppContext, start: DateTime<Utc>) -> Arc<TestClock> {
     let clock = Arc::new(TestClock::new(start));
     set_clock(ctx, clock.clone());
     clock

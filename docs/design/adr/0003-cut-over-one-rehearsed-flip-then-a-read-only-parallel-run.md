@@ -114,6 +114,8 @@ This takes minutes and loses no content. Rotated credentials stay rotated.
 
 No reverse-sync code is written.
 
+Editorial note (2026-12-26, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): the list of step 3 has a task, `export_activity`, which only reads and runs on the read-only database of step 1. It writes a list for a person and nothing into MySQL, so the sentence above still holds. [cutover.md](../cutover.md) §9.2 has its command and what its report says, and why everyone who re-enters changes signs in before step 1. Nothing in this section changes.
+
 ### 9. Credentials (cut-over part of Q33)
 
 - The cut-over includes a full rotation of every credential the website's workloads use: database account passwords, application keys, and backend3's production keys. backend3's production keys are new values that were never used on staging or in rehearsals. The full inventory is in the private runbook, and every item in it is rotated.
@@ -159,6 +161,8 @@ No reverse-sync code is written.
 - The activity log records every content change with entity, id, user, time and the changed fields, enough to re-enter it by hand. It also records every media operation with the old and new path (ADR 0011).
 - backend3 boots in production against an empty database with no accounts. The first accounts come only from the import.
 - `website_k8s` gets these PRs ahead of the window, held: the frontend promotion (from Image Updater); backend1's read-only media mount with its scratch files on an `emptyDir`; backend2 and its Redis at 0 replicas; the media handover, if the fallback media variant is used; and the matching revert PRs.
+
+Editorial note (2026-12-26, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6): tests now show the statements above about a read-only database, on one that PostgreSQL itself keeps from writing (`tests/boot/read_only_database.rs`): the boot, `/_readiness`, every route of `/api/v1`, the read counters, and the queue worker, whose waiting is backend3's own because Loco's loop does not back off (`src/workers/read_only_queue.rs`). The entries of the activity log are enough to re-enter a change by hand together with the record itself, which backend3's admin goes on showing. Nothing in this section changes.
 
 ## Alternatives considered
 

@@ -21,6 +21,7 @@
 //! `tests/architecture.rs` enforces the mechanical part of these rules.
 
 pub mod activity;
+pub mod activity_export;
 pub mod admin_path;
 pub mod api_path;
 pub mod authors;
