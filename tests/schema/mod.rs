@@ -9,7 +9,11 @@
 //! the reader does not show, so that the snapshot covers the whole schema
 //! within the limits that `guard.rs` lists;
 //! [`guard_cases`] tests it with one case per kind of object.
+//!
+//! [`audit_columns`] reads one convention that the snapshot shows and does not
+//! ask for: the audit columns of every record type (ADR 0011 §2).
 
+mod audit_columns;
 mod catalog;
 mod guard;
 mod guard_cases;

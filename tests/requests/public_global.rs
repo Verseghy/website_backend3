@@ -15,7 +15,10 @@
 //!   envelope, the caching headers, the declared schema and the soft-deleted
 //!   twins. It also fails when a route's samples cannot show a rule: a base
 //!   request that does not get a cacheable `200` listing a twinned row, or
-//!   values that the route answers alike.
+//!   values that the route answers alike. And it fails for a record type that a
+//!   route shows (`tests/support/record_types.rs`) and that no fixture gives a
+//!   twin. `tests/requests/safety_net.rs` trashes a row of each type while
+//!   other records still name it, which a twin cannot show.
 //! - `no_value_of_any_parameter_makes_a_public_route_fail` is the property
 //!   test of §16.3: random strings in every parameter, and in an unknown
 //!   one, never get a `5xx`.
@@ -29,11 +32,12 @@
 //! against faulty probe routes in `tests/requests/public_harness.rs`.
 
 use crate::support::{
-    fixtures::{self, fixture_names},
+    fixtures::{self, Loaded, fixture_names},
     openapi_schema::{served_document, unrequired_properties},
     public_routes,
     public_rules::{random_input_failures, route_violations},
     public_samples::{ROUTE_SAMPLES, fixtures_of, registry_gaps, suite_now},
+    record_types::{RECORD_TYPES, Trash},
     with_server, with_server_at,
 };
 
@@ -61,12 +65,25 @@ async fn every_public_route_has_registered_samples() {
     .await;
 }
 
+/// The record types with a trash that a public route shows and that none of
+/// the fixtures gives a soft-deleted twin, so that the twin check of every
+/// answer would have none of them to find.
+fn types_without_twins(loaded: &Loaded) -> Vec<String> {
+    RECORD_TYPES
+        .iter()
+        .filter(|kind| matches!(kind.trash, Trash::Kept) && kind.outputs().next().is_some())
+        .filter_map(|kind| kind.table)
+        .filter(|table| loaded.twin_ids(table).is_empty())
+        .map(|table| format!("{table}: no fixture has a soft-deleted twin of a row"))
+        .collect()
+}
+
 #[tokio::test]
 async fn every_public_route_follows_the_global_rules() {
     with_server_at(suite_now(), |server, ctx, _clock| async move {
         let loaded = fixtures::load(&ctx.db, &fixtures_of(ROUTE_SAMPLES)).await;
         let document = served_document(&server).await;
-        let mut violations = Vec::new();
+        let mut violations = types_without_twins(&loaded);
         for samples in ROUTE_SAMPLES {
             violations.extend(route_violations(&server, &document, samples, &loaded).await);
         }

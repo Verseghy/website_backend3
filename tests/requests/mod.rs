@@ -141,6 +141,7 @@ mod public_sizes;
 mod request_id;
 pub(crate) mod request_log;
 mod retired_routes;
+mod safety_net;
 mod security_headers;
 mod site;
 mod starter_auth;

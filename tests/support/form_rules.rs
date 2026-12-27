@@ -603,19 +603,21 @@ struct Case {
 }
 
 /// An answer of the server.
-struct Answer {
-    status: u16,
-    body: Value,
+pub struct Answer {
+    /// Its status.
+    pub status: u16,
+    /// Its JSON; `null` for an answer without one.
+    pub body: Value,
 }
 
 impl Answer {
     /// Whether the write was accepted.
-    fn is_saved(&self) -> bool {
+    pub fn is_saved(&self) -> bool {
         (200..300).contains(&self.status)
     }
 
     /// The answer in a message: its status, and a refusal's code and field.
-    fn words(&self) -> String {
+    pub fn words(&self) -> String {
         if self.is_saved() {
             return "it was saved".to_owned();
         }
@@ -1144,16 +1146,17 @@ fn leaves(value: &Value, path: &str) -> Vec<String> {
 }
 
 /// The multipart form of `body`, whose [`FILE_MEMBER`] says whether it has a
-/// file.
+/// file. A `null` body has no fields: the form is the file alone.
 fn multipart(body: &Value) -> Vec<u8> {
     let mut fields = body.clone();
     let file = fields
         .as_object_mut()
         .and_then(|members| members.remove(FILE_MEMBER));
-    let mut form = format!(
-        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"fields\"\r\n\r\n{fields}\r\n"
-    )
-    .into_bytes();
+    let mut form = Vec::new();
+    if !fields.is_null() {
+        let head = "Content-Disposition: form-data; name=\"fields\"";
+        form.extend(format!("--{BOUNDARY}\r\n{head}\r\n\r\n{fields}\r\n").into_bytes());
+    }
     if file != Some(Value::Null) {
         form.extend(
             format!(
@@ -1201,10 +1204,19 @@ impl Bench<'_> {
 
     /// Sends `body` as the account, from the admin's origin.
     ///
+    /// - `method`, `path`: the request; a `GET` sends no body.
+    /// - `encoding`, `body`: how the body is sent, and what it holds.
+    ///
     /// The account is read again and its session signed again for every
     /// request, because a new own address ends the account's other sessions
     /// (ADR 0006).
-    async fn send(&self, method: &Method, path: &str, encoding: Encoding, body: &Value) -> Answer {
+    pub async fn send(
+        &self,
+        method: &Method,
+        path: &str,
+        encoding: Encoding,
+        body: &Value,
+    ) -> Answer {
         let user = users::Entity::find_by_id(self.user_id)
             .one(&self.ctx.db)
             .await

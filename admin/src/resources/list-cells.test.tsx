@@ -269,7 +269,7 @@ describe("the cells of a list (SHR-05)", () => {
       const { container, unanswered } = mountWholeAdmin(
         OTHER_LISTS[name] ?? `/${name}`,
         RECORDS,
-        liveAndTrashed
+        { rows: liveAndTrashed }
       )
       const problems = await waitFor(() => {
         // The path above a folder's list is there before its rows are.

@@ -55,7 +55,8 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    `.sql` file under `src/` or `migration/`. Its module documentation lists
    what it cannot see and what stays a review rule (the hour, `extract`,
    `to_char`). If the entity is admin-editable, it joins the
-   safety net in this PR: recipe 2. The slice adds only its own tables to
+   safety net in this PR: recipe 2. Every other new table, with audit columns
+   or without, gets its line in `OTHER_TABLES` (recipe 2 step 10). The slice adds only its own tables to
    `App::truncate` in `src/app.rs`, never `users`, `activity_log` or
    `revisions` (the `AGENTS.md` commands say why and how to start a
    development database over). Every migration updates the schema snapshot
@@ -510,6 +511,31 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    each refusal (recipe 13 step 5). Add a request test that every public read path
    ignores trashed rows, through the soft-deleted twins of the public
    fixtures (recipe 3 step 6).
+10. **The registry of the record types** (parity NEW-05, NEW-06, NEW-08). Add
+   the entity's line to `RECORD_TYPES` in `tests/support/record_types.rs`:
+   its table, its path in the admin API, how a record is made and changed,
+   every column that names owned files (`file`, and `other_files` for the ones
+   that the run leaves empty), which types need it, the texts that only its
+   record has (`marks`), and every public route that shows it (`shown_by`, or
+   `inside` another record; `not_shown` with the reason when none does) or
+   names it in its path (`addressed_by`). Then add its test to the list in
+   `tests/requests/safety_net.rs`, in the same order.
+   `every_type_table_and_public_endpoint_has_its_line` fails until the line
+   exists, and names what is missing. A type that differs from the rule says
+   so in its line, with the reason; the run (`tests/support/safety_net_run.rs`)
+   gets no exception. What is no record type has its own lists in the same
+   file, each entry with its reason:
+   - `OTHER_TABLES`: every other table of the schema, such as a join table or
+     a table of counters. The entry names the audit columns that the table
+     has all the same;
+   - `OTHER_RESOURCES`: a row of the access table that offers a write
+     (create, edit, publish, delete, restore or purge);
+   - `OTHER_WRITES`: an admin route that writes and serves no resource of the
+     access table, by the start of its path.
+
+   In the admin, `src/resources/safety-net.test.tsx` takes the types from the
+   access cases (`tests/fixtures/authz_cases.json`) and needs only the sample
+   record that every resource has (`admin/src/test/sample-records.ts`).
 
 ---
 
@@ -718,7 +744,12 @@ public DTOs and operations that steps 2 and 5 follow.
    amended. The suite reports samples that cannot show a rule, then checks
    the trailing slash, `POST`, unknown and repeated parameters, `+`
    decoding, CORS, the error envelope, the schema, the twins and the `304`
-   of every route, and sends random strings to every parameter.
+   of every route, and sends random strings to every parameter. The route
+   also gets a line in `PUBLIC_ADDRESSES` of `tests/support/record_types.rs`,
+   with an address that reaches the records of the safety-net run, and its
+   template goes into `shown_by`, or `inside`, of every record type it shows
+   (recipe 2 step 10). A route that shows no record of any type gets its
+   reason in `WITHOUT_RECORDS` there instead.
 9. **Smoke check**: a new route also gets its check in the smoke suite that
    the nightly rehearsal and gate G8 run against a real server (cutover.md
    §5.2). Add it to `Route` in `src/domain/smoke/route.rs`, with the check it
@@ -1892,7 +1923,11 @@ outside the table; its documentation lists what a text check cannot see.
    action that no row offers, and when a row offers an action to an
    account that a route serving it refuses (they try every set of roles
    with up to two extra grants, and each rule's weakest account), so the
-   sidebar never shows an entry that answers `403`. A route may let in
+   sidebar never shows an entry that answers `403`. A write that serves no
+   resource, or a row that offers a write and is no record type of ADR 0011
+   §1, gets its reason in the registry of the record types, or
+   `every_type_table_and_public_endpoint_has_its_line` fails (recipe 2 step
+   10: `OTHER_WRITES`, `OTHER_RESOURCES`). A route may let in
    more accounts than its row, never fewer. `/auth/me` then sends the
    row's actions in each account's access map (`session_access_map`: none
    to a `password_change` session), and the admin's
