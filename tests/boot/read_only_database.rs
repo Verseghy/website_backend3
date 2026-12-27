@@ -267,18 +267,23 @@ async fn the_worker_goes_on_without_a_restart_once_the_database_takes_writes() {
         assert_eq!(queue_lines(&log).len(), 1, "the line of the start");
 
         take_writes_again(&ctx).await;
-        let taken = until("the worker has taken the job", || async {
-            let jobs = jobs_by_status(&ctx.db, GENEROUS).await.expect("the queue");
-            jobs.iter().all(|jobs| jobs.status != "queued")
+        // The test registers no handler for the job, which Loco's own loop
+        // says once it has taken it, a moment after the queue shows that.
+        let mut said: Vec<Value> = Vec::new();
+        let taken = until("the worker has said what became of the job", || {
+            said.extend(queue_lines(&log));
+            let is_said = said.iter().any(|line| line[0] == "ERROR");
+            async move { is_said }
         });
         tokio::select! {
             ended = &mut worker => panic!("the worker ended: {ended:?}"),
             () = taken => {}
         }
-        // The test registers no handler for the job, which Loco's own loop
-        // says once it has taken it.
+        // A worker whose session was ended while it asked says so and asks
+        // again.
+        said.retain(|line| line[0] != "WARN");
         assert_eq!(
-            queue_lines(&log),
+            said,
             [
                 json!([
                     "INFO",
@@ -287,6 +292,8 @@ async fn the_worker_goes_on_without_a_restart_once_the_database_takes_writes() {
                 json!(["ERROR", "No handler registered for job"]),
             ]
         );
+        let jobs = jobs_by_status(&ctx.db, GENEROUS).await.expect("the queue");
+        assert!(jobs.iter().all(|jobs| jobs.status != "queued"), "{jobs:?}");
         queue.shutdown().expect("stop the worker");
         let ended = tokio::time::timeout(time_limit(GENEROUS), worker).await;
         ended.expect("in time").expect("no error");
@@ -365,7 +372,11 @@ async fn a_refused_flush_is_logged_once_and_its_counts_arrive_once_writes_are_ta
                 })
                 .await;
                 assert_eq!(said, from_ref(refused));
-                tokio::time::sleep(20 * SOON).await;
+                // Many short waits, so that a test process that stands still
+                // for a while loses one of them and not all.
+                for _ in 0..20 {
+                    tokio::time::sleep(SOON).await;
+                }
                 assert_eq!(lines(log), [Value::Null; 0], "said once");
                 running.stop();
             }

@@ -367,7 +367,11 @@ async fn a_missing_table_fails_no_request_and_its_counts_arrive_once_it_is_back(
                 // server answers.
                 server.read().await;
                 assert_eq!(server.status("/_readiness").await, 200);
-                tokio::time::sleep(20 * SOON).await;
+                // Many short waits, so that a test process that stands still
+                // for a while loses one of them and not all.
+                for _ in 0..20 {
+                    tokio::time::sleep(SOON).await;
+                }
                 assert_eq!(lines(log), Vec::<Value>::new());
 
                 db.execute_unprepared("ALTER TABLE elsewhere RENAME TO public_read_counts")
