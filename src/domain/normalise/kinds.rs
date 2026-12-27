@@ -14,9 +14,11 @@
 //! - **What N7 removes with its content** ([`Kind::Unseen`]): comments, SVG
 //!   and `MathML`, and the elements of the sanitiser's two lists. The rules
 //!   never look inside one, and it neither joins nor parts the text around
-//!   it. An `img` and an `iframe` count as unseen too: by the time these
-//!   rules run, N5b has put every one that N7 keeps into a paragraph of its
-//!   own (`image_layout.rs`), so any other is one that N7 removes.
+//!   it: where a reader saw a gap there, [`part_words`] has put a space in
+//!   front of it before (below). An `img` and an `iframe` count as unseen
+//!   too: by the time these rules run, N5b has put every one that N7 keeps
+//!   into a paragraph of its own (`image_layout.rs`), so any other is one that
+//!   N7 removes.
 //! - **Every other element outside content-v1** is inline, as it is in a
 //!   browser: `font`, `code`, `o:p`. N7 unwraps it.
 //!
@@ -30,8 +32,55 @@
 //! asks the same question of the words beside it ([`word_beside`];
 //! `embeds.rs`, "The words beside a link").
 //!
+//! **An element that N7 removes with its content** may be all that parts two
+//! words: `alma<button><br></button>körte`. [`part_words`] puts a space where
+//! nothing else on the line would part them (ADR 0148, point 3). The search
+//! text of the legacy body and what a browser shows decide. The first row that
+//! fits counts, and what an element holds counts at any depth:
+//!
+//! | The element | The space |
+//! |---|---|
+//! | one that no browser shows ([`DROPPED_CONTENT`]: a `script`, a `template`), and a comment | none, whatever it holds |
+//! | one that holds white space, a `br` or a block | yes |
+//! | one that holds a text, which goes with it | yes, but for a mark (below): the two words never stood side by side |
+//! | one that is or holds a control or a picture ([`SHOWN_BOXES`]: a `button`, an `svg`) | yes, but for a mark: a browser shows a box there (awaiting the maintainer) |
+//! | any other (an empty `math`, `xml` or `list`) | none: a browser shows nothing |
+//!
+//! The first two rows and the last give the words that the search text has of
+//! the legacy body, and V5 (c) asks for them. At an empty control the search
+//! text has one word, because it reads the control as a part of the line. So
+//! nothing asks for a space there in front of a mark that closes a word, or
+//! behind one that opens a word, where it would only spoil the text:
+//! `alma<button></button>.` becomes `alma.` ([`takes_a_space`]). An `img` or an
+//! `iframe` that N7 removes parts nothing here, nor does an `input`, which N7
+//! unwraps: V5 (c) reads the words around them as one (data-migration.md §7.4,
+//! "The words around a removed element", and §10).
+//!
+//! It runs once N4 and N5b's image and embed rules have given every medium its
+//! place, because a paragraph that they split there needs no space, and before
+//! N5b's structure rules, which give the space its marks. The space stands in
+//! front of the elements that hold nothing else before the next word, so that
+//! no mark or link is left around it alone.
+//!
+//! **A line that ends there anyway.** The structure rules put the loose text
+//! `alma<xml><p></p></xml>körte` into one paragraph. When N7 parses that, the
+//! start tag of the inner `p` ends the paragraph around it, and the two words
+//! stand in two. The space would be left at the end of the first, where the next
+//! pass would count it as white space of the legacy body. So
+//! [`drop_line_ends`] takes it back once the structure rules have run. It asks
+//! the parser itself whether an element ends the block that it stands in. Only
+//! the first such element of a block does: what follows it is outside that
+//! block by then, and a space there still parts two words.
+//!
+//! **Cost.** One walk writes the spaces. Where it wrote any, one more reads each
+//! line up to the first element that ends it, and each element with a block in
+//! it is written and parsed once.
+//!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008).
 
+use std::collections::HashSet;
+
+use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
 use html5ever::tendril::StrTendril;
 use scraper::node::Text;
@@ -40,7 +89,17 @@ use scraper::{Html, Node};
 use super::dom::{self, Direction};
 use crate::domain::rich_text::policy::REMOVED_WITH_CONTENT;
 use crate::domain::rich_text::report::AMMONIA_FOREIGN_TAGS;
-use crate::domain::rich_text::search_text::BLOCK_ELEMENTS;
+use crate::domain::rich_text::search_text::{BLOCK_ELEMENTS, DROPPED_CONTENT};
+
+/// The elements that N7 removes with their content and that a browser shows as
+/// a box between two words, also with nothing in them: the controls, the
+/// pictures and the players (WHATWG HTML, "Rendering"; measured in Chromium).
+/// The name decides, not the attributes, so that no two words are joined: an
+/// `audio` without `controls`, an `embed` without a `src` and an element that
+/// its `style` hides count too, although a browser shows nothing of them.
+const SHOWN_BOXES: &[&str] = &[
+    "audio", "button", "canvas", "embed", "marquee", "object", "select", "svg", "textarea", "video",
+];
 
 /// What a node is (see the module documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,11 +276,6 @@ pub(super) fn blocks(html: &Html) -> Vec<(NodeId, Block)> {
 /// - `remove`: takes the element out of the tree; what was in it may stay in
 ///   its place.
 pub(super) fn remove_block(html: &mut Html, id: NodeId, remove: impl FnOnce(&mut Html)) {
-    let space = || {
-        Node::Text(Text {
-            text: StrTendril::from(" "),
-        })
-    };
     let before = dom::insert_before(html, id, space());
     let after = dom::insert_after(html, id, space());
     remove(html);
@@ -229,6 +283,254 @@ pub(super) fn remove_block(html: &mut Html, id: NodeId, remove: impl FnOnce(&mut
         if !parts_words(html, space) {
             dom::detach(html, space);
         }
+    }
+}
+
+/// A new text node with one space.
+fn space() -> Node {
+    Node::Text(Text {
+        text: StrTendril::from(" "),
+    })
+}
+
+/// Puts a space between two words that would run together once N7 has removed
+/// what a reader saw between them (see "An element that N7 removes with its
+/// content" in the module documentation).
+///
+/// One walk over the body: it notes a place when it comes to the second word,
+/// so a row of such elements gets one space, and one at the start or the end of
+/// a line, or beside white space, gets none.
+///
+/// Returns the spaces, of which [`drop_line_ends`] takes some back later in the
+/// pass.
+///
+/// - `html`: a parsed body, after N4 and N5b's image and embed rules.
+pub(super) fn part_words(html: &mut Html) -> Vec<NodeId> {
+    let root = dom::content(html);
+    let mut places = Vec::new();
+    let mut line = Line::default();
+    // The element whose content is passed over.
+    let mut passed: Option<NodeId> = None;
+    for edge in dom::traverse(dom::node(html, root)) {
+        let (node, opens) = match edge {
+            Edge::Open(node) => (node, true),
+            Edge::Close(node) => (node, false),
+        };
+        if let Some(id) = passed {
+            if !opens && node.id() == id {
+                passed = None;
+            }
+            continue;
+        }
+        if node.id() == root {
+            continue;
+        }
+        if let Node::Text(text) = node.value() {
+            if opens {
+                places.extend(line.read(text));
+            }
+            continue;
+        }
+        match kind(node) {
+            Kind::Block(_) => line = Line::default(),
+            Kind::Inline if dom::html_name(node) == Some("br") => line = Line::default(),
+            Kind::Inline if opens => line.opened.push(node.id()),
+            Kind::Inline => {
+                line.opened.pop_if(|opened| *opened == node.id());
+            }
+            Kind::Blank | Kind::Unseen => {
+                passed = Some(node.id());
+                line.pass(node);
+            }
+        }
+    }
+    places
+        .into_iter()
+        .map(|place| dom::insert_before(html, place, space()))
+        .collect()
+}
+
+/// What the walk of [`part_words`] knows of the line of text that it is in.
+#[derive(Debug, Default)]
+struct Line {
+    /// The last character of the word that ends right in front of the walk, but
+    /// for what N7 removes; `None` when none does.
+    word_end: Option<char>,
+    /// The inline elements around the walk that hold no character yet, the
+    /// outermost first.
+    opened: Vec<NodeId>,
+    /// Where a space may part that word from the next one, and the most that a
+    /// reader saw of what N7 removes behind it.
+    gap: Option<(NodeId, Seen)>,
+}
+
+impl Line {
+    /// Goes past `node`, which N7 removes.
+    fn pass(&mut self, node: NodeRef<'_, Node>) {
+        let (place, so_far) = self.gap.unwrap_or_else(|| {
+            let place = self.opened.first().copied().unwrap_or(node.id());
+            (place, Seen::Nothing)
+        });
+        if self.word_end.is_some() && so_far < Seen::Gap {
+            let seen = seen_of(node).max(so_far);
+            if seen > Seen::Nothing {
+                self.gap = Some((place, seen));
+            }
+        }
+    }
+
+    /// Goes past the text `text`, and returns where a space must stand in front
+    /// of it.
+    fn read(&mut self, text: &str) -> Option<NodeId> {
+        let (first, last) = (text.chars().next()?, text.chars().next_back()?);
+        let line = std::mem::replace(
+            self,
+            Self {
+                word_end: Some(last).filter(|last| !last.is_whitespace()),
+                ..Self::default()
+            },
+        );
+        let (word_end, (place, seen)) = line.word_end.zip(line.gap)?;
+        let parted = seen == Seen::Gap || takes_a_space(word_end, first);
+        (parted && !first.is_whitespace()).then_some(place)
+    }
+}
+
+/// What a reader of the legacy body saw of an element that N7 removes with its
+/// content, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Seen {
+    /// Nothing.
+    Nothing,
+    /// A box or a text. The search text reads the element as a part of the line.
+    Shown,
+    /// White space, a `br` or a block: the search text has two words there.
+    Gap,
+}
+
+/// What a reader of the legacy body saw in the place of `node`, which N7
+/// removes with its content.
+///
+/// - `node`: a [`Kind::Unseen`] node of a parsed body.
+fn seen_of(node: NodeRef<'_, Node>) -> Seen {
+    let mut most = Seen::Nothing;
+    // The element whose content no browser shows.
+    let mut passed: Option<NodeId> = None;
+    for edge in dom::traverse(node) {
+        let inner = match edge {
+            Edge::Open(inner) if passed.is_none() => inner,
+            Edge::Close(inner) if passed == Some(inner.id()) => {
+                passed = None;
+                continue;
+            }
+            Edge::Open(_) | Edge::Close(_) => continue,
+        };
+        let seen = match inner.value() {
+            Node::Text(text) if text.contains(char::is_whitespace) => Seen::Gap,
+            Node::Text(text) if !text.is_empty() => Seen::Shown,
+            Node::Element(element) if DROPPED_CONTENT.contains(&element.name()) => {
+                passed = Some(inner.id());
+                Seen::Nothing
+            }
+            Node::Element(_) if parts_the_line(inner) => Seen::Gap,
+            Node::Element(element) if SHOWN_BOXES.contains(&element.name()) => Seen::Shown,
+            _ => Seen::Nothing,
+        };
+        if seen == Seen::Gap {
+            return seen;
+        }
+        most = most.max(seen);
+    }
+    most
+}
+
+/// Whether `node` is a `br` or a block, at which the search text ends a word.
+///
+/// - `node`: any node of a parsed body.
+fn parts_the_line(node: NodeRef<'_, Node>) -> bool {
+    dom::html_name(node).is_some_and(|name| name == "br" || BLOCK_ELEMENTS.contains(&name))
+}
+
+/// Whether a space may stand between two characters that nothing but a box
+/// parted: not in front of a mark that closes a word or a sentence, and not
+/// behind one that opens a word. At any other character, also at a mark that
+/// does both (a dash, `"`), it may, so that no two words are joined.
+///
+/// - `before`: the character in front of the box.
+/// - `after`: the one behind it.
+const fn takes_a_space(before: char, after: char) -> bool {
+    let opens = matches!(before, '(' | '[' | '{' | '„');
+    let closes = matches!(
+        after,
+        '.' | ',' | ';' | ':' | '!' | '?' | '…' | '%' | ')' | ']' | '}' | '”' | '’'
+    );
+    !opens && !closes
+}
+
+/// Takes back each of `spaces` behind which the line ends when N7 parses the
+/// body (see "A line that ends there anyway" in the module documentation).
+///
+/// - `html`: a parsed body, after N5b's structure rules.
+/// - `spaces`: what [`part_words`] returned for it in this pass.
+pub(super) fn drop_line_ends(html: &mut Html, spaces: &[NodeId]) {
+    if spaces.is_empty() {
+        return;
+    }
+    let spaces: HashSet<NodeId> = spaces.iter().copied().collect();
+    let last: Vec<NodeId> = blocks(html)
+        .into_iter()
+        .filter_map(|(block, _)| space_at_the_end(dom::node(html, block), &spaces))
+        .collect();
+    for space in last {
+        dom::detach(html, space);
+    }
+}
+
+/// The one of `spaces` that would be the last character of a line in `block`,
+/// because an element right behind it ends the block when it is parsed again.
+/// The search ends at a block with content in it: a line behind one has a
+/// paragraph of its own by then.
+///
+/// - `block`: a block of a parsed body.
+/// - `spaces`: text nodes of that body.
+fn space_at_the_end(block: NodeRef<'_, Node>, spaces: &HashSet<NodeId>) -> Option<NodeId> {
+    let name = dom::html_name(block)?;
+    // The last text of the line so far, when it is one of the spaces.
+    let mut space = None;
+    // The element whose content is passed over.
+    let mut passed: Option<NodeId> = None;
+    for edge in dom::traverse(block).skip(1) {
+        match edge {
+            Edge::Close(node) if passed == Some(node.id()) => passed = None,
+            Edge::Open(node) if passed.is_none() => match kind(node) {
+                // The shell of a block that N7 unwraps (`structure.rs`, "Before
+                // N7").
+                Kind::Block(_) if dom::children_of(node).next().is_none() => space = None,
+                Kind::Block(_) => return None,
+                Kind::Unseen if ends_block(node, name) => return space,
+                Kind::Unseen => passed = Some(node.id()),
+                Kind::Blank | Kind::Inline if node.value().is_text() => {
+                    space = Some(node.id()).filter(|id| spaces.contains(id));
+                }
+                Kind::Blank | Kind::Inline => {}
+            },
+            Edge::Open(_) | Edge::Close(_) => {}
+        }
+    }
+    None
+}
+
+/// Whether the start tag of a block in `node` ends the element `block` around
+/// it when both are parsed again: the parser then finds more than that one
+/// element.
+///
+/// - `node`: an element that N7 removes with its content.
+/// - `block`: the tag name of the block that it stands in.
+fn ends_block(node: NodeRef<'_, Node>, block: &str) -> bool {
+    dom::descendants(node).any(parts_the_line) && {
+        let written = dom::serialise_node(node);
+        let again = dom::parse(&format!("<{block}>{written}</{block}>"));
+        dom::children(&again, dom::content(&again)).len() > 1
     }
 }
 
@@ -340,6 +642,7 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cost::rules;
     use super::*;
     use crate::domain::rich_text::policy::ELEMENTS;
     use crate::domain::rich_text::search_text::html_to_search_text;
@@ -435,6 +738,238 @@ mod tests {
         ] {
             assert_eq!(words_beside(body), expected, "{body}");
         }
+    }
+
+    /// `body` after [`part_words`].
+    fn parted(body: &str) -> String {
+        let mut html = dom::parse(body);
+        part_words(&mut html);
+        dom::serialise(&html)
+    }
+
+    #[test]
+    fn two_words_are_parted_where_a_reader_saw_a_gap_in_what_n7_removes() {
+        for removed in [
+            // White space, a break or a block, at any depth.
+            "<button><br></button>",
+            "<button> </button>",
+            "<svg><text>\n</text></svg>",
+            "<math><mi>&nbsp;</mi></math>",
+            "<list><b> </b></list>",
+            "<applet><i><p></p></i></applet>",
+            "<xml><script>s</script> </xml>",
+            // A text.
+            "<button>x</button>",
+            "<svg><text>x</text></svg>",
+            "<math><mi>x</mi></math>",
+            // A box with nothing in it, also inside another such element.
+            "<button></button>",
+            "<svg></svg>",
+            r#"<video src="/a.mp4"></video>"#,
+            "<list><button></button></list>",
+            r#"<applet><embed src="/a.swf"></applet>"#,
+            "<applet><object></object></applet>",
+            "<math><mi><button></button></mi></math>",
+            "<xml><b><svg><circle></circle></svg></b></xml>",
+        ] {
+            let body = format!("a{removed}b");
+            assert_eq!(parted(&body), format!("a {removed}b"));
+        }
+        for unseen in [
+            // What no browser shows, whatever it holds.
+            "<script> s </script>",
+            "<style> s </style>",
+            "<template><p>x</p></template>",
+            "<noscript> <br></noscript>",
+            "<!-- c -->",
+            // Nothing in an element that shows only its content.
+            "<math></math>",
+            "<list><b></b></list>",
+            "<xml><script> s </script><!-- c --></xml>",
+            "<list><template><button></button></template></list>",
+            // An image and an iframe that N7 removes.
+            r#"<img src="https://example.org/a.jpg">"#,
+            "<iframe> x </iframe>",
+        ] {
+            let body = format!("a{unseen}b");
+            assert_eq!(parted(&body), body);
+        }
+    }
+
+    #[test]
+    fn the_space_for_what_n7_removes_stands_alone_between_two_words() {
+        for (body, expected) in [
+            // A row of them leaves one, whatever else stands among them.
+            (
+                "a<button></button><!-- c --><svg></svg><button> </button>b",
+                "a <button></button><!-- c --><svg></svg><button> </button>b",
+            ),
+            // In front of the marks and links that hold nothing before the next
+            // word, and behind a word in the mark of that word.
+            (
+                "a<i></i><u><b><button></button></b></u>b",
+                "a<i></i> <u><b><button></button></b></u>b",
+            ),
+            (
+                r#"a<a href="/x"><button></button>b</a>"#,
+                r#"a <a href="/x"><button></button>b</a>"#,
+            ),
+            ("<b>a<button></button></b>b", "<b>a <button></button></b>b"),
+            ("<b>a</b><button></button>b", "<b>a</b> <button></button>b"),
+            // Two gaps, two spaces.
+            (
+                "<p>a<button></button>b<svg></svg>c</p>",
+                "<p>a <button></button>b <svg></svg>c</p>",
+            ),
+        ] {
+            assert_eq!(parted(body), expected);
+        }
+        for body in [
+            // At the start and the end of a line, and between two blocks.
+            "<p><button> </button>a<button> </button></p>",
+            "<p>a</p><button> </button><p>b</p>",
+            "a<button> </button><p>b</p>",
+            "<ul><li>a<button> </button></li><li><button> </button>b</li></ul>",
+            // Something else parts the words already.
+            "a <button> </button>b",
+            "a<button> </button> b",
+            "a&nbsp;<button> </button>b",
+            "a<button> </button>&nbsp;b",
+            "a<br><button> </button>b",
+            "a<button> </button><br>b",
+            "a<button> </button><b> </b>b",
+            "a<button> </button><div></div>b",
+            // Inside another element that N7 removes.
+            "<object>a<button> </button>b</object>",
+        ] {
+            assert_eq!(parted(body), body);
+        }
+    }
+
+    #[test]
+    fn a_box_leaves_no_space_in_front_of_a_closing_mark_or_behind_an_opening_one() {
+        const SHOWN: &[&str] = &[
+            "<button></button>",
+            "<list><svg></svg></list>",
+            "<button>x</button>",
+            "<button></button><!-- c --><math></math><svg></svg>",
+        ];
+        // The search text has two words there, so the space stays.
+        const GAPS: &[&str] = &[
+            "<button> </button>",
+            "<button></button><svg><text> </text></svg>",
+        ];
+        for (before, after, space) in [
+            ("a", ".", ""),
+            ("a", ", b", ""),
+            ("2026", ".12", ""),
+            ("a", "?!", ""),
+            ("a", "\u{2026}", ""),
+            ("(", "b", ""),
+            ("a", ")", ""),
+            ("\u{201e}", "b", ""),
+            ("a", "\u{201d}", ""),
+            // The other way round, and at a mark that does both.
+            ("a:", "b", " "),
+            ("a.", "b", " "),
+            ("a", "(b", " "),
+            ("a)", "b", " "),
+            ("a", "\u{201e}b", " "),
+            ("a", "\u{2013}", " "),
+            ("a", "\"b", " "),
+            // Two characters that nobody sees, and the accent of a decomposed
+            // letter.
+            ("a\u{ad}", "b", " "),
+            ("a", "\u{200b}b", " "),
+            ("e\u{301}", "b", " "),
+        ] {
+            for shown in SHOWN {
+                let body = format!("{before}{shown}{after}");
+                assert_eq!(parted(&body), format!("{before}{space}{shown}{after}"));
+            }
+            for gap in GAPS {
+                let body = format!("{before}{gap}{after}");
+                assert_eq!(parted(&body), format!("{before} {gap}{after}"));
+            }
+        }
+    }
+
+    /// A space goes again only where the parser ends the line at a block in the
+    /// element, which depends on the block that the line got.
+    #[test]
+    fn no_space_is_left_where_the_line_ends_when_it_is_parsed_again() {
+        for removed in [
+            "<xml><p></p></xml>",
+            "<list><h2></h2></list>",
+            "<xml><li></li></xml>",
+            r#"<video src="/a.mp4"><p>x</p></video>"#,
+            "<button></button><!-- c --><em><xml><p></p></xml></em>",
+        ] {
+            let (out, _) = rules(&format!("a{removed}b"));
+            assert_eq!(out, format!("<p>a{removed}b</p>"));
+        }
+        for (body, expected) in [
+            // The parser ends no paragraph at a block in these.
+            (
+                "a<object><p></p></object>b",
+                "<p>a <object><p></p></object>b</p>",
+            ),
+            (
+                "a<button><h2></h2></button>b",
+                "<p>a <button><h2></h2></button>b</p>",
+            ),
+            // Nor these blocks at a `p`.
+            (
+                "<h2>a<xml><p></p></xml>b</h2>",
+                "<h2>a <xml><p></p></xml>b</h2>",
+            ),
+            (
+                "<ul><li>a<xml><p></p></xml>b</li></ul>",
+                "<ul><li>a <xml><p></p></xml>b</li></ul>",
+            ),
+            (
+                "<table><tr><td>a<xml><p></p></xml>b</td></tr></table>",
+                "<table><tbody><tr><td>a <xml><p></p></xml>b</td></tr></tbody></table>",
+            ),
+            // Only the first one ends the paragraph: `b` and `c` stand behind it.
+            (
+                "a<xml><p></p></xml>b<xml><p></p></xml>c",
+                "<p>a<xml><p></p></xml>b <xml><p></p></xml>c</p>",
+            ),
+            (
+                "<xml><p></p></xml>b<video><h2></h2></video>c",
+                "<p><xml><p></p></xml>b <video><h2></h2></video>c</p>",
+            ),
+            // An item ends at another one.
+            (
+                "<ul>a<xml><li></li></xml>b</ul>",
+                "<ul><li>a<xml><li></li></xml>b</li></ul>",
+            ),
+            (
+                "<ul><li><pre>a<list><li></li></list>b</pre></li></ul>",
+                "<ul><li><pre></pre>a<list><li></li></list>b</li></ul>",
+            ),
+        ] {
+            assert_eq!(rules(body).0, expected, "{body}");
+        }
+    }
+
+    /// An element that the policy adds to its list needs a place in the table
+    /// of the module documentation.
+    #[test]
+    fn it_is_known_what_a_browser_shows_of_every_removed_element() {
+        // They show their content, as an element without a meaning does. The
+        // parser drops the tags `frame` and `frameset`.
+        const CONTENT_ONLY: &[&str] = &["applet", "frame", "frameset", "math", "xml"];
+        for name in REMOVED_WITH_CONTENT {
+            let lists = [SHOWN_BOXES, DROPPED_CONTENT, CONTENT_ONLY];
+            let places = lists.iter().filter(|list| list.contains(name)).count();
+            assert_eq!(places, 1, "{name}");
+        }
+        for name in SHOWN_BOXES {
+            assert!(REMOVED_WITH_CONTENT.contains(name), "{name}");
+        }
+        assert!(SHOWN_BOXES.is_sorted());
     }
 
     #[test]

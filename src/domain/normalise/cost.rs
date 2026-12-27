@@ -388,6 +388,28 @@ fn many_links_in_one_line_look_only_at_what_stands_between_them() {
 }
 
 #[test]
+fn many_removed_elements_in_one_line_are_passed_once() {
+    // One walk over the body looks for the words beside what N7 removes with
+    // its content (`kinds.rs`, `part_words`). A look for a word from each such
+    // element would pass the others each time, most of all where the line has no
+    // second word.
+    let removed = "<b><button><br></button><math></math></b>";
+    for (word, space) in [("b", " "), ("", "")] {
+        assert_linear(
+            |pieces| format!("<p>a{}{word}</p>", removed.repeat(pieces)),
+            |raw, _| assert_eq!(whole(raw).html, format!("<p>a{space}{word}</p>")),
+        );
+    }
+    // Each one with a block in it is parsed by itself once, to see whether it
+    // ends the line. A parse of the line for each of them would read the others
+    // again.
+    assert_linear(
+        |pieces| format!("<p>a{}</p>", "<button><p></p></button>b".repeat(pieces)),
+        |raw, pieces| assert_eq!(whole(raw).html, format!("<p>a{}</p>", " b".repeat(pieces))),
+    );
+}
+
+#[test]
 fn a_wrapper_deep_in_other_wrappers_is_read_once() {
     // Only the outermost wrapper is read, so a wrapper in a wrapper in a
     // wrapper is not walked again for each of them. On the rules alone: N1

@@ -60,10 +60,18 @@
 //!    in the target: N5b moves an embed out of a list or a quote, and the two
 //!    paragraphs stay; and a paragraph that goes, because a later step emptied
 //!    it, leaves a space.
+//! 5. *A line parted by a control or a picture that N7 removes*: a browser shows
+//!    a `button` or an `svg` as a box between two words, also with nothing in
+//!    it, and §7.4 has a space take its place (awaiting the maintainer). The
+//!    text of ADR 0020 §2 reads such an element as a part of the line, so a word
+//!    of the source may be two where one of [`BOXES`] stands in it, alone or
+//!    inside another removed element. It may also stay one: this check does not
+//!    see two words that an empty box parted.
 //!
-//! The spaces that §7.4 has the rules write, in the place of a block that goes
-//! and beside a link, need no rule here: the source parts the words there too,
-//! by the block, or the link is one of the first rule, which asks for the gap.
+//! The spaces that §7.4 has the rules write, in the place of a block that goes,
+//! of a removed element that held white space, a `br` or a block, and beside a
+//! link, need no rule here: the source parts the words there too, or the link
+//! is one of the first rule, which asks for the gap.
 //!
 //! **What a row whose N7 removals are open is judged on.** A removal that
 //! nobody accepted is a problem of its own (ADR 0047), and it may take text
@@ -138,6 +146,15 @@ const BLOCKS: &[&str] = &[
 #[rustfmt::skip]
 const UNREAD: &[&str] = &[
     "iframe", "noembed", "noframes", "noscript", "script", "style", "template", "title",
+];
+
+/// The elements that the sanitiser removes with their content and that a
+/// browser shows as a box in the line, also with nothing in them (rule 5 of the
+/// module documentation); here a second time for the same reason.
+#[rustfmt::skip]
+const BOXES: &[&str] = &[
+    "audio", "button", "canvas", "embed", "marquee", "object", "select", "svg", "textarea",
+    "video",
 ];
 
 /// Which of V5's exceptions a body may use, from what the normaliser counted
@@ -445,6 +462,8 @@ const MEDIA: Place = 2;
 /// `iframe`, or the edge of an inline element that holds a block (rule 4 of the
 /// module documentation).
 const CENTRE_SPLIT: Place = 4;
+/// One of [`BOXES`].
+const REMOVED_BOX: Place = 8;
 
 /// The blocks that carry the alignment of a `center` themselves, so that N3
 /// gives no text in them a paragraph (data-migration.md §7.4).
@@ -568,6 +587,9 @@ impl Reading {
                     reading.add_embed(EmbedKind::Iframe, element.attr("src"));
                 }
                 continue;
+            }
+            if BOXES.contains(&name) {
+                reading.mark(REMOVED_BOX);
             }
             let mut centred_inside = false;
             if is_html(element) {
@@ -804,6 +826,7 @@ impl Track {
                 (false, true) => {
                     (source.has(at, MEDIA) && target.has(self.at, MEDIA))
                         || (source.has(at, CENTRE_SPLIT) && hits.centre_runs)
+                        || source.has(at, REMOVED_BOX)
                 }
             }
         };
@@ -1129,7 +1152,7 @@ mod tests {
     use crate::domain::{
         normalise::{
             InlineImageFolder, InlineImages, Normalised, normalise_with_images,
-            testing::{SANITIZER, arb_embeds, arb_legacy, arb_soup},
+            testing::{SANITIZER, arb_embeds, arb_legacy, arb_removed, arb_soup},
         },
         rich_text::search_text::{BLOCK_ELEMENTS, DROPPED_CONTENT, html_to_search_text},
     };
@@ -1622,6 +1645,76 @@ mod tests {
         }
     }
 
+    /// Two words that only white space, a `br` or a block in a removed element
+    /// parted are two in the source, so the body fails when they are one.
+    #[test]
+    fn two_words_that_a_removed_element_parted_must_stay_two() {
+        for between in [
+            "<button><br></button>",
+            "<button> </button>",
+            "<svg><text> </text></svg>",
+            "<math><mi>\n</mi></math>",
+            "<list> </list>",
+            "<object><p></p></object>",
+        ] {
+            let source = format!("<p>alma{between}k\u{f6}rte</p>");
+            assert_eq!(
+                problems(&source, "<p>alma k\u{f6}rte</p>", CHANGED),
+                [""; 0],
+                "{source}"
+            );
+            assert_eq!(
+                problems(&source, "<p>almak\u{f6}rte</p>", CHANGED),
+                ["c_text"],
+                "{source}"
+            );
+        }
+    }
+
+    /// A box with nothing in it may part a word, only where it stands.
+    #[test]
+    fn a_removed_box_may_part_a_word_where_it_stands() {
+        let alone = BOXES.iter().map(|name| format!("<{name}></{name}>"));
+        let inside = BOXES
+            .iter()
+            .map(|name| format!("<list><{name}></{name}></list>"));
+        for removed in alone.chain(inside) {
+            let source = format!("<p>egy{removed}ketto harom</p>");
+            // The text of ADR 0020 §2 has one word here, so both pass.
+            for stored in ["<p>egy ketto harom</p>", "<p>egyketto harom</p>"] {
+                assert_eq!(problems(&source, stored, CHANGED), [""; 0], "{source}");
+            }
+            for stored in [
+                // Parted elsewhere, one more word, one less, and two joined.
+                "<p>eg yketto harom</p>",
+                "<p>egy ket to harom</p>",
+                "<p>egy uj ketto harom</p>",
+                "<p>egy ketto</p>",
+                "<p>egy kettoharom</p>",
+            ] {
+                assert_eq!(
+                    problems(&source, stored, CHANGED),
+                    ["c_text"],
+                    "{source} -> {stored}"
+                );
+            }
+        }
+        // What shows nothing parts no word.
+        for nothing in [
+            "<script> </script>",
+            "<math></math>",
+            "<list></list>",
+            "<b></b>",
+        ] {
+            let source = format!("<p>egy{nothing}ketto</p>");
+            assert_eq!(
+                problems(&source, "<p>egy ketto</p>", CHANGED),
+                ["c_text"],
+                "{source}"
+            );
+        }
+    }
+
     #[test]
     fn a_difference_says_where_and_no_word() {
         let source = "<p>egy ketto harom</p>";
@@ -1965,6 +2058,16 @@ mod tests {
                 prop_assert!(failed.is_empty(), "{:?}: {:?} -> {:?}", failed, raw, out.html);
                 prop_assert!(found.legacy.iter().all(|(_, count)| count == 0));
             }
+        }
+
+        /// They pass too on a body whose accepted removals took no text with
+        /// them: the words that a removed element parted are still two.
+        #[test]
+        fn a_body_with_accepted_removals_passes((raw, _) in arb_removed(false, true)) {
+            let out = normalised(&raw).expect("a body that settles");
+            let expected = expected(&out.html, BodyHits::from(&out.report));
+            let found = check_body(&raw, &out.html, &expected);
+            prop_assert_eq!(found.differences, [], "{:?} -> {:?}", raw, out.html);
         }
 
         /// A word that is taken out of the target is found, whatever exception

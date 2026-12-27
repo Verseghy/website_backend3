@@ -22,11 +22,12 @@ height, and the place of the images and the embeds; the tables; and the
 structure, which is the paragraphs, the lists, the marks, the empty links and
 the white space), `n6-` (the dead
 host's links), `n7-` (the sanitiser: one fixture per planned N7 rule, named
-after it, `n7-` and the rule's name with `-` for `_`, and one whose removals
-no step plans), `n8-` (the serialisation: only five character references
-left, double-quoted attributes, void tags without a slash), `n9-` (a
-content-v1 body, which comes out unchanged), or `alt-` (images without alt
-text, which are reported, never changed).
+after it, `n7-` and the rule's name with `-` for `_`, and two whose removals
+no step plans, one of them for the words beside a removed element), `n8-` (the
+serialisation: only five character references left, double-quoted attributes,
+void tags without a slash), `n9-` (a content-v1 body, which comes out
+unchanged), or `alt-` (images without alt text, which are reported, never
+changed).
 
 The runner normalises every input as the importer normalises the body of post
 91, so an `n4-` output names files in `/storage/uploads/posts/91/`, and it

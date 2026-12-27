@@ -116,6 +116,11 @@ const UNPLANNED: &[(&str, &str)] = &[
         "no step plans them: Word's wrapper, classes, margin and font, which an editor reviews \
          before the import may drop them (N7-accept)",
     ),
+    (
+        "n7-words-beside-what-goes",
+        "no step plans them: the controls and the picture that stand between two words, which an \
+         editor reviews before the import may drop them (N7-accept); the words stay two",
+    ),
 ];
 
 /// The fixtures in which N1 or N2 inserted an address as the text of its
@@ -1238,6 +1243,30 @@ fn n7_lists_what_no_step_plans() {
             ("style_rejected p[style] font-family".to_owned(), 1),
             ("style_rejected p[style] margin".to_owned(), 1),
         ]
+    );
+}
+
+/// The space that keeps two words apart in the place of a removed element
+/// counts under no rule: N7 lists the element.
+#[test]
+fn the_space_in_the_place_of_a_removed_element_is_no_rule_hit() {
+    let fixtures = fixtures();
+    let sanitizer = sanitizer();
+    let name = "n7-words-beside-what-goes";
+    assert_eq!(
+        all_hits(&fixtures, &sanitizer, name),
+        [(Rule::ScriptRemoved, 1)]
+    );
+    let unplanned: Vec<_> = normalise(&fixtures[name].0, &sanitizer)
+        .expect("a fixture settles")
+        .report
+        .unplanned_removals()
+        .map(|(removal, count)| (removal.to_string(), count))
+        .collect();
+    assert_eq!(
+        unplanned,
+        [("button", 3), ("list", 1), ("select", 1), ("svg", 1)]
+            .map(|(element, count)| (format!("element_removed {element}"), count))
     );
 }
 

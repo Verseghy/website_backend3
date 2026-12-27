@@ -103,6 +103,18 @@ pub(super) fn serialise_aside(html: &Html) -> String {
     serializer.into_html()
 }
 
+/// Writes the node `node` with everything below it, as [`serialise`] writes
+/// the body.
+///
+/// - `node`: a node below the tree's root.
+pub(super) fn serialise_node(node: NodeRef<'_, Node>) -> String {
+    let mut serializer = HtmlWriter::default();
+    for edge in traverse(node) {
+        write_edge(&mut serializer, &edge);
+    }
+    serializer.into_html()
+}
+
 /// Writes what one step of a walk stands for: a start tag, an end tag, or a
 /// node that has none.
 ///
