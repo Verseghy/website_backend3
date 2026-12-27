@@ -3,16 +3,17 @@
  * §4.3) over a stub data provider: what it asks the server for the slot's
  * course and the typed term, how it shows the answer's groups with each
  * dish's usage count and, for a repeated name, the last day, what it gives
- * its holder, the inline create „Új étel” with its refusals, and how it shows
- * a dish in the trash; what the week editor's grid adds to a slot, its
- * keyboard (whose pure rules `slot-keys.test.ts` tests) and its course under
- * the label; and its pure helpers. In the single-day form it is tested in
- * `canteen-days/CanteenDayForm.test.tsx`, in the week editor in
- * `canteen-weeks/CanteenWeekPage.test.tsx`, and in a browser in
+ * its holder, the inline create „Új étel” with its refusals and its late
+ * answers, and how it shows a dish in the trash; what the week editor's grid
+ * adds to a slot, its keyboard (whose pure rules `slot-keys.test.ts` tests)
+ * and its course under the label; and its pure helpers. In the single-day form
+ * it is tested in `canteen-days/CanteenDayForm.test.tsx`, in the week editor in
+ * `canteen-weeks/CanteenWeekPage.test.tsx`, in both when the session ends in
+ * `dish-picker-session.test.tsx`, and in a browser in
  * `e2e/canteen-day-form.spec.ts` and `e2e/canteen-week-keyboard.spec.ts`.
  * The rules are the server's (`tests/requests/admin_dish_picker.rs`).
  */
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, onlineManager } from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -44,6 +45,7 @@ import type {
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { fadePopupsForever } from "@/test/fading-popups"
+import { held, settled } from "@/test/saved-form"
 
 import {
   DishPickerControl,
@@ -1143,6 +1145,188 @@ describe("creating a dish in the picker", () => {
     expect(onChange).not.toHaveBeenCalled()
     await userEvent.type(await searchBox(), "x")
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+})
+
+describe("an inline create that is answered late", () => {
+  const LECSO = fill(own.create, { name: "Lecsó" })
+
+  /**
+   * Opens the slot's search, types a name into it and presses „Új étel”.
+   *
+   * @param name - the new dish's name.
+   * @param action - what the slot's button says.
+   */
+  async function askFor(name: string, action: string): Promise<void> {
+    await userEvent.click(opener(action))
+    await userEvent.type(await searchBox(), name)
+    await screen.findByRole("option", { name: fill(own.create, { name }) })
+    await userEvent.keyboard("{Enter}")
+    await settled()
+  }
+
+  /**
+   * Mounts a slot and asks for „Lecsó” in it, whose answer the test holds
+   * back.
+   *
+   * @param initial - the slot's value at the start.
+   * @returns the stubs, and the answers of the creates in their order.
+   */
+  async function pressCreate(initial: number | null) {
+    const answers = [
+      held<{ data: DishResponse }>(),
+      held<{ data: DishResponse }>(),
+    ] as const
+    const creates = [...answers]
+    const stubs = mount(initial, {
+      getDishPicker: ({ term }) =>
+        Promise.resolve({ data: term === "" ? ANSWER : NOTHING }),
+      createDishInPicker: () =>
+        creates.shift()?.promise ??
+        Promise.reject(new Error("unexpected create")),
+      dishes: [...DISHES, CREATED.data, NEWER.data],
+    })
+    await askFor("Lecsó", initial === null ? picker.choose : picker.replace)
+    expect(stubs.create).toHaveBeenCalledOnce()
+    return { ...stubs, answers }
+  }
+
+  /** „Lecsó” as the server stores it. */
+  const CREATED = {
+    data: { id: 34, name: "Lecsó", course: "main_dish", version: V },
+  } as const
+
+  /** „Tökfőzelék”, which a test asks for after it, as the server stores it. */
+  const NEWER = {
+    data: { id: 35, name: "Tökfőzelék", course: "main_dish", version: V },
+  } as const
+
+  /** Closes the open search with Escape, and waits until it is gone. */
+  async function closeSearch(): Promise<void> {
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox")).toBeNull()
+    })
+  }
+
+  it("leaves the slot, the popup and the typed name as they are after a sign-out's empty answer, and can be sent again", async () => {
+    const { create, read, onChange, answers } = await pressCreate(8)
+    const reads = read.mock.calls.length
+    // What ra-core makes of a refusal that signed the user out.
+    answers[0].letGo({ data: {} as never })
+    await settled()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(shown()).toEqual(["Rántott sajt"])
+    expect(await searchBox()).toHaveValue("Lecsó")
+    expect(optionNames()).toEqual([LECSO])
+    expect(read).toHaveBeenCalledTimes(reads)
+
+    await userEvent.keyboard("{Enter}")
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves a dish that was chosen for the slot since", async () => {
+    const { onChange, answers } = await pressCreate(8)
+    await closeSearch()
+    await userEvent.click(opener(picker.replace))
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Palacsinta .*2026\./ })
+    )
+    answers[0].letGo(CREATED)
+    await settled()
+    expect(onChange.mock.calls).toEqual([[9]])
+    expect(shown()).toEqual(["Palacsinta"])
+  })
+
+  it("leaves the slot's own dish when that was chosen again since", async () => {
+    const { onChange, answers } = await pressCreate(8)
+    await closeSearch()
+    await userEvent.click(opener(picker.replace))
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Rántott sajt/ })
+    )
+    answers[0].letGo(CREATED)
+    await settled()
+    expect(onChange.mock.calls).toEqual([[8]])
+    expect(shown()).toEqual(["Rántott sajt"])
+  })
+
+  it.each([
+    { first: "older", order: [0, 1], changes: [[34], [35]] },
+    { first: "newer", order: [1, 0], changes: [[35]] },
+  ] as const)(
+    "gives way to a newer one when both are answered before the slot renders, the $first one first",
+    async ({ order, changes }) => {
+      const { create, onChange, answers } = await pressCreate(null)
+      await closeSearch()
+      await askFor("Tökfőzelék", picker.choose)
+      expect(create).toHaveBeenCalledTimes(2)
+      const stored = [CREATED, NEWER] as const
+      // React renders nothing until the end of `act`.
+      await act(async () => {
+        for (const index of order) {
+          answers[index].letGo(stored[index])
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve)
+        })
+      })
+      expect(onChange.mock.calls).toEqual(changes)
+      expect(shown()).toEqual(["Tökfőzelék"])
+    }
+  )
+
+  it("stays out of a slot whose newer dish was made and taken off again", async () => {
+    const { onChange, answers } = await pressCreate(null)
+    await closeSearch()
+    await askFor("Tökfőzelék", picker.choose)
+    answers[1].letGo(NEWER)
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: fill(picker.remove, { name: "Tökfőzelék" }),
+      })
+    )
+    answers[0].letGo(CREATED)
+    await settled()
+    expect(onChange.mock.calls).toEqual([[35], [null]])
+    expect(shown()).toEqual([])
+  })
+
+  it("comes into a slot whose dish was only taken off since", async () => {
+    const { onChange, answers } = await pressCreate(8)
+    await closeSearch()
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: fill(picker.remove, { name: "Rántott sajt" }),
+      })
+    )
+    answers[0].letGo(CREATED)
+    await waitFor(() => {
+      expect(onChange.mock.calls).toEqual([[null], [34]])
+    })
+  })
+
+  it("is sent at once while the browser says that it is offline, never once it is back", async () => {
+    onlineManager.setOnline(false)
+    try {
+      await pressCreate(null)
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it("does not close the search that was opened again, nor take its text", async () => {
+    const { onChange, answers } = await pressCreate(null)
+    await closeSearch()
+    await userEvent.click(opener(picker.choose))
+    await userEvent.type(await searchBox(), "Tök")
+    answers[0].letGo(CREATED)
+    await waitFor(() => {
+      expect(onChange.mock.calls).toEqual([[34]])
+    })
+    await settled()
+    expect(await searchBox()).toHaveValue("Tök")
+    expect(await searchBox()).toHaveFocus()
   })
 })
 

@@ -148,11 +148,15 @@ function useSaved(
   notice: MessageKey,
   to: RedirectionSideEffect,
   resource: string | undefined
-): (saved: RaRecord) => void {
+): (saved: Partial<RaRecord>) => void {
   const notify = useNotify()
   const redirect = useRedirect()
   const isMounted = useIsMounted()
   return (saved) => {
+    // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+    if (saved.id === undefined) {
+      return
+    }
     notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
     if (isMounted.current) {
       redirect(to, resource, saved.id, saved)
@@ -207,6 +211,12 @@ function useOpenedForms(): OpenedForms {
  */
 const SAVES = { networkMode: "always" } as const
 
+/**
+ * What ra-core makes of a create that ended in a sign-out, whose answer it
+ * gives as `{ data: {} }`: an error with this message for developers.
+ */
+const CREATED_NOTHING = "Invalid dataProvider response for create: missing id"
+
 /** The notice of a new record whose one image could not be uploaded. */
 const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
 
@@ -244,6 +254,9 @@ export function ResourceCreate({
   const { opened, openNewForm, onStored } = useOpenedForms()
 
   const onRejected = (error: Error) => {
+    if (error.message === CREATED_NOTHING) {
+      return
+    }
     if (!(error instanceof SavedWithoutImageError)) {
       saveRejected(error)
       return

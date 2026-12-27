@@ -31,6 +31,7 @@ import {
   useRecordContext,
   useRedirect,
   type Identifier,
+  type RaRecord,
 } from "ra-core"
 
 import { ResourceAccessGate } from "@/auth/access-buttons"
@@ -73,7 +74,11 @@ function CloneButton({ page }: { readonly page: PageResponse }) {
       const { data } = await dataProvider.clone(PAGES_RESOURCE, { id })
       return data
     },
-    onSuccess: (copied) => {
+    onSuccess: (copied: Partial<RaRecord>) => {
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      if (copied.id === undefined) {
+        return
+      }
       // The list holds one more page; the history panels are the copy's own.
       void queryClient.invalidateQueries({
         queryKey: [PAGES_RESOURCE, "getList"],
@@ -98,8 +103,10 @@ function CloneButton({ page }: { readonly page: PageResponse }) {
           // editor who went elsewhere meanwhile stays there (the notice still
           // says that the copy was made).
           copy(page.id, {
-            onSuccess: (copied) => {
-              redirect("edit", PAGES_RESOURCE, copied.id)
+            onSuccess: ({ id }: Partial<RaRecord>) => {
+              if (id !== undefined) {
+                redirect("edit", PAGES_RESOURCE, id)
+              }
             },
             // After `onSuccess`, and in the same event.
             onSettled: (_copied, error) => {
