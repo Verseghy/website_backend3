@@ -18,7 +18,8 @@
 //! belong to, whichever route takes them.
 //! It writes nothing. Every account and record is invented; which posts, reads,
 //! edits and canteen days count is tested on the models
-//! (`tests/models/dashboard.rs` and the files beside it).
+//! (`tests/models/dashboard.rs` and the files beside it), and many people who
+//! open the dashboard at once in `super::admin_dashboard_turns`.
 
 use std::sync::Arc;
 
@@ -70,7 +71,7 @@ const SECTIONS: [&str; 7] = [
 /// stored, after which one failed; a canteen day on every weekday from 22
 /// December to 4 January but New Year's Day; a page; and reads of the post, the
 /// draft and the page.
-const ROWS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
+pub(super) const ROWS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
      INSERT INTO authors (id, name) VALUES (7, 'Próba szakkör'); \
      INSERT INTO posts (id, title, date, color, published, author_id, index_image, \
      preview_token, created_at) VALUES \
@@ -95,7 +96,7 @@ const EDITOR: &str = "Szerkesztő Szilvia";
 
 /// The account 900, [`EDITOR`], deactivated since, with an edit in the last 30
 /// days and one more in the last 90.
-const EDITS: &str = "INSERT INTO users (id, pid, name, email, active) VALUES \
+pub(super) const EDITS: &str = "INSERT INTO users (id, pid, name, email, active) VALUES \
      (900, gen_random_uuid(), 'Szerkesztő Szilvia', 'szilvia@example.test', false); \
      INSERT INTO activity_log (actor_kind, actor_id, action, entity_type, entity_id, \
      occurred_at, request_id) VALUES \
@@ -103,17 +104,21 @@ const EDITS: &str = "INSERT INTO users (id, pid, name, email, active) VALUES \
      ('user', 900, 'update', 'posts', 1, '2026-10-10 08:00+00', 'r2')";
 
 /// The instant at which the tests start: 22 December 2026 in Budapest.
-fn december() -> DateTime<Utc> {
+pub(super) fn december() -> DateTime<Utc> {
     "2026-12-22T09:00:00Z".parse().expect("an instant")
 }
 
 /// The dashboard as `user` reads it, or without a session.
-async fn read(server: &TestServer, ctx: &AppContext, user: Option<&User>) -> TestResponse {
+pub(super) async fn read(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: Option<&User>,
+) -> TestResponse {
     call(server, ctx, Method::GET, DASHBOARD, user).await
 }
 
 /// The body of a successful, `no-store` answer.
-fn body(response: &TestResponse, case: &str) -> Value {
+pub(super) fn body(response: &TestResponse, case: &str) -> Value {
     assert_eq!(
         response.status_code(),
         StatusCode::OK,
@@ -126,7 +131,7 @@ fn body(response: &TestResponse, case: &str) -> Value {
 
 /// The sections that an answer has, in [`SECTIONS`]' order; it fails on a
 /// member that is no section.
-fn sections(body: &Value, case: &str) -> Vec<&'static str> {
+pub(super) fn sections(body: &Value, case: &str) -> Vec<&'static str> {
     let members = body.as_object().expect("an object");
     let found: Vec<_> = SECTIONS
         .into_iter()
@@ -138,7 +143,7 @@ fn sections(body: &Value, case: &str) -> Vec<&'static str> {
 
 /// The accounts of the four roles, of no role and of the extra grants that
 /// matter, each with the sections that it sees.
-async fn viewers(ctx: &AppContext) -> Vec<(User, &'static [&'static str])> {
+pub(super) async fn viewers(ctx: &AppContext) -> Vec<(User, &'static [&'static str])> {
     let edit = Permission::EditPosts;
     let publish = Permission::PublishPosts;
     let media = Permission::ManageMedia;
@@ -430,7 +435,7 @@ async fn the_edits_of_the_people_are_read_for_the_admin_role_alone() {
         let viewers = viewers(&ctx).await;
         // With the table of the edits away, and nothing else, only the answers
         // that hold them fail: for anybody else the server does not even ask,
-        // so neither an error nor the time that an answer takes says anything.
+        // so no error says anything about them.
         write(&ctx, "ALTER TABLE activity_log RENAME TO log_away").await;
         for (user, expected) in &viewers {
             let case = format!("{:?}", user.email);

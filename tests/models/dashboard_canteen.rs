@@ -7,10 +7,12 @@
 //! zone would miss every day by one (ADR 0010 point 10).
 
 use backend3::{
+    controllers::admin::dashboard::dashboard_reads,
     domain::dashboard::{CanteenCoverage, UncoveredWeek, days::CoverageDays},
     models::dashboard,
 };
 use chrono::NaiveDate;
+use loco_rs::app::AppContext;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use crate::support::{caches::null_cache, with_app};
@@ -23,9 +25,10 @@ async fn write(db: &DatabaseConnection, sql: &str) {
 }
 
 /// The coverage of the fourteen days that begin at `now`, an RFC 3339 instant.
-async fn coverage(db: &DatabaseConnection, now: &str) -> CanteenCoverage {
+async fn coverage(ctx: &AppContext, now: &str) -> CanteenCoverage {
     let days = CoverageDays::at(now.parse().expect("an instant")).expect("the days");
-    dashboard::canteen_coverage(db, &null_cache(), days)
+    let reads = dashboard_reads(ctx).expect("stored");
+    dashboard::canteen_coverage(&reads, &null_cache(), days)
         .await
         .expect("the coverage")
 }
@@ -63,7 +66,7 @@ async fn a_weekday_without_a_live_canteen_day_is_missing() {
              (1, 1, 0), (1, 2, 1)",
         )
         .await;
-        let coverage = coverage(&ctx.db, "2026-12-26T09:00:00Z").await;
+        let coverage = coverage(&ctx, "2026-12-26T09:00:00Z").await;
         // Covered: Monday 28 with its dishes, Tuesday 29 without one, and
         // Friday 8 January, the last day looked at. Not covered: Wednesday 30,
         // whose day is in the trash. The Saturday is no weekday, and the day of
@@ -109,13 +112,13 @@ async fn the_first_and_the_last_day_are_looked_at_in_summer_time_too() {
              FROM generate_series(TIMESTAMP '2026-10-20', '2026-10-29', '1 day') AS day",
         )
         .await;
-        let monday = coverage(&ctx.db, "2026-10-19T09:00:00Z").await;
+        let monday = coverage(&ctx, "2026-10-19T09:00:00Z").await;
         assert_eq!(missing(&monday), ["2026-10-19", "2026-10-30"]);
         // The day before, that Friday is the last weekday and still inside;
         // the day after, the Monday is gone.
-        let sunday = coverage(&ctx.db, "2026-10-18T09:00:00Z").await;
+        let sunday = coverage(&ctx, "2026-10-18T09:00:00Z").await;
         assert_eq!(missing(&sunday), ["2026-10-19", "2026-10-30"]);
-        let tuesday = coverage(&ctx.db, "2026-10-20T09:00:00Z").await;
+        let tuesday = coverage(&ctx, "2026-10-20T09:00:00Z").await;
         assert_eq!(missing(&tuesday), ["2026-10-30", "2026-11-02"]);
         write(
             &ctx.db,
@@ -123,7 +126,7 @@ async fn the_first_and_the_last_day_are_looked_at_in_summer_time_too() {
              ('2026-10-29 23:00+00')",
         )
         .await;
-        let monday = coverage(&ctx.db, "2026-10-19T09:00:00Z").await;
+        let monday = coverage(&ctx, "2026-10-19T09:00:00Z").await;
         assert_eq!(monday.weeks, [], "every weekday has a canteen day");
     })
     .await;

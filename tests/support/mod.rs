@@ -121,6 +121,7 @@ use backend3::{
         task_lock_key::task_lock_key,
     },
     models::{
+        dashboard::DashboardReads,
         password_hashing::PasswordHashing,
         users::{Model, SignInOutcome},
     },
@@ -443,7 +444,8 @@ fn run_time_key() -> String {
 /// Loco 1.4.0 drops the per-test database when its boot result is dropped,
 /// with a plain `DROP DATABASE` that PostgreSQL refuses while the app's pool
 /// still holds connections (loco-rs 1.4.0 `testing/db.rs`, `cleanup_db`).
-/// This helper closes the pool first, so the database is always removed.
+/// This helper closes the pool first, and the connection of the dashboard's
+/// reads, which is not one of the pool's, so the database is always removed.
 ///
 /// The sitemap's job writes nothing until the test gives it a volume of its
 /// own ([`keep_the_sitemap_off_the_shared_volume`]). Everything else is as
@@ -503,6 +505,9 @@ where
         .close_by_ref()
         .await
         .expect("close the database pool");
+    let reads = boot.app_context.shared_store.get::<DashboardReads>();
+    let reads = reads.expect("App::after_context stores the dashboard's reads");
+    reads.close().await.expect("close the dashboard's reads");
     drop(boot);
     match outcome {
         Ok(value) => value,
@@ -836,7 +841,7 @@ pub enum LockRequest {
 /// Waits until a session of the database of `db` waits for `request`, so
 /// that a test can act while the queue's set-up, or a reader behind it,
 /// waits. Fails the test when none does within a minute, stretched by
-/// [`time_limit()`].
+/// [`time_limit()`]. [`lock_requests`] counts them.
 ///
 /// Reads only `pg_locks`, `pg_class` and `pg_database`, which take no lock on
 /// `pg_loco_queue` or on another table of the schema, so the wait itself
@@ -851,6 +856,22 @@ pub enum LockRequest {
 /// - `db`: a connection to the test's database, other than the waiting one.
 /// - `request`: the lock that some session waits for.
 pub async fn wait_for_lock_request(db: &DatabaseConnection, request: LockRequest) {
+    let deadline = Instant::now() + time_limit(Duration::from_secs(60));
+    while lock_requests(db, request).await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no session asked for {request:?} in time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How many sessions of the database of `db` wait for `request` now, read as
+/// [`wait_for_lock_request`] reads it.
+///
+/// - `db`: a connection to the test's database, other than the waiting ones.
+/// - `request`: the lock that the sessions wait for.
+pub async fn lock_requests(db: &DatabaseConnection, request: LockRequest) -> i64 {
     let this_database =
         "database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let sql = match request {
@@ -869,24 +890,12 @@ pub async fn wait_for_lock_request(db: &DatabaseConnection, request: LockRequest
              WHERE relname = '{table}' AND relnamespace = 'public'::regnamespace)"
         ),
     };
-    let deadline = Instant::now() + time_limit(Duration::from_secs(60));
-    loop {
-        let waiting: i64 = db
-            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
-            .await
-            .expect("read pg_locks")
-            .expect("one row")
-            .try_get_by_index(0)
-            .expect("a count");
-        if waiting > 0 {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no session asked for {request:?} in time"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .expect("read pg_locks")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("a count")
 }
 
 /// Runs `test` with the URL of a database of its own, created empty on the

@@ -22,6 +22,7 @@ mod admin_colleagues_image;
 mod admin_colleagues_trash;
 mod admin_colleagues_write;
 mod admin_dashboard;
+mod admin_dashboard_turns;
 mod admin_diaktoll_issues;
 mod admin_diaktoll_issues_trash;
 mod admin_diaktoll_issues_write;

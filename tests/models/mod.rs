@@ -23,6 +23,7 @@ mod dashboard;
 mod dashboard_canteen;
 mod dashboard_edits;
 mod dashboard_reads;
+mod dashboard_turns;
 mod database_failure;
 mod diaktoll_issues;
 mod diaktoll_issues_trash;

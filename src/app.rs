@@ -43,8 +43,9 @@
 //!   body over the same sanitiser and permits, with its metrics
 //!   ([`ContentServing`], [`ReadMetrics`]), the places under
 //!   which the sign-ins and the public searches use the database pool
-//!   ([`SignInConnections`], [`SearchConnections`]), the public reads that
-//!   were counted and not yet written, with the metric of the failed flushes
+//!   ([`SignInConnections`], [`SearchConnections`]), the turn and the one
+//!   connection of the dashboard's reads ([`DashboardReads`]), the public reads
+//!   that were counted and not yet written, with the metric of the failed flushes
 //!   ([`ReadCounts`], [`FlushFailures`], public-api.md §15), and
 //!   the admin origin (`settings.admin_auth.origin`), which the admin route
 //!   table's guard reads for the `Origin` check of cookie-authenticated
@@ -220,6 +221,7 @@ use crate::{
         authors, banners, canteen_day_dishes, canteen_days, colleagues,
         content::{CanaryMetrics, ContentSanitising},
         content_serve::{ContentServing, ReadMetrics},
+        dashboard::DashboardReads,
         diaktoll_issues, dishes, events, labels, login_throttle_accounts, login_throttle_addresses,
         media_storage::MediaScan,
         media_storage_folders, media_storage_scans, menu_items, notices, pages,
@@ -736,6 +738,8 @@ impl Hooks for App {
     /// stored body with its metrics ([`ContentServing`], [`ReadMetrics`]) and
     /// the sign-ins' and the public searches' shares of the database pool
     /// ([`SignInConnections`], [`SearchConnections`]), one set of each per process,
+    /// the turn and the one connection of the dashboard's reads
+    /// ([`DashboardReads`]),
     /// the public read counts with the metric of their failed flushes
     /// ([`ReadCounts`], [`FlushFailures`]), and the admin origin of
     /// `settings.admin_auth.origin` ([`set_admin_origin`]). On a read-only database it also replaces the
@@ -869,6 +873,10 @@ impl Hooks for App {
             search_places(database.max_connections),
             search_wait(pool_wait),
         ));
+        // The turn of the dashboard's reads and their one connection, which is
+        // not one of that pool's and opens with the first read (ADR 0019 §6).
+        ctx.shared_store
+            .insert(DashboardReads::beside(&ctx.db).map_err(Error::wrap)?);
         // The admin origin, which the route table's guard compares with the
         // `Origin` of every cookie-authenticated write (ADR 0006 §3,
         // ADR 0044).

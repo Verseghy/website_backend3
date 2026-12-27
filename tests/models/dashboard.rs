@@ -16,7 +16,8 @@
 //! **The edits per user, the canteen coverage and the most-read posts and
 //! pages** have files of their own (`dashboard_edits.rs`,
 //! `dashboard_canteen.rs`, `dashboard_reads.rs`); here they are only as the
-//! cache keeps them.
+//! cache keeps them. How the requests take turns when nothing is cached has a
+//! file of its own too (`dashboard_turns.rs`).
 //!
 //! **The cache** (ADR 0016 §2): the answers are the same with the `Null` cache
 //! and with the in-memory one, which then answers without the database; every
@@ -28,6 +29,7 @@
 //! Every name is invented.
 
 use backend3::{
+    controllers::admin::dashboard::dashboard_reads,
     domain::{
         dashboard::{
             CACHE_TTL, CanteenCoverage, EditsPerUser, MEDIA_STORAGE_KEY, MostRead, NamedCount,
@@ -38,7 +40,10 @@ use backend3::{
         media_storage::MediaStorage,
         read_count::Resource,
     },
-    models::{dashboard, posts::Model},
+    models::{
+        dashboard::{self, DashboardReads},
+        posts::Model,
+    },
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use loco_rs::cache::Cache;
@@ -308,7 +313,8 @@ fn stored_bytes(storage: &MediaStorage) -> Option<i64> {
 #[tokio::test]
 async fn the_media_storage_is_what_the_last_scans_stored() {
     with_app(|_router, ctx| async move {
-        let read = || dashboard::media_storage(&ctx.db, &ctx.cache);
+        let reads = dashboard_reads(&ctx).expect("stored");
+        let read = || dashboard::media_storage(&reads, &ctx.cache);
         let storage = read().await.expect("the media storage");
         assert_eq!(storage, MediaStorage::default(), "no scan yet");
         write(&ctx.db, SCANS).await;
@@ -361,31 +367,31 @@ struct Sections {
 }
 
 /// Every section on 22 December 2026 through `cache`.
-async fn read(db: &DatabaseConnection, cache: &Cache) -> Sections {
+async fn read(reads: &DashboardReads, cache: &Cache) -> Sections {
     let now = at(NOW);
-    let reads = ReadPeriods::at(now).expect("the periods");
+    let periods = ReadPeriods::at(now).expect("the periods");
     let days = CoverageDays::at(now).expect("the days");
     let edits = EditPeriods::at(now).expect("the periods");
     Sections {
-        statistics: dashboard::post_statistics(db, cache, &window())
+        statistics: dashboard::post_statistics(reads, cache, &window())
             .await
             .expect("the statistics"),
-        drafts: dashboard::waiting_drafts(db, cache)
+        drafts: dashboard::waiting_drafts(reads, cache)
             .await
             .expect("the drafts"),
-        coverage: dashboard::canteen_coverage(db, cache, days)
+        coverage: dashboard::canteen_coverage(reads, cache, days)
             .await
             .expect("the coverage"),
-        posts: dashboard::most_read_posts(db, cache, reads)
+        posts: dashboard::most_read_posts(reads, cache, periods)
             .await
             .expect("the posts"),
-        pages: dashboard::most_read_pages(db, cache, reads)
+        pages: dashboard::most_read_pages(reads, cache, periods)
             .await
             .expect("the pages"),
-        edits: dashboard::edits_per_user(db, cache, edits)
+        edits: dashboard::edits_per_user(reads, cache, edits)
             .await
             .expect("the edits"),
-        storage: dashboard::media_storage(db, cache)
+        storage: dashboard::media_storage(reads, cache)
             .await
             .expect("the media storage"),
     }
@@ -393,18 +399,18 @@ async fn read(db: &DatabaseConnection, cache: &Cache) -> Sections {
 
 /// The names of the sections that cannot be read through `cache`, each asked
 /// for by itself.
-async fn failed(db: &DatabaseConnection, cache: &Cache) -> Vec<&'static str> {
+async fn failed(reads: &DashboardReads, cache: &Cache) -> Vec<&'static str> {
     let now = at(NOW);
-    let reads = ReadPeriods::at(now).expect("the periods");
+    let periods = ReadPeriods::at(now).expect("the periods");
     let days = CoverageDays::at(now).expect("the days");
     let edits = EditPeriods::at(now).expect("the periods");
-    let statistics = dashboard::post_statistics(db, cache, &window()).await;
-    let drafts = dashboard::waiting_drafts(db, cache).await;
-    let coverage = dashboard::canteen_coverage(db, cache, days).await;
-    let posts = dashboard::most_read_posts(db, cache, reads).await;
-    let pages = dashboard::most_read_pages(db, cache, reads).await;
-    let edits = dashboard::edits_per_user(db, cache, edits).await;
-    let storage = dashboard::media_storage(db, cache).await;
+    let statistics = dashboard::post_statistics(reads, cache, &window()).await;
+    let drafts = dashboard::waiting_drafts(reads, cache).await;
+    let coverage = dashboard::canteen_coverage(reads, cache, days).await;
+    let posts = dashboard::most_read_posts(reads, cache, periods).await;
+    let pages = dashboard::most_read_pages(reads, cache, periods).await;
+    let edits = dashboard::edits_per_user(reads, cache, edits).await;
+    let storage = dashboard::media_storage(reads, cache).await;
     [
         ("statistics", statistics.is_err()),
         ("drafts", drafts.is_err()),
@@ -430,7 +436,8 @@ async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_datab
         for rows in [ROWS, SCANS, DAYS] {
             write(&ctx.db, rows).await;
         }
-        let without = read(&ctx.db, &null_cache()).await;
+        let reads = dashboard_reads(&ctx).expect("stored");
+        let without = read(&reads, &null_cache()).await;
         assert_eq!(
             (without.statistics.months[0].posts, without.drafts.total),
             (2, 1)
@@ -442,8 +449,8 @@ async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_datab
         assert_eq!(stored_bytes(&without.storage), Some(739));
         let cache = memory_cache();
         // The first read fills the cache; the second comes from it.
-        assert_eq!(read(&ctx.db, &cache).await, without);
-        assert_eq!(read(&ctx.db, &cache).await, without);
+        assert_eq!(read(&reads, &cache).await, without);
+        assert_eq!(read(&reads, &cache).await, without);
 
         // Once something of every section is changed, the database answers
         // something else, and the cache goes on answering what it keeps until
@@ -459,7 +466,7 @@ async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_datab
              DELETE FROM media_storage_folders WHERE kind = 'trash'",
         )
         .await;
-        let after = read(&ctx.db, &null_cache()).await;
+        let after = read(&reads, &null_cache()).await;
         assert_eq!(
             (after.statistics.months[0].posts, after.drafts.total),
             (3, 0)
@@ -469,7 +476,7 @@ async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_datab
         assert_eq!(first_reads(&after.pages), (17, 1));
         assert_eq!(after.edits.rows[0].short, 2);
         assert_eq!(stored_bytes(&after.storage), Some(730));
-        assert_eq!(read(&ctx.db, &cache).await, without);
+        assert_eq!(read(&reads, &cache).await, without);
     })
     .await;
 }
@@ -478,11 +485,12 @@ async fn the_answers_are_the_same_without_a_cache_and_the_cache_spares_the_datab
 async fn a_new_month_is_not_answered_from_the_last_ones_figures() {
     with_app(|_router, ctx| async move {
         write(&ctx.db, ROWS).await;
+        let reads = dashboard_reads(&ctx).expect("stored");
         let cache = memory_cache();
-        read(&ctx.db, &cache).await;
+        read(&reads, &cache).await;
         // 23:00 UTC of 31 December is the first of January in Budapest.
         let january = StatisticsWindow::at(at("2026-12-31T23:00:00Z")).expect("a window");
-        let statistics = dashboard::post_statistics(&ctx.db, &cache, &january)
+        let statistics = dashboard::post_statistics(&reads, &cache, &january)
             .await
             .expect("the statistics");
         assert_eq!(
@@ -519,6 +527,7 @@ async fn a_new_day_is_not_answered_from_the_day_befores_figures() {
         // 28th. The reads of the 21st are of the last 7 days on the 27th and
         // no longer on the day after, the edit of the 21st stays, and Monday
         // the 28th is a missing day on both.
+        let reads = dashboard_reads(&ctx).expect("stored");
         let cache = memory_cache();
         for (now, posts, first) in [
             ("2026-12-27T22:59:59Z", 2, "2026-12-27"),
@@ -526,12 +535,12 @@ async fn a_new_day_is_not_answered_from_the_day_befores_figures() {
         ] {
             let now = at(now);
             let periods = ReadPeriods::at(now).expect("the periods");
-            let read = dashboard::most_read_posts(&ctx.db, &cache, periods)
+            let read = dashboard::most_read_posts(&reads, &cache, periods)
                 .await
                 .expect("the posts");
             assert_eq!(read.short.len(), posts, "{now}");
             let days = CoverageDays::at(now).expect("the days");
-            let coverage = dashboard::canteen_coverage(&ctx.db, &cache, days)
+            let coverage = dashboard::canteen_coverage(&reads, &cache, days)
                 .await
                 .expect("the coverage");
             assert_eq!(coverage.first.to_string(), first);
@@ -539,7 +548,7 @@ async fn a_new_day_is_not_answered_from_the_day_befores_figures() {
         // The 90 days that hold the edit end with 20 March 2027.
         for (now, people) in [("2027-03-20T22:59:59Z", 1), ("2027-03-20T23:00:00Z", 0)] {
             let periods = EditPeriods::at(at(now)).expect("the periods");
-            let edits = dashboard::edits_per_user(&ctx.db, &cache, periods)
+            let edits = dashboard::edits_per_user(&reads, &cache, periods)
                 .await
                 .expect("the edits");
             assert_eq!(edits.rows.len(), people, "{now}");
@@ -554,34 +563,36 @@ async fn every_insert_has_its_expiry_and_a_cache_that_fails_is_a_miss() {
         for rows in [ROWS, DAYS] {
             write(&ctx.db, rows).await;
         }
-        let expected = read(&ctx.db, &null_cache()).await;
-        let reads = ReadPeriods::at(at(NOW)).expect("the periods");
+        let reads = dashboard_reads(&ctx).expect("stored");
+        let expected = read(&reads, &null_cache()).await;
+        let periods = ReadPeriods::at(at(NOW)).expect("the periods");
         let inserts = [
             window().cache_key(),
             WAITING_DRAFTS_KEY.to_owned(),
             CoverageDays::at(at(NOW)).expect("the days").cache_key(),
-            reads.cache_key(Resource::Post),
-            reads.cache_key(Resource::Page),
+            periods.cache_key(Resource::Post),
+            periods.cache_key(Resource::Page),
             EditPeriods::at(at(NOW)).expect("the periods").cache_key(),
             MEDIA_STORAGE_KEY.to_owned(),
         ]
         .map(|key| (key, Some(CACHE_TTL)));
         let driver = Recording::default();
         let cache = Cache::new(Box::new(driver.clone()));
-        assert_eq!(read(&ctx.db, &cache).await, expected);
+        assert_eq!(read(&reads, &cache).await, expected);
         assert_eq!(driver.inserts(), inserts);
 
         let failing = Recording::failing();
         let cache = Cache::new(Box::new(failing.clone()));
         let (log, guard) = Log::capture();
-        assert_eq!(read(&ctx.db, &cache).await, expected);
+        assert_eq!(read(&reads, &cache).await, expected);
         drop(guard);
         let lines = log.take();
         let misses: Vec<_> = lines
             .iter()
             .filter(|(text, _)| text.contains("could not read a dashboard section"))
             .collect();
-        assert_eq!(misses.len(), 7, "one warning for each section: {lines:?}");
+        // One before the turn and one after it.
+        assert_eq!(misses.len(), 14, "two warnings for each section: {lines:?}");
         for (text, line) in misses {
             assert_eq!(line["level"], "WARN", "{text}");
         }
@@ -600,7 +611,8 @@ async fn a_failed_read_is_an_error_and_is_not_cached() {
         for rows in [ROWS, SCANS, DAYS] {
             write(&ctx.db, rows).await;
         }
-        let filled = read(&ctx.db, &null_cache()).await;
+        let reads = dashboard_reads(&ctx).expect("stored");
+        let filled = read(&reads, &null_cache()).await;
         for (table, sections) in [
             ("posts", &["statistics", "drafts", "posts"][..]),
             ("canteen_days", &["coverage"]),
@@ -612,10 +624,10 @@ async fn a_failed_read_is_an_error_and_is_not_cached() {
             // whatever the others have put into the cache.
             let cache = memory_cache();
             write(&ctx.db, &format!("ALTER TABLE {table} RENAME TO away")).await;
-            assert_eq!(failed(&ctx.db, &cache).await, sections, "{table}");
+            assert_eq!(failed(&reads, &cache).await, sections, "{table}");
             write(&ctx.db, &format!("ALTER TABLE away RENAME TO {table}")).await;
             // The error was not kept: the same cache answers the figures.
-            assert_eq!(read(&ctx.db, &cache).await, filled, "{table}");
+            assert_eq!(read(&reads, &cache).await, filled, "{table}");
         }
     })
     .await;
