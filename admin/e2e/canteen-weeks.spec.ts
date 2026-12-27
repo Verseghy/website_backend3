@@ -33,6 +33,7 @@ import type { Locator, Page } from "@playwright/test"
 import type { CanteenWeekRef } from "../src/bindings/CanteenWeekRef.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_CANTEEN_DAYS } from "./seed-canteen-days.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import {
   WEEK_SCREEN as SCREEN,
   createDish,
@@ -265,7 +266,7 @@ test.describe("the week editor", () => {
     await choose(page, wednesday, 1, second.name)
     const saveButton = page.getByRole("button", { name: "Mentés", exact: true })
     const saved = await saveWeek(page, () => saveButton.click(), path, written)
-    await expect(page.getByText("A heti étlap mentve.")).toBeVisible()
+    await closeNotice(page, "A heti étlap mentve.")
     expect(saved.weekdays.map(({ day }) => day?.dish_ids ?? null)).toEqual([
       null,
       [soup.id, first.id, second.id],

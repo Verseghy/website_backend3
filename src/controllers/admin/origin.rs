@@ -187,7 +187,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::domain::origin::OriginRefusal;
+    use crate::{domain::origin::OriginRefusal, log_capture::capture};
 
     /// The admin origin of the log tests' store.
     const ADMIN: &str = "https://backend3.example.org";
@@ -220,9 +220,8 @@ mod tests {
         fields: BTreeMap<String, String>,
     }
 
-    /// A subscriber that keeps every event it sees. A test sets it for its
-    /// own thread only (`tracing::subscriber::with_default`), so the events
-    /// of tests on other threads never reach it.
+    /// A subscriber that keeps every event it sees. A test sets it with
+    /// [`capture`], so the events of other tests never reach it.
     #[derive(Debug, Clone, Default)]
     struct CapturedLog(Arc<Mutex<Vec<Captured>>>);
 
@@ -278,7 +277,9 @@ mod tests {
     /// logs.
     fn refuse_and_log(parts: &Parts, store: &SharedStore) -> (Option<Response>, Vec<Captured>) {
         let log = CapturedLog::default();
-        let answer = tracing::subscriber::with_default(log.clone(), || refusal_in(parts, store));
+        let capture = capture(log.clone());
+        let answer = refusal_in(parts, store);
+        drop(capture);
         (answer, log.events())
     }
 

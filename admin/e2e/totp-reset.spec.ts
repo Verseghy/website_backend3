@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { totpCode } from "./totp.ts"
 
 /** The accounts' endpoint. */
@@ -141,11 +142,10 @@ test.describe("the reset of two-factor sign-in", () => {
       )
       await expect(question).toContainText("minden eszközön kijelentkeztetjük")
       await question.getByRole("button", { name: RESET, exact: true }).click()
-      await expect(
-        page.getByText(
-          `Kétlépcsős azonosítás alaphelyzetbe állítva: „${name}”.`
-        )
-      ).toBeVisible()
+      await closeNotice(
+        page,
+        `Kétlépcsős azonosítás alaphelyzetbe állítva: „${name}”.`
+      )
       await expect(page.getByText("Kikapcsolva", { exact: true })).toBeVisible()
       await expect(button).toHaveCount(0)
 

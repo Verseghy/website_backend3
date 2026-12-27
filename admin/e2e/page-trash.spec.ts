@@ -31,8 +31,10 @@ import { SEED_ACCOUNT } from "./seed-account.ts"
 import {
   closeNotice,
   closeShownNotice,
-  noticeWith,
   notices,
+  noticeWith,
+  undoDelete,
+  undoShownDelete,
 } from "./sonner-notices.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
 import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
@@ -244,9 +246,8 @@ test("an admin deletes a page, brings it back twice and deletes it for good", as
   await expectPageFormRead(page)
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
 
   // From the list, and back from the trash.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -269,7 +270,7 @@ test("an admin deletes a page, brings it back twice and deletes it for good", as
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${title}”.`)
   await expect(row).toHaveCount(0)
 })
 
@@ -301,8 +302,8 @@ test("an admin deletes several pages at once, hears which one a menu item kept, 
   await expect(toolbar(page)).toContainText("1 elem kijelölve")
 
   // Back come exactly the two that this delete moved.
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const title of titles) {
     await expect(rowOf(page, title)).toBeVisible()
   }
@@ -331,8 +332,7 @@ test("an editor deletes, undoes and restores pages, alone and several at once, a
   await expectPageFormRead(page)
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
   await closeNotice(page, `Visszaállítva: „${title}”.`)
 
   // From the list, and back from „Lomtár”, which offers only the restore.
@@ -356,8 +356,8 @@ test("an editor deletes, undoes and restores pages, alone and several at once, a
     await expect(rowOf(page, each)).toHaveCount(0)
   }
   const notice = noticeWith(page, "2 elem a lomtárba került.")
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const each of titles) {
     await expect(rowOf(page, each)).toBeVisible()
   }

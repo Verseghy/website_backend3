@@ -31,6 +31,7 @@
 import { test as base, expect, type Page } from "@playwright/test"
 
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { keepNotices } from "./sonner-notices.ts"
 
 /** One CSP violation as the browser reports it. */
 interface CspViolation {
@@ -165,12 +166,18 @@ export const unguardedTest = base.extend({
 
 /**
  * The `test` of every admin spec: `unguardedTest` with the guard of this
- * file's documentation (`pageGuard`) and its `expectedHttpErrors` option.
+ * file's documentation (`pageGuard`) and its `expectedHttpErrors` option,
+ * and with notices that stay until the test closes them (`keepNotices` of
+ * `sonner-notices.ts`, which says why).
  */
 export const test = unguardedTest.extend<{
   expectedHttpErrors: readonly ExpectedHttpError[]
   pageGuard: void
 }>({
+  context: async ({ context }, runTest) => {
+    await keepNotices(context)
+    await runTest(context)
+  },
   expectedHttpErrors: [[], { option: true }],
   pageGuard: [
     async ({ page, expectedHttpErrors }, use) => {

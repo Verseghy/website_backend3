@@ -49,9 +49,11 @@ import { defineConfig, devices } from "@playwright/test"
  * several seconds to render, and React may put off a change of page for five
  * seconds by itself while other updates go on.
  *
- * What must not wait this long says so itself: a delete's notice goes by
- * itself after ten seconds, so a test that closes one gives that step a limit
- * of its own (`closeShownNotice` in `e2e/sonner-notices.ts`).
+ * What the admin takes away by itself would be gone before such a wait ends,
+ * and a check that it was there, or that a press took it away, would say
+ * nothing: so the notices, which a person sees for 4 or 10 seconds, stay in
+ * the tests until something closes them (`keepNotices` in
+ * `e2e/sonner-notices.ts`).
  */
 const TEST_LIMIT_MS = 90_000
 /** See {@link TEST_LIMIT_MS}. */

@@ -17,7 +17,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
-import { closeShownNotice, notices } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  notices,
+  undoDelete,
+} from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 import { purgePosts } from "./written-posts.ts"
 
@@ -202,9 +207,8 @@ test("an admin deletes an author, brings it back twice and deletes it for good, 
   await expectEditPage(page, new RegExp(`/admin/authors/${id}$`))
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
 
   // From the list, and back from the trash, which keeps the image.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -226,7 +230,7 @@ test("an admin deletes an author, brings it back twice and deletes it for good, 
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${name}”.`)
   await expect(row).toHaveCount(0)
   await expect.poll(imageStatus).toBe(404)
 })
@@ -277,8 +281,8 @@ test.describe("an author with a post", () => {
     await expect(rowOf(page, free.name)).toHaveCount(0)
     await expect(rowOf(page, busy.name)).toBeVisible()
     // „Visszavonás” brings back the one that moved.
-    await notice.getByRole("button", { name: "Visszavonás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${free.name}”.`)).toBeVisible()
+    await undoDelete(page, `A lomtárba került: „${free.name}”.`)
+    await closeNotice(page, `Visszaállítva: „${free.name}”.`)
     await expect(rowOf(page, free.name)).toBeVisible()
 
     // Once the post has no author, it goes.

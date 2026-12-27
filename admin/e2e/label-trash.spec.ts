@@ -17,7 +17,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { noticeWith } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  noticeWith,
+  undoDelete,
+  undoShownDelete,
+} from "./sonner-notices.ts"
 import {
   deleteOpenLabel,
   expectLabelUsageShown,
@@ -97,8 +102,8 @@ test("an admin deletes a label, undoes it, restores it from the trash and delete
 
   // From the edit page, and back with the notice's „Visszavonás”.
   await deleteOpenLabel(page)
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
   await expect(await openList(page, name)).toBeVisible()
 
   // From the list, and back from the trash.
@@ -121,7 +126,7 @@ test("an admin deletes a label, undoes it, restores it from the trash and delete
     dialog.getByRole("heading", { name: `Végleg törlöd ezt: „${name}”?` })
   ).toBeVisible()
   await dialog.getByRole("button", { name: "Végleges törlés" }).click()
-  await expect(page.getByText(`Véglegesen törölve: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${name}”.`)
   await expect(trashed).toHaveCount(0)
 })
 
@@ -160,7 +165,7 @@ test("an editor deletes, undoes and restores, and is offered no permanent delete
   await expect(await openList(page, name)).toBeVisible()
 
   await deleteFromList(page, name)
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
   await expect(rowOf(page, name)).toBeVisible()
 
   await deleteFromList(page, name)
@@ -261,8 +266,8 @@ test("an admin deletes several labels at once, and hears which one was refused",
   await expect(toolbar(page)).toHaveCount(0)
 
   // Back come exactly the two that this delete moved.
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "2 elem visszaállítva.")
   await expect(rowOf(page, first.name)).toBeVisible()
   await expect(rowOf(page, last.name)).toBeVisible()
   await expect(rowOf(page, elsewhere.name)).toHaveCount(0)
@@ -284,8 +289,8 @@ test("an editor deletes several labels and undoes it, and selects none in the tr
   await expect(toolbar(page)).toHaveCount(0)
   await page.getByRole("checkbox", { name: "Összes kijelölése" }).click()
   await deleteSelected(page, 2)
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoDelete(page, "2 elem a lomtárba került.")
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const { name } of labels) {
     await expect(rowOf(page, name)).toBeVisible()
   }

@@ -14,6 +14,8 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test"
 
+import { noticeWith } from "./sonner-notices.ts"
+
 /** What every written label's name starts with. */
 const WRITTEN = "Ω"
 
@@ -52,7 +54,8 @@ export async function expectLabelUsageShown(dialog: Locator): Promise<void> {
 /**
  * Deletes the label whose edit page is open, with „Törlés” and its question,
  * once the question shows the label's usage ({@link expectLabelUsageShown}),
- * and waits for the list that follows.
+ * and waits for the list that follows and for the delete's notice, which stays
+ * open: a test may press its „Visszavonás”.
  *
  * @param page - the test's page.
  */
@@ -65,5 +68,5 @@ export async function deleteOpenLabel(page: Page): Promise<void> {
   await expectLabelUsageShown(dialog)
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(page).toHaveURL(/\/admin\/labels(\?.*)?$/)
-  await expect(page.getByText("A lomtárba került:")).toBeVisible()
+  await expect(noticeWith(page, "A lomtárba került:")).toBeVisible()
 }

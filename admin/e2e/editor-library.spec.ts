@@ -32,6 +32,7 @@ import {
 } from "./body-editor.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { createDraft, purgePosts } from "./written-posts.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
@@ -218,7 +219,7 @@ test("a renamed file keeps its old address in the body until it is picked again"
     .getByRole("textbox", { name: "Az új név" })
     .fill("Meghívó 2026.pdf")
   await rename.getByRole("button", { name: "Átnevezés így is" }).click()
-  await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az átnevezés megtörtént.")
   const stored = await page.request.get(`/api/admin/posts/${id}/content`)
   expect(await stored.json()).toEqual({ content: before })
 

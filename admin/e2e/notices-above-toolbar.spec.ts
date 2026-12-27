@@ -6,9 +6,9 @@
  * notice stays on the screen with its „Visszavonás”, which the pointer
  * reaches too.
  *
- * Each test deletes a row, which shows the notice with „Visszavonás” for 10
- * seconds, rests the pointer on that notice, which keeps it open, and within
- * those seconds ticks other rows and deletes them with the toolbar's
+ * Each test deletes a row, which shows the notice with „Visszavonás”, rests
+ * the pointer on that notice, which spreads the stack, and, while the notice
+ * is open, ticks other rows and deletes them with the toolbar's
  * „Törlés”, clicked with the pointer: on the labels' and the pages' list in
  * a 1280 × 720 window, and on the pages' list in a phone's window, where the
  * toolbar stacks its buttons and the notices span the width, and where the
@@ -240,10 +240,9 @@ async function deleteOneThenTickTwo(page: Page, list: ListUnderTest) {
   await expect(rowOf(page, first)).toHaveCount(0)
   const rowNotice = noticeWith(page, `A lomtárba került: „${first}”.`)
   await expect(rowNotice).toBeVisible()
-  // A pointer that rests on a notice keeps it open.
+  // As a person's does who is about to press „Visszavonás”.
   await rowNotice.hover()
 
-  // Within the notice's 10 seconds.
   for (const name of others) {
     await rowOf(page, name)
       .getByRole("checkbox", { name: "Sor kijelölése" })
@@ -317,9 +316,8 @@ test.describe("in a phone's window", () => {
     const { names, rowNotice } = await deleteOneThenTickTwo(page, PAGES)
     const [first, ...others] = names
 
-    // sonner's shortcut takes the focus to the notices, which keeps them
-    // open; Tab goes on to the notice's close button, then to its
-    // „Visszavonás”.
+    // sonner's shortcut takes the focus to the notices and spreads them; Tab
+    // goes on to the notice's close button, then to its „Visszavonás”.
     const undo = rowNotice.getByRole("button", { name: "Visszavonás" })
     await page.keyboard.press("Alt+KeyT")
     await expect(async () => {

@@ -43,7 +43,7 @@ use tracing::{
 };
 
 use super::legacy_rows::with_legacy_rows;
-use crate::support::{ConnectionProbe, time_limit};
+use crate::support::{ConnectionProbe, log_capture::capture, time_limit};
 
 /// The legacy tables that the import never reads, with a name that no
 /// legacy table has.
@@ -486,12 +486,10 @@ impl Subscriber for CapturedLog {
 
 /// Compose source: what the driver logs, at every level, while the layer
 /// reads, refuses a table and fails to sign in, holds no part of the URLs.
-/// The test runs on one thread (`#[tokio::test]`'s runtime), so the
-/// subscriber it sets for that thread sees every event of the reads.
 #[tokio::test]
 async fn the_source_layer_logs_no_part_of_the_url() {
     let log = CapturedLog::default();
-    let guard = tracing::subscriber::set_default(log.clone());
+    let guard = capture(log.clone());
 
     let source = compose_source().await;
     select_rows(&source, "posts_labels", &["id", "name", "color"], &["id"])

@@ -16,6 +16,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { closeNotice } from "./sonner-notices.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
 const UPLOADS = fileURLToPath(
@@ -61,7 +62,7 @@ test("the media library browses, creates a folder and copies a working URL", asy
   const name = page.getByRole("textbox", { name: "A mappa neve" })
   await name.fill("Őszi képek")
   await name.press("Enter")
-  await expect(page.getByText("A mappa elkészült.")).toBeVisible()
+  await closeNotice(page, "A mappa elkészült.")
   await table.getByRole("link", { name: "Őszi képek" }).click()
   await expect(page).toHaveURL(
     (url) => url.searchParams.get("path") === `uploads/${folder}/Őszi képek`
@@ -71,7 +72,7 @@ test("the media library browses, creates a folder and copies a working URL", asy
   await page
     .getByRole("button", { name: "URL másolása: Meghívó 1.pdf" })
     .click()
-  await expect(page.getByText("Az URL a vágólapra került.")).toBeVisible()
+  await closeNotice(page, "Az URL a vágólapra került.")
   const copied = await page.evaluate(() => navigator.clipboard.readText())
   expect(copied).toBe(
     `http://localhost:5150/storage/uploads/${encodeURIComponent(folder)}/Megh%C3%ADv%C3%B3%201.pdf`
@@ -120,7 +121,7 @@ test.describe("an upload", () => {
     await (
       await chooser
     ).setFiles([file("Órarend.pdf", "1"), file("b.pdf", "b")])
-    await expect(page.getByText("2 fájl feltöltve.")).toBeVisible()
+    await closeNotice(page, "2 fájl feltöltve.")
     await expect(table.getByRole("row", { name: /Órarend\.pdf/ })).toBeVisible()
     expect(await served("Órarend.pdf")).toBe(pdf("1"))
 

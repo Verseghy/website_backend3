@@ -116,10 +116,11 @@ mod tests {
     };
     use sea_orm::{ConnAcquireErr, DbErr};
     use tokio::sync::oneshot;
-    use tracing::{Instrument as _, instrument::WithSubscriber as _};
+    use tracing::Instrument as _;
     use tracing_subscriber::{layer::SubscriberExt as _, registry};
 
     use super::*;
+    use crate::log_capture::capture;
 
     // The rules of the places themselves are tested through
     // `crate::models::sign_in_connections`, which shares them.
@@ -145,12 +146,10 @@ mod tests {
         let lines = Lines::default();
         let writer = lines.clone();
         let layer = init_layer(move || writer.clone(), &Format::Json, false);
-        let subscriber = registry().with(layer);
-        let answer = async {
-            let span = tracing::info_span!("http-request", uri = "/search?q=titkos");
-            answer.instrument(span).await
-        };
-        let answer = answer.with_subscriber(subscriber).await;
+        let capture = capture(registry().with(layer));
+        let span = tracing::info_span!("http-request", uri = "/search?q=titkos");
+        let answer = answer.instrument(span).await;
+        drop(capture);
         let bytes = lines.0.lock().expect("not poisoned").clone();
         (answer, String::from_utf8(bytes).expect("UTF-8"))
     }

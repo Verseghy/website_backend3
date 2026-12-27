@@ -18,7 +18,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
-import { closeShownNotice, notices } from "./sonner-notices.ts"
+import { closeNotice, closeShownNotice, notices } from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 import { purgePosts, writtenPostTitle } from "./written-posts.ts"
 
@@ -198,13 +198,13 @@ test("an admin deletes a published post, brings it back and deletes it for good,
   await openList(page, title)
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `A lomtárba került: „${title}”.`)
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   await expect(row).toContainText("Közzétéve")
   await expect(row.getByRole("link")).toHaveCount(0)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   expect(await imageStatus()).toBe(200)
@@ -226,7 +226,7 @@ test("an admin deletes a published post, brings it back and deletes it for good,
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${title}”.`)
   await expect(row).toHaveCount(0)
   await expect.poll(imageStatus).toBe(404)
 })
@@ -262,7 +262,7 @@ test.describe("a post whose author is in the trash", () => {
     // Once the author is back, so is the post.
     await send(page, "POST", `/authors/${author.id}/restore`)
     await row.getByRole("button", { name: "Visszaállítás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${title}”.`)
     await expect(row).toHaveCount(0)
   })
 })
@@ -327,6 +327,6 @@ test("a writer deletes and restores a draft, and is offered neither for a publis
   await rowOf(page, draft)
     .getByRole("button", { name: "Visszaállítás" })
     .click()
-  await expect(page.getByText(`Visszaállítva: „${draft}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${draft}”.`)
   await expect(rowOf(page, draft)).toHaveCount(0)
 })

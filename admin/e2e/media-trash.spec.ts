@@ -17,8 +17,8 @@
  * A test finds each notice that it checks with `noticeWith` and closes it
  * once it has checked it (`sonner-notices.ts`): the notice of a restore says
  * the same whether „Visszavonás” or the media trash brought the file back,
- * and stays 4 seconds (a delete's 10), so a second one would otherwise come
- * while the first is still on the screen.
+ * and a notice stays until the test closes it, so a second one would
+ * otherwise come while the first is still on the screen.
  */
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
@@ -29,7 +29,12 @@ import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot } from "./image-field.ts"
-import { closeNotice, closeShownNotice, noticeWith } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  noticeWith,
+  undoShownDelete,
+} from "./sonner-notices.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
 const UPLOADS = fileURLToPath(
@@ -122,7 +127,8 @@ async function openFolder(page: Page): Promise<void> {
  * @param page - the page, on the entry's folder.
  * @param name - the entry's name.
  * @returns the notice, on the screen, which offers „Visszavonás”; the test
- *   presses that or closes the notice (`closeShownNotice`).
+ *   presses that (`undoShownDelete`) or closes the notice
+ *   (`closeShownNotice`).
  */
 async function deleteRow(page: Page, name: string): Promise<Locator> {
   await page.getByRole("button", { name: `Törlés: ${name}` }).click()
@@ -152,7 +158,7 @@ test("a deleted file comes back with „Visszavonás” and from the media trash
   expect(await exists("Meghívó.pdf")).toBe(false)
   // „Visszavonás” closes its notice, so that the next delete's notice is
   // the only one of its text.
-  await deleted.getByRole("button", { name: "Visszavonás" }).click()
+  await undoShownDelete(deleted)
   await expect(deleted).toHaveCount(0)
   await closeNotice(page, restored)
   await expect(table.getByRole("row", { name: /Meghívó\.pdf/ })).toBeVisible()
@@ -203,7 +209,7 @@ test("ticked files and a folder go with one question and come back with one „V
   expect(await exists("archív")).toBe(false)
   expect(await exists("Meghívó.pdf")).toBe(false)
 
-  await deleted.getByRole("button", { name: "Visszavonás" }).click()
+  await undoShownDelete(deleted)
   await closeNotice(page, "3 elem visszaállítva.")
   await expect(table.getByRole("row", { name: /Program\.pdf/ })).toBeVisible()
   // The folder comes back whole.

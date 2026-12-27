@@ -167,6 +167,7 @@ mod tests {
     use tracing_subscriber::{layer::SubscriberExt, registry};
 
     use super::*;
+    use crate::log_capture::capture;
 
     /// The log lines that Loco's JSON layer writes, as production writes
     /// them.
@@ -183,13 +184,15 @@ mod tests {
         }
     }
 
-    /// Runs `answer` with Loco's JSON log layer on this thread, and returns
-    /// its status, headers and body with the parsed lines it logged.
+    /// Runs `answer` under Loco's JSON log layer, and returns its status,
+    /// headers and body with the parsed lines it logged.
     async fn answered(answer: impl FnOnce() -> Response) -> (Parts, Vec<Value>) {
         let log = Log::default();
         let writer = log.clone();
         let subscriber = registry().with(init_layer(move || writer.clone(), &Format::Json, false));
-        let response = tracing::subscriber::with_default(subscriber, answer);
+        let capture = capture(subscriber);
+        let response = answer();
+        drop(capture);
         let text = String::from_utf8(log.0.lock().expect("the log").clone()).expect("UTF-8");
         let lines = text
             .lines()

@@ -1177,9 +1177,9 @@ well over five seconds because React may put off a change of page for that
 long while other updates go on (`src/test/setup.test.tsx`). So a slow machine
 is no reason for a longer limit in a test; `test.slow()` is for a test whose
 steps alone may take the server that long. A step that keeps the server busy
-for seconds waits for its answer (`answerTo` of `e2e/sign-out.spec.ts`), and
-a wait until something is gone that also goes by itself, such as a delete's
-notice after ten seconds, names a shorter limit, or it would pass by itself.
+for seconds waits for its answer (`answerTo` of `e2e/sign-out.spec.ts`).
+Nothing that a test reads may go away by itself: the test may look too late,
+and a wait until it is gone would pass without the press that it checks.
 Keys go where the focus is, and the body editor gives the focus back and takes
 over a selection only in the page's next frame. So after a button or a menu of
 the editor, a test expects the focus in the editor before it types
@@ -1193,21 +1193,34 @@ pickers mark their list as busy until the answer to that term is there, and
 take no Enter from the one before. After a save that leads to another page, it
 waits for that page, not only for its address (`expectEditPage` of
 `e2e/fixtures.ts`).
-A test finds the notices, sonner's toasts, with `notices` or `noticeWith` of
-`e2e/sonner-notices.ts`, and closes one with its `closeNotice` or
-`closeShownNotice`, which expect the notice on the screen, press its
-„Bezárás” with the keyboard and wait until it is gone; never click
-„Bezárás” with the pointer. A delete's notice gets its „Visszavonás” after
-sonner has measured its height, so with the pointer on it the notice changes
-its height and moves its close button out from under the pointer and back,
-and a pointer click waited for that button until the test's time ran out
-(the module's documentation has the details, and `e2e/sonner-notices.spec.ts`
-closes such a notice once the stack, spread by the resting pointer, has moved
-its button away, which it checks first). ESLint's `no-restricted-syntax`
-fails, anywhere else under `e2e/`, sonner's selector and a click whose own
+The notices, sonner's toasts, stay in the tests until something closes them. A
+person sees most of them for 4 seconds and a delete's for 10, and a test that
+a busy machine held back for longer than that found none. So the `test` of
+`e2e/fixtures.ts` stops sonner's timers in its pages, by telling them that they
+are hidden (`keepNotices` of `e2e/sonner-notices.ts`); the admin's build is the
+one that ships. So a check of how long a notice stays for a person belongs in
+the unit tests. A test that opens a browser context of its own and reads a
+notice there calls `keepNotices` on it first (`e2e/user-anonymise.spec.ts`).
+A test finds a notice with `notices` or `noticeWith` of
+`e2e/sonner-notices.ts` and reads it by closing it, with `closeNotice` or
+`closeShownNotice`: one that stays open would answer for the next one of the
+same text, and lies over what is below it. It takes back a delete with
+`undoDelete` or `undoShownDelete`. All four expect the notice on the screen,
+press its button with the keyboard and wait until it is gone; never click a
+notice's „Bezárás” or „Visszavonás” with the pointer. A delete's notice gets
+its „Visszavonás” after sonner has measured its height, so with the pointer on
+it the notice changes its height and moves its close button out from under the
+pointer and back, and a pointer click waited for that button until the test's
+time ran out (the module's documentation has the details, and
+`e2e/sonner-notices.spec.ts` closes such a notice once the stack, spread by
+the resting pointer, has moved its button away, which it checks first).
+ESLint's `no-restricted-syntax` fails, anywhere else under `e2e/`, sonner's
+selector, a `getByText` of the notice of a delete, a restore or a permanent
+delete, a click whose own expression names „Visszavonás”, and one whose own
 expression names „Bezárás”, unless it goes through a dialog (a locator named
-`dialog`, or `getByRole("dialog")`); a click on a locator that an earlier
-statement found passes it, and review keeps that out (`eslint.config.js`).
+`dialog`, or `getByRole("dialog")`). A `getByText` of any other notice, and a
+click on a locator that an earlier statement found, pass it, and review keeps
+those out (`eslint.config.js`).
 A test whose `afterEach` moves the records it wrote out of the live ones, or
 deletes them, ends only once its page reads none of them any more: a read
 sent after that cleanup answers `404`, rightly, and the guard fails the test.

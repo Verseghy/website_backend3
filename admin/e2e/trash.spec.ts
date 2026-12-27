@@ -17,7 +17,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeShownNotice, noticeWith } from "./sonner-notices.ts"
+import { closeNotice, closeShownNotice, noticeWith } from "./sonner-notices.ts"
 import { writtenLabelName } from "./written-labels.ts"
 
 /**
@@ -123,7 +123,7 @@ test("an admin restores and deletes for good, one record and several", async ({
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await expect(row).toContainText(/\d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}/)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${single}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${single}”.`)
   await expect(row).toHaveCount(0)
 
   // Two with one name: the second is refused, and only that one.
@@ -134,7 +134,7 @@ test("an admin restores and deletes for good, one record and several", async ({
   }
   await expect(toolbar(page)).toContainText("2 elem kijelölve")
   await toolbar(page).getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${twice}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${twice}”.`)
   const refused = noticeWith(page, "Nem sikerült visszaállítani:")
   await expect(refused.getByRole("listitem")).toHaveText([
     `Címke: ${twice} – A címke nem állítható vissza, mert már van „${twice}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!`,
@@ -157,7 +157,7 @@ test("an admin restores and deletes for good, one record and several", async ({
     `Címke: ${twice}`,
   ])
   await dialog.getByRole("button", { name: "Végleges törlés" }).click()
-  await expect(page.getByText("2 elem véglegesen törölve.")).toBeVisible()
+  await closeNotice(page, "2 elem véglegesen törölve.")
   await expect(same).toHaveCount(0)
   await expect(rowsOf(page, gone)).toHaveCount(0)
   await expect(toolbar(page)).toHaveCount(0)

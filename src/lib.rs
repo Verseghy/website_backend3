@@ -26,3 +26,9 @@ pub mod models;
 pub mod settings;
 pub mod tasks;
 pub mod workers;
+
+// The unit tests take the log lines of the code that they run in the same way
+// as the tests in `tests/`, for the reasons in that file.
+#[cfg(test)]
+#[path = "../tests/support/log_capture.rs"]
+mod log_capture;

@@ -1368,6 +1368,36 @@ logger does.
   `eprintln!`, which write at once. `logger.file_appender` is refused at the
   start: backend3 logs to stdout only.
 
+## The log lines of a test
+
+A test that reads what its code logged, or checks that something is *not* in
+the log, takes the lines with `requests::request_log::Log` (`Log::capture()`,
+as Loco's JSON format writes them in production) or, with a subscriber of its
+own, with `support::log_capture::capture`; the library's unit tests call the
+same function as `crate::log_capture::capture`. The capture ends when the
+returned guard drops. `clippy.toml` refuses the functions of `tracing` and
+`tracing-subscriber` that set a subscriber (`set_default`, `with_default`,
+`with_subscriber`, `try_init` and the like; only the capture and
+`App::init_logger` call one): one that counts only for the test's own thread
+loses lines without a sign, and a test that expects no line then passes
+although the line was written.
+
+- **After another thread.** A thread without a subscriber that logs from a place
+  first could switch that place off for everyone, the test's own thread
+  included. In `cargo test`, which runs the tests of a program in one process,
+  that can be another test's thread. In `cargo nextest`, and so in CI, each test
+  has a process of its own, but a blocking thread of the same test can still
+  do it.
+- **On blocking threads.** backend3 logs there too, for example when the media
+  library cannot remove a file. The capture holds these lines, and those of no
+  other test. It does not hold the lines of a thread that the code starts
+  without tokio.
+
+Let a new test that expects no line also find one that is written in any case,
+such as "request answered", so that an empty capture cannot pass for a clean
+one. `tests/support/log_capture.rs` says how lines get lost, and its tests
+force each loss.
+
 ## Before you call it done
 
 Run the same gate as CI, from the repository root:

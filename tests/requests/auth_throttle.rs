@@ -62,6 +62,7 @@ use tracing::{
 use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
     hashing_cost::{count_hashes_of, password_check},
+    log_capture::capture,
     test_server, with_app_at, with_server_at,
 };
 
@@ -718,7 +719,7 @@ async fn a_locked_attempt_runs_one_query_and_verifies_no_password() {
         earlier_failures_of_the_client(&ctx, 20, instant() - TimeDelta::minutes(5)).await;
         let (server, pool) = logging_server(&ctx).await;
         let log = StatementLog::default();
-        let guard = tracing::subscriber::set_default(log.clone());
+        let guard = capture(log.clone());
         for path in [LOGIN, TOKEN] {
             for (client, email, retry_after) in [
                 (OTHER_CLIENT, locked, "60"),
@@ -755,7 +756,7 @@ async fn a_failure_does_the_same_database_work_with_and_without_an_account() {
         let user = account(&ctx).await;
         let (server, pool) = logging_server(&ctx).await;
         let log = StatementLog::default();
-        let guard = tracing::subscriber::set_default(log.clone());
+        let guard = capture(log.clone());
 
         // What a failure runs: the two lookups, the two throttle rows and one
         // entry, or two when it locks.

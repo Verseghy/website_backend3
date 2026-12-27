@@ -24,6 +24,7 @@ import type { APIRequestContext } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice } from "./sonner-notices.ts"
 
 /** The accounts' endpoint. */
 const USERS_PATH = "/api/admin/users"
@@ -249,7 +250,7 @@ test.describe("the temporary password", () => {
       await repeated.fill(own)
       await submit.click()
       // The page that was asked for, in the same session.
-      await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+      await closeNotice(page, "A jelszavad megváltozott.")
       await expect(forced).toHaveCount(0)
       await expect(page.getByTestId("about-page")).toBeVisible()
       await expect(page.getByRole("button", { name: "Profil" })).toBeVisible()

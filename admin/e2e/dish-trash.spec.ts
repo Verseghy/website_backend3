@@ -32,8 +32,10 @@ import { SEED_CANTEEN_DAYS } from "./seed-canteen-days.ts"
 import {
   closeNotice,
   closeShownNotice,
-  noticeWith,
   notices,
+  noticeWith,
+  undoDelete,
+  undoShownDelete,
 } from "./sonner-notices.ts"
 import { purgeDishes, writtenDishName } from "./written-dishes.ts"
 
@@ -195,9 +197,8 @@ test("an admin deletes a dish, brings it back twice and deletes it for good", as
   await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
 
   // From the list, and back from the trash, which says who deleted it.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -221,7 +222,7 @@ test("an admin deletes a dish, brings it back twice and deletes it for good", as
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${name}”.`)
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   await expect(row).toHaveCount(0)
@@ -245,8 +246,8 @@ test("an admin deletes several dishes at once and undoes it", async ({
   }
 
   // Back come exactly the three that this delete moved.
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("3 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "3 elem visszaállítva.")
   for (const name of names) {
     await expect(rowOf(page, name)).toBeVisible()
   }
@@ -270,7 +271,7 @@ test("the global trash lists a deleted dish under its type and brings it back", 
   await expect(row).toContainText("Étel")
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
   await expect(row).toHaveCount(0)
 
   await openList(page, name)
@@ -302,7 +303,8 @@ test.describe("a dish on the menu of a live canteen day", () => {
     const free = writtenDishName(`${NAME_START} ${USED_DISH}`)
     await createDish(page, free)
 
-    // Alone, from its row: the notice stays until it is closed.
+    // Alone, from its row. (For a person, too, this notice stays until it is
+    // closed: `src/resources/dishes/DishList.test.tsx`.)
     await openList(page, USED_DISH)
     const used = rowOf(page, USED_DISH)
     await used.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -330,8 +332,8 @@ test.describe("a dish on the menu of a live canteen day", () => {
     ])
     await expect(rowOf(page, free)).toHaveCount(0)
     await expect(used).toBeVisible()
-    await notice.getByRole("button", { name: "Visszavonás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${free}”.`)).toBeVisible()
+    await undoDelete(page, `A lomtárba került: „${free}”.`)
+    await closeNotice(page, `Visszaállítva: „${free}”.`)
     await expect(rowOf(page, free)).toBeVisible()
   })
 })
@@ -357,8 +359,7 @@ test("an editor deletes, undoes and restores dishes, alone and several at once, 
   await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
   await closeNotice(page, `Visszaállítva: „${name}”.`)
 
   // From the list, and back from „Lomtár”, which offers only the restore.
@@ -381,8 +382,8 @@ test("an editor deletes, undoes and restores dishes, alone and several at once, 
   for (const each of names) {
     await expect(rowOf(page, each)).toHaveCount(0)
   }
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const each of names) {
     await expect(rowOf(page, each)).toBeVisible()
   }

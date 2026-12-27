@@ -30,7 +30,12 @@ import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { imageFixture } from "./image-field.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeShownNotice, noticeWith } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  noticeWith,
+  undoShownDelete,
+} from "./sonner-notices.ts"
 
 /** The folder below `uploads/` that holds the banners' image. */
 const FOLDER = "e2e-partnerbannerek"
@@ -325,8 +330,8 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
 
   // „Visszavonás” brings it back last, behind the banner after it.
   const notice = await deleteFromList(page, banner)
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${banner}”.`)).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, `Visszaállítva: „${banner}”.`)
   await expect
     .poll(() => placeOf(page, banner))
     .toBeGreaterThan(await placeOf(page, other))
@@ -352,7 +357,7 @@ test("an admin deletes a banner, undoes it, restores it from the trash and delet
     dialog.getByRole("heading", { name: `Végleg törlöd ezt: „${banner}”?` })
   ).toBeVisible()
   await dialog.getByRole("button", { name: "Végleges törlés" }).click()
-  await expect(page.getByText(`Véglegesen törölve: „${banner}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${banner}”.`)
   await expect(row).toHaveCount(0)
 })
 

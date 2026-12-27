@@ -925,6 +925,10 @@ impl Hooks for App {
     /// off), with [`LogWriter`] in the place of stdout itself. Only the CLI
     /// calls it, once. `load_config` has refused the one part that this
     /// leaves out, a log file.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is the program's own subscriber; the lint is for those of the tests"
+    )]
     fn init_logger(ctx: &AppContext) -> Result<bool> {
         let logger = &ctx.config.logger;
         if logger.enable {
@@ -1291,7 +1295,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::domain::clock::FixedClock;
+    use crate::{domain::clock::FixedClock, log_capture::capture};
 
     #[test]
     fn a_store_without_a_clock_says_how_to_get_one() {
@@ -1309,8 +1313,10 @@ mod tests {
             .with_ansi(false)
             .with_writer(Arc::new(writer))
             .finish();
+        let capture = capture(subscriber);
+        log_pool_shares(max_connections);
         // Drops the subscriber and with it the pipe's only writer.
-        tracing::subscriber::with_default(subscriber, || log_pool_shares(max_connections));
+        drop(capture);
         std::io::read_to_string(lines).expect("UTF-8")
     }
 

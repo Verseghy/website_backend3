@@ -22,7 +22,12 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeNotice, noticeWith } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  noticeWith,
+  undoDelete,
+  undoShownDelete,
+} from "./sonner-notices.ts"
 import { purgeEvents, writtenEventTitle } from "./written-events.ts"
 
 /** The first words of every title that this file writes. */
@@ -186,9 +191,8 @@ test("an admin deletes an event, brings it back twice and deletes it for good", 
   await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
 
   // From the list, and back from the trash, which says who deleted it.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -212,7 +216,7 @@ test("an admin deletes an event, brings it back twice and deletes it for good", 
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${title}”.`)
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   await expect(row).toHaveCount(0)
@@ -236,8 +240,8 @@ test("an admin deletes several events at once and undoes it", async ({
   }
 
   // Back come exactly the three that this delete moved.
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("3 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "3 elem visszaállítva.")
   for (const title of titles) {
     await expect(rowOf(page, title)).toBeVisible()
   }
@@ -261,7 +265,7 @@ test("the global trash lists a deleted event under its type and brings it back",
   await expect(row).toContainText("Esemény")
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
   await expect(row).toHaveCount(0)
 
   await openList(page, title)
@@ -289,8 +293,7 @@ test("an editor deletes, undoes and restores events, alone and several at once, 
   await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
   await closeNotice(page, `Visszaállítva: „${title}”.`)
 
   // From the list, and back from „Lomtár”, which offers only the restore.
@@ -313,8 +316,8 @@ test("an editor deletes, undoes and restores events, alone and several at once, 
   for (const each of titles) {
     await expect(rowOf(page, each)).toHaveCount(0)
   }
-  await notice.getByRole("button", { name: "Visszavonás" }).click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoShownDelete(notice)
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const each of titles) {
     await expect(rowOf(page, each)).toBeVisible()
   }

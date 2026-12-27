@@ -26,7 +26,12 @@ import type { Locator, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeShownNotice, notices } from "./sonner-notices.ts"
+import {
+  closeNotice,
+  closeShownNotice,
+  notices,
+  undoDelete,
+} from "./sonner-notices.ts"
 import { purgeMenuItems } from "./written-menu-items.ts"
 
 /** The menu items' endpoint. */
@@ -224,13 +229,12 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
   await openForm(page, Number(ids.get(first)), first)
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${first}”.`)).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`${TREE}$`))
   const items = itemsOf(page, group)
   await expect(items).toHaveText([second, third])
   // Back with the notice's „Visszavonás”: last in its menücsoport.
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${first}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${first}”.`)
+  await closeNotice(page, `Visszaállítva: „${first}”.`)
   await expect(items).toHaveText([second, third, first])
 
   // Again, and back from the menu's trash, which names its menücsoport and
@@ -246,7 +250,7 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await expect(treeOf(page)).toHaveCount(0)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${second}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${second}”.`)
   await expect(row).toHaveCount(0)
   await contentLink(page, "Vissza az Információk menühöz").click()
   await expect(page).toHaveURL(new RegExp(`${TREE}$`))
@@ -264,7 +268,7 @@ test("an item deleted from its form comes back with „Visszavonás” and from 
     .getByRole("dialog")
     .getByRole("button", { name: "Végleges törlés" })
     .click()
-  await expect(page.getByText(`Véglegesen törölve: „${third}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${third}”.`)
   await expect(thirdRow).toHaveCount(0)
   await contentLink(page, "Vissza az Információk menühöz").click()
   await expect(itemsOf(page, group)).toHaveText([first, second])
@@ -286,7 +290,7 @@ test("the global trash lists a deleted item under its type and brings it back", 
   await expect(row).toContainText("Menüpont")
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
   await expect(row).toHaveCount(0)
 
   await page.goto(TREE)
@@ -349,9 +353,9 @@ test.describe("a refused step", () => {
       .filter({ hasText: "Felső szint" })
       .getByRole("button", { name: "Visszaállítás" })
       .click()
-    await expect(page.getByText(`Visszaállítva: „${group}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${group}”.`)
     await itemRow.getByRole("button", { name: "Visszaállítás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${item}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${item}”.`)
     await contentLink(page, "Vissza az Információk menühöz").click()
     await expect(itemsOf(page, group)).toHaveText([item])
   })

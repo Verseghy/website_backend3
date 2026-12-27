@@ -27,7 +27,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeNotice } from "./sonner-notices.ts"
+import { closeNotice, undoDelete } from "./sonner-notices.ts"
 
 /**
  * Sends a write of the admin API with the page's session.
@@ -119,11 +119,10 @@ async function confirmDelete(page: Page): Promise<void> {
  * Expects the one notification of a restore, then closes it and waits until
  * it is gone.
  *
- * A notification without a button goes by itself only after sonner's 4
- * seconds, and the test brings the same account back again sooner than that:
- * left open, this one would still be on screen beside the next restore's, of
- * the same text. Closed, each step finds its own notification and only that
- * one, and a restore that showed two would still fail the check.
+ * The test brings the same account back three times: left open, this one
+ * would still be on screen beside the next restore's, of the same text.
+ * Closed, each step finds its own notification and only that one, and a
+ * restore that showed two would still fail the check.
  *
  * @param page - the test's page.
  * @param name - the name that the notification gives the account.
@@ -158,9 +157,8 @@ test("a deactivated account is deleted and brought back three ways, deactivated 
   await expect(page.getByText("Inaktív", { exact: true })).toBeVisible()
   await button(page, "Törlés").click()
   await confirmDelete(page)
-  await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()
   await expect(page).toHaveURL(/\/admin\/users(\?|$)/)
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
   await expectRestoredNotice(page, name)
   await expect(row).toContainText("Inaktív")
 
@@ -248,10 +246,9 @@ test("the selected accounts are deleted together, and brought back together", as
     "Törlöd a kijelölt elemeket (2)?"
   )
   await confirmDelete(page)
-  await expect(page.getByText("2 elem a lomtárba került.")).toBeVisible()
   await expect(rows).toHaveCount(0)
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoDelete(page, "2 elem a lomtárba került.")
+  await closeNotice(page, "2 elem visszaállítva.")
   await expect(rows.filter({ hasText: "Aktív" })).toHaveCount(2)
 })
 
@@ -307,8 +304,8 @@ test("an account without the admin role deletes, undoes and restores, but not an
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
   await confirmDelete(page)
   await expect(row).toHaveCount(0)
-  await button(page, "Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
+  await closeNotice(page, `Visszaállítva: „${name}”.`)
   await expect(row).toContainText("Aktív")
 
   // Again, and back from „Lomtár”, whose only button is „Visszaállítás”.
