@@ -21,6 +21,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice, keepNotices } from "./sonner-notices.ts"
 
 /** The accounts' endpoint. */
 const USERS_PATH = "/api/admin/users"
@@ -114,6 +115,7 @@ test("an account that has acted is anonymised from the list's „Lomtár”, and
   expect(issued.status()).toBe(200)
   const { password } = (await issued.json()) as { password: string }
   const context = await browser.newContext({ baseURL })
+  await keepNotices(context)
   const person = await context.newPage()
   await person.goto("/admin/login")
   await person.getByLabel(/^E-mail-cím/).fill(email)
@@ -124,7 +126,7 @@ test("an account that has acted is anonymised from the list's „Lomtár”, and
   await forced.locator('input[name="new_password"]').fill(OWN_PASSWORD)
   await forced.locator('input[name="repeated_password"]').fill(OWN_PASSWORD)
   await forced.getByRole("button", { name: "Jelszó módosítása" }).click()
-  await expect(person.getByText("A jelszavad megváltozott.")).toBeVisible()
+  await closeNotice(person, "A jelszavad megváltozott.")
   await context.close()
 
   await trash(page, id)
@@ -142,7 +144,7 @@ test("an account that has acted is anonymised from the list's „Lomtár”, and
     `Végleg törlöd ezt: „${name}”?`
   )
   await confirmAnonymisation(page, id)
-  await expect(page.getByText(`Véglegesen törölve: „${name}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${name}”.`)
   await expect(row).toHaveCount(0)
   // Neither list shows it any more: the live one has no account of that name.
   await page.getByRole("button", { name: "Lomtár", exact: true }).click()
@@ -186,7 +188,7 @@ test("an account is anonymised from the global trash after the same question", a
     .getByRole("button", { name: "Végleges törlés", exact: true })
     .click()
   await confirmAnonymisation(page, id)
-  await expect(page.getByText(`Véglegesen törölve: „#${id}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „#${id}”.`)
   await expect(trashed).toHaveCount(0)
 
   // Not in the accounts' „Lomtár” either, and its record is gone.

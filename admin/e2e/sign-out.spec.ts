@@ -36,6 +36,7 @@ import type { Locator, Page, Response } from "@playwright/test"
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice, noticeWith } from "./sonner-notices.ts"
 import { STEP_MS, totpCode, wrongTotpCode } from "./totp.ts"
 
 /** The cookie that carries the admin session (ADR 0006 §1). */
@@ -315,7 +316,7 @@ test.describe("changing the own password", () => {
       expect(await (await changed).headerValue("set-cookie")).toMatch(
         /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
       )
-      await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+      await closeNotice(page, "A jelszavad megváltozott.")
 
       // The new cookie opens the next page; the other browser's is void.
       await page.goto("/admin/about")
@@ -362,7 +363,7 @@ test.describe("changing the own password", () => {
     await submit.click()
     // The page that was asked for, in the same session.
     await expect(page.getByRole("table")).toBeVisible()
-    await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+    await closeNotice(page, "A jelszavad megváltozott.")
     await expect(forced).toHaveCount(0)
   })
 })
@@ -434,7 +435,7 @@ test.describe("changing the own account", () => {
 
     await password.fill(SEED_ACCOUNT.password)
     await save.click()
-    await expect(page.getByText("A fiókod adatait elmentettük.")).toBeVisible()
+    await closeNotice(page, "A fiókod adatait elmentettük.")
     await expect(menu).toHaveText("MO")
     await expect(password).toHaveCount(0)
 
@@ -486,8 +487,10 @@ test.describe("changing the own account", () => {
     await expect(save).toBeDisabled()
 
     letGo()
-    const saved = page.getByText("A fiókod adatait elmentettük.")
-    await expect(saved).toBeVisible()
+    // Left open: closing it takes the focus, which must stay in the input.
+    await expect(
+      noticeWith(page, "A fiókod adatait elmentettük.")
+    ).toBeVisible()
     // The user menu shows the stored name, the input the typed one.
     await expect(page.getByRole("button", { name: "Profil" })).toHaveText("MO")
     await expect(password).toHaveCount(0)
@@ -757,9 +760,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     expect(await (await confirmed).headerValue("set-cookie")).toMatch(
       /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
     )
-    await expect(
-      page.getByText("Bekapcsoltad a kétlépcsős azonosítást.", { exact: false })
-    ).toBeVisible()
+    await closeNotice(page, "Bekapcsoltad a kétlépcsős azonosítást.")
     await expect(section).toContainText("be van kapcsolva")
     await expect(section.getByTestId("totp-secret")).toHaveCount(0)
     // The first recovery codes, shown once.
@@ -782,11 +783,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     // (ADR 0006 §6, "Replay" and "Clock skew").
     await code.fill(totpCode(secret, Date.now() + STEP_MS))
     await turnOff.click()
-    await expect(
-      page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
-        exact: false,
-      })
-    ).toBeVisible()
+    await closeNotice(page, "Kikapcsoltad a kétlépcsős azonosítást.")
     await expect(section).toContainText("ki van kapcsolva")
 
     // This session holds through both changes.
@@ -852,9 +849,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     expect(answer.status()).toBe(200)
     // No new cookie: every session holds.
     expect(await answer.headerValue("set-cookie")).toBeNull()
-    await expect(
-      page.getByText("Új helyreállító kódokat kaptál", { exact: false })
-    ).toBeVisible()
+    await closeNotice(page, "Új helyreállító kódokat kaptál")
     const fresh = await savedCodes(section)
     expect(fresh.filter((code) => codes.includes(code))).toEqual([])
 
@@ -876,11 +871,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await turnOffWith.fill(fresh[9])
     expect((await answerTo(page, turnOff, DISABLE)).status()).toBe(204)
-    await expect(
-      page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
-        exact: false,
-      })
-    ).toBeVisible()
+    await closeNotice(page, "Kikapcsoltad a kétlépcsős azonosítást.")
     await expect(section).toContainText("ki van kapcsolva")
   })
 })

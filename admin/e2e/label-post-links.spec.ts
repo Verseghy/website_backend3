@@ -18,6 +18,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { writtenLabelName } from "./written-labels.ts"
 import { purgePosts, writtenPostTitle } from "./written-posts.ts"
 
@@ -165,9 +166,7 @@ test("the delete warns with the live posts, which keep the label until it is del
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("status")).toHaveText(livePosts(1))
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
-  await expect(
-    page.getByText(`A lomtárba került: „${label.name}”.`)
-  ).toBeVisible()
+  await closeNotice(page, `A lomtárba került: „${label.name}”.`)
   await expect(row).toHaveCount(0)
 
   // In the trash, the label stays on its post.
@@ -225,7 +224,7 @@ test("the delete of several selected labels warns with the live posts that use a
     "A kijelölt címkéket 2 élő bejegyzés használja."
   )
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
-  await expect(page.getByText("2 elem a lomtárba került.")).toBeVisible()
+  await closeNotice(page, "2 elem a lomtárba került.")
 
   // In the trash, both labels stay on their posts.
   expect(await labelIdsOf(page, both)).toEqual(

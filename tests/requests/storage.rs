@@ -79,7 +79,7 @@ use crate::{
     media_contract::{
         HyperTransport, LAST_MODIFIED, Origin, Request, Response, Server, Transport, run, seed,
     },
-    support::{TempMedia, header_text, time_limit, with_app, with_server},
+    support::{TempMedia, header_text, log_capture::capture, time_limit, with_app, with_server},
 };
 
 /// A text fixture of the seeded tree: 300 bytes, `text/plain`, a download.
@@ -648,9 +648,7 @@ async fn each_request_is_logged_once_at_info_with_its_status() {
         seed(&media.settings().root).expect("seed");
         let router = trim_trailing_slash(fallback_router(&ctx, &media.settings().root).await);
         let recorder = Arc::new(Recorder::default());
-        // The test runs on one thread (tokio::test's runtime), so the
-        // thread's default subscriber sees the router's events.
-        let _guard = tracing::subscriber::set_default(Shared(Arc::clone(&recorder)));
+        let _guard = capture(Shared(Arc::clone(&recorder)));
         for (target, status) in [(TEXT, 200), ("/storage/uploads/.htaccess", 404)] {
             let request = AxumRequest::get(target)
                 .body(Body::empty())

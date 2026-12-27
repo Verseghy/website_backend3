@@ -29,7 +29,7 @@ import {
 } from "./body-editor.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
-import { noticeWith } from "./sonner-notices.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { createHiddenPage, purgePages } from "./written-pages.ts"
 import { createDraft, purgePosts } from "./written-posts.ts"
 
@@ -219,9 +219,10 @@ test.describe("a file that is not taken", () => {
 
     // An image file on the clipboard, such as a screenshot, stays out.
     await handOver(body, "paste", "képernyőkép.gif")
-    await expect(
-      noticeWith(page, "A más programból vagy weboldalról beillesztett képek")
-    ).toBeVisible()
+    await closeNotice(
+      page,
+      "A más programból vagy weboldalról beillesztett képek"
+    )
     expect(await savedBody(page, `posts/${id}`)).toBe("<p>Az udvar:</p>")
     expect(uploads).toEqual([422])
     const listed = await page.request.get(

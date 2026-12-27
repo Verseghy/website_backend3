@@ -8,7 +8,7 @@
  * bottom edge comes close to them (`src/components/notification-clearance/`,
  * the kit's `FormToolbar`), so every button of the toolbar stays in reach
  * of the pointer while a notice is open, also with the pointer resting on
- * the notice, which keeps it open.
+ * the notice, which spreads the stack.
  *
  * A shorter form's toolbar does not stick there, but the messages of a
  * refused save push it down under the notice of that same save, without a
@@ -158,7 +158,7 @@ test("a save's notice stands above the form's toolbar in a 720-pixel-high window
   await save(page, toolbar, id)
   const notice = noticeWith(page, "Módosítva")
   await expect(notice).toBeVisible()
-  // The pointer rests on the notice, which keeps it open.
+  // The pointer rests on the notice, which spreads the stack.
   await notice.hover()
 
   await expect
@@ -214,7 +214,7 @@ test("a refused save's notice stands above a toolbar that the refusal's messages
   await expect
     .poll(async () => (await edges(toolbar, notice)).barTop)
     .toBeGreaterThan(before.barTop)
-  // The pointer rests on the notice, which keeps it open.
+  // The pointer rests on the notice, which spreads the stack.
   await notice.hover()
 
   await expect

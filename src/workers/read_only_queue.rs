@@ -280,10 +280,10 @@ mod tests {
     use std::{cell::RefCell, io, sync::Mutex};
 
     use loco_rs::logger::{Format, init_layer};
-    use tracing::instrument::WithSubscriber as _;
     use tracing_subscriber::{layer::SubscriberExt as _, registry};
 
     use super::*;
+    use crate::log_capture::capture;
 
     /// What the subscriber of a test writes.
     #[derive(Clone, Default)]
@@ -309,12 +309,13 @@ mod tests {
         let lines = Lines::default();
         let writer = lines.clone();
         let layer = init_layer(move || writer.clone(), &Format::Json, false);
+        let capture = capture(registry().with(layer));
         writes_accepted(
             || async { answers.borrow_mut().next().expect("an answer") },
             pauses(Duration::from_micros(1)),
         )
-        .with_subscriber(registry().with(layer))
         .await;
+        drop(capture);
         let text = String::from_utf8(lines.0.lock().expect("not poisoned").clone()).expect("UTF-8");
         let lines = text
             .lines()

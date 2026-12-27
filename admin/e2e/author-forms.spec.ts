@@ -15,6 +15,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 
 /** The authors' endpoint. */
@@ -219,11 +220,10 @@ test.describe("the author forms", () => {
     const { id } = created.body as { id: number }
     const editPage = `/admin/authors/${id}`
     await page.waitForURL(editPage)
-    await expect(
-      page.getByText(
-        /^A mentés sikerült, de a kép feltöltése nem\..* A fájl kiterjesztése \(\.png\)/
-      )
-    ).toBeVisible()
+    await closeNotice(
+      page,
+      /^A mentés sikerült, de a kép feltöltése nem\..* A fájl kiterjesztése \(\.png\)/
+    )
     await expect(inputs(page).name).toHaveValue(unique)
     await expect(choose).toHaveText("Kép kiválasztása")
 

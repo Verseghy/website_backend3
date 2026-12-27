@@ -1,11 +1,17 @@
 /**
  * The helpers of `sonner-notices.ts` in a real browser against backend3: a
- * delete's notice closes with {@link closeNotice} once the stack, spread by a
- * pointer that rests on the notice's close button, has moved that button out
- * from under the pointer, and the helper fails on a notice that never came
- * instead of passing it by.
+ * notice stays for a test that comes to read it late, a delete's notice
+ * closes with {@link closeNotice} once the stack, spread by a pointer that
+ * rests on the notice's close button, has moved that button out from under
+ * the pointer, and the helper fails on a notice that never came instead of
+ * passing it by.
  *
- * The first test puts the pointer where a click on „Bezárás” puts it, on a
+ * The first test is the late one: Playwright's clock runs every timer that
+ * the page sets for the next minute, so a notice that a timer takes away is
+ * gone by then, on a fast machine as on a stalled one. Without
+ * {@link keepNotices} it fails at the first notice.
+ *
+ * The second test puts the pointer where a click on „Bezárás” puts it, on a
  * notice that is taller than sonner measured it. A delete's notice is, since
  * its „Visszavonás” comes after sonner's measurement (in every local run so
  * far); the test adds a padding at the notice's bottom all the same, so that
@@ -31,7 +37,7 @@
  * moved, wherever the button is drawn, and only the notice: the label stays
  * in the trash, so the press was not „Visszavonás”.
  *
- * It needs the seed account, an admin. It writes a label
+ * They need the seed account, an admin. The first two write a label each
  * (`written-labels.ts`), which ends in the trash, as those of the other tests
  * do; its name holds random characters, which the list is searched for.
  */
@@ -40,8 +46,12 @@ import { randomUUID } from "node:crypto"
 import type { Page } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
-import { closeNotice, noticeWith } from "./sonner-notices.ts"
-import { expectLabelUsageShown, writtenLabelName } from "./written-labels.ts"
+import { closeNotice, noticeWith, undoDelete } from "./sonner-notices.ts"
+import {
+  deleteOpenLabel,
+  expectLabelUsageShown,
+  writtenLabelName,
+} from "./written-labels.ts"
 
 /** The button of that exact name. */
 const button = (page: Page, name: string) =>
@@ -75,17 +85,30 @@ const GROWTH = "64px"
  */
 const SPREAD_TOP = "data-e2e-spread-top"
 
-test("a delete's notice closes once the stack, spread by the pointer on its close button, has moved that button, and the record stays in the trash", async ({
-  page,
-}) => {
-  await signIn(page)
+/**
+ * Creates a label through its form, and stays on its edit page.
+ *
+ * @param page - the signed-in page.
+ * @returns the label's unique name.
+ */
+async function createLabel(page: Page): Promise<string> {
   const name = writtenLabelName(`${randomUUID().slice(0, 8)} értesítés`)
   await page.goto("/admin/labels/create")
   await page.getByRole("textbox", { name: /^Név/ }).fill(name)
   await page.locator('input[name="color"]').fill("#8E24AA")
   await button(page, "Mentés és szerkesztés").click()
   await expectEditPage(page, /\/admin\/labels\/\d+$/)
+  return name
+}
 
+/**
+ * Deletes a label with its row's „Törlés”, on the list searched for it. The
+ * delete's notice stays open.
+ *
+ * @param page - the signed-in page.
+ * @param name - the label's name.
+ */
+async function deleteFromList(page: Page, name: string): Promise<void> {
   const filter = encodeURIComponent(JSON.stringify({ q: name }))
   await page.goto(`/admin/labels?filter=${filter}`)
   await rowOf(page, name)
@@ -101,6 +124,43 @@ test("a delete's notice closes once the stack, spread by the pointer on its clos
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(rowOf(page, name)).toHaveCount(0)
+}
+
+test("a notice is still there for a test that reads it a minute late", async ({
+  page,
+}) => {
+  /** Longer than any notice stays for a person. */
+  const late = 60_000
+  await page.clock.install()
+  await signIn(page)
+
+  // A save's notice, which a person sees for 4 seconds.
+  const name = await createLabel(page)
+  await expect(noticeWith(page, "Létrehozva")).toBeVisible()
+  await page.clock.runFor(late)
+  await closeNotice(page, "Létrehozva")
+
+  // A delete's, 10 seconds, with a button to press.
+  await deleteOpenLabel(page)
+  await page.clock.runFor(late)
+  await undoDelete(page, `A lomtárba került: „${name}”.`)
+
+  // A restore's, 4 seconds again.
+  const restored = `Visszaállítva: „${name}”.`
+  await expect(noticeWith(page, restored)).toBeVisible()
+  await page.clock.runFor(late)
+  await closeNotice(page, restored)
+
+  // The label ends in the trash.
+  await deleteFromList(page, name)
+})
+
+test("a delete's notice closes once the stack, spread by the pointer on its close button, has moved that button, and the record stays in the trash", async ({
+  page,
+}) => {
+  await signIn(page)
+  const name = await createLabel(page)
+  await deleteFromList(page, name)
 
   // The notice with its „Visszavonás”, and the pointer on its „Bezárás”.
   const text = `A lomtárba került: „${name}”.`

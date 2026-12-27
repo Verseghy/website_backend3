@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { expectPageFormRead, purgePages, writtenPage } from "./written-pages.ts"
 
 /** The pages' endpoint. */
@@ -320,11 +321,10 @@ test.describe("the copy of a page", () => {
 
     // The admin opens the copy at once: hidden, with the source's values.
     await expect(page).toHaveURL(new RegExp(`/admin/pages/${String(copy.id)}$`))
-    await expect(
-      page.getByText(
-        `Elkészült a másolat „${made}-1” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.`
-      )
-    ).toBeVisible()
+    await closeNotice(
+      page,
+      `Elkészült a másolat „${made}-1” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.`
+    )
     await expect(title).toHaveValue(unique)
     await expect(slug).toHaveValue(`${made}-1`)
     await expect(published).not.toBeChecked()

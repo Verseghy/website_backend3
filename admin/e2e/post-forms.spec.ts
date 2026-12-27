@@ -31,6 +31,7 @@ import type { Page } from "@playwright/test"
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { expectNewestInHistory } from "./history.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { expectPostFormRead, purgePosts } from "./written-posts.ts"
 
 /** The address of a stored GIF, at a random name (ADR 0015 §6). */
@@ -679,9 +680,10 @@ test.describe("the post forms", () => {
     expect((await answer).status()).toBe(200)
     await expect(preview).toHaveValue(link)
     await expect(preview).not.toHaveValue(first)
-    await expect(
-      page.getByText("Új előnézeti link készült. Az eddigi már nem működik.")
-    ).toBeVisible()
+    await closeNotice(
+      page,
+      "Új előnézeti link készült. Az eddigi már nem működik."
+    )
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
     await expect(
       page

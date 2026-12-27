@@ -44,6 +44,9 @@
 //!   §2).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
+//! - [`log_capture`]: the one way in which a test takes the log lines of the
+//!   code it runs, so that it loses none beside other tests or to another
+//!   thread.
 //! - [`hashing_cost`]: a hasher that counts, for the tests that several paths
 //!   compute the same password hashes.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
@@ -64,6 +67,7 @@ pub mod fixtures;
 pub mod form_rules;
 pub mod hashing_cost;
 pub mod history;
+pub mod log_capture;
 pub mod office_files;
 pub mod openapi_schema;
 pub mod owned_file_probes;

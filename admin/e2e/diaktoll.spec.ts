@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, expectEditPage, signIn, test } from "./fixtures.ts"
 import { imageFixture } from "./image-field.ts"
+import { closeNotice, undoDelete } from "./sonner-notices.ts"
 
 /** The issues' folder of the E2E server's media library. */
 const DIAKTOLL = fileURLToPath(
@@ -300,9 +301,8 @@ test("an admin deletes an issue, brings it back twice and deletes it for good, w
   await expectEditPage(page, new RegExp(`/admin/diaktoll_issues/${id}$`))
   await button("Törlés").click()
   await confirm(page, "Törlés")
-  await expect(page.getByText(`A lomtárba került: „${title}”.`)).toBeVisible()
-  await button("Visszavonás").click()
-  await expect(page.getByText(`Visszaállítva: „${title}”.`)).toBeVisible()
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
 
   // From the list, and back from the trash.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
@@ -320,7 +320,7 @@ test("an admin deletes an issue, brings it back twice and deletes it for good, w
   await button("Lomtár").click()
   await row.getByRole("button", { name: "Végleges törlés" }).click()
   await confirm(page, "Végleges törlés")
-  await expect(page.getByText(`Véglegesen törölve: „${title}”.`)).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${title}”.`)
   await expect(row).toHaveCount(0)
   for (const file of [files.pdf, files.cover]) {
     expect((await page.request.get(`/storage/${file}`)).status()).toBe(200)

@@ -254,8 +254,9 @@ test("a part that the server takes out of a saved body is named in a notice, and
     "Egy kiemelt szó",
   ])
 
-  // The form holds no change of the body, and the notice of the first save
-  // outlasts the notice of the second.
+  // The form holds no change of the body, so the second save sends none, and
+  // the one notice is still the first save's. (For a person, too, it stays
+  // until it is closed: `src/resources/BodyChangesNotice.test.tsx`.)
   const { sent } = await saved(page, id)
   expect(sent).not.toHaveProperty("content")
   await expect(notice).toHaveCount(1)

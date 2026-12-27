@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import { purgeEvents, writtenEventTitle } from "./written-events.ts"
 import { purgePosts, writtenPostTitle } from "./written-posts.ts"
 
@@ -179,7 +180,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
   const name = dialog.getByRole("textbox", { name: "Az új név" })
   await name.fill("Meghívó 2026.pdf")
   await name.press("Enter")
-  await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az átnevezés megtörtént.")
   await expect(dialog).toBeHidden()
   await expect(
     table.getByRole("row", { name: /Meghívó 2026\.pdf/ })
@@ -199,7 +200,7 @@ test("a file that no post names is renamed and moved", async ({ page }) => {
   await dialog.getByRole("button", { name: "archív" }).click()
   await expect(dialog).toContainText(`Ide kerül: uploads/${folder}/archív`)
   await dialog.getByRole("button", { name: "Áthelyezés ide" }).click()
-  await expect(page.getByText("Az áthelyezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az áthelyezés megtörtént.")
   await expect(table.getByRole("row", { name: /Meghívó 2026/ })).toHaveCount(0)
   expect(await exists("archív", "Meghívó 2026.pdf")).toBe(true)
   expect(await exists("Meghívó 2026.pdf")).toBe(false)
@@ -228,7 +229,7 @@ test("a file and a folder that a post names are renamed and moved after the warn
     .getByRole("textbox", { name: "Az új név" })
     .fill("Meghívó 2026.pdf")
   await dialog.getByRole("button", { name: "Átnevezés így is" }).click()
-  await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az átnevezés megtörtént.")
   await expect(
     table.getByRole("row", { name: /Meghívó 2026\.pdf/ })
   ).toBeVisible()
@@ -242,7 +243,7 @@ test("a file and a folder that a post names are renamed and moved after the warn
   await dialog.getByRole("button", { name: "cél" }).click()
   await expect(dialog).toContainText(`Ide kerül: uploads/${folder}/cél`)
   await dialog.getByRole("button", { name: "Áthelyezés ide így is" }).click()
-  await expect(page.getByText("Az áthelyezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az áthelyezés megtörtént.")
   await expect(table.getByRole("link", { name: "archív" })).toHaveCount(0)
   expect(await exists("cél", "archív", "Program.pdf")).toBe(true)
 
@@ -284,7 +285,7 @@ test("a file that an event points at is renamed after the warning, which the eve
     .getByRole("textbox", { name: "Az új név" })
     .fill("Meghívó 2026.pdf")
   await dialog.getByRole("button", { name: "Átnevezés így is" }).click()
-  await expect(page.getByText("Az átnevezés megtörtént.")).toBeVisible()
+  await closeNotice(page, "Az átnevezés megtörtént.")
   expect(await exists("Meghívó 2026.pdf")).toBe(true)
   expect(await referencesOf(page, "Meghívó 2026.pdf")).toEqual([])
 })

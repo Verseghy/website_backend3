@@ -229,13 +229,20 @@ export default defineConfig([
   },
   {
     // admin/CLAUDE.md, "The admin gate": an E2E test finds the notices
-    // (sonner's toasts) through e2e/sonner-notices.ts and closes one with its
-    // closeNotice, which reaches „Bezárás” with the keyboard. A pointer click
-    // on it waited, in CI, until the test's time ran out for a button that
-    // moved under the pointer (that module's documentation says why). So,
+    // (sonner's toasts) through e2e/sonner-notices.ts, reads one by closing it
+    // with its closeNotice, and undoes a delete with its undoDelete, which
+    // reach „Bezárás” and „Visszavonás” with the keyboard. A pointer click
+    // on „Bezárás” waited, in CI, until the test's time ran out for a button
+    // that moved under the pointer (that module's documentation says why). So,
     // anywhere else under e2e/:
     // - sonner's selector is refused, in a string or a template literal;
+    // - so is a getByText whose literal (a string, a template or a regular
+    //   expression) holds the text of a delete's, a restore's or a permanent
+    //   delete's notice: it leaves the notice open, where it answers for the
+    //   next one of the same text;
     // - so is a click (click, dblclick, tap) whose own chain names
+    //   „Visszavonás” in a literal;
+    // - and so is one whose own chain names
     //   „Bezárás” in a literal, such as
     //   noticeWith(page, text).getByRole("button", { name: "Bezárás" }).click(),
     //   unless the chain goes through a dialog: a locator named `dialog` or
@@ -252,11 +259,18 @@ export default defineConfig([
         ...[
           "Literal[value=/data-sonner-toast/]",
           "TemplateElement[value.raw=/data-sonner-toast/]",
+          // `raw`, as only that holds the text of a regular expression, whose
+          // dot has a backslash before it.
+          ...["Literal[raw=", "TemplateElement[value.raw="].map(
+            (text) =>
+              `CallExpression[callee.property.name='getByText']:has(${text}/lomtárba került|([Vv]isszaállítva|[Vv]églegesen törölve)\\\\*[.:]/])`
+          ),
+          "CallExpression[callee.property.name=/^(click|dblclick|tap)$/]:has(Literal[raw=/Visszavonás/])",
           "CallExpression[callee.property.name=/^(click|dblclick|tap)$/]:has(Literal[raw=/Bezárás/]):not(:has(Identifier[name='dialog'])):not(:has(Literal[value='dialog']))",
         ].map((selector) => ({
           selector,
           message:
-            'Find a notice with notices or noticeWith of ./sonner-notices.ts, and close it with closeNotice or closeShownNotice there, never with a pointer click on its „Bezárás”; a dialog\'s „Bezárás” is clicked through a locator named dialog or getByRole("dialog").',
+            "Find a notice with notices or noticeWith of ./sonner-notices.ts, read it by closing it with closeNotice or closeShownNotice there, and undo a delete with undoDelete or undoShownDelete, never with a pointer click on a notice's „Bezárás” or „Visszavonás”; a dialog's „Bezárás” is clicked through a locator named dialog or getByRole(\"dialog\").",
         })),
       ],
     },

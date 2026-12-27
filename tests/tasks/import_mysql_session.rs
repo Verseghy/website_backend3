@@ -36,7 +36,7 @@ use super::{
     import_mysql_source::{CapturedLog, compose_source, task_pool},
     legacy_rows::with_legacy_rows,
 };
-use crate::support::repository_root;
+use crate::support::{log_capture::capture, repository_root};
 
 /// The legacy tables that the import never reads (data-migration.md §9.1).
 const NEVER_READ: [&str; 3] = ["newsletter", "password_resets", "migrations"];
@@ -402,7 +402,7 @@ async fn a_fingerprint_mismatch_names_every_difference() {
 #[tokio::test]
 async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
     let log = CapturedLog::default();
-    let guard = tracing::subscriber::set_default(log.clone());
+    let guard = capture(log.clone());
     let source = compose_source().await;
     read(&source, &options("2026-10-23T17:01:02Z"))
         .await

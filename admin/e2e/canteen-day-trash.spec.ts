@@ -33,7 +33,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { closeNotice, noticeWith } from "./sonner-notices.ts"
+import { closeNotice, undoDelete } from "./sonner-notices.ts"
 import {
   DAYS_PATH,
   purgeCanteenDays,
@@ -287,11 +287,8 @@ test("an admin deletes a day, brings it back twice and deletes it for good", asy
   ).toBeVisible()
   await button(page, "Törlés").click()
   await confirm(page)
-  await expect(
-    page.getByText(`A lomtárba került: „${day.shown}”.`)
-  ).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`${LIST}(\\?.*)?$`))
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${day.shown}”.`)
   await closeNotice(page, `Visszaállítva: „${day.shown}”.`)
   await expect(row).toBeVisible()
 
@@ -314,9 +311,7 @@ test("an admin deletes a day, brings it back twice and deletes it for good", asy
   await button(page, "Lomtár").click()
   await row.getByRole("button", { name: "Végleges törlés" }).click()
   await confirm(page, "Végleges törlés")
-  await expect(
-    page.getByText(`Véglegesen törölve: „${day.shown}”.`)
-  ).toBeVisible()
+  await closeNotice(page, `Véglegesen törölve: „${day.shown}”.`)
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   await expect(row).toHaveCount(0)
@@ -353,10 +348,8 @@ test("an admin deletes several days at once and undoes it", async ({
   }
 
   // Back come exactly the three that this delete moved.
-  await noticeWith(page, "3 elem a lomtárba került.")
-    .getByRole("button", { name: "Visszavonás" })
-    .click()
-  await expect(page.getByText("3 elem visszaállítva.")).toBeVisible()
+  await undoDelete(page, "3 elem a lomtárba került.")
+  await closeNotice(page, "3 elem visszaállítva.")
   for (const day of days) {
     await expect(dayRow(page, day)).toBeVisible()
   }
@@ -380,11 +373,8 @@ test("an editor deletes, undoes and restores days, alone and several at once, an
   ).toBeVisible()
   await button(page, "Törlés").click()
   await confirm(page)
-  await expect(
-    page.getByText(`A lomtárba került: „${day.shown}”.`)
-  ).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`${LIST}(\\?.*)?$`))
-  await button(page, "Visszavonás").click()
+  await undoDelete(page, `A lomtárba került: „${day.shown}”.`)
   await closeNotice(page, `Visszaállítva: „${day.shown}”.`)
   await expect(row).toBeVisible()
 
@@ -417,10 +407,8 @@ test("an editor deletes, undoes and restores days, alone and several at once, an
   for (const each of both) {
     await expect(dayRow(page, each)).toHaveCount(0)
   }
-  await noticeWith(page, "2 elem a lomtárba került.")
-    .getByRole("button", { name: "Visszavonás" })
-    .click()
-  await expect(page.getByText("2 elem visszaállítva.")).toBeVisible()
+  await undoDelete(page, "2 elem a lomtárba került.")
+  await closeNotice(page, "2 elem visszaállítva.")
   for (const each of both) {
     await expect(dayRow(page, each)).toBeVisible()
   }
@@ -444,7 +432,7 @@ test("the global trash lists a deleted day under its type and its date, and brin
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await expect(page.locator("tbody").getByText(day.iso)).toHaveCount(0)
   await row.getByRole("button", { name: "Visszaállítás" }).click()
-  await expect(page.getByText(`Visszaállítva: „${day.shown}”.`)).toBeVisible()
+  await closeNotice(page, `Visszaállítva: „${day.shown}”.`)
   await expect(row).toHaveCount(0)
 
   await openDays(page, false)
@@ -501,7 +489,7 @@ test.describe("a day in the trash whose date a new day takes", () => {
     const first = dayRow(page, day).filter({ hasText: mainName })
     await expect(dayRow(page, day).filter({ hasText: otherName })).toBeVisible()
     await first.getByRole("button", { name: "Visszaállítás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${day.shown}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${day.shown}”.`)
     await expect(first).toHaveCount(0)
     await openDays(page, false)
     await expect(dayRow(page, day)).toContainText(`Leves: ${soupName}`)
@@ -564,7 +552,7 @@ test.describe("a day in the trash whose dish is deleted too", () => {
     await closeNotice(page, `Visszaállítva: „${soupName}”.`)
     await openDays(page, true)
     await trashed.getByRole("button", { name: "Visszaállítás" }).click()
-    await expect(page.getByText(`Visszaállítva: „${day.shown}”.`)).toBeVisible()
+    await closeNotice(page, `Visszaállítva: „${day.shown}”.`)
     await expect(trashed).toHaveCount(0)
     await openDays(page, false)
     await expect(trashed).toContainText(`Leves: ${soupName}`)

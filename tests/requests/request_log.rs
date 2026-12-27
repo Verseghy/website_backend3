@@ -21,10 +21,13 @@ use loco_rs::{
 };
 use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
-use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::{layer::SubscriberExt, registry};
 
-use crate::support::{header_text, with_app, with_server};
+use crate::support::{
+    header_text,
+    log_capture::{Capture, capture},
+    with_app, with_server,
+};
 
 /// A chain as the router passes it on: two values that the client sent, then
 /// the address that the router saw.
@@ -32,8 +35,8 @@ const CHAIN: &str = "198.51.100.1, 192.0.2.99, 203.0.113.9";
 /// The last value of [`CHAIN`].
 const CLIENT: &str = "203.0.113.9";
 
-/// The log output of this thread, for the tests that read what a request
-/// or a model logged.
+/// The log output of the code that a test runs, for the tests that read what a
+/// request or a model logged. `support::log_capture` says which lines it holds.
 #[derive(Clone, Default)]
 pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
 
@@ -49,19 +52,19 @@ impl io::Write for Log {
 
 impl Log {
     /// Captures what Loco's subscriber writes in production, until the guard
-    /// drops. The test server answers on the test's own thread.
-    pub(crate) fn capture() -> (Self, DefaultGuard) {
+    /// drops.
+    pub(crate) fn capture() -> (Self, Capture) {
         Self::capture_at(&LogLevel::Info)
     }
 
     /// [`Log::capture`] at `level`, another than production's.
-    pub(crate) fn capture_at(level: &LogLevel) -> (Self, DefaultGuard) {
+    pub(crate) fn capture_at(level: &LogLevel) -> (Self, Capture) {
         let log = Self::default();
         let writer = log.clone();
         let subscriber = registry()
             .with(init_layer(move || writer.clone(), &Format::Json, false))
             .with(init_env_filter::<App>(None, level));
-        (log, set_default(subscriber))
+        (log, capture(subscriber))
     }
 
     /// Takes the lines written so far, each with its parsed form.

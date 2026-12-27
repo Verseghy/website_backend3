@@ -17,6 +17,26 @@ disallowed-methods = [
   # (ADR 0016); a spawned task dies with the process and is never retried.
   { path = "tokio::spawn", reason = "use a Loco BackgroundWorker on the Postgres queue (ADR 0016)" },
   { path = "tokio::task::spawn", reason = "use a Loco BackgroundWorker on the Postgres queue (ADR 0016)" },
+  # The program's own subscriber is set by `App::init_logger`, and that of a
+  # test by `log_capture::capture`. Any other that a test sets for its thread
+  # loses lines without a sign, so a test that expects no line passes wrongly.
+  # One for the whole process gets the lines of every test, or none when the
+  # process has one already.
+  { path = "tracing::Dispatch::new", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::dispatcher::set_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::dispatcher::with_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::dispatcher::set_global_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::subscriber::set_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::subscriber::with_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::subscriber::set_global_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing::instrument::WithSubscriber::with_subscriber", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::util::SubscriberInitExt::set_default", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::util::SubscriberInitExt::init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::util::SubscriberInitExt::try_init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::fmt::init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::fmt::try_init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::fmt::SubscriberBuilder::init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
+  { path = "tracing_subscriber::fmt::SubscriberBuilder::try_init", reason = "start the log capture of a test with `log_capture::capture`: any other loses lines (tests/support/log_capture.rs)" },
 ]
 
 # Words that `clippy::doc_markdown` (pedantic) accepts without backticks. ".."

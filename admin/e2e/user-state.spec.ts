@@ -15,6 +15,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { closeNotice } from "./sonner-notices.ts"
 
 /**
  * Sends a write of the admin API with the page's session.
@@ -59,7 +60,7 @@ test("the selected accounts are deactivated together, and one is activated again
     "Deaktiválod a kijelölt aktív fiókokat (2)?"
   )
   await dialog.getByRole("button", { name: "Deaktiválás", exact: true }).click()
-  await expect(page.getByText("2 fiók deaktiválva.")).toBeVisible()
+  await closeNotice(page, "2 fiók deaktiválva.")
   await expect(rows.filter({ hasText: "Inaktív" })).toHaveCount(2)
   await expect(toolbar).toHaveCount(0)
 
@@ -75,7 +76,7 @@ test("the selected accounts are deactivated together, and one is activated again
   await expect(activate).toBeVisible()
   await expect(page.getByText("Inaktív", { exact: true })).toBeVisible()
   await activate.click()
-  await expect(page.getByText(`Aktiválva: „${names[0]}”.`)).toBeVisible()
+  await closeNotice(page, `Aktiválva: „${names[0]}”.`)
   await expect(page.getByText("Aktív", { exact: true })).toBeVisible()
 
   // Each step is a change of the account, „Módosítás” of „Aktív”, with the

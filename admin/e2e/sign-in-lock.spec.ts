@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto"
 import type { APIRequestContext, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { closeNotice } from "./sonner-notices.ts"
 
 /** The accounts' endpoint. */
 const USERS_PATH = "/api/admin/users"
@@ -103,7 +104,7 @@ test("an account that failed sign-ins locked is unlocked and signs in at once", 
       page.getByText(/továbbra sem lehet bejelentkezni/)
     ).toBeVisible()
     await page.getByRole("button", { name: "Zárolás feloldása" }).click()
-    await expect(page.getByText(`Zárolás feloldva: „${name}”.`)).toBeVisible()
+    await closeNotice(page, `Zárolás feloldva: „${name}”.`)
     await expect(page.getByText("Nincs", { exact: true })).toBeVisible()
     await expect(
       page.getByRole("button", { name: "Zárolás feloldása" })

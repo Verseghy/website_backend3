@@ -24,7 +24,7 @@ import {
 } from "./body-preview.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot } from "./image-field.ts"
-import { noticeWith } from "./sonner-notices.ts"
+import { closeNotice } from "./sonner-notices.ts"
 import {
   createHiddenPage,
   expectPageFormRead,
@@ -141,7 +141,7 @@ for (const { name, path, create, read, purge } of FORMS) {
       .getByRole("button", { name: "Mentés és szerkesztés", exact: true })
       .click()
     expect((await saved).status()).toBe(200)
-    await expect(noticeWith(page, "Módosítva")).toBeVisible()
+    await closeNotice(page, "Módosítva")
     await read(page)
     await expectPreviewShown(page, "frontend2")
     await expect.poll(() => shown(page)).toEqual(desktop)
@@ -234,7 +234,7 @@ test("the post form shows a body as the live site does, chosen by the keyboard a
   const answer = await saved
   expect(answer.status()).toBe(200)
   expect(answer.request().postDataJSON()).toMatchObject({ content: html })
-  await expect(noticeWith(page, "Módosítva")).toBeVisible()
+  await closeNotice(page, "Módosítva")
   await expectPostFormRead(page)
   await expectPreviewShown(page, "angular")
   await expect.poll(() => shown(page, "angular")).toEqual(phone)
