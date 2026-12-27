@@ -3,9 +3,11 @@
 //! dashboard's figures (`tests/models/dashboard.rs`). Each proves that its
 //! reads answer the same with the `Null` cache ([`null_cache`]) as with the
 //! in-memory one ([`memory_cache`]), that every insert has an expiry, and that
-//! a cache that fails is a miss ([`Recording`]).
+//! a cache that fails is a miss ([`Recording`]). How often something was read
+//! and stored is what [`Recording::keeping`] tells.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -23,14 +25,19 @@ use loco_rs::{
 /// insert without one.
 pub type Insert = (String, Option<Duration>);
 
-/// A cache driver that keeps no value and records every insert with its
-/// expiry. Its reads miss, or fail ([`Recording::failing`]).
+/// A cache driver that records every insert with its expiry, and the key of
+/// every read. It keeps no value, so its reads miss, or they fail
+/// ([`Recording::failing`]), or it does keep them ([`Recording::keeping`]).
 #[derive(Clone, Default)]
 pub struct Recording {
     /// The key and the expiry of each insert, in order.
     inserts: Arc<Mutex<Vec<Insert>>>,
+    /// The key of each read, in order.
+    looks: Arc<Mutex<Vec<String>>>,
     /// Whether every read fails.
     failing_reads: bool,
+    /// The values, in a driver that keeps them, whatever their expiry.
+    kept: Option<Arc<Mutex<HashMap<String, String>>>>,
 }
 
 impl Recording {
@@ -42,6 +49,28 @@ impl Recording {
         }
     }
 
+    /// A driver that keeps every value, as the in-memory cache does.
+    pub fn keeping() -> Self {
+        Self {
+            kept: Some(Arc::default()),
+            ..Self::default()
+        }
+    }
+
+    /// A cache over this driver, which goes on recording.
+    pub fn cache(&self) -> Cache {
+        Cache::new(Box::new(self.clone()))
+    }
+
+    /// The keys of the reads so far.
+    ///
+    /// # Panics
+    ///
+    /// When another holder of the lock panicked.
+    pub fn looks(&self) -> Vec<String> {
+        self.looks.lock().expect("the reads").clone()
+    }
+
     /// The inserts so far.
     ///
     /// # Panics
@@ -51,12 +80,17 @@ impl Recording {
         self.inserts.lock().expect("the inserts").clone()
     }
 
-    /// Records an insert.
-    fn record(&self, key: &str, expiry: Option<Duration>) {
+    /// Records an insert, and keeps its value in a driver that keeps them.
+    fn record(&self, key: &str, value: &str, expiry: Option<Duration>) {
         self.inserts
             .lock()
             .expect("the inserts")
             .push((key.to_owned(), expiry));
+        if let Some(kept) = &self.kept {
+            kept.lock()
+                .expect("the values")
+                .insert(key.to_owned(), value.to_owned());
+        }
     }
 }
 
@@ -70,26 +104,27 @@ impl CacheDriver for Recording {
         Ok(false)
     }
 
-    async fn get(&self, _key: &str) -> CacheResult<Option<String>> {
+    async fn get(&self, key: &str) -> CacheResult<Option<String>> {
+        self.looks.lock().expect("the reads").push(key.to_owned());
         if self.failing_reads {
-            Err(CacheError::Any("the cache is down".into()))
-        } else {
-            Ok(None)
+            return Err(CacheError::Any("the cache is down".into()));
         }
+        let kept = self.kept.as_ref();
+        Ok(kept.and_then(|kept| kept.lock().expect("the values").get(key).cloned()))
     }
 
-    async fn insert(&self, key: &str, _value: &str) -> CacheResult<()> {
-        self.record(key, None);
+    async fn insert(&self, key: &str, value: &str) -> CacheResult<()> {
+        self.record(key, value, None);
         Ok(())
     }
 
     async fn insert_with_expiry(
         &self,
         key: &str,
-        _value: &str,
+        value: &str,
         duration: Duration,
     ) -> CacheResult<()> {
-        self.record(key, Some(duration));
+        self.record(key, value, Some(duration));
         Ok(())
     }
 

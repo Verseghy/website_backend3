@@ -187,6 +187,13 @@ Editorial note (2026-12-26, under [ADR 0001](0001-record-architecture-decisions.
 - **The largest number.** A browser reads whole numbers of JSON exactly up to 2^53 − 1. The reads of a record are added up without a bound, and a larger sum is sent as that number.
 - **No new index.** The primary key of `public_read_counts` begins with the day, and the activity log has an index on the time. With a year of invented counts and several hundred thousand invented log entries, both serve the queries.
 
+Editorial note (2026-12-27, under [ADR 0001](0001-record-architecture-decisions.md) §5 and §6), the dashboard for many people at once as built (`DashboardReads` of `src/models/dashboard.rs`, whose documentation has the reasons).
+
+- **One read at a time.** When a section is not in the cache, one request in each process reads it. The others wait for their turn, look into the cache again and take what the first one stored. So a section is read once and not once per person. An account whose sections are all cached waits for nobody, and neither does one that sees none. The turn is for one section, and the edits per user, the most expensive one, are read last, when the others are in the cache already.
+- **A connection of their own.** The reads use one connection beside the application's pool, so the public site and the readiness probe keep the whole pool, and the shares of [ADR 0130](0130-a-share-of-the-database-pool-for-the-public-searches.md) stay as they are. Each process has therefore up to one more connection to PostgreSQL, opened by the first read and closed when it is idle. The database works to its end on the statement of a request that is given up, and this connection is given out again only then. So the bound also holds when somebody reloads the page again and again, and no work of backend3 outlives its request ([ADR 0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) §3).
+- **A failed read** is an error for its own request alone and is not cached. The next one reads for itself.
+- **Without a cache**, the answers are the same ([ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §2), but come one after the other.
+
 **The self-hosted read counter**
 
 - **What counts as a read.** backend3 counts a read for each successful public `GET` of one post (no preview token) or one page. Both 200 and 304 responses count, because a conditional `GET` is still a view. These are not counted: previews, admin reads, `HEAD` requests, errors, and list or search endpoints.

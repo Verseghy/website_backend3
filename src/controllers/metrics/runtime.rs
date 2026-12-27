@@ -14,8 +14,9 @@
 //! a missing family always means "could not be read", never zero:
 //!
 //! - `db_client_connections{state="used"|"idle"}`: the application's
-//!   Sea-ORM pool (not the queue's own pool), read before the queue query so
-//!   that the scrape's own connection is not counted.
+//!   Sea-ORM pool (not the queue's own pool, nor the one connection of the
+//!   dashboard's reads), read before the queue query so that the scrape's own
+//!   connection is not counted.
 //! - `loco_queue_jobs{state}` and
 //!   `loco_queue_oldest_queued_job_age_seconds`: one query of
 //!   `pg_loco_queue` ([`crate::models::job_queue`]). The age grows while no
