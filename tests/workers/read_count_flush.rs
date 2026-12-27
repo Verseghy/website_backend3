@@ -17,7 +17,9 @@
 //! tested here too, and in `tests/cli/read_counts.rs` through the built server.
 //!
 //! No test waits for the real interval of 60 seconds: the loop takes its
-//! interval as an argument. The statement itself is tested in
+//! interval as an argument. `tests/boot/read_only_database.rs` runs the same
+//! loop in an application that was started on a read-only database, with the
+//! helpers of this module. The statement itself is tested in
 //! `tests/models/public_read_counts.rs`, and what counts in
 //! `tests/requests/public_read_counts.rs`.
 
@@ -60,30 +62,30 @@ use crate::{
 const NEVER: Duration = Duration::from_secs(3_600);
 
 /// An interval that a test waits for many times.
-const SOON: Duration = Duration::from_millis(10);
+pub(crate) const SOON: Duration = Duration::from_millis(10);
 
 /// How long a test waits for something that is due at once.
 const HANG: Duration = Duration::from_secs(30);
 
 /// A running server: its address, and the sender whose message stops it.
-struct Running {
+pub(crate) struct Running {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
 }
 
 impl Running {
     /// The status of `GET path`.
-    async fn status(&self, path: &str) -> u16 {
+    pub(crate) async fn status(&self, path: &str) -> u16 {
         http_get(self.address, path).await.0
     }
 
     /// Reads the fixtures' published post.
-    async fn read(&self) {
+    pub(crate) async fn read(&self) {
         assert_eq!(self.status(&post()).await, 200);
     }
 
     /// Tells the server to stop.
-    fn stop(self) {
+    pub(crate) fn stop(self) {
         self.stop.send(()).expect("the server still runs");
     }
 }
@@ -101,7 +103,7 @@ fn post() -> String {
 ///   obstacle.
 /// - `interval`, `limits`: those of the loop.
 /// - `client`: what the test does; it stops the server.
-async fn serve<Fut: Future<Output = ()>>(
+pub(crate) async fn serve<Fut: Future<Output = ()>>(
     router: axum::Router,
     ctx: &AppContext,
     db: &DatabaseConnection,
@@ -150,7 +152,10 @@ async fn serve<Fut: Future<Output = ()>>(
 }
 
 /// Waits until `condition` holds.
-async fn until<Fut: Future<Output = bool>>(what: &str, mut condition: impl FnMut() -> Fut) {
+pub(crate) async fn until<Fut: Future<Output = bool>>(
+    what: &str,
+    mut condition: impl FnMut() -> Fut,
+) {
     let deadline = Instant::now() + time_limit(HANG);
     while !condition().await {
         assert!(Instant::now() < deadline, "not in time: {what}");
@@ -160,7 +165,7 @@ async fn until<Fut: Future<Output = bool>>(what: &str, mut condition: impl FnMut
 
 /// The lines about the read counts that `log` holds: level, cause, SQLSTATE,
 /// and how many reads or failures they name.
-fn lines(log: &Log) -> Vec<Value> {
+pub(crate) fn lines(log: &Log) -> Vec<Value> {
     log.take()
         .into_iter()
         .map(|(_, line)| line)

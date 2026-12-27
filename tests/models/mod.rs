@@ -1,5 +1,6 @@
 //! Model tests; `cargo loco generate model` adds a module per model here.
 
+mod activity_export;
 mod activity_log;
 mod authors;
 mod authors_trash;

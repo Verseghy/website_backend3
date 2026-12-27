@@ -21,7 +21,8 @@
 //! (`Vars::args`) and asks [`repeated_key`], the one reading of that rule,
 //! which `domain::create_account`, `domain::import_mysql::options`,
 //! `domain::content_normalize`, `domain::staging_seed`,
-//! `domain::release1_seed` and `domain::rich_text_export` share.
+//! `domain::release1_seed`, `domain::rich_text_export` and
+//! `domain::activity_export` share.
 
 use std::path::{Component, Path};
 

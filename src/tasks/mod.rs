@@ -63,6 +63,12 @@
 //! §13.4). It reads the database only and writes one private file into a
 //! directory that is new or empty, so a second run needs another directory.
 //!
+//! `export_activity` runs by hand, in the reverse move of the cut-over
+//! (cutover.md §9.2): it lists what people changed since an instant, for the
+//! person who redoes it in the old admin. It reads the database only, so it
+//! runs on the read-only database of that move, and writes two private files
+//! into a directory that is new or empty.
+//!
 //! `seed_release1` runs once, right after the cut-over import, and in each
 //! rehearsal after its import (ADR 0142). It writes the partner banners, the site
 //! settings and one Diáktoll issue from the reviewed files of
@@ -89,6 +95,7 @@ pub mod enqueue_media_storage_scan;
 pub mod enqueue_media_trash_purge;
 pub mod enqueue_sitemap;
 pub mod events_tz_report;
+pub mod export_activity;
 pub mod export_rich_text_bodies;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;

@@ -202,7 +202,7 @@ At least once before scheduling, the whole window (section 6) runs on staging wi
 - the final dump under the freeze;
 - the import, the promotion and the go/no-go checks;
 - a rollback before the first content change, including the unfreeze: `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;` returns `0 0`, and again after a MySQL restart; then a second run through to go;
-- the reverse-move steps of section 9.2, including making PostgreSQL read-only;
+- the reverse-move steps of section 9.2, including making PostgreSQL read-only and the list of `export_activity`;
 - a timing for every phase.
 
 ### 5.4 Exit criteria
@@ -325,15 +325,41 @@ This takes minutes and loses no content. Rotated credentials stay rotated.
 
 PostgreSQL now holds changes that MySQL does not. The default is to **fix forward**: backend3 fixes go through normal PRs and the normal image promotion.
 
-The maintainer alone may order a **reverse move**. It is manual by design. No reverse-sync code exists.
+The maintainer alone may order a **reverse move**. It is manual by design. No reverse-sync code exists. One task lists what has to be redone, `export_activity`, and it only reads.
+
+Before step 1, everyone who will re-enter changes signs in to the new admin, and stays signed in: on a read-only database nobody can sign in (below), and step 5 reads the records there.
 
 1. Make backend3's database read-only with `ALTER DATABASE <db> SET default_transaction_read_only = on`, then restart backend3 so every connection picks up the setting. backend3 boots and stays ready against a read-only database (ADR 0003). The mechanism is rehearsed in the dress rehearsal.
 2. Check that backend2 still answers on `/graphql`. G13 checked it only in the window, and backend2 may have run unattended for months since. Until it answers, the tag is not restored. Then restore the recorded frontend tag. backend2 and its Redis kept running, so the public site reads backend2 again ([ADR 0026](adr/0026-backend2-unchanged-and-running-until-decommissioning.md)).
-3. List the content changes made since go-live from the activity log ([ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md)). Also list the media operations (`media_upload`, `media_rename`, `media_move`, `media_delete`). Undo renames and moves on the volume, and restore deleted files from the media trash, before re-entering content.
+3. List the content changes made since go-live from the activity log ([ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md)), and the media operations (`media_upload`, `media_rename`, `media_move`, `media_delete`), with the task below, in the backend3 pod. Undo renames and moves on the volume, and restore deleted files from the media trash, before re-entering content.
 4. Restore backend1's write access to the uploads volume, then unfreeze MySQL with `SET PERSIST super_read_only = OFF; SET PERSIST read_only = OFF;` and check that `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;` returns `0 0`.
-5. Re-enter the listed changes by hand in the old admin. Files uploaded through the new media library stay on the same volume under the same paths, so re-entered content can link to them.
+5. Re-enter the listed changes by hand in the old admin, in the order of the task's `summary.md`. Files uploaded through the new media library stay on the same volume under the same paths, so re-entered content can link to them.
 
 This path exists because the read-only parallel run keeps backend1, MySQL and backend2 alive.
+
+**The list of step 3** (`src/tasks/export_activity.rs`):
+
+```sh
+backend3-cli task export_activity since:<the instant of the go-live, such as 2027-01-15T21:30:00+01:00> \
+  report:<a new or empty directory, outside the served tree>
+```
+
+- `since` is an RFC 3339 instant with its offset from UTC, `+01:00` in winter and `+02:00` in summer time, or `Z`. An entry of exactly that instant is listed. The task refuses a time without an offset, an instant in the future, and one before the first entry of the log, because the log then does not go back that far.
+- `report` is a private directory that outlives the pod, never below `settings.media.root`. The report names accounts by id and files by path: copy it over the volume's mount on the server, not out of the pod, whose image has no `tar` for `oc cp`, and remove it from the volume afterwards.
+- `summary.md` is the list to work through: the media operations, the newest first, as they are undone, and then each kind of record after those that it points at. Every record has its entries, and one line that says what to do about them all together, such as "Set `published`, `title` as `<address in the new admin>` shows it now". A record that came from the old admin has the same id there. The notes of the kinds name the exceptions: the old admin still has every label and canteen day that the import merged or left out as a duplicate, and does not have an author that the import added (D8, D6 and D2 of [data-migration.md](data-migration.md) §8.1).
+- The old admin has no hidden pages, so whatever is entered there is public at once. The list says so at every page: a page that is hidden in backend3 is not entered, and one that was hidden since is deleted there.
+- `changes.jsonl` has one line of JSON for each entry, by time: resource, id, action, account, the time in UTC and in Budapest, the names of the changed fields, both paths of a media operation, both parents of a moved menu item. Its last line has the numbers.
+- Neither file names a title or another content of a record: a title can be that of a draft or of a record that was deleted for good. The import's reports keep the same rule. The entries of the importer and of the system, and those about sign-in and accounts, are counted and not listed.
+- The exit code 0 with the line `listed <number> entries` means a complete report. A run that fails leaves no file. A run that finds another one at work says so, writes nothing and exits with 0 too ([ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §4), so look at the directory: it is complete when it has a `summary.md`.
+- On a database that still takes writes the task runs too, for the dress rehearsal, and the summary says that a later change is missing from it. The task can tell this only of a new session. A backend3 that was not restarted in step 1 may go on writing all the same, so the list is complete only after that restart.
+
+**What backend3 does on a read-only database** (`tests/boot/read_only_database.rs`):
+
+- Every route of `/api/v1` answers as before. A refused flush of the read counts is one warning, and the counts wait in memory for the next one, as long as the process runs.
+- The queue's worker says once that it waits, and asks again after 5 seconds and then ever more rarely, up to once a minute. A process that was started before step 1 still has Loco's own loop, which writes 12 error lines a minute, so step 1's restart ends that too.
+- Nobody can sign in: the answer is the same general `500` for a right and a wrong password, with two error lines for each try. A try that backend3 cannot count gets no other answer, or passwords could be guessed while nothing is counted ([ADR 0006](adr/0006-admin-authentication-and-account-lifecycle.md) §4, [ADR 0023](adr/0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §3). A session that was opened before goes on, for reading, until its absolute limit of 12 hours or 2 hours without use. Whoever needs longer has to sign in again, which works only while the database takes writes.
+
+**To take writes again**, after a rehearsal or when the reverse move is called off, the statement needs a transaction that may write, because a session of this database starts read-only: `BEGIN READ WRITE; ALTER DATABASE <db> RESET default_transaction_read_only; COMMIT;`. backend3 goes on by itself, but a session keeps the setting with which it began, and a pool may keep one for 30 minutes, so a restart is the quick way.
 
 ## 10. Read-only parallel run
 
