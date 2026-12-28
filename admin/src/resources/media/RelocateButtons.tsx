@@ -41,7 +41,7 @@ import {
 } from "@tanstack/react-query"
 import { Folder, FolderInput, FolderUp, PencilLine } from "lucide-react"
 import { useDataProvider, useGetList, useNotify } from "ra-core"
-import { useId, useState, type FormEvent, type ReactNode } from "react"
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import { Button } from "@/components/ui/button"
@@ -316,7 +316,7 @@ function FolderBrowser({
   return (
     <div className="grid gap-2">
       <Refusal message={refusal} />
-      <ul className="max-h-[40vh] overflow-y-auto">
+      <ul className="max-h-[40vh] overflow-y-auto in-data-scrolls:max-h-none">
         {folder === UPLOADS ? null : (
           <li>
             <Button
@@ -362,6 +362,7 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
   const t = useT()
   const current = parentFolder(entry.id)
   const [folder, setFolder] = useState(current)
+  const pathLine = useRef<HTMLParagraphElement>(null)
   const references = useMediaReferences(entry.id)
   const { isPending, atInput, above, send } = useRelocation({
     entry,
@@ -379,6 +380,12 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
   })
   const here = folder === current
 
+  function openFolder(next: string) {
+    setFolder(next)
+    // In a low window the whole dialog scrolls: the new folder starts here.
+    pathLine.current?.scrollIntoView({ block: "nearest" })
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault()
     send()
@@ -386,10 +393,14 @@ function MoveForm({ entry, onDone }: RelocateFormProps) {
 
   return (
     <form className="grid gap-4" onSubmit={submit}>
-      <p className="text-sm font-medium break-all" aria-live="polite">
+      <p
+        ref={pathLine}
+        className="text-sm font-medium break-all"
+        aria-live="polite"
+      >
         {t("media.move.folder", { path: folder })}
       </p>
-      <FolderBrowser folder={folder} moved={entry} onOpen={setFolder} />
+      <FolderBrowser folder={folder} moved={entry} onOpen={openFolder} />
       {here ? (
         <p className="text-sm text-muted-foreground">
           {t("media.move.same_folder")}

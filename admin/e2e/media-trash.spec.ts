@@ -7,12 +7,13 @@
  * „Csere” replaced, which the global trash lists as a „Fájl” row and
  * restores once the new file has left its name (research: DECISIONS R42
  * (D191)); and a file deleted for good by the seed account, which has the
- * `admin` role.
+ * `admin` role. One question is asked in the low window of a phone, where it
+ * does not fit: ten ticked files that a post links to.
  *
  * Each test works in a folder of its own below the E2E server's `uploads/`,
  * as `media.spec.ts` does, so they run in parallel. What a test leaves in
  * the media trash is deleted for good after it, through the API with the
- * page's session.
+ * page's session, and so is the post that a test writes (`written-posts.ts`).
  *
  * A test finds each notice that it checks with `noticeWith` and closes it
  * once it has checked it (`sonner-notices.ts`): the notice of a restore says
@@ -35,6 +36,7 @@ import {
   noticeWith,
   undoShownDelete,
 } from "./sonner-notices.ts"
+import { purgePosts, writeLinkingDraft } from "./written-posts.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
 const UPLOADS = fileURLToPath(
@@ -54,6 +56,9 @@ let folder: string
 /** The signed-in page of the running test, for the clean-up. */
 let signedIn: Page | undefined
 
+/** The ids of the posts that the running test has written. */
+let written: number[] = []
+
 test.beforeAll(createMediaRoot)
 
 test.beforeEach(async () => {
@@ -67,7 +72,10 @@ test.beforeEach(async () => {
 test.afterEach(async () => {
   const page = signedIn
   signedIn = undefined
+  const posts = written
+  written = []
   if (page !== undefined) {
+    await purgePosts(page, posts)
     await purgeLeftovers(page)
   }
   await rm(path.join(UPLOADS, folder), { recursive: true })
@@ -223,6 +231,58 @@ test("ticked files and a folder go with one question and come back with one „V
   // The folder comes back whole.
   expect(await exists("archív", "Régi.pdf")).toBe(true)
   expect(await exists("Meghívó.pdf")).toBe(true)
+})
+
+test("ten ticked files go from a phone's low window, in which the question does not fit", async ({
+  page,
+}) => {
+  const names = Array.from({ length: 10 }, (_, i) => `Körlevél ${i + 1}.pdf`)
+  for (const name of names) {
+    await writeFile(path.join(UPLOADS, folder, name), "invented")
+  }
+  await page.setViewportSize({ width: 390, height: 664 })
+  await openFolder(page)
+  // The question then has two lists: the files, and the links to each.
+  await writeLinkingDraft(
+    page,
+    written,
+    names.map(
+      (name) =>
+        `/storage/uploads/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`
+    )
+  )
+  const table = page.getByRole("table")
+  for (const name of names) {
+    await table
+      .getByRole("row", { name: new RegExp(name.replace(".", "\\.")) })
+      .getByRole("checkbox")
+      .check()
+  }
+  await page
+    .locator('[data-slot="card"]')
+    .filter({ hasText: "10 elem kijelölve" })
+    .getByRole("button", { name: "Törlés" })
+    .click()
+
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("A kijelölt elemeket törlöd (10).")
+  await expect(dialog.getByRole("listitem")).toHaveCount(20)
+  await expect(dialog).toBeInViewport({ ratio: 1 })
+  await expect(dialog.getByRole("heading", { name: "Törlés" })).toBeInViewport({
+    ratio: 1,
+  })
+  // As a finger does it: the question is moved up until its end is there.
+  const remove = dialog.getByRole("button", { name: "Törlés így is" })
+  await expect(remove).not.toBeInViewport()
+  await dialog.hover()
+  await page.mouse.wheel(0, 5000)
+  await expect(remove).toBeInViewport({ ratio: 1 })
+  await remove.click()
+  await closeNotice(page, "10 elem a lomtárba került.")
+  await expect(dialog).toHaveCount(0)
+  for (const name of names) {
+    expect(await exists(name)).toBe(false)
+  }
 })
 
 test.describe("„Csere”", () => {

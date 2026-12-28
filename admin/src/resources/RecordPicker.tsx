@@ -269,9 +269,10 @@ function Search({
     }
   }
   return (
-    <div className="flex flex-col gap-1 p-1">
+    <div className="flex min-h-0 flex-col gap-1 p-1 in-data-scrolls:shrink-0">
       <Input
         ref={input}
+        className="shrink-0"
         role="combobox"
         aria-label={t("app.form.picker.search")}
         aria-autocomplete="list"
@@ -298,7 +299,14 @@ function Search({
         aria-label={t("app.form.picker.offered")}
         aria-multiselectable={multiple}
         aria-busy={isFilling}
-        className={cn("max-h-72 overflow-y-auto", isStale && "opacity-50")}
+        className={cn(
+          // In a low window the list gets shorter and the input stays, down to
+          // the height of three entries. Where that is still too much, the
+          // whole popup scrolls instead, and the list in it does not.
+          "max-h-72 overflow-y-auto in-data-scrolls:max-h-none",
+          offered.length < 3 ? "shrink-0" : "min-h-24",
+          isStale && "opacity-50"
+        )}
       >
         {offered.map((record, index) => (
           <li

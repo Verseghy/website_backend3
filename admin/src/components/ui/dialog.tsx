@@ -4,6 +4,7 @@ import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
 
+import { useDialogScroll } from "@/components/dialog-scroll/dialog-scroll"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 import { Translate } from "ra-core"
@@ -48,36 +49,49 @@ function DialogContent({
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
 }) {
+  const { area, initialFocus } = useDialogScroll()
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
+        initialFocus={initialFocus}
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 rounded-xl bg-popover p-6 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={
-              <Button
-                variant="ghost"
-                className="absolute top-4 right-4"
-                size="icon-sm"
+        {/* No `overscroll-contain`: a finger on the dialog must still move the
+            visible part of the page, which is smaller than the window while a
+            phone's keyboard lies over it or the page is zoomed in. The page
+            behind does not scroll anyway: Base UI locks it. */}
+        <div
+          ref={area}
+          data-slot="dialog-scroll"
+          tabIndex={-1}
+          className="relative grid auto-rows-max scroll-py-6 gap-6 overflow-y-auto p-6 outline-none data-scrolls:rounded-[inherit]"
+        >
+          {children}
+          {showCloseButton && (
+            <DialogPrimitive.Close
+              data-slot="dialog-close"
+              render={
+                <Button
+                  variant="ghost"
+                  className="absolute top-4 right-4"
+                  size="icon-sm"
+                />
+              }
+            >
+              <XIcon
               />
-            }
-          >
-            <XIcon
-            />
-            <span className="sr-only">
-              <Translate i18nKey="ra.action.close" />
-            </span>
-          </DialogPrimitive.Close>
-        )}
+              <span className="sr-only">
+                <Translate i18nKey="ra.action.close" />
+              </span>
+            </DialogPrimitive.Close>
+          )}
+        </div>
       </DialogPrimitive.Popup>
     </DialogPortal>
   )

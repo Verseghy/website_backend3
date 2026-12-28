@@ -20,7 +20,25 @@ ra-core's `useTranslate` or `<Translate>`.
 | `sheet.tsx` | screen-reader "Close" (`ra.action.close`) |
 | `sidebar.tsx` | the mobile sheet's title and description (`kit.sidebar.title`, `kit.sidebar.description`), "Toggle Sidebar" on the trigger and the rail (`kit.sidebar.toggle`) |
 
-One file has a change of behaviour too. `sidebar.tsx` leaves a key alone whose
-default something else has prevented: its shortcut, Ctrl+B or Cmd+B, is also
-the body editor's bold, and one key press did both
-(`src/components/site-rich-text/SiteRichTextInput.test.tsx`).
+Some files have a change of behaviour too:
+
+- `sidebar.tsx` leaves a key alone whose default something else has prevented:
+  its shortcut, Ctrl+B or Cmd+B, is also the body editor's bold, and one key
+  press did both (`src/components/site-rich-text/SiteRichTextInput.test.tsx`).
+- `dialog.tsx`: a dialog is never higher than the window, and what does not fit
+  scrolls. The kit's `DialogContent` had no greatest height, so the title and
+  the buttons of a long dialog stood outside a low window, where nothing
+  scrolled. Its children and its close button now stand in an element of their
+  own, `data-slot="dialog-scroll"`, which has the padding and the gaps that the
+  popup had, and `useDialogScroll()` of `src/components/dialog-scroll/` for its
+  `ref` and the popup's `initialFocus`. The popup itself does not scroll: that
+  would cut off what a dialog draws outside its own edges, as the in-place
+  sign-in does (`src/auth/SessionExpiryDialog.tsx`)
+  (`src/components/dialog-scroll/dialog-scroll.browser.test.tsx`).
+- `command.tsx`: `CommandDialog`, which no screen uses, takes the padding away
+  from that element, not from the popup.
+- `popover.tsx`: a popover is never higher than its place in the window and
+  scrolls, as the kit's select and menu do (`max-h-(--available-height)`). Its
+  popup has `watchScrollArea` of `src/components/dialog-scroll/` as a `ref`,
+  so that no list scrolls inside a popup that scrolls
+  (`src/resources/pickers.browser.test.tsx`).

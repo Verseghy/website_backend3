@@ -64,6 +64,67 @@ export async function createDraft(page: Page): Promise<number> {
 }
 
 /**
+ * Creates a draft through the API whose body links files of the media library,
+ * so that the library's dialogs name it or count its links.
+ *
+ * @param page - the signed-in page.
+ * @param written - the ids of the posts that the test has written, for
+ *   {@link purgePosts}. The draft's is added before its body is saved, so that
+ *   a refused save leaves no draft behind.
+ * @param links - the addresses that the body links, one paragraph each.
+ * @returns the draft's title.
+ */
+export async function writeLinkingDraft(
+  page: Page,
+  written: number[],
+  links: readonly string[]
+): Promise<string> {
+  // A write with the session cookie needs the admin's origin (ADR 0044).
+  const headers = { Origin: new URL(page.url()).origin }
+  const title = writtenPostTitle()
+  const fields = {
+    title,
+    description: null,
+    date: "2026-12-01",
+    label_ids: [],
+    author_id: null,
+    color: "#1E88E5",
+    featured: false,
+    published: false,
+  }
+  // A new post brings its index image with it (POS-H13).
+  const created = await page.request.fetch("/api/admin/posts", {
+    method: "POST",
+    headers,
+    multipart: {
+      fields: JSON.stringify(fields),
+      file: {
+        name: "kep.gif",
+        mimeType: "image/gif",
+        buffer: await readFile(imageFixture("gif/still.gif")),
+      },
+    },
+  })
+  expect(created.status(), "the draft's create").toBe(201)
+  const { id, version, index_image, images } = (await created.json()) as {
+    id: number
+    version: string
+    index_image: string | null
+    images: string[]
+  }
+  written.push(id)
+  const content = links
+    .map((link, index) => `<p><a href="${link}">Melléklet ${index + 1}</a></p>`)
+    .join("")
+  const saved = await page.request.put(`/api/admin/posts/${id}`, {
+    headers,
+    data: { ...fields, index_image, images, content, version },
+  })
+  expect(saved.status(), "the draft's body").toBe(200)
+  return title
+}
+
+/**
  * Deletes posts for good, whether they are live, in the trash or already
  * gone.
  *

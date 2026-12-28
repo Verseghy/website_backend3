@@ -322,6 +322,23 @@ ADR 0005 (bindings) before changing anything here.
   mutation's result, and nowhere once that is gone: a plain `setQueryData`
   makes the query of a closed form anew and keeps it for minutes
   (`posts/PostLink.tsx`).
+- **Dialogs and popovers in a low window.** `DialogContent` of
+  `src/components/ui/dialog.tsx` is never higher than the window, and its
+  content scrolls as a whole, the title and the buttons with it
+  (`src/components/dialog-scroll/`, which says why they do not stay at the
+  edges). So a dialog needs nothing for it: no height, no scroll area and no
+  fixed footer of its own. A long list may have a height of its own, in which
+  it scrolls while the dialog fits. Give it `in-data-scrolls:max-h-none` beside
+  its `max-h-*`: once the dialog itself scrolls, the list takes its whole
+  length, so that no list scrolls inside a dialog that scrolls. An error in a
+  dialog has `role="alert"`, which also brings it into view. `PopoverContent`
+  ends inside the window too, by the same rules. A list in it that scrolls
+  below an input gets lower first, so that the input stays: both stand in a
+  `flex min-h-0 flex-col in-data-scrolls:shrink-0`, the input has `shrink-0`
+  and the list a `min-h-*` beside the two classes above, as in
+  `src/resources/RecordPicker.tsx`. No scroll area of a dialog or a popover
+  has `overscroll-contain`: under a phone's keyboard, or zoomed in, a finger
+  on it could then no longer move the visible part of the page.
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -1395,7 +1412,10 @@ drags, which jsdom does not have (`src/components/tree/TreeDrag.browser.test.tsx
 the drag and drop of the tree and the layout of its rows), or presses the mouse
 where the layout decides what is under it
 (`src/auth/SessionExpiryDialog.browser.test.tsx`, a
-press beside the in-place sign-in with a popup open behind it). Its tests
+press beside the in-place sign-in with a popup open behind it), or makes the
+window lower than a dialog or a popup
+(`src/components/dialog-scroll/dialog-scroll.browser.test.tsx`, and
+`src/resources/pickers.browser.test.tsx` for the pickers). Its tests
 import `@/index.css` themselves. A test that looks at the page in the middle of
 a drag moves the mouse with the command `mouse` of `vitest.browser.config.ts`,
 twice on the same spot: during a drag, Playwright's Chromium sends `dragover`
