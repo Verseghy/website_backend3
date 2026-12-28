@@ -11,7 +11,7 @@
  */
 import { FileText, Folder, FolderUp } from "lucide-react"
 import { useGetList } from "ra-core"
-import { useState, type ReactElement } from "react"
+import { useRef, useState, type ReactElement } from "react"
 
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaKind } from "@/bindings/MediaKind"
@@ -70,9 +70,12 @@ export function MediaLibraryBrowser({
   const t = useT()
   const [path, setPath] = useState(initialFolder)
   const [refused, setRefused] = useState<ReactElement>()
+  const pathLine = useRef<HTMLParagraphElement>(null)
   const openFolder = (folder: string) => {
     setPath(folder)
     setRefused(undefined)
+    // In a low window the whole dialog scrolls: the new folder starts here.
+    pathLine.current?.scrollIntoView({ block: "nearest" })
   }
   const choose = (file: MediaEntryResponse) => {
     const reason = refuse?.(file)
@@ -92,7 +95,7 @@ export function MediaLibraryBrowser({
   const refusal = error ? refusalMessage(error) : undefined
   return (
     <>
-      <DialogDescription className="break-all">
+      <DialogDescription ref={pathLine} className="break-all">
         {t("media.picker.folder", { path })}
       </DialogDescription>
       {refusal === undefined ? null : (
@@ -103,7 +106,7 @@ export function MediaLibraryBrowser({
         </p>
       )}
       {refused === undefined ? null : <div role="alert">{refused}</div>}
-      <ul className="max-h-[60vh] overflow-y-auto">
+      <ul className="max-h-[60vh] overflow-y-auto in-data-scrolls:max-h-none">
         {path === UPLOADS ? null : (
           <li>
             <Button

@@ -137,7 +137,7 @@ function Purge({ rows }: GlobalTrashButtonsProps) {
         <p className="text-sm">{t("trash.purge.accounts_among")}</p>
       ) : null}
       {isOne ? null : (
-        <ul className="max-h-[40vh] list-disc overflow-y-auto pl-4 text-sm">
+        <ul className="max-h-[40vh] list-disc overflow-y-auto pl-4 text-sm in-data-scrolls:max-h-none">
           {rows.map((row) => (
             <li key={row.id}>{nameOf(row)}</li>
           ))}

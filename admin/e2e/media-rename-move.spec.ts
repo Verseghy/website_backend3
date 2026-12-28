@@ -14,17 +14,17 @@
  * after it (`written-posts.ts`), and so is the event (`written-events.ts`).
  */
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
-import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { createMediaRoot } from "./image-field.ts"
 import { closeNotice } from "./sonner-notices.ts"
 import { purgeEvents, writtenEventTitle } from "./written-events.ts"
-import { purgePosts, writtenPostTitle } from "./written-posts.ts"
+import { purgePosts, writeLinkingDraft } from "./written-posts.ts"
 
 /** The E2E server's `uploads/`, below `settings.media.root`. */
 const UPLOADS = fileURLToPath(
@@ -92,63 +92,6 @@ function address(...below: string[]): string {
 }
 
 /**
- * Writes a draft through the API whose body links `links`, and notes it for
- * the purge.
- *
- * @param page - the signed-in page.
- * @param links - the addresses that the body links.
- * @returns the draft's title.
- */
-async function writeLinkingDraft(
-  page: Page,
-  links: readonly string[]
-): Promise<string> {
-  // A write with the session cookie needs the admin's origin (ADR 0044).
-  const headers = { Origin: new URL(page.url()).origin }
-  const title = writtenPostTitle()
-  const fields = {
-    title,
-    description: null,
-    date: "2026-12-01",
-    label_ids: [],
-    author_id: null,
-    color: "#1E88E5",
-    featured: false,
-    published: false,
-  }
-  // A new post brings its index image with it (POS-H13).
-  const created = await page.request.fetch("/api/admin/posts", {
-    method: "POST",
-    headers,
-    multipart: {
-      fields: JSON.stringify(fields),
-      file: {
-        name: "kep.gif",
-        mimeType: "image/gif",
-        buffer: await readFile(imageFixture("gif/still.gif")),
-      },
-    },
-  })
-  expect(created.status(), "the draft's create").toBe(201)
-  const { id, version, index_image, images } = (await created.json()) as {
-    id: number
-    version: string
-    index_image: string | null
-    images: string[]
-  }
-  written.push(id)
-  const content = links
-    .map((link, index) => `<p><a href="${link}">Melléklet ${index + 1}</a></p>`)
-    .join("")
-  const saved = await page.request.put(`/api/admin/posts/${id}`, {
-    headers,
-    data: { ...fields, index_image, images, content, version },
-  })
-  expect(saved.status(), "the draft's body").toBe(200)
-  return title
-}
-
-/**
  * The records that the server finds for a path, by title.
  *
  * @param page - the signed-in page.
@@ -210,7 +153,7 @@ test("a file and a folder that a post names are renamed and moved after the warn
   page,
 }) => {
   await signIn(page)
-  const title = await writeLinkingDraft(page, [
+  const title = await writeLinkingDraft(page, written, [
     address("Meghívó 1.pdf"),
     address("archív", "Program.pdf"),
   ])

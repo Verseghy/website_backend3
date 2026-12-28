@@ -272,7 +272,7 @@ function ManyReferences({ entries, reads }: ManyReferencesProps) {
           {kept.length === 0 ? null : (
             <>
               <p className="font-medium">{t("media.delete.kept")}</p>
-              <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
+              <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere in-data-scrolls:max-h-none">
                 {kept.map(({ entry, records }) => (
                   <li key={entry.id}>
                     {t("media.delete.kept_entry", { path: entry.id, records })}
@@ -289,7 +289,7 @@ function ManyReferences({ entries, reads }: ManyReferencesProps) {
           ) : (
             <>
               <p className="font-medium">{t("media.delete.references")}</p>
-              <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere">
+              <ul className="max-h-40 list-disc overflow-y-auto pl-5 wrap-anywhere in-data-scrolls:max-h-none">
                 {named.map(({ entry, count }) => (
                   <li key={entry.id}>
                     {t("media.delete.references_entry", {
@@ -385,7 +385,7 @@ function DeleteManyForm({ entries, onDone }: DeleteFormProps) {
   return (
     <form className="grid gap-4" onSubmit={submit}>
       <p className="text-sm">{t("media.delete.consequence_many")}</p>
-      <ul className="max-h-32 list-disc overflow-y-auto pl-5 text-sm wrap-anywhere">
+      <ul className="max-h-32 list-disc overflow-y-auto pl-5 text-sm wrap-anywhere in-data-scrolls:max-h-none">
         {entries.map(({ id }) => (
           <li key={id}>{id}</li>
         ))}

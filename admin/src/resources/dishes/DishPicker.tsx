@@ -633,9 +633,10 @@ function DishSearch({
     }
   }
   return (
-    <div className="flex flex-col gap-2 p-1">
+    <div className="flex min-h-0 flex-col gap-2 p-1 in-data-scrolls:shrink-0">
       <Input
         ref={input}
+        className="shrink-0"
         role="combobox"
         aria-label={t("app.form.picker.search")}
         aria-autocomplete="list"
@@ -693,7 +694,14 @@ function DishSearch({
         role="listbox"
         aria-label={t("app.form.picker.offered")}
         aria-busy={isFilling || isCreating}
-        className={cn("max-h-80 overflow-y-auto", isStale && "opacity-50")}
+        className={cn(
+          // In a low window the list gets shorter and the input stays, down to
+          // the height of three entries. Where that is still too much, the
+          // whole popup scrolls instead, and the list in it does not.
+          "max-h-80 overflow-y-auto in-data-scrolls:max-h-none",
+          entries.length < 3 ? "shrink-0" : "min-h-24",
+          isStale && "opacity-50"
+        )}
       >
         {groups.map((group) => (
           <div

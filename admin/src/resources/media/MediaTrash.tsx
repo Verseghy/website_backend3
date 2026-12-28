@@ -139,7 +139,7 @@ function Purge({ rows }: ItemButtonsProps) {
       step={step}
     >
       {isOne ? null : (
-        <ul className="max-h-[40vh] list-disc overflow-y-auto pl-4 text-sm wrap-anywhere">
+        <ul className="max-h-[40vh] list-disc overflow-y-auto pl-4 text-sm wrap-anywhere in-data-scrolls:max-h-none">
           {rows.map((row) => (
             <li key={row.recordId}>{trashRowLabel(row)}</li>
           ))}

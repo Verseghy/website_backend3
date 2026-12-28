@@ -181,7 +181,7 @@ interface ReferenceListProps {
   readonly references: readonly MediaReferenceResponse[]
   /**
    * Whether another list stands beside it: each then scrolls in half the
-   * height, so that the dialog, which does not scroll, stays as high.
+   * height, so that the dialog stays as high.
    */
   readonly half?: boolean
 }
@@ -197,7 +197,7 @@ function ReferenceList({ references, half = false }: ReferenceListProps) {
   return (
     <ul
       className={cn(
-        "list-disc overflow-y-auto pl-5 wrap-anywhere",
+        "list-disc overflow-y-auto pl-5 wrap-anywhere in-data-scrolls:max-h-none",
         half ? "max-h-20" : "max-h-40"
       )}
     >

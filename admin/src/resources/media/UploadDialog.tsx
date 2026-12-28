@@ -99,7 +99,7 @@ export function UploadDialog({ run, answer, close }: Omit<Uploads, "start">) {
               total: run.files.length,
             })}
           </p>
-          <ul className="grid max-h-64 gap-2 overflow-y-auto">
+          <ul className="grid max-h-64 gap-2 overflow-y-auto in-data-scrolls:max-h-none">
             {run.files.map((file, index) => (
               // Two chosen files may share a name; the order never changes.
               <li key={index} className="grid wrap-anywhere">
