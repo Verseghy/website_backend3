@@ -28,16 +28,26 @@
  * uses them is covered. {@link wholeOrNothing} is the guard itself, also for a
  * chain of our own (Tab in a table, `site-table.ts`).
  *
- * The guard first runs the command on a copy of the state. It does not ask
- * `can()`, which answers no where the command works: `can()` changes nothing,
- * so the second step of `toggleList` there still finds the heading that the
- * first one would have made a paragraph.
+ * The guard first runs the command on a copy of the state, and `can()` gets its
+ * answer from the same run. So the toolbar's buttons for the lists and the
+ * headings are open exactly where they have an effect (research: DECISIONS R97
+ * (D458)). TipTap's own answer to `can()` differs from what the command does,
+ * because nothing is changed for it: the second step of `toggleList` still
+ * finds the heading that the first one would have made a paragraph, so the
+ * answer was no where the command works, and `liftListItem` does not come to
+ * the step that fails, so it was yes where the command gives up.
+ *
+ * A list over a text with an image in it stays impossible, by the maintainer's
+ * decision (research: DECISIONS R97 (D459)): nothing happens, and the buttons
+ * are off.
  */
 import type { Command, RawCommands } from "@tiptap/core"
 import { CommandManager, commands, Extension, getNodeType } from "@tiptap/core"
 import type { NodeType } from "@tiptap/pm/model"
 import type { Transaction } from "@tiptap/pm/state"
 import { EditorState } from "@tiptap/pm/state"
+
+import { thinSelection } from "./thin-selection"
 
 /** Whether a transaction did a command's work, whatever its steps answered. */
 type IsDone = (tr: Transaction) => boolean
@@ -47,39 +57,46 @@ type IsDone = (tr: Transaction) => boolean
  * the document nor the selection, and so leaves no undo step.
  *
  * @param command - the command. It runs twice when it succeeds, so it must do
- *   the same each time and change nothing but its transaction.
+ *   the same each time and change nothing but its transaction. If `can()` is
+ *   asked about it, it must also fit `thinSelection`, on which it is tried
+ *   then.
  * @param isDone - a second opinion on a command that answered `false`: `true`
  *   when its transaction holds the asked change all the same. Default: the
  *   command's own answer counts.
- * @returns the command, which answers whether the work was done. For `can()`,
- *   which changes nothing, the command answers as before.
+ * @returns the command, which answers whether the work was done, and for
+ *   `can()` whether it would be and the document would differ after it.
  */
 export function wholeOrNothing(
   command: Command,
   isDone: IsDone = () => false
 ): Command {
   return (props) => {
-    if (!props.dispatch) {
-      return command(props)
-    }
-    const { editor, tr } = props
+    const { editor, tr, dispatch } = props
     // From the transaction, not from the editor: in a chain, the steps before
     // this one are in it already. The plugins are left out, as TipTap does for
     // its typing rules: a command of the schema reads none of them.
+    const { doc, selection } = dispatch
+      ? tr
+      : thinSelection(tr.doc, tr.selection)
     const state = EditorState.create({
-      doc: tr.doc,
-      selection: tr.selection,
+      doc,
+      selection,
       storedMarks: tr.storedMarks,
     })
     const trial = state.tr
     const answer = command(
       new CommandManager({ editor, state }).buildProps(trial)
     )
-    if (!answer && !isDone(trial)) {
-      return false
+    const works = answer || isDone(trial)
+    if (!dispatch) {
+      // A bullet list that is selected as a whole is taken apart and made
+      // again: the command says yes, and nothing is different.
+      return works && !trial.doc.eq(doc)
     }
-    command(props)
-    return true
+    if (works) {
+      command(props)
+    }
+    return works
   }
 }
 

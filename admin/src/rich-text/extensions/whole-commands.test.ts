@@ -7,7 +7,9 @@
  * The second half goes over bodies of every kind with the same selections in
  * two editors, the site's and one without the guard: a key that the editor
  * does not take leaves everything as it was, and one that works does what
- * TipTap does.
+ * TipTap does. The last part asks what the toolbar asks (`can()`), over every
+ * committed body: a yes is a change of the document, and a no is none. That
+ * the buttons ask it is `src/components/site-rich-text/SiteToolbar.test.tsx`.
  */
 import { Editor, getExtensionField } from "@tiptap/core"
 import { closeHistory, redoDepth, undoDepth } from "@tiptap/pm/history"
@@ -19,7 +21,16 @@ import {
   Selection,
   TextSelection,
 } from "@tiptap/pm/state"
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest"
+import { CellSelection } from "@tiptap/pm/tables"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest"
 
 import { loadDocument } from "../load-document"
 import { CONTENT_V1_POLICY } from "../policy"
@@ -29,8 +40,15 @@ import { WholeCommands, wholeOrNothing } from "./whole-commands"
 import {
   CANONICAL_BODIES,
   MEDIA_BODIES,
+  MEDIA_INPUTS,
+  TABLE_INPUTS,
   TABLE_SHAPES,
 } from "@/test/editor-fixtures"
+import {
+  normaliserOutputs,
+  regressionFixtures,
+  storedHtmlHarness,
+} from "@/test/stored-html"
 
 const IMAGE = MEDIA_BODIES.image
 const TABLE = TABLE_SHAPES["header-row"]
@@ -226,6 +244,7 @@ describe("a command that cannot do its whole work", () => {
     expect(stored()).toContain("<p>második</p>")
   })
 
+  // It stays so by the maintainer's decision (research: DECISIONS R97 (D459)).
   it("answers no to the toolbar, whose button is off", () => {
     load(NEWS)
     select(everything)
@@ -251,7 +270,8 @@ describe("a command that cannot do its whole work", () => {
     expect(stored()).toBe(`${NEWS.replace("Hírek", "Friss Hírek")}<p>első</p>`)
   })
 
-  // `can()` answers no here, so a guard that asked it would lose these.
+  // TipTap's own `can()` answers no here, so a guard that asked it would lose
+  // these. The site's answers from the guard's trial run.
   it.each<[string, string, Select, string, string]>([
     [
       "a list of a heading",
@@ -291,6 +311,14 @@ describe("a command that cannot do its whole work", () => {
   ])("still makes %s", (_name, html, selection, key, expected) => {
     loadDocument(editor, html)
     select(selection)
+    const asked: Partial<Record<string, () => boolean>> = {
+      "Mod-Shift-8": () => editor.can().toggleBulletList(),
+      "Mod-Shift-7": () => editor.can().toggleOrderedList(),
+      "Mod-Alt-0": () => editor.can().setParagraph(),
+      "Mod-Alt-2": () => editor.can().toggleHeading({ level: 2 }),
+    }
+    expect(asked[key]?.() ?? true).toBe(true)
+    expect(stored()).toBe(html)
     expect(press(editor, key)).toBe(true)
     expect(stored()).toBe(expected)
     expect(undoDepth(editor.state)).toBe(1)
@@ -329,14 +357,31 @@ describe("wholeOrNothing", () => {
   afterAll(() => editor.destroy())
   beforeEach(() => loadDocument(editor, "<p>szó</p>"))
 
-  it("lets can() ask the command itself, once", () => {
-    const asked: boolean[] = []
-    const command = wholeOrNothing(({ dispatch }) => {
-      asked.push(dispatch !== undefined)
+  it("answers can() from one trial run, and changes nothing", () => {
+    const before = editor.state
+    const trials: boolean[] = []
+    const ask = (answer: boolean, isDone?: () => boolean) =>
+      editor.can().command(
+        wholeOrNothing(({ tr, dispatch }) => {
+          trials.push(dispatch !== undefined)
+          tr.insertText("új", 1)
+          return answer
+        }, isDone)
+      )
+    expect(ask(true)).toBe(true)
+    expect(ask(false)).toBe(false)
+    expect(ask(false, () => true)).toBe(true)
+    expect(trials).toEqual([true, true, true])
+    expect(editor.state).toBe(before)
+  })
+
+  it("answers no to can() when the document would be the same after it", () => {
+    const same = wholeOrNothing(({ tr }) => {
+      tr.insertText("szó", 1, 4)
       return true
     })
-    expect(editor.can().command(command)).toBe(true)
-    expect(asked).toEqual([false])
+    expect(editor.can().command(same)).toBe(false)
+    expect(editor.commands.command(same)).toBe(true)
   })
 
   it("takes the marks that the next text gets into account", () => {
@@ -519,4 +564,77 @@ describe("the keys over bodies of every kind", () => {
       }
     }
   )
+})
+
+/** Every committed body, by the name of its fixture. */
+function committedBodies(): [string, string][] {
+  return [
+    ...Object.entries(BODIES),
+    ...[CANONICAL_BODIES, TABLE_SHAPES, TABLE_INPUTS].flatMap(Object.entries),
+    ...[MEDIA_BODIES, MEDIA_INPUTS].flatMap(Object.entries),
+    ...regressionFixtures().map(({ name, output }) => [name, output]),
+    ...normaliserOutputs().map(({ name, html }) => [name, html]),
+  ] as [string, string][]
+}
+
+/** Each selection of a table's first cell with another one of its cells. */
+function cellSelectionsOf(doc: ProseMirrorNode): Selection[] {
+  const [table] = positions(doc, "table")
+  if (table === undefined) {
+    return []
+  }
+  const cells: number[] = []
+  doc.nodeAt(table)!.descendants((node, position) => {
+    const isCell = ["tableCell", "tableHeader"].includes(node.type.name)
+    if (isCell) {
+      cells.push(table + 1 + position)
+    }
+    return !isCell
+  })
+  return cells.map((cell) => CellSelection.create(doc, cells[0], cell))
+}
+
+describe("the toolbar's question over every committed body", () => {
+  // No page is needed, and without one the many documents are not drawn.
+  const editor = new Editor({
+    element: null,
+    extensions: siteExtensions({ policy: CONTENT_V1_POLICY }),
+  })
+  /** The bodies, but one of those that differ in texts and addresses alone. */
+  const docs = new Map<string, { name: string; doc: ProseMirrorNode }>()
+  beforeAll(() => {
+    const harness = storedHtmlHarness()
+    for (const [name, html] of committedBodies()) {
+      const doc = editor.schema.nodeFromJSON(harness.load(html).toJSON())
+      const blocks = doc.toString().replace(/"[^"]*"/g, '""')
+      if (!docs.has(blocks)) {
+        docs.set(blocks, { name, doc })
+      }
+    }
+    harness.destroy()
+  })
+  afterAll(() => editor.destroy())
+
+  it.each<[string, (commands: Editor["commands"]) => boolean]>([
+    ["bullet list", (commands) => commands.toggleBulletList()],
+    ["numbered list", (commands) => commands.toggleOrderedList()],
+    ["heading", (commands) => commands.toggleHeading({ level: 2 })],
+  ])("is answered with what the command does: %s", (_name, run) => {
+    const answers = { yes: 0, no: 0 }
+    for (const { name, doc } of docs.values()) {
+      for (const selection of [
+        ...selectionsOf(doc),
+        ...cellSelectionsOf(doc),
+      ]) {
+        editor.view.updateState(EditorState.create({ doc, selection }))
+        const can = run(editor.can())
+        run(editor.commands)
+        const place = `${name} from ${selection.from} to ${selection.to}`
+        expect(can, place).toBe(!editor.state.doc.eq(doc))
+        answers[can ? "yes" : "no"]++
+      }
+    }
+    expect(answers.yes).toBeGreaterThan(100)
+    expect(answers.no).toBeGreaterThan(100)
+  })
 })
