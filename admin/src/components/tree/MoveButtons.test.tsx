@@ -17,7 +17,6 @@
  * over the whole admin is tested in `src/resources/menu-items/MenuTree.test.tsx`,
  * the move itself in `./tree-moves.test.ts` and on the server.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
@@ -33,10 +32,13 @@ import { Route, Routes } from "react-router-dom"
 import { describe, expect, it, vi } from "vitest"
 
 import { refusalError } from "@/api/error-envelope"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import type { TreeMoveParams } from "@/data-provider/tree-methods"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { accessChecksAnswered } from "@/test/access-checks"
+import { overtakenRead } from "@/test/overtaken-read"
+import { settled } from "@/test/saved-form"
 
 import type { TreeRecord } from "./tree-model"
 import { treeQueryKey } from "./tree-queries"
@@ -210,7 +212,7 @@ function mountTree({
       return answer.promise
     }
   )
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   render(
     <TestMemoryRouter initialEntries={[entry]}>
       <CoreAdminContext
@@ -411,6 +413,34 @@ describe("MoveButtons", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "„B” új helye: 3. a(z) 3 közül."
     )
+  })
+
+  it("keep the server's tree when a read that was asked before the move is answered after it, and read the node's history again", async () => {
+    const { moves, holdReads, heldReads, queryClient } = mountTree({
+      entry: "/probes/4",
+    })
+    const down = await findMove(DOWN)
+    const history = overtakenRead(queryClient, [
+      RESOURCE,
+      "history",
+      "4",
+      "getActivity",
+    ])
+    await userEvent.click(down)
+    holdReads()
+    // As a page does that is opened while the move is on its way.
+    void queryClient.refetchQueries({ queryKey: treeQueryKey(RESOURCE) })
+    await waitFor(() => expect(heldReads).toHaveLength(1))
+    moves[0].answer.resolve({ data: renumbered(PROBES, [1, 5, 4]) })
+    await waitFor(() => {
+      expect(screen.getByRole("status")).not.toBeEmptyDOMElement()
+    })
+    await history.expectNewAnswer()
+    heldReads[0].resolve({ data: [...PROBES] })
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    await settled()
+    expect(await shownOrder()).toEqual(["A", "A1", "A2", "C", "B"])
+    expect(heldReads).toHaveLength(1)
   })
 
   it("give the focus back to the pressed button when its node goes down and can go further", async () => {

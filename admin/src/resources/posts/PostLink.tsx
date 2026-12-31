@@ -46,6 +46,7 @@ import { Confirm } from "@/components/admin/confirm"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { replaceCached } from "@/data-provider/admin-query-client"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
@@ -123,24 +124,21 @@ function usePostLink(post: PostResponse) {
  * Puts a draft's new link in the place of the old one in the form that shows
  * the post now: the one that asked for it, or one that was opened since.
  *
- * Without such a form it goes nowhere: `setQueryData` would make the query
- * anew, and keep the link for react-query's five minutes.
+ * Without such a form it goes nowhere: the cache would make the query anew,
+ * and keep the link for react-query's five minutes.
  *
  * @param queryClient - ra-core's query client.
  * @param post - the draft, as the form that asked for the link had it.
  * @param link - the new link.
  */
-async function showNewLink(
+function showNewLink(
   queryClient: QueryClient,
   post: PostResponse,
   link: PostLinkResponse
-): Promise<void> {
-  const filters = { queryKey: linkKey(post), exact: true }
-  // A form that was opened just now may still be reading the link, and the
-  // server may have read the old one: that answer must not come after this one.
-  await queryClient.cancelQueries(filters)
-  if (queryClient.getQueryCache().find(filters)?.isActive()) {
-    queryClient.setQueryData(filters.queryKey, link)
+): void {
+  const queryKey = linkKey(post)
+  if (queryClient.getQueryCache().find({ queryKey })?.isActive()) {
+    replaceCached(queryClient, queryKey, link)
   }
 }
 
@@ -259,7 +257,7 @@ function RegenerateButton({ post }: { readonly post: PostResponse }) {
       )
       const link = answered(data)
       if (link !== null) {
-        await showNewLink(queryClient, post, link)
+        showNewLink(queryClient, post, link)
       }
       return link !== null
     },

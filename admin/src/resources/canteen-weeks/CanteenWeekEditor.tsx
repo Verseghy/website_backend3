@@ -80,6 +80,7 @@ import { Confirm } from "@/components/admin/confirm"
 import { Button } from "@/components/ui/button"
 import { DialogDescription } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table"
+import { replaceCached } from "@/data-provider/admin-query-client"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { isRecord } from "@/data-provider/list-handlers"
 import { isRecordChanged } from "@/data-provider/stale-save"
@@ -342,7 +343,7 @@ function useWeekSave(week: CanteenWeekResponse) {
       form.current?.reset(
         weekValuesAfterSave(data, request, form.current.getValues())
       )
-      queryClient.setQueryData(queryKey, data)
+      replaceCached(queryClient, queryKey, data)
       // The single-day form and the days' list read the days afresh.
       void queryClient.invalidateQueries({
         queryKey: [CANTEEN_DAYS_RESOURCE],

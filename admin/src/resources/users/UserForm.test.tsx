@@ -10,7 +10,6 @@
  * `tests/requests/admin_users_grants.rs`, and `e2e/user-forms.spec.ts` against
  * backend3).
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -27,6 +26,7 @@ import type { Permission } from "@/bindings/Permission"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import type { Role } from "@/bindings/Role"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -34,6 +34,7 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { refusal } from "@/test/labels-admin"
+import { held, settled } from "@/test/saved-form"
 
 /** An invented account with every account action that has a route. */
 const ME: MeResponse = {
@@ -124,12 +125,19 @@ const { help } = hu.resources.users
  * @returns the memory router, the query client, the saves received so far,
  *   each as its method and path and its parsed body, and the session, whose
  *   `me` a test replaces when the signed-in account changes on the server,
- *   `anna` for another state of her account, and `firstRoles` for other roles
- *   in revision 1.
+ *   `anna` for another state of her account, `firstRoles` for other roles
+ *   in revision 1, and `meReleased` for what the answers to the reads of
+ *   `me` that are asked from then on wait for. Such an answer says what `me`
+ *   was when it was asked.
  */
 function mount(entry: string, refuse?: () => Response, me = ME) {
   const saves: [string, unknown][] = []
-  const session = { me, anna: ANNA, firstRoles: [] as readonly Role[] }
+  const session = {
+    me,
+    anna: ANNA,
+    firstRoles: [] as readonly Role[],
+    meReleased: Promise.resolve(),
+  }
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
@@ -142,8 +150,11 @@ function mount(entry: string, refuse?: () => Response, me = ME) {
         : Response.json(user, { status: method === "POST" ? 201 : 200 })
     }
     switch (path.replace(/^\/users\/[78]/, "/users/{id}")) {
-      case "/auth/me":
-        return Response.json(session.me)
+      case "/auth/me": {
+        const answer = Response.json(session.me)
+        await session.meReleased
+        return answer
+      }
       case "/users":
         return Response.json({ data: [ANNA, OWN], total: 2 })
       case "/users/{id}":
@@ -161,7 +172,7 @@ function mount(entry: string, refuse?: () => Response, me = ME) {
   })
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
   const router = createMemoryRouter(
     adminRoutes(
@@ -629,6 +640,60 @@ describe("editing one's own account", () => {
       expect(saves).toHaveLength(1)
     }
   )
+
+  it.each([save_and_back, save_and_edit])(
+    "shows one's new name after „%s” when the page's own read is answered last",
+    async (button) => {
+      const { router, saves, session } = mount("/admin/users")
+      await waitFor(() => {
+        expect(userMenu()).toHaveTextContent("PK")
+      })
+      const opening = held<void>()
+      session.meReleased = opening.promise
+      await act(() => router.navigate("/admin/users/8"))
+      const name = await nameInput()
+      await userEvent.clear(name)
+      await userEvent.type(name, "Új Név")
+      session.me = { ...ME, name: "Új Név" }
+      session.meReleased = Promise.resolve()
+      await click(button)
+      await waitFor(() => {
+        expect(saves).toHaveLength(1)
+      })
+      await settled()
+      opening.letGo()
+      await settled()
+      await waitFor(() => {
+        expect(userMenu()).toHaveTextContent("ÚN")
+      })
+    }
+  )
+
+  it("shows the name of the last of two saves when the read after the first is answered last", async () => {
+    const { saves, session } = mount("/admin/users/8")
+    const name = await nameInput()
+    const saveAs = async (value: string) => {
+      const count = saves.length
+      await userEvent.clear(name)
+      await userEvent.type(name, value)
+      session.me = { ...ME, name: value }
+      await click(save_and_edit)
+      await waitFor(() => {
+        expect(saves).toHaveLength(count + 1)
+      })
+      await settled()
+    }
+    const afterFirst = held<void>()
+    session.meReleased = afterFirst.promise
+    await saveAs("Egy Név")
+    session.meReleased = Promise.resolve()
+    await saveAs("Két Név")
+    afterFirst.letGo()
+    await settled()
+    await waitFor(() => {
+      expect(userMenu()).toHaveTextContent("KN")
+    })
+  })
 
   it("shows the server's refusal at the address", async () => {
     // The address was changed in another tab since the form opened.

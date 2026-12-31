@@ -324,6 +324,30 @@ describe("„Törlés” on an edit page", () => {
     })
   })
 
+  it("brings the label back into the list whose first answer is still on its way", async () => {
+    // The read that is given up ends in an `AbortError`, which ra-core logs
+    // here alone: jsdom's `DOMException` is not Node's.
+    expectLoggedRejection()
+    const { api } = mount("/admin/labels/2")
+    await userEvent.click(await screen.findByRole("button", { name: DELETE }))
+    // The page that the delete leads to asks for the list before the undo, and
+    // is answered after it.
+    const olderAnswer = api.holdNextRead("/labels")
+    await confirm(DELETE)
+    await waitFor(() => expect(api.listQueries()).toHaveLength(1))
+    await undo()
+    await screen.findByText("Visszaállítva: „Sport”.")
+    expect(api.steps).toEqual(["DELETE /labels/2", "POST /labels/2/restore"])
+    olderAnswer()
+    await rowOf("Hírek")
+    await rowOf("Sport")
+    expect(api.listQueries()).toHaveLength(2)
+    // No notice says that a read failed.
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({ title: "Visszaállítva: „Sport”." }),
+    ])
+  })
+
   it("leaves no form open on the copy that the list of the trash has cached", async () => {
     expectLoggedRejection()
     const { router, queryClient } = mount("/admin/labels/2")

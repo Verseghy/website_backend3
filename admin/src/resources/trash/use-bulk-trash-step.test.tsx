@@ -1,13 +1,12 @@
 /**
  * What `useBulkTrashStep` does that the „Lomtár” screen cannot show: a step
  * that ended in a sign-out is not reported as done, and no page that is
- * opened next starts from what was cached before the step. The screen is in
- * `global-trash.test.tsx`, and the delete of a list's selected rows in
+ * opened next starts from what was cached before the step, or keeps what it
+ * asked for before the step. The screen is in `global-trash.test.tsx`, and the delete of a list's selected rows in
  * `delete-selected.test.tsx`. Also the names that the steps' questions and
  * notices give a record, `trashRowLabel` and `useTrashRowName`, for every
  * kind of label (research: DECISIONS R66 (D304)).
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import fc from "fast-check"
 import {
@@ -20,9 +19,11 @@ import {
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { createI18nProvider } from "@/i18n/provider"
 import { CANTEEN_DAYS_RESOURCE } from "@/resources/canteen-days/canteen-day-handlers"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import {
   trashRowLabel,
@@ -54,7 +55,7 @@ function renderRestore(
   restoreMany: () => Promise<{ data: TrashStepOutcome[] }>,
   authProvider?: AuthProvider
 ) {
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const { result } = renderHook(
     () => ({
       step: useBulkTrashStep({
@@ -146,6 +147,28 @@ describe("useBulkTrashStep", () => {
     }
     for (const queryKey of kept) {
       expect(queryClient.getQueryData(queryKey)).toBe("a gyorsítótárból")
+    }
+  })
+
+  it("reads what is on its way again", async () => {
+    const { result, queryClient } = renderRestore(async () => ({
+      data: [
+        { resource: "labels", id: 2, refusal: null },
+        { resource: "labels", id: 3, refusal: null },
+      ],
+    }))
+    const pages = [
+      overtakenRead(queryClient, ["trash", "getList", { filter: {} }]),
+      overtakenRead(queryClient, ["labels", "getList", { filter: {} }]),
+      overtakenRead(queryClient, ["labels", "getMany", { ids: ["2"] }]),
+    ]
+    const onOver = vi.fn()
+    act(() => {
+      result.current.step.take(onOver)
+    })
+    await waitFor(() => expect(onOver).toHaveBeenCalledWith(true))
+    for (const page of pages) {
+      await page.expectNewAnswer()
     }
   })
 })

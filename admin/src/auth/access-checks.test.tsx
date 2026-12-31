@@ -6,7 +6,7 @@
  * `./access-checks.ts` relies on: a ra-core release that renames it fails
  * here.
  */
-import { QueryClient } from "@tanstack/react-query"
+import type { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import {
   CoreAdminContext,
@@ -18,8 +18,10 @@ import {
 import { describe, expect, it, vi } from "vitest"
 
 import type { MeResponse } from "@/bindings/MeResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import { CAN_ACCESS_QUERY_KEY, invalidateAccessChecks } from "./access-checks"
 import { createAuthProvider } from "./auth-provider"
@@ -114,7 +116,7 @@ describe("invalidateAccessChecks", () => {
           headers: { "Content-Type": "application/json" },
         })
     )
-    const queryClient = new QueryClient()
+    const queryClient = createAdminQueryClient()
     const sessionExpiry = createSessionExpiry()
     const authProvider = createAuthProvider({
       apiBaseUrl: "/api/admin",
@@ -145,6 +147,16 @@ describe("invalidateAccessChecks", () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  it("asks a question again that is on its way", async () => {
+    const queryClient = createAdminQueryClient()
+    const question = overtakenRead(queryClient, [
+      ...CAN_ACCESS_QUERY_KEY,
+      { resource: "probes", action: "edit" },
+    ])
+    await invalidateAccessChecks(queryClient)
+    await question.expectNewAnswer()
+  })
+
   it("leaves the cached answers alone without it", async () => {
     // The control: without onAccessChange the mounted hooks keep what they
     // were told, which is why main.tsx passes it.
@@ -152,7 +164,7 @@ describe("invalidateAccessChecks", () => {
     const fetch = vi.fn<typeof globalThis.fetch>(
       async () => new Response(JSON.stringify(me), { status: 200 })
     )
-    const queryClient = new QueryClient()
+    const queryClient = createAdminQueryClient()
     const sessionExpiry = createSessionExpiry()
     const authProvider = createAuthProvider({
       apiBaseUrl: "/api/admin",

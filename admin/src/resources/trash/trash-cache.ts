@@ -7,9 +7,13 @@
  * records of every type, so it counts as a list of each resource. A tree
  * (`src/components/tree/tree-queries.ts`, the menu items') is a list read
  * whole: a delete or a restore changes the places of the other records in
- * it, so it is read again too.
+ * it, so it is read again too. A page that is made of the records of another
+ * resource, such as the canteen's week, is read again while it shows nothing
+ * yet (`madeOf` of `src/data-provider/admin-query-client.ts`).
  */
 import type { QueryClient } from "@tanstack/react-query"
+
+import { readFirstReadsAgain } from "@/data-provider/admin-query-client"
 
 import { TRASH_RESOURCE } from "./global-trash-handlers"
 
@@ -38,6 +42,7 @@ export async function readListsAgain(
       queryClient.removeQueries({ queryKey, type: "inactive" })
       reads.push(queryClient.invalidateQueries({ queryKey }))
     }
+    reads.push(readFirstReadsAgain(queryClient, resource))
   }
   await Promise.all(reads)
 }

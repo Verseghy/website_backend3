@@ -13,7 +13,6 @@
  * copy's edit form the list is still on the screen, for as long as React needs
  * to render that form. No test waits for a slow moment.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
@@ -36,12 +35,14 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { PageResponse } from "@/bindings/PageResponse"
 import { Notification } from "@/components/admin/notification"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { refusal } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import { PageList } from "./PageList"
 
@@ -94,8 +95,8 @@ const CLONE = hu.ra.action.clone
  *
  * @param options - `access`: the account's actions on pages, every one of
  *   them by default; `refuse`: the answer to the copy, if it is refused.
- * @returns the memory router, and the writes received so far, each as its
- *   method and path and its body as sent.
+ * @returns the memory router, the writes received so far, each as its method
+ *   and path and its body as sent, and the query client.
  */
 async function mount({
   access = ["list", "show", "create", "edit", "history"],
@@ -141,6 +142,7 @@ async function mount({
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = createAdminQueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -150,7 +152,7 @@ async function mount({
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -161,7 +163,7 @@ async function mount({
   )
   render(<RouterProvider router={router} />)
   await screen.findByText("Menza")
-  return { router, writes }
+  return { router, writes, queryClient }
 }
 
 /** The list's one row, below its header. */
@@ -271,6 +273,18 @@ describe("„Másolat készítése”", () => {
       ).toBeEnabled()
     }
   )
+
+  it("reads a list that is on its way again", async () => {
+    const { queryClient, router } = await mount()
+    const list = overtakenRead(queryClient, ["pages", "getList", {}])
+    await userEvent.click(
+      await within(sourceRow()).findByRole("button", { name: CLONE })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/pages/8")
+    })
+    await list.expectNewAnswer()
+  })
 
   it("is not offered to an account that may not create pages", async () => {
     await mount({ access: ["list", "show", "edit"] })

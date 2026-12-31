@@ -2,7 +2,6 @@
  * The whole admin over one sample record of every resource, for the tests that
  * go through all its forms or lists.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { cleanup, render, waitFor } from "@testing-library/react"
 import { useResourceDefinitions } from "ra-core"
 import { Route, RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -14,6 +13,7 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
@@ -248,7 +248,7 @@ export function mountWholeAdmin(
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={createAdminQueryClient()}
         sourceCommit={undefined}
         developmentRoutes={
           <Route path={PROBE_PATH} element={<ScreenProbe />} />

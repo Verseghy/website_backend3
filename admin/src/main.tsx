@@ -8,7 +8,6 @@
 import { lazy, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { Route, RouterProvider } from "react-router-dom"
-import { QueryClient } from "@tanstack/react-query"
 import { I18nContextProvider } from "ra-core"
 
 import "./index.css"
@@ -16,6 +15,7 @@ import { AdminApp } from "@/App"
 import { invalidateAccessChecks } from "@/auth/access-checks"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { shouldReportMissingKeys } from "@/i18n/report-missing-keys"
@@ -57,9 +57,10 @@ const dataProvider = createDataProvider({
 })
 // ra-core's react-query client, made here so the auth provider can ask it to
 // re-ask its cached access questions when the account's access changed
-// (ADR 0007 §7, `src/auth/access-checks.ts`). The defaults are the ones
-// ra-core would choose itself.
-const queryClient = new QueryClient()
+// (ADR 0007 §7, `src/auth/access-checks.ts`), and because ra-core's own would
+// keep an answer that is older than the write that ended meanwhile
+// (`src/data-provider/admin-query-client.ts`).
+const queryClient = createAdminQueryClient()
 const authProvider = createAuthProvider({
   apiBaseUrl: "/api/admin",
   fetch: browserFetch,

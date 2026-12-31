@@ -21,10 +21,11 @@
  * label in `usage`, before and apart from the refusal of `refuseNext`,
  * which a test aims at the delete that the question leads to;
  * `refuseNextUsage` refuses the next such read and `holdNextUsage` holds it
- * back. Every Hungarian key a screen looks up must exist: the test setup
- * fails a test on a missing one.
+ * back. `holdNextRead` holds the answer to any other read back, which the
+ * stub makes before that: it says what was stored when the read was asked.
+ * Every Hungarian key a screen looks up must exist: the test setup fails a
+ * test on a missing one.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render } from "@testing-library/react"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { vi } from "vitest"
@@ -47,6 +48,7 @@ import type { TrashRecordRef } from "@/bindings/TrashRecordRef"
 import type { TrashRecordResponse } from "@/bindings/TrashRecordResponse"
 import type { TrashStepRequest } from "@/bindings/TrashStepRequest"
 import type { UpdateRequest } from "@/bindings/UpdateRequest"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
@@ -195,6 +197,9 @@ export class FakeLabelsApi {
   /** What the next save or step waits for, if a test holds it. */
   private hold: Promise<void> | undefined
 
+  /** What the answer to the next read of a path waits for, by the path. */
+  private readonly readHolds = new Map<string, Promise<void>>()
+
   /** How many versions the fake has given so far. */
   private versions = 0
 
@@ -209,6 +214,21 @@ export class FakeLabelsApi {
 
   /** The `fetch` stub both providers call. */
   readonly fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const { pathname } = new URL(String(input), "https://backend3.example")
+    const path = pathname.replace(/^\/api\/admin/, "")
+    const isRead = (init?.method ?? "GET") === "GET"
+    const hold = isRead ? this.readHolds.get(path) : undefined
+    if (hold !== undefined) {
+      this.readHolds.delete(path)
+    }
+    // Made before the wait, as the server does whose answer is slow to come.
+    const answer = await this.answer(input, init)
+    await hold
+    return answer
+  })
+
+  /** Answers a request from what is stored now. */
+  private readonly answer: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
     const path = url.pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
@@ -327,7 +347,7 @@ export class FakeLabelsApi {
       return json(200, this.labels[index])
     }
     return refusal(404, "not_found")()
-  })
+  }
 
   /**
    * @param labels - the labels stored at the start, with the ids 1, 2, …;
@@ -412,6 +432,25 @@ export class FakeLabelsApi {
     this.hold = new Promise((resolve) => {
       letGo = resolve
     })
+    return () => letGo()
+  }
+
+  /**
+   * Holds the answer to the next `GET` of a path back. It is made at once, so
+   * it says what was stored when the read was asked, and a read that is
+   * cancelled gets it too: this `fetch` ends no request.
+   *
+   * @param path - the path below the API's base path, as in `/labels`.
+   * @returns lets the answer go.
+   */
+  holdNextRead(path: string): () => void {
+    let letGo = () => {}
+    this.readHolds.set(
+      path,
+      new Promise((resolve) => {
+        letGo = resolve
+      })
+    )
     return () => letGo()
   }
 
@@ -646,7 +685,7 @@ export function mountLabelsAdmin(
   me: MeResponse = LABEL_EDITOR
 ) {
   const api = new FakeLabelsApi(labels, me)
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const router = createMemoryRouter(

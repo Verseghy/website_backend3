@@ -155,6 +155,9 @@
  *   the same rule for a wrong current password. It keeps the saved account,
  *   so that the in-place sign-in signs in with the new address, and a read
  *   of `/auth/me` that was on its way meanwhile never brings the old one back.
+ * - `dropAccountReads` does the same for a change of the own account that the
+ *   provider does not send itself, such as a save in „Felhasználók”: the
+ *   read that follows it is a request of its own (`use-own-identity.ts`).
  * - `startTotp`, `confirmTotp` and `disableTotp` turn two-factor sign-in on
  *   and off on the same page (ADR 0006 §6). A start answers the new secret
  *   once, and the provider keeps none of it. Turning it on or off ends every
@@ -830,6 +833,17 @@ export interface BackendAuthProvider extends AuthProvider {
    */
   passwordChangeDue(): boolean
   /**
+   * Makes the next read of `/auth/me` a request of its own: a read that is
+   * still on its way was asked before this call, so its answer is neither
+   * shared with a later caller nor kept. Whoever asked for it still gets it.
+   *
+   * It is for a change of the account that the provider does not send itself,
+   * and for a page that must know the account as it is now. Read the account
+   * right after it, as `useOwnIdentity` does (`./use-own-identity.ts`): the
+   * refetch of a `403` that still waits for its turn is dropped too.
+   */
+  dropAccountReads(): void
+  /**
    * Calls `listener` whenever {@link BackendAuthProvider.passwordChangeDue}
    * changes.
    *
@@ -1423,8 +1437,8 @@ function timeoutOption(
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
  *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession`,
  *   `changePassword`, `passwordChangeDue`, `subscribePasswordChangeDue`,
- *   `updateAccount`, `startTotp`, `confirmTotp`, `disableTotp` and
- *   `regenerateRecoveryCodes`. It has no
+ *   `dropAccountReads`, `updateAccount`, `startTotp`, `confirmTotp`,
+ *   `disableTotp` and `regenerateRecoveryCodes`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -2179,6 +2193,8 @@ export function createAuthProvider(
         )
       }
     },
+
+    dropAccountReads: dropReads,
 
     passwordChangeDue: () => passwordChangeDue,
 

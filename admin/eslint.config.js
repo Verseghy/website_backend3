@@ -204,6 +204,45 @@ export default defineConfig([
     },
   },
   {
+    // admin/CLAUDE.md, "An answer from before a write": the rule lives in the
+    // one client that src/data-provider/admin-query-client.ts makes. A plain
+    // QueryClient does not keep it, and neither does a write that puts its
+    // answer into the cache while an older read is on its way, nor ra-core's
+    // way to read the own account again, which may share an older request. A
+    // syntax rule sees each only as the admin writes it: the call as a member
+    // of the client, and `refetch` taken out of the hook's answer at once.
+    // Tests may fill a cache by hand.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: [
+      "src/data-provider/admin-query-client.ts",
+      "src/auth/use-own-identity.ts",
+      "src/test/**",
+      "src/**/*.test.{ts,tsx}",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.property.name=/^setQuer(y|ies)Data$/]",
+          message:
+            "Use replaceCached of src/data-provider/admin-query-client.ts, which also gives up the read that would put the old data back.",
+        },
+        {
+          selector: "NewExpression[callee.name='QueryClient']",
+          message:
+            "Use createAdminQueryClient of src/data-provider/admin-query-client.ts: a plain QueryClient keeps an answer that was asked before a write.",
+        },
+        {
+          selector:
+            "VariableDeclarator[init.callee.name='useGetIdentity'] > ObjectPattern > Property[key.name='refetch']",
+          message:
+            "Use readAgain of useOwnIdentity (src/auth/use-own-identity.ts): ra-core's refetch may share a request that was sent before the write.",
+        },
+      ],
+    },
+  },
+  {
     // admin/CLAUDE.md, "The admin gate": every E2E file takes `test` from
     // e2e/fixtures.ts, whose fixtures remove the request handlers before the
     // context closes; Playwright's own `test` would leave a handler in flight

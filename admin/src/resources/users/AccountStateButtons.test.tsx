@@ -5,7 +5,6 @@
  * the button of a row and of the account's page, the one for the selected rows,
  * the notices, and whose accounts have none.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -18,12 +17,14 @@ import { createSessionExpiry } from "@/auth/session-expiry"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
+import { overtakenRead } from "@/test/overtaken-read"
 
 const DEACTIVATE = "Deaktiválás"
 const ACTIVATE = "Aktiválás"
@@ -185,7 +186,7 @@ function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
     }
     return json(200, stored.get(Number(id)))
   })
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const router = createMemoryRouter(
@@ -356,6 +357,21 @@ describe("the button of one account", () => {
     expect(screen.getByText(hu.enums.user_status.inactive)).toBeInTheDocument()
     expect(screen.queryByText(hu.enums.user_status.active)).toBeNull()
     release()
+  })
+
+  it("reads what is on its way again after a step", async () => {
+    const { queryClient } = mountAdmin("/admin/users/2/show", [BELA])
+    const activate = await screen.findByRole("button", { name: ACTIVATE })
+    const pages = [
+      overtakenRead(queryClient, ["users", "getList", { filter: {} }]),
+      overtakenRead(queryClient, ["users", "getOne", { id: "2", meta: {} }]),
+      overtakenRead(queryClient, ["trash", "getList", { filter: {} }]),
+    ]
+    await userEvent.click(activate)
+    await screen.findByText("Aktiválva: „Próba Béla”.")
+    for (const page of pages) {
+      await page.expectNewAnswer()
+    }
   })
 
   it("activates an account from its page without a question", async () => {

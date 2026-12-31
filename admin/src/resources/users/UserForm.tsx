@@ -27,7 +27,6 @@ import {
   required,
   useBasename,
   useCreatePath,
-  useGetIdentity,
   useNavigate,
   useRecordContext,
 } from "ra-core"
@@ -35,6 +34,7 @@ import { useEffect } from "react"
 import { useFormContext, useWatch } from "react-hook-form"
 
 import { ACCOUNT_PATH } from "@/auth/AccountPage"
+import { useOwnIdentity } from "@/auth/use-own-identity"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { TextInput } from "@/components/admin"
 import { useT } from "@/i18n/keys"
@@ -214,7 +214,7 @@ function UserEditForm({ ownEmail, isPending }: UserEditFormProps) {
  * @returns the page.
  */
 export function UserEdit() {
-  const { identity, isPending, refetch } = useGetIdentity(READ_ON_OPENING)
+  const { identity, isPending, readAgain } = useOwnIdentity(READ_ON_OPENING)
   const ownEmail: string | undefined = identity?.email
   return (
     <ResourceEdit
@@ -232,7 +232,7 @@ export function UserEdit() {
           if (saved !== undefined && saved.email === ownEmail) {
             // One's own new name, for the user menu. Not awaited: a slow or
             // failed read does not hold the save up.
-            void refetch()
+            void readAgain()
           }
         },
       }}
