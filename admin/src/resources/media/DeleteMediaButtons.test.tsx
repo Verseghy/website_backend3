@@ -5,7 +5,6 @@
  * that plays `/api/admin/auth/me`, the folders, the references, the delete,
  * the media trash and its steps. Every file, post and account is invented.
  */
-import { QueryClient } from "@tanstack/react-query"
 import {
   fireEvent,
   render,
@@ -26,11 +25,13 @@ import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaReferenceResponse } from "@/bindings/MediaReferenceResponse"
 import type { MediaTrashEntryResponse } from "@/bindings/MediaTrashEntryResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import { MAX_DELETE_PATHS, deleteOutcome } from "./DeleteMediaButtons"
 
@@ -322,6 +323,7 @@ function mountAdmin(
   })
   const sessionExpiry = createSessionExpiry()
   const options = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = createAdminQueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -331,7 +333,7 @@ function mountAdmin(
         })}
         authProvider={createAuthProvider(options)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -341,7 +343,7 @@ function mountAdmin(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { folders, trash, sent, asked }
+  return { folders, trash, sent, asked, queryClient }
 }
 
 /** The table of the screen. */
@@ -460,6 +462,27 @@ describe("„Törlés” of a row", () => {
       { route: "/api/admin/media/delete", body: { paths: ["uploads/a.pdf"] } },
       { route: "/api/admin/media/restore", body: { ids: [42] } },
     ])
+  })
+
+  it("reads what is on its way again", async () => {
+    const { queryClient } = mountAdmin("/admin/media")
+    const dialog = await openDialog("Törlés: a.pdf")
+    await within(dialog).findByText(hu.media.references.none_file)
+    const pages = [
+      overtakenRead(queryClient, [
+        "media",
+        "getList",
+        { filter: { path: "uploads/docs" } },
+      ]),
+      overtakenRead(queryClient, ["trash", "getList", { filter: {} }]),
+    ]
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Törlés" })
+    )
+    await screen.findByText("A lomtárba került: „uploads/a.pdf”.")
+    for (const page of pages) {
+      await page.expectNewAnswer()
+    }
   })
 
   it("names the places that link a folder's files and asks to confirm", async () => {

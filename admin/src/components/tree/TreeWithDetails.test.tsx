@@ -10,7 +10,6 @@
  * `src/resources/menu-items/MenuTree.test.tsx`, and the drag itself in
  * `./TreeDrag.browser.test.tsx`.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
@@ -31,9 +30,11 @@ import {
 import { describe, expect, it, vi } from "vitest"
 
 import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { accessChecksAnswered } from "@/test/access-checks"
+import { held } from "@/test/saved-form"
 
 import type { TreeNodeState } from "./Tree"
 import type { TreeRecord } from "./tree-model"
@@ -165,8 +166,13 @@ type Action = "list" | "create" | "edit" | "restore"
 interface MountOptions {
   /** The initial path. */
   readonly entry?: string
-  /** The records of each read, in turn; the last one repeats. */
-  readonly reads?: readonly (readonly Probe[] | "fails")[]
+  /**
+   * The records of each read, in turn, or a promise of them for a read that
+   * the test answers; the last one repeats.
+   */
+  readonly reads?: readonly (
+    readonly Probe[] | Promise<readonly Probe[]> | "fails"
+  )[]
   /** What the access map allows. */
   readonly actions?: readonly Action[]
   /** The answer to the question of `edit`; by default what `actions` says. */
@@ -195,10 +201,10 @@ function mountTree({
     if (answer === "fails") {
       throw new HttpError("x", 500)
     }
-    return { data: [...answer] }
+    return { data: [...(await answer)] }
   })
   let location: Location | undefined
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   // An access question that fails is not asked again: its retries take seconds.
   queryClient.setQueryDefaults(CAN_ACCESS_QUERY_KEY, { retry: false })
   render(
@@ -395,6 +401,25 @@ describe("TreeWithDetails", () => {
     await waitFor(() => {
       expect(reads()).toBe(2)
     })
+  })
+
+  it("shows a saved node when the tree's first read, asked before the save, is answered after it", async () => {
+    const first = held<readonly Probe[]>()
+    const { reads } = mountTree({
+      entry: "/probes/4",
+      reads: [
+        first.promise,
+        PROBES.map((each) => (each.id === 4 ? { ...each, name: "Új" } : each)),
+      ],
+    })
+    await userEvent.click(await screen.findByRole("button", { name: "save" }))
+    first.letGo(PROBES)
+    const nav = await findTree()
+    expect(
+      await within(nav).findByRole("link", { name: "Új" })
+    ).toBeInTheDocument()
+    expect(within(nav).queryByRole("link", { name: "B" })).toBeNull()
+    expect(reads()).toBe(2)
   })
 
   it("gives each parent's button a new create form, which starts from that parent, and the top level's after it none", async () => {

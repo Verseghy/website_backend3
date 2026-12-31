@@ -57,6 +57,7 @@ import {
 } from "react"
 
 import { Button } from "@/components/ui/button"
+import { replaceCached } from "@/data-provider/admin-query-client"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
@@ -141,9 +142,7 @@ export function useTreeMove<R extends TreeRecord>(
       })
       return data
     },
-    onMutate: async ({ record, to }: Move<R>) => {
-      // A read that is on its way may hold the tree before the move.
-      await queryClient.cancelQueries({ queryKey })
+    onMutate: ({ record, to }: Move<R>) => {
       const before = queryClient.getQueryData<R[]>(queryKey)
       // The buttons and the drops offer only moves within the cap, so the
       // shown move asks no cap of its own; the server's answer is the one
@@ -153,11 +152,11 @@ export function useTreeMove<R extends TreeRecord>(
           ? undefined
           : moveInTree(before, record.id, to.parentId, to.index, undefined)
       if (moved !== undefined) {
-        queryClient.setQueryData(queryKey, moved)
+        replaceCached(queryClient, queryKey, moved)
       }
       return { before }
     },
-    onSuccess: async (tree, { record }) => {
+    onSuccess: (tree, { record }) => {
       refreshHistory({ resource, id: record.id })
       // A refusal that signed the user out arrives as `{ data: {} }`
       // (ra-core's useDataProvider): the sign-in page replaces the screen.
@@ -165,19 +164,16 @@ export function useTreeMove<R extends TreeRecord>(
         return
       }
       callbacks.onMoved?.(record, tree)
-      if (!isLastMove()) {
-        return
+      if (isLastMove()) {
+        replaceCached(queryClient, queryKey, tree)
       }
-      // A read sent before the move committed would put the old tree back.
-      await queryClient.cancelQueries({ queryKey })
-      queryClient.setQueryData(queryKey, tree)
     },
     onError: (error, _move, context) => {
       // Put back at once what the tree showed before this press: the read
       // below may take long, or fail, and a later move that is still
       // pending sends no read at all.
       if (context?.before !== undefined) {
-        queryClient.setQueryData(queryKey, context.before)
+        replaceCached(queryClient, queryKey, context.before)
       }
       callbacks.onRefused?.()
       notifyRejection(error)

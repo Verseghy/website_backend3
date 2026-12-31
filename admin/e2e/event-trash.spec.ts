@@ -1,13 +1,14 @@
 /**
  * The event trash in a real browser against backend3 (parity EVT-01, EVT-04,
  * NEW-05; ADR 0011 §3, §6, §8, ADR 0056): an event deleted from its edit page
- * and from the list, brought back with „Visszavonás” and from the trash, and
- * deleted for good by an admin; several events deleted at once and brought
- * back with „Visszavonás”; an event in the global trash, „Lomtár”, under its
- * type, brought back from there; and an editor without the `admin` role, who
- * deletes, undoes and restores, alone and several at once, and is offered no
- * permanent delete. What every resource's trash shares is tested with the
- * labels (`label-trash.spec.ts`, `trash.spec.ts`).
+ * and from the list, brought back with „Visszavonás”, also before the list has
+ * answered for the first time, and from the trash, and deleted for good by an
+ * admin; several events deleted at once and brought back with „Visszavonás”;
+ * an event in the global trash, „Lomtár”, under its type, brought back from
+ * there; and an editor without the `admin` role, who deletes, undoes and
+ * restores, alone and several at once, and is offered no permanent delete.
+ * What every resource's trash shares is tested with the labels
+ * (`label-trash.spec.ts`, `trash.spec.ts`).
  *
  * It needs the seed account, an admin, and writes events of its own through
  * the API, which it deletes for good after each test (`written-events.ts`).
@@ -220,6 +221,62 @@ test("an admin deletes an event, brings it back twice and deletes it for good", 
   await expect(row).toHaveCount(0)
   await button(page, "Lomtár").click()
   await expect(row).toHaveCount(0)
+})
+
+/**
+ * Holds the first answer to the event list back. The server makes it at once,
+ * so it holds what was stored when the page asked; later answers go through.
+ *
+ * @param page - the test's page, before it opens the list.
+ * @returns `made`, how many events the held answer holds, or `undefined`
+ *   until the server has made it; `letGo`, which hands it to the page; and
+ *   `asked`, how often the page has asked for the list.
+ */
+async function holdFirstList(page: Page) {
+  let requests = 0
+  let total: number | undefined
+  let letGo!: () => void
+  const gate = new Promise<void>((resolve) => {
+    letGo = resolve
+  })
+  await page.route("**/api/admin/events?*", async (route) => {
+    requests += 1
+    if (requests > 1) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    total = ((await response.json()) as { total: number }).total
+    await gate
+    await route.fulfill({ response })
+  })
+  return { made: () => total, letGo, asked: () => requests }
+}
+
+test("an event brought back before the list has answered for the first time is in the list", async ({
+  page,
+}) => {
+  await signIn(page)
+  const title = writtenEventTitle(TITLE_START)
+  const id = await createEvent(page, title)
+  await openList(page, title)
+  await expect(rowOf(page, title)).toBeVisible()
+
+  // Loaded anew, the admin holds no list, and the delete leads to one that is
+  // still searched for the event.
+  await page.goto(`/admin/events/${String(id)}`)
+  await expect(button(page, "Mentés és szerkesztés")).toBeVisible()
+  const list = await holdFirstList(page)
+  await button(page, "Törlés").click()
+  await confirmDelete(page)
+  // Asked while the event is in the trash.
+  await expect.poll(list.made).toBe(0)
+  await undoDelete(page, `A lomtárba került: „${title}”.`)
+  await closeNotice(page, `Visszaállítva: „${title}”.`)
+  list.letGo()
+
+  await expect(rowOf(page, title)).toBeVisible()
+  expect(list.asked()).toBe(2)
 })
 
 test("an admin deletes several events at once and undoes it", async ({

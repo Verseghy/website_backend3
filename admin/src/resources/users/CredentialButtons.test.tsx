@@ -7,7 +7,6 @@
  * `tests/requests/admin_temporary_password.rs`, and `e2e/reset-link.spec.ts`
  * and `e2e/temporary-password.spec.ts` against backend3).
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -22,6 +21,7 @@ import type { MeResponse } from "@/bindings/MeResponse"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { TemporaryPasswordResponse } from "@/bindings/TemporaryPasswordResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -29,8 +29,10 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { refusal } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import type { CredentialKind } from "./CredentialButtons"
+import { signInLockKey } from "./SignInLock"
 
 /**
  * An invented account with the writer role and `edit users`: it holds every
@@ -189,7 +191,7 @@ function mount(
     }
   })
   const sessionExpiry = createSessionExpiry()
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
   const router = createMemoryRouter(
     adminRoutes(
@@ -529,6 +531,23 @@ describe.each(KINDS)(
 
 describe("temporary_password alone", () => {
   const texts = hu.resources.users.temporary_password
+
+  it("reads the lock and the account's activity again when they are on their way", async () => {
+    const { queryClient } = mount("/admin/users/7/show")
+    await userEvent.click(
+      await screen.findByRole("button", { name: texts.title })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    const pages = [
+      overtakenRead(queryClient, ["users", "history", "7", "getActivity"]),
+      overtakenRead(queryClient, [...signInLockKey(7), "another page"]),
+    ]
+    await userEvent.click(dialog.getByRole("button", { name: texts.issue }))
+    expect(await dialog.findByRole("textbox")).toBeVisible()
+    for (const page of pages) {
+      await page.expectNewAnswer()
+    }
+  })
 
   // Only a temporary password is hashed, under the hashing permits, so only
   // its issue answers that no permit became free in time

@@ -2706,6 +2706,41 @@ describe("changePasswordError", () => {
   })
 })
 
+describe("dropAccountReads", () => {
+  it("makes the next read a request of its own, and keeps the newer answer when the older one comes last", async () => {
+    const answers: ((response: Response) => void)[] = []
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch: () => new Promise((resolve) => answers.push(resolve)),
+      sessionExpiry: createSessionExpiry(),
+    })
+    const older = provider.getIdentity?.()
+    // Without it, whoever asks meanwhile shares the read.
+    const shared = provider.checkAuth({})
+    expect(answers).toHaveLength(1)
+    provider.dropAccountReads()
+    const newer = provider.getIdentity?.()
+    expect(answers).toHaveLength(2)
+    answers[1](json(200, { ...ME, name: "Minta Olga" }))
+    await expect(newer).resolves.toMatchObject({ fullName: "Minta Olga" })
+    answers[0](json(200, ME))
+    // Whoever asked before gets the older answer, which nobody keeps.
+    await expect(older).resolves.toMatchObject({ fullName: ME.name })
+    await expect(shared).resolves.toBeUndefined()
+    expect(provider.sessionAccount()).toMatchObject({ name: "Minta Olga" })
+  })
+
+  it("sends nothing itself", async () => {
+    const { provider, fetch } = providerAnswering(json(200, ME))
+    provider.dropAccountReads()
+    expect(fetch).not.toHaveBeenCalled()
+    await provider.getIdentity?.()
+    provider.dropAccountReads()
+    expect(provider.sessionAccount()).toMatchObject({ name: ME.name })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("updateAccount", () => {
   // Based on the version of the account that the page read (ADR 0064).
   const REQUEST = {

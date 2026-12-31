@@ -6,7 +6,6 @@
  * (`tests/requests/admin_totp_reset.rs`, and `e2e/totp-reset.spec.ts` against
  * backend3).
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -19,6 +18,7 @@ import { createSessionExpiry } from "@/auth/session-expiry"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -26,6 +26,7 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { refusal } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
 
 /** An invented account manager, with `edit users` alone. */
 const ME: MeResponse = {
@@ -129,7 +130,7 @@ function mount(
     }
   })
   const sessionExpiry = createSessionExpiry()
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
   const router = createMemoryRouter(
     adminRoutes(
@@ -264,6 +265,20 @@ describe("the reset", () => {
     // Read again, the account has two-factor off, so nothing is offered.
     expect(await screen.findByText(two_factor.off)).toBeVisible()
     expect(screen.queryByRole("button", { name: two_factor.reset })).toBeNull()
+  })
+
+  it("reads the account and its activity again when they are on their way", async () => {
+    const { queryClient } = mount("/admin/users/7/show")
+    await button()
+    const pages = [
+      overtakenRead(queryClient, ["users", "getOne", { id: "7", meta: {} }]),
+      overtakenRead(queryClient, ["users", "history", "7", "getActivity"]),
+    ]
+    await resetWith(two_factor.reset)
+    await screen.findByText(two_factor.done.replace("%{name}", ANNA.name))
+    for (const page of pages) {
+      await page.expectNewAnswer()
+    }
   })
 
   it.each([

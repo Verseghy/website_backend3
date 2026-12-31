@@ -9,7 +9,6 @@
  * `posts/PostForm.test.tsx`, and in a browser in `e2e/post-forms.spec.ts` and
  * `e2e/record-picker.spec.ts`.
  */
-import { QueryClient } from "@tanstack/react-query"
 import {
   fireEvent,
   render,
@@ -29,9 +28,11 @@ import {
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { fadePopupsForever } from "@/test/fading-popups"
+import { held } from "@/test/saved-form"
 
 import {
   RecordPicker,
@@ -56,6 +57,18 @@ const ROWS: readonly Row[] = [
   { id: 5, name: "zúgó" },
   { id: 6, name: "csiga" },
 ]
+
+/**
+ * The admin's query client, which asks a failed read only once: ra-core's
+ * retries take seconds.
+ *
+ * @returns the client.
+ */
+function oneTryClient() {
+  const queryClient = createAdminQueryClient()
+  queryClient.setDefaultOptions({ queries: { retry: false } })
+  return queryClient
+}
 
 /**
  * Mounts a form with one picker and a save button.
@@ -101,9 +114,7 @@ function mount(
         getMany: many as never,
       })}
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-      queryClient={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
+      queryClient={oneTryClient()}
     >
       <ResourceContextProvider value="posts">
         <Form record={{ id: 7, held: value }} onSubmit={onSubmit}>
@@ -417,6 +428,29 @@ describe("RecordPicker with several records", () => {
     )
   })
 
+  it("shows it also when the names are still on their way, and come from before the refusal", async () => {
+    const first = held<{ data: readonly Row[] }>()
+    const answers = [
+      first.promise,
+      Promise.resolve({ data: ROWS.filter(({ id }) => id === 1) }),
+    ]
+    let asked = 0
+    const { onSubmit } = mount([1, 2], {
+      getMany: () => {
+        asked += 1
+        return answers[asked - 1]
+      },
+    })
+    onSubmit.mockResolvedValue({ held: "errors.field_unavailable_record" })
+    await saved(onSubmit)
+    await waitFor(() => expect(opener()).toHaveAccessibleDescription())
+    first.letGo({ data: ROWS.filter(({ id }) => id < 3) })
+    await waitFor(() => {
+      expect(chosen()).toEqual(["#2 (lomtárban vagy törölve)", "zsák"])
+    })
+    expect(asked).toBe(2)
+  })
+
   it("calls no record trashed when the names cannot be read, and says it of the list", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined)
     mount([2], {
@@ -699,9 +733,7 @@ function mountControl(
           })) as never,
       })}
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-      queryClient={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
+      queryClient={oneTryClient()}
     >
       <ResourceContextProvider value="posts">
         <Form record={{ id: 7 }} onSubmit={() => Promise.resolve(refuse)}>

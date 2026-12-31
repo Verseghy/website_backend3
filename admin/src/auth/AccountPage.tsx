@@ -45,7 +45,6 @@ import {
   LinkBase,
   required,
   useBasename,
-  useGetIdentity,
   useNotify,
   useNotifyIsFormInvalid,
 } from "ra-core"
@@ -79,6 +78,7 @@ import {
 } from "./auth-provider"
 import { CHANGE_PASSWORD_PATH } from "./ChangePasswordPage"
 import { TwoFactorSection, type TwoFactorActions } from "./TwoFactorSection"
+import { useOwnIdentity } from "./use-own-identity"
 
 /** The client route of the page, relative to the admin basename. */
 export const ACCOUNT_PATH = "/account"
@@ -115,7 +115,7 @@ export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
   const t = useT()
   const basename = useBasename()
   // Asked again when the page opens: the user menu's answer may be old.
-  const { identity, error, refetch, dataUpdatedAt } = useGetIdentity({
+  const { identity, error, readAgain, dataUpdatedAt } = useOwnIdentity({
     staleTime: 0,
   })
   return (
@@ -134,7 +134,7 @@ export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
               version={(identity as Partial<AdminIdentity>).version ?? ""}
               readAt={dataUpdatedAt}
               reload={async () => {
-                const { data } = await refetch()
+                const { data } = await readAgain()
                 return data as Partial<AdminIdentity> | undefined
               }}
               save={updateAccount}
@@ -157,7 +157,7 @@ export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
               enabled={identity.totpEnabled === true}
               actions={twoFactor}
               refresh={() => {
-                void refetch()
+                void readAgain()
               }}
             />
           </CardContent>

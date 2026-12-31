@@ -48,6 +48,7 @@ import type { SignInLockResponse } from "@/bindings/SignInLockResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { RecordField } from "@/components/admin"
 import { Button } from "@/components/ui/button"
+import { replaceCached } from "@/data-provider/admin-query-client"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
@@ -190,7 +191,7 @@ function UnlockButton({ user }: { readonly user: UserResponse }) {
       if (lock === null) {
         return
       }
-      queryClient.setQueryData(signInLockKey(id), lock)
+      replaceCached(queryClient, signInLockKey(id), lock)
       // The account's activity holds the entry.
       refreshHistory({ resource: USERS_RESOURCE, id })
       notify("resources.users.sign_in_lock.unlocked", {

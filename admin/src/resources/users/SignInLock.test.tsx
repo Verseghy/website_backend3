@@ -11,7 +11,6 @@
  * (`tests/requests/admin_users_unlock.rs`, and `e2e/sign-in-lock.spec.ts`
  * against backend3).
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -25,6 +24,7 @@ import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { SignInLockResponse } from "@/bindings/SignInLockResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -32,8 +32,10 @@ import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { refusal } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
+import { held, settled } from "@/test/saved-form"
 
-import { LOCK_REFRESH_MS } from "./SignInLock"
+import { LOCK_REFRESH_MS, signInLockKey } from "./SignInLock"
 
 /**
  * An invented account manager without the admin role, who holds a writer's
@@ -97,7 +99,7 @@ interface Stub {
   /** The signed-in account; {@link ME} by default. */
   readonly me?: MeResponse
   /** The answers to the reads of the lock, in turn; the last one repeats. */
-  readonly locks?: readonly (() => Response)[]
+  readonly locks?: readonly (() => Response | Promise<Response>)[]
   /** The answer to the unlock; {@link UNLOCKED} by default. */
   readonly answer?: () => Response
   /**
@@ -156,7 +158,7 @@ function mount(
     }
   })
   const sessionExpiry = createSessionExpiry()
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
   const router = createMemoryRouter(
     adminRoutes(
@@ -337,6 +339,40 @@ describe("the button", () => {
     expect(
       screen.queryByRole("button", { name: sign_in_lock.unlock })
     ).toBeNull()
+  })
+
+  it("keeps the lock's end when a reading that was asked before it is answered after it", async () => {
+    // ra-core logs the reading that the unlock cuts off, as no browser does
+    // (`src/data-provider/abort-signal.test.tsx`).
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const reading = held<Response>()
+    const { queryClient, requests } = mount("/admin/users/7/show", {
+      locks: [() => Response.json(LOCKED), () => reading.promise],
+    })
+    const unlock = await button()
+    // As the timer of a running lock does.
+    void queryClient.refetchQueries({ queryKey: signInLockKey(7) })
+    await waitFor(() => expect(requests.lock).toBe(2))
+    await userEvent.click(unlock)
+    expect(await screen.findByText(sign_in_lock.none)).toBeVisible()
+    reading.letGo(Response.json(LOCKED))
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    await settled()
+    expect(screen.getByText(sign_in_lock.none)).toBeVisible()
+  })
+
+  it("reads the account's activity again when it is on its way", async () => {
+    const { queryClient } = mount("/admin/users/7/show")
+    const unlock = await button()
+    const activity = overtakenRead(queryClient, [
+      "users",
+      "history",
+      "7",
+      "getActivity",
+    ])
+    await userEvent.click(unlock)
+    expect(await screen.findByText(sign_in_lock.none)).toBeVisible()
+    await activity.expectNewAnswer()
   })
 
   it("reads the account again on user.admin_unlock, and no longer offers the unlock", async () => {

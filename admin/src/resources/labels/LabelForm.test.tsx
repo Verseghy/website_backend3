@@ -20,6 +20,7 @@ import {
   refusal,
   type LabelFixture,
 } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
 
 /** The version of the second label as the form reads it (ADR 0064). */
 const LABEL_VERSION = "2026-11-30T07:00:00.000002Z"
@@ -187,6 +188,50 @@ describe("creating a label", () => {
       { name: "Verseny", color: "#8E24AA" },
     ])
   })
+})
+
+describe("what is read while a save is on its way", () => {
+  /** What another page may show of a label. */
+  const LIST = ["labels", "getList", { filter: {} }]
+  const NAMES = ["labels", "getMany", { ids: ["2"] }]
+  const HISTORY = ["labels", "history", "2", "getRevisions"]
+  const RECORD = ["labels", "getOne", { id: "2", meta: { page: "another" } }]
+
+  it.each([
+    ["a list", LIST],
+    ["the names", NAMES],
+    ["the record", RECORD],
+    ["the history", HISTORY],
+  ])("is read again after an edit: %s", async (_what, queryKey) => {
+    const { api, queryClient } = mount("/admin/labels/2")
+    await fill("Hírek és események", "#E53935")
+    const letGo = api.holdNextSave()
+    await click(save_and_edit)
+    await waitFor(() => expect(api.saves).toHaveLength(1))
+    const page = overtakenRead(queryClient, queryKey)
+    letGo()
+    await screen.findByText("Módosítva")
+    await page.expectNewAnswer()
+  })
+
+  it.each([
+    ["before the press", true],
+    ["after the press", false],
+  ])(
+    "is read again after a create: a list asked %s",
+    async (_when, isEarly) => {
+      const { api, queryClient, router } = mount("/admin/labels/create")
+      await fill("Sport", "#43A047")
+      const early = isEarly ? overtakenRead(queryClient, LIST) : undefined
+      const letGo = api.holdNextSave()
+      await click(save_and_edit)
+      await waitFor(() => expect(api.saves).toHaveLength(1))
+      const list = early ?? overtakenRead(queryClient, LIST)
+      letGo()
+      await arrivedAt(router, "/admin/labels/3")
+      await list.expectNewAnswer()
+    }
+  )
 })
 
 describe("the colour", () => {

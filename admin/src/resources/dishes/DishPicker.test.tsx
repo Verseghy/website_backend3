@@ -13,7 +13,7 @@
  * `e2e/canteen-day-form.spec.ts` and `e2e/canteen-week-keyboard.spec.ts`.
  * The rules are the server's (`tests/requests/admin_dish_picker.rs`).
  */
-import { QueryClient, onlineManager } from "@tanstack/react-query"
+import { onlineManager } from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -42,9 +42,11 @@ import type {
   DishInPickerParams,
   DishPickerParams,
 } from "@/data-provider/dish-picker-methods"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { fadePopupsForever } from "@/test/fading-popups"
+import { overtakenRead } from "@/test/overtaken-read"
 import { held, settled } from "@/test/saved-form"
 
 import {
@@ -154,7 +156,8 @@ interface PickerStubs {
  * @param defaultCourse - the slot's own course.
  * @param grid - what the week editor's grid asks of its slots; by default
  *   nothing, as the single-day form.
- * @returns the stubs that the control called, and its callbacks' stubs.
+ * @returns the stubs that the control called, its callbacks' stubs, and the
+ *   query client.
  */
 function mount(
   initial: number | null,
@@ -196,6 +199,8 @@ function mount(
       />
     )
   }
+  const queryClient = createAdminQueryClient()
+  queryClient.setDefaultOptions({ queries: { retry: false } })
   render(
     <CoreAdminContext
       dataProvider={testDataProvider({
@@ -205,9 +210,7 @@ function mount(
         createDishInPicker: create,
       })}
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-      queryClient={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
+      queryClient={queryClient}
     >
       <ResourceContextProvider value="canteen_days">
         <Form record={{ id: 7 }} onSubmit={() => undefined}>
@@ -216,7 +219,7 @@ function mount(
       </ResourceContextProvider>
     </CoreAdminContext>
   )
-  return { read, create, onChange, buttonRef }
+  return { read, create, onChange, buttonRef, queryClient }
 }
 
 /**
@@ -767,12 +770,14 @@ describe("creating a dish in the picker", () => {
       course: "main_dish",
       version: V,
     }
-    const { create, onChange } = mount(null, {
+    const { create, onChange, queryClient } = mount(null, {
       getDishPicker: ({ term }) =>
         Promise.resolve({ data: term === "" ? ANSWER : NOTHING }),
       createDishInPicker: () => Promise.resolve({ data: created }),
       dishes: [...DISHES, created],
     })
+    // Another page's, which was asked before the create.
+    const list = overtakenRead(queryClient, ["dishes", "getList", {}])
     await userEvent.click(opener(picker.choose))
     await screen.findByRole("group", { name: courses.main_dish })
     // Nothing is offered while the term is empty.
@@ -794,6 +799,7 @@ describe("creating a dish in the picker", () => {
       expect(onChange).toHaveBeenLastCalledWith(31)
     })
     expect(shown()).toEqual(["Túrós csusza"])
+    await list.expectNewAnswer()
   })
 
   it.each([

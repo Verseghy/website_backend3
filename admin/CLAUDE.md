@@ -319,9 +319,46 @@ ADR 0005 (bindings) before changing anything here.
   screen is gone; the row for that is in `unanswered-mutations.test.tsx`, and
   the `local/mutation-gc-time` lint rule fails a `useMutation` without it. An
   answer that is a secret goes straight to what shows it, not into the
-  mutation's result, and nowhere once that is gone: a plain `setQueryData`
-  makes the query of a closed form anew and keeps it for minutes
-  (`posts/PostLink.tsx`).
+  mutation's result, and nowhere once that is gone: `replaceCached` (below)
+  makes the query of a closed form anew and keeps it for minutes, so ask first
+  whether a page shows it (`posts/PostLink.tsx`).
+- **An answer from before a write.** When a write says that a query is to be
+  read again, an answer to a question that was asked before the write ended is
+  never kept as fresh. The admin's one query client sees to it
+  (`createAdminQueryClient` of `src/data-provider/admin-query-client.ts`,
+  which `src/main.tsx` makes), so a write needs no thought about what is being
+  read meanwhile: it says what it changed with `invalidateQueries`, or with
+  `readListsAgain` or `useRefreshHistory`, which call it, and a read of that
+  which is on its way is given up and sent again. TanStack Query alone does
+  that only for a query that has data: it joins the first read of a list
+  instead, whose older answer then counts as new, and a record brought back at
+  once stayed missing from the list until a reload. The client also asks again
+  for what a save or a create of ra-core's hooks overtook, which ra-core does
+  not. The page that waits goes on loading: it shows no error and no notice for
+  the read that was given up, and no request is sent where no read was on its
+  way. A write whose answer is itself the new state of what a page shows puts
+  it into the cache with `replaceCached` of the same module, which gives up the
+  older read too, and never with `setQueryData`. ESLint's
+  `no-restricted-syntax` fails a `setQueryData` or a `new QueryClient`
+  anywhere else under `src/`, tests excepted. Never cancel a read, wait for one
+  or read twice by hand for this.
+  The client cannot help in two cases:
+  - A query function that shares a request which is on its way hands the older
+    answer out once more when it is called again. The auth provider's methods
+    share one read of `/auth/me`, because the opening of a page asks it several
+    times. So a page that reads the own account after a write takes `readAgain`
+    of `useOwnIdentity` (`src/auth/use-own-identity.ts`) and not the `refetch`
+    of ra-core's `useGetIdentity`, which the same lint rule fails. Do not let
+    another query function share a request.
+  - No write asks for a query whose key names another resource than the records
+    that it shows. The week of „Heti étlap”, which is made of canteen days,
+    says so with `madeOf` of the same module, and its first read is repeated
+    after a write of a day. Once the week is shown it stays as it is, because
+    its form holds what was typed.
+
+  A test of a write opens a page that the write overtakes with `overtakenRead`
+  (`src/test/overtaken-read.ts`), over `createAdminQueryClient()`: over a plain
+  client it would test TanStack Query's rule and not the admin's.
 - **Dialogs and popovers in a low window.** `DialogContent` of
   `src/components/ui/dialog.tsx` is never higher than the window, and its
   content scrolls as a whole, the title and the buttons with it

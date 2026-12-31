@@ -3,7 +3,6 @@
  * mounts the admin, over one `fetch` stub that plays `/api/admin/auth/me` and
  * the media library. Every file and account is invented.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -16,11 +15,13 @@ import { createSessionExpiry } from "@/auth/session-expiry"
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { overtakenRead } from "@/test/overtaken-read"
 import { settled } from "@/test/saved-form"
 
 /** The address of the invented file. */
@@ -65,9 +66,9 @@ function refusal(error: string, params: object = {}) {
  * Mounts the admin at `entry` for an account with `actions` on the library,
  * with the sign-in page a step back in the history.
  *
- * @returns the router, the server's folders by path, the paths that were
- *   listed, the files that were sent and those whose request was aborted so
- *   far, and what ends the session on the server.
+ * @returns the router, the query client, the server's folders by path, the
+ *   paths that were listed, the files that were sent and those whose request
+ *   was aborted so far, and what ends the session on the server.
  */
 function mountAdmin(
   entry: string,
@@ -163,6 +164,7 @@ function mountAdmin(
   })
   const sessionExpiry = createSessionExpiry()
   const options = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = createAdminQueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -172,7 +174,7 @@ function mountAdmin(
         })}
         authProvider={createAuthProvider(options)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -184,6 +186,7 @@ function mountAdmin(
   render(<RouterProvider router={router} />)
   return {
     router,
+    queryClient,
     folders,
     listed,
     uploaded,
@@ -411,6 +414,34 @@ describe("the „Médiatár” screen", () => {
       { path: "uploads/docs", name: "b.pdf", conflict: null },
     ])
     expect(await screen.findByRole("row", { name: /b\.pdf/ })).toBeVisible()
+  })
+
+  it("reads a folder that is on its way again after an upload and after a new folder", async () => {
+    const { queryClient } = mountAdmin("/admin/media?path=uploads/docs")
+    await screen.findByRole("button", { name: "Feltöltés" })
+    const during = overtakenRead(queryClient, [
+      "media",
+      "getList",
+      { filter: { path: "uploads/posts" } },
+    ])
+    await choose("a.pdf")
+    expect(await screen.findByText("1 fájl feltöltve.")).toBeInTheDocument()
+    await during.expectNewAnswer()
+
+    const next = overtakenRead(queryClient, [
+      "media",
+      "getList",
+      { filter: { path: "uploads/posts/2026" } },
+    ])
+    await userEvent.click(screen.getByRole("button", { name: "Új mappa" }))
+    await userEvent.type(
+      within(await screen.findByRole("dialog")).getByRole("textbox"),
+      "2026{Enter}"
+    )
+    expect(
+      await screen.findByText(hu.media.new_folder.created)
+    ).toBeInTheDocument()
+    await next.expectNewAnswer()
   })
 
   it("asks before it replaces a file or keeps both", async () => {

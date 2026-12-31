@@ -8,7 +8,6 @@
  * backend3). These tests check what the screen shows and what it asks for;
  * the test setup fails a test on a missing Hungarian key.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
@@ -21,12 +20,14 @@ import { createSessionExpiry } from "@/auth/session-expiry"
 import type { BannerResponse } from "@/bindings/BannerResponse"
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { refusal } from "@/test/labels-admin"
+import { overtakenRead } from "@/test/overtaken-read"
 
 import { BANNER_LIST_SORT } from "./BannerList"
 
@@ -107,7 +108,7 @@ const FIRST_PAGE =
  *   it is answered, so that a test sees the screen while a move is on its
  *   way.
  * @returns the requests sent so far, each as its method and its path with
- *   the query, and the bodies of the moves.
+ *   the query, the bodies of the moves, the router and the query client.
  */
 async function mountBanners({
   actions = EDIT_BANNERS,
@@ -166,6 +167,7 @@ async function mountBanners({
   })
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
+  const queryClient = createAdminQueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -181,7 +183,7 @@ async function mountBanners({
           sessionExpiry,
         })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -200,7 +202,7 @@ async function mountBanners({
     fetch.mock.calls
       .map(([input, init]) => `${init?.method ?? "GET"} ${String(input)}`)
       .filter((request) => !request.endsWith("/api/admin/auth/me"))
-  return { requests, moves, router }
+  return { requests, moves, router, queryClient }
 }
 
 /**
@@ -292,6 +294,21 @@ describe("the „Partnerbannerek” list", () => {
     expect(
       screen.getByRole("img", { name: "Alma alapítvány" })
     ).toHaveAttribute("src", "/storage/uploads/partnerek/5.png")
+  })
+
+  it("reads what is on its way again after a move", async () => {
+    const { queryClient } = await mountBanners()
+    const pages = [
+      overtakenRead(queryClient, ["banners", "getList", { filter: {} }]),
+      overtakenRead(queryClient, ["banners", "history", "5", "getActivity"]),
+    ]
+    await userEvent.click(rowButton("Alma alapítvány", order.up))
+    await waitFor(() => {
+      expect(rowButton("Alma alapítvány", order.up)).toBeDisabled()
+    })
+    for (const page of pages) {
+      await page.expectNewAnswer()
+    }
   })
 
   it("moves a banner up and down with its own buttons, and reads the list again", async () => {

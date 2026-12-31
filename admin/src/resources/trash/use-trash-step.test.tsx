@@ -1,10 +1,9 @@
 /**
  * What `useTrashStep` does that the trash screens cannot show: a step that
- * ended in a sign-out is not reported as done, and no page that is opened
- * next starts from rows or a record cached before the step. The screens are
- * in `trash.test.tsx`.
+ * ended in a sign-out is not reported as done, no page that is opened next
+ * starts from rows or a record cached before the step, and none keeps rows
+ * that it asked for before the step. The screens are in `trash.test.tsx`.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import {
   CoreAdminContext,
@@ -15,28 +14,34 @@ import {
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 
-import { useTrashStep } from "./use-trash-step"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
+import { overtakenRead } from "@/test/overtaken-read"
+import { held } from "@/test/saved-form"
+
+import { useTrashStep, type TrashStep } from "./use-trash-step"
 
 /** An invented label. */
 const RECORD = { id: 2, name: "Sport" }
 
 /**
- * Prepares the delete of {@link RECORD} in ra-core's context.
+ * Prepares a step of {@link RECORD} in ra-core's context.
  *
- * @param remove - the data provider's `delete`.
+ * @param step - the step.
+ * @param request - the data provider's method of the step.
  * @param authProvider - the auth provider, if the test signs out.
  * @returns the hook's result, its `onDone`, and the query client.
  */
-function renderDelete(
-  remove: () => Promise<{ data: object }>,
+function renderStep(
+  step: TrashStep,
+  request: () => Promise<{ data: object }>,
   authProvider?: AuthProvider
 ) {
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const onDone = vi.fn()
   const { result } = renderHook(
     () =>
       useTrashStep({
-        step: "delete",
+        step,
         resource: "labels",
         record: RECORD,
         onDone,
@@ -45,7 +50,7 @@ function renderDelete(
       wrapper: ({ children }: { readonly children: ReactNode }) => (
         <TestMemoryRouter>
           <CoreAdminContext
-            dataProvider={testDataProvider({ delete: remove as never })}
+            dataProvider={testDataProvider({ [step]: request } as never)}
             authProvider={authProvider}
             queryClient={queryClient}
           >
@@ -65,7 +70,8 @@ describe("useTrashStep", () => {
     // ra-core signs out on this refusal and then answers the call with
     // `{ data: {} }`, as if it had succeeded.
     const logout = vi.fn(async () => undefined)
-    const { result, onDone } = renderDelete(
+    const { result, onDone } = renderStep(
+      "delete",
       () => Promise.reject(new Error("A munkamenet véget ért.")),
       {
         login: async () => undefined,
@@ -85,7 +91,7 @@ describe("useTrashStep", () => {
   })
 
   it("drops what is cached of the resource's lists and of the record", async () => {
-    const { result, onDone, queryClient } = renderDelete(async () => ({
+    const { result, onDone, queryClient } = renderStep("delete", async () => ({
       data: RECORD,
     }))
     const stale = [
@@ -113,4 +119,25 @@ describe("useTrashStep", () => {
       expect(queryClient.getQueryData(queryKey)).toBe("a gyorsítótárból")
     }
   })
+
+  it.each(["delete", "restore", "purge"] as const)(
+    "reads what is on its way again after a %s",
+    async (step) => {
+      const { promise, letGo } = held<{ data: object }>()
+      const { result, queryClient } = renderStep(step, () => promise)
+      act(() => {
+        result.current.take()
+      })
+      const pages = [
+        overtakenRead(queryClient, ["labels", "getList", { filter: {} }]),
+        overtakenRead(queryClient, ["labels", "getMany", { ids: ["2"] }]),
+        overtakenRead(queryClient, ["trash", "getList", { filter: {} }]),
+      ]
+      letGo({ data: RECORD })
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      for (const page of pages) {
+        await page.expectNewAnswer()
+      }
+    }
+  )
 })

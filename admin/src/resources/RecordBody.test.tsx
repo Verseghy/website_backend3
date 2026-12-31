@@ -7,7 +7,6 @@
  * `pages/PageForm.test.tsx`), and the editor's part of an upload in
  * `src/components/site-rich-text/` and `src/rich-text/`.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
@@ -20,9 +19,11 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { refusalError } from "@/api/error-envelope"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import type { ContentMethods } from "@/data-provider/content-methods"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
+import { overtakenRead } from "@/test/overtaken-read"
 import { renderHungarian } from "@/test/render"
 import { SidebarProvider } from "@/components/ui/sidebar"
 
@@ -54,13 +55,21 @@ beforeEach(() => {
   )
 })
 
-/** Mounts the tab of record 7 of a resource and uploads {@link PNG}. */
+/**
+ * Mounts the tab of record 7 of a resource and uploads {@link PNG}, while the
+ * media library reads a folder for the first time.
+ *
+ * @param resource - the resource.
+ * @param uploadEditorImage - the data provider's upload.
+ * @returns the spy on what is read again, and the media library's read.
+ */
 async function upload(
   resource: string,
   uploadEditorImage: ContentMethods["uploadEditorImage"]
 ) {
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const invalidated = vi.spyOn(queryClient, "invalidateQueries")
+  const library = overtakenRead(queryClient, ["media", "getList", {}])
   const dataProvider = {
     getContent: () => Promise.resolve({ data: { content: "<p>Az udvar</p>" } }),
     getList: () => Promise.resolve({ data: [], total: 0 }),
@@ -95,7 +104,7 @@ async function upload(
     await screen.findByLabelText(T.choose_file, { selector: "input" }),
     PNG
   )
-  return { invalidated }
+  return { invalidated, library }
 }
 
 describe("an image uploaded into a body", () => {
@@ -106,7 +115,7 @@ describe("an image uploaded into a body", () => {
       const send = vi.fn<ContentMethods["uploadEditorImage"]>(() =>
         Promise.resolve({ data: { src, width: 350, height: 175 } })
       )
-      const { invalidated } = await upload(resource, send)
+      const { invalidated, library } = await upload(resource, send)
       const body = await screen.findByRole("textbox", {
         name: hu.resources.posts.fields.content,
       })
@@ -121,6 +130,7 @@ describe("an image uploaded into a body", () => {
       expect(invalidated).toHaveBeenCalledWith({
         queryKey: ["media", "getList"],
       })
+      await library.expectNewAnswer()
     }
   )
 

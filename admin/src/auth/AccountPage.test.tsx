@@ -8,7 +8,6 @@
  * too. Those tests hold the answer back until the text is typed, so none of
  * them depends on how fast anything is.
  */
-import { QueryClient } from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -27,6 +26,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
 import type { MeResponse } from "@/bindings/MeResponse"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
@@ -154,7 +154,7 @@ function mountAdmin(
         dataProvider={createDataProvider({ ...options, resources: {} })}
         authProvider={createAuthProvider(options)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={createAdminQueryClient()}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -354,6 +354,26 @@ describe("AccountPage", () => {
       email: ME.email,
       version: versionAfter(1),
     })
+  })
+
+  it("loads the account as it was at the refusal, also when an older read is still on its way", async () => {
+    const { store, holdReads, router } = mountAdmin("/admin/about")
+    await untilRead("PS")
+    const answerReads = holdReads()
+    // The page's own read: the form shows what the user menu knows meanwhile.
+    await act(() => router.navigate("/admin/account"))
+    await type(NAME, "Minta Olga")
+    store({ name: "Másik Név" })
+    await save()
+    const notice = await screen.findByTestId("stale-save")
+    await userEvent
+      .setup()
+      .click(within(notice).getByRole("button", { name: LOAD }))
+    await answerReads()
+    await waitFor(() =>
+      expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+    )
+    expect(screen.getByLabelText(NAME)).toHaveValue("Másik Név")
   })
 
   it("knows the saved address when the read after the save fails", async () => {

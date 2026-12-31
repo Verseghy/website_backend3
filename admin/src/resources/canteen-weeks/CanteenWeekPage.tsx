@@ -26,7 +26,9 @@
  * „Frissítés”, since the link would lead to the address it is on. An account
  * that may save the week (`edit` on `canteen_weeks`) gets its rows as the
  * week editor (`./CanteenWeekEditor.tsx`, ADR 0018 §4.4), any other the
- * read-only grid (`./CanteenWeekGrid.tsx`). The week is not read again
+ * read-only grid (`./CanteenWeekGrid.tsx`). A day that is saved, deleted or
+ * brought back while the week is still on its way makes the page read it
+ * again, so that the week is shown with it. The week is not read again
  * while it is shown, since the editor's form holds what was typed over the
  * week that it was filled with: a save puts its answer in its place, and a
  * save refused for a week that changed meanwhile reads it again.
@@ -61,9 +63,11 @@ import {
   BreadcrumbPage,
 } from "@/components/admin/breadcrumb"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { madeOf } from "@/data-provider/admin-query-client"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { errorCodeKey } from "@/api/error-envelope"
 import { useT } from "@/i18n/keys"
+import { CANTEEN_DAYS_RESOURCE } from "@/resources/canteen-days/canteen-day-handlers"
 import { rejectionValues } from "@/resources/notify-rejection"
 
 import { CANTEEN_WEEKS_RESOURCE } from "./canteen-week-handlers"
@@ -287,6 +291,8 @@ function WeekView() {
       return Array.isArray(data.weekdays) ? data : null
     },
     enabled: week !== undefined,
+    // Its key names the weeks, and what is written are the days.
+    meta: madeOf(CANTEEN_DAYS_RESOURCE),
     // Read again whenever the week is shown, so that a day saved on its
     // form meanwhile shows; never kept once it is left.
     gcTime: 0,

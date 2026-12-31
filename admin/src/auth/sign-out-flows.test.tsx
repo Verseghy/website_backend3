@@ -20,7 +20,6 @@
  * task, so whether the sign-in page is on screen at the clear does not
  * depend on the machine's speed.
  */
-import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { EditBase } from "ra-core"
@@ -38,6 +37,7 @@ import { AdminApp } from "@/App"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { SimpleForm } from "@/components/admin/simple-form"
 import { TextInput } from "@/components/admin/text-input"
+import { createAdminQueryClient } from "@/data-provider/admin-query-client"
 import {
   createDataProvider,
   type ResourceHandlers,
@@ -352,7 +352,7 @@ const PROBE_HANDLERS: ResourceHandlers = {
  *   the function that unmounts the admin.
  */
 function mountAdmin(entry: string | Location, api = new FakeApi()) {
-  const queryClient = new QueryClient()
+  const queryClient = createAdminQueryClient()
   const sessionExpiry = createSessionExpiry()
   const router = createMemoryRouter(
     adminRoutes(
