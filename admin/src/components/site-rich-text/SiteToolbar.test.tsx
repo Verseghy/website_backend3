@@ -391,6 +391,105 @@ describe("SiteToolbar", () => {
     expect(page.html()).toBe('<ol start="5" type="a"><li>egy</li></ol>')
   })
 
+  // What the two buttons say is what the command does (editor.md §4.3 row 15;
+  // research: DECISIONS R97 (D458)).
+  it.each([
+    [T.bullet_list, "<ul><li>Hírek</li></ul>"],
+    [T.ordered_list, "<ol><li>Hírek</li></ol>"],
+  ])("offers a list of a heading, and makes it: %s", async (name, list) => {
+    const page = mountToolbar("<h2>Hírek</h2><p>szöveg</p>")
+    for (const selection of [3, { from: 1, to: 6 }]) {
+      select(page.editor(), (editor) =>
+        editor.commands.setTextSelection(selection)
+      )
+      expect(button(name)).toBeEnabled()
+      expect(button(name)).toHaveAttribute("aria-pressed", "false")
+      await press(name)
+      expect(page.html()).toBe(`${list}<p>szöveg</p>`)
+      expect(button(name)).toHaveAttribute("aria-pressed", "true")
+      select(page.editor(), (editor) => editor.commands.undo())
+      expect(page.html()).toBe("<h2>Hírek</h2><p>szöveg</p>")
+    }
+  })
+
+  it.each([
+    ["ul", "<ol><li>utána</li></ol>", T.bullet_list, T.ordered_list],
+    ["ul", "<hr>", T.bullet_list, T.ordered_list],
+    ["ol", "<ul><li>utána</li></ul>", T.ordered_list, T.bullet_list],
+    ["ol", "<hr>", T.ordered_list, T.bullet_list],
+  ])(
+    "closes the button of an inner list that its items cannot leave: %s before %s",
+    async (list, after, own, other) => {
+      const inner = `<${list}><li>belső</li><li>alatta</li></${list}>`
+      const page = mountToolbar(`<ul><li>külső${inner}${after}</li></ul>`)
+      const stored = page.html()
+      select(page.editor(), (editor) => {
+        let at = 0
+        editor.state.doc.descendants((node, position) => {
+          at = node.text === "belső" ? position : at
+        })
+        editor.commands.setTextSelection(at + 1)
+      })
+      expect(button(own)).toBeDisabled()
+      expect(button(own)).toHaveAttribute("aria-pressed", "true")
+      await press(own)
+      expect(page.html()).toBe(stored)
+      // The other kind can be made of it, so its button stays open.
+      expect(button(other)).toBeEnabled()
+      await press(other)
+      expect(page.html()).not.toBe(stored)
+    }
+  )
+
+  // A list is made in the cell of the selection's head. With whole rows
+  // selected, a change of the table moves it to the last cell of its row.
+  it.each([
+    ["one", "<ul><li>egy</li></ul>", "kettő", "egy", "<ul><li>kettő</li></ul>"],
+    ["none", "<h2>egy</h2>", "<hr>", "<h2>egy</h2>", "<hr>"],
+  ])(
+    "offers a list for whole rows with a merged cell as it is made: %s",
+    (makes, first, last, firstAfter, lastAfter) => {
+      const body = (...cells: string[]) =>
+        `${TABLE}${TBODY}<tr><td colspan="2">Cím</td></tr><tr><td>${cells.join("</td><td>")}</td></tr></tbody></table>`
+      const page = mountToolbar(body(first, last))
+      const cells: number[] = []
+      page.editor().state.doc.descendants((node, position) => {
+        if (node.type.name === "tableCell") {
+          cells.push(position)
+        }
+      })
+      select(page.editor(), (editor) =>
+        editor.commands.setCellSelection({
+          anchorCell: cells[0],
+          headCell: cells[1],
+        })
+      )
+      const enabled = [T.bullet_list, T.ordered_list].map(
+        (name) => !button(name).hasAttribute("disabled")
+      )
+      expect(enabled).toEqual(Array(2).fill(makes === "one"))
+      select(page.editor(), (editor) => editor.commands.toggleBulletList())
+      expect(page.html()).toBe(body(firstAfter, lastAfter))
+    }
+  )
+
+  // Research: DECISIONS R97 (D459).
+  it("offers no list of a text with an image in it", () => {
+    const page = mountToolbar(`<h2>Hírek</h2>${IMAGE}<p>szöveg</p>`)
+    select(page.editor(), (editor) => editor.commands.selectAll())
+    expect(button(T.bullet_list)).toBeDisabled()
+    expect(button(T.ordered_list)).toBeDisabled()
+  })
+
+  it("offers a heading of a list item, and makes it", async () => {
+    const page = mountToolbar("<ul><li>egy</li></ul>")
+    cursorAt(page, 4)
+    const heading = hu.editor.toolbar.heading.replace("%{level}", "2")
+    expect(button(heading)).toBeEnabled()
+    await press(heading)
+    expect(page.html()).toBe("<h2>egy</h2>")
+  })
+
   it("makes a quote and a rule", async () => {
     const page = mountToolbar("<p>Idézet</p>")
     await press(T.blockquote)

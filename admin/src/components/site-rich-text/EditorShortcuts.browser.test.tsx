@@ -1,11 +1,18 @@
 /**
- * The list shortcuts of the body editor under the keys of real browsers, over
- * a whole body: a body with an image cannot become a list, so the shortcuts
- * leave its text, the selection and the undo history alone (editor.md §4.3
- * row 15). Which shortcut a key means is the engine's to say, in the key and
- * the key code of its events, which a test under jsdom makes up. Every other
- * command and selection is tested there
- * (`src/rich-text/extensions/whole-commands.test.ts`).
+ * The list shortcuts and the list buttons of the body editor in real browsers
+ * (editor.md §4.3 row 15).
+ *
+ * The shortcuts, under the browser's own keys over a whole body: a body with
+ * an image cannot become a list, so they leave its text, the selection and the
+ * undo history alone. Which shortcut a key means is the engine's to say, in
+ * the key and the key code of its events, which a test under jsdom makes up.
+ *
+ * The buttons, under the mouse, where the cursor is after a click into the
+ * text: open in a heading, which they make a list of, and closed in an inner
+ * list that its items cannot leave.
+ *
+ * Every other command and selection is tested under jsdom
+ * (`src/rich-text/extensions/whole-commands.test.ts`, `SiteToolbar.test.tsx`).
  */
 import { render, screen, waitFor } from "@testing-library/react"
 import type { TiptapEditorHTMLElement } from "@tiptap/core"
@@ -44,15 +51,12 @@ const pressWithControl = (keys: string) =>
 const TIMEOUT = 60_000
 
 /**
- * Shows a stored body in the body editor of a post form, types „!” after its
- * heading and selects everything. One key is one step to undo, however slow
- * the machine is.
+ * Shows a stored body in the body editor of a post form.
  *
- * @param stored - the body, which starts with the heading „Hírek”.
- * @returns the content's element, what the editor holds now, and the text of
- *   the heading.
+ * @param stored - the body, which has a heading.
+ * @returns the content's element.
  */
-async function showBody(stored: string) {
+async function openBody(stored: string) {
   render(
     <CoreAdminContext
       i18nProvider={createI18nProvider({ reportMissingKeys: true })}
@@ -77,6 +81,19 @@ async function showBody(stored: string) {
   await waitFor(() => {
     expect(content.querySelector("h2")).not.toBeNull()
   })
+  return content
+}
+
+/**
+ * Shows a stored body, types „!” after its heading and selects everything. One
+ * key is one step to undo, however slow the machine is.
+ *
+ * @param stored - the body, which starts with the heading „Hírek”.
+ * @returns the content's element, what the editor holds now, and the text of
+ *   the heading.
+ */
+async function showBody(stored: string) {
+  const content = await openBody(stored)
   const { editor } = content as TiptapEditorHTMLElement
   const held = () => ({
     doc: editor!.state.doc.toJSON() as unknown,
@@ -150,6 +167,51 @@ describe("the list shortcuts over a whole body", () => {
         ).toEqual(["Hírek!", "egy", "kettő", "idézet"])
       })
       expect(content.childElementCount).toBe(1)
+    },
+    TIMEOUT
+  )
+})
+
+describe("the list buttons at the cursor", () => {
+  const { bullet_list, ordered_list } = hu.editor.toolbar
+  const button = (name: string) => screen.getByRole("button", { name })
+
+  it.each([
+    ["bullets", bullet_list, "ul"],
+    ["numbers", ordered_list, "ol"],
+  ])(
+    "make a list of a heading: %s",
+    async (_name, label, list) => {
+      const content = await openBody("<p>eleje</p><h2>Hírek</h2>")
+      await userEvent.click(content.querySelector("h2")!)
+      // Pressed once the editor has read the cursor's new place.
+      const heading = hu.editor.toolbar.heading.replace("%{level}", "2")
+      await waitFor(() => {
+        expect(button(heading)).toHaveAttribute("aria-pressed", "true")
+      })
+      expect(button(label)).toBeEnabled()
+      await userEvent.click(button(label))
+      await waitFor(() => {
+        expect(content.querySelector(`${list} > li`)?.textContent).toBe("Hírek")
+      })
+      expect(content.querySelector("h2")).toBeNull()
+      expect(button(label)).toHaveAttribute("aria-pressed", "true")
+    },
+    TIMEOUT
+  )
+
+  it(
+    "are off in an inner list that its items cannot leave",
+    async () => {
+      const content = await openBody(
+        "<h2>Hírek</h2><ul><li>külső<ul><li>belső</li><li>alatta</li></ul><ol><li>utána</li></ol></li></ul>"
+      )
+      await userEvent.click(content.querySelector("ul ul > li")!)
+      await waitFor(() => {
+        expect(button(bullet_list)).toHaveAttribute("aria-pressed", "true")
+      })
+      expect(button(bullet_list)).toBeDisabled()
+      expect(button(ordered_list)).toBeEnabled()
     },
     TIMEOUT
   )

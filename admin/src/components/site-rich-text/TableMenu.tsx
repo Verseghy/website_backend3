@@ -61,14 +61,22 @@ interface TableItem {
 }
 
 /**
- * The menu and its toolbar button.
+ * What the open menu holds. It is a component of its own so that its commands
+ * are asked only while somebody sees the answers: the toolbar renders at every
+ * key press and at every move of the cursor.
  *
- * @param props - see {@link TableMenuProps}.
- * @returns the menu.
+ * @param props - `editor`: the editor; `inTable`: whether the selection is in
+ *   a table.
+ * @returns the menu's groups.
  */
-export function TableMenu({ editor, disabled }: TableMenuProps) {
+function TableMenuItems({
+  editor,
+  inTable,
+}: {
+  readonly editor: Editor
+  readonly inTable: boolean
+}) {
   const t = useT()
-  const inTable = selectedCells(editor.state).length > 0
   const item = ({ label, enabled, run }: TableItem) => (
     <DropdownMenuItem key={label} disabled={!enabled} onClick={run}>
       {t(label)}
@@ -83,6 +91,171 @@ export function TableMenu({ editor, disabled }: TableMenuProps) {
       : ""
   })()
   return (
+    <>
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>{t("editor.toolbar.table")}</DropdownMenuLabel>
+        {item({
+          label: "editor.table.insert",
+          enabled: editor.can().insertTable(NEW_TABLE),
+          run: () => editor.chain().focus().insertTable(NEW_TABLE).run(),
+        })}
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        {[
+          {
+            label: "editor.table.row_before",
+            enabled: editor.can().addRowBefore(),
+            run: () => editor.chain().focus().addRowBefore().run(),
+          },
+          {
+            label: "editor.table.row_after",
+            enabled: editor.can().addRowAfter(),
+            run: () => editor.chain().focus().addRowAfter().run(),
+          },
+          {
+            label: "editor.table.row_delete",
+            enabled: editor.can().deleteRow(),
+            run: () => editor.chain().focus().deleteRow().run(),
+          },
+          {
+            label: "editor.table.column_before",
+            enabled: editor.can().addColumnBefore(),
+            run: () => editor.chain().focus().addColumnBefore().run(),
+          },
+          {
+            label: "editor.table.column_after",
+            enabled: editor.can().addColumnAfter(),
+            run: () => editor.chain().focus().addColumnAfter().run(),
+          },
+          {
+            label: "editor.table.column_delete",
+            enabled: editor.can().deleteColumn(),
+            run: () => editor.chain().focus().deleteColumn().run(),
+          },
+        ].map((entry) => item(entry as TableItem))}
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        {[
+          {
+            label: "editor.table.merge",
+            enabled: editor.can().mergeCells(),
+            run: () => editor.chain().focus().mergeCells().run(),
+          },
+          {
+            label: "editor.table.split",
+            enabled: editor.can().splitCell(),
+            run: () => editor.chain().focus().splitCell().run(),
+          },
+          {
+            label: "editor.table.header",
+            enabled: editor.can().toggleHeaderCell(),
+            run: () => editor.chain().focus().toggleHeaderCell().run(),
+          },
+        ].map((entry) => item(entry as TableItem))}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger disabled={!inTable}>
+            {t("editor.table.fill")}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup
+              value={fill}
+              onValueChange={(value: unknown) => {
+                if (typeof value === "string") {
+                  setCellsAttribute(
+                    editor,
+                    "backgroundColor",
+                    value === "" ? null : value
+                  )
+                }
+              }}
+            >
+              {[
+                { value: "", label: "editor.palette.none_fill" as const },
+                ...CELL_FILLS,
+              ].map(({ value, label }) => (
+                <DropdownMenuRadioItem key={value} value={value}>
+                  <span
+                    aria-hidden
+                    data-swatch={value}
+                    className="size-4 shrink-0 rounded-sm border border-foreground/20"
+                    style={value === "" ? undefined : { background: value }}
+                  />
+                  {t(label)}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        {(
+          [
+            ["editor.table.borders_all", "all"],
+            ["editor.table.borders_outer", "outer"],
+            ["editor.table.borders_none", "none"],
+          ] as const
+        ).map(([label, preset]) =>
+          item({
+            label,
+            enabled: inTable,
+            run: () => setCellBorders(editor, preset),
+          })
+        )}
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        {(
+          [
+            ["editor.table.valign_top", "top"],
+            ["editor.table.valign_middle", "middle"],
+            ["editor.table.valign_bottom", "bottom"],
+          ] as const
+        ).map(([label, value]) =>
+          item({
+            label,
+            enabled: inTable,
+            run: () =>
+              setCellsAttribute(
+                editor,
+                "verticalAlign",
+                // A second press of the cells' own alignment takes it away.
+                cellsHave(editor.state, "verticalAlign", value) ? null : value
+              ),
+          })
+        )}
+        {item({
+          label: "editor.table.wrap",
+          enabled: inTable,
+          run: () => toggleCellAttribute(editor, "whiteSpace", "nowrap"),
+        })}
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={!editor.can().deleteTable()}
+          onClick={() => editor.chain().focus().deleteTable().run()}
+        >
+          {t("editor.table.delete")}
+        </DropdownMenuItem>
+      </DropdownMenuGroup>
+    </>
+  )
+}
+
+/**
+ * The menu and its toolbar button.
+ *
+ * @param props - see {@link TableMenuProps}.
+ * @returns the menu.
+ */
+export function TableMenu({ editor, disabled }: TableMenuProps) {
+  const t = useT()
+  const inTable = selectedCells(editor.state).length > 0
+  return (
     <DropdownMenu>
       <ToolbarButton
         label={t("editor.toolbar.table")}
@@ -93,156 +266,7 @@ export function TableMenu({ editor, disabled }: TableMenuProps) {
         <Table />
       </ToolbarButton>
       <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t("editor.toolbar.table")}</DropdownMenuLabel>
-          {item({
-            label: "editor.table.insert",
-            enabled: editor.can().insertTable(NEW_TABLE),
-            run: () => editor.chain().focus().insertTable(NEW_TABLE).run(),
-          })}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {[
-            {
-              label: "editor.table.row_before",
-              enabled: editor.can().addRowBefore(),
-              run: () => editor.chain().focus().addRowBefore().run(),
-            },
-            {
-              label: "editor.table.row_after",
-              enabled: editor.can().addRowAfter(),
-              run: () => editor.chain().focus().addRowAfter().run(),
-            },
-            {
-              label: "editor.table.row_delete",
-              enabled: editor.can().deleteRow(),
-              run: () => editor.chain().focus().deleteRow().run(),
-            },
-            {
-              label: "editor.table.column_before",
-              enabled: editor.can().addColumnBefore(),
-              run: () => editor.chain().focus().addColumnBefore().run(),
-            },
-            {
-              label: "editor.table.column_after",
-              enabled: editor.can().addColumnAfter(),
-              run: () => editor.chain().focus().addColumnAfter().run(),
-            },
-            {
-              label: "editor.table.column_delete",
-              enabled: editor.can().deleteColumn(),
-              run: () => editor.chain().focus().deleteColumn().run(),
-            },
-          ].map((entry) => item(entry as TableItem))}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {[
-            {
-              label: "editor.table.merge",
-              enabled: editor.can().mergeCells(),
-              run: () => editor.chain().focus().mergeCells().run(),
-            },
-            {
-              label: "editor.table.split",
-              enabled: editor.can().splitCell(),
-              run: () => editor.chain().focus().splitCell().run(),
-            },
-            {
-              label: "editor.table.header",
-              enabled: editor.can().toggleHeaderCell(),
-              run: () => editor.chain().focus().toggleHeaderCell().run(),
-            },
-          ].map((entry) => item(entry as TableItem))}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger disabled={!inTable}>
-              {t("editor.table.fill")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuRadioGroup
-                value={fill}
-                onValueChange={(value: unknown) => {
-                  if (typeof value === "string") {
-                    setCellsAttribute(
-                      editor,
-                      "backgroundColor",
-                      value === "" ? null : value
-                    )
-                  }
-                }}
-              >
-                {[
-                  { value: "", label: "editor.palette.none_fill" as const },
-                  ...CELL_FILLS,
-                ].map(({ value, label }) => (
-                  <DropdownMenuRadioItem key={value} value={value}>
-                    <span
-                      aria-hidden
-                      data-swatch={value}
-                      className="size-4 shrink-0 rounded-sm border border-foreground/20"
-                      style={value === "" ? undefined : { background: value }}
-                    />
-                    {t(label)}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {(
-            [
-              ["editor.table.borders_all", "all"],
-              ["editor.table.borders_outer", "outer"],
-              ["editor.table.borders_none", "none"],
-            ] as const
-          ).map(([label, preset]) =>
-            item({
-              label,
-              enabled: inTable,
-              run: () => setCellBorders(editor, preset),
-            })
-          )}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {(
-            [
-              ["editor.table.valign_top", "top"],
-              ["editor.table.valign_middle", "middle"],
-              ["editor.table.valign_bottom", "bottom"],
-            ] as const
-          ).map(([label, value]) =>
-            item({
-              label,
-              enabled: inTable,
-              run: () =>
-                setCellsAttribute(
-                  editor,
-                  "verticalAlign",
-                  // A second press of the cells' own alignment takes it away.
-                  cellsHave(editor.state, "verticalAlign", value) ? null : value
-                ),
-            })
-          )}
-          {item({
-            label: "editor.table.wrap",
-            enabled: inTable,
-            run: () => toggleCellAttribute(editor, "whiteSpace", "nowrap"),
-          })}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuItem
-            variant="destructive"
-            disabled={!editor.can().deleteTable()}
-            onClick={() => editor.chain().focus().deleteTable().run()}
-          >
-            {t("editor.table.delete")}
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
+        <TableMenuItems editor={editor} inTable={inTable} />
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -799,7 +799,8 @@ export function createSiteTable(policy: RichTextPolicy): AnyExtension[] {
         // As stock, but without a row that Tab cannot go to: with the whole
         // last column selected, the new row's last cell joins the selection
         // and no cell comes after it, so stock added a row and then let the
-        // browser move the focus out of the editor.
+        // browser move the focus out of the editor. That Tab adds no row there
+        // is the maintainer's decision (research: DECISIONS R97 (D460)).
         Tab: () =>
           editor.commands.goToNextCell() ||
           editor.commands.command(

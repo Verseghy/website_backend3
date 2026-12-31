@@ -13,8 +13,12 @@
  * aligned); the two lists with their marker and start; quote, rule and link;
  * image, video and Padlet; the table menu; and clear formatting. Every one of
  * these is closed where its command cannot run (`editor.can()`), and all of
- * them while the input is read-only. The input adds the buttons of the
- * surface's view after them (`EditingSurface.tsx`).
+ * them while the input is read-only. For the headings and the lists,
+ * `editor.can()` answers from the trial run that guards the commands and their
+ * shortcuts (`src/rich-text/extensions/whole-commands.ts`), so these buttons
+ * are open exactly where they have an effect; `pressed` says only where the
+ * cursor is. The input adds the buttons of the surface's view after them
+ * (`EditingSurface.tsx`).
  */
 import type { Editor } from "@tiptap/core"
 import {
@@ -131,6 +135,10 @@ export function SiteToolbar({
 }: SiteToolbarProps) {
   const t = useT()
   const chain = () => editor.chain().focus()
+  // One for all the questions of a render, which are asked at every key press:
+  // TipTap wraps every command of the editor anew for each `can()`. No question
+  // changes the transaction that they share.
+  const can = editor.can()
   const button = ({ label, icon, pressed, can, run }: Action) => (
     <ToolbarButton
       key={label}
@@ -154,7 +162,7 @@ export function SiteToolbar({
             label: t("editor.toolbar.heading", { level }),
             icon: HEADING_ICONS[level],
             pressed: editor.isActive("heading", { level }),
-            can: editor.can().toggleHeading({ level }),
+            can: can.toggleHeading({ level }),
             run: () => chain().toggleHeading({ level }).run(),
           })
         )}
@@ -165,28 +173,28 @@ export function SiteToolbar({
             label: t("editor.toolbar.bold"),
             icon: <Bold />,
             pressed: editor.isActive("bold"),
-            can: editor.can().toggleBold(),
+            can: can.toggleBold(),
             run: () => chain().toggleBold().run(),
           },
           {
             label: t("editor.toolbar.italic"),
             icon: <Italic />,
             pressed: editor.isActive("italic"),
-            can: editor.can().toggleItalic(),
+            can: can.toggleItalic(),
             run: () => chain().toggleItalic().run(),
           },
           {
             label: t("editor.toolbar.underline"),
             icon: <Underline />,
             pressed: editor.isActive("underline"),
-            can: editor.can().toggleUnderline(),
+            can: can.toggleUnderline(),
             run: () => chain().toggleUnderline().run(),
           },
           {
             label: t("editor.toolbar.strike"),
             icon: <Strikethrough />,
             pressed: editor.isActive("strike"),
-            can: editor.can().toggleStrike(),
+            can: can.toggleStrike(),
             run: () => chain().toggleStrike().run(),
           },
           // The two exclude each other, and the one applied last wins
@@ -197,16 +205,14 @@ export function SiteToolbar({
             label: t("editor.toolbar.subscript"),
             icon: <Subscript />,
             pressed: editor.isActive("subscript"),
-            can:
-              editor.can().toggleSubscript() || editor.isActive("superscript"),
+            can: can.toggleSubscript() || editor.isActive("superscript"),
             run: () => chain().unsetSuperscript().toggleSubscript().run(),
           },
           {
             label: t("editor.toolbar.superscript"),
             icon: <Superscript />,
             pressed: editor.isActive("superscript"),
-            can:
-              editor.can().toggleSuperscript() || editor.isActive("subscript"),
+            can: can.toggleSuperscript() || editor.isActive("subscript"),
             run: () => chain().unsetSubscript().toggleSuperscript().run(),
           },
         ].map(button)}
@@ -225,7 +231,7 @@ export function SiteToolbar({
               ? chain().unsetColor().run()
               : chain().setColor(value).run()
           }
-          disabled={disabled || !editor.can().setColor(TEXT_COLOURS[0].value)}
+          disabled={disabled || !can.setColor(TEXT_COLOURS[0].value)}
           swatches
         />
         <ValueMenu
@@ -241,9 +247,7 @@ export function SiteToolbar({
               ? chain().unsetBackgroundColor().run()
               : chain().setBackgroundColor(value).run()
           }
-          disabled={
-            disabled || !editor.can().setBackgroundColor(HIGHLIGHTS[0].value)
-          }
+          disabled={disabled || !can.setBackgroundColor(HIGHLIGHTS[0].value)}
           swatches
         />
         <ValueMenu
@@ -256,7 +260,7 @@ export function SiteToolbar({
               ? chain().unsetFontSize().run()
               : chain().setFontSize(value).run()
           }
-          disabled={disabled || !editor.can().setFontSize(FONT_SIZES[0].value)}
+          disabled={disabled || !can.setFontSize(FONT_SIZES[0].value)}
         />
       </Group>
       <Group>
@@ -280,7 +284,7 @@ export function SiteToolbar({
             label: t(key),
             icon,
             pressed: editor.isActive({ textAlign: alignment }),
-            can: editor.can().toggleTextAlign(alignment),
+            can: can.toggleTextAlign(alignment),
             run: () => chain().toggleTextAlign(alignment).run(),
           })
         )}
@@ -291,14 +295,14 @@ export function SiteToolbar({
             label: t("editor.toolbar.bullet_list"),
             icon: <List />,
             pressed: editor.isActive("bulletList"),
-            can: editor.can().toggleBulletList(),
+            can: can.toggleBulletList(),
             run: () => chain().toggleBulletList().run(),
           },
           {
             label: t("editor.toolbar.ordered_list"),
             icon: <ListOrdered />,
             pressed: editor.isActive("orderedList"),
-            can: editor.can().toggleOrderedList(),
+            can: can.toggleOrderedList(),
             run: () => chain().toggleOrderedList().run(),
           },
         ].map(button)}
@@ -310,19 +314,19 @@ export function SiteToolbar({
             label: t("editor.toolbar.blockquote"),
             icon: <Quote />,
             pressed: editor.isActive("blockquote"),
-            can: editor.can().toggleBlockquote(),
+            can: can.toggleBlockquote(),
             run: () => chain().toggleBlockquote().run(),
           },
           {
             label: t("editor.toolbar.rule"),
             icon: <Minus />,
-            can: editor.can().setHorizontalRule(),
+            can: can.setHorizontalRule(),
             run: () => chain().setHorizontalRule().run(),
           },
         ].map(button)}
         <LinkPopover
           editor={editor}
-          disabled={disabled || !editor.can().setLink({ href: "/" })}
+          disabled={disabled || !can.setLink({ href: "/" })}
           urls={CONTENT_V1_POLICY.urls}
         />
       </Group>
@@ -340,7 +344,7 @@ export function SiteToolbar({
         {button({
           label: t("editor.toolbar.clear"),
           icon: <RemoveFormatting />,
-          can: editor.can().unsetAllMarks(),
+          can: can.unsetAllMarks(),
           run: () => chain().unsetAllMarks().run(),
         })}
       </Group>

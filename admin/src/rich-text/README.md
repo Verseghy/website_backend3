@@ -205,6 +205,16 @@ superscript over bodies of every kind and fails when one that the editor does
 not take changes something. Those two do their work over text that is all in
 the other script, and answer no all the same.
 
+`editor.can()` answers for these commands from the same trial run: yes exactly
+when the document would be different after the command. The toolbar's buttons
+for the lists and the headings ask it, at every key press and every move of the
+cursor. So that the answer comes at once with a long body selected, the
+trial for `can()` leaves out the selected blocks that only repeat, whatever
+their text and the look of a table's cells (`extensions/thin-selection.ts`). A
+long selection of blocks that are all of different kinds is tried whole, and
+takes its time. Leaving blocks out fits the lists, the headings and the
+paragraph, but no command that counts blocks, rows or cells.
+
 ## Images and embeds
 
 The `media` group of editor.md §4.2 and §4.3 rows 8-10: atoms that live at

@@ -1450,7 +1450,8 @@ a form whose save leads away,
 `src/resources/site-settings/SiteSettingsPage.browser.test.tsx`, the rows of a
 list in a form whose save stays, and
 `src/components/site-rich-text/EditorShortcuts.browser.test.tsx`, the list
-shortcuts of the body editor over a body with an image), or the browser's own
+shortcuts of the body editor over a body with an image and its list buttons at
+the cursor), or the browser's own
 drags, which jsdom does not have (`src/components/tree/TreeDrag.browser.test.tsx`,
 the drag and drop of the tree and the layout of its rows), or presses the mouse
 where the layout decides what is under it
