@@ -320,8 +320,8 @@ describe("the committed license-policy.json (ADR 0027)", () => {
         // rule, at the versions installed today.
         "tslib@2.8.1": "0BSD",
         "isexe@3.1.5": "BlueOak-1.0.0",
-        "minimatch@11.0.12": "BlueOak-1.0.0",
-        "@isaacs/nonrecursive-glob-match@1.1.0": "BlueOak-1.0.0",
+        "minimatch@11.0.31": "BlueOak-1.0.0",
+        "@isaacs/nonrecursive-glob-match@1.1.14": "BlueOak-1.0.0",
         "@fontsource-variable/inter@5.3.2": "OFL-1.1",
         "@fontsource/roboto@5.3.1": "OFL-1.1",
         "caniuse-lite@1.0.30001819": "CC-BY-4.0",
@@ -330,9 +330,9 @@ describe("the committed license-policy.json (ADR 0027)", () => {
         "mdn-data@2.27.1": "CC0-1.0",
         "@csstools/color-helpers@6.1.2": "MIT-0",
         "@csstools/css-syntax-patches-for-csstree@1.1.15": "MIT-0",
-        // glob 14 is BlueOak-1.0.0 and already in the installed tree as a
+        // glob 15 is BlueOak-1.0.0 and already in the installed tree as a
         // development dependency; it must not reach production unreviewed.
-        "glob@14.0.9": "BlueOak-1.0.0",
+        "glob@15.0.20": "BlueOak-1.0.0",
         "some-helper@1.0.0": "0BSD",
         "some-font@1.0.0": "OFL-1.1",
         "some-data@1.0.0": "CC-BY-4.0",
@@ -342,7 +342,7 @@ describe("the committed license-policy.json (ADR 0027)", () => {
       committed
     )
     expect(result.violations.map((violation) => violation.id)).toEqual([
-      "glob@14.0.9",
+      "glob@15.0.20",
       "some-helper@1.0.0",
       "some-font@1.0.0",
       "some-data@1.0.0",
