@@ -18,6 +18,14 @@
  * 3. **Writer** (`write-html.ts`): html5ever's dialect, so the server writes
  *    the same bytes again (§3.8).
  *
+ * Each block is rendered once. The editor serialises the document again and
+ * again while somebody types (§4.5), and a letter changes one text block and
+ * the blocks around it: ProseMirror makes new nodes for those and keeps every
+ * other node as it is. So what steps 1 and 2 made of a block is remembered with
+ * its node ({@link storedBlock}), and only the new nodes go through them: their
+ * work for a letter does not grow with the body (§14, R9). Step 3 writes the
+ * whole string each time, which takes a few milliseconds for a long body.
+ *
  * The result is a fixed point: for every document `d`,
  * `toStoredHtml(load(toStoredHtml(d))) == toStoredHtml(d)`, where `load` is
  * `loadDocument` (editor.md §6 P-fix, §13.4).
@@ -27,7 +35,8 @@ import { DOMSerializer, Fragment } from "@tiptap/pm/model"
 
 import { SITE_IMAGE_NODE } from "../image-attributes"
 import type { RichTextPolicy } from "../policy"
-import { postPass } from "./post-pass"
+import { postPass, tighten } from "./post-pass"
+import type { StoredNode } from "./stored-tree"
 import { treeFromDom } from "./stored-tree"
 import { normalizeWhitespace } from "./whitespace"
 import { writeHtml } from "./write-html"
@@ -141,6 +150,89 @@ export function storedDocument(doc: ProseMirrorNode): ProseMirrorNode {
 }
 
 /**
+ * The size up to which a block that holds others is rendered whole, in
+ * ProseMirror's positions (a letter is one). To render each small list, quote
+ * and table row block by block would save a letter next to nothing, and would
+ * make the first pass over a body slower, when it is opened.
+ */
+export const RENDERED_WHOLE = 1000
+
+/**
+ * The blocks that were rendered, by their nodes, as the post-pass leaves them:
+ * the top-level ones, and those of a list or a table that is longer than
+ * {@link RENDERED_WHOLE}.
+ */
+type RenderedBlocks = WeakMap<ProseMirrorNode, readonly StoredNode[]>
+
+/**
+ * The rendered blocks of each policy. A node never changes, and what becomes of
+ * it depends on nothing but the node and the policy; the DOM document only
+ * makes the elements. An entry goes with its node.
+ */
+const RENDERED = new WeakMap<RichTextPolicy, RenderedBlocks>()
+
+/**
+ * Puts blocks into an element that was rendered without them: into the
+ * innermost one, such as the `tbody` of a `table`.
+ */
+function withBlocks(
+  node: StoredNode,
+  blocks: readonly StoredNode[]
+): StoredNode {
+  if (node.kind === "text") {
+    return node
+  }
+  const [inner] = node.children
+  return {
+    ...node,
+    children: inner === undefined ? blocks : [withBlocks(inner, blocks)],
+  }
+}
+
+/**
+ * One block of a document in the stored tree, steps 1 and 2 of the module
+ * documentation: a text block, a leaf and a small block go through them whole.
+ * A long block that holds others, a list or a table for example, goes through
+ * them empty, and then gets what became of its blocks. What is left is to
+ * tighten it around them: every other step of the post-pass looks at one
+ * element at a time, or joins only what stands inside one text block.
+ *
+ * @param block - the block's node.
+ * @param policy - the content-v1 policy.
+ * @param document - the {@link verbatimDocument} that the nodes are made in.
+ * @param known - the blocks that were rendered already, to which it is added.
+ * @returns the same as a pass over the whole document makes of it.
+ */
+function storedBlock(
+  block: ProseMirrorNode,
+  policy: RichTextPolicy,
+  document: Document,
+  known: RenderedBlocks
+): readonly StoredNode[] {
+  const before = known.get(block)
+  if (before !== undefined) {
+    return before
+  }
+  const inParts = !block.isTextblock && block.content.size > RENDERED_WHOLE
+  const rendered = DOMSerializer.fromSchema(block.type.schema).serializeNode(
+    inParts ? block.copy(Fragment.empty) : normalizeWhitespace(block),
+    { document }
+  )
+  let tree: readonly StoredNode[] = postPass(treeFromDom([rendered]), policy)
+  if (inParts) {
+    const blocks = block.children.flatMap((child) =>
+      storedBlock(child, policy, document, known)
+    )
+    tree = tree.map((node) => {
+      const whole = withBlocks(node, blocks)
+      return whole.kind === "text" ? whole : tighten(whole, policy)
+    })
+  }
+  known.set(block, tree)
+  return tree
+}
+
+/**
  * The stored HTML of a document (editor.md §6).
  *
  * @param doc - the editor's document, built with `siteExtensions`.
@@ -178,9 +270,13 @@ export function toStoredHtml(
       "toStoredHtml: options.document must be a DOM document, such as editor.view.dom.ownerDocument."
     )
   }
-  const rendered = DOMSerializer.fromSchema(doc.type.schema).serializeFragment(
-    normalizeWhitespace(storedDocument(doc)).content,
-    { document: verbatimDocument(inertDocument(options.document)) }
+  const { policy } = options
+  const known: RenderedBlocks = RENDERED.get(policy) ?? new WeakMap()
+  RENDERED.set(policy, known)
+  const document = verbatimDocument(inertDocument(options.document))
+  return writeHtml(
+    storedDocument(doc).children.flatMap((block) =>
+      storedBlock(block, policy, document, known)
+    )
   )
-  return writeHtml(postPass(treeFromDom(rendered.childNodes), options.policy))
 }

@@ -8,7 +8,8 @@
  * address rule; the table menu; the video, Padlet and image buttons, which
  * are closed where a media node cannot go (§4.2); the media library in the
  * link form and behind the image button (§5.4, parity FILE-02), with the
- * permission that both ask for; and the read-only toolbar.
+ * permission that both ask for; and the read-only toolbar. A button renders
+ * again only when its look changes, and then always.
  * The YouTube input is a committed research fixture, whose `si` is invented
  * (`test/fixtures/youtube/README.md`).
  */
@@ -18,7 +19,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import fc from "fast-check"
 import { CoreAdminContext, type AuthProvider, type DataProvider } from "ra-core"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ComponentProps } from "react"
 import { describe, expect, it, vi } from "vitest"
 
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
@@ -38,6 +39,21 @@ import { readListStart } from "./ListOptions"
 import type { MeasureImage } from "./body-image"
 import { SiteToolbar } from "./SiteToolbar"
 import { storedHtmlOf, useSiteEditor } from "./use-site-editor"
+
+/** The names of the buttons that rendered, in order. */
+const drawn = vi.hoisted((): string[] => [])
+
+vi.mock("@/components/ui/button", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/components/ui/button")>()
+  return {
+    ...original,
+    Button: (props: ComponentProps<typeof original.Button>) => {
+      drawn.push(props["aria-label"] ?? "")
+      return <original.Button {...props} />
+    },
+  }
+})
 
 const T = hu.editor.toolbar
 
@@ -92,6 +108,8 @@ interface Mounted {
   readonly read: string[]
   /** Makes the input read only, or open again, as `RecordBody` does. */
   readonly setDisabled: (disabled: boolean) => void
+  /** Puts a new toolbar in the place of the old one, over the same editor. */
+  readonly drawAnew: () => void
   /** Takes the page away, as leaving the form does. */
   readonly leave: () => void
 }
@@ -122,12 +140,15 @@ function mountToolbar(
 ): Mounted {
   let made: Editor | null = null
   let switchDisabled: ((disabled: boolean) => void) | undefined
+  let replaceToolbar: (() => void) | undefined
   const notices: string[] = []
   const read: string[] = []
   function Page() {
     const [disabled, setDisabled] = useState(disabledAtFirst)
+    const [toolbar, setToolbar] = useState(0)
     useEffect(() => {
       switchDisabled = setDisabled
+      replaceToolbar = () => setToolbar((count) => count + 1)
     }, [])
     const lossRef = useRef<readonly LostFact[]>([])
     const [value, setValue] = useState<string | undefined>()
@@ -143,6 +164,7 @@ function mountToolbar(
     return editor === null ? null : (
       <>
         <SiteToolbar
+          key={toolbar}
           editor={editor}
           disabled={disabled}
           measureImage={measure}
@@ -184,6 +206,7 @@ function mountToolbar(
     notices,
     read,
     setDisabled: (disabled) => act(() => switchDisabled?.(disabled)),
+    drawAnew: () => act(() => replaceToolbar?.()),
     leave: unmount,
   }
 }
@@ -381,6 +404,58 @@ describe("SiteToolbar", () => {
     expect(page.html()).not.toContain("<sub>")
     await press(T.clear)
     expect(page.html()).toBe("<h3>Cím</h3><p>Szöveg</p>")
+  })
+
+  it("renders no button again for a letter, and after a change those that look different", () => {
+    const page = mountToolbar("<p>alma <strong>körte</strong></p>")
+    cursorAt(page, 3)
+    drawn.length = 0
+    select(page.editor(), (editor) => editor.commands.insertContent("x"))
+    expect(page.html()).toBe("<p>alxma <strong>körte</strong></p>")
+    expect(drawn).toEqual([])
+    cursorAt(page, 10)
+    expect(drawn).toEqual([T.bold])
+    expect(button(T.bold)).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("shows at each place of the cursor what a new toolbar shows there", () => {
+    const page = mountToolbar(
+      `<h2>cím</h2><p style="text-align: center">al<strong>ma</strong> <a href="/a">link</a><sub>1</sub></p><ul><li>egy<ol><li>kettő</li></ol></li></ul><blockquote>idézet</blockquote><hr>${TABLE}${TBODY}<tr><td>cella</td><td style="text-align: right">másik</td></tr></tbody></table>${IMAGE}<p>vége</p>`
+    )
+    const look = () =>
+      [
+        ...screen
+          .getByRole("toolbar")
+          .querySelectorAll<HTMLButtonElement>("button"),
+      ].map(
+        (shown) =>
+          `${shown.getAttribute("aria-label")}: ${shown.disabled ? "off" : "on"}, ${shown.getAttribute("aria-pressed")}`
+      )
+    const looks = new Set<string>()
+    const check = () => {
+      const now = look()
+      page.drawAnew()
+      expect(now).toEqual(look())
+      looks.add(now.join())
+    }
+    page.editor().state.doc.descendants((node, position) => {
+      if (node.isText) {
+        cursorAt(page, position + 1)
+        check()
+      } else if (node.isAtom) {
+        select(page.editor(), (editor) =>
+          editor.commands.setNodeSelection(position)
+        )
+        check()
+      }
+    })
+    select(page.editor(), (editor) => editor.commands.selectAll())
+    check()
+    page.setDisabled(true)
+    check()
+    page.setDisabled(false)
+    check()
+    expect(looks.size).toBeGreaterThan(10)
   })
 
   it("aligns a paragraph, and a cell instead of its paragraph", async () => {

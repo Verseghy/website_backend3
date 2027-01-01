@@ -210,10 +210,20 @@ function loneAlignment(node: StoredNode): string | null {
  * content, and a media node's `<p>` one `img` or `iframe`), so it changes no
  * stored body.
  *
+ * `toStoredHtml` also calls it for a long list or table, whose blocks went
+ * through the whole post-pass on their own (`to-stored-html.ts`). Step 4 need
+ * not follow there: the one attribute that changes here is the `style` of a
+ * cell, and a new one comes last, which is its place in the policy's order
+ * (`to-stored-html.test.ts` fails when that order changes).
+ *
  * @param node - the container, its children already tightened.
  * @param policy - the content-v1 policy, for the cell's merged style.
+ * @returns the container, without the paragraph if it was a lone one.
  */
-function tighten(node: StoredElement, policy: RichTextPolicy): StoredElement {
+export function tighten(
+  node: StoredElement,
+  policy: RichTextPolicy
+): StoredElement {
   if (!TIGHT_CONTAINERS.has(node.tag)) {
     return node
   }

@@ -11,8 +11,22 @@
  * from what is seen. A button that opens a menu or a popover passes the
  * menu's trigger, which renders the tooltip's trigger, which renders the
  * button, as the kit's `columns-button.tsx` nests them.
+ *
+ * The toolbar renders at every key press and every move of the cursor, with
+ * about thirty buttons of a dozen components each, and after a letter they
+ * nearly always look as before. So a button renders again only when something
+ * of its look has changed ({@link looksTheSame}).
  */
-import { cloneElement, type ComponentProps, type ReactElement } from "react"
+import {
+  cloneElement,
+  isValidElement,
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ComponentProps,
+  type ReactElement,
+} from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -46,13 +60,47 @@ export interface ToolbarButtonProps extends Omit<
 }
 
 /**
+ * Whether a button with the new props looks as with the old ones. The icon and
+ * the menu's trigger are made anew at each render, but an element of the same
+ * component without props renders the same.
+ */
+function looksTheSame(
+  before: ToolbarButtonProps,
+  after: ToolbarButtonProps
+): boolean {
+  const names = Object.keys({ ...before, ...after }) as (keyof typeof after)[]
+  return names.every((name) => {
+    const [old, next]: unknown[] = [before[name], after[name]]
+    return (
+      Object.is(old, next) ||
+      (isValidElement<object>(old) &&
+        isValidElement<object>(next) &&
+        old.type === next.type &&
+        Object.keys({ ...old.props, ...next.props }).length === 0)
+    )
+  })
+}
+
+/**
  * A toolbar button with its tooltip.
  *
  * @param props - see {@link ToolbarButtonProps}; the rest goes to the
  *   button, such as `onClick` and `disabled`.
- * @returns the button.
+ * @returns the button, which calls the `onClick` of the last render.
  */
-export function ToolbarButton({
+export function ToolbarButton({ onClick, ...look }: ToolbarButtonProps) {
+  const latest = useRef(onClick)
+  useLayoutEffect(() => {
+    latest.current = onClick
+  })
+  const press = useCallback<NonNullable<typeof onClick>>((event) => {
+    latest.current?.(event)
+  }, [])
+  return <ButtonLook {...look} onClick={press} />
+}
+
+/** What {@link ToolbarButton} shows. */
+const ButtonLook = memo(function ButtonLook({
   label,
   pressed,
   menuTrigger,
@@ -86,4 +134,4 @@ export function ToolbarButton({
       </Tooltip>
     </TooltipProvider>
   )
-}
+}, looksTheSame)

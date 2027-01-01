@@ -8,8 +8,14 @@ import { canonicalStyle } from "../css/canonical-style"
 import { fixTablesFully } from "../extensions/site-table"
 import { CONTENT_V1_POLICY } from "../policy"
 import { TABLE_INPUTS } from "@/test/editor-fixtures"
-import { reparse, storedHtmlHarness } from "@/test/stored-html"
+import {
+  reparse,
+  storedHtmlHarness,
+  storedInOnePass,
+  withText,
+} from "@/test/stored-html"
 import type { StoredNode } from "./stored-tree"
+import { RENDERED_WHOLE } from "./to-stored-html"
 
 /**
  * editor.md §13.4, L2, fast-check over tables:
@@ -251,6 +257,19 @@ const documents = fc
   .map((content) => nodes.doc.createChecked(null, content))
 
 describe("random tables of the site schema", () => {
+  it("are stored as one pass over the whole document writes them", () => {
+    fc.assert(
+      fc.property(documents, fc.nat(), (doc, which) => {
+        expect(save(doc)).toBe(storedInOnePass(doc))
+        // So much text in one text block that its cell, row and table are
+        // rendered in parts.
+        const long = withText(doc, "é".repeat(RENDERED_WHOLE + 1), which)
+        expect(save(long)).toBe(storedInOnePass(long))
+      }),
+      { numRuns: 200 }
+    )
+  }, 300_000)
+
   it("are stored as fixed points, in content-v1", () => {
     fc.assert(
       fc.property(documents, (doc) => {

@@ -12,13 +12,29 @@
  *   fixtures (`tests/fixtures/normalise/*.out.html`), the bodies of the
  *   editor round trip of data-migration.md §12 (§13.4, "The importer's
  *   fixtures").
+ * - {@link storedInOnePass} writes a document without remembering anything of
+ *   it, which the serialiser must equal however much it remembers.
+ * - {@link withText} types into one text block of a document.
  * - {@link reparse} parses HTML the way the server's sanitiser does (a
  *   fragment in a `div`) and copies it into the stored tree.
  */
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
+import { DOMSerializer } from "@tiptap/pm/model"
+import { Transform } from "@tiptap/pm/transform"
+
 import type { HeadlessEditor } from "@/rich-text/headless-editor"
 import { headlessEditor } from "@/rich-text/headless-editor"
+import { CONTENT_V1_POLICY } from "@/rich-text/policy"
+import { postPass } from "@/rich-text/serialize/post-pass"
 import type { StoredNode } from "@/rich-text/serialize/stored-tree"
 import { treeFromDom } from "@/rich-text/serialize/stored-tree"
+import {
+  inertDocument,
+  storedDocument,
+  verbatimDocument,
+} from "@/rich-text/serialize/to-stored-html"
+import { normalizeWhitespace } from "@/rich-text/serialize/whitespace"
+import { writeHtml } from "@/rich-text/serialize/write-html"
 
 /** A headless editor that loads and saves bodies. */
 export type StoredHtmlHarness = HeadlessEditor
@@ -30,6 +46,53 @@ export type StoredHtmlHarness = HeadlessEditor
  */
 export function storedHtmlHarness(): StoredHtmlHarness {
   return headlessEditor(document)
+}
+
+/**
+ * The stored HTML of a document, each step of editor.md §6 run over the whole
+ * of it. `toStoredHtml` goes block by block and remembers the blocks; this is
+ * what it must write all the same.
+ *
+ * @param doc - a document of the site schema.
+ * @returns its stored HTML.
+ */
+export function storedInOnePass(doc: ProseMirrorNode): string {
+  const rendered = DOMSerializer.fromSchema(doc.type.schema).serializeFragment(
+    normalizeWhitespace(storedDocument(doc)).content,
+    { document: verbatimDocument(inertDocument(document)) }
+  )
+  return writeHtml(
+    postPass(treeFromDom(rendered.childNodes), CONTENT_V1_POLICY)
+  )
+}
+
+/**
+ * Puts text at the start of one of a document's text blocks, as typing does:
+ * every other block stays the same node.
+ *
+ * @param doc - the document.
+ * @param text - the text. One longer than `RENDERED_WHOLE` makes the serialiser
+ *   render the lists, quotes and cells around the block in parts.
+ * @param which - the block, counted from 0 and round again after the last one.
+ *   Default: the one in the middle.
+ * @returns the new document, or `doc` when it has no text block.
+ */
+export function withText(
+  doc: ProseMirrorNode,
+  text: string,
+  which?: number
+): ProseMirrorNode {
+  const starts: number[] = []
+  doc.descendants((node, position) => {
+    if (node.isTextblock) {
+      starts.push(position + 1)
+    }
+  })
+  if (starts.length === 0) {
+    return doc
+  }
+  const start = starts[(which ?? starts.length >> 1) % starts.length]
+  return new Transform(doc).insert(start, doc.type.schema.text(text)).doc
 }
 
 /** One sanitiser regression fixture. */

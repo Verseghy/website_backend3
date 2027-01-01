@@ -4,13 +4,14 @@
  * `LICENSE` here and `LOCAL_CHANGES.md`).
  *
  * The body editor sends its stored HTML to the form at most about every
- * 150 ms (editor.md §4.5): `toStoredHtml` of a 150 KB body is not free, and
- * typing calls `onUpdate` on every key. The kit's hook calls at once when
- * the delay has passed and otherwise once at its end. This fork adds what a
- * form needs of it: `flush`, which makes the waiting call now, and
- * `cancel`, which drops it (`use-site-editor.ts` says when it does which);
- * and it drops a waiting call when the component unmounts, so no form is
- * changed after the page has gone.
+ * 150 ms (editor.md §4.5): typing calls `onUpdate` on every key, and each
+ * value that the form gets renders the input again. The kit's hook calls at
+ * once when the delay has passed and otherwise once at its end, so a letter
+ * that comes after a longer pause than that is sent before it is painted.
+ * This fork adds what a form needs of it: `flush`, which makes the waiting
+ * call now, and `cancel`, which drops it (`use-site-editor.ts` says when it
+ * does which); and it drops a waiting call when the component unmounts, so no
+ * form is changed after the page has gone.
  */
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
