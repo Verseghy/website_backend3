@@ -7,6 +7,9 @@
  * The page's console drops what it gets, because a message can quote a body.
  * jsdom loads no picture, frame or script of a page unless it is told to, so
  * the check asks no server for anything that a body names.
+ *
+ * The window stays for the whole run, so nothing of a body may stay with it:
+ * otherwise each body takes longer than the one before.
  */
 import { JSDOM, VirtualConsole } from "jsdom"
 
@@ -47,3 +50,10 @@ for (const name of Object.getOwnPropertyNames(window)) {
     writable: true,
   })
 }
+
+// The window keeps no listener. jsdom's selector engine adds nine for each
+// document in which something looks for a selector, which are four or five
+// documents for every body. It never removes them, and jsdom reads through all
+// of them to add the next one. They wait for the mouse, the keyboard and the
+// focus, and no such event comes to this window.
+window.addEventListener = () => {}

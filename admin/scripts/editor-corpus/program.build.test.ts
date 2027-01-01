@@ -95,9 +95,14 @@ afterAll(() => rmSync(directory, { recursive: true, force: true }))
 
 /** Runs the program with these arguments. */
 function start(...args: string[]) {
+  return startFile(program, ...args)
+}
+
+/** Runs a built file with these arguments. */
+function startFile(file: string, ...args: string[]) {
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    [program, ...args],
+    [file, ...args],
     // Its own directory, and no option of this process's Node.js.
     { cwd: directory, encoding: "utf8", env: { PATH: process.env.PATH } }
   )
@@ -105,12 +110,12 @@ function start(...args: string[]) {
   return { status, stdout, stderr }
 }
 
-/** Writes a file as an export and runs the program over it. */
-function startOver(name: string, content: string) {
+/** Writes a file as an export and runs a built file over it. */
+function startOver(name: string, content: string, file: string = program) {
   const dir = join(directory, name)
   mkdirSync(dir)
   writeFileSync(join(dir, BODIES_FILE), content)
-  return start(dir)
+  return startFile(file, dir)
 }
 
 /** The file that the task writes for posts with these bodies. */
@@ -203,6 +208,90 @@ describe("the built program", () => {
       expect(status).toBe(NOT_JUDGED)
       expect(stdout).toBe("")
       expect(stderr).toContain(words)
+    },
+    TIME_LIMIT
+  )
+})
+
+/**
+ * An editor that returns every body unchanged and leaves something for later:
+ * a timer that throws, at once or after a while. The one at once first keeps
+ * the thread busy, so that the program has given out the next body by then.
+ */
+const EDITOR_THAT_LEAVES_WORK = `
+  export function headlessEditor() {
+    const fail = (html) => { throw new RangeError(html) }
+    return {
+      J: (html) => {
+        if (html.includes("throws at once")) {
+          setTimeout(() => {
+            for (const start = Date.now(); Date.now() - start < 200;);
+            fail(html)
+          })
+        }
+        if (html.includes("throws after a while")) setTimeout(fail, 200, html)
+        return html
+      },
+    }
+  }
+`
+
+describe("the program with an editor that breaks after the verdict", () => {
+  let broken: string
+
+  beforeAll(async () => {
+    const outDir = join(directory, "broken")
+    await build({
+      root: ADMIN,
+      configFile: join(ADMIN, "vite.editor-corpus.config.ts"),
+      build: { outDir, emptyOutDir: true },
+      plugins: [
+        {
+          name: "test:editor-that-leaves-work",
+          enforce: "pre",
+          load: (id) =>
+            id.endsWith("/src/rich-text/headless-editor.ts")
+              ? EDITOR_THAT_LEAVES_WORK
+              : null,
+        },
+      ],
+    })
+    broken = join(outDir, "editor-corpus.mjs")
+  }, TIME_LIMIT)
+
+  const passes = `<p>${MARKER}</p>`
+  const throwsAtOnce = `<p>${MARKER} throws at once</p>`
+  const throwsAfterAWhile = `<p>${MARKER} throws after a while</p>`
+
+  it.each([
+    [
+      "a body before others",
+      [passes, throwsAtOnce, passes, throwsAtOnce, throwsAtOnce, passes],
+      [2, 4, 5],
+    ],
+    ["the last body", [passes, throwsAfterAWhile], [2]],
+  ])(
+    "names the record of %s",
+    (name, bodies, ids) => {
+      const { status, stdout, stderr } = startOver(
+        name.replaceAll(" ", "-"),
+        exportOf(bodies),
+        broken
+      )
+      const report = JSON.parse(stdout) as Report
+      expect(report.failures).toEqual(
+        ids.map((id) => ({
+          resource: "posts",
+          id,
+          checks: ["error"],
+          exception: "RangeError",
+        }))
+      )
+      expect(report.checked).toBe(bodies.length)
+      expect(stderr).toBe(
+        `editor-corpus: ${ids.length} of ${bodies.length} bodies fail; the report names them.\n`
+      )
+      expect(status).toBe(BODY_FAILED)
     },
     TIME_LIMIT
   )

@@ -41,16 +41,31 @@ function exportOf(bodies: readonly string[], policy = POLICY_VERSION): void {
   writeFileSync(join(directory, BODIES_FILE), lines.join("\n"))
 }
 
-/** Runs with a checker that answers from `check` and `lateDeath`. */
+/**
+ * Runs with a checker that answers from `verdictOn`.
+ *
+ * @param verdictOn - the verdict on a body.
+ * @param args - the command line's arguments.
+ * @param late - what each body fails after its verdict, by the body.
+ * @param stillRunning - whether the thread did not end by itself.
+ */
 async function runWith(
-  check: Checker["check"],
+  verdictOn: (body: string) => Promise<Verdict>,
   args: readonly string[] = [directory],
-  lateDeath: Checker["lateDeath"] = () => null
+  late: Readonly<Record<string, Verdict>> = {},
+  stillRunning = false
 ) {
+  let before: Verdict | null = null
+  const check: Checker["check"] = async (body) => {
+    const checked = { before, verdict: await verdictOn(body) }
+    before = late[body] ?? null
+    return checked
+  }
+  const finish = vi.fn(async () => ({ before, stillRunning }))
   const close = vi.fn(async () => {})
   const code = await run(
     args,
-    { check, lateDeath, close },
+    { check, finish, close },
     {
       out: (text) => {
         out += text
@@ -61,7 +76,7 @@ async function runWith(
     }
   )
   expect(out + err).not.toContain(MARKER)
-  return { code, close }
+  return { code, finish, close }
 }
 
 describe("run", () => {
@@ -129,25 +144,29 @@ describe("run", () => {
     )
   })
 
-  it("counts a death of the thread after a verdict for that body", async () => {
-    exportOf(["passes", "fails", "breaks"])
-    // Asked before each body, the first one too, and at the end.
-    const deaths = [null, "TypeError", "RangeError", "SyntaxError"]
-    const { code } = await runWith(
+  it("counts what breaks after a verdict for that body", async () => {
+    exportOf(["passes", "fails", "breaks", "hangs", "ends"])
+    const { code, finish } = await runWith(
       async (body) =>
-        body === "passes"
-          ? PASSES
-          : body === "fails"
-            ? { failed: ["bytes"], exception: null }
-            : { failed: ["error"], exception: "EvalError" },
+        body === "fails"
+          ? { failed: ["bytes"], exception: null }
+          : body === "breaks"
+            ? { failed: ["error"], exception: "EvalError" }
+            : PASSES,
       [directory],
-      () => deaths.shift() ?? null
+      {
+        passes: { failed: ["error"], exception: "TypeError" },
+        fails: { failed: ["error"], exception: "RangeError" },
+        breaks: { failed: ["error"], exception: "SyntaxError" },
+        hangs: { failed: ["time"], exception: null },
+        ends: { failed: ["error"], exception: "unknown" },
+      }
     )
-    expect(deaths).toEqual([])
+    expect(finish).toHaveBeenCalledOnce()
     expect(code).toBe(BODY_FAILED)
     const { checked, checks, failures } = JSON.parse(out) as Report
-    expect(checked).toBe(3)
-    expect(checks).toMatchObject({ bytes: 1, stable: 0, error: 3 })
+    expect(checked).toBe(5)
+    expect(checks).toMatchObject({ bytes: 1, stable: 0, time: 1, error: 4 })
     expect(failures).toEqual([
       { resource: "posts", id: 1, checks: ["error"], exception: "TypeError" },
       {
@@ -157,8 +176,38 @@ describe("run", () => {
         exception: "RangeError",
       },
       { resource: "posts", id: 3, checks: ["error"], exception: "EvalError" },
+      { resource: "posts", id: 4, checks: ["time"] },
+      { resource: "posts", id: 5, checks: ["error"], exception: "unknown" },
     ])
+    expect(err).toBe(
+      "editor-corpus: 5 of 5 bodies fail; the report names them.\n"
+    )
   })
+
+  it.each([
+    [
+      "passes",
+      PASSED,
+      "editor-corpus: the editor returns all 1 bodies unchanged.\n",
+    ],
+    [
+      "fails",
+      BODY_FAILED,
+      "editor-corpus: 1 of 1 bodies fail; the report names them.\n",
+    ],
+  ])(
+    "says that the thread was still running, and keeps the result: %s",
+    async (body, code, closing) => {
+      exportOf([body])
+      const verdict: Verdict =
+        body === "passes" ? PASSES : { failed: ["bytes"], exception: null }
+      const answer = await runWith(async () => verdict, [directory], {}, true)
+      expect(answer.code).toBe(code)
+      expect(err).toBe(
+        `editor-corpus: the editor's thread was still running 30 seconds after the last body and was ended, so what it had left to do was not seen; no body fails for that.\n${closing}`
+      )
+    }
+  )
 
   it.each([
     ["no argument", []],
