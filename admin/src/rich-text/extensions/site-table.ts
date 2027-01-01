@@ -86,7 +86,7 @@
  * loads back unchanged (editor.md §6, P-fix; `serialize/tables.test.ts`,
  * `serialize/tables.property.test.ts`).
  */
-import type { AnyExtension } from "@tiptap/core"
+import type { AnyExtension, RawCommands } from "@tiptap/core"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import type { Transaction } from "@tiptap/pm/state"
 import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state"
@@ -105,7 +105,7 @@ import type { RichTextPolicy, StyleRule } from "../policy"
 import { elementOf, PolicyError, requireAttributeRule } from "../policy"
 import { readStoredDeclarations } from "../style-decls"
 import { isStoredInteger, readIntegerAttribute } from "./site-lists"
-import { wholeOrNothing } from "./whole-commands"
+import { answeredByTrial, wholeOrNothing } from "./whole-commands"
 
 /** The two cell tags, `td` for `tableCell` and `th` for `tableHeader`. */
 export const CELL_TAGS = ["td", "th"] as const
@@ -790,6 +790,21 @@ export function createSiteTable(policy: RichTextPolicy): AnyExtension[] {
         { style: tableStyle },
         ["tbody", { style: tbodyStyle }, 0],
       ]
+    },
+
+    addCommands() {
+      const stock = this.parent?.() as Pick<
+        RawCommands,
+        "deleteRow" | "deleteColumn"
+      >
+      // With every row selected, or every column, prosemirror-tables deletes
+      // none, because `deleteTable` is there for that. It looks only when it
+      // deletes, and says yes to `can()` in every table.
+      return {
+        ...stock,
+        deleteRow: () => answeredByTrial(stock.deleteRow()),
+        deleteColumn: () => answeredByTrial(stock.deleteColumn()),
+      }
     },
 
     addKeyboardShortcuts() {

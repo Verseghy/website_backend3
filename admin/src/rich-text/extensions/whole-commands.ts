@@ -40,17 +40,50 @@
  * A list over a text with an image in it stays impossible, by the maintainer's
  * decision (research: DECISIONS R97 (D459)): nothing happens, and the buttons
  * are off.
+ *
+ * {@link answeredByTrial} gives `can()` the same answer for a command that needs
+ * no guard, because it changes nothing when it gives up, but that says yes to
+ * `can()` without looking: the deletes of a table's rows and columns
+ * (`site-table.ts`) and the alignment buttons (`site-text-align.ts`).
  */
-import type { Command, RawCommands } from "@tiptap/core"
+import type { Command, CommandProps, RawCommands } from "@tiptap/core"
 import { CommandManager, commands, Extension, getNodeType } from "@tiptap/core"
 import type { NodeType } from "@tiptap/pm/model"
 import type { Transaction } from "@tiptap/pm/state"
 import { EditorState } from "@tiptap/pm/state"
 
+import type { Selected } from "./thin-selection"
 import { thinSelection } from "./thin-selection"
 
 /** Whether a transaction did a command's work, whatever its steps answered. */
 type IsDone = (tr: Transaction) => boolean
+
+/**
+ * Runs a command on a copy of a state, which changes nothing.
+ *
+ * @param command - the command.
+ * @param props - what the command was called with.
+ * @param on - the document and the selection to run it on.
+ * @returns the command's answer, and its transaction.
+ */
+function tryCommand(
+  command: Command,
+  { editor, tr }: CommandProps,
+  { doc, selection }: Selected
+) {
+  // The plugins are left out, as TipTap does for its typing rules: a command of
+  // the schema reads none of them.
+  const state = EditorState.create({
+    doc,
+    selection,
+    storedMarks: tr.storedMarks,
+  })
+  const trial = state.tr
+  const answer = command(
+    new CommandManager({ editor, state }).buildProps(trial)
+  )
+  return { answer, trial }
+}
 
 /**
  * Guards a command: it does its whole work, or it changes nothing, neither
@@ -71,32 +104,47 @@ export function wholeOrNothing(
   isDone: IsDone = () => false
 ): Command {
   return (props) => {
-    const { editor, tr, dispatch } = props
+    const { tr, dispatch } = props
     // From the transaction, not from the editor: in a chain, the steps before
-    // this one are in it already. The plugins are left out, as TipTap does for
-    // its typing rules: a command of the schema reads none of them.
-    const { doc, selection } = dispatch
-      ? tr
-      : thinSelection(tr.doc, tr.selection)
-    const state = EditorState.create({
-      doc,
-      selection,
-      storedMarks: tr.storedMarks,
-    })
-    const trial = state.tr
-    const answer = command(
-      new CommandManager({ editor, state }).buildProps(trial)
-    )
+    // this one are in it already.
+    const on = dispatch ? tr : thinSelection(tr.doc, tr.selection)
+    const { answer, trial } = tryCommand(command, props, on)
     const works = answer || isDone(trial)
     if (!dispatch) {
       // A bullet list that is selected as a whole is taken apart and made
       // again: the command says yes, and nothing is different.
-      return works && !trial.doc.eq(doc)
+      return works && !trial.doc.eq(on.doc)
     }
     if (works) {
       command(props)
     }
     return works
+  }
+}
+
+/**
+ * Lets `can()` answer from a trial run of a command whether the document would
+ * be different after it.
+ *
+ * @param command - the command. It changes nothing when it gives up, or it
+ *   needs {@link wholeOrNothing}, which gives this answer too.
+ * @param smaller - makes the document that the command is tried on:
+ *   `thinSelection` for a command that fits it. Default: the document as it is,
+ *   which a command needs that counts, a table's rows for example.
+ * @returns the command, which runs once when it is not only asked about.
+ */
+export function answeredByTrial(
+  command: Command,
+  smaller: typeof thinSelection = (doc, selection) => ({ doc, selection })
+): Command {
+  return (props) => {
+    const { tr, dispatch } = props
+    if (dispatch) {
+      return command(props)
+    }
+    const on = smaller(tr.doc, tr.selection)
+    const { answer, trial } = tryCommand(command, props, on)
+    return answer && !trial.doc.eq(on.doc)
   }
 }
 

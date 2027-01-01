@@ -8,8 +8,9 @@
  * two editors, the site's and one without the guard: a key that the editor
  * does not take leaves everything as it was, and one that works does what
  * TipTap does. The last part asks what the toolbar asks (`can()`), over every
- * committed body: a yes is a change of the document, and a no is none. That
- * the buttons ask it is `src/components/site-rich-text/SiteToolbar.test.tsx`.
+ * committed body, for the lists, a heading, the alignments and the deletes of
+ * a table's rows and columns: a yes is a change, and a no is none. That the
+ * buttons ask it is `src/components/site-rich-text/SiteToolbar.test.tsx`.
  */
 import { Editor, getExtensionField } from "@tiptap/core"
 import { closeHistory, redoDepth, undoDepth } from "@tiptap/pm/history"
@@ -36,7 +37,12 @@ import { loadDocument } from "../load-document"
 import { CONTENT_V1_POLICY } from "../policy"
 import { toStoredHtml } from "../serialize/to-stored-html"
 import { siteExtensions } from "../site-extensions"
-import { WholeCommands, wholeOrNothing } from "./whole-commands"
+import { thinSelection } from "./thin-selection"
+import {
+  answeredByTrial,
+  WholeCommands,
+  wholeOrNothing,
+} from "./whole-commands"
 import {
   CANONICAL_BODIES,
   MEDIA_BODIES,
@@ -412,6 +418,52 @@ describe("wholeOrNothing", () => {
   })
 })
 
+describe("answeredByTrial", () => {
+  const editor = createEditor()
+  afterAll(() => editor.destroy())
+  beforeEach(() => loadDocument(editor, "<p>szó</p>".repeat(9)))
+
+  it("answers can() with whether the document would be different", () => {
+    const before = editor.state
+    const ask = (text: string, answer: boolean) =>
+      editor.can().command(
+        answeredByTrial(({ tr }) => {
+          tr.insertText(text, 1, 4)
+          return answer
+        })
+      )
+    expect(ask("új", true)).toBe(true)
+    expect(ask("szó", true)).toBe(false)
+    expect(ask("új", false)).toBe(false)
+    expect(editor.state).toBe(before)
+  })
+
+  it("tries the command on the whole document, or on the smaller one", () => {
+    editor.commands.selectAll()
+    const blocks: number[] = []
+    const count: Parameters<typeof answeredByTrial>[0] = ({ state }) =>
+      blocks.push(state.doc.childCount) > 0
+    editor.can().command(answeredByTrial(count))
+    editor.can().command(answeredByTrial(count, thinSelection))
+    expect(blocks[0]).toBe(9)
+    expect(blocks[1]).toBeLessThan(9)
+  })
+
+  it("runs the command once when it is not only asked about", () => {
+    const dispatched: boolean[] = []
+    const ran = editor.commands.command(
+      answeredByTrial(({ tr, dispatch }) => {
+        dispatched.push(dispatch !== undefined)
+        tr.insertText("új", 1)
+        return true
+      })
+    )
+    expect(ran).toBe(true)
+    expect(dispatched).toEqual([true])
+    expect(editor.state.doc.firstChild?.textContent).toBe("újszó")
+  })
+})
+
 /** Every shortcut of the editor's extensions, in TipTap's notation. */
 function shortcuts(editor: Editor): string[] {
   const { extensionManager, extensionStorage, schema } = editor
@@ -606,7 +658,9 @@ describe("the toolbar's question over every committed body", () => {
     const harness = storedHtmlHarness()
     for (const [name, html] of committedBodies()) {
       const doc = editor.schema.nodeFromJSON(harness.load(html).toJSON())
-      const blocks = doc.toString().replace(/"[^"]*"/g, '""')
+      const blocks = JSON.stringify(doc, (key, value: unknown) =>
+        ["text", "src", "href"].includes(key) ? "" : value
+      )
       if (!docs.has(blocks)) {
         docs.set(blocks, { name, doc })
       }
@@ -619,6 +673,10 @@ describe("the toolbar's question over every committed body", () => {
     ["bullet list", (commands) => commands.toggleBulletList()],
     ["numbered list", (commands) => commands.toggleOrderedList()],
     ["heading", (commands) => commands.toggleHeading({ level: 2 })],
+    ["centred text", (commands) => commands.toggleTextAlign("center")],
+    ["text to the right", (commands) => commands.toggleTextAlign("right")],
+    ["delete of rows", (commands) => commands.deleteRow()],
+    ["delete of columns", (commands) => commands.deleteColumn()],
   ])("is answered with what the command does: %s", (_name, run) => {
     const answers = { yes: 0, no: 0 }
     for (const { name, doc } of docs.values()) {

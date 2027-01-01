@@ -6,7 +6,9 @@
  *
  * The kit's toolbar has no table menu; this one is backend3's. Each item is
  * enabled only where its command can run (`editor.can()`), so a menu opened
- * outside a table offers only the insert. The cell commands that TipTap
+ * outside a table offers only the insert. With every row selected, or every
+ * column, the item that deletes them is off, and the table's own delete is
+ * there for it (`site-table.ts`). The cell commands that TipTap
  * lacks are `table-commands.ts`.
  */
 import type { Editor } from "@tiptap/core"

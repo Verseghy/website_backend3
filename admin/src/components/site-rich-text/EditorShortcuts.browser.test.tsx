@@ -1,6 +1,6 @@
 /**
- * The list shortcuts and the list buttons of the body editor in real browsers
- * (editor.md §4.3 row 15).
+ * The list shortcuts, the list buttons and the table menu of the body editor in
+ * real browsers (editor.md §4.3 row 15).
  *
  * The shortcuts, under the browser's own keys over a whole body: a body with
  * an image cannot become a list, so they leave its text, the selection and the
@@ -11,6 +11,9 @@
  * text: open in a heading, which they make a list of, and closed in an inner
  * list that its items cannot leave.
  *
+ * The table menu, over cells that the mouse has selected: it deletes some of
+ * the rows, but for all of them it has the item that deletes the table.
+ *
  * Every other command and selection is tested under jsdom
  * (`src/rich-text/extensions/whole-commands.test.ts`, `SiteToolbar.test.tsx`).
  */
@@ -19,7 +22,7 @@ import type { TiptapEditorHTMLElement } from "@tiptap/core"
 import { redoDepth, undoDepth } from "@tiptap/pm/history"
 import { CoreAdminContext, Form, ResourceContextProvider } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
-import { userEvent } from "vitest/browser"
+import { commands, userEvent } from "vitest/browser"
 
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { hu } from "@/i18n/hu"
@@ -212,6 +215,79 @@ describe("the list buttons at the cursor", () => {
       })
       expect(button(bullet_list)).toBeDisabled()
       expect(button(ordered_list)).toBeEnabled()
+    },
+    TIMEOUT
+  )
+})
+
+describe("the table menu over rows selected with the mouse", () => {
+  const rows = (...texts: string[]) =>
+    `<h2>Hírek</h2><table><tbody>${texts.map((text) => `<tr><td>${text}</td><td>mellette</td></tr>`).join("")}</tbody></table>`
+
+  /**
+   * Selects the cells of the first column by dragging, and opens the menu.
+   *
+   * @param content - the content's element.
+   * @param from - the row that the drag starts in, counted from 0.
+   * @param to - the row that it ends in.
+   * @returns the menu's items by name.
+   */
+  async function openMenuOver(content: HTMLElement, from: number, to: number) {
+    const cells = content.querySelectorAll("td:first-child")
+    const moveTo = async (cell: Element) => {
+      const { left, top, width, height } = cell.getBoundingClientRect()
+      await commands.mouse("move", left + width / 2, top + height / 2)
+    }
+    cells[from].scrollIntoView({ block: "center" })
+    await moveTo(cells[from])
+    await commands.mouse("down")
+    for (let row = from + 1; row <= to; row += 1) {
+      await moveTo(cells[row])
+    }
+    await commands.mouse("up")
+    await waitFor(() => {
+      expect(content.querySelectorAll(".selectedCell")).toHaveLength(
+        to - from + 1
+      )
+    })
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.editor.toolbar.table })
+    )
+    await screen.findByRole("menuitem", { name: hu.editor.table.delete })
+    return (name: string) => screen.getByRole("menuitem", { name })
+  }
+
+  it(
+    "deletes the table, not the rows, when every row is selected",
+    async () => {
+      const content = await openBody(rows("egy", "kettő", "három"))
+      const item = await openMenuOver(content, 0, 2)
+      expect(item(hu.editor.table.row_delete)).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+      expect(item(hu.editor.table.delete)).not.toHaveAttribute("aria-disabled")
+      await userEvent.click(item(hu.editor.table.delete))
+      await waitFor(() => {
+        expect(content.querySelector("table")).toBeNull()
+      })
+    },
+    TIMEOUT
+  )
+
+  it(
+    "deletes the selected rows when one is left",
+    async () => {
+      const content = await openBody(rows("egy", "kettő", "három"))
+      const item = await openMenuOver(content, 1, 2)
+      expect(item(hu.editor.table.row_delete)).not.toHaveAttribute(
+        "aria-disabled"
+      )
+      await userEvent.click(item(hu.editor.table.row_delete))
+      await waitFor(() => {
+        expect(content.querySelectorAll("tr")).toHaveLength(1)
+      })
+      expect(content.querySelector("tr")?.textContent).toBe("egymellette")
     },
     TIMEOUT
   )

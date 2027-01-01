@@ -200,6 +200,28 @@ function select(editor: Editor, run: (editor: Editor) => void): void {
   })
 }
 
+/**
+ * Selects cells of the body's only table, as a drag of the mouse does.
+ *
+ * @param page - the mounted toolbar.
+ * @param anchor - the first cell, counted from 0 in the order of the text.
+ * @param head - the cell that the drag ends in.
+ */
+function selectCells(page: Mounted, anchor: number, head: number): void {
+  const cells: number[] = []
+  page.editor().state.doc.descendants((node, position) => {
+    if (node.type.name === "tableCell") {
+      cells.push(position)
+    }
+  })
+  select(page.editor(), (editor) =>
+    editor.commands.setCellSelection({
+      anchorCell: cells[anchor],
+      headCell: cells[head],
+    })
+  )
+}
+
 /** A toolbar button by its Hungarian name. */
 const button = (name: string) => screen.getByRole("button", { name })
 
@@ -362,6 +384,50 @@ describe("SiteToolbar", () => {
     expect(page.html()).toContain('<td style="text-align: right">a</td>')
   })
 
+  // With the list around it selected too, a second press would not take the
+  // alignment off again, so there is none (research: DECISIONS R97 (D458)).
+  it("offers an alignment only where it changes the text", async () => {
+    const list = (align: string) =>
+      `<ul><li><p style="text-align: ${align}">középre</p></li></ul>`
+    const page = mountToolbar(list("center"))
+    select(page.editor(), (editor) => editor.commands.selectAll())
+    expect(button(T.align_center)).toBeDisabled()
+    expect(button(T.align_right)).toBeEnabled()
+    await press(T.align_right)
+    expect(page.html()).toBe(list("right"))
+    expect(button(T.align_right)).toBeDisabled()
+    expect(button(T.align_center)).toBeEnabled()
+    // In the text itself the second press takes it off, as it always does.
+    cursorAt(page, 3)
+    expect(button(T.align_right)).toBeEnabled()
+    expect(button(T.align_right)).toHaveAttribute("aria-pressed", "true")
+    await press(T.align_right)
+    expect(page.html()).toBe("<ul><li>középre</li></ul>")
+  })
+
+  // Whether a press takes the alignment off is a matter of sizes, so of the
+  // whole body and not of the smaller one that the answer is tried on.
+  it("takes an alignment off again over everything, a centred table too", async () => {
+    const row = '<tr><td style="text-align: center">név</td></tr>'
+    const page = mountToolbar(
+      `<ul>${"<li>egy</li>".repeat(3)}</ul><table><tbody>${row.repeat(6)}</tbody></table>`
+    )
+    const centred = () => {
+      let count = 0
+      page.editor().state.doc.descendants((node) => {
+        count += node.isTextblock && node.attrs.textAlign === "center" ? 1 : 0
+      })
+      return count
+    }
+    select(page.editor(), (editor) => editor.commands.selectAll())
+    await press(T.align_center)
+    expect(centred()).toBe(3 + 6)
+    expect(button(T.align_center)).toBeEnabled()
+    expect(button(T.align_center)).toHaveAttribute("aria-pressed", "true")
+    await press(T.align_center)
+    expect(centred()).toBe(0)
+  })
+
   it("makes both lists, and sets a numbered list's marker and start", async () => {
     const page = mountToolbar("<p>egy</p>")
     expect(button(T.list_style)).toBeDisabled()
@@ -390,6 +456,81 @@ describe("SiteToolbar", () => {
     expect(start).toHaveAttribute("aria-invalid", "true")
     expect(page.html()).toBe('<ol start="5" type="a"><li>egy</li></ol>')
   })
+
+  it.each<[string, (editor: Editor) => void]>([
+    ["everything", (editor) => editor.commands.selectAll()],
+    ["the list", (editor) => editor.commands.setNodeSelection(8)],
+    [
+      "from the text before it",
+      (editor) => editor.commands.setTextSelection({ from: 3, to: 12 }),
+    ],
+  ])("sets the marker and the start of a selected list: %s", async (_, run) => {
+    const page = mountToolbar("<p>előtte</p><ol><li>egy</li></ol>")
+    select(page.editor(), (editor) =>
+      editor.commands.setTextSelection({ from: 1, to: 7 })
+    )
+    expect(button(T.list_style)).toBeDisabled()
+    select(page.editor(), run)
+    expect(button(T.list_style)).toBeEnabled()
+    await press(T.list_style)
+    await userEvent.click(
+      await screen.findByRole("radio", { name: hu.editor.list.lower_alpha })
+    )
+    const start = screen.getByRole("textbox", { name: T.list_start })
+    await userEvent.clear(start)
+    await userEvent.type(start, "5")
+    expect(page.html()).toBe(
+      '<p>előtte</p><ol start="5" type="a"><li>egy</li></ol>'
+    )
+  })
+
+  // The first change replaces the list, which must stay selected for the next.
+  it("sets a list that is selected as a whole, and the ones in it, each time", async () => {
+    const lists = (attributes: string) =>
+      `<ol${attributes}><li>egy<ol${attributes}><li>belső</li></ol></li></ol>`
+    const page = mountToolbar(lists(""))
+    select(page.editor(), (editor) => editor.commands.setNodeSelection(0))
+    await press(T.list_style)
+    const start = await screen.findByRole("textbox", { name: T.list_start })
+    await userEvent.clear(start)
+    await userEvent.type(start, "25")
+    expect(page.html()).toBe(lists(' start="25"'))
+    for (const [name, type] of [
+      [hu.editor.list.lower_alpha, "a"],
+      [hu.editor.list.upper_roman, "I"],
+    ]) {
+      await userEvent.click(screen.getByRole("radio", { name }))
+      expect(page.html()).toBe(lists(` start="25" type="${type}"`))
+    }
+    expect(page.editor().state.selection.toJSON()).toEqual({
+      type: "node",
+      anchor: 0,
+    })
+  })
+
+  const circles =
+    '<ul style="list-style-type: circle"><li>egy</li></ul><p>utána</p>'
+  const cells = `<table><tbody><tr><td>${circles}</td><td><ol><li>kettő</li></ol></td></tr></tbody></table>`
+  it.each<[string, string, (page: Mounted) => void]>([
+    [
+      "everything",
+      `<p>előtte</p>${circles}<ol><li>kettő</li></ol>`,
+      (page) => select(page.editor(), (editor) => editor.commands.selectAll()),
+    ],
+    ["cells", cells, (page) => selectCells(page, 0, 1)],
+    ["cells, from the last one", cells, (page) => selectCells(page, 1, 0)],
+  ])(
+    "shows the options of the first selected list: %s",
+    async (_, body, run) => {
+      const page = mountToolbar(body)
+      run(page)
+      await press(T.list_style)
+      expect(
+        await screen.findByRole("radio", { name: hu.editor.list.circle })
+      ).toBeChecked()
+      expect(screen.queryByRole("textbox", { name: T.list_start })).toBeNull()
+    }
+  )
 
   // What the two buttons say is what the command does (editor.md §4.3 row 15;
   // research: DECISIONS R97 (D458)).
@@ -452,18 +593,7 @@ describe("SiteToolbar", () => {
       const body = (...cells: string[]) =>
         `${TABLE}${TBODY}<tr><td colspan="2">Cím</td></tr><tr><td>${cells.join("</td><td>")}</td></tr></tbody></table>`
       const page = mountToolbar(body(first, last))
-      const cells: number[] = []
-      page.editor().state.doc.descendants((node, position) => {
-        if (node.type.name === "tableCell") {
-          cells.push(position)
-        }
-      })
-      select(page.editor(), (editor) =>
-        editor.commands.setCellSelection({
-          anchorCell: cells[0],
-          headCell: cells[1],
-        })
-      )
+      selectCells(page, 0, 1)
       const enabled = [T.bullet_list, T.ordered_list].map(
         (name) => !button(name).hasAttribute("disabled")
       )
@@ -636,6 +766,54 @@ describe("SiteToolbar", () => {
       )
     }
   })
+
+  // The menu has an item of its own that deletes the whole table (research:
+  // DECISIONS R97 (D458)).
+  it.each<[string, number, number, string | null, string | null]>([
+    ["every cell", 0, 8, null, null],
+    ["a cell of every row", 0, 6, null, "bc ef hi"],
+    ["a cell of every column", 0, 2, "def ghi", null],
+    ["every row but one", 3, 8, "abc", null],
+    ["every column but one", 1, 8, null, "a d g"],
+    ["one cell", 4, 4, "abc ghi", "ac df gi"],
+  ])(
+    "offers the delete of rows and columns while one would be left: %s",
+    async (_name, anchor, head, withoutRows, withoutColumns) => {
+      const all = "abc def ghi"
+      const rows = (cells: string) =>
+        cells
+          .split(" ")
+          .map((row) => `<tr>${row.replace(/./g, "<td>$&</td>")}</tr>`)
+          .join("")
+      const body = (cells: string) =>
+        `${TABLE}${TBODY}${rows(cells)}</tbody></table>`
+      const page = mountToolbar(body(all))
+      for (const [name, left] of [
+        [hu.editor.table.row_delete, withoutRows],
+        [hu.editor.table.column_delete, withoutColumns],
+      ] as const) {
+        selectCells(page, anchor, head)
+        await press(T.table)
+        const item = await screen.findByRole("menuitem", { name })
+        expect(item.getAttribute("aria-disabled") === "true").toBe(
+          left === null
+        )
+        expect(
+          screen.getByRole("menuitem", { name: hu.editor.table.delete })
+        ).not.toHaveAttribute("aria-disabled", "true")
+        await userEvent.click(item)
+        expect(page.html()).toBe(body(left ?? all))
+        // An item that is off leaves the menu open.
+        await userEvent.keyboard("{Escape}")
+        await waitFor(() => {
+          expect(screen.queryByRole("menu")).toBeNull()
+        })
+        if (left !== null) {
+          select(page.editor(), (editor) => editor.commands.undo())
+        }
+      }
+    }
+  )
 
   it("embeds YouTube's embed code with the video button, titled „Videó”", async () => {
     // editor.md §4.3 row 9: the dialog takes a URL or the embed code (D128),
