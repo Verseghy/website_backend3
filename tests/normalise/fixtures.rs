@@ -32,8 +32,8 @@
 //!   of N1 and N2: a wrapper that showed no text, or a bare iframe of another
 //!   service, becomes a link whose text is its address
 //!   ([`INSERTED_LINK_TEXT`]). And two words that only a picture, a frame or a
-//!   control parted, which the search text reads as one: a space takes its
-//!   place ([`PARTED_WORDS`]);
+//!   control parted, which the search text reads as one: where the import removes
+//!   it or moves it out of the line, a space takes its place ([`PARTED_WORDS`]);
 //! - N7's unplanned removals are exactly those of the fixtures listed in
 //!   [`UNPLANNED`]: a fixture whose removals a later step will plan, or
 //!   one whose removals no step plans, so that the import stops on it until
@@ -158,19 +158,35 @@ const INSERTED_LINK_TEXT: &[(&str, &[&str])] = &[
 /// The fixtures in which a picture, a frame or a control with nothing in it
 /// parted two words, with the words as the output has them: the search text of
 /// the input has none there (data-migration.md §7.4, "The words around a removed
-/// element"; research: DECISIONS R96 (D455)).
-const PARTED_WORDS: &[(&str, &[&str])] = &[(
-    "n7-words-beside-refused-media",
-    &[
-        "alma körte",
-        "szilva barack",
-        "egy kettő három",
-        "Május 2.",
-        "só bors.",
-        "név címke",
-        "kész 50% eddig",
-    ],
-)];
+/// element"; research: DECISIONS R96 (D455) for what goes, R98 (D461) for what
+/// N5b moves).
+const PARTED_WORDS: &[(&str, &[&str])] = &[
+    (
+        "n5b-words-beside-moved-media",
+        &[
+            "Drótváz papírtörtés",
+            "Szárad festés",
+            "Kiselnök zsűrizik",
+            "Agyag máz",
+            "legszebb munkák",
+            "szakkör oldalán",
+            // Here the image splits the paragraph, and no space is written.
+            "Kész váza",
+        ],
+    ),
+    (
+        "n7-words-beside-refused-media",
+        &[
+            "alma körte",
+            "szilva barack",
+            "egy kettő három",
+            "Május 2.",
+            "só bors.",
+            "név címke",
+            "kész 50% eddig",
+        ],
+    ),
+];
 
 /// Inputs that hold `\r\n` on purpose, for N0.
 const CRLF_INPUTS: &[&str] = &["n0-upper-case-markup", "n3-center-around-embed"];
@@ -878,6 +894,22 @@ fn each_n5b_fixture_counts_its_rules() {
         ("n5b-image-in-list-item", &moved(2)),
         ("n5b-image-in-cell", &moved(2)),
         ("n5b-image-in-quote", &moved(1)),
+        // Seven images and two embeds move, and one image splits its paragraph.
+        // The space that each move may leave counts under no rule.
+        (
+            "n5b-words-beside-moved-media",
+            &[
+                (Rule::YoutubeIframeShaped, 1),
+                (Rule::PadletIframeShaped, 1),
+                (Rule::ImageParagraphSplit, 1),
+                (Rule::ImageMovedBeforeBlock, 7),
+                (Rule::ImageLinkDropped, 1),
+                (Rule::ImageHeightAuto, 8),
+                (Rule::ImageShaped, 8),
+                (Rule::EmbedMovedBeforeBlock, 2),
+                (Rule::LockedMarkupAdded, 1),
+            ],
+        ),
         (
             "n5b-image-in-link",
             &[

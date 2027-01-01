@@ -1896,7 +1896,8 @@ pub(super) mod tests {
         // no rule counts white space that the body never had. Without what a
         // reader saw of the things that go, and without a body in which N2 leaves
         // an iframe for N7: they leave a space between two words of the body too
-        // (`kinds.rs`, `part_words`).
+        // (`kinds.rs`, `part_words`). So does an image or an embed that N5b moves,
+        // one space at most for each.
         #[test]
         fn a_space_is_written_only_to_part_an_address(
             raw in arb_line(
@@ -1917,6 +1918,9 @@ pub(super) mod tests {
             if out.report.count(Rule::IframeToLink) < iframes {
                 return Ok(());
             }
+            let moved = out.report.count(Rule::ImageMovedBeforeBlock)
+                + out.report.count(Rule::EmbedMovedBeforeBlock);
+            let mut between_words = 0;
             // The text with a line feed at each `br` and at the edges of each
             // block.
             let text: String = dom::traverse(*dom::parse(&out.html).root_element())
@@ -1932,8 +1936,11 @@ pub(super) mod tests {
             for line in text.split('\n') {
                 let words: Vec<&str> = line.split(' ').collect();
                 for pair in words.windows(2) {
+                    if !pair.iter().any(|word| ADDRESSES.contains(word)) {
+                        between_words += 1;
+                    }
                     prop_assert!(
-                        pair.iter().any(|word| ADDRESSES.contains(word)) && !pair.contains(&""),
+                        between_words <= moved && !pair.contains(&""),
                         "{:?} -> {:?}",
                         raw,
                         out.html

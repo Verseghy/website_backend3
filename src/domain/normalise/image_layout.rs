@@ -186,7 +186,12 @@
 //!   shape to which N5b's structure rules (`structure.rs`) give that empty
 //!   paragraph (data-migration.md §7.1, N5b (4)). The white space on either
 //!   side of the image stays where it was, for N5b's whitespace rule
-//!   (editor.md §3.8; `text_blocks.rs`).
+//!   (editor.md §3.8; `text_blocks.rs`). Where only the image stood between two
+//!   words on a line, a space takes its place (research: DECISIONS R98 (D461)).
+//!   These rules write none: [`place_media`] returns the texts that stood behind
+//!   the images, and `kinds::part_words` looks at them later in the pass
+//!   (`kinds.rs`, "What goes from between two words"). It finds no word in front
+//!   of the image where the paragraph was split.
 //!
 //! "Inside inline formatting" and "inside running text" are read apart, as
 //! §7.1 and §9 list them: an image whose parent is the top-level paragraph
@@ -243,7 +248,8 @@
 //! each node once whether it shows something and keeps the answer: a block
 //! that many images leave, with the white space and empty marks of each
 //! left beside the others, is not scanned again once per image, which
-//! would grow with the square of the number of images. The step takes time
+//! would grow with the square of the number of images. One walk before the
+//! first move notes the texts behind all the images. The step takes time
 //! in proportion to the body's size plus its images times their depth
 //! (`cost.rs`). Like everything under `src/domain/`, it is pure (ADR
 //! 0008).
@@ -260,7 +266,7 @@ use super::blocks;
 use super::dead_host;
 use super::dom;
 use super::embeds::{self, Provider};
-use super::kinds::{self, Kind};
+use super::kinds::{self, Kind, Seen};
 use super::marks::without_class;
 use super::report::{NormaliseReport, Rule};
 use crate::domain::rich_text::css::declarations::{self, Component, Declaration};
@@ -480,9 +486,12 @@ impl Media {
 /// every image and embed of `html`, in document order, and counts what they
 /// changed in `report`.
 ///
+/// Returns the texts that stood right behind a medium on its line, with what a
+/// reader saw there, for [`kinds::part_words`].
+///
 /// - `html`: a parsed body, after N5.
 /// - `report`: the report of the current run.
-pub(super) fn place_media(html: &mut Html, report: &mut NormaliseReport) {
+pub(super) fn place_media(html: &mut Html, report: &mut NormaliseReport) -> HashMap<NodeId, Seen> {
     let bounds = Bounds::of_policy();
     let policy = SanitizePolicy::content_v1();
     // Taken before any edit: a move or a split never removes a medium, and
@@ -491,6 +500,7 @@ pub(super) fn place_media(html: &mut Html, report: &mut NormaliseReport) {
     let media: Vec<(NodeId, Media)> = dom::descendants(*html.root_element())
         .filter_map(|node| Some((node.id(), Media::of(node, &policy)?)))
         .collect();
+    let texts = kinds::texts_behind(html, &media.iter().map(|(id, _)| *id).collect());
     // The ancestors that the moved media left, which may show nothing any
     // more. They are removed in one walk once every medium has its place
     // ("Cost" in the module documentation). Until then an emptied mark
@@ -506,6 +516,7 @@ pub(super) fn place_media(html: &mut Html, report: &mut NormaliseReport) {
     }
     remove_emptied(html, &left);
     drop_stray_markers(html, &media, report);
+    texts
 }
 
 /// Removes an embed's marker from every paragraph that is not the own

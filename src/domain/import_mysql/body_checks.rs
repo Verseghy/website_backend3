@@ -50,8 +50,19 @@
 //!    last, whatever the markup's order is. So a word that moved elsewhere is
 //!    found.
 //! 3. *A line parted by an image or an embed*: a word may be two in the target
-//!    where the source has an `img` or an `iframe` inside it, and only when an
-//!    image or an embed stands between the two halves in the target too.
+//!    where the source has an `img` or an `iframe` inside it. Either an image or an
+//!    embed stands between the two halves in the target too, where N5b split the
+//!    paragraph, or the two halves stand on one line with a space between them. Then
+//!    the medium has left its place, which both bodies show, and §7.4 has the space
+//!    take it, whether the import removed the medium (research: DECISIONS R96
+//!    (D455)) or moved it in front of the block (research: DECISIONS R98 (D461)).
+//!    The exception covers no end of a block and no `br` without a medium at it.
+//!    Between two letters or digits the word must be two: a picture that a reader saw
+//!    there always leaves a medium or a space. Beside any other character it may
+//!    also stay one, because §7.4 writes no space in front of a mark that closes a
+//!    word or behind one that opens a word. Which marks these are is the
+//!    normaliser's rule, and this check does not repeat it, so it does not see a
+//!    space that is missing or too many beside a mark.
 //! 4. *A line parted by a `center`*: N3 gives the text in front of an `iframe`,
 //!    or of an inline element that holds a block, a paragraph of its own, and
 //!    another to the text behind it. A word may be two at such a place, directly
@@ -60,21 +71,17 @@
 //!    in the target: N5b moves an embed out of a list or a quote, and the two
 //!    paragraphs stay; and a paragraph that goes, because a later step emptied
 //!    it, leaves a space.
-//! 5. *A line parted by a control or a picture that the import removes*: a
-//!    browser shows a `button`, an `svg` or a refused `img` as a box between
-//!    two words, also with nothing in it, and §7.4 has a space take its place
-//!    (research: DECISIONS R96 (D455)). The text of ADR 0020 §2 reads such an
-//!    element as a part of the line, so a word of the source may be two where one
-//!    of [`BOXES`] stands in it, alone or inside another removed element, and at
-//!    the end of a `progress` or a `meter`, whose own text stays. The same holds
-//!    for an `img` or an `iframe`, but only for one that is gone: the target has
-//!    fewer with its name than the source ([`medium_name`]). At one that the
-//!    target still holds, wherever it moved to, only rule 3 parts a word. The two
-//!    halves stand on one line, with a space between them, or an image or an
-//!    embed stands between them: N5b puts one that stood in a mark or a link of
-//!    loose text in front of that mark, and so in the box's place. The exception
-//!    covers no other end of a block and no `br`. The word may also stay one:
-//!    this check does not see two words that an empty box parted.
+//! 5. *A line parted by a control that the import removes*: a browser shows a
+//!    `button`, an `svg` or an `input` as a box between two words, also with
+//!    nothing in it, and §7.4 has a space take its place (research: DECISIONS R96
+//!    (D455)). The text of ADR 0020 §2 reads such an element as a part of the
+//!    line, so a word of the source may be two where one of [`BOXES`] stands in
+//!    it, alone or inside another removed element, and at the end of a `progress`
+//!    or a `meter`, whose own text stays. As in rule 3, the two halves stand on one
+//!    line with a space between them, or an image or an embed stands between them:
+//!    N5b puts one that stood in a mark or a link of loose text in front of that
+//!    mark, and so in the box's place. The word may also stay one: this check does
+//!    not see two words that an empty control parted.
 //!
 //! The spaces that §7.4 has the rules write, in the place of a block that goes,
 //! of a removed element that held white space, a `br` or a block, and beside a
@@ -112,7 +119,6 @@ use std::{
 
 use ego_tree::{NodeId, NodeRef, iter::Edge};
 use html5ever::ns;
-use percent_encoding::percent_decode_str;
 use scraper::{Html, Node, node::Element};
 
 use super::{
@@ -160,8 +166,8 @@ const UNREAD: &[&str] = &[
 /// The elements that content-v1 has no place for and that a browser shows as a
 /// box in the line, also with nothing in them (rule 5 of the module
 /// documentation), but for an `input` of the type `hidden`; here a second time
-/// for the same reason. An `img` and an `iframe` are boxes too, but content-v1
-/// keeps some of them ([`Reading::mark_gone`]).
+/// for the same reason. An `img` and an `iframe` are boxes too, and have a rule of
+/// their own ([`MEDIA`]).
 #[rustfmt::skip]
 const BOXES: &[&str] = &[
     "audio", "button", "canvas", "embed", "input", "marquee", "meter", "object", "progress",
@@ -351,8 +357,7 @@ pub struct BodyFindings {
 pub fn check_body(source: &str, stored: &str, expected: &Expected) -> BodyFindings {
     let mut source_tree = Html::parse_fragment(source);
     let mut target_tree = Html::parse_fragment(stored);
-    let (mut before, after) = (Reading::of(&source_tree), Reading::of(&target_tree));
-    before.mark_gone(&after);
+    let (before, after) = (Reading::of(&source_tree), Reading::of(&target_tree));
     let legacy = LegacyCounts::of(&target_tree);
     let source_dom = dom(&mut source_tree);
     drop(source_tree);
@@ -478,7 +483,7 @@ const MEDIA: Place = 2;
 /// `iframe`, or the edge of an inline element that holds a block (rule 4 of the
 /// module documentation).
 const CENTRE_SPLIT: Place = 4;
-/// One of [`BOXES`], or an `img` or an `iframe` that the target does not hold.
+/// One of [`BOXES`].
 const REMOVED_BOX: Place = 8;
 /// The start or the end of a block, or a `br`: the line ends.
 const LINE_END: Place = 16;
@@ -542,9 +547,6 @@ struct Reading {
     embeds: Vec<Embed>,
     /// The links, in order.
     links: Vec<Link>,
-    /// The images and the iframes, in order: how many characters stand in front
-    /// of each, and its name ([`medium_name`]).
-    media: Vec<(usize, String)>,
     /// How many of the characters read were no-break spaces.
     no_break_spaces: usize,
 }
@@ -571,7 +573,6 @@ impl Reading {
             places: vec![0],
             embeds: Vec::new(),
             links: Vec::new(),
-            media: Vec::new(),
             no_break_spaces: 0,
         };
         let around_blocks = inline_around_blocks(html);
@@ -605,7 +606,7 @@ impl Reading {
             let name = element.name();
             if UNREAD.contains(&name) {
                 if name == "iframe" && is_html(element) {
-                    reading.add_medium(element.attr("src"));
+                    reading.mark(MEDIA);
                     if centred {
                         reading.mark(CENTRE_SPLIT);
                     }
@@ -627,7 +628,7 @@ impl Reading {
                         continue;
                     }
                     "img" => {
-                        reading.add_medium(element.attr("src"));
+                        reading.mark(MEDIA);
                         continue;
                     }
                     _ => {}
@@ -690,37 +691,6 @@ impl Reading {
         }
     }
 
-    /// Adds an image or an iframe here with the `src` `address`.
-    fn add_medium(&mut self, address: Option<&str>) {
-        self.mark(MEDIA);
-        let name = medium_name(address.unwrap_or_default());
-        self.media.push((self.characters.len(), name));
-    }
-
-    /// Marks as [`REMOVED_BOX`] every image and iframe that is gone from
-    /// `target` (rule 5 of the module documentation).
-    ///
-    /// Where some of one name are gone and some are left, nothing tells which,
-    /// so each of them counts as gone.
-    ///
-    /// - `target`: the stored body that this one became.
-    fn mark_gone(&mut self, target: &Self) {
-        let mut missing: BTreeMap<&str, isize> = BTreeMap::new();
-        for (_, name) in &self.media {
-            *missing.entry(name).or_default() += 1;
-        }
-        for (_, name) in &target.media {
-            *missing.entry(name).or_default() -= 1;
-        }
-        for (at, name) in &self.media {
-            if missing[name.as_str()] > 0
-                && let Some(place) = self.places.get_mut(*at)
-            {
-                *place |= REMOVED_BOX;
-            }
-        }
-    }
-
     /// Adds an embed here with `address`, trimmed as a browser trims one.
     /// Returns its place among the embeds, or `None` without an address, which
     /// no link can show.
@@ -746,6 +716,16 @@ impl Reading {
         self.places.get(at).is_some_and(|found| found & place != 0)
     }
 
+    /// Whether the character `at` and the one in front of it are letters or digits,
+    /// so that the two are parts of words.
+    fn is_between_letters(&self, at: usize) -> bool {
+        at > 0
+            && self
+                .characters
+                .get(at - 1..=at)
+                .is_some_and(|pair| pair.iter().all(|character| character.is_alphanumeric()))
+    }
+
     /// Whether a word may start or end in front of the character `at`.
     fn parts(&self, at: usize) -> bool {
         at == 0 || at >= self.characters.len() || self.has(at, GAP)
@@ -768,39 +748,6 @@ fn is_hidden_input(element: &Element) -> bool {
         && element
             .attr("type")
             .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
-}
-
-/// What tells an image or an iframe from the others of its body, also once the
-/// import has written its address anew: the last part of the address's path,
-/// decoded. That is the name of a file, or the id of a video. The host, the
-/// folders and the parameters may change (N1, N2, N6 and the sanitiser's own
-/// writing of an address).
-///
-/// The pictures in `data:` addresses share one name with the files that N4
-/// makes of them, `inline-1.jpg` and so on: which of them were of 1×1 px, only
-/// their data tells. A playlist, whose id is a parameter, has the name that N2
-/// writes for all of them.
-///
-/// A tab or a line break anywhere in an address is no part of it, as in a
-/// browser (WHATWG URL, "URL parsing"), and an address that the import writes
-/// anew has none.
-///
-/// - `address`: the `src`, empty for an element without one.
-fn medium_name(address: &str) -> String {
-    const INLINE: &str = "inline-";
-    let address = address.replace(['\t', '\n', '\r'], "");
-    let address = address.trim_matches(|character: char| character <= ' ');
-    let scheme = address.get(..5).unwrap_or_default();
-    if scheme.eq_ignore_ascii_case("data:") {
-        return INLINE.to_owned();
-    }
-    let path = address.split(['?', '#']).next().unwrap_or_default();
-    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    match name {
-        "embed" => "videoseries".to_owned(),
-        _ if name.starts_with(INLINE) => INLINE.to_owned(),
-        _ => percent_decode_str(name).decode_utf8_lossy().into_owned(),
-    }
 }
 
 /// The visits of `children`, the first on top of the stack.
@@ -922,11 +869,14 @@ impl Track {
         let place_holds = self.linked || at == 0 || {
             match (source.has(at, GAP), target.has(self.at, GAP)) {
                 (true, parted) => parted,
-                (false, false) => true,
+                (false, false) => {
+                    !source.has(at, MEDIA)
+                        || target.has(self.at, MEDIA)
+                        || !source.is_between_letters(at)
+                }
                 (false, true) => {
-                    (source.has(at, MEDIA) && target.has(self.at, MEDIA))
-                        || (source.has(at, CENTRE_SPLIT) && hits.centre_runs)
-                        || (source.has(at, REMOVED_BOX)
+                    (source.has(at, CENTRE_SPLIT) && hits.centre_runs)
+                        || (source.has(at, MEDIA | REMOVED_BOX)
                             && (!target.has(self.at, LINE_END) || target.has(self.at, MEDIA)))
                 }
             }
@@ -1247,13 +1197,15 @@ pub(super) fn heading(problems: &[BodyProblem]) -> String {
 #[cfg(test)]
 mod tests {
     use proptest::{prelude::*, sample::Index};
-    use scraper::ElementRef;
 
     use super::*;
     use crate::domain::{
         normalise::{
             InlineImageFolder, InlineImages, Normalised, normalise_with_images,
-            testing::{SANITIZER, SHOWN, arb_embeds, arb_legacy, arb_removed, arb_soup},
+            testing::{
+                PICTURE, SANITIZER, SHOWN, arb_embeds, arb_legacy, arb_removed, arb_soup,
+                has_a_medium_in_a_loose_mark,
+            },
         },
         rich_text::search_text::{BLOCK_ELEMENTS, DROPPED_CONTENT, html_to_search_text},
     };
@@ -1782,6 +1734,8 @@ mod tests {
         let inside = BOXES
             .iter()
             .map(|name| format!("<list><{name}></{name}></list>"));
+        let unknown_type = r#"<input type=" hidden ">"#.to_owned();
+        let controls = alone.chain(inside).chain([unknown_type]);
         let media = [
             "<img>",
             r#"<img src="https://example.org/a.jpg">"#,
@@ -1790,15 +1744,23 @@ mod tests {
             PIXEL,
             "<iframe></iframe>",
             r#"<iframe src="https://example.org/1"> x </iframe>"#,
-            r#"<input type=" hidden ">"#,
         ]
         .map(str::to_owned);
-        for removed in alone.chain(inside).chain(media) {
+        for (removed, is_medium) in controls
+            .map(|control| (control, false))
+            .chain(media.map(|medium| (medium, true)))
+        {
             let source = format!("<p>egy{removed}ketto harom</p>");
-            // The text of ADR 0020 §2 has one word here, so both pass.
-            for stored in ["<p>egy ketto harom</p>", "<p>egyketto harom</p>"] {
-                assert_eq!(problems(&source, stored, CHANGED), [""; 0], "{source}");
-            }
+            let parted = "<p>egy ketto harom</p>";
+            assert_eq!(problems(&source, parted, CHANGED), [""; 0], "{source}");
+            // The text of ADR 0020 §2 has one word here, which passes too at a
+            // control. At a picture the check knows that the two are words.
+            let joined: &[&str] = if is_medium { &["c_text"] } else { &[] };
+            assert_eq!(
+                problems(&source, "<p>egyketto harom</p>", CHANGED),
+                joined,
+                "{source}"
+            );
             for stored in [
                 // Parted elsewhere, one more word, one less, and two joined.
                 "<p>eg yketto harom</p>",
@@ -1907,109 +1869,113 @@ mod tests {
         );
     }
 
-    /// The exception is for a picture that is gone. One that the target still
-    /// holds stands in front of the block that it left, and what parts the word
-    /// then is no space for it.
+    /// A picture that N5b moved in front of the block leaves a space in its place.
+    /// Nothing else there parts the word, and no other word may be two.
     #[test]
-    fn a_medium_that_moved_parts_no_word_where_it_stood() {
-        let file = r#"<img src="/storage/uploads/a.jpg" alt="a">"#;
-        let encoded = r#"<img src="/storage/uploads/%C3%A9v%20vege.jpg" alt="a">"#;
+    fn a_medium_that_moved_parts_the_word_that_it_stood_in() {
+        let image = r#"<img src="/storage/uploads/a.jpg" alt="a">"#;
         let extracted = r#"<img src="/storage/uploads/posts/9/inline-1.gif" alt="a">"#;
-        let playlist = VIDEO_NODE.replace("AbCdEfGhIjK", "videoseries?list=PL");
         for (medium, kept) in [
-            (file, file),
-            // With its address written anew by N2, N4, N6 and the sanitiser.
-            (
-                r#"<img src="https://verseghy-gimnazium.net/storage/uploads/a.jpg?1" alt="a">"#,
-                file,
-            ),
-            (
-                "<img src=\" /storage/uploads/\u{e9}v vege.jpg\" alt=\"a\">",
-                encoded,
-            ),
-            // A browser drops the line break and the tab in an address.
-            (
-                "<img src=\"/storage/up&#9;loads/a.&#10;jpg\" alt=\"a\">",
-                file,
-            ),
+            (image, image),
             (
                 r#"<img src="data:image/gif;base64,R0lGODlhAgABAAAAAA==" alt="a">"#,
                 extracted,
             ),
             (VIDEO, VIDEO_NODE),
-            (
-                r#"<iframe src="https://www.youtube.com/embed?listType=playlist&amp;list=PL"></iframe>"#,
-                playlist.as_str(),
-            ),
         ] {
-            let source = format!("<ul><li>egy{medium}ketto harom</li></ul>");
-            let stored = |line: &str| format!("<p>{kept}</p><ul><li>{line}</li></ul>");
-            assert_eq!(
-                problems(&source, &stored("egyketto harom"), CHANGED),
-                [""; 0],
-                "{source}"
-            );
-            for line in ["egy ketto harom", "egyketto ha rom", "egykettoharom"] {
-                assert_eq!(
-                    problems(&source, &stored(line), CHANGED),
-                    ["c_text"],
-                    "{source} -> {line}"
-                );
+            for (before, after) in [("", ""), ("<b>", "</b>"), (r#"<a href="/x">"#, "</a>")] {
+                let source =
+                    format!("<ul><li>egy{before}{medium}{after}ketto harom</li><li>negy</li></ul>");
+                let stored =
+                    |line: &str| format!("<p>{kept}</p><ul><li>{line}</li><li>negy</li></ul>");
+                for (line, found) in [
+                    ("egy ketto harom", &[][..]),
+                    // The two words ran together, alone and with a cut beside them.
+                    ("egyketto harom", &["c_text"][..]),
+                    ("egyket to harom", &["c_text"]),
+                    ("eg yketto harom", &["c_text"]),
+                    // Right in its place, and one more cut or two words joined.
+                    ("egy ket to harom", &["c_text"]),
+                    ("eg y ketto harom", &["c_text"]),
+                    ("egy kettoharom", &["c_text"]),
+                    // One more word, and one less.
+                    ("egy uj ketto harom", &["c_text"]),
+                    ("egy ketto", &["c_text"]),
+                    // The space stands on the line, so no line ends there.
+                    ("egy<br>ketto harom", &["c_text"]),
+                    ("egy</li><li>ketto harom", &["c_text"]),
+                    ("<p>egy</p><p>ketto harom</p>", &["c_text"]),
+                ] {
+                    assert_eq!(
+                        problems(&source, &stored(line), CHANGED),
+                        found,
+                        "{source} -> {line}"
+                    );
+                }
             }
-            // Nor when another one is gone from the same body, which parts the
-            // word around itself alone.
-            for gone in ["<img>", "<iframe></iframe>", r#"<img src="/b.jpg">"#] {
-                let source = format!("{source}<p>a{gone}b</p>");
-                assert_eq!(
-                    problems(
-                        &source,
-                        &format!("{}<p>a b</p>", stored("egyketto harom")),
-                        CHANGED
-                    ),
-                    [""; 0],
-                    "{source}"
-                );
-                assert_eq!(
-                    problems(
-                        &source,
-                        &format!("{}<p>a b</p>", stored("egy ketto harom")),
-                        CHANGED
-                    ),
-                    ["c_text"],
-                    "{source}"
-                );
-            }
-        }
-        // The same medium twice, and one left: nothing tells which one went.
-        let source = format!("<ul><li>egy{file}ketto</li></ul><p>a{file}b</p>");
-        for (first, second) in [("egy ketto", "ab"), ("egyketto", "a b")] {
-            let stored = format!("<p>{file}</p><ul><li>{first}</li></ul><p>{second}</p>");
-            assert_eq!(problems(&source, &stored, CHANGED), [""; 0], "{stored}");
         }
     }
 
+    /// Between two letters or digits a picture always leaves a space or itself.
+    /// Beside any other character the check takes both forms.
     #[test]
-    fn a_medium_is_named_by_the_last_part_of_its_path() {
-        for (address, name) in [
-            ("", ""),
-            ("/storage/uploads/a.jpg", "a.jpg"),
-            (" https://a.example/b/a.jpg?w=1/2#c/d\n", "a.jpg"),
-            ("https:\\\\a.example\\a.jpg", "a.jpg"),
-            ("/storage/uploads/a\r\n b\t.jp\ng", "a b.jpg"),
-            ("\tda\nta:image/png;base64,AA/BB", "inline-"),
-            ("/storage/uploads/%C3%A9v%20vege.jpg", "\u{e9}v vege.jpg"),
-            // Not UTF-8, and no code.
-            ("/a%FF.jpg", "a\u{fffd}.jpg"),
-            ("/100%.jpg", "100%.jpg"),
-            ("DATA:image/png;base64,AA/BB", "inline-"),
-            ("/storage/uploads/posts/9/inline-12.png", "inline-"),
-            (
-                "https://www.youtube.com/embed/AbCdEfGhIjK?start=5",
-                "AbCdEfGhIjK",
-            ),
-            ("https://www.youtube.com/embed?list=PL", "videoseries"),
+    fn two_words_that_ran_together_at_a_picture_are_found_between_letters() {
+        const IMAGE: &str = r#"<img src="/storage/uploads/a.jpg" alt="a">"#;
+        let paragraph = format!("<p>{IMAGE}</p>");
+        for (medium, kept) in [
+            (IMAGE, paragraph.as_str()),
+            (VIDEO, VIDEO_NODE),
+            ("<img>", &paragraph),
         ] {
-            assert_eq!(medium_name(address), name, "{address}");
+            let split = format!("</h2>{kept}<h2>");
+            for (before, after) in [("a", "b"), ("\u{e1}", "\u{171}"), ("6", "12"), ("a", "1")] {
+                let source = format!("<h2>{before}{medium}{after}</h2>");
+                for (between, found) in [
+                    ("", &["c_text"][..]),
+                    (" ", &[]),
+                    // A picture still stands between the two.
+                    (&split, &[]),
+                ] {
+                    let stored = format!("<h2>{before}{between}{after}</h2>");
+                    assert_eq!(problems(&source, &stored, CHANGED), found, "{stored}");
+                }
+            }
+            for (before, after) in [
+                ("a", "."),
+                ("(", "b"),
+                ("a", "\u{201d}"),
+                ("a", "\u{2013}"),
+                // A letter on either side of a soft hyphen.
+                ("a\u{ad}", "b"),
+                // At the start and at the end of the body.
+                ("", "b"),
+                ("a", ""),
+            ] {
+                let source = format!("<h2>{before}{medium}{after}</h2>");
+                for between in ["", " "] {
+                    let stored = format!("<h2>{before}{between}{after}</h2>");
+                    assert_eq!(problems(&source, &stored, CHANGED), [""; 0], "{stored}");
+                }
+            }
+        }
+        // No picture stood there, or it stood in something that no reader sees.
+        for nothing in [
+            "",
+            "<b></b>",
+            "<!-- <img> -->",
+            "<template><img></template>",
+        ] {
+            let source = format!("<h2>a{nothing}b</h2><p><img></p>");
+            assert_eq!(
+                problems(&source, "<h2>ab</h2>", CHANGED),
+                [""; 0],
+                "{source}"
+            );
+            assert_eq!(
+                problems(&source, "<h2>a b</h2>", CHANGED),
+                ["c_text"],
+                "{source}"
+            );
         }
     }
 
@@ -2230,21 +2196,25 @@ mod tests {
     }
 
     /// What stands in front of each character of `text` and behind the last,
-    /// white space left out: whether there is white space, and whether there is
-    /// [`SHOWN`].
-    fn places_in(text: &str) -> Vec<(bool, bool)> {
-        let mut places = vec![(false, false)];
+    /// white space left out, as the flags of a [`Reading`]: [`GAP`] for white space,
+    /// [`REMOVED_BOX`] for [`SHOWN`], and [`MEDIA`] for [`PICTURE`]. And the
+    /// characters.
+    fn places_in(text: &str) -> (Vec<Place>, Vec<char>) {
+        let (mut places, mut characters) = (vec![0], Vec::new());
         for character in text.chars() {
-            let last = places.last_mut().expect("the first is always there");
-            if character.is_whitespace() {
-                last.0 = true;
-            } else if SHOWN.contains(character) {
-                last.1 = true;
-            } else {
-                places.push((false, false));
-            }
+            let flag = match character {
+                _ if character.is_whitespace() => GAP,
+                _ if SHOWN.contains(character) => REMOVED_BOX,
+                _ if PICTURE.contains(character) => MEDIA,
+                _ => {
+                    places.push(0);
+                    characters.push(character);
+                    continue;
+                }
+            };
+            *places.last_mut().expect("the first is always there") |= flag;
         }
-        places
+        (places, characters)
     }
 
     /// Every place between two characters of one text node where a space can be
@@ -2296,19 +2266,6 @@ mod tests {
         found
     }
 
-    /// Whether an image or an embed stands in an inline element of loose text,
-    /// at the top level of `raw`
-    /// ([`an_image_that_was_moved_into_a_word_is_a_difference`]).
-    fn has_a_medium_in_a_loose_mark(raw: &str) -> bool {
-        let is_medium =
-            |element: ElementRef<'_>| matches!(element.value().name(), "img" | "iframe");
-        Html::parse_fragment(raw)
-            .root_element()
-            .child_elements()
-            .filter(|element| !BLOCKS.contains(&element.value().name()) && !is_medium(*element))
-            .any(|mark| mark.descendent_elements().any(is_medium))
-    }
-
     /// N5b puts an image that stands in a mark in front of the top-level
     /// element that holds it. In loose text, outside every paragraph, that is
     /// the mark itself, so the image parts the word that runs into the mark,
@@ -2316,19 +2273,25 @@ mod tests {
     /// that, so the row fails, and an editor puts the text into a paragraph.
     #[test]
     fn an_image_that_was_moved_into_a_word_is_a_difference() {
-        let loose = r#"alma<strong>fa<img src="/storage/uploads/a.jpg" alt="a"></strong>"#;
-        assert!(has_a_medium_in_a_loose_mark(loose));
-        assert_eq!(
-            differences_of_the_output(loose),
-            [BodyDifference::Text(TextDifference::Words {
-                word: 1,
-                source: 1,
-                target: 2
-            })]
-        );
-        let in_a_paragraph = format!("<p>{loose}</p>");
-        assert!(!has_a_medium_in_a_loose_mark(&in_a_paragraph));
-        assert_eq!(differences_of_the_output(&in_a_paragraph), []);
+        // The space that takes the image's place (data-migration.md §7.4) parts
+        // the words there, not the one in front of the mark.
+        for (behind, words) in [("", 2), ("korte", 3)] {
+            let loose = format!(
+                r#"alma<strong>fa<img src="/storage/uploads/a.jpg" alt="a">{behind}</strong>"#
+            );
+            assert!(has_a_medium_in_a_loose_mark(&loose));
+            assert_eq!(
+                differences_of_the_output(&loose),
+                [BodyDifference::Text(TextDifference::Words {
+                    word: 1,
+                    source: 1,
+                    target: words
+                })]
+            );
+            let in_a_paragraph = format!("<p>{loose}</p>");
+            assert!(!has_a_medium_in_a_loose_mark(&in_a_paragraph));
+            assert_eq!(differences_of_the_output(&in_a_paragraph), []);
+        }
     }
 
     /// What V5 finds in the real output of the normaliser for `raw`.
@@ -2424,23 +2387,6 @@ mod tests {
         })
     }
 
-    /// An image whose address holds what the URL parser changes or drops.
-    fn arb_address() -> impl Strategy<Value = String> {
-        #[rustfmt::skip]
-        const PARTS: &[&str] = &[
-            "a", "\u{e9}", "20", " ", "&#9;", "&#10;", "&#13;", "%", "%20", "%C3%A9", "%25", "&amp;",
-            "&quot;", "(", "+", "|", "/", "\\", "./", "../",
-        ];
-        (
-            prop::sample::select(vec!["", " HTTP://verseghy-gimnazium.net"]),
-            prop::collection::vec(prop::sample::select(PARTS), 0..6),
-        )
-            .prop_map(|(host, parts)| {
-                let name = parts.concat();
-                format!(r#"<p><img src="{host}/storage/uploads/{name}.jpg" alt="a"></p>"#)
-            })
-    }
-
     /// The legacy markup of every generator that nests what a body holds.
     fn arb_raw() -> impl Strategy<Value = String> {
         prop_oneof![arb_legacy(), arb_soup(), arb_embeds()]
@@ -2498,16 +2444,16 @@ mod tests {
             prop_assert_eq!(found, known, "{:?} -> {:?}", raw, out.html);
         }
 
-        /// After what the import takes away, a space is excused only where a
+        /// After what the import takes away or moves, a space is excused only where a
         /// reader saw something of it, and every other space that comes, and every
-        /// one that goes, is found.
+        /// one that goes, is found, but for one at a control or beside a mark.
         #[test]
         fn a_word_cut_or_joined_beside_a_removal_is_found(
             (raw, read) in arb_removed(false, true),
             which in any::<Index>(),
         ) {
             let out = normalised(&raw).expect("a body that settles");
-            let places = places_in(&html_to_search_text(&read));
+            let (places, characters) = places_in(&html_to_search_text(&read));
             let mut target = Html::parse_fragment(&out.html);
             let changes = spaces_to_change(&target);
             if !changes.is_empty() {
@@ -2530,34 +2476,17 @@ mod tests {
                 let found = check_body(&raw, &stored, &expected(&stored, hits));
                 // The source has two words there, or a box between them, or one
                 // word.
-                let (gap, shown) = places[place];
+                let seen = places[place];
+                let letters = characters[place - 1..=place].iter().all(|c| c.is_alphanumeric());
                 prop_assert_eq!(
                     found.differences.iter().any(|found| found.name() == "c_text"),
-                    if joins { gap } else { !shown },
+                    if joins {
+                        seen & GAP != 0 || (seen & MEDIA != 0 && letters)
+                    } else {
+                        seen & (MEDIA | REMOVED_BOX) == 0
+                    },
                     "{:?} -> {:?}", raw, stored
                 );
-            }
-        }
-
-        /// The name of an image or an embed that content-v1 keeps is the one that
-        /// it had in the legacy body, so that V5 sees which ones are gone.
-        #[test]
-        fn a_kept_medium_keeps_its_name(raw in prop_oneof![arb_raw(), arb_address()]) {
-            if let Some(out) = normalised(&raw) {
-                let names = |html: &str| {
-                    let mut names = BTreeMap::new();
-                    for (_, name) in Reading::of(&Html::parse_fragment(html)).media {
-                        *names.entry(name).or_insert(0_usize) += 1;
-                    }
-                    names
-                };
-                let before = names(&raw);
-                for (name, count) in names(&out.html) {
-                    prop_assert!(
-                        before.get(&name).is_some_and(|had| *had >= count),
-                        "{}: {:?} -> {:?}", name, raw, out.html
-                    );
-                }
             }
         }
 

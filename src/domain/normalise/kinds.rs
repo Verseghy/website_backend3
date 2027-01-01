@@ -17,7 +17,7 @@
 //!   every one that N7 keeps into a paragraph of its own (`image_layout.rs`),
 //!   so any other is one that N7 removes. The rules never look inside an unseen
 //!   node, and it neither joins nor parts the text around it: where a reader saw
-//!   something there, [`part_words`] has put a space in front of it before
+//!   something there, [`part_words`] has put a space between the words before
 //!   (below).
 //! - **Every other element outside content-v1** is inline, as it is in a
 //!   browser: `font`, `code`, `o:p`. N7 unwraps it.
@@ -35,10 +35,12 @@
 //! **What goes from between two words** may be all that parted them:
 //! `alma<button><br></button>körte`, `alma<img src="…">körte`. [`part_words`]
 //! puts a space where nothing else on the line would part them (ADR 0148, point
-//! 3). It does so for all that the import takes away: what N7 removes, a control
-//! that N7 unwraps, and the image of at most 1×1 px that N4 removes. The search
-//! text of the legacy body and what a browser shows decide. The first row that
-//! fits counts, and what an element holds counts at any depth:
+//! 3). It does so for all that the import takes out of the line: what N7 removes, a
+//! control that N7 unwraps, the image of at most 1×1 px that N4 removes, and the
+//! image or embed that stays in the body, but that N5b moves in front of the block
+//! (research: DECISIONS R98 (D461)). The search text of the legacy body and what a
+//! browser shows decide. The first row that fits counts, and what an element holds
+//! counts at any depth:
 //!
 //! | The element | The space |
 //! |---|---|
@@ -52,28 +54,28 @@
 //! nothing in the other rows.
 //!
 //! The first two rows and the last give the words that the search text has of
-//! the legacy body, and V5 (c) asks for them. At an empty control the search
-//! text has one word, because it reads the control as a part of the line. So
-//! nothing asks for a space there in front of a mark that closes a word, or
-//! behind one that opens a word, where it would only spoil the text:
+//! the legacy body, and V5 (c) asks for them. At an empty control or a picture
+//! the search text has one word, because it reads them as a part of the line, and
+//! V5 (c) asks for a space there only at a picture between two letters or digits.
+//! So nothing asks for one in front of a mark that closes a word, or behind one
+//! that opens a word, where it would only spoil the text:
 //! `alma<button></button>.` becomes `alma.` ([`takes_a_space`]).
 //!
 //! An `input` holds nothing, so N7's unwrapping leaves nothing of it. A
 //! `progress` or a `meter` may hold a text for browsers that do not know it,
 //! which N7 leaves in the line. The box parted that text from the words on both
-//! sides of the element, so the place behind it counts too. An `img` or an
-//! `iframe` that N7 *keeps* never stands in a line of words here (above), so it
-//! gets no space, also where N5b moved it out of the line (data-migration.md
-//! §7.4, "The words around a removed element").
+//! sides of the element, so the place behind it counts too.
 //!
 //! It runs once N4 and N5b's image and embed rules have given every medium its
 //! place, because a paragraph that they split there needs no space, and before
 //! N5b's structure rules, which give the space its marks. The space stands in
 //! front of the elements that hold nothing else before the next word, so that
-//! no mark or link is left around it alone. N4's image is gone from the tree by
-//! then, with the marks and blocks that it left empty. So N4 only notes which
-//! text stood behind it and what a reader saw there ([`texts_behind`]), and
-//! [`part_words`] decides when it comes to that text.
+//! no mark or link is left around it alone. N4's image is gone from its place by
+//! then, and so is every medium that N5b gave a paragraph, with the marks and
+//! blocks that they left empty. So both steps only note, before they change
+//! anything, which text stood behind such an element and what a reader saw there
+//! ([`texts_behind`]), and [`part_words`] decides when it comes to that text. Where
+//! N5b split the paragraph, the text starts a line by then and gets no space.
 //!
 //! **A line that ends there anyway.** The structure rules put the loose text
 //! `alma<xml><p></p></xml>körte` into one paragraph. When N7 parses that, the
@@ -85,8 +87,9 @@
 //! the first such element of a block does: what follows it is outside that
 //! block by then, and a space there still parts two words.
 //!
-//! **Cost.** One walk writes the spaces, and one more before it notes the texts
-//! where N4 removed an image. Where a space was written, another walk reads each
+//! **Cost.** One walk writes the spaces, and one more in N4 and one in N5b, each
+//! only where there is such an element, notes the texts behind what the step takes
+//! from its place. Where a space was written, another walk reads each
 //! line up to the first element that ends it, and each element with a block in
 //! it is written and parsed once.
 //!
@@ -314,36 +317,37 @@ fn space() -> Node {
     })
 }
 
-/// The texts that stand right behind one of `images` on its line of text, with
-/// nothing between the two but what shows no character: where the image goes,
-/// [`part_words`] looks whether the text runs into the word in front of it (see
-/// "What goes from between two words" in the module documentation). Each text
-/// comes with the most that a reader saw there. An image inside an element that
-/// N7 removes later, as in `<list><img></list>`, stands where that element does,
-/// and with it goes what it leaves empty: `<list><p><img></p></list>` holds a
-/// block now, and none when [`part_words`] comes to it.
+/// The texts that stand right behind one of `media` on its line of text, with
+/// nothing between the two but what shows no character: once the medium has left
+/// its place, [`part_words`] looks whether the text runs into the word in front of
+/// it (see "What goes from between two words" in the module documentation). Each
+/// text comes with the most that a reader saw there. An image inside an element
+/// that N7 removes later, as in `<list><img></list>`, stands where that element
+/// does, and with it goes what it leaves empty: `<list><p><img></p></list>` holds
+/// a block now, and none when [`part_words`] comes to it.
 ///
-/// - `html`: a parsed body that still holds the images.
-/// - `images`: `img` elements of it that are about to go.
-pub(super) fn texts_behind(html: &Html, images: &HashSet<NodeId>) -> HashMap<NodeId, Seen> {
+/// - `html`: a parsed body in which the media still have their places.
+/// - `media`: the `img` and `iframe` elements of it that are about to leave
+///   them.
+pub(super) fn texts_behind(html: &Html, media: &HashSet<NodeId>) -> HashMap<NodeId, Seen> {
     let mut texts = HashMap::new();
-    if images.is_empty() {
+    if media.is_empty() {
         return texts;
     }
-    // What a reader saw of the images on the line since its last text.
+    // What a reader saw of the media on the line since its last text.
     let mut behind = Seen::Nothing;
     // The unseen node that the walk is in, and whether it is or holds one of the
-    // images.
+    // media.
     let mut passed: Option<(NodeId, bool)> = None;
     for edge in dom::traverse(dom::node(html, dom::content(html))) {
         let (node, opens) = match edge {
             Edge::Open(node) => (node, true),
             Edge::Close(node) => (node, false),
         };
-        if let Some((id, holds_image)) = &mut passed {
-            *holds_image |= images.contains(&node.id());
+        if let Some((id, holds_medium)) = &mut passed {
+            *holds_medium |= media.contains(&node.id());
             if !opens && node.id() == *id {
-                if *holds_image {
+                if *holds_medium {
                     behind = behind.max(seen_of(node));
                 }
                 passed = None;
@@ -378,9 +382,10 @@ pub(super) fn texts_behind(html: &Html, images: &HashSet<NodeId>) -> HashMap<Nod
 /// pass.
 ///
 /// - `html`: a parsed body, after N4 and N5b's image and embed rules.
-/// - `behind_images`: the texts of it that stood behind an image which N4
-///   removed, with what a reader saw there ([`texts_behind`]).
-pub(super) fn part_words(html: &mut Html, behind_images: &HashMap<NodeId, Seen>) -> Vec<NodeId> {
+/// - `behind`: for each of these steps, the texts of the body that stood behind a
+///   medium which it took from its place, with what a reader saw there
+///   ([`texts_behind`]).
+pub(super) fn part_words(html: &mut Html, behind: &[HashMap<NodeId, Seen>]) -> Vec<NodeId> {
     let root = dom::content(html);
     let mut places = Vec::new();
     let mut line = Line::default();
@@ -402,7 +407,7 @@ pub(super) fn part_words(html: &mut Html, behind_images: &HashMap<NodeId, Seen>)
         }
         if let Node::Text(text) = node.value() {
             if opens {
-                if let Some(seen) = behind_images.get(&node.id()) {
+                for seen in behind.iter().filter_map(|texts| texts.get(&node.id())) {
                     line.part(Place::Before(node.id()), || *seen);
                 }
                 places.extend(line.read(text));
@@ -500,8 +505,8 @@ impl Line {
     }
 }
 
-/// What a reader of the legacy body saw of something that the import takes
-/// away, the least first.
+/// What a reader of the legacy body saw of something that the import takes out of
+/// the line, the least first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Seen {
     /// Nothing.
@@ -514,8 +519,8 @@ pub(super) enum Seen {
 }
 
 /// What a reader of the legacy body saw in the place of `node`, which N7
-/// removes with its content, or N4. An `iframe` shows a box and nothing of what it
-/// holds.
+/// removes with its content, or N4, or which N5b moves. An `iframe` shows a box and
+/// nothing of what it holds.
 ///
 /// - `node`: a [`Kind::Unseen`] node of a parsed body.
 fn seen_of(node: NodeRef<'_, Node>) -> Seen {
@@ -770,7 +775,7 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cost::rules;
+    use super::super::{cost::rules, image_layout, report::NormaliseReport};
     use super::*;
     use crate::domain::rich_text::policy::ELEMENTS;
     use crate::domain::rich_text::search_text::html_to_search_text;
@@ -871,7 +876,7 @@ mod tests {
     /// `body` after [`part_words`].
     fn parted(body: &str) -> String {
         let mut html = dom::parse(body);
-        part_words(&mut html, &HashMap::new());
+        part_words(&mut html, &[]);
         dom::serialise(&html)
     }
 
@@ -989,7 +994,7 @@ mod tests {
         for image in images {
             dom::detach(&mut html, image);
         }
-        part_words(&mut html, &behind);
+        part_words(&mut html, &[behind]);
         dom::serialise(&html)
     }
 
@@ -1035,6 +1040,118 @@ mod tests {
             ("ab", "ab"),
         ] {
             assert_eq!(parted_without_images(body), same, "{body}");
+        }
+    }
+
+    /// `body` after N5b's image and embed rules and [`part_words`], without the
+    /// paragraphs of the media, as the search text has its lines.
+    fn lines_without_media(body: &str) -> String {
+        let mut html = dom::parse(body);
+        let behind = image_layout::place_media(&mut html, &mut NormaliseReport::default());
+        part_words(&mut html, &[behind]);
+        for name in ["img", "iframe"] {
+            for medium in dom::elements_named(&html, name) {
+                let paragraph = dom::node(&html, medium).parent().expect("its paragraph");
+                let paragraph = paragraph.id();
+                dom::detach(&mut html, paragraph);
+            }
+        }
+        dom::serialise(&html)
+    }
+
+    /// D461: the image or the embed stays in the body, and a space takes the place
+    /// that it left, by the same rules as for one that goes.
+    #[test]
+    fn a_space_takes_the_place_of_a_medium_that_moves_out_of_the_line() {
+        for medium in [
+            r#"<img src="/storage/uploads/a.jpg" alt="a">"#,
+            r#"<iframe src="https://www.youtube-nocookie.com/embed/AbCdEfGhIjK"></iframe>"#,
+            r#"<iframe src="https://padlet.com/embed/proba"></iframe>"#,
+        ] {
+            for (body, expected) in [
+                // Every line of words that N5b does not split.
+                ("<ul><li>a@b</li></ul>", "<ul><li>a b</li></ul>"),
+                (
+                    "<ul><li><p>a@b</p></li></ul>",
+                    "<ul><li><p>a b</p></li></ul>",
+                ),
+                ("<h2>a@b</h2>", "<h2>a b</h2>"),
+                (
+                    "<blockquote>a@b</blockquote>",
+                    "<blockquote>a b</blockquote>",
+                ),
+                ("<pre>a@b</pre>", "<pre>a b</pre>"),
+                ("<div>a@b</div>", "<div>a b</div>"),
+                (
+                    "<table><tbody><tr><td>a@b</td><th>c@d</th></tr></tbody></table>",
+                    "<table><tbody><tr><td>a b</td><th>c d</th></tr></tbody></table>",
+                ),
+                (
+                    "<table><caption>a@b</caption></table>",
+                    "<table><caption>a b</caption></table>",
+                ),
+                ("<p><strong>a@b</strong></p>", "<p><strong>a b</strong></p>"),
+                (
+                    r#"<p><a href="/x">a@b</a></p>"#,
+                    r#"<p><a href="/x">a b</a></p>"#,
+                ),
+                (
+                    r#"<p><a href="/x"><em>a@b</em></a></p>"#,
+                    r#"<p><a href="/x"><em>a b</em></a></p>"#,
+                ),
+                ("<strong>a@b</strong>", "<strong>a b</strong>"),
+                // With the mark or the link that it leaves empty, and at the edge
+                // of one.
+                ("<p>a<em>@</em>b</p>", "<p>a b</p>"),
+                (r#"<p>a<a href="/x"><em>@</em></a>b</p>"#, "<p>a b</p>"),
+                ("<p><em>a@</em>b</p>", "<p><em>a</em> b</p>"),
+                ("<p>a<em>@b</em></p>", "<p>a <em>b</em></p>"),
+                // Several side by side leave one, and two places two.
+                ("<h2>a@@b</h2>", "<h2>a b</h2>"),
+                ("<h2>a@<em>@</em>b</h2>", "<h2>a b</h2>"),
+                ("<h2>a@b@c</h2>", "<h2>a b c</h2>"),
+                // Beside what goes later, which leaves no second space.
+                (
+                    "<h2>a<button></button>@<button></button>b</h2>",
+                    "<h2>a <button></button><button></button>b</h2>",
+                ),
+                // In the half of a split paragraph, where the mark does not split.
+                ("<p>a@b<em>c@d</em></p>", "<p>a</p><p>b<em>c d</em></p>"),
+                // In loose text the medium stands in front of the mark now.
+                ("<em>a@</em>b", "<em>a</em> b"),
+            ] {
+                let body = body.replace('@', medium);
+                assert_eq!(lines_without_media(&body), expected, "{body}");
+            }
+            for (body, same) in [
+                // N5b splits the paragraph, and the loose text, there.
+                ("<p>a@b</p>", "<p>a</p><p>b</p>"),
+                (
+                    "<p><em>a</em>@<em>b</em></p>",
+                    "<p><em>a</em></p><p><em>b</em></p>",
+                ),
+                ("<p>a<em>@</em>@b</p>", "<p>a</p><p>b</p>"),
+                ("a@b", "ab"),
+                ("a<em>@</em>b", "ab"),
+                // At the start and the end of a line, and in another one.
+                ("<h2>@a@</h2>", "<h2>a</h2>"),
+                (
+                    "<ul><li>a@</li><li>@b</li></ul>",
+                    "<ul><li>a</li><li>b</li></ul>",
+                ),
+                // Something else parts the words already.
+                ("<h2>a @b</h2>", "<h2>a b</h2>"),
+                ("<h2>a@ b</h2>", "<h2>a b</h2>"),
+                ("<h2>a&nbsp;@b</h2>", "<h2>a&nbsp;b</h2>"),
+                ("<h2>a<br>@b</h2>", "<h2>a<br>b</h2>"),
+                ("<h2>a@<br>b</h2>", "<h2>a<br>b</h2>"),
+                // In front of a closing mark and behind an opening one.
+                ("<h2>a@. B</h2>", "<h2>a. B</h2>"),
+                ("<h2>(@a)</h2>", "<h2>(a)</h2>"),
+            ] {
+                let body = body.replace('@', medium);
+                assert_eq!(lines_without_media(&body), same, "{body}");
+            }
         }
     }
 

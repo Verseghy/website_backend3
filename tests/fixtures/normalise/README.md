@@ -39,8 +39,8 @@ unplanned removal (P4), that the step of the name fired, that the text a
 reader reads is the same in both files (V5(c), compared as search text, but
 for the address that N1 or N2 writes as the text of a link whose wrapper or
 iframe showed none, listed in the runner's `INSERTED_LINK_TEXT`, and for the
-space between two words that only a picture, a frame or a control parted,
-listed in its `PARTED_WORDS`), and
+space between two words that only a picture, a frame or a control parted
+which the import removed or moved, listed in its `PARTED_WORDS`), and
 that `<name>.out.html` is the sanitiser's fixed point too (N9). Since N7 runs
 in the normaliser, every output is content-v1. A fixture from which N7
 removes something that no step planned is listed in the runner's
