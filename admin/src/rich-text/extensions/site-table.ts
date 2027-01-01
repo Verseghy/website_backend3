@@ -768,9 +768,14 @@ function createSiteCell(
  * Whether cells of a table are selected, as by dragging over them: one,
  * several or all. The editor makes such a selection also of a table, a row or
  * a cell that is selected as a node, but only after the whole transaction, so
- * a command can still meet the node.
+ * a command can still meet the node. Neither a new table nor a rule
+ * (`site-rule.ts`) is put over such a selection.
+ *
+ * @param selection - the selection that a command would work on, the one of
+ *   its transaction.
+ * @returns `true` when it is of cells.
  */
-function hasSelectedCells(selection: Selection): boolean {
+export function hasSelectedCells(selection: Selection): boolean {
   return (
     selection instanceof CellSelection ||
     (selection instanceof NodeSelection &&

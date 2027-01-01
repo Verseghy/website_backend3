@@ -195,7 +195,8 @@ answers with. `insertTable` changes nothing while cells are selected, because
 it would delete their text; from a cursor in a cell it puts the table there.
 `splitCell` changes nothing when the selection starts in one cell and its head
 is not in the same one, because it would take the one cell and split at the
-place of the other, or throw outside the table.
+place of the other, or throw outside the table. The rule's command gets
+`insertTable`'s condition too (`extensions/site-rule.ts`).
 
 ## Commands that give up
 

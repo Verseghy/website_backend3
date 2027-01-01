@@ -852,8 +852,8 @@ describe("SiteToolbar", () => {
     })
   }
 
-  // To put a table into a cell, one clicks into the cell first (research:
-  // DECISIONS R98 (D463)).
+  // To put a table or a rule into a cell, one clicks into the cell first
+  // (research: DECISIONS R98 (D463)).
   it.each<[string, (page: Mounted) => void]>([
     ["one cell", (page) => selectCells(page, 2, 2)],
     ["a row", (page) => selectCells(page, 2, 3)],
@@ -865,16 +865,20 @@ describe("SiteToolbar", () => {
         select(page.editor(), (editor) => editor.commands.setNodeSelection(0)),
     ],
   ])(
-    "offers a new table at the cursor in a cell, not over selected cells: %s",
+    "offers a rule and a new table at the cursor in a cell, not over selected cells: %s",
     async (_name, selectSome) => {
       const body = (last: string) =>
         `${TABLE}${TBODY}<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>${last}</td></tr></tbody></table>`
       const page = mountToolbar(body("d"))
       selectSome(page)
       const { insert } = hu.editor.table
+      expect(button(T.rule)).toBeDisabled()
       await expectOff(page, await openTableMenu(insert))
 
       cursorAt(page, positionOf(page, "d"))
+      await press(T.rule)
+      expect(page.html()).toBe(body("<hr><p>d</p>"))
+      select(page.editor(), (editor) => editor.commands.undo())
       const item = await openTableMenu(insert)
       expect(item).not.toHaveAttribute("aria-disabled", "true")
       await userEvent.click(item)
