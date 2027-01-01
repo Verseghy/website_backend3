@@ -13,11 +13,11 @@
  * aligned); the two lists with their marker and start; quote, rule and link;
  * image, video and Padlet; the table menu; and clear formatting. Every one of
  * these is closed where its command cannot run (`editor.can()`), and all of
- * them while the input is read-only. For the headings and the lists,
- * `editor.can()` answers from the trial run that guards the commands and their
- * shortcuts (`src/rich-text/extensions/whole-commands.ts`), so these buttons
- * are open exactly where they have an effect; `pressed` says only where the
- * cursor is. The input adds the buttons of the surface's view after them
+ * them while the input is read-only. For the headings, the lists and the
+ * alignments, `editor.can()` answers from a trial run of the command
+ * (`src/rich-text/extensions/whole-commands.ts`), so these buttons are open
+ * exactly where they have an effect; `pressed` says only where the cursor is.
+ * The input adds the buttons of the surface's view after them
  * (`EditingSurface.tsx`).
  */
 import type { Editor } from "@tiptap/core"

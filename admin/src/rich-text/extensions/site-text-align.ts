@@ -21,9 +21,11 @@
  * paragraph's alignment to the cell anyway, but a cell with two paragraphs
  * would keep one aligned paragraph and one not. The paragraphs inside a
  * nested table are left alone: their own cells align them. Everywhere else
- * the commands are stock.
+ * the commands are stock, but `editor.can()` says yes to `toggleTextAlign`, the
+ * toolbar's buttons, only where it changes something (`whole-commands.ts`).
  */
 import type { CommandProps, RawCommands } from "@tiptap/core"
+import { isActive } from "@tiptap/core"
 import { TextAlign } from "@tiptap/extension-text-align"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import type { Selection, Transaction } from "@tiptap/pm/state"
@@ -32,6 +34,8 @@ import { CellSelection } from "@tiptap/pm/tables"
 import type { RichTextPolicy } from "../policy"
 import { PolicyError, requireStyleGrammar } from "../policy"
 import { readStoredDeclarations } from "../style-decls"
+import { thinSelection } from "./thin-selection"
+import { answeredByTrial } from "./whole-commands"
 
 /** The node types that carry an alignment, and the tags they render. */
 export const ALIGNED_TYPES: Readonly<Record<string, readonly string[]>> = {
@@ -168,7 +172,7 @@ export function createSiteTextAlign(policy: RichTextPolicy) {
     addCommands() {
       const stock = this.parent?.() as Pick<
         RawCommands,
-        "setTextAlign" | "unsetTextAlign" | "toggleTextAlign"
+        "setTextAlign" | "unsetTextAlign"
       >
       const { options } = this
       // In a cell, align the cells; `null` there means "no cell here", and
@@ -206,13 +210,27 @@ export function createSiteTextAlign(policy: RichTextPolicy) {
           }
           // Off only when every cell already has it, as a toolbar button
           // shows a mixed selection as not active.
-          return (
-            inCells(props, (cells) =>
-              cells.every((cell) => cell.attrs.textAlign === alignment)
-                ? null
-                : alignment
-            ) ?? stock.toggleTextAlign(alignment)(props)
+          const aligned = inCells(props, (cells) =>
+            cells.every((cell) => cell.attrs.textAlign === alignment)
+              ? null
+              : alignment
           )
+          if (aligned !== null) {
+            return aligned
+          }
+          // Stock's toggle, in two parts. Whether the alignment is on comes
+          // from the whole document: `isActive` adds up the sizes of the
+          // aligned nodes, and the smaller one has others. With the list around
+          // an aligned text selected too, the alignment is not on, so a press
+          // sets what the text has already, and only the trial sees that.
+          const { state } = props
+          void state.tr // Brings `state` up to date, as stock's toggle does.
+          return answeredByTrial(
+            isActive(state, null, { textAlign: alignment })
+              ? stock.unsetTextAlign()
+              : stock.setTextAlign(alignment),
+            thinSelection
+          )(props)
         },
       }
     },

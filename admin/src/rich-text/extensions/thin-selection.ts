@@ -9,19 +9,20 @@
  * nothing, but with everything selected in a body of 150 KB one answer took
  * seconds.
  *
- * What the lists, the headings and the paragraph can do depends on the kinds
- * of the selected blocks, on the two ends of the selection and on what stands
- * around it, but outside a list item not on how many blocks of a kind there
- * are, and never on their text. So {@link thinSelection} leaves out what only
- * repeats. A body whose selected blocks are all of different kinds stays as
- * long as it is.
+ * What the lists, the headings, the paragraph and the setting or removal of an
+ * alignment can do depends on the kinds and the looks of the selected blocks,
+ * on the two ends of the selection and on what stands around it, but outside a
+ * list item not on how many blocks of a kind there are, and never on their
+ * text. So {@link thinSelection} leaves out what only repeats. A body whose
+ * selected blocks are all of different kinds stays as long as it is.
  *
  * For selected cells the shape of the whole table counts too, because a change
  * of the table can move the selection's head to another cell, and
  * `toggleList` makes its list there. So such a table keeps its shape.
  *
  * A command that counts, such as one that deletes a table's selected rows,
- * must not be asked this way.
+ * must not be asked this way, nor one that adds up sizes, as TipTap does to
+ * tell whether an alignment is on (`site-text-align.ts`).
  */
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { Fragment, Slice } from "@tiptap/pm/model"

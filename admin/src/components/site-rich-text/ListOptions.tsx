@@ -1,14 +1,17 @@
 /**
- * The marker and the start of the list at the cursor (editor.md §4.5:
+ * The marker and the start of the selected list (editor.md §4.5:
  * "bullet and numbered lists with type and start").
  *
  * The kit's toolbar has no list options; this popover is backend3's. A
  * numbered list takes the markers of `ol[type]` and a start of 0 to 9999
  * (`ol[start]`), a bulleted list the markers of `ul` `list-style-type`; the
  * defaults (`1`, `disc`, start 1) store no attribute. Each change applies at
- * once to the innermost list at the cursor.
+ * once to every list of that kind in the selection, and to the innermost one
+ * around its start.
  */
-import type { Editor } from "@tiptap/core"
+import type { ChainedCommands, Editor } from "@tiptap/core"
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
+import { NodeSelection } from "@tiptap/pm/state"
 import { ListChecks } from "lucide-react"
 import { useId, useState } from "react"
 
@@ -32,23 +35,39 @@ import {
 const ORDERED = "orderedList"
 const BULLET = "bulletList"
 
+/** Whether a node is one of the two lists. */
+const isList = (node: ProseMirrorNode): boolean =>
+  node.type.name === ORDERED || node.type.name === BULLET
+
 /**
- * The innermost list at the cursor.
+ * The list whose options are shown: the innermost one around the start of the
+ * selection, otherwise the first one in it. So the options are open with the
+ * list, or everything, selected, and from a text before the list into it.
  *
  * @param editor - the editor.
- * @returns its node name and attributes, or `null` outside a list.
+ * @returns the list, or `null` when the selection is in none and holds none.
  */
-export function listAtCursor(
-  editor: Editor
-): { readonly name: string; readonly attrs: Record<string, unknown> } | null {
-  const { $from } = editor.state.selection
+function selectedList(editor: Editor): ProseMirrorNode | null {
+  const { doc, selection } = editor.state
+  const { $from, ranges } = selection
   for (let depth = $from.depth; depth > 0; depth -= 1) {
-    const node = $from.node(depth)
-    if (node.type.name === ORDERED || node.type.name === BULLET) {
-      return { name: node.type.name, attrs: node.attrs }
+    if (isList($from.node(depth))) {
+      return $from.node(depth)
     }
   }
-  return null
+  let first = null as ProseMirrorNode | null
+  // Selected cells have a range each, and that of the cell in which the drag
+  // ended is the first.
+  const inOrder = [...ranges].sort((a, b) => a.$from.pos - b.$from.pos)
+  for (const range of inOrder) {
+    doc.nodesBetween(range.$from.pos, range.$to.pos, (node) => {
+      if (first === null && isList(node)) {
+        first = node
+      }
+      return first === null
+    })
+  }
+  return first
 }
 
 /**
@@ -94,6 +113,17 @@ function ListForm({
   const [start, setStart] = useState(
     typeof attrs.start === "number" ? String(attrs.start) : "1"
   )
+  const change = (chain: ChainedCommands, values: Record<string, unknown>) => {
+    const { selection } = editor.state
+    chain.updateAttributes(name, values)
+    // The change replaces a list that is selected as a whole, and the cursor
+    // would go into its first item. The next change, such as the second digit
+    // of a start, would then miss the lists inside it.
+    if (selection instanceof NodeSelection) {
+      chain.setNodeSelection(selection.from)
+    }
+    chain.run()
+  }
   return (
     <div className="grid gap-3">
       <fieldset className="grid gap-1.5">
@@ -108,13 +138,9 @@ function ListForm({
               value={value}
               checked={marker === value}
               onChange={() =>
-                editor
-                  .chain()
-                  .focus()
-                  .updateAttributes(name, {
-                    [attribute]: value === "" ? null : value,
-                  })
-                  .run()
+                change(editor.chain().focus(), {
+                  [attribute]: value === "" ? null : value,
+                })
               }
             />
             {t(label)}
@@ -135,7 +161,7 @@ function ListForm({
               if (value !== null) {
                 // Not focused: the editor would take the focus from the
                 // input while the number is typed.
-                editor.chain().updateAttributes(name, { start: value }).run()
+                change(editor.chain(), { start: value })
               }
             }}
           />
@@ -146,7 +172,7 @@ function ListForm({
 }
 
 /**
- * The list options button with its popover, closed outside a list.
+ * The list options button with its popover, closed without a list.
  *
  * @param props - see {@link ListOptionsProps}.
  * @returns the button.
@@ -154,7 +180,7 @@ function ListForm({
 export function ListOptions({ editor, disabled }: ListOptionsProps) {
   const t = useT()
   const [open, setOpen] = useState(false)
-  const list = listAtCursor(editor)
+  const list = selectedList(editor)
   return (
     <Popover open={open && list !== null} onOpenChange={setOpen}>
       <ToolbarButton
@@ -167,9 +193,9 @@ export function ListOptions({ editor, disabled }: ListOptionsProps) {
       <PopoverContent align="start" aria-label={t("editor.toolbar.list_style")}>
         {list === null ? null : (
           <ListForm
-            key={`${list.name}`}
+            key={list.type.name}
             editor={editor}
-            name={list.name}
+            name={list.type.name}
             attrs={list.attrs}
           />
         )}

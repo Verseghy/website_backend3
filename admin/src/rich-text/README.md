@@ -206,14 +206,20 @@ not take changes something. Those two do their work over text that is all in
 the other script, and answer no all the same.
 
 `editor.can()` answers for these commands from the same trial run: yes exactly
-when the document would be different after the command. The toolbar's buttons
-for the lists and the headings ask it, at every key press and every move of the
+when the document would be different after the command. `answeredByTrial` of the
+same module gives the same answer for a command that changes nothing when it
+gives up, but says yes without looking: `toggleTextAlign`, and a table's
+`deleteRow` and `deleteColumn`. The toolbar's buttons for the lists, the
+headings and the alignments ask at every key press and every move of the
 cursor. So that the answer comes at once with a long body selected, the
 trial for `can()` leaves out the selected blocks that only repeat, whatever
 their text and the look of a table's cells (`extensions/thin-selection.ts`). A
 long selection of blocks that are all of different kinds is tried whole, and
-takes its time. Leaving blocks out fits the lists, the headings and the
-paragraph, but no command that counts blocks, rows or cells.
+takes its time. Leaving blocks out fits the lists, the headings, the
+paragraph and the alignments, but no command that counts blocks, rows or cells:
+the two deletes are tried on the whole document, and only while the table menu
+is open. Nor does it fit a question of sizes: whether an alignment is on, so
+that a press takes it off, comes from the whole document too.
 
 ## Images and embeds
 

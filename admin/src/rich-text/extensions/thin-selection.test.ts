@@ -1,9 +1,9 @@
 /**
- * The smaller document on which the lists and the headings are tried when only
- * their answer is asked (`thin-selection.ts`): what is left out and what
- * stays, and that the answer is that of the whole document, over random bodies
- * whose blocks repeat. Over the committed bodies, `whole-commands.test.ts`
- * compares every answer with the command.
+ * The smaller document on which the lists, the headings and the alignments are
+ * tried when only their answer is asked (`thin-selection.ts`): what is left out
+ * and what stays, and that the answer is that of the whole document, over
+ * random bodies whose blocks repeat. Over the committed bodies,
+ * `whole-commands.test.ts` compares every answer with the command.
  */
 import { Editor } from "@tiptap/core"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
@@ -192,6 +192,12 @@ describe("thinSelection", () => {
   })
 })
 
+/** A centred paragraph, and a table whose cells are centred like their text. */
+const CENTRED = '<p style="text-align: center">e</p>'
+const CENTRED_TABLE = table(
+  `<tr><td style="text-align: center">${CENTRED}</td></tr>`.repeat(6)
+)
+
 /**
  * Random blocks: `block` is one, a table among them, `blocks` a few and
  * `table` a table alone. The rows of a table repeat, its cells may be merged,
@@ -206,6 +212,7 @@ const { block, table: tables } = fc.letrec<
       weight: 5,
       arbitrary: fc.constantFrom(
         ...["<p>a</p>", "<p>b</p>", "<p></p>", "<h2>c</h2>", "<h3>d</h3>"],
+        ...[CENTRED, '<h2 style="text-align: center">f</h2>', CENTRED_TABLE],
         ...["<hr>", "<hr>".repeat(5), MEDIA_BODIES.image]
       ),
     },
@@ -239,7 +246,8 @@ const { block, table: tables } = fc.letrec<
       fc.array(
         fc.constantFrom(
           ...["", "", ' style="background-color: rgb(255, 0, 0)"'],
-          ...[' colspan="2"', ' colspan="3"', ' rowspan="2"']
+          ...[' colspan="2"', ' colspan="3"', ' rowspan="2"'],
+          ' style="text-align: center"'
         ),
         { minLength: 1, maxLength: 5 }
       )
@@ -305,6 +313,7 @@ function expectAnswers(doc: ProseMirrorNode, selection: Selection): void {
     (commands: Editor["commands"]) => commands.toggleBulletList(),
     (commands: Editor["commands"]) => commands.toggleOrderedList(),
     (commands: Editor["commands"]) => commands.toggleHeading({ level: 2 }),
+    (commands: Editor["commands"]) => commands.toggleTextAlign("center"),
   ]) {
     editor.view.updateState(EditorState.create({ doc, selection }))
     const can = run(editor.can())
@@ -338,6 +347,27 @@ describe("the answers on the smaller document", () => {
     expectAnswers(doc, selection)
     editor.view.updateState(EditorState.create({ doc, selection }))
     expect(editor.can().toggleBulletList()).toBe(false)
+  })
+
+  // Whether an alignment is on is a matter of sizes, which are others on the
+  // smaller document.
+  it.each([
+    [
+      "no where the alignment is set again",
+      `<ul>${`<li>${CENTRED}</li>`.repeat(3)}</ul>`,
+      false,
+    ],
+    [
+      "yes where it is taken off a text with a table",
+      CENTRED.repeat(9) + CENTRED_TABLE,
+      true,
+    ],
+  ])("are %s", (_name, body, answer) => {
+    const doc = load(body)
+    const selection = new AllSelection(doc)
+    expectAnswers(doc, selection)
+    editor.view.updateState(EditorState.create({ doc, selection }))
+    expect(editor.can().toggleTextAlign("center")).toBe(answer)
   })
 
   it("are what the commands do on the selected cells of a table", () => {
