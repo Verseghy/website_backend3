@@ -1451,7 +1451,7 @@ a form whose save leads away,
 list in a form whose save stays,
 `src/components/site-rich-text/EditorShortcuts.browser.test.tsx`, the list
 shortcuts of the body editor over a body with an image, its list buttons at the
-cursor and its table menu over rows selected with the mouse, and
+cursor and its table menu over cells selected with the mouse, and
 `SlowPage.browser.test.tsx` beside it, a letter that comes while a slow form
 renders the ones before it), or the browser's own
 drags, which jsdom does not have (`src/components/tree/TreeDrag.browser.test.tsx`,

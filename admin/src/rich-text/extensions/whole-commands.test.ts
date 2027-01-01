@@ -8,9 +8,10 @@
  * two editors, the site's and one without the guard: a key that the editor
  * does not take leaves everything as it was, and one that works does what
  * TipTap does. The last part asks what the toolbar asks (`can()`), over every
- * committed body, for the lists, a heading, the alignments and the deletes of
- * a table's rows and columns: a yes is a change, and a no is none. That the
- * buttons ask it is `src/components/site-rich-text/SiteToolbar.test.tsx`.
+ * committed body, for the lists, a heading, the alignments, a new table, the
+ * deletes of a table's rows and columns and the split of a cell: a yes is a
+ * change, and a no is none. That the buttons ask it is
+ * `src/components/site-rich-text/SiteToolbar.test.tsx`.
  */
 import { Editor, getExtensionField } from "@tiptap/core"
 import { closeHistory, redoDepth, undoDepth } from "@tiptap/pm/history"
@@ -531,6 +532,8 @@ const BODIES: Readonly<Record<string, string>> = {
   "list in a quote": CANONICAL_BODIES["quote-list"],
   "blocks in cells": TABLE_SHAPES["cell-blocks"],
   "tables in a list": TABLE_SHAPES["table-in-list-item"],
+  "merged cell before a text":
+    '<table><tbody><tr><td>egy</td><td>kettő</td></tr><tr><td colspan="2">három</td></tr></tbody></table><p>vég</p>',
   "media alone": Object.values(MEDIA_BODIES).slice(0, 2).join(""),
 }
 
@@ -669,7 +672,8 @@ describe("the toolbar's question over every committed body", () => {
   })
   afterAll(() => editor.destroy())
 
-  it.each<[string, (commands: Editor["commands"]) => boolean]>([
+  // The number: how many selections get a yes at least, 100 if none is given.
+  it.each<[string, (commands: Editor["commands"]) => boolean, number?]>([
     ["bullet list", (commands) => commands.toggleBulletList()],
     ["numbered list", (commands) => commands.toggleOrderedList()],
     ["heading", (commands) => commands.toggleHeading({ level: 2 })],
@@ -677,7 +681,10 @@ describe("the toolbar's question over every committed body", () => {
     ["text to the right", (commands) => commands.toggleTextAlign("right")],
     ["delete of rows", (commands) => commands.deleteRow()],
     ["delete of columns", (commands) => commands.deleteColumn()],
-  ])("is answered with what the command does: %s", (_name, run) => {
+    ["new table", (commands) => commands.insertTable()],
+    // Only the few merged cells of the bodies can be split.
+    ["split of a cell", (commands) => commands.splitCell(), 25],
+  ])("is answered with what the command does: %s", (_name, run, some = 100) => {
     const answers = { yes: 0, no: 0 }
     for (const { name, doc } of docs.values()) {
       for (const selection of [
@@ -692,7 +699,7 @@ describe("the toolbar's question over every committed body", () => {
         answers[can ? "yes" : "no"]++
       }
     }
-    expect(answers.yes).toBeGreaterThan(100)
+    expect(answers.yes).toBeGreaterThan(some)
     expect(answers.no).toBeGreaterThan(100)
   })
 })

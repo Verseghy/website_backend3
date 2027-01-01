@@ -88,9 +88,14 @@
  */
 import type { AnyExtension, RawCommands } from "@tiptap/core"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import type { Transaction } from "@tiptap/pm/state"
-import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state"
-import { fixTables, TableMap } from "@tiptap/pm/tables"
+import type { Selection, Transaction } from "@tiptap/pm/state"
+import { EditorState, NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state"
+import {
+  cellAround,
+  CellSelection,
+  fixTables,
+  TableMap,
+} from "@tiptap/pm/tables"
 import {
   Table,
   TableCell,
@@ -760,6 +765,20 @@ function createSiteCell(
 }
 
 /**
+ * Whether cells of a table are selected, as by dragging over them: one,
+ * several or all. The editor makes such a selection also of a table, a row or
+ * a cell that is selected as a node, but only after the whole transaction, so
+ * a command can still meet the node.
+ */
+function hasSelectedCells(selection: Selection): boolean {
+  return (
+    selection instanceof CellSelection ||
+    (selection instanceof NodeSelection &&
+      selection.node.type.spec.tableRole !== undefined)
+  )
+}
+
+/**
  * The table nodes of the site schema.
  *
  * @param policy - the content-v1 policy; supplies the forced `table` and
@@ -795,13 +814,32 @@ export function createSiteTable(policy: RichTextPolicy): AnyExtension[] {
     addCommands() {
       const stock = this.parent?.() as Pick<
         RawCommands,
-        "deleteRow" | "deleteColumn"
+        "deleteRow" | "deleteColumn" | "insertTable" | "splitCell"
       >
-      // With every row selected, or every column, prosemirror-tables deletes
-      // none, because `deleteTable` is there for that. It looks only when it
-      // deletes, and says yes to `can()` in every table.
       return {
         ...stock,
+        // Over selected cells, stock deletes the text of all of them and puts
+        // the table into the one where the selection ends. Then it puts the
+        // cursor where that cell was before, and throws when the document has
+        // become too short for it. A table gets into a cell from a cursor in
+        // it (research: DECISIONS R98 (D463)).
+        insertTable: (options) => (props) =>
+          !hasSelectedCells(props.tr.selection) &&
+          stock.insertTable(options)(props),
+        // Stock takes the cell in which the selection starts, but the place to
+        // split from the one that holds its head. With a text selected from a
+        // merged cell to another one, it put the new cell in a wrong place, and
+        // with the head outside the table it threw.
+        splitCell: () => (props) => {
+          const { $from, $head } = props.tr.selection
+          return (
+            cellAround($from)?.pos === cellAround($head)?.pos &&
+            stock.splitCell()(props)
+          )
+        },
+        // With every row selected, or every column, prosemirror-tables deletes
+        // none, because `deleteTable` is there for that. It looks only when it
+        // deletes, and says yes to `can()` in every table.
         deleteRow: () => answeredByTrial(stock.deleteRow()),
         deleteColumn: () => answeredByTrial(stock.deleteColumn()),
       }

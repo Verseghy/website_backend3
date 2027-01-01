@@ -1,7 +1,7 @@
 import { Editor } from "@tiptap/core"
 import { undoDepth } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import { EditorState } from "@tiptap/pm/state"
+import { EditorState, NodeSelection } from "@tiptap/pm/state"
 import { CellSelection, fixTables, TableMap } from "@tiptap/pm/tables"
 import { afterEach, describe, expect, it } from "vitest"
 
@@ -651,12 +651,14 @@ describe("tables in an editor", () => {
     live.view.dispatch(live.state.tr.setSelection(selection))
   }
 
-  /** Presses Tab as a browser does, and says whether the editor took it. */
-  function pressTab(live: Editor): boolean {
-    const event = new KeyboardEvent("keydown", { key: "Tab", cancelable: true })
+  /** Presses a key as a browser does, and says whether the editor took it. */
+  function press(live: Editor, key: string): boolean {
+    const event = new KeyboardEvent("keydown", { key, cancelable: true })
     live.view.dom.dispatchEvent(event)
     return event.defaultPrevented
   }
+
+  const pressTab = (live: Editor) => press(live, "Tab")
 
   const FOUR_CELLS =
     "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
@@ -684,6 +686,186 @@ describe("tables in an editor", () => {
     // In the new row, and one step to undo.
     expect(live.state.selection.$from.index(1)).toBe(2)
     expect(undoDepth(live.state)).toBe(1)
+  })
+
+  /** Where the first text like this begins. */
+  function find(live: Editor, text: string): number {
+    let found = -1
+    live.state.doc.descendants((node, position) => {
+      const index = node.isText ? node.text!.indexOf(text) : -1
+      if (found < 0 && index >= 0) {
+        found = position + index
+      }
+      return found < 0
+    })
+    expect(found, text).toBeGreaterThan(0)
+    return found
+  }
+
+  /** Selects from the start of one text to the end of another one. */
+  function selectTexts(live: Editor, anchor: string, head: string) {
+    const [from, to] = [find(live, anchor), find(live, head)]
+    live.commands.setTextSelection(
+      from <= to
+        ? { from, to: to + head.length }
+        : { from: from + anchor.length, to }
+    )
+  }
+
+  /** Expects that a command says no, and that it changes nothing when run. */
+  function expectRefused(
+    live: Editor,
+    run: (commands: Editor["commands"]) => boolean
+  ) {
+    const { doc, selection } = live.state
+    expect(run(live.can())).toBe(false)
+    expect(run(live.commands)).toBe(false)
+    expect(live.state.doc.eq(doc)).toBe(true)
+    expect(live.state.selection.eq(selection)).toBe(true)
+    expect(undoDepth(live.state)).toBe(0)
+  }
+
+  // Research: DECISIONS R98 (D463).
+  describe("take a new table", () => {
+    // Stock empties the selected cells and then looks for the place of the last
+    // one. With a text this long it lay behind the end of the document.
+    const LONG = "hosszú szöveg ".repeat(20).trim()
+    const BODY = `<p>előtte</p>${FOUR_CELLS.replace(">a<", `>${LONG}<`)}`
+
+    it.each([
+      ["one cell", 0, 0],
+      ["the last cell", 3, 3],
+      ["a row", 2, 3],
+      ["a column", 1, 3],
+      ["every cell", 0, 3],
+      ["every cell, from the last one", 3, 0],
+    ])("not over selected cells: %s", (_name, anchor, head) => {
+      const live = create(BODY)
+      selectCells(live, anchor, head)
+      expectRefused(live, (commands) => commands.insertTable())
+    })
+
+    it.each([
+      [TABLE_NODE_NAMES.table, 4],
+      [TABLE_NODE_NAMES.row, 2],
+      [TABLE_NODE_NAMES.cell, 1],
+    ])(
+      "not over one that is selected from outside: %s",
+      (type, selectedCells) => {
+        const live = create(BODY)
+        let position = -1
+        live.state.doc.descendants((node, at) => {
+          position = position < 0 && node.type.name === type ? at : position
+          return position < 0
+        })
+        // In the same step, before the editor selects the cells instead of it.
+        const before = live.state.doc
+        const chain = live.chain().command(({ tr }) => {
+          tr.setSelection(NodeSelection.create(tr.doc, position))
+          return true
+        })
+        expect(chain.insertTable().run()).toBe(false)
+        expect(live.state.doc.eq(before)).toBe(true)
+        expect(live.state.selection).toBeInstanceOf(CellSelection)
+        expect(live.state.selection.ranges).toHaveLength(selectedCells)
+        expectRefused(live, (commands) => commands.insertTable())
+      }
+    )
+
+    it("not when Backspace after it has selected it", () => {
+      const live = create(`${FOUR_CELLS}<p>utána</p>`)
+      live.commands.setTextSelection(find(live, "utána"))
+      expect(press(live, "Backspace")).toBe(true)
+      expect(live.state.selection.ranges).toHaveLength(4)
+      expectRefused(live, (commands) => commands.insertTable())
+    })
+
+    it.each<[string, string, string, string[]]>([
+      // The new one stands before the text, as it does outside a table.
+      ["at a cursor in a cell", "d", "", ["table", "paragraph"]],
+      ["in the place of a cell's text", "d", "d", ["table"]],
+    ])("into a cell %s", (_name, from, to, blocks) => {
+      const live = create(BODY)
+      live.commands.setTextSelection({
+        from: find(live, from),
+        to: find(live, from) + to.length,
+      })
+      expect(live.can().insertTable()).toBe(true)
+      expect(live.commands.insertTable()).toBe(true)
+      const table = live.state.doc.child(1)
+      expect(table.textContent).toBe(`${LONG}bc${to === "" ? "d" : ""}`)
+      const cell = table.child(1).child(1)
+      expect(cell.children.map(({ type }) => type.name)).toEqual(blocks)
+      // In the new table's first cell.
+      expect(live.state.selection.$from.node(4)).toBe(cell.firstChild)
+    })
+
+    it("outside a table, at a cursor and in the place of a text", () => {
+      const live = create(BODY)
+      for (const to of [1, 1 + "előtte".length]) {
+        live.commands.setTextSelection({ from: 1, to })
+        expect(live.can().insertTable()).toBe(true)
+        expect(live.commands.insertTable()).toBe(true)
+        expect(live.state.doc.firstChild!.type.name).toBe("table")
+        expect(live.state.doc.lastChild!.textContent).toBe(`${LONG}bcd`)
+        expect(live.state.doc.textContent).toBe(
+          `${to === 1 ? "előtte" : ""}${LONG}bcd`
+        )
+        live.commands.undo()
+      }
+    })
+  })
+
+  describe("split a merged cell", () => {
+    const MERGED = `<p>előtte</p><table><tr><td colspan="2">ab</td><td>c</td></tr><tr><td>d</td><td colspan="2">ef</td></tr></table><p>utána</p>`
+
+    /** The cells of each row, with the columns of a merged one. */
+    const rowsOf = (live: Editor) =>
+      live.state.doc
+        .child(1)
+        .children.map((row) =>
+          row.children.map(({ textContent, attrs }) =>
+            attrs.colspan === 1
+              ? textContent
+              : `${textContent} ${attrs.colspan}`
+          )
+        )
+
+    it.each([
+      // Shift and the down arrow in the last row select this way.
+      ["to the text after the table", "ef", "utána"],
+      // Stock refuses this one too: the selection starts outside the table.
+      ["to the text before it", "ab", "előtte"],
+      ["over the cells after it, to the text", "ab", "utána"],
+      ["into the next cell", "ab", "c"],
+      ["into another merged cell", "ab", "ef"],
+    ])("not for a text selected from it %s", (_name, anchor, head) => {
+      const live = create(MERGED)
+      selectTexts(live, anchor, head)
+      expectRefused(live, (commands) => commands.splitCell())
+    })
+
+    it.each<[string, (live: Editor) => void]>([
+      [
+        "a cursor in it",
+        (live) => live.commands.setTextSelection(find(live, "f")),
+      ],
+      ["a part of its text", (live) => selectTexts(live, "f", "f")],
+      ["the cell", (live) => selectCells(live, 3, 3)],
+      [
+        "a text from after the table into it",
+        (live) => selectTexts(live, "utána", "ef"),
+      ],
+    ])("for %s", (_name, select) => {
+      const live = create(MERGED)
+      select(live)
+      expect(live.can().splitCell()).toBe(true)
+      expect(live.commands.splitCell()).toBe(true)
+      expect(rowsOf(live)).toEqual([
+        ["ab 2", "c"],
+        ["d", "ef", ""],
+      ])
+    })
   })
 })
 
