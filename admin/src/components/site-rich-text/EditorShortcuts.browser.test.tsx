@@ -12,7 +12,8 @@
  * list that its items cannot leave.
  *
  * The table menu, over cells that the mouse has selected: it deletes some of
- * the rows, but for all of them it has the item that deletes the table.
+ * the rows, but for all of them it has the item that deletes the table. It puts
+ * a new table into the cell that was clicked into, and into no selected one.
  *
  * Every other command and selection is tested under jsdom
  * (`src/rich-text/extensions/whole-commands.test.ts`, `SiteToolbar.test.tsx`).
@@ -220,9 +221,22 @@ describe("the list buttons at the cursor", () => {
   )
 })
 
-describe("the table menu over rows selected with the mouse", () => {
+describe("the table menu over cells selected with the mouse", () => {
   const rows = (...texts: string[]) =>
     `<h2>Hírek</h2><table><tbody>${texts.map((text) => `<tr><td>${text}</td><td>mellette</td></tr>`).join("")}</tbody></table>`
+
+  /**
+   * Opens the menu.
+   *
+   * @returns its items by name.
+   */
+  async function openMenu() {
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.editor.toolbar.table })
+    )
+    await screen.findByRole("menuitem", { name: hu.editor.table.delete })
+    return (name: string) => screen.getByRole("menuitem", { name })
+  }
 
   /**
    * Selects the cells of the first column by dragging, and opens the menu.
@@ -250,11 +264,7 @@ describe("the table menu over rows selected with the mouse", () => {
         to - from + 1
       )
     })
-    await userEvent.click(
-      screen.getByRole("button", { name: hu.editor.toolbar.table })
-    )
-    await screen.findByRole("menuitem", { name: hu.editor.table.delete })
-    return (name: string) => screen.getByRole("menuitem", { name })
+    return openMenu()
   }
 
   it(
@@ -288,6 +298,40 @@ describe("the table menu over rows selected with the mouse", () => {
         expect(content.querySelectorAll("tr")).toHaveLength(1)
       })
       expect(content.querySelector("tr")?.textContent).toBe("egymellette")
+    },
+    TIMEOUT
+  )
+
+  it(
+    "puts a new table into the cell that was clicked into, not over selected ones",
+    async () => {
+      const content = await openBody(rows("egy", "kettő", "három"))
+      const { insert } = hu.editor.table
+      const overCells = await openMenuOver(content, 0, 1)
+      expect(overCells(insert)).toHaveAttribute("aria-disabled", "true")
+      await userEvent.keyboard("{Escape}")
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull()
+      })
+
+      // Not one of the selected cells: a click that lasts no time, as a test
+      // makes it, can be lost there while the editor gets the focus back.
+      const cell = content.querySelectorAll("td:first-child")[2]
+      await userEvent.click(cell)
+      await waitFor(() => {
+        expect(content.querySelector(".selectedCell")).toBeNull()
+      })
+      const atCursor = await openMenu()
+      expect(atCursor(insert)).not.toHaveAttribute("aria-disabled")
+      await userEvent.click(atCursor(insert))
+      await waitFor(() => {
+        expect(content.querySelectorAll("td table")).toHaveLength(1)
+      })
+      // No text is lost, and the new table stands where the click was.
+      expect(content.querySelector("td:has(table)")?.textContent).toBe("három")
+      expect(content.textContent).toBe(
+        "Hírekegymellettekettőmellettehárommellette"
+      )
     },
     TIMEOUT
   )

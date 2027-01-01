@@ -190,6 +190,13 @@ rectangular; a table that gets cells ends at most as wide as it had cells. In a
 cell, the alignment commands of `extensions/site-text-align.ts` align the
 innermost cell that holds the selection.
 
+Two of TipTap's table commands get a condition of ours there, which `can()`
+answers with. `insertTable` changes nothing while cells are selected, because
+it would delete their text; from a cursor in a cell it puts the table there.
+`splitCell` changes nothing when the selection starts in one cell and its head
+is not in the same one, because it would take the one cell and split at the
+place of the other, or throw outside the table.
+
 ## Commands that give up
 
 `extensions/whole-commands.ts` (editor.md §4.3 row 15) keeps a command that

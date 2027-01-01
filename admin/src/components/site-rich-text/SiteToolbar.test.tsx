@@ -222,6 +222,25 @@ function selectCells(page: Mounted, anchor: number, head: number): void {
   )
 }
 
+/**
+ * Where a text of the body begins.
+ *
+ * @param page - the mounted toolbar.
+ * @param text - the text.
+ * @returns its position in the document.
+ */
+function positionOf(page: Mounted, text: string): number {
+  let found = -1
+  page.editor().state.doc.descendants((node, position) => {
+    const index = node.isText ? node.text!.indexOf(text) : -1
+    if (found < 0 && index >= 0) {
+      found = position + index
+    }
+  })
+  expect(found, text).toBeGreaterThan(0)
+  return found
+}
+
 /** A toolbar button by its Hungarian name. */
 const button = (name: string) => screen.getByRole("button", { name })
 
@@ -814,6 +833,79 @@ describe("SiteToolbar", () => {
       }
     }
   )
+
+  /** Opens the table menu and finds an item in it. */
+  const openTableMenu = async (name: string) => {
+    await press(T.table)
+    return screen.findByRole("menuitem", { name })
+  }
+  /** Expects that an item is off, and that a click on it does nothing. */
+  const expectOff = async (page: Mounted, item: HTMLElement) => {
+    const before = page.html()
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(item)
+    expect(page.html()).toBe(before)
+    // An item that is off leaves the menu open.
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull()
+    })
+  }
+
+  // To put a table into a cell, one clicks into the cell first (research:
+  // DECISIONS R98 (D463)).
+  it.each<[string, (page: Mounted) => void]>([
+    ["one cell", (page) => selectCells(page, 2, 2)],
+    ["a row", (page) => selectCells(page, 2, 3)],
+    ["a column", (page) => selectCells(page, 3, 1)],
+    ["every cell", (page) => selectCells(page, 0, 3)],
+    [
+      "the table, from outside",
+      (page) =>
+        select(page.editor(), (editor) => editor.commands.setNodeSelection(0)),
+    ],
+  ])(
+    "offers a new table at the cursor in a cell, not over selected cells: %s",
+    async (_name, selectSome) => {
+      const body = (last: string) =>
+        `${TABLE}${TBODY}<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>${last}</td></tr></tbody></table>`
+      const page = mountToolbar(body("d"))
+      selectSome(page)
+      const { insert } = hu.editor.table
+      await expectOff(page, await openTableMenu(insert))
+
+      cursorAt(page, positionOf(page, "d"))
+      const item = await openTableMenu(insert)
+      expect(item).not.toHaveAttribute("aria-disabled", "true")
+      await userEvent.click(item)
+      const row = (tag: string) => `<tr>${`<${tag}></${tag}>`.repeat(3)}</tr>`
+      expect(page.html()).toBe(
+        body(
+          `${TABLE}${TBODY}${row("th")}${row("td").repeat(2)}</tbody></table><p>d</p>`
+        )
+      )
+    }
+  )
+
+  it("splits the merged cell of the cursor, not one that a text selection leaves", async () => {
+    const body = (cells: string) =>
+      `${TABLE}${TBODY}<tr><td>a</td><td>b</td></tr><tr>${cells}</tr></tbody></table><p>utána</p>`
+    const merged = body('<td colspan="2">cd</td>')
+    const page = mountToolbar(merged)
+    const { split } = hu.editor.table
+    const from = positionOf(page, "cd")
+    // As Shift and the down arrow select from the last row.
+    select(page.editor(), (editor) =>
+      editor.commands.setTextSelection({ from, to: positionOf(page, "tána") })
+    )
+    await expectOff(page, await openTableMenu(split))
+
+    cursorAt(page, from)
+    const item = await openTableMenu(split)
+    expect(item).not.toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(item)
+    expect(page.html()).toBe(body("<td>cd</td><td></td>"))
+  })
 
   it("embeds YouTube's embed code with the video button, titled „Videó”", async () => {
     // editor.md §4.3 row 9: the dialog takes a URL or the embed code (D128),
