@@ -2,8 +2,14 @@ import type { Mark, Node as ProseMirrorNode } from "@tiptap/pm/model"
 import fc from "fast-check"
 import { afterAll, describe, expect, it } from "vitest"
 
+import { RENDERED_WHOLE } from "./to-stored-html"
 import { writeHtml } from "./write-html"
-import { reparse, storedHtmlHarness } from "@/test/stored-html"
+import {
+  reparse,
+  storedHtmlHarness,
+  storedInOnePass,
+  withText,
+} from "@/test/stored-html"
 import { siteSchema } from "@/test/site-schema"
 
 /**
@@ -170,6 +176,22 @@ describe("toStoredHtml over random documents", () => {
         expect(writeHtml(reparse(stored))).toBe(stored)
       }),
       { numRuns: 300 }
+    )
+  }, 300_000)
+
+  it("writes what one pass over the whole document does, after each edit too", () => {
+    fc.assert(
+      fc.property(documents, fc.nat(), (doc, which) => {
+        expect(save(doc)).toBe(storedInOnePass(doc))
+        // So much text in one text block that the lists and quotes around it
+        // are rendered in parts, and then a letter, when all the other blocks
+        // are known.
+        const long = withText(doc, "é".repeat(RENDERED_WHOLE + 1), which)
+        expect(save(long)).toBe(storedInOnePass(long))
+        const edited = withText(long, "b", which)
+        expect(save(edited)).toBe(storedInOnePass(edited))
+      }),
+      { numRuns: 200 }
     )
   }, 300_000)
 

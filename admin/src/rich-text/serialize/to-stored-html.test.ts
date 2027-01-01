@@ -6,17 +6,25 @@ import prosemirrorModelPackage from "../../../node_modules/prosemirror-model/pac
 import prosemirrorModelSource from "../../../node_modules/prosemirror-model/dist/index.js?raw"
 import {
   inertDocument,
+  RENDERED_WHOLE,
   storedDocument,
   toStoredHtml,
   verbatimDocument,
 } from "./to-stored-html"
 import { writeHtml } from "./write-html"
 import {
+  normaliserOutputs,
   regressionFixtures,
   reparse,
   storedHtmlHarness,
+  storedInOnePass,
+  withText,
 } from "@/test/stored-html"
-import { CANONICAL_BODIES, TABLE_SHAPES } from "@/test/editor-fixtures"
+import {
+  CANONICAL_BODIES,
+  MEDIA_BODIES,
+  TABLE_SHAPES,
+} from "@/test/editor-fixtures"
 import { pasteEvent, siteSchema } from "@/test/site-schema"
 
 /**
@@ -76,6 +84,86 @@ describe("J(J(x)) == J(x) over the regression fixtures", () => {
         expect(J(once)).toBe(once)
         expect(once).not.toMatch(/rgb\(|border-width:/)
       }
+    }
+  )
+})
+
+describe("the blocks that are rendered once", () => {
+  /** How many elements the serialiser renders while `run` runs. */
+  function rendered(run: () => void): number {
+    const made = vi.spyOn(inertDocument(document), "createElement")
+    try {
+      run()
+      return made.mock.calls.length
+    } finally {
+      made.mockRestore()
+    }
+  }
+
+  it("are the same as one pass over the whole document writes", () => {
+    const bodies = [
+      ...CANONICAL,
+      ...Object.values(MEDIA_BODIES),
+      ...FIXTURES.flatMap(({ input, output }) => [input, output]),
+      ...normaliserOutputs().map(({ html }) => html),
+    ]
+    for (const body of [...bodies, bodies.join("")]) {
+      const doc = load(body)
+      expect(save(doc)).toBe(storedInOnePass(doc))
+      // Rendered in parts around so long a text, whatever the block.
+      const long = withText(doc, "é".repeat(RENDERED_WHOLE + 1))
+      expect(save(long)).toBe(storedInOnePass(long))
+      const edited = withText(long, "b")
+      expect(save(edited)).toBe(storedInOnePass(edited))
+    }
+  }, 300_000)
+
+  it("have their attributes in the policy's order when a long cell takes its paragraph's alignment", () => {
+    // They are not ordered again after the cell was tightened.
+    const text = "é".repeat(RENDERED_WHOLE + 1)
+    const doc = load(
+      `<table><tbody><tr><td colspan="2"><p style="text-align: right">${text}</p></td></tr><tr><td>a</td><td>b</td></tr></tbody></table>`
+    )
+    const stored = save(doc)
+    expect(stored).toContain(
+      `<td colspan="2" style="text-align: right">${text}</td>`
+    )
+    expect(stored).toBe(storedInOnePass(doc))
+  })
+
+  const ROW = "<tr><td>hétfő</td><td><p>első</p><p>óra</p></td></tr>"
+  it.each<[string, (size: number) => string]>([
+    [
+      "text with headings, lists and quotes",
+      (size) =>
+        "<h2>Cím</h2><p>Egy <strong>mondat</strong>.</p><ul><li>pont</li><li>másik</li></ul><blockquote>idézet</blockquote>".repeat(
+          size
+        ),
+    ],
+    [
+      "one list",
+      (size) =>
+        `<ol>${"<li>pont<ul><li>alpont</li></ul></li>".repeat(size)}</ol>`,
+    ],
+    [
+      "one table",
+      (size) => `<table><tbody>${ROW.repeat(size)}</tbody></table>`,
+    ],
+  ])(
+    "leave a letter the same work in a long body as in a short one: %s",
+    (_name, body) => {
+      const work = [60, 600].map((size) => {
+        const doc = load(body(size))
+        save(doc)
+        const edited = withText(doc, "é")
+        return {
+          letter: rendered(() => save(edited)),
+          again: rendered(() => save(edited)),
+        }
+      })
+      expect(work[1].letter).toBe(work[0].letter)
+      expect(work[0].letter).toBeGreaterThan(0)
+      expect(work.map(({ again }) => again)).toEqual([0, 0])
     }
   )
 })

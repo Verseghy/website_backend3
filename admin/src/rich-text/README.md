@@ -130,7 +130,9 @@ document becomes the HTML that is saved (editor.md §6). Never use
 input calls it as
 `toStoredHtml(editor.state.doc, { policy: CONTENT_V1_POLICY, document: editor.view.dom.ownerDocument })`:
 nothing is created in that document, only in the inert one `inertDocument`
-makes from it, so a save never fetches an image.
+makes from it, so a save never fetches an image. It remembers by its node what
+each block was rendered as, so for a letter in a long body it renders one block,
+not the whole body (editor.md §6, "Each block is rendered once").
 
 | Module                        | What it is                                                                                                                                                              |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,7 +145,9 @@ makes from it, so a save never fetches an image.
 Its tests are editor.md §13.4's L2: `toStoredHtml(load(z)) == z` for the
 canonical shapes, `J(J(x)) == J(x)` over the server's regression fixtures
 (`tests/fixtures/regressions/`, which `vitest.config.ts` lets Vite read),
-fast-check documents with every kind of whitespace and U+0000, and the guard that the
+fast-check documents with every kind of whitespace and U+0000, the same string
+as one pass over the whole document gives (`storedInOnePass`), as many rendered
+elements for a letter in a long body as in a short one, and the guard that the
 output never holds `rgb(` or `border-width:` and that prosemirror-model's
 `style` branch is unchanged. `headless-editor.ts` is `J` itself, which
 `src/test/stored-html.ts` gives the tests and `scripts/editor-corpus/` runs
