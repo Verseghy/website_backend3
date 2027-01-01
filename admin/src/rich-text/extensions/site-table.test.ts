@@ -6,6 +6,7 @@ import { CellSelection, fixTables, TableMap } from "@tiptap/pm/tables"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { CONTENT_V1_POLICY, PolicyError } from "../policy"
+import { toStoredHtml } from "../serialize/to-stored-html"
 import { siteExtensions } from "../site-extensions"
 import {
   CELL_TAGS,
@@ -725,13 +726,17 @@ describe("tables in an editor", () => {
     expect(undoDepth(live.state)).toBe(0)
   }
 
-  // Research: DECISIONS R98 (D463).
-  describe("take a new table", () => {
-    // Stock empties the selected cells and then looks for the place of the last
-    // one. With a text this long it lay behind the end of the document.
-    const LONG = "hosszú szöveg ".repeat(20).trim()
-    const BODY = `<p>előtte</p>${FOUR_CELLS.replace(">a<", `>${LONG}<`)}`
+  // For a new table, stock empties the selected cells and then looks for the
+  // place of the last one. With a text this long it lay behind the end of the
+  // document.
+  const LONG = "hosszú szöveg ".repeat(20).trim()
+  const BODY = `<p>előtte</p>${FOUR_CELLS.replace(">a<", `>${LONG}<`)}`
 
+  // Research: DECISIONS R98 (D463).
+  describe.each<[string, (commands: Editor["commands"]) => boolean]>([
+    ["a new table", (commands) => commands.insertTable()],
+    ["a rule", (commands) => commands.setHorizontalRule()],
+  ])("do not take %s", (_what, insert) => {
     it.each([
       ["one cell", 0, 0],
       ["the last cell", 3, 3],
@@ -739,47 +744,46 @@ describe("tables in an editor", () => {
       ["a column", 1, 3],
       ["every cell", 0, 3],
       ["every cell, from the last one", 3, 0],
-    ])("not over selected cells: %s", (_name, anchor, head) => {
+    ])("over selected cells: %s", (_name, anchor, head) => {
       const live = create(BODY)
       selectCells(live, anchor, head)
-      expectRefused(live, (commands) => commands.insertTable())
+      expectRefused(live, insert)
     })
 
     it.each([
       [TABLE_NODE_NAMES.table, 4],
       [TABLE_NODE_NAMES.row, 2],
       [TABLE_NODE_NAMES.cell, 1],
-    ])(
-      "not over one that is selected from outside: %s",
-      (type, selectedCells) => {
-        const live = create(BODY)
-        let position = -1
-        live.state.doc.descendants((node, at) => {
-          position = position < 0 && node.type.name === type ? at : position
-          return position < 0
-        })
-        // In the same step, before the editor selects the cells instead of it.
-        const before = live.state.doc
-        const chain = live.chain().command(({ tr }) => {
-          tr.setSelection(NodeSelection.create(tr.doc, position))
-          return true
-        })
-        expect(chain.insertTable().run()).toBe(false)
-        expect(live.state.doc.eq(before)).toBe(true)
-        expect(live.state.selection).toBeInstanceOf(CellSelection)
-        expect(live.state.selection.ranges).toHaveLength(selectedCells)
-        expectRefused(live, (commands) => commands.insertTable())
-      }
-    )
+    ])("over one that is selected from outside: %s", (type, selectedCells) => {
+      const live = create(BODY)
+      let position = -1
+      live.state.doc.descendants((node, at) => {
+        position = position < 0 && node.type.name === type ? at : position
+        return position < 0
+      })
+      // In the same step, before the editor selects the cells instead of it.
+      const before = live.state.doc
+      const ran = live.commands.command(({ tr, commands }) => {
+        tr.setSelection(NodeSelection.create(tr.doc, position))
+        return insert(commands)
+      })
+      expect(ran).toBe(false)
+      expect(live.state.doc.eq(before)).toBe(true)
+      expect(live.state.selection).toBeInstanceOf(CellSelection)
+      expect(live.state.selection.ranges).toHaveLength(selectedCells)
+      expectRefused(live, insert)
+    })
 
-    it("not when Backspace after it has selected it", () => {
+    it("when Backspace after the table has selected it", () => {
       const live = create(`${FOUR_CELLS}<p>utána</p>`)
       live.commands.setTextSelection(find(live, "utána"))
       expect(press(live, "Backspace")).toBe(true)
       expect(live.state.selection.ranges).toHaveLength(4)
-      expectRefused(live, (commands) => commands.insertTable())
+      expectRefused(live, insert)
     })
+  })
 
+  describe("take a new table", () => {
     it.each<[string, string, string, string[]]>([
       // The new one stands before the text, as it does outside a table.
       ["at a cursor in a cell", "d", "", ["table", "paragraph"]],
@@ -813,6 +817,51 @@ describe("tables in an editor", () => {
         )
         live.commands.undo()
       }
+    })
+  })
+
+  // As TipTap makes it, with a paragraph after it at the end of a cell.
+  describe("take a rule", () => {
+    const html = (outside: string, cell: string) =>
+      `${outside}<table><tbody><tr><td>a</td><td>${cell}</td></tr></tbody></table>`
+    const stored = (live: Editor) =>
+      toStoredHtml(live.state.doc, { policy: POLICY, document }).replace(
+        / style="[^"]*"/g,
+        ""
+      )
+
+    it.each<[string, string, string, string]>([
+      ["at a cursor in a cell", "d", "", html("<p>x</p>", "<hr><p>d</p>")],
+      [
+        "in the place of a cell's text",
+        "d",
+        "d",
+        html("<p>x</p>", "<hr><p></p>"),
+      ],
+      ["at a cursor outside a table", "x", "", html("<hr><p>x</p>", "d")],
+      ["in the place of a text outside it", "x", "x", html("<hr>", "d")],
+    ])("%s", (_name, from, to, expected) => {
+      const live = create(html("<p>x</p>", "d"))
+      live.commands.setTextSelection({
+        from: find(live, from),
+        to: find(live, from) + to.length,
+      })
+      expect(live.can().setHorizontalRule()).toBe(true)
+      expect(live.commands.setHorizontalRule()).toBe(true)
+      expect(stored(live)).toBe(expected)
+      expect(undoDepth(live.state)).toBe(1)
+    })
+
+    it("from three hyphens in a cell", () => {
+      const live = create(html("<p>x</p>", "--"))
+      const end = find(live, "--") + 2
+      live.commands.setTextSelection(end)
+      const { view } = live
+      const isTaken = view.someProp("handleTextInput", (type) =>
+        type(view, end, end, "-", () => view.state.tr.insertText("-"))
+      )
+      expect(isTaken).toBe(true)
+      expect(stored(live)).toBe(html("<p>x</p>", "<hr><p></p>"))
     })
   })
 

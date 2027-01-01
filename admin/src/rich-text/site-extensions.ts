@@ -12,8 +12,8 @@
  * under `extensions/`:
  *
  * - StarterKit 3.32 for paragraphs, bold, italic, underline, strike, hard
- *   break, rule, quote, list items, undo, the drop and gap cursors and the
- *   list keymap. Its own document, heading, bullet list, ordered list and
+ *   break, quote, list items, undo, the drop and gap cursors and the list
+ *   keymap. Its own document, heading, rule, bullet list, ordered list and
  *   link are replaced by the site versions below. Code and code blocks are
  *   switched off (content-v1 has neither) and so is the trailing node,
  *   which would append `<p></p>` after a final table or embed. None of
@@ -21,6 +21,7 @@
  * - `site-document.ts`: the document, `(block | media)+`.
  * - `site-heading.ts`: headings 1-4 parsed (`h1` for the legacy bodies that
  *   use it), H2-H4 created by typing and shortcuts.
+ * - `site-rule.ts`: the rule, whose button is off over selected cells.
  * - `site-lists.ts`: `ol` with `start` and `type`, `ul` with `circle` and
  *   `square`.
  * - `site-link.ts`: links on the server's URL rule, autolinked while typing
@@ -60,6 +61,7 @@ import {
   createSiteBulletList,
   createSiteOrderedList,
 } from "./extensions/site-lists"
+import { SiteRule } from "./extensions/site-rule"
 import { SiteSubscript, SiteSuperscript } from "./extensions/site-scripts"
 import { createSiteTable } from "./extensions/site-table"
 import { createSiteTextAlign } from "./extensions/site-text-align"
@@ -137,9 +139,11 @@ export function siteExtensions(options: SiteExtensionsOptions): AnyExtension[] {
       codeBlock: false,
       trailingNode: false,
       heading: false,
+      horizontalRule: false,
     }),
     SiteDocument,
     SiteHeading,
+    SiteRule,
     createSiteBulletList(policy),
     createSiteOrderedList(policy),
     createSiteLink(policy),

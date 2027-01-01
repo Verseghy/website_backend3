@@ -8,9 +8,9 @@
  * two editors, the site's and one without the guard: a key that the editor
  * does not take leaves everything as it was, and one that works does what
  * TipTap does. The last part asks what the toolbar asks (`can()`), over every
- * committed body, for the lists, a heading, the alignments, a new table, the
- * deletes of a table's rows and columns and the split of a cell: a yes is a
- * change, and a no is none. That the buttons ask it is
+ * committed body, for the lists, a heading, the alignments, a rule, a new
+ * table, the deletes of a table's rows and columns and the split of a cell: a
+ * yes is a change, and a no is none. That the buttons ask it is
  * `src/components/site-rich-text/SiteToolbar.test.tsx`.
  */
 import { Editor, getExtensionField } from "@tiptap/core"
@@ -681,6 +681,7 @@ describe("the toolbar's question over every committed body", () => {
     ["text to the right", (commands) => commands.toggleTextAlign("right")],
     ["delete of rows", (commands) => commands.deleteRow()],
     ["delete of columns", (commands) => commands.deleteColumn()],
+    ["rule", (commands) => commands.setHorizontalRule()],
     ["new table", (commands) => commands.insertTable()],
     // Only the few merged cells of the bodies can be split.
     ["split of a cell", (commands) => commands.splitCell(), 25],

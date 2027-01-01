@@ -13,7 +13,8 @@
  *
  * The table menu, over cells that the mouse has selected: it deletes some of
  * the rows, but for all of them it has the item that deletes the table. It puts
- * a new table into the cell that was clicked into, and into no selected one.
+ * a new table into the cell that was clicked into, and into no selected one; the
+ * rule's button is off over selected cells too.
  *
  * Every other command and selection is tested under jsdom
  * (`src/rich-text/extensions/whole-commands.test.ts`, `SiteToolbar.test.tsx`).
@@ -306,6 +307,7 @@ describe("the table menu over cells selected with the mouse", () => {
     "puts a new table into the cell that was clicked into, not over selected ones",
     async () => {
       const content = await openBody(rows("egy", "kettő", "három"))
+      const rule = screen.getByRole("button", { name: hu.editor.toolbar.rule })
       const { insert } = hu.editor.table
       const overCells = await openMenuOver(content, 0, 1)
       expect(overCells(insert)).toHaveAttribute("aria-disabled", "true")
@@ -313,6 +315,7 @@ describe("the table menu over cells selected with the mouse", () => {
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull()
       })
+      expect(rule).toBeDisabled()
 
       // Not one of the selected cells: a click that lasts no time, as a test
       // makes it, can be lost there while the editor gets the focus back.
@@ -320,6 +323,7 @@ describe("the table menu over cells selected with the mouse", () => {
       await userEvent.click(cell)
       await waitFor(() => {
         expect(content.querySelector(".selectedCell")).toBeNull()
+        expect(rule).toBeEnabled()
       })
       const atCursor = await openMenu()
       expect(atCursor(insert)).not.toHaveAttribute("aria-disabled")
