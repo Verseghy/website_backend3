@@ -9,6 +9,13 @@
  * part of one is written, not even the name of a lost element: the record's
  * id is enough to look at it in the admin.
  *
+ * A sentence before the closing one says when the editor's thread did not end
+ * by itself after the last body ({@link BodyChecker.finish}). It changes
+ * neither the report nor the exit code: nothing has broken by then, and nobody
+ * can wait for the end of an interval. But what the thread had left to do was
+ * not seen, so {@link PASSED} then does not say that nothing would have broken
+ * later.
+ *
  * **Exit codes.** Node.js itself ends with 1 to 14 (a syntax error, a bad
  * option, an uncaught exception), so the codes stand apart from those:
  *
@@ -23,7 +30,7 @@ import { join } from "node:path"
 import { POLICY_VERSION } from "@/rich-text/policy"
 
 import type { BodyChecker, Check, Verdict } from "./body-checker"
-import { CHECKS, EditorStartError } from "./body-checker"
+import { CHECKS, EditorStartError, FINISH_TIME_LIMIT_MS } from "./body-checker"
 import { className } from "./class-name"
 import type { ExportedRow, Resource } from "./export-file"
 import { BODIES_FILE, ExportError, readExport } from "./export-file"
@@ -49,7 +56,7 @@ export interface Failure {
 }
 
 /** The part of {@link BodyChecker} that a run uses. */
-export type Checker = Pick<BodyChecker, "check" | "lateDeath" | "close">
+export type Checker = Pick<BodyChecker, "check" | "finish" | "close">
 
 /** What a run writes to stdout. */
 export interface Report {
@@ -76,6 +83,13 @@ export interface Report {
   slowest_ms: number
 }
 
+/** What came of checking an export to its end. */
+interface Result {
+  readonly report: Report
+  /** Whether the editor's thread was still running after its time. */
+  readonly stillRunning: boolean
+}
+
 /** Where a run writes. */
 export interface Output {
   /** Writes to stdout. */
@@ -89,14 +103,14 @@ export interface Output {
  *
  * @param file - the export's file.
  * @param checker - checks one body.
- * @returns the report.
+ * @returns the report, and what came of the thread.
  * @throws {ExportError} when the file is not a whole export.
  * @throws {EditorStartError} when the editor does not start.
  */
 async function reportOn(
   file: string,
-  checker: Pick<Checker, "check" | "lateDeath">
-): Promise<Report> {
+  checker: Pick<Checker, "check" | "finish">
+): Promise<Result> {
   const report: Report = {
     policy: POLICY_VERSION,
     rows: { posts: 0, pages: 0 },
@@ -109,12 +123,11 @@ async function reportOn(
     slowest_ms: 0,
   }
   let last: Pick<ExportedRow, "resource" | "id"> | null = null
-  // The thread died after its verdict on the last body, over what the editor
+  // What the last body fails after its verdict, over something that the editor
   // had left for later.
-  const countLateDeath = () => {
-    const exception = checker.lateDeath()
-    if (exception !== null && last !== null) {
-      addFailure(report, last, { failed: ["error"], exception })
+  const countLate = (late: Verdict | null) => {
+    if (late !== null && last !== null) {
+      addFailure(report, last, late)
     }
   }
   for await (const { resource, id, policy, body } of readExport(file)) {
@@ -123,13 +136,13 @@ async function reportOn(
       report.without_body += 1
       continue
     }
-    countLateDeath()
     const start = performance.now()
-    const verdict = await checker.check(body)
+    const { before, verdict } = await checker.check(body)
     report.slowest_ms = Math.max(
       report.slowest_ms,
       Math.round(performance.now() - start)
     )
+    countLate(before)
     report.checked += 1
     report.empty += body === "" ? 1 : 0
     report.other_policy += policy === POLICY_VERSION ? 0 : 1
@@ -138,8 +151,9 @@ async function reportOn(
       addFailure(report, last, verdict)
     }
   }
-  countLateDeath()
-  return report
+  const { before, stillRunning } = await checker.finish()
+  countLate(before)
+  return { report, stillRunning }
 }
 
 /**
@@ -200,9 +214,9 @@ export async function run(
     err(`editor-corpus: expected one argument. ${USAGE}\n`)
     return NOT_JUDGED
   }
-  let report: Report
+  let result: Result
   try {
-    report = await reportOn(join(directory, BODIES_FILE), checker)
+    result = await reportOn(join(directory, BODIES_FILE), checker)
   } catch (error) {
     // Only these two classes write messages that hold nothing of a body.
     const reason =
@@ -214,6 +228,7 @@ export async function run(
   } finally {
     await checker.close()
   }
+  const { report, stillRunning } = result
   if (report.checked === 0) {
     err(
       "editor-corpus: no result: the export holds no body, so nothing was checked.\n"
@@ -221,6 +236,11 @@ export async function run(
     return NOT_JUDGED
   }
   out(`${JSON.stringify(report, null, 2)}\n`)
+  if (stillRunning) {
+    err(
+      `editor-corpus: the editor's thread was still running ${FINISH_TIME_LIMIT_MS / 1000} seconds after the last body and was ended, so what it had left to do was not seen; no body fails for that.\n`
+    )
+  }
   const failed = report.failures.length
   err(
     failed === 0
